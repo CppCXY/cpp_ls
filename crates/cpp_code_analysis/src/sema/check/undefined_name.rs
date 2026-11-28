@@ -622,6 +622,28 @@ fn a_declaration_is_visible(context: &CheckContext<'_>, name: &str, at: usize) -
         return true;
     }
 
+    // **A member the class inherits.** The two sources above stop where the class written here stops: the scope
+    // chain never enters a base class, and the index keys a member under the class that *declares* it — so
+    //
+    // ```cpp
+    // struct PlainBase  { int answer() const; };
+    // struct PlainDerived : PlainBase { int call() const { return answer(); } };   // reported as undeclared
+    // ```
+    //
+    // had no answer from either: `PlainDerived::answer` is not a definition, `PlainBase::answer` is, and nothing
+    // asked the base. `members_of` is the question itself — "the members of a class, inherited ones included" —
+    // and it was already in the model. Measured on `C:\Users\zc\Desktop\cpp_template`
+    // (`corpus/clean/dependent_names.cpp`), the one false positive of eleven clean template files.
+    if let Some(class) = index::project::class_of_the_enclosing_definition(scopes, at)
+        && let Known::Yes(members) = context.model.members_of(&class)
+        && members
+            .members
+            .iter()
+            .any(|member| member.fact.name.as_str() == name)
+    {
+        return true;
+    }
+
     // **A declaration in another file**, which reaches this one through an `#include`. A declaration in *this* file
     // is the scope tree's answer above, in the rendering's coordinates — the index records the file's own offsets,
     // and the two are not comparable one by one once a directive has been expanded.

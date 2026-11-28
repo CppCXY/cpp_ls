@@ -136,3 +136,33 @@ fn a_macro_from_an_included_header_is_silent() {
         "`ASSERT` is a macro the included header defines",
     );
 }
+
+/// **A member the class inherits is not undeclared.** Unqualified lookup inside a class searches its **bases**, and
+/// neither source this rule reads did: the scope chain stops at the class written here, and the index keys a member
+/// under the class that declares it — so `PlainDerived::answer` is no definition, `PlainBase::answer` is, and nothing
+/// asked the base. Measured on `C:\Users\zc\Desktop\cpp_template`
+/// (`corpus/clean/dependent_names.cpp`), the one false positive of eleven clean template files.
+///
+/// The model already had the question — `members_of` answers "the members of a class, inherited ones included" — and
+/// the fix asks it.
+#[test]
+fn a_member_the_class_inherits_is_declared() {
+    let codes = codes_of(
+        "struct PlainBase {\n    int answer() const { return 42; }\n};\nstruct PlainDerived : PlainBase {\n    int call() const { return answer(); }\n};\n",
+    );
+    assert_silent_about(
+        &codes,
+        DiagnosticCode::UndefinedName,
+        "`answer` is inherited, and a base class is part of unqualified lookup",
+    );
+
+    // …and a name no base declares is still reported, so the fix is a lookup rather than a switch.
+    let missing = codes_of(
+        "struct PlainBase { int answer() const; };\nstruct PlainDerived : PlainBase {\n    int call() const { return missing(); }\n};\n",
+    );
+    assert_reported(
+        &missing,
+        DiagnosticCode::UndefinedName,
+        "`missing` is in no base of `PlainDerived`",
+    );
+}
