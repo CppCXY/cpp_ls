@@ -102,16 +102,26 @@ impl Check for AccessInvisible {
             // them — to find a `size` whose declaration is not in this file, and the rule cost **263 ms** of a
             // 271 ms diagnostic pass. The test is `direct_members`' own first question, so a class this file
             // declares at all still reaches the member query below.
-            let class_spelling = object.class_name().unwrap_or_default();
+            // **The spelling is relative to the namespace the access is written in.** The object`s type spells its
+            // class as the reader wrote it — inside `namespace n`, a parameter of type `Holder` spells `Holder` —
+            // while the scope tree keys a class by its qualified name (`n::Holder`). Using the spelling as a key
+            // made the rule silent for every class in a namespace and correct at global scope: measured on
+            // `C:\Users\zc\Desktop\cpp_template` (`corpus/findings/members2.cpp`).
+            let offset = usize::from(node.text_range().start());
+            let Some(class_spelling) =
+                the_class_in_scope(context, offset, object.class_name().unwrap_or_default())
+            else {
+                continue;
+            };
             if context
                 .view
                 .scopes
-                .scope_with_qualified_name(class_spelling)
+                .scope_with_qualified_name(&class_spelling)
                 .is_none()
             {
                 continue;
             }
-            let Known::Yes(members) = context.model.members_of(class_spelling) else {
+            let Known::Yes(members) = context.model.members_of(&class_spelling) else {
                 continue;
             };
             let Some(member) = members
@@ -207,6 +217,38 @@ impl Check for AccessInvisible {
 /// **Does `declaring` name `accessing` as a friend?** — `friend class X;`, `friend struct X;`, `friend X;`.
 ///
 /// The names are compared by **spelling**, taken from the friend declaration's own text and from the accessing
+/// **The class an access is about, as a name the scope tree knows.**
+///
+/// The resolved spelling when the class is not nested in a namespace; otherwise the qualified name built from the
+/// **enclosing namespaces of the access site**, innermost first. `None` when neither is a class this file declares,
+/// which is where the caller stops.
+fn the_class_in_scope(context: &CheckContext<'_>, at: usize, spelling: &str) -> Option<String> {
+    let scopes = &context.view.scopes;
+    if scopes.scope_with_qualified_name(spelling).is_some() {
+        return Some(spelling.to_string());
+    }
+    if spelling.is_empty() || spelling.contains("::") {
+        return None;
+    }
+    let scope = scopes.scope_at(at)?;
+    for id in scopes.scopes_visible_from(scope) {
+        let Some(data) = scopes.scope(id) else {
+            continue;
+        };
+        if data.kind != ScopeKind::Namespace {
+            continue;
+        }
+        let Some(space) = scopes.qualified_name_of(id) else {
+            continue;
+        };
+        let candidate = format!("{space}::{spelling}");
+        if scopes.scope_with_qualified_name(&candidate).is_some() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
 /// **The qualified name of the class the reader is inside at `node`**, from the scope tree.
 ///
 /// The tree cannot answer it for an out-of-class definition — the class is written in the specifier and there is no

@@ -125,3 +125,19 @@ fn a_friends_code_is_silent() {
         "`Borrower` is named as `Holder`'s friend",
     );
 }
+
+/// **A class inside a namespace is judged by its qualified name.** The rule read the object's type as the spelling the
+/// reader wrote (`Holder`) and used it as the scope tree's key, which is the **qualified** name (`n::Holder`) — so inside
+/// a namespace the lookup missed and the rule stopped before the member query, while the same classes were judged at
+/// global scope. Measured on `C:\Users\zc\Desktop\cpp_template` (`corpus/findings/members2.cpp`).
+#[test]
+fn a_private_member_of_a_class_in_a_namespace_is_reported() {
+    let codes = codes_of(
+        "namespace n {\nclass Holder {\n public:\n  Holder() = default;\n private:\n  int secret_ = 0;\n};\n\nvoid peek(Holder const& holder) { static_cast<void>(holder.secret_); }\n}\n",
+    );
+    assert_reported(
+        &codes,
+        DiagnosticCode::AccessInvisible,
+        "`n::Holder::secret_` is private wherever `Holder` is spelled inside `n`",
+    );
+}
