@@ -1440,3 +1440,36 @@ fn an_explicit_constructor_declares_its_own_name() {
         );
     }
 }
+
+/// **A braced initialiser whose first element is a lambda is not a designator.** `Sink v{[]() { return 1; }};` — the
+/// shape every variant visitor is written with — was refused by the initializer rule: a `[` at the start of an element
+/// was read as a C designator (`[index] = value`) because the check was the token alone. The declaration reading then
+/// failed, the statement came out as an expression, and the error was *"expected `;` after expression"* at the `{`.
+/// Measured on `C:\Users\zc\Desktop\cpp_template` (`corpus/KNOWN-DEFECTS.md` §1).
+///
+/// A designator runs from its `[` to the matching `]` and continues with `=`; a capture list continues with `(` or `{`.
+#[test]
+fn a_lambda_where_a_designator_could_stand_is_an_initialiser_element() {
+    for (what, source) in [
+        (
+            "one lambda",
+            "struct Sink {}; void f() { Sink v{[]() { return 1; }}; }\n",
+        ),
+        (
+            "two lambdas",
+            "struct Sink {}; void f() { Sink v{[]() { return 1; }, []() { return 2; }}; }\n",
+        ),
+        (
+            "a lambda and a following statement",
+            "struct Sink {}; void f() { Sink v{[]() { return 1; }}; int x = 0; (void)x; }\n",
+        ),
+        // …and the designator it was mistaken for still reads as one.
+        (
+            "a real designator",
+            "struct S { int a; int b; }; void f() { S s{ [0] = 1, [1] = 2 }; (void)s; }\n",
+        ),
+    ] {
+        let tree = CppParser::parse(source, ParserConfig::default());
+        assert_eq!(tree.get_errors(), [], "{what} parses cleanly: {source:?}");
+    }
+}

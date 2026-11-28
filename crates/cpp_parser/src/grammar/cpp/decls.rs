@@ -4158,6 +4158,34 @@ pub fn parse_condition_declaration(p: &mut CppParser) -> ParseResult {
 }
 
 /// Parse `{ ... }` as an initializer, keeping it as one node.
+/// **Is the `[` at the cursor a designator** — `[index] = value` — rather than a lambda`s capture list?
+///
+/// A designator runs from its `[` to the matching `]` and continues with `=`. Without this question every `[`
+/// at the start of an initializer element was read as one, so `Sink value{[]() { return 1; }};` — a braced
+/// initializer whose first element is a **lambda** — was refused: the declaration reading failed, the statement
+/// came out as an expression, and the error was *"expected `;` after expression"* at the `{`. Measured on
+/// `C:\Users\zc\Desktop\cpp_template` (`corpus/KNOWN-DEFECTS.md` §1); the same shape is in every variant visitor.
+fn starts_a_designator(p: &CppParser) -> bool {
+    let mut depth = 0usize;
+    for (offset, kind) in p.peek_token_kind_at(0..32).into_iter().enumerate() {
+        match kind {
+            CppTokenKind::LeftBracket => depth += 1,
+            CppTokenKind::RightBracket => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return p
+                        .peek_token_kind_at(offset + 1..offset + 2)
+                        .first()
+                        .copied()
+                        == Some(CppTokenKind::Assign);
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 pub fn parse_braced_initializer(p: &mut CppParser) -> ParseResult {
     let base = p.open_marks();
     let m = p.mark(CppSyntaxKind::InitListExpr);
@@ -4198,7 +4226,8 @@ pub fn parse_braced_initializer(p: &mut CppParser) -> ParseResult {
         // and because the macro is *expanded* before it is parsed, every use of `INTEGER_OBJ(…)` reported two
         // "expected primary expression" errors inside its own expansion. Measured: `(Object){ .type = 1,
         // .data.integer = 2 };` produced one error before this, none after.
-        if p.current_token() == CppTokenKind::Dot || p.current_token() == CppTokenKind::LeftBracket
+        if p.current_token() == CppTokenKind::Dot
+            || (p.current_token() == CppTokenKind::LeftBracket && starts_a_designator(p))
         {
             let designator = p.mark(CppSyntaxKind::DesignatedInitExpr);
             loop {
