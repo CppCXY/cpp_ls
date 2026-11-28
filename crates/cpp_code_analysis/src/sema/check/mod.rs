@@ -1076,6 +1076,33 @@ pub struct FunctionHead {
 ///
 /// Kept as a named function because it is the question three checks ask; it is one line over the head reader so that
 /// the type, the name and the name's range cannot come from three readers that disagree.
+/// **A type fact`s qualified name, and its bases qualified the same way.**
+///
+/// A type fact records its **namespace** in `scope` (`Base` inside `namespace n` has `scope = "n"`) while its
+/// members record the **qualified class** (`n::Base`). The rules that pair a class with its members compared the two
+/// spellings, so inside a namespace nothing matched: `use-override`, `override-nonexistent` and `access-invisible`
+/// were silent for every class in a namespace and worked at global scope. Measured on
+/// `C:\Users\zc\Desktop\cpp_template` (`corpus/findings/members2.cpp`).
+///
+/// The bases need the same treatment for a second reason: `members_of` is keyed by the qualified name, and a base
+/// written `Base` inside `n` is `n::Base`.
+pub fn qualified_class_and_bases(fact: &crate::DeclFact) -> (String, Vec<String>) {
+    let space = fact.scope.as_deref();
+    let class = match space {
+        Some(space) => format!("{space}::{}", fact.name),
+        None => fact.name.to_string(),
+    };
+    let bases = fact
+        .bases()
+        .iter()
+        .map(|base| match space {
+            Some(space) if !base.contains("::") => format!("{space}::{base}"),
+            _ => base.clone(),
+        })
+        .collect();
+    (class, bases)
+}
+
 pub fn return_type_written_by(function: &cpp_parser::CppSyntaxNode) -> Option<String> {
     function_head(function)?.returns
 }

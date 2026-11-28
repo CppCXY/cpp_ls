@@ -33,7 +33,7 @@ impl Check for UseOverride {
             .declarations
             .iter()
             .filter(|fact| fact.kind == DeclKind::Type && !fact.bases().is_empty())
-            .map(|fact| (fact.name.to_string(), fact.bases().to_vec()))
+            .map(super::qualified_class_and_bases)
             .collect();
 
         // **One `members_of` per base, not one per member.** The first version asked for a base's members inside the member
@@ -76,9 +76,18 @@ impl Check for UseOverride {
                 for base in &bases {
                     if !base_members.contains_key(base) {
                         let names = match context.model.members_of(base) {
+                            // **Only a *virtual* member can be overridden.** The first version compared names, so a
+                            // plain member of a base with the same name as a derived one read as "an override that
+                            // forgot to say so": measured on `corpus/clean/overload_set.cpp`, where `using Base::describe;`
+                            // beside a derived `describe` produced exactly that. `override` in the base counts too — a
+                            // member that overrides is virtual whether or not it repeats the keyword.
                             Known::Yes(list) => list
                                 .members
                                 .iter()
+                                .filter(|member| {
+                                    member.fact.modifiers.contains(DeclModifiers::VIRTUAL)
+                                        || member.fact.modifiers.contains(DeclModifiers::OVERRIDE)
+                                })
                                 .map(|member| member.fact.name.to_string())
                                 .collect(),
                             _ => Vec::new(),

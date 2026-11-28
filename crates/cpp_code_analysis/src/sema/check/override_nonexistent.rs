@@ -46,7 +46,7 @@ impl Check for OverrideNonexistent {
             .declarations
             .iter()
             .filter(|fact| fact.kind == DeclKind::Type)
-            .map(|fact| (fact.name.to_string(), fact.bases().to_vec()))
+            .map(super::qualified_class_and_bases)
             .collect();
 
         // **The overriding members of this file**, with the class they belong to.

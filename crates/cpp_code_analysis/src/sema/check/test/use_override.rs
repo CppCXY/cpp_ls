@@ -60,3 +60,33 @@ fn a_class_with_no_bases_is_silent() {
     let codes = codes_of("struct Alone { virtual void f(); };\n");
     assert_silent_about(&codes, DiagnosticCode::UseOverride, "the class has no base");
 }
+
+/// **A class in a namespace is judged like one at global scope.** A type fact records its **namespace** in `scope`
+/// (`Base` inside `namespace n` has `scope = "n"`) while its members record the **qualified class** (`n::Base`), and the
+/// rule paired the two spellings: inside a namespace nothing matched, `members_of("Base")` missed a class keyed
+/// `n::Base`, and the rule was silent for every class in a namespace. Measured on
+/// `C:\Users\zc\Desktop\cpp_template` (`corpus/findings/members2.cpp`).
+///
+/// The second half is the false positive the fix first produced: a base's **non-virtual** member with the same name is
+/// not an override, and `corpus/clean/overload_set.cpp` has exactly that shape (`using Base::describe;` beside a derived
+/// `describe`).
+#[test]
+fn a_namespaced_class_is_judged_and_a_non_virtual_member_is_not_an_override() {
+    let in_a_namespace = codes_of(
+        "namespace n {\nstruct Base { virtual int value() const; };\nstruct Derived : Base { int value() const; };\n}\n",
+    );
+    assert_reported(
+        &in_a_namespace,
+        DiagnosticCode::UseOverride,
+        "`n::Derived::value` overrides `n::Base::value`",
+    );
+
+    let not_virtual = codes_of(
+        "namespace n {\nstruct Base { int describe(int) const; };\nstruct Derived : Base { int describe(int) const; };\n}\n",
+    );
+    assert_silent_about(
+        &not_virtual,
+        DiagnosticCode::UseOverride,
+        "a non-virtual member cannot be overridden",
+    );
+}
