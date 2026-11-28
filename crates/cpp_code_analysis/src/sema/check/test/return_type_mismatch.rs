@@ -154,3 +154,19 @@ fn a_co_return_is_not_a_conversion() {
         "a plain `return` is still judged",
     );
 }
+
+/// **A function template`s head is not its return type.** The head comes out of the declaration`s text, and a
+/// `template <class T>` written before `auto f() -> T` was counted as part of the return type — the message said
+/// `template <class T> [[nodiscard]] auto`, and this rule compared that spelling, so a template function whose `return`
+/// does not convert was silent. Measured on `C:\Users\zc\Desktop\cpp_template` (`corpus/findings/templates.cpp`).
+#[test]
+fn a_function_template_is_judged_by_its_trailing_return_type() {
+    let codes = codes_of(
+        "template <class T>\n[[nodiscard]] auto wrong_return(T value) -> int {\n    static_cast<void>(value);\n    return \"text\";\n}\n",
+    );
+    assert_reported(
+        &codes,
+        DiagnosticCode::ReturnTypeMismatch,
+        "the `int` after the arrow is the declared type",
+    );
+}

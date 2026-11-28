@@ -1090,16 +1090,28 @@ pub fn function_head(function: &cpp_parser::CppSyntaxNode) -> Option<FunctionHea
     let parameters = function_parameters(function)?;
     let open = usize::from(parameters.syntax().text_range().start());
 
-    // **A member function template's head does not begin with its template parameters**, which are written before the return
-    // type: `template<class T> void f()` returns `void`, not the template header.
-    let template_head = cpp_parser::CppDeclaration::cast(function.clone())
-        .and_then(|declaration| {
-            declaration
-                .children::<cpp_parser::CppTemplateParamList>()
-                .next()
-        })
-        .map(|list| span_of(list.syntax()));
-
+    // **A function template`s head does not begin with its template parameters** — they are written before the return
+    // type, and the definition node *wraps* the declaration that holds them: asking the node itself
+    // (`CppDeclaration::cast(function)`) answered `None` for every function **definition** written
+    // `template<…> auto f() -> T`, so the head came out as `template <class T> [[nodiscard]] auto` and
+    // `return-type-mismatch` compared that spelling — silent for every function template. Measured on
+    // `C:\Users\zc\Desktop\cpp_template` (`corpus/findings/templates.cpp`).
+    //
+    // The attribute list goes with it: `[[nodiscard]]` is not a type either, and the `NOT_A_TYPE` strip below works
+    // on whole words, which `[[nodiscard]]` is not.
+    let excluded: Vec<(usize, usize)> = [
+        function
+            .descendants()
+            .find(|node| cpp_parser::CppTemplateParamList::can_cast(node.kind().into()))
+            .map(|node| span_of(&node)),
+        function
+            .descendants()
+            .find(|node| cpp_parser::CppAttributeList::can_cast(node.kind().into()))
+            .map(|node| span_of(&node)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
     // Every non-trivia token of the head, in order: everything before the `(`.
     let head: Vec<cpp_parser::CppSyntaxToken> = function
         .descendants_with_tokens()
@@ -1109,8 +1121,9 @@ pub fn function_head(function: &cpp_parser::CppSyntaxNode) -> Option<FunctionHea
         .filter(|token| {
             let range = token.text_range();
             let (start, end) = (usize::from(range.start()), usize::from(range.end()));
-            !template_head
-                .is_some_and(|(head_start, head_end)| head_start <= start && end <= head_end)
+            !excluded
+                .iter()
+                .any(|(head_start, head_end)| *head_start <= start && end <= *head_end)
         })
         .collect();
 
@@ -1205,10 +1218,18 @@ pub fn function_head(function: &cpp_parser::CppSyntaxNode) -> Option<FunctionHea
     // asked whether the text before it ended with the name, which compares the *scope's* name (`S`) against the
     // *function's* (`f`) and so also matched nothing. Both were answers to a question this reader had already
     // answered by cutting the name off.
-    let mut returns = returns.trim().to_string();
-    if returns.ends_with("::") {
-        returns = strip_trailing_scopes(&returns);
-    }
+    let returns = returns.trim().to_string();
+    // **The head of a template is not part of its return type.** A function template`s declaration node begins at
+    // `template`, and the node the checks are handed does not always hold the `TemplateParamList` as a child, so the
+    // span exclusion above can miss: the spelling came out as `template <class T> [[nodiscard]] auto` — a wrong
+    // message, and `return-type-mismatch` silent because it compares that spelling. Cutting the two shapes here is
+    // text, and it is what makes both right. Measured on `C:\Users\zc\Desktop\cpp_template`.
+    let returns = strip_leading_attributes(&strip_the_template_head(&returns));
+    let returns = if returns.ends_with("::") {
+        strip_trailing_scopes(&returns)
+    } else {
+        returns
+    };
     // `int*` and `int *` are one type; the `*` run is kept as written, so `int *` is the spelling given back.
     let returns = returns.trim().to_string();
 
@@ -1249,6 +1270,41 @@ pub fn function_head(function: &cpp_parser::CppSyntaxNode) -> Option<FunctionHea
 /// has `int` and `S` adjacent where the file wrote a space, and `int S::f()` is unreadable from that text alone.
 /// Plain bytes rather than a comment-aware scan, because what stands between two tokens of one function's head is
 /// whitespace — anything else would be a token, and a token is one of the two ends.
+/// **Drop a leading `template <…>` head** — `template <class T> auto f()` is `auto f()`.
+///
+/// Walks to the matching `>` so a head with a default argument or a nested template-id is cut whole.
+fn strip_the_template_head(head: &str) -> String {
+    let head = head.trim();
+    let Some(rest) = head.strip_prefix("template") else {
+        return head.to_string();
+    };
+    let rest = rest.trim_start();
+    let mut depth = 0usize;
+    for (at, character) in rest.char_indices() {
+        match character {
+            '<' => depth += 1,
+            '>' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return rest[at + 1..].trim().to_string();
+                }
+            }
+            _ => {}
+        }
+    }
+    head.to_string()
+}
+
+/// **Drop the attribute lists a declaration may write before its type** — `[[nodiscard]] int f()` is `int f()`.
+fn strip_leading_attributes(head: &str) -> String {
+    let mut head = head.trim();
+    while head.starts_with("[[") {
+        let Some(end) = head.find("]]") else { break };
+        head = head[end + 2..].trim();
+    }
+    head.to_string()
+}
+
 fn source_between(function_text: &str, function_starts: usize, from: usize, to: usize) -> &str {
     let (from, to) = (
         from.saturating_sub(function_starts),
