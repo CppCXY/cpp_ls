@@ -867,32 +867,33 @@ fn a_c_enumerator_card_has_its_own_enums_value() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// **A macro name is not part of a synthesized card.** MSVC's `<variant>` writes
-/// `_EXPORT_STD template <class _Ty, class... _Types>` / `_NODISCARD constexpr bool holds_alternative(…)`, and the
-/// hovered card read
+/// **The specifiers a card draws come from the translation unit's macros, not from the header's own text.**
 ///
-/// ```text
-/// _EXPORT_STD constexpr bool holds_alternative(int _Var)
-/// ```
+/// MSVC's `<variant>` writes `_EXPORT_STD template <class _Ty, class... _Types>` / `_NODISCARD constexpr bool
+/// holds_alternative(…)`, where `_EXPORT_STD` is defined in `<yvals_core.h>`. Hovered from a file that includes it,
+/// the card read `_EXPORT_STD constexpr _Ty, _Types> holds_alternative(…)` — a macro made to look like part of the
+/// type. The expansion is computable: the **translation unit** that includes the header has those definitions in its
+/// environment, and that environment is what the card must ask.
 ///
-/// — a macro whose expansion the session could not compute, drawn as if it were a *type*. The card is synthesized
-/// from the declaration's facts (`bool` is the return type there, measured with `facts`), and a macro **name** is not
-/// one of them: it is left out, while an `[[attribute]]` written in the file is still shown.
+/// Two halves, because they fail differently: a macro that expands to **nothing** must vanish (the name is not a
+/// fact), and one that expands to an **attribute** must be drawn as the attribute — that is the evidence the
+/// expansion, and not merely a dropped name, is what reached the card.
 #[test]
-fn a_macro_the_session_cannot_expand_is_not_drawn_as_a_type() {
-    let root: PathBuf = std::env::temp_dir().join("cppls-hover-unexpanded-macro");
+fn the_specifiers_of_a_card_are_expanded_in_the_unit_that_includes_the_header() {
+    let root: PathBuf = std::env::temp_dir().join("cppls-hover-unit-macros");
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).expect("a project directory");
     let macros = root.join("macros.h");
     let header = root.join("b.h");
     let source = root.join("a.cpp");
-    // The macro is defined in a **different** header, as `_EXPORT_STD` is defined in `<yvals_core.h>`: the card's
-    // expansion query reads the hovered file's own definitions, so this is the shape whose expansion is unknown.
-    let macros_text = "#define _EXPORT_STD\n";
+    let macros_text = "#define _EXPORT_STD\n#define ATTR [[nodiscard]]\n";
     let header_text = "#include \"macros.h\"\n\
                        _EXPORT_STD template <class _Ty, class... _Types>\n\
-                       _NODISCARD constexpr bool holds_alternative(int _Var) noexcept { return _Var != 0; }\n";
-    let source_text = "#include \"b.h\"\nint probe(int v) { return holds_alternative<int>(v); }\n";
+                       constexpr bool holds_alternative(int _Var) noexcept { return _Var != 0; }\n\
+                       ATTR template <class _Ty>\n\
+                       constexpr bool attributed(int _Var) noexcept { return _Var != 0; }\n";
+    let source_text = "#include \"b.h\"\n\
+                       int probe(int v) { return holds_alternative<int>(v) + attributed<int>(v); }\n";
     std::fs::write(&macros, macros_text).expect("the macro header writes");
     std::fs::write(&header, header_text).expect("the header writes");
     std::fs::write(&source, source_text).expect("the source writes");
@@ -909,25 +910,39 @@ fn a_macro_the_session_cannot_expand_is_not_drawn_as_a_type() {
     let _ = session.index_everything();
 
     let view = session.view_of_the_file(&source).expect("the written text");
-    let at = source_text.find("holds_alternative<int>").expect("the use");
-    let hover = cpp_ls::handlers::hover::hover(
-        &session,
-        &view,
-        ReadingOffset::new(at),
-        FileOffset::new(at),
-    )
-    .expect("the function has a card");
-    let text = match hover.contents {
-        lsp_types::HoverContents::Markup(markup) => markup.value,
-        other => format!("{other:?}"),
+    let card_at = |needle: &str| {
+        let at = source_text.find(needle).expect("the use");
+        let hover = cpp_ls::handlers::hover::hover(
+            &session,
+            &view,
+            ReadingOffset::new(at),
+            FileOffset::new(at),
+        )
+        .expect("the function has a card");
+        match hover.contents {
+            lsp_types::HoverContents::Markup(markup) => markup.value,
+            other => format!("{other:?}"),
+        }
     };
+
+    let empty = card_at("holds_alternative<int>");
     assert!(
-        !text.contains("_EXPORT_STD"),
-        "a macro name is not drawn in front of the type: {text}"
+        !empty.contains("_EXPORT_STD"),
+        "a macro name is not drawn in front of the type: {empty}"
     );
     assert!(
-        text.contains("returning `bool`"),
-        "the synthesized sentence says what the facts hold: {text}"
+        empty.contains("returning `bool`"),
+        "the synthesized sentence says what the facts hold: {empty}"
+    );
+
+    let attribute = card_at("attributed<int>");
+    assert!(
+        !attribute.contains("ATTR"),
+        "the macro's name is not drawn: {attribute}"
+    );
+    assert!(
+        attribute.contains("[[nodiscard]]"),
+        "its expansion, as the unit sees it, is: {attribute}"
     );
 
     let _ = std::fs::remove_dir_all(&root);

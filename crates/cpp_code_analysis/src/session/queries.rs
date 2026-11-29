@@ -911,8 +911,13 @@ impl<F: FileProvider + Clone> Session<F> {
         )
         .render();
         let text = rendered.text.trim().to_string();
+        // **An expansion to nothing has expanded.** `None` is this function's "not a macro invocation, no definition,
+        // or the cook failed", and an empty result used to be reported the same way — which made a macro defined as
+        // nothing (`#define _EXPORT_STD`) indistinguishable from one the session cannot expand, and a declaration card
+        // drew its **name** in front of the type. The macro card already skips an empty expansion on its own
+        // (`!expanded.trim().is_empty()`), so the difference is only visible where the answer is used as a specifier.
         if text.is_empty() {
-            return None;
+            return Some(String::new());
         }
         Some(cpp_formatter::reflow(
             &text,
