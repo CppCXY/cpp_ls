@@ -483,6 +483,74 @@ impl<F: FileProvider + Clone> Session<F> {
             })
     }
 
+    /// **Read everything this file's `#include`s reach**, however guarded, so that a check about it is about a whole
+    /// program.
+    ///
+    /// [`Session::is_closure_ready`] deliberately does not require the files reached through a **conditional**
+    /// `#include` — its note says why: MSVC's `winbase.inl` is reached that way and nothing ever reads it, so
+    /// requiring it would make every semantic-token request wait for a file the compiler may not even see. A *query*
+    /// may therefore answer from a closure whose guarded files are unread, which is right for a keystroke and wrong
+    /// for a check: `unresolved-type` reads **absence** out of the index, and a name declared in a file that is
+    /// reached but not read is reported as a type the file does not have.
+    ///
+    /// Measured on `cpp_modules`' `widget.cpp`: `widget.h` includes `<string>`, which includes `<xstring>` — where
+    /// `std::string` itself is declared — and `std::string` was reported unresolved while `std::move` (from the direct
+    /// `<utility>`) resolved.
+    ///
+    /// # Round by round, because a hop is only visible once the file above it is read
+    ///
+    /// The pump reads from the queue, and a file discovered by *this* walk is in no queue; `catch_up` cannot help
+    /// either, because it reads only a file the queue still holds. Each round asks the summaries in hand for the
+    /// includes they name and the index does not have, queues those, and lets the pump read them — so a summary served
+    /// from the disk cache is no different from a fresh one. The bound is the kind a check run uses elsewhere: a file
+    /// that cannot be read at all must not stall the run.
+    pub fn read_the_closure_of(&mut self, path: &Path) {
+        const ROUNDS: usize = 512;
+        const THE_WHOLE_PROGRAM: usize = 4096;
+        self.catch_up(path);
+        let mut queued = 0usize;
+        for _ in 0..ROUNDS {
+            let unread = self.the_closures_unread_includes(path, THE_WHOLE_PROGRAM - queued);
+            if unread.is_empty() {
+                break;
+            }
+            for next in unread {
+                queued += 1;
+                self.queue.add(next, Priority::Open, 0);
+            }
+            if self.advance(256).is_empty() {
+                break;
+            }
+        }
+    }
+
+    /// The includes the closure names and the index does not have yet — one hop beyond the summaries in hand.
+    fn the_closures_unread_includes(&self, path: &Path, most: usize) -> Vec<PathBuf> {
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut unread: Vec<PathBuf> = Vec::new();
+        let mut pending: Vec<PathBuf> = vec![path.to_path_buf()];
+        while let Some(file) = pending.pop() {
+            let key = normalize_path(&file, cfg!(windows));
+            if !seen.insert(key) {
+                continue;
+            }
+            let Some(summary) = self.store.index().summary(&file) else {
+                continue;
+            };
+            for include in &summary.includes {
+                let Some(target) = &include.resolved else {
+                    continue;
+                };
+                if self.store.index().summary(target).is_some() {
+                    pending.push(target.clone());
+                } else if unread.len() < most {
+                    unread.push(target.clone());
+                }
+            }
+        }
+        unread
+    }
+
     /// **Can a question about this file be answered from what has been read?** — the question a *local* request asks.
     ///
     /// [`Session::pending`] is the project's queue, and it is not this question. What a name means, where it is

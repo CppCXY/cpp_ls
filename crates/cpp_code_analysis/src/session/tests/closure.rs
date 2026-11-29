@@ -770,3 +770,50 @@ pub(crate) fn a_member_defined_inside_a_namespace_declares_itself() {
         "the parameter is still declared"
     );
 }
+
+/// **Reading the whole closure leaves no include unread** — the batch's step, where `is_closure_ready` stops at the
+/// unguarded files.
+///
+/// A check reads *absence* out of the index, so a file the closure reaches but nobody read is a file whose names are
+/// reported as "not declared". `is_closure_ready` deliberately leaves the guarded ones out; this test is the two
+/// questions side by side on the same fixture as the readiness test above.
+#[test]
+pub(crate) fn reading_the_closure_leaves_no_reached_file_unread() {
+    let files = MemoryFiles::new()
+        .with_file("/p/mid.h", "#include \"deep.h\"\n")
+        .with_file("/p/deep.h", "namespace std { int endl(); }\n")
+        .with_file(
+            "/p/a.cpp",
+            "#include \"mid.h\"\nint main() { return std::endl(); }\n",
+        );
+    let fixture = Memory::new("read-the-closure", &files);
+
+    let mut session = fixture.session();
+    session.add_project_files([PathBuf::from("/p/a.cpp")]);
+    session.catch_up(Path::new("/p/a.cpp"));
+
+    assert!(
+        !session.is_closure_ready(Path::new("/p/a.cpp")),
+        "one hop further is still unread — this is the state a check must not answer from"
+    );
+
+    session.read_the_closure_of(Path::new("/p/a.cpp"));
+
+    assert!(
+        session.is_closure_ready(Path::new("/p/a.cpp")),
+        "every file the closure reaches is read: {}",
+        if session.is_closure_ready(Path::new("/p/a.cpp")) {
+            "ready"
+        } else {
+            "still waiting"
+        }
+    );
+    assert!(
+        session
+            .store
+            .index()
+            .summary(Path::new("/p/deep.h"))
+            .is_some(),
+        "the deepest header has a summary at last"
+    );
+}

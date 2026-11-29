@@ -98,6 +98,14 @@ pub fn check_files(
         }
         run.stages.pump += prepared.elapsed();
         run.stages.pump_rounds += prepared_rounds;
+        // **And the files the readiness gate does not ask for.** `is_closure_ready` requires only the closure reached
+        // through an **unconditional** `#include` (its note: a guard may name a file no configuration reads), while a
+        // check reads *absence* out of the index: a name declared in a guarded file is reported as a type this file
+        // does not have. Measured on `cpp_modules`' `widget.cpp` — `widget.h` → `<string>` → `<xstring>`, where
+        // `std::string` is declared, and it was reported unresolved. The batch reads it; a keystroke does not.
+        let whole_closure = Instant::now();
+        session.read_the_closure_of(file);
+        run.stages.pump += whole_closure.elapsed();
         let cooked_at = Instant::now();
         let cooked = session.cook(file);
         let cook_time = cooked_at.elapsed();
