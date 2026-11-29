@@ -149,6 +149,7 @@ pub mod undefined_field;
 pub mod undefined_name;
 pub mod unnecessary_branch;
 mod unreal;
+pub mod unresolved_type;
 pub mod unused;
 mod use_after_free;
 mod use_auto;
@@ -1878,6 +1879,9 @@ pub fn run(context: CheckContext<'_>) -> Vec<Finding> {
     run_check::<missing_include::MissingInclude>(&mut context);
     run_check::<macro_redefined::MacroRedefined>(&mut context);
     run_check::<keyword_macro::KeywordMacro>(&mut context);
+    // **A type spelling nothing declares** — see the rule. It runs beside `missing-include`, which owns the other
+    // half of the question (a declaration that exists, in a header this file never included).
+    run_check::<unresolved_type::UnresolvedType>(&mut context);
     run_check::<macro_parentheses::MacroParentheses>(&mut context);
     if !context.errors.is_empty() {
         return std::mem::take(&mut context.findings);

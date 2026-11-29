@@ -192,6 +192,7 @@ mod syntax_error;
 mod undefined_field;
 mod undefined_name;
 mod unnecessary_branch;
+mod unresolved_type;
 mod unused;
 mod use_after_free;
 mod use_auto;

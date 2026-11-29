@@ -287,7 +287,7 @@ fn how_strongly_it_answers(declaring: &Path, name: &str, asking: &Path) -> u8 {
 /// This is the whole of the "never suggest the standard library" rule, and it is mechanical on purpose: a toolchain
 /// header, a module unit read for `import std;`, or a vendored tree outside the project is not a file this project may
 /// add an `#include` for.
-fn is_ours(context: &CheckContext<'_>, file: &Path) -> bool {
+pub(super) fn is_ours(context: &CheckContext<'_>, file: &Path) -> bool {
     let file = file.to_string_lossy().to_lowercase().replace('\\', "/");
     context.inside.iter().any(|root| {
         let root = root.to_string_lossy().to_lowercase().replace('\\', "/");
@@ -297,7 +297,7 @@ fn is_ours(context: &CheckContext<'_>, file: &Path) -> bool {
 }
 
 /// The type spellings a declaration uses — its own type, its return type, and the types in its parameter list.
-fn types_this_declaration_uses(fact: &DeclFact) -> Vec<String> {
+pub(super) fn types_this_declaration_uses(fact: &DeclFact) -> Vec<String> {
     let mut spellings: Vec<String> = Vec::new();
     if let Some(of) = &fact.type_of {
         spellings.push(of.to_string());
@@ -320,7 +320,7 @@ fn types_this_declaration_uses(fact: &DeclFact) -> Vec<String> {
 /// Deliberately crude: the words a spelling is made of, minus the language's own, are exactly the names a missing
 /// include can be about. A spelling with a `::` in it is skipped by the caller, because the fix cannot express "include
 /// the header for a template argument" without guessing.
-fn type_names_in(spelling: &str) -> Vec<String> {
+pub(super) fn type_names_in(spelling: &str) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     let mut word = String::new();
     for character in spelling.chars().chain(std::iter::once(' ')) {

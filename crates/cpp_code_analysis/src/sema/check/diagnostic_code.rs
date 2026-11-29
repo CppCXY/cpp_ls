@@ -71,6 +71,8 @@ pub enum DiagnosticCode {
     MacroRedefined,
     /// A `#define` whose name is a C++ keyword — see [`super::keyword_macro`].
     KeywordMacro,
+    /// A type spelling nothing in this file, its includes, or the index declares — see [`super::unresolved_type`].
+    UnresolvedType,
     /// An argument whose type does not satisfy the concept constraining its parameter — see
     /// [`super::concept_not_satisfied`].
     ConceptNotSatisfied,
@@ -172,7 +174,7 @@ impl DiagnosticCode {
     /// what it says about types, then what it says about a whole body, then the two that are about the reading
     /// rather than the program. A consumer that shows a settings screen, or a test that asserts every rule has a
     /// name and a module, iterates this.
-    pub const ALL: [DiagnosticCode; 49] = [
+    pub const ALL: [DiagnosticCode; 50] = [
         DiagnosticCode::SyntaxError,
         DiagnosticCode::ParamTypeCheck,
         DiagnosticCode::AssignTypeCheck,
@@ -187,6 +189,7 @@ impl DiagnosticCode {
         DiagnosticCode::ReturnTypeMismatch,
         DiagnosticCode::MacroRedefined,
         DiagnosticCode::KeywordMacro,
+        DiagnosticCode::UnresolvedType,
         DiagnosticCode::IncludeNotFound,
         DiagnosticCode::MissingInclude,
         DiagnosticCode::AccessInvisible,
@@ -245,6 +248,7 @@ impl DiagnosticCode {
             DiagnosticCode::ReturnTypeMismatch => "return-type-mismatch",
             DiagnosticCode::MacroRedefined => "macro-redefined",
             DiagnosticCode::KeywordMacro => "keyword-macro",
+            DiagnosticCode::UnresolvedType => "unresolved-type",
             DiagnosticCode::IncludeNotFound => "include-not-found",
             DiagnosticCode::MissingInclude => "missing-include",
             DiagnosticCode::AccessInvisible => "access-invisible",
@@ -332,6 +336,9 @@ impl DiagnosticCode {
             // MSVC's own `xkeycheck.h` writes on purpose inside a dead branch, so an error would turn the STL into a
             // wall of red. What the reader needs is to know why a keyword stopped expanding.
             DiagnosticCode::KeywordMacro => RuleSeverity::Warning,
+            // **The program does not build** — a spelling nothing declares cannot be a type — so this is an error. The
+            // rule is narrow on purpose: `NotDeclaredHere` and nothing else, so the error means what it says.
+            DiagnosticCode::UnresolvedType => RuleSeverity::Error,
             DiagnosticCode::UnnecessaryBranch => RuleSeverity::Warning,
             // **A hint, which is the quietest thing a client can draw** — a dotted underline in VS Code, nothing at
             // all in several others. "Nothing reads this name" is the least urgent claim this analysis makes: the

@@ -1318,10 +1318,11 @@ void g(Session *session) {
 struct Session {
     void Run();
 };
+template <class Missing>
 struct Pointer {
     Missing *operator->();
 };
-void g(Pointer pointer) {
+void g(Pointer<Session> pointer) {
     pointer->Run();
 }
 ";
@@ -2846,7 +2847,7 @@ fn a_coroutine_body_has_no_missing_return() {
     for (name, source) in [
         (
             "co_yield",
-            "generator make(int from) {\n    for (int i = 0; i < from; ++i) { co_yield i; }\n}\n",
+            "struct generator {};\ngenerator make(int from) {\n    for (int i = 0; i < from; ++i) { co_yield i; }\n}\n",
         ),
         (
             "co_return",
