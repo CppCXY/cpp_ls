@@ -1687,6 +1687,15 @@ void f() {
 ///
 /// The instantiated check above reports; this one says the report is not blanket. `push_back(1)` on a `std::vector<int>`
 /// passes an `int` to an `int`, and nothing is said.
+/// **A qualified member access is not a missing member.** `b.A::id()` names `id` in the base `A` through a
+/// nested-name-specifier, and reading the `A` after the dot as a member of `B` reported "`B` has no member `A`" — about
+/// a program that compiles. The card and the finding are one question: a qualified name is the name query's.
+#[test]
+fn a_qualified_member_access_is_not_a_missing_member() {
+    let source = "struct A { int id(); };\nstruct B : A {};\nint f(B b) { return b.A::id(); }\n";
+    assert_eq!(codes_of(source), [], "`A` is a scope, not a member of `B`");
+}
+
 #[test]
 fn a_member_call_whose_argument_fits_is_silent() {
     let source = "\

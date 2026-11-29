@@ -1011,6 +1011,30 @@ pub fn member_access_of(node: &CppSyntaxNode) -> Option<MemberAccess> {
         });
     };
 
+    // **A name followed by `::` is a scope, not a member.** `combined.First::id()` is a *qualified* member access:
+    // `First` is the nested-name-specifier that says which base's `id` is meant, and `id` is the member. Reading
+    // `First` as a member of `Combined` produced "`Combined<First, Second, Third>` has no member `First`" — about a
+    // program whose `id`, one query later, answers correctly. The name query already handles the qualified spelling
+    // (`First` is a type, `First::id` is the function), so this shape is not a member access at all.
+    let next = node
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| token.text_range().start() >= member_token.text_range().end())
+        .find(|token| {
+            !matches!(
+                cpp_parser::CppTokenKind::from(token.kind()),
+                cpp_parser::CppTokenKind::Whitespace
+                    | cpp_parser::CppTokenKind::Newline
+                    | cpp_parser::CppTokenKind::LineComment
+                    | cpp_parser::CppTokenKind::BlockComment
+            )
+        });
+    if next.is_some_and(|token| {
+        cpp_parser::CppTokenKind::from(token.kind()) == cpp_parser::CppTokenKind::Scope
+    }) {
+        return None;
+    }
+
     Some(MemberAccess {
         object,
         member: member_token.text().to_string(),
@@ -1578,8 +1602,8 @@ fn contains_range(outer: SourceRange, inner: SourceRange) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        definition_at, header_name_at, identifier_written_at, name_at, name_node_at,
-        qualified_name_at,
+        definition_at, header_name_at, identifier_written_at, member_access_at, name_at,
+        name_node_at, qualified_name_at,
     };
     use crate::Binding;
     use crate::NoMacroBodies;
@@ -1615,6 +1639,29 @@ mod tests {
         let scopes = build_scopes(&root, &NoMacroBodies);
 
         definition_at(&scopes, &root, at(source, needle))
+    }
+
+    /// **A qualified member names a scope, not a member.** `combined.First::id()` is a qualified member access: the
+    /// `First` after the dot is the nested-name-specifier that says which base's `id` is meant. Reading it as a member
+    /// of the object's class answered "`Combined<…>` has no member `First`" — a card about a spelling the file never
+    /// wrote after the dot, while the very next query answered `First::id` correctly.
+    #[test]
+    fn a_qualified_member_names_a_scope_not_a_member() {
+        let source =
+            "struct A { int id(); };\nstruct B : A {};\nint f(B b) { return b.A::id(); }\n";
+        let parsed = tree(source);
+        let root = parsed.get_red_root();
+        let scopes = build_scopes(&root, &NoMacroBodies);
+        let qualifier = source.find("A::id").expect("the qualified member");
+
+        assert!(
+            member_access_at(&root, qualifier).is_none(),
+            "`A` is a scope here, not a member of `B`"
+        );
+        match definition_at(&scopes, &root, qualifier) {
+            Known::Yes(binding) => assert_eq!(binding.name.text(), "A"),
+            other => panic!("the class `A`, not {other:?}"),
+        }
     }
 
     /// **A capture names the variable it captures.** `[&total]` is a `LambdaCapture "&total"` with no name node, so the
@@ -1666,7 +1713,7 @@ mod tests {
         assert_eq!(&source[dot..dot + 1], ".", "the fixture's operator");
 
         // 1. The offset just past the operator, which is where a cursor that has typed it is.
-        let access = super::member_access_at(&root, dot + 1).unwrap_or_else(|| {
+        let access = member_access_at(&root, dot + 1).unwrap_or_else(|| {
             panic!(
                 "the offset after the `.` must read as a member access; the parser said {:?}",
                 errors
