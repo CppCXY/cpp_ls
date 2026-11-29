@@ -1183,6 +1183,22 @@ fn members_of_a_type(
     };
     let (members, hidden_by_access) = members;
 
+    // **The names more than one base declares**, with the bases. A bare name two bases both write is ambiguous on
+    // its own — `combined.id` names neither — and the spelling that compiles is the qualified one, `combined.First::id`.
+    // Offered beside the bare item rather than instead of it: a class that `using`s the name explicitly makes the
+    // bare spelling valid too, and only the reader knows which they meant.
+    let mut declared_by: std::collections::HashMap<&str, Vec<&str>> =
+        std::collections::HashMap::new();
+    for member in &members.members {
+        if member.declared_in == class {
+            continue;
+        }
+        let bases = declared_by.entry(member.fact.name.as_str()).or_default();
+        if !bases.contains(&member.declared_in.as_str()) {
+            bases.push(member.declared_in.as_str());
+        }
+    }
+
     // **One row per spelling.** A class declares `replace` eleven times and `insert` nine, and every one of them is
     // a real declaration a jump should find — but a list is something a reader *picks* from, and eleven rows
     // reading `replace` are one choice offered eleven times. So the member query's list is collapsed by name here,
@@ -1229,6 +1245,39 @@ fn members_of_a_type(
         let matched = matching::quality(&item.label, &prefix);
         if matched == matching::NONE {
             continue;
+        }
+
+        // **A name more than one base declares is completed qualified.** `combined.` offered `id` once, and the bare
+        // spelling is ambiguous without a `using` for it — the C++ that names one of them is `combined.First::id`.
+        // The label carries the qualifier because that is what gets inserted; the **filter** is the bare name, so a
+        // reader who has typed `i` still matches. The bare item stays: a class that re-exposes the name makes it
+        // valid, and this rule adds the choice rather than taking it away.
+        let kind = item.kind;
+        let detail = item.detail.clone();
+        if let Some(bases) = declared_by.get(member.fact.name.as_str())
+            && bases.len() >= 2
+        {
+            for base in bases {
+                let mut qualified = CompletionItem::declared(&member.fact, &member.file);
+                qualified.kind = kind;
+                qualified.label = format!("{base}::{}", member.fact.name);
+                qualified.insert = qualified.label.clone();
+                qualified.filter = Some(member.fact.name.to_string());
+                qualified.replace = replace;
+                qualified.detail = Some(match &detail {
+                    Some(detail) => format!("{detail}  (qualified from {base})"),
+                    None => format!("qualified from {base}"),
+                });
+                let matched = matching::quality(&member.fact.name, &prefix);
+                if matched == matching::NONE {
+                    continue;
+                }
+                scored.push(Scored {
+                    score: member_score(member, &class),
+                    matched,
+                    item: qualified,
+                });
+            }
         }
 
         scored.push(Scored {

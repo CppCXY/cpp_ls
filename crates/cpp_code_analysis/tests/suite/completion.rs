@@ -3865,3 +3865,61 @@ fn a_doc_link_completes_the_word_it_is_typing() {
         "and a client must edit the file with it"
     );
 }
+
+/// **A name two bases declare is offered qualified.** `combined.` listed `id` once, and the bare spelling names
+/// neither base's: the C++ that picks one is `combined.First::id` (a nested-name-specifier after the dot, which the
+/// resolution already understands). The item's **label** is what will be inserted and its **filter** is the bare name,
+/// so a reader who has typed `i` still matches.
+#[test]
+fn a_name_two_bases_declare_is_offered_qualified() {
+    let source = "\
+struct First { int id(); };
+struct Second { int id(); };
+struct Combined : First, Second {};
+void f() {
+    Combined combined;
+    combined.
+}
+";
+    let memory = MemoryFiles::new().with_file("/p/a.cpp", source);
+    let providers = SessionFiles::new(OpenDocuments::new(), memory);
+    let mut session = Session::with_config(
+        "/p",
+        providers,
+        WatchFilter::new("/p"),
+        CompilerConfig::default(),
+    );
+    session.add_project_files([std::path::PathBuf::from("/p/a.cpp")]);
+    let at = source.find("combined.").expect("the fixture") + "combined.".len();
+    let view = cooked_view(&mut session, "/p/a.cpp");
+    let items = session
+        .completions(
+            &view,
+            cpp_code_analysis::file::coordinates::FileOffset::new(at),
+        )
+        .items;
+
+    let labels: Vec<&str> = items.iter().map(|item| item.label.as_str()).collect();
+    assert!(labels.contains(&"id"), "the bare name stays: {labels:?}");
+    assert!(
+        labels.contains(&"First::id"),
+        "the qualified spelling one base names: {labels:?}"
+    );
+    assert!(
+        labels.contains(&"Second::id"),
+        "and the other base's: {labels:?}"
+    );
+    let qualified = items
+        .iter()
+        .find(|item| item.label == "First::id")
+        .expect("`First::id` is offered");
+    assert_eq!(
+        qualified.insert, "First::id",
+        "accepting it writes the qualifier"
+    );
+    assert_eq!(
+        qualified.filter.as_deref(),
+        Some("id"),
+        "the client compares what is typed against the bare name"
+    );
+}
