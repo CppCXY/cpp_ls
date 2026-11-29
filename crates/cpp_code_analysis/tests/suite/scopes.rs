@@ -2710,3 +2710,21 @@ fn a_using_pack_expansion_keeps_the_bindings_below_it() {
         shape(&table)
     );
 }
+
+/// **A member whose initializer ends in a pack expansion does not take the next declaration with it.**
+///
+/// The shape is MSVC's `<variant>`: `static constexpr _Dispatch_t _Array[] = { &_STD …<…>, &_STD …<…>... };`, and the
+/// declaration written after the class — `holds_alternative` in that header — was bound **inside** the class. Its
+/// scope, and the line its name range reported, were both the member's.
+#[test]
+fn a_member_whose_initializer_ends_in_a_pack_expansion_keeps_the_class_closed() {
+    // **Parsed without the clean-parse guard**, because the fixture is deliberately what an *unpreprocessed* reading
+    // looks like: `_STD` is a macro invocation the parser cannot expand, so two "expected primary expression" errors
+    // are the honest answer. What must hold is that the recovery keeps the file's structure.
+    let source = "struct s {\n    using D = int (*)(int&&, int&&) noexcept(true);\n    static constexpr D a[] = { &_STD v<int, int>, &_STD w<0, int, int>... };\n};\ntemplate <class T> constexpr bool after() { return true; }\n";
+    let tree = CppParser::parse(source, ParserConfig::default());
+    assert_eq!(tree.to_source_text(), source, "the parse stays lossless");
+    let table = build_scopes(&tree.get_red_root(), &cpp_code_analysis::NoMacroBodies);
+
+    assert_eq!(shape(&table), "File{after,s}(Class{D,a} Params{T}(Fn))");
+}

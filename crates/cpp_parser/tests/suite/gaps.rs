@@ -7838,3 +7838,45 @@ fn parse_tokens_refuses_a_stream_that_does_not_describe_its_text() {
         "a well formed stream still parses"
     );
 }
+
+/// **An element the expression grammar stops inside does not take the enclosing class with it.**
+///
+/// This is MSVC's `<variant>`, reduced: a member array whose initializer holds an **unexpanded macro invocation**
+/// (`&_STD …<…>, &_STD …<…>...`). The element cannot be an expression as written — `_STD` is a macro this parse has
+/// no body for — and the old recovery returned the error, which closed the class body mid-way: `holds_alternative`
+/// and the rest of the header were parsed **inside** `_Variant_raw_dispatch_table1`, so its scope and its declaration
+/// were wrong.
+///
+/// The parse must stay lossless, and the declaration written after the class must be a **sibling** of it.
+#[test]
+fn a_member_initializer_that_stops_inside_an_element_keeps_the_class_closed() {
+    let source = "struct s {\n    static constexpr int a[] = { &_STD v<int>, &_STD w<0, int>... };\n};\ntemplate <class T> constexpr bool after() { return true; }\n";
+    let tree = CppParser::parse(source, ParserConfig::default());
+
+    assert_eq!(
+        tree.to_source_text(),
+        source,
+        "recovery keeps every byte of the file"
+    );
+
+    let root = tree.get_red_root();
+    let class = root
+        .children()
+        .find(|child| {
+            CppSyntaxKind::from(child.kind()) == CppSyntaxKind::Declaration
+                && child.text().to_string().contains("struct s")
+        })
+        .expect("the class is a file-scope declaration");
+    assert!(
+        !class.text().to_string().contains("after"),
+        "the class ends at its own `}};`, not at the end of the file: {}",
+        class.text()
+    );
+    assert!(
+        root.children().any(|child| {
+            CppSyntaxKind::from(child.kind()) == CppSyntaxKind::Declaration
+                && child.text().to_string().starts_with("template <class T>")
+        }),
+        "the declaration written after the class is a sibling of it"
+    );
+}

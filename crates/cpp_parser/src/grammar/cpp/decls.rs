@@ -2626,7 +2626,8 @@ fn finish_declarator_suffixes(p: &mut CppParser, declarator_from: usize) -> Pars
 /// Parse the expression or braced list on the right of `=`.
 fn parse_initializer_clause(p: &mut CppParser) -> ParseResult {
     if p.current_token() == CppTokenKind::LeftBrace {
-        return parse_braced_initializer(p);
+        // **The one braced list that is certainly an initializer** — see [`parse_braced_initializer_with`].
+        return parse_braced_initializer_with(p, true);
     }
 
     // An **element** of whatever list holds this clause, so it is read below the comma operator — the commas
@@ -4187,8 +4188,28 @@ fn starts_a_designator(p: &CppParser) -> bool {
 }
 
 pub fn parse_braced_initializer(p: &mut CppParser) -> ParseResult {
+    parse_braced_initializer_with(p, false)
+}
+
+/// [`parse_braced_initializer`], with the recovery that belongs to an **initializer** and not to a braced list.
+///
+/// A `{ … }` after a declarator is ambiguous: `Point p{1, 2};` initialises, while `property int P { int get() {…} }`
+/// (C++/CX) wraps a body — and the caller decides which by **backtracking** when this returns an error. Recovering
+/// here therefore cannot be unconditional: measured, the C++/CX `property` form stopped backtracking into its body
+/// and reported the failed initializer instead.
+///
+/// The one position that is an initializer for certain is the right of `=`, and that is where the recovery is asked
+/// for. It is what keeps a class whole when an element cannot be an expression as written — `&_STD v<int>, …` with
+/// `_STD` an unexpanded macro — instead of closing the class and swallowing every declaration after it.
+fn parse_braced_initializer_with(
+    p: &mut CppParser,
+    recover_from_a_failed_element: bool,
+) -> ParseResult {
     let base = p.open_marks();
     let m = p.mark(CppSyntaxKind::InitListExpr);
+    // The marks the list itself sits at: recovering an element closes what it opened and **not** the list, which is
+    // what keeps the elements after a failed one inside the same `{ … }`.
+    let inside_the_list = p.open_marks();
 
     expect_token(p, CppTokenKind::LeftBrace)?;
 
@@ -4253,16 +4274,61 @@ pub fn parse_braced_initializer(p: &mut CppParser) -> ParseResult {
             }
             designator.complete(p);
         } else if let Err(err) = parse_initializer_clause(p) {
-            p.close_marks_above(base);
-            return Err(err);
+            // **An element the expression grammar cannot read is skipped, and the list goes on.** It is the same
+            // rule as the separator skip below, for the case where the element itself failed: an unexpanded macro
+            // invocation (`_STD …`), a token the grammar has no production for. The alternative — returning the
+            // error — closed this list, the declaration and then the **class body's** recovery swallowed every
+            // declaration after it; measured on MSVC's `<variant>`, where `holds_alternative` was bound inside
+            // `_Variant_raw_dispatch_table1`. The element's nodes are closed here (with their end events, so the
+            // tree stays balanced) and the tokens are kept.
+            //
+            // **Only where the caller said the list is an initializer** — see [`parse_braced_initializer_with`]: a
+            // `{ … }` that may be a body has to be left to backtracking, and the error it returns is what the
+            // element rule already recorded.
+            if !recover_from_a_failed_element {
+                p.close_marks_above(base);
+                return Err(err);
+            }
+            p.recover_to_level(inside_the_list);
+            while p.current_token() != CppTokenKind::Comma
+                && p.current_token() != CppTokenKind::RightBrace
+                && !p.is_eof()
+            {
+                p.bump();
+            }
+            if p.current_token() == CppTokenKind::Comma {
+                p.bump();
+            }
         }
 
         if p.current_token() == CppTokenKind::Comma {
             p.bump();
-        } else if p.current_token() != CppTokenKind::Hash {
+        } else if !recover_from_a_failed_element {
+            // The answer a caller that may be looking at a **body** needs: stop the list here, and let it decide
+            // what the `{ … }` is.
+            break;
+        } else if p.current_token() != CppTokenKind::Hash
+            && p.current_token() != CppTokenKind::RightBrace
+        {
             // A directive needs no comma in front of it: `'a',\n#ifdef X\n'b',` has one, but
             // `'a'\n#ifdef X\n#endif\n, 'b'` is a row that is *entirely* conditional and has none.
-            break;
+            //
+            // **An element the expression grammar stopped inside is skipped, not fatal.** An unexpanded macro
+            // invocation is the ordinary case: `{ &_STD v<int, int>, &_STD w<0, int, int>... }` reads `_STD` as a
+            // name and then meets `v`, which is not a separator. Returning an error here took the enclosing
+            // declaration with it, and the class body's recovery then swallowed everything written after the class —
+            // measured on MSVC's `<variant>`, whose `_Variant_raw_dispatch_table1` kept `holds_alternative` and the
+            // rest of the header inside it. The tokens are kept (the tree stays lossless) and the list continues at
+            // the next `,` or `}`.
+            while p.current_token() != CppTokenKind::Comma
+                && p.current_token() != CppTokenKind::RightBrace
+                && !p.is_eof()
+            {
+                p.bump();
+            }
+            if p.current_token() == CppTokenKind::Comma {
+                p.bump();
+            }
         }
     }
 
