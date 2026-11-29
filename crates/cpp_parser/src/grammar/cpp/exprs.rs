@@ -830,7 +830,31 @@ fn parse_binary_expr_with_precedence(p: &mut CppParser, min_prec: u8) -> ParseRe
 ///
 /// `fold_operand` says whether a bare `...` may be read as a fold expression's operand here. It is true only
 /// inside parentheses, which is where a fold is written; see the `Ellipsis` arm of [`parse_primary_expr`].
+/// **A unary expression, with a bounded descent.** See [`CppParser::enter_a_recursive_construct`].
+///
+/// A parenthesised operand is recursion per `(`, and the token stream is whatever a file holds: fifty thousand `(` in
+/// one initialiser is a legal stream, and unbounded descent took the process down (measured: `STATUS_STACK_OVERFLOW` on
+/// a 2 MiB thread, which is what a language server's worker has). Past the budget the rule **reports** the depth and
+/// consumes a token, so the parser still makes progress and the file is a file with an error in it, not a crash.
 fn parse_unary_expr(p: &mut CppParser, fold_operand: bool) -> ParseResult {
+    if !p.enter_a_recursive_construct() {
+        let m = p.mark(CppSyntaxKind::UnaryExpr);
+        p.push_error(CppParseError::syntax_error_from(
+            "expression nesting is too deep to parse",
+            p.current_token_range(),
+        ));
+        // **One token, so the caller always advances.** The budget was not taken, and a rule that returns without
+        // consuming anything would have the caller parse the same token forever.
+        p.bump();
+        return Ok(m.complete(p));
+    }
+
+    let result = parse_unary_expr_inner(p, fold_operand);
+    p.leave_a_recursive_construct();
+    result
+}
+
+fn parse_unary_expr_inner(p: &mut CppParser, fold_operand: bool) -> ParseResult {
     // **A directive where an operand goes.** The loop in [`parse_binary_expr_with_precedence`] reads the directives
     // that stand where the next **operator** goes (`a * exp(A) #else * exp(B) #endif`); this is the other half — the
     // branch written before its **operand**, which is how a condition chooses one term per compilation:

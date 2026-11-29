@@ -11,6 +11,9 @@ mod common;
 
 #[path = "suite/ascend.rs"]
 mod ascend;
+#[path = "suite/nesting.rs"]
+mod nesting;
+
 #[path = "suite/ast.rs"]
 mod ast;
 #[path = "suite/c_language.rs"]

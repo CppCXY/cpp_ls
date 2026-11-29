@@ -331,6 +331,12 @@ pub struct CppParser<'a> {
     /// requirements, each of which is an expression, and leaving the innermost one must not clear the flag for the
     /// clause around it.
     constraint_depth: usize,
+    /// **How deep the recursive-descent rules currently are** — see [`CppParser::enter_a_recursive_construct`].
+    ///
+    /// A parser is recursion per bracket, and the input is whatever a file holds: fifty thousand `(` is a legal
+    /// token stream, and unbounded descent takes the process down (measured: `STATUS_STACK_OVERFLOW` on a 2 MiB
+    /// thread).
+    recursion_depth: usize,
     /// May the declaration being parsed be **named by a bare template-id**?
     ///
     /// Usually not: `C<T> x;` gives the arguments to the *type*, and a declarator whose name was `C<T>` is the
@@ -670,6 +676,7 @@ impl<'a> CppParser<'a> {
             innermost_template_argument_list: None,
             bracket_depth: 0,
             constraint_depth: 0,
+            recursion_depth: 0,
             a_template_id_may_be_the_name: false,
             last_declarator_is_function: false,
             type_names: TypeNames::new(),
@@ -2120,6 +2127,31 @@ impl<'a> CppParser<'a> {
 
     pub fn push_error(&mut self, err: CppParseError) {
         self.errors.push(err);
+    }
+
+    /// **How deep a recursive-descent rule may nest** — see [`CppParser::enter_a_recursive_construct`].
+    ///
+    /// Deep enough for anything a person writes — the standard library's own headers nest expressions about thirty
+    /// deep — and shallow enough that the recursion stays well inside a 2 MiB thread stack, which is what a language
+    /// server's worker has. Measured: fifty thousand `(` in one declaration overflowed that stack.
+    pub const MAX_RECURSION_DEPTH: usize = 128;
+
+    /// **Take one step down the recursive descent**, or refuse once the budget is spent.
+    ///
+    /// A parser is recursion per bracket, and its input is whatever a file holds: `((((…))))` is a legal token
+    /// stream at any length. `false` means the caller must report a diagnostic and make progress without descending —
+    /// see the guard in `parse_unary_expr` — rather than take the process down with it.
+    pub fn enter_a_recursive_construct(&mut self) -> bool {
+        if self.recursion_depth >= Self::MAX_RECURSION_DEPTH {
+            return false;
+        }
+        self.recursion_depth += 1;
+        true
+    }
+
+    /// The other half of [`CppParser::enter_a_recursive_construct`].
+    pub fn leave_a_recursive_construct(&mut self) {
+        self.recursion_depth = self.recursion_depth.saturating_sub(1);
     }
 
     /// Forget the "unrecognised character" diagnostics that fall inside `from..to`.
