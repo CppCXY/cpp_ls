@@ -2716,7 +2716,10 @@ fn kind_words(fact: &DeclFact) -> String {
     // class's and a member is never `DeclKind::Type` with a definition of its own. `std::vector` is a class template
     // declared in `std`, and both halves belong on the card — "a type template over `_Ty`, `_Alloc`, in `std`".
     let is_the_template_itself = matches!(fact.kind, DeclKind::Type) && fact.definition;
-    if !named.is_empty() && (fact.scope.is_none() || is_the_template_itself) {
+    // **A local of a function template is not a template.** Its fact has no scope and carries its function's
+    // parameters (the member-list builder fills them), and the sentence said "`x` — a variable template over `T`" about
+    // a variable declared inside a function body. `fact.local` is the fact that tells the two apart.
+    if !named.is_empty() && !fact.local && (fact.scope.is_none() || is_the_template_itself) {
         words.push_str(&format!(" template over `{}`", named.join("`, `")));
     }
 
