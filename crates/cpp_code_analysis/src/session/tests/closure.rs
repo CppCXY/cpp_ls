@@ -816,4 +816,10 @@ pub(crate) fn reading_the_closure_leaves_no_reached_file_unread() {
             .is_some(),
         "the deepest header has a summary at last"
     );
+    // **And its declarations are findable by name.** A summary in the map whose facts never reached the name index is
+    // a summary no query can see: `every_fact_named` walks the postings, so the two have to be in step.
+    assert!(
+        !session.store.index().every_fact_named("endl").is_empty(),
+        "a name the deepest header declares is findable"
+    );
 }
