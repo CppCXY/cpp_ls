@@ -493,7 +493,7 @@ fn starts_its_logical_line(tokens: &[CppTokenData], index: usize) -> bool {
 }
 
 /// The tokens of a span, with their text taken out of the source — what [`parse_directive_tokens`] reads.
-pub(super) fn to_tokens(source: &str, tokens: &[CppTokenData]) -> Vec<Token> {
+pub fn to_tokens(source: &str, tokens: &[CppTokenData]) -> Vec<Token> {
     tokens
         .iter()
         .map(|token| {
@@ -693,11 +693,17 @@ fn message_text(tokens: &[Token]) -> String {
     out
 }
 
+/// **The name a `#ifdef` / `#ifndef` / `#undef` writes**, which may be a **keyword token**: the operand of a
+/// conditional directive is a *name*, and `#ifdef int` has to parse even though `#define int …` is ill-formed.
+///
+/// Requiring an identifier made `#ifdef` on a keyword a malformed directive (`Directive::Other`), whose guard is then
+/// unknown — the shape MSVC's `xkeycheck.h` is written in, and the reason a dead `#if defined(int)` branch could be
+/// read as one nobody can decide.
 fn first_identifier(tokens: &[Token]) -> Option<Box<str>> {
     tokens
         .iter()
         .find(|token| !is_trivia(token.kind))
-        .filter(|token| token.is_identifier())
+        .filter(|token| token.is_identifier() || cpp_parser::is_keyword(token.kind))
         .map(|token| token.text.as_str().into())
 }
 

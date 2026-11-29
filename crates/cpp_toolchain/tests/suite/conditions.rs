@@ -161,3 +161,37 @@ fn a_probe_answer_decides_the_branch() {
     assert!(text.contains("taken"), "{text}");
     assert!(!text.contains("skipped"), "{text}");
 }
+
+/// **`defined(int)` is a parsed condition, and it is false.** The operand of `defined` is a *name*, and a keyword is
+/// one: requiring an identifier made MSVC`s `xkeycheck.h` — `#if defined(int)` / `#define int EMIT WARNING C4005` —
+/// an unparsable condition, whose region is then `Unknown` and whose branch is taken. The rendering of every file that
+/// included `<format>` cooked `int` into `EMIT WARNING C4005`.
+#[test]
+fn defined_of_a_keyword_parses_and_is_false() {
+    use cpp_toolchain::condition::{ConditionExpr, NoMacros, Value, eval, parse_condition};
+
+    let (tokens, _) = cpp_parser::lex("defined(int)", &cpp_parser::LexerConfig::default());
+    let tokens = cpp_toolchain::directive::to_tokens("defined(int)", &tokens);
+    let expression = parse_condition(&tokens).expect("a keyword is a name for `defined`");
+    assert!(
+        matches!(&expression, ConditionExpr::Defined(name) if name.as_ref() == "int"),
+        "{expression:?}"
+    );
+    assert_eq!(eval(&expression, &NoMacros), Value::Known(0));
+}
+
+/// **`#ifdef int` is a well-formed directive with a name**, not `Directive::Other` — the same rule one spelling along.
+#[test]
+fn ifdef_accepts_a_keyword_name() {
+    use cpp_toolchain::directive::{Directive, scan_directives};
+
+    let (tokens, _) = cpp_parser::lex("#ifdef int\n#endif\n", &cpp_parser::LexerConfig::default());
+    let directives = scan_directives("#ifdef int\n#endif\n", &tokens);
+    assert!(
+        directives.iter().any(|spanned| matches!(
+            &spanned.directive,
+            Directive::Ifdef { name, .. } if name.as_ref() == "int"
+        )),
+        "{directives:?}"
+    );
+}

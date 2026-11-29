@@ -62,6 +62,30 @@ pub fn is_a_builtin_operator(name: &str) -> bool {
     )
 }
 
+/// **Is this spelling a keyword?** — the lexer's own answer, for a caller that holds a name as text.
+///
+/// `#define int …` is ill-formed, and MSVC`s `xkeycheck.h` writes exactly that inside `#if defined(int)` to diagnose
+/// the mistake; the name arrives as text there, so the answer has to exist without a token.
+pub fn a_keyword_name(name: &str) -> bool {
+    let (tokens, errors) = cpp_parser::lex(name, &cpp_parser::LexerConfig::default());
+    if !errors.is_empty() {
+        return false;
+    }
+    let mut significant = tokens.iter().filter(|token| {
+        !matches!(
+            token.kind,
+            CppTokenKind::Whitespace
+                | CppTokenKind::Newline
+                | CppTokenKind::LineComment
+                | CppTokenKind::BlockComment
+        )
+    });
+    match (significant.next(), significant.next()) {
+        (Some(token), None) => cpp_parser::is_keyword(token.kind),
+        _ => false,
+    }
+}
+
 /// The value of a conditional expression, or the reason there is not one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Value {
@@ -456,6 +480,9 @@ pub fn eval(expr: &ConditionExpr, macros: &impl MacroValues) -> Value {
         ConditionExpr::Number(value) => Value::Known(*value),
         // `defined` asks one question — is the name a macro — and the two ways of being a macro answer it
         // the same way. `Unanswered` is not `false`: see [`Lookup`].
+        // **A keyword can never be a macro name**, so `defined(int)` is false wherever it is asked — see
+        // [`a_keyword_name`]: no valid program defines one, and MSVC`s own header depends on the answer being false.
+        ConditionExpr::Defined(name) if a_keyword_name(name) => Value::Known(0),
         ConditionExpr::Defined(name) => match macros.lookup(name).is_defined() {
             Some(defined) => Value::Known(i128::from(defined)),
             None => Value::Unknown,
@@ -1101,7 +1128,7 @@ impl<'a> Parser<'a> {
         let Some(token) = self.peek() else {
             return Err(EvalError::ExpectedDefinedName);
         };
-        if !token.is_identifier() {
+        if !token.is_identifier() && !cpp_parser::is_keyword(token.kind) {
             return Err(EvalError::ExpectedDefinedName);
         }
         let name = self.bump().expect("checked").text.clone();

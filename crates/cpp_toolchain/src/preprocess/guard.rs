@@ -314,6 +314,13 @@ fn is_defined(name: Option<&str>, macros: &impl MacroValues) -> Option<bool> {
             return Some(true);
         }
 
+        // **A keyword can never be a macro name**, so `#ifdef int` / `#ifndef int` are false wherever they are asked —
+        // see [`preprocess::condition::a_keyword_name`]. MSVC`s `xkeycheck.h` asks exactly that to diagnose a keyword
+        // macroized by the user; answering `None` (an incomplete environment) took the branch.
+        if preprocess::condition::a_keyword_name(name) {
+            return Some(false);
+        }
+
         macros.lookup(name).is_defined()
     })
 }

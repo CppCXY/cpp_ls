@@ -80,3 +80,28 @@ fn c_still_expands_a_macro_named_bool() {
         "`#define bool _Bool` is legal C and must be expanded: {rendered:?}"
     );
 }
+
+/// **A dead `#if defined(int)` branch does not reach the rendering** — the shape MSVC`s `xkeycheck.h` is written in, and
+/// the one that took the language server down. The branch is decided by the **condition** (`defined(int)` is false, a
+/// keyword cannot be a macro name); `KeywordsAreNotMacros` is the second line of defence, not the first.
+#[test]
+fn a_dead_branch_that_defines_a_keyword_does_not_reach_the_rendering() {
+    let rendered = rendering_of(
+        &[
+            (
+                "/p/xkey.h",
+                "#if defined(int)\n#define int EMIT WARNING C4005\n#error keyword macroized\n#endif\n",
+            ),
+            ("/p/a.cpp", "#include \"xkey.h\"\nint value = 1;\n"),
+        ],
+        "/p/a.cpp",
+    );
+    assert!(
+        rendered.contains("int value = 1"),
+        "the keyword must survive the cook: {rendered:?}"
+    );
+    assert!(
+        !rendered.contains("EMIT WARNING"),
+        "no replacement list of a keyword may reach the rendering: {rendered:?}"
+    );
+}
