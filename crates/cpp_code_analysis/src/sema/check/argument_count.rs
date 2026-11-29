@@ -591,9 +591,19 @@ fn judge_a_member_call(
     // code; an inherited one still takes the old path, so no call is judged differently — only cheaper when the class
     // in front of it is the one that declares the name.
     let mut members: Vec<Callee> = Vec::new();
+    // **A using-declaration makes the own path incomplete.** `using HidingBase::value;` is a fact of kind `Other`
+    // under this name, and its whole point is that the base's declarations of the name are callable here too: the
+    // own-members path below answered with the derived `value()` alone and reported `hiding.value(1)` as "takes 0
+    // argument(s)" — about the corpus fixture `variadic_inheritance.cpp`, which compiles. So a re-exposed name takes
+    // the full list, which walks the bases.
+    let mut re_exposed = false;
     if let Known::Yes(own) = context.model.own_members_of(&class) {
         for (_, fact) in &own {
             if fact.name != access.member {
+                continue;
+            }
+            if fact.kind == DeclKind::Other {
+                re_exposed = true;
                 continue;
             }
             let Some(parameters) = fact.parameter_list() else {
@@ -604,7 +614,7 @@ fn judge_a_member_call(
             }
         }
     }
-    if members.is_empty() {
+    if members.is_empty() || re_exposed {
         let Known::Yes(list) = context.model.members_of(&class) else {
             return;
         };

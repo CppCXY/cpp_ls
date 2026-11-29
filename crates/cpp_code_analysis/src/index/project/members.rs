@@ -1367,6 +1367,14 @@ pub(crate) fn members_of_inner(
     hidden.extend(recorded_names(&own));
     list.members.extend(own);
 
+    // **The names a using-declaration writes**, which are not names that hide — see the `retain` in the base walk.
+    let re_exposed: HashSet<String> = list
+        .members
+        .iter()
+        .filter(|member| member.fact.kind == crate::DeclKind::Other)
+        .map(|member| member.fact.name.to_string())
+        .collect();
+
     // Then outward, one level of bases at a time — which is the order C++ hides in: a base's member is hidden by
     // a same-named member of anything nearer, so a level that has already contributed a name removes it from
     // every level below.
@@ -1566,7 +1574,16 @@ pub(crate) fn members_of_inner(
             }
         }
 
-        found.retain(|member| !hidden.contains(member.fact.name.as_str()));
+        // **A using-declaration re-exposes a base's names; it does not hide them.** `using HidingBase::value;` is a
+        // member fact of kind `Other` in this class, and taking it for a declaration that hides the base's
+        // `value(int)` left the list with the derived `value()` alone — measured on the corpus fixture
+        // `variadic_inheritance.cpp`, where `hiding.value(1)` was reported as "takes 0 argument(s)" about a program
+        // that compiles. The name a using-declaration writes is therefore **not** a name that hides: what it brings
+        // in is exactly the base's declarations, and they are the ones the list is missing.
+        found.retain(|member| {
+            !hidden.contains(member.fact.name.as_str())
+                || re_exposed.contains(member.fact.name.as_str())
+        });
         found.sort_by(|one, other| one.fact.name.cmp(&other.fact.name));
         mark_ambiguity(&mut found);
         hidden.extend(recorded_names(&found));

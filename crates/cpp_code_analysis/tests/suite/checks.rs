@@ -1708,6 +1708,35 @@ void f() {
         codes_of(source)
     );
 }
+/// **A `using`-declaration makes the base's overloads callable here.** `derived.f(1)` is `Base::f(int)` and
+/// `derived.f()` is the derived one: `using Base::f;` is exactly what puts the two in one overload set, so the call is
+/// not "0 arguments for a member that takes none". Measured on the corpus fixture `variadic_inheritance.cpp`, whose
+/// `HidingDerived` is written this way — the call `hiding.value(1)` was reported against a program that compiles.
+#[test]
+fn a_using_declaration_makes_the_base_overloads_callable() {
+    let source = "\
+struct Base {
+    int f(int value);
+};
+struct Derived : Base {
+    int f();
+    using Base::f;
+};
+int use(Derived derived) {
+    return derived.f(1);
+}
+";
+    assert_eq!(codes_of(source), [], "`f(1)` is `Base::f(int)`");
+
+    // **And a call that fits neither is still reported.** The rule is that the base's set is callable, not that
+    // arity stopped being judged: two arguments fit neither `f()` nor `f(int)`.
+    let neither = source.replace("derived.f(1)", "derived.f(1, 2)");
+    assert_eq!(
+        codes_of(&neither),
+        [DiagnosticCode::ArgumentCount],
+        "two arguments fit neither declaration"
+    );
+}
 
 /// **A template parameter is not a missing include** — reported from an editor with a screenshot.
 ///
