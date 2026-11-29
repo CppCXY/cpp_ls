@@ -2690,3 +2690,23 @@ fn an_out_of_class_definition_is_nested_in_its_class() {
         "and the definition's function scope is a child of it: {rendered}"
     );
 }
+
+/// **A pack expansion of a using-declaration does not end the scope it is written in.**
+///
+/// The report: every parameter and local written below `using Bases::id...;` had no hover — `variadic_inheritance.cpp`
+/// from its `Combined` struct to the end of the file, and `tuple_variant.cpp`'s last function. The parse failed at the
+/// `...` and recovery took the class body with it, so the scope tree below the `using` had no bindings at all: the
+/// file parsed, nothing was reported, and every name after it was dead. See `cpp_parser/tests/suite/using_pack.rs` for
+/// the parser's own half of the regression.
+#[test]
+fn a_using_pack_expansion_keeps_the_bindings_below_it() {
+    let table = scopes(
+        "template <class... Bases>\nstruct Combined : Bases... {\n    using Bases::id...;\n};\n\nint probe(int from) {\n    int value = from;\n    return value;\n}\n",
+    );
+
+    assert!(
+        shape(&table).contains("Fn{from,value}"),
+        "the function's parameter and local are bound: {}",
+        shape(&table)
+    );
+}

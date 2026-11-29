@@ -14,6 +14,9 @@ mod ascend;
 #[path = "suite/nesting.rs"]
 mod nesting;
 
+#[path = "suite/using_pack.rs"]
+mod using_pack;
+
 #[path = "suite/ast.rs"]
 mod ast;
 #[path = "suite/c_language.rs"]

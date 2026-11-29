@@ -5744,6 +5744,19 @@ pub fn parse_using_declaration(p: &mut CppParser) -> ParseResult {
         rest.complete(p);
         name.complete(p);
 
+        // **A pack expansion of a using-declaration** — `using Bases::id...;` — has exactly one token between its
+        // name and the `;`, and this branch is where that shape arrives: the name is `Identifier :: …`, so the
+        // window at the top of the branch matched before the `...` could be seen. Without this, the read failed at
+        // the `...`, and the class body the declaration stood in lost **everything after it**: measured on
+        // `struct Combined : Bases... { using Bases::id...; }`, every function written below had no parameter or
+        // local bindings at all — a hover on any of them answered nothing, from the `using` to the end of the file.
+        // The token after the `...` is the whole test, as it is in the branch further down.
+        let a_pack_expansion = p.current_token() == CppTokenKind::Ellipsis
+            && p.peek_next_token() == CppTokenKind::Semicolon;
+        if a_pack_expansion {
+            p.bump();
+        }
+
         if let Err(err) = expect_semicolon(p) {
             p.close_marks_above(base);
             return Err(err);
