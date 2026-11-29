@@ -1279,24 +1279,20 @@ fn members_of_a_type(
             continue;
         }
 
-        // **A name more than one base declares is completed qualified.** `combined.` offered `id` once, and the bare
-        // spelling is ambiguous without a `using` for it — the C++ that names one of them is `combined.First::id`.
-        // The label carries the qualifier because that is what gets inserted; the **filter** is the bare name, so a
-        // reader who has typed `i` still matches. The bare item stays: a class that re-exposes the name makes it
-        // valid, and this rule adds the choice rather than taking it away.
-        let kind = item.kind;
-        let detail = item.detail.clone();
-        // **The base itself, for a client that filters on the label.** `First::id` is what a reader wants, but a
-        // client that compares the **label** against what was typed cannot match it against `i` — the qualified
-        // item carries a `filter`, and not every client reads one. `First` can be matched, and it inserts `First::`:
-        // the completion after `::` then lists that base's members (`combined.First::id`), the two-step path a reader
-        // typing `f` expects.
+        // **The base itself, and only the base.** `combined.` offers the base's name and inserts `First::`; the
+        // completion after `::` then lists that base's members (`combined.First::id`). The qualified members used to
+        // be offered here as well (`First::id`, `Second::id`, …) and were removed: a member list that also spells
+        // every qualified form is a list twice as long for one keystroke's saving, and the two-step path is the one
+        // that keeps working however many bases there are.
+        //
+        // The label carries the `::` it inserts, which is also what tells it apart from an **inherited constructor**
+        // of the same name — `First` (the constructor) and `First::` (the base) used to read the same.
         if let Some(bases) = declared_by.get(member.fact.name.as_str())
             && bases.len() >= 2
         {
             for base in bases {
-                // **The base's own name, for the same reason the qualified member uses it**: a nested-name-specifier
-                // after the dot is relative to the object's class, so `combined.First::` is what compiles.
+                // **The base's own name**: a nested-name-specifier after the dot is relative to the object's class,
+                // so `combined.First::` is what compiles and `combined.corpus::variadic_inheritance::First::` is not.
                 let base = base.rsplit("::").next().unwrap_or(base);
                 if !offered_bases.insert(base.to_string()) {
                     continue;
@@ -1313,48 +1309,18 @@ fn members_of_a_type(
                     },
                     matched,
                     item: CompletionItem {
-                        label: base.to_string(),
+                        label: format!("{base}::"),
                         kind: ItemKind::Class,
                         insert: format!("{base}::"),
                         snippet: false,
-                        detail: Some(format!("base class — `{base}::` then the member")),
+                        detail: Some(format!("base class of {class} — then its members")),
                         identity: None,
-                        filter: None,
+                        filter: Some(base.to_string()),
                         fact: None,
                         replace,
                         inclusion: None,
                         additional_edits: Vec::new(),
                     },
-                });
-            }
-        }
-        if let Some(bases) = declared_by.get(member.fact.name.as_str())
-            && bases.len() >= 2
-        {
-            for base in bases {
-                let mut qualified = CompletionItem::declared(&member.fact, &member.file);
-                qualified.kind = kind;
-                // **The spelling a reader can write here is the base's own name, not its qualified scope.**
-                // `declared_in` is `corpus::variadic_inheritance::First`, and after `combined.` a
-                // nested-name-specifier is relative to the object's class: `combined.First::id` compiles and
-                // `combined.corpus::variadic_inheritance::First::id` does not.
-                let base = base.rsplit("::").next().unwrap_or(base);
-                qualified.label = format!("{base}::{}", member.fact.name);
-                qualified.insert = qualified.label.clone();
-                qualified.filter = Some(member.fact.name.to_string());
-                qualified.replace = replace;
-                qualified.detail = Some(match &detail {
-                    Some(detail) => format!("{detail}  (qualified from {base})"),
-                    None => format!("qualified from {base}"),
-                });
-                let matched = matching::quality(&member.fact.name, &prefix);
-                if matched == matching::NONE {
-                    continue;
-                }
-                scored.push(Scored {
-                    score: member_score(member, &class),
-                    matched,
-                    item: qualified,
                 });
             }
         }
@@ -1365,7 +1331,6 @@ fn members_of_a_type(
             item,
         });
     }
-
     let (items, truncated) = ordered(scored, budget);
     let offered = items.len();
 
@@ -1516,6 +1481,61 @@ const THE_VIEWS_ADAPTORS: &[(&str, bool, &str)] = &[
     ("iota", true, "a sequence of increasing values"),
 ];
 
+/// **The scope a written `::`-qualifier names, resolved where the cursor is.**
+///
+/// `combined.First::` writes the base's own name, and inside `namespace corpus::variadic_inheritance` the index files
+/// that class under its qualified name: asking for `First` answered **zero** members while the base's `id` is
+/// declared right there. The enclosing namespaces are the scopes C++ looks in, innermost first; a spelling that
+/// resolves nowhere is returned unchanged, so the caller answers what the written name says.
+fn a_scope_resolved_in_the_enclosing_namespaces(
+    index: &ProjectIndex,
+    scopes: &ScopeTree,
+    offset: usize,
+    path: &Path,
+    written: &str,
+) -> String {
+    if !index.declarations_in(written, path).is_empty() {
+        return written.to_string();
+    }
+    let mut enclosing: Vec<String> = Vec::new();
+    if let Some(scope) = scopes.scope_at(offset) {
+        for one in scopes.scope_chain(scope) {
+            if let Some(prefix) = scopes.qualification_prefix_of(one)
+                && !prefix.is_empty()
+                && !enclosing.iter().any(|seen| seen == &prefix)
+            {
+                enclosing.push(prefix.to_string());
+            }
+        }
+    }
+    for prefix in enclosing {
+        let candidate = format!("{prefix}::{written}");
+        if !index.declarations_in(&candidate, path).is_empty() {
+            return candidate;
+        }
+    }
+    // **A name the index knows, wherever it is filed.** `using namespace probe;` makes `First` writable in this
+    // file, and the class is filed under `probe` — the enclosing scopes of a cursor outside the namespace name none
+    // of that. The declaration's own scope is the answer, which is the same over-approximation a base clause uses
+    // when it walks every class a spelling could mean.
+    for (_, fact) in index.every_fact_named(written) {
+        if fact.kind != DeclKind::Type {
+            continue;
+        }
+        let Some(scope) = fact.scope.as_deref() else {
+            continue;
+        };
+        if scope.is_empty() {
+            continue;
+        }
+        let candidate = format!("{scope}::{written}");
+        if !index.declarations_in(&candidate, path).is_empty() {
+            return candidate;
+        }
+    }
+    written.to_string()
+}
+
 fn names(
     index: &ProjectIndex,
     scopes: &ScopeTree,
@@ -1551,12 +1571,23 @@ fn names(
     let listed = if let Some(listed) = listed_by_the_caller {
         listed
     } else if inside_a_scope {
+        // **The written scope resolved where the cursor is.** `combined.First::` writes `First`, and in a namespace
+        // the index files the class as `corpus::variadic_inheritance::First` — asking for the written spelling
+        // answered **zero** members for a base whose `id` is declared right there. The enclosing namespaces are the
+        // scopes C++ looks in, innermost first.
+        let resolved = a_scope_resolved_in_the_enclosing_namespaces(
+            index,
+            scopes,
+            offset,
+            path,
+            &position.scope,
+        );
         Known::Yes(index::project::NameCompletions {
-            scope: position.scope.clone(),
+            scope: resolved.clone(),
             prefix: position.written.clone(),
             name_range: position.range,
             names: index
-                .declarations_in(&position.scope, path)
+                .declarations_in(&resolved, path)
                 .into_iter()
                 .map(|declaration| OfferedName {
                     fact: declaration.fact.clone(),

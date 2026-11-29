@@ -3871,7 +3871,7 @@ fn a_doc_link_completes_the_word_it_is_typing() {
 /// resolution already understands). The item's **label** is what will be inserted and its **filter** is the bare name,
 /// so a reader who has typed `i` still matches.
 #[test]
-fn a_name_two_bases_declare_is_offered_qualified() {
+fn a_name_two_bases_declare_offers_the_bases() {
     let source = "\
 struct First { int id(); };
 struct Second { int id(); };
@@ -3901,26 +3901,32 @@ void f() {
 
     let labels: Vec<&str> = items.iter().map(|item| item.label.as_str()).collect();
     assert!(labels.contains(&"id"), "the bare name stays: {labels:?}");
+    // **The base, and not the qualified member.** `First::` inserts the qualifier and the completion after `::` lists
+    // that base's members; offering `First::id` as well doubled the list for a keystroke's saving, so it is gone.
     assert!(
-        labels.contains(&"First::id"),
-        "the qualified spelling one base names: {labels:?}"
+        labels.contains(&"First::"),
+        "the base is offered, with the `::` it inserts: {labels:?}"
     );
     assert!(
-        labels.contains(&"Second::id"),
-        "and the other base's: {labels:?}"
+        labels.contains(&"Second::"),
+        "and the other base: {labels:?}"
+    );
+    assert!(
+        !labels.iter().any(|label| label.contains("::id")),
+        "no qualified member beside the base: {labels:?}"
     );
     let qualified = items
         .iter()
-        .find(|item| item.label == "First::id")
-        .expect("`First::id` is offered");
+        .find(|item| item.label == "First::")
+        .expect("`First::` is offered");
     assert_eq!(
-        qualified.insert, "First::id",
-        "accepting it writes the qualifier"
+        qualified.insert, "First::",
+        "accepting it writes the qualifier, so the next completion is the member"
     );
     assert_eq!(
         qualified.filter.as_deref(),
-        Some("id"),
-        "the client compares what is typed against the bare name"
+        Some("First"),
+        "the client compares what is typed against the base's name"
     );
 }
 
@@ -3929,7 +3935,7 @@ void f() {
 /// base's qualified `id`, the shape `variadic_inheritance.cpp` is written in. Measured before: the list offered one
 /// `id` and no base at all, because the pack's head is a template parameter and the walk drops such a clause.
 #[test]
-fn a_pack_expanded_base_list_offers_each_bases_member() {
+fn a_pack_expanded_base_list_offers_the_bases() {
     let source = "\
 struct First { int id(); };
 struct Second { int id(); };
@@ -3966,10 +3972,10 @@ void f() {
         .map(|item| item.label)
         .collect();
 
-    for wanted in ["First::id", "Second::id", "Third::id"] {
+    for wanted in ["First::", "Second::", "Third::"] {
         assert!(
             labels.iter().any(|label| label == wanted),
-            "`{wanted}` is offered: {labels:?}"
+            "`{wanted}` is offered — the base, with the `::` it inserts: {labels:?}"
         );
     }
     assert!(
@@ -3977,32 +3983,47 @@ void f() {
         "the bare name stays: {labels:?}"
     );
     assert!(
-        !labels.iter().any(|label| label == "Combined::id"),
+        !labels.iter().any(|label| label == "Combined::"),
         "the `using`-declaration own name is not a base: {labels:?}"
     );
+    assert!(
+        !labels.iter().any(|label| label.contains("::id")),
+        "no qualified member beside the base: {labels:?}"
+    );
 
-    // **The base itself, for a client that filters on the label.** `First::id` carries its `filter`, and a client
-    // that compares labels against the typed prefix cannot match it; `First` can be matched and inserts `First::`, and
-    // the completion after `::` lists that base's members.
-    for base in ["First", "Second", "Third"] {
-        let item = session
-            .completions(
-                &view,
-                cpp_code_analysis::file::coordinates::FileOffset::new(at),
-            )
-            .items
-            .into_iter()
-            .find(|item| item.label == base)
-            .unwrap_or_else(|| panic!("`{base}` is offered as a base: {labels:?}"));
-        assert_eq!(
-            item.insert,
-            format!("{base}::"),
-            "accepting it writes the qualifier, so the next completion is the member"
-        );
-    }
+    // **The step after the base is the member**: `First::` inserts the qualifier, and the completion after `::`
+    // lists what that base declares — the same two-step path `combined.First::id` takes.
+    let after_qualifier = source.find("combined.").expect("the fixture") + "combined.".len();
+    let with_qualifier = format!(
+        "{}First::{}",
+        &source[..after_qualifier],
+        &source[after_qualifier..]
+    );
+    let memory = MemoryFiles::new().with_file("/p/a.cpp", with_qualifier.clone());
+    let providers = SessionFiles::new(OpenDocuments::new(), memory);
+    let mut qualified = Session::with_config(
+        "/p",
+        providers,
+        WatchFilter::new("/p"),
+        CompilerConfig::default(),
+    );
+    qualified.add_project_files([std::path::PathBuf::from("/p/a.cpp")]);
+    let at = after_qualifier + "First::".len();
+    let view = cooked_view(&mut qualified, "/p/a.cpp");
+    let labels: Vec<String> = qualified
+        .completions(
+            &view,
+            cpp_code_analysis::file::coordinates::FileOffset::new(at),
+        )
+        .items
+        .into_iter()
+        .map(|item| item.label)
+        .collect();
+    assert!(
+        labels.iter().any(|label| label == "id"),
+        "the base's member is offered after `::`: {labels:?}"
+    );
 }
-
-/// **A member completion after a `.` in a file that includes a header** — the cooking inlines the header, so the
 /// rendering's offsets are not the file's; the cursor after the dot must still map to the dot.
 #[test]
 fn a_member_completion_in_a_file_that_includes_a_header() {
@@ -4056,7 +4077,48 @@ void f() {
         .map(|item| item.label)
         .collect();
     assert!(
-        labels.iter().any(|label| label == "First::id"),
-        "the member list answers: {labels:?}"
+        labels.iter().any(|label| label == "First::"),
+        "the instantiation's base is offered, not the bare template's members: {labels:?}"
+    );
+    assert!(
+        labels.iter().any(|label| label == "id"),
+        "and the members it re-exposes: {labels:?}"
+    );
+
+    // **The step after the base is the base's own member**, and the qualifier is written the way a reader writes it
+    // — `First`, not `probe::First`. The class is declared in `namespace probe`, so the scope has to be resolved
+    // there: measured before this, `combined.First::` answered **zero** members while `id` is declared in the class.
+    let with_qualifier = source.replace("combined.\n", "combined.First::\n");
+    let at = with_qualifier
+        .find("combined.First::")
+        .expect("the fixture")
+        + "combined.First::".len();
+    let memory = MemoryFiles::new()
+        .with_file("/p/a.cpp", with_qualifier)
+        .with_file("/p/b.h", header);
+    let providers = SessionFiles::new(OpenDocuments::new(), memory);
+    let mut session = Session::with_config(
+        "/p",
+        providers,
+        WatchFilter::new("/p"),
+        CompilerConfig::default(),
+    );
+    session.add_project_files([
+        std::path::PathBuf::from("/p/a.cpp"),
+        std::path::PathBuf::from("/p/b.h"),
+    ]);
+    let view = cooked_view(&mut session, "/p/a.cpp");
+    let labels: Vec<String> = session
+        .completions(
+            &view,
+            cpp_code_analysis::file::coordinates::FileOffset::new(at),
+        )
+        .items
+        .into_iter()
+        .map(|item| item.label)
+        .collect();
+    assert!(
+        labels.iter().any(|label| label == "id"),
+        "the base's member is offered after `::`: {labels:?}"
     );
 }
