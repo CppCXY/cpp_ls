@@ -387,6 +387,263 @@ pub(crate) fn the_element_a_lambda_parameter_receives(
     auto_substituted(written, &element, true)
 }
 
+/// **The type an `if constexpr` narrows a generic lambda's parameter to.**
+///
+/// ```cpp
+/// std::visit([](auto const& value) {
+///     using T = std::decay_t<decltype(value)>;
+///     if constexpr (std::is_same_v<T, Circle>) { return value.radius; }   // `value` is a `Circle`
+///     else { return value.width; }                                        // …and here it is the other one
+/// }, shape);
+/// ```
+///
+/// `value` is the placeholder, and the condition names the alternative: `T` is `std::decay_t<decltype(value)>`, so
+/// `std::is_same_v<T, Circle>` holds exactly when the lambda was instantiated with `Circle`, and inside that branch the
+/// parameter **is** `Circle`. Inside the `else` it is one of the variant's other alternatives — answered only when
+/// exactly one remains, which is the conservatism this layer keeps everywhere: a three-alternative variant's `else`
+/// stays unknown rather than picking one.
+///
+/// `None` for every position that is not such a use, and for every condition this rule cannot read — a different
+/// trait, a condition naming two candidates, an alias whose target does not mention the parameter.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn a_narrowed_generic_parameter(
+    index: &ProjectIndex,
+    declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
+    scopes: &ScopeTree,
+    root: &cpp_parser::CppSyntaxNode,
+    path: &Path,
+    object: &cpp_parser::CppSyntaxNode,
+    depth: usize,
+) -> Option<(Type, PathBuf)> {
+    use cpp_parser::{CppAstNode, CppIfStat, CppLambdaExpr};
+
+    if depth > MAX_TYPE_DEPTH {
+        return None;
+    }
+
+    // **The object is a name, and that name is a lambda's placeholder parameter.** Anything else — a member of a
+    // generic parameter (`value.radius`'s inner object is `value`), a local, a captured variable — is not this rule's.
+    let at = usize::from(object.text_range().end()).saturating_sub(1);
+    let Known::Yes(binding) = sema::resolve::definition_at(scopes, root, at) else {
+        return None;
+    };
+    if binding.kind != BindingKind::Variable {
+        return None;
+    }
+    let parameter_name = binding.name.identifier_text()?.to_string();
+    let token = cpp_parser::token_at(root, binding.name_range.start_offset)?;
+    let lambda = token.parent_ancestors().find_map(CppLambdaExpr::cast)?;
+    let mut is_placeholder = false;
+    for parameter in lambda.get_params()?.get_params() {
+        let range = parameter.syntax().text_range();
+        if usize::from(range.start()) <= binding.name_range.start_offset
+            && binding.name_range.start_offset < usize::from(range.end())
+        {
+            is_placeholder = parameter.is_auto();
+            break;
+        }
+    }
+    if !is_placeholder {
+        return None;
+    }
+
+    // **The alias the condition names.** `using T = std::decay_t<decltype(value)>;` is the spelling the body writes,
+    // and the `decltype` in its target is what ties it to *this* parameter — a second generic lambda's alias does not
+    // mention this name.
+    let body = lambda.get_body()?;
+    let aliases: Vec<String> = body
+        .syntax()
+        .descendants()
+        // **An alias is a `UsingDecl`, not a `Declaration`** — `using T = std::decay_t<decltype(value)>;` is the
+        // grammar's using-alias form, and a filter on `Declaration` alone found nothing.
+        .filter(|node| {
+            matches!(
+                CppSyntaxKind::from(node.kind()),
+                CppSyntaxKind::Declaration | CppSyntaxKind::UsingDecl
+            )
+        })
+        .filter_map(|node| an_alias_bound_to(node.text().to_string().as_str(), &parameter_name))
+        .collect();
+    if aliases.is_empty() {
+        return None;
+    }
+
+    let object_at = cpp_parser::source_range(object.text_range()).start_offset;
+    for condition in cpp_parser::typed_ancestors::<CppIfStat>(object) {
+        if !condition.is_constexpr() {
+            continue;
+        }
+        let Some(inner) = condition
+            .get_condition()
+            .and_then(|condition| condition.get_expr())
+        else {
+            continue;
+        };
+        let written = inner.syntax().text().to_string();
+        let Some((one, two)) = the_two_arguments_of_is_same_v(&written) else {
+            continue;
+        };
+        let names_the_parameter = |argument: &str| {
+            let trimmed = argument.trim();
+            aliases.iter().any(|alias| alias == trimmed)
+                || trimmed == format!("decltype({parameter_name})")
+                || trimmed == format!("std::decay_t<decltype({parameter_name})>")
+        };
+        let alternative = match (names_the_parameter(&one), names_the_parameter(&two)) {
+            (true, false) => two,
+            (false, true) => one,
+            _ => continue,
+        };
+        let in_the_else = condition.get_else_branch().is_some_and(|else_branch| {
+            object_at > cpp_parser::source_range(else_branch.get_range()).start_offset
+        });
+        if !in_the_else {
+            return Some((parse_type_spelling(alternative.trim()), path.to_path_buf()));
+        }
+        // The `else` is every *other* alternative of the variant the lambda is handed, and one answer is safe.
+        let alternatives =
+            the_alternatives_a_visit_hands(index, declaring, scopes, root, path, &lambda, depth)?;
+        let remaining: Vec<String> = alternatives
+            .into_iter()
+            .filter(|candidate| !the_same_type_name(candidate, alternative.trim()))
+            .collect();
+        return match remaining.as_slice() {
+            [only] => Some((parse_type_spelling(only), path.to_path_buf())),
+            _ => None,
+        };
+    }
+    None
+}
+
+/// **The alias a declaration binds to `decltype(parameter)`** — `using T = std::decay_t<decltype(value)>;` is `T`.
+///
+/// Only the `using NAME = …` shape, and only when the target mentions *this* parameter: the same header has
+/// `decltype(value)` for its own lambdas, and an alias whose target names another name is not this parameter's.
+fn an_alias_bound_to(declaration: &str, parameter: &str) -> Option<String> {
+    let text = declaration.trim();
+    let rest = text.strip_prefix("using ")?;
+    let (name, target) = rest.split_once('=')?;
+    let name = name.trim();
+    if name.is_empty()
+        || !name
+            .chars()
+            .all(|character| character.is_alphanumeric() || character == '_')
+    {
+        return None;
+    }
+    let mentions = target.contains(&format!("decltype({parameter})"));
+    mentions.then(|| name.to_string())
+}
+
+/// **The two arguments of a `std::is_same_v<A, B>` condition**, with the namespace and the spaces taken off.
+fn the_two_arguments_of_is_same_v(written: &str) -> Option<(String, String)> {
+    let compact: String = written
+        .chars()
+        .filter(|character| !character.is_whitespace())
+        .collect();
+    let inner = compact.split_once("is_same_v<")?.1;
+    let inner = inner
+        .strip_suffix('>')
+        .or_else(|| inner.trim_end().strip_suffix(')'))?;
+    let arguments = sema::builtins::split_arguments(inner);
+    match arguments.as_slice() {
+        [one, two] => Some((one.clone(), two.clone())),
+        _ => None,
+    }
+}
+
+/// **The alternatives of the `std::variant` the lambda is handed by `std::visit`.**
+///
+/// The lambda must be the **first** argument of a call whose callee ends with `visit` (the spelling the standard
+/// fixes, as the range table above reads its own), the variant may be an alias (`Shape` is
+/// `std::variant<Circle, Rect>`), and the class must actually be a variant — a project's own `visit` is not this.
+#[allow(clippy::too_many_arguments)]
+fn the_alternatives_a_visit_hands(
+    index: &ProjectIndex,
+    declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
+    scopes: &ScopeTree,
+    root: &cpp_parser::CppSyntaxNode,
+    path: &Path,
+    lambda: &cpp_parser::CppLambdaExpr,
+    depth: usize,
+) -> Option<Vec<String>> {
+    use cpp_parser::CppAstNode;
+
+    let call = lambda
+        .syntax()
+        .ancestors()
+        .skip(1)
+        .find(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::CallExpr)?;
+    let callee = call.children().next()?;
+    let callee_text = callee.text().to_string();
+    if !callee_text.trim().ends_with("visit") {
+        return None;
+    }
+    let arguments = sema::call_syntax::arguments_of(&call)?;
+    let lambda_at = arguments
+        .iter()
+        .position(|argument| argument.text_range() == lambda.syntax().text_range())?;
+    if lambda_at != 0 {
+        return None;
+    }
+    let variant = arguments.get(1)?;
+    let Known::Yes((type_of, _)) =
+        type_of_expression(index, declaring, scopes, root, path, variant, depth + 1)
+    else {
+        return None;
+    };
+    let written = type_of.to_string();
+    // **An alias is followed**, because `Shape` is what the use wrote and `std::variant<…>` is what it means. The
+    // target comes from the declaration's own `type_of`, **arguments included** — `resolve_aliases` answers the class
+    // name alone, which is right for a member lookup and loses exactly what this rule needs.
+    let mut resolved = written;
+    for _ in 0..4 {
+        let parsed = parse_type_spelling(&resolved);
+        let Some(name) = parsed.class_name() else {
+            break;
+        };
+        if name == "std::variant" || name == "variant" {
+            break;
+        }
+        let target = index
+            .files_declaring(name, path)
+            .into_iter()
+            .find(|declared| {
+                declared.fact.kind == DeclKind::Type && declared.fact.type_of.is_some()
+            })
+            .and_then(|declared| declared.fact.type_of.as_deref().map(str::to_string));
+        match target {
+            Some(target) if target != resolved => resolved = target,
+            _ => break,
+        }
+    }
+    let parsed = parse_type_spelling(&resolved);
+    let class = parsed.class_name()?;
+    if !(class == "std::variant" || class == "variant") {
+        return None;
+    }
+    let alternatives: Vec<String> = parsed
+        .arguments()
+        .iter()
+        .map(|one| one.to_string())
+        .collect();
+    (!alternatives.is_empty()).then_some(alternatives)
+}
+
+/// **Are these two spellings the same type, as far as a narrowing needs to know?** Compared by the last segment, so
+/// `std::Circle` and `Circle` are one type and two different classes named `Circle` are not distinguished — the
+/// conservative direction is to keep both, and a name this layer cannot qualify is the case that rule covers.
+fn the_same_type_name(one: &str, other: &str) -> bool {
+    let last = |written: &str| {
+        written
+            .rsplit("::")
+            .next()
+            .unwrap_or(written)
+            .trim()
+            .to_string()
+    };
+    last(one) == last(other)
+}
 /// **The two operands of `a | b`**, when the expression is one.
 ///
 /// The operator is a **token** between two nodes, so the two children are the operands — the same shape every

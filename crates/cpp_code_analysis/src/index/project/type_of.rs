@@ -1292,7 +1292,25 @@ pub(crate) fn type_of_expression_inner(
             depth + 1,
         ) {
             Known::Yes((inner_type, declared_in)) => (inner_type, declared_in),
-            Known::Unknown(reason) => return Known::Unknown(reason),
+            Known::Unknown(reason) => {
+                // **A generic lambda's parameter takes one alternative of the variant `std::visit` hands it**, and an
+                // `if constexpr (std::is_same_v<T, X>)` narrows which one. Asked only when the object has no type of
+                // its own, which is what a placeholder means — `[](auto const& value) { value.radius }` had no answer
+                // at all, and the hover said "The type of `value` is not known here". See
+                // [`a_narrowed_generic_parameter`].
+                match a_narrowed_generic_parameter(
+                    index,
+                    declaring,
+                    scopes,
+                    root,
+                    path,
+                    &inner.object,
+                    depth,
+                ) {
+                    Some(found) => found,
+                    None => return Known::Unknown(reason),
+                }
+            }
             // Not "no": a `Known::No` is this layer's answer for a name it cannot place at all, and the caller is
             // told which spelling it was — the same answer the `unreachable!` this replaces would have panicked on.
             Known::No => {

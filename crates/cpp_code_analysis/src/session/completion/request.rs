@@ -563,6 +563,34 @@ impl<F: FileProvider + Clone> Session<F> {
         }
     }
 
+    /// **The type an `if constexpr` narrows a generic lambda's parameter to** — for a member asked of it.
+    ///
+    /// `std::visit([](auto const& value) { if constexpr (std::is_same_v<T, Circle>) { value.radius } }, shape)` has no
+    /// type for `value` on its own (`auto`), and the question that *can* be answered is the one inside a branch: the
+    /// condition names the alternative. Its own entry point because the narrowing is a question about the **object
+    /// node** — the branch the cursor is in is a property of that node — and the name's type question never sees it.
+    /// See [`index::project::a_narrowed_generic_parameter`].
+    pub fn a_narrowed_generic_parameter(
+        &self,
+        view: &FileView,
+        object: &cpp_parser::CppSyntaxNode,
+    ) -> Option<ExpressionType> {
+        let (type_of, file) = index::project::a_narrowed_generic_parameter(
+            self.store.index(),
+            &mut |path| self.view(path),
+            &view.scopes,
+            &view.root,
+            &view.path,
+            object,
+            0,
+        )?;
+        Some(ExpressionType {
+            expression: object.text().to_string().trim().to_string(),
+            type_of: type_of.to_string(),
+            file,
+        })
+    }
+
     /// **The type of an expression the file's own text cannot type, taken from its rendering.**
     ///
     /// `ci_func(ci)->p` is the case, and it is Lua 5.5.0's `ldebug.c:101`: `ci_func` is a macro, so the object is a

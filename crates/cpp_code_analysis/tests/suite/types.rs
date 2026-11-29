@@ -1451,6 +1451,122 @@ void f() {
     );
 }
 
+/// **A generic lambda's parameter is narrowed by the `if constexpr` around it.** `std::visit` hands the lambda one
+/// alternative of the variant, and `is_same_v<T, Circle>` says which one the branch is instantiated for: `value` in
+/// the then-branch is a `Circle` and in the `else` it is the variant's other alternative. Measured before: both
+/// branches answered "the type of `value` is not known here".
+///
+/// The two classes' members have **different types** on purpose — `double radius` and `int width` — so an answer of
+/// the wrong branch would not resolve at all rather than pass with the same spelling.
+#[test]
+fn a_generic_lambda_parameter_is_narrowed_by_the_if_constexpr_around_it() {
+    let source = "\
+template <class... Ts>
+struct variant {};
+
+struct Circle {
+    double radius;
+};
+struct Rect {
+    int width;
+    int height;
+};
+
+using Shape = variant<Circle, Rect>;
+
+template <class Visitor, class V>
+double visit(Visitor visitor, V value);
+
+template <class T>
+struct decay {
+    using type = T;
+};
+template <class T>
+using decay_t = typename decay<T>::type;
+
+template <class A, class B>
+constexpr bool is_same_v = false;
+
+double area(Shape const& shape) {
+    return visit([](auto const& value) -> double {
+        using T = decay_t<decltype(value)>;
+        if constexpr (is_same_v<T, Circle>) {
+            return value.radius;
+        } else {
+            return value.width + value.height;
+        }
+    }, shape);
+}
+";
+    assert_eq!(
+        type_of_use(source, "radius").as_deref(),
+        Some("double"),
+        "the then-branch's `value` is a `Circle`"
+    );
+    assert_eq!(
+        type_of_use(source, "width").as_deref(),
+        Some("int"),
+        "the `else`'s `value` is the variant's other alternative, `Rect`"
+    );
+}
+
+/// **An `else` with more than one alternative stays unknown.** `is_same_v<T, Circle>` excludes one of three, and
+/// which of the other two it is depends on the instantiation — answering either would be a guess.
+#[test]
+fn an_else_with_several_alternatives_is_not_narrowed() {
+    let source = "\
+template <class... Ts>
+struct variant {};
+
+struct Circle {
+    double radius;
+};
+struct Rect {
+    int width;
+    int height;
+};
+struct Box {
+    int side;
+};
+
+using Shape = variant<Circle, Rect, Box>;
+
+template <class Visitor, class V>
+double visit(Visitor visitor, V value);
+
+template <class T>
+struct decay {
+    using type = T;
+};
+template <class T>
+using decay_t = typename decay<T>::type;
+
+template <class A, class B>
+constexpr bool is_same_v = false;
+
+double area(Shape const& shape) {
+    return visit([](auto const& value) -> double {
+        using T = decay_t<decltype(value)>;
+        if constexpr (is_same_v<T, Circle>) {
+            return value.radius;
+        } else {
+            return value.width + value.height;
+        }
+    }, shape);
+}
+";
+    assert_eq!(
+        type_of_use(source, "radius").as_deref(),
+        Some("double"),
+        "the then-branch still names one alternative"
+    );
+    assert_eq!(
+        type_of_use(source, "width"),
+        None,
+        "two alternatives remain in the `else`, so nothing may be picked"
+    );
+}
+
 /// **`reference` is `value_type&`, even when the alias chain hides that behind a rebind this layer cannot do.**
 ///
 /// libstdc++ writes `vector::reference` as `_Alloc_traits::reference`, and `_Alloc_traits` is

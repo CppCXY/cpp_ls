@@ -933,6 +933,11 @@ fn member_markdown(
         // way the **file** writes it — the expansion is a compiler's text, not the reader's.
         _ => session.the_type_of_an_expression_in_the_rendering(&view.path, &access.object),
     };
+    // **A generic lambda's parameter is narrowed by the `if constexpr` around it** — `std::visit([](auto const&
+    // value) { if constexpr (std::is_same_v<T, Circle>) { … value.radius … } }, shape)`. The parameter has no type of
+    // its own (`auto`), and the condition names the alternative; the session answers that question for this node.
+    let object_type =
+        object_type.or_else(|| session.a_narrowed_generic_parameter(view, &access.object));
     let Some(found) = object_type else {
         // **Saying "I do not know" is the answer.** A reader who sees this knows the popup is about a type the analysis
         // could not read, and the next thing to do — annotate the declaration, or read the header it comes from — is
