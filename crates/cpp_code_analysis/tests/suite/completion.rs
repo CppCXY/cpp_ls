@@ -4001,3 +4001,62 @@ void f() {
         );
     }
 }
+
+/// **A member completion after a `.` in a file that includes a header** — the cooking inlines the header, so the
+/// rendering's offsets are not the file's; the cursor after the dot must still map to the dot.
+#[test]
+fn a_member_completion_in_a_file_that_includes_a_header() {
+    // **The class is in a namespace, which is the case the first version of this rule got wrong.** The member query
+    // names the class **qualified** (`probe::Combined`) while the type is written bare (`Combined<...>`), and
+    // comparing the two whole names dropped the arguments — the answer was the template's four members, no base.
+    let header = "\
+namespace probe {
+struct First { int id() const; };
+struct Second { int id() const; };
+struct Third { int id() const; };
+template <class... Bases>
+struct Combined : Bases... {
+    using Bases::id...;
+};
+}
+";
+    let source = "\
+#include \"b.h\"
+using namespace probe;
+
+void f() {
+    Combined<First, Second, Third> combined;
+    combined.
+    Combined<First> single{1};
+}
+";
+    let memory = MemoryFiles::new()
+        .with_file("/p/a.cpp", source)
+        .with_file("/p/b.h", header);
+    let providers = SessionFiles::new(OpenDocuments::new(), memory);
+    let mut session = Session::with_config(
+        "/p",
+        providers,
+        WatchFilter::new("/p"),
+        CompilerConfig::default(),
+    );
+    session.add_project_files([
+        std::path::PathBuf::from("/p/a.cpp"),
+        std::path::PathBuf::from("/p/b.h"),
+    ]);
+    let at = source.find("combined.").expect("the fixture") + "combined.".len();
+    let view = cooked_view(&mut session, "/p/a.cpp");
+    let labels: Vec<String> = session
+        .completions(
+            &view,
+            cpp_code_analysis::file::coordinates::FileOffset::new(at),
+        )
+        .items
+        .into_iter()
+        .map(|item| item.label)
+        .collect();
+    assert!(
+        labels.iter().any(|label| label == "First::id"),
+        "the member list answers: {labels:?}"
+    );
+}

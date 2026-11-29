@@ -1136,14 +1136,22 @@ fn members_of_a_type(
     // contributes. Measured on the corpus fixture: `combined.` offered one `id` and no `First::id`, and the member
     // list for the instantiation answered 14 members against the bare template's 4.
     let class = match (written.class_name(), written.arguments()) {
-        (Some(named), arguments) if named == class && !arguments.is_empty() => format!(
-            "{class}<{}>",
-            arguments
-                .iter()
-                .map(|argument| argument.to_string())
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
+        // **The last segment decides whether the type is the class asked about.** `the_class_after_the_operator`
+        // answers a **qualified** spelling (`corpus::variadic_inheritance::Combined`) while the type was written bare
+        // (`Combined<First, Second, Third>`), and comparing the two whole names dropped the arguments: measured on
+        // `variadic_inheritance.cpp`, `combined.` answered four members of the *template* and no base at all.
+        (Some(named), arguments)
+            if named.rsplit("::").next() == class.rsplit("::").next() && !arguments.is_empty() =>
+        {
+            format!(
+                "{class}<{}>",
+                arguments
+                    .iter()
+                    .map(|argument| argument.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        }
         _ => class,
     };
 
@@ -1287,6 +1295,9 @@ fn members_of_a_type(
             && bases.len() >= 2
         {
             for base in bases {
+                // **The base's own name, for the same reason the qualified member uses it**: a nested-name-specifier
+                // after the dot is relative to the object's class, so `combined.First::` is what compiles.
+                let base = base.rsplit("::").next().unwrap_or(base);
                 if !offered_bases.insert(base.to_string()) {
                     continue;
                 }
@@ -1323,6 +1334,11 @@ fn members_of_a_type(
             for base in bases {
                 let mut qualified = CompletionItem::declared(&member.fact, &member.file);
                 qualified.kind = kind;
+                // **The spelling a reader can write here is the base's own name, not its qualified scope.**
+                // `declared_in` is `corpus::variadic_inheritance::First`, and after `combined.` a
+                // nested-name-specifier is relative to the object's class: `combined.First::id` compiles and
+                // `combined.corpus::variadic_inheritance::First::id` does not.
+                let base = base.rsplit("::").next().unwrap_or(base);
                 qualified.label = format!("{base}::{}", member.fact.name);
                 qualified.insert = qualified.label.clone();
                 qualified.filter = Some(member.fact.name.to_string());
