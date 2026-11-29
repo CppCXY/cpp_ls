@@ -3923,3 +3923,61 @@ void f() {
         "the client compares what is typed against the bare name"
     );
 }
+
+/// **A pack-expanded base list is expanded from the class's arguments.** `struct Combined : Bases...` asked as
+/// `Combined<First, Second, Third>` inherits from all three — C++ expands the pack — and `combined.` offers each
+/// base's qualified `id`, the shape `variadic_inheritance.cpp` is written in. Measured before: the list offered one
+/// `id` and no base at all, because the pack's head is a template parameter and the walk drops such a clause.
+#[test]
+fn a_pack_expanded_base_list_offers_each_bases_member() {
+    let source = "\
+struct First { int id(); };
+struct Second { int id(); };
+struct Third { int id(); };
+
+template <class... Bases>
+struct Combined : Bases... {
+    using Bases::id...;
+};
+
+void f() {
+    Combined<First, Second, Third> combined;
+    combined.
+}
+";
+    let memory = MemoryFiles::new().with_file("/p/a.cpp", source);
+    let providers = SessionFiles::new(OpenDocuments::new(), memory);
+    let mut session = Session::with_config(
+        "/p",
+        providers,
+        WatchFilter::new("/p"),
+        CompilerConfig::default(),
+    );
+    session.add_project_files([std::path::PathBuf::from("/p/a.cpp")]);
+    let at = source.find("combined.").expect("the fixture") + "combined.".len();
+    let view = cooked_view(&mut session, "/p/a.cpp");
+    let labels: Vec<String> = session
+        .completions(
+            &view,
+            cpp_code_analysis::file::coordinates::FileOffset::new(at),
+        )
+        .items
+        .into_iter()
+        .map(|item| item.label)
+        .collect();
+
+    for wanted in ["First::id", "Second::id", "Third::id"] {
+        assert!(
+            labels.iter().any(|label| label == wanted),
+            "`{wanted}` is offered: {labels:?}"
+        );
+    }
+    assert!(
+        labels.iter().any(|label| label == "id"),
+        "the bare name stays: {labels:?}"
+    );
+    assert!(
+        !labels.iter().any(|label| label == "Combined::id"),
+        "the `using`-declaration own name is not a base: {labels:?}"
+    );
+}

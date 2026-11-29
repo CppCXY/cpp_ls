@@ -832,3 +832,54 @@ pub(crate) fn a_type_spelling_with_its_arguments(written: &str) -> &str {
     }
     name
 }
+/// **The bases a clause that names a template parameter stands for** — `struct Combined : Bases...` asked as
+/// `Combined<First, Second>`.
+///
+/// A base list may name one of the class's own parameters: `template <class B> struct X : B {}` inherits from what
+/// `B` is, and `struct Combined : Bases...` names **one base per argument** the pack was asked with. The member walk
+/// cannot use the clause itself — its head *is* a parameter, and C++ makes a parameter shadow every name of its class,
+/// so the walk drops it — which left `combined.` with only the names the `using`-declarations re-exposed.
+///
+/// The fact builder drops the pack's `...`, so the **arguments** are what say whether the head is a pack: a class
+/// asked with more arguments than it has parameters has a pack at the end, and every extra argument belongs to it.
+/// Anything else — a head that is not a parameter, a class with no arguments, an argument list too short — is left
+/// exactly as written, which is the gap the walk already knows how to report.
+pub(crate) fn the_bases_a_parameter_names(
+    clause: &str,
+    class: &str,
+    parameters: &[String],
+) -> Vec<String> {
+    let trimmed = clause.trim();
+    let head = base_type_name(trimmed.trim_end_matches('.').trim()).trim();
+    let Some(at) = parameters.iter().position(|parameter| parameter == head) else {
+        return vec![clause.to_string()];
+    };
+    let Some(arguments) = arguments_in_a_spelling(class) else {
+        return vec![clause.to_string()];
+    };
+    if at >= arguments.len() {
+        return vec![clause.to_string()];
+    }
+    let taken: &[String] = match arguments.len() > parameters.len() {
+        true => &arguments[at..],
+        false => &arguments[at..=at],
+    };
+    let mut expanded: Vec<String> = Vec::new();
+    for argument in taken {
+        let one = sema::types::substituted_spelling(
+            trimmed,
+            std::slice::from_ref(&parameters[at]),
+            std::slice::from_ref(argument),
+        );
+        let one = one.trim();
+        let one = one.strip_suffix("...").unwrap_or(one).trim();
+        if !one.is_empty() && !expanded.iter().any(|seen| seen == one) {
+            expanded.push(one.to_string());
+        }
+    }
+    if expanded.is_empty() {
+        vec![clause.to_string()]
+    } else {
+        expanded
+    }
+}

@@ -1408,6 +1408,12 @@ pub(crate) fn members_of_inner(
         match the_base_clauses_of(shapes, index, scopes, root, path, &class) {
             Known::Yes(bases) => bases
                 .into_iter()
+                // **A pack-expanded base names one base per argument** — `struct Combined : Bases...` asked as
+                // `Combined<First, Second, Third>`. The head filter below drops the clause unexpanded, because a
+                // pack's head is one of the class's own parameters. See [`the_bases_a_parameter_names`].
+                .flat_map(|written| {
+                    the_bases_a_parameter_names(&written, &with_arguments, &parameters)
+                })
                 .filter(|written| !names_a_template_parameter(base_type_name(written), &parameters))
                 // **The first level's clauses are substituted too.** Every later level already went through
                 // [`substitute_a_base_clause`] — `_Vector_base<_Tp, _Alloc>` inside `vector<int>` is written in the

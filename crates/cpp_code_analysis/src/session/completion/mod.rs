@@ -1130,6 +1130,23 @@ fn members_of_a_type(
         };
     };
 
+    // **The class with the arguments the object names.** `the_class_after_the_operator` answers the *class* — a
+    // lookup name — and a member list needs the instantiation: `struct Combined : Bases...` has nothing but its
+    // `using`-declarations of its own, while `Combined<First, Second, Third>` has what every expanded base
+    // contributes. Measured on the corpus fixture: `combined.` offered one `id` and no `First::id`, and the member
+    // list for the instantiation answered 14 members against the bare template's 4.
+    let class = match (written.class_name(), written.arguments()) {
+        (Some(named), arguments) if named == class && !arguments.is_empty() => format!(
+            "{class}<{}>",
+            arguments
+                .iter()
+                .map(|argument| argument.to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        _ => class,
+    };
+
     let found = match index::project::members_of(index, scopes, root, path, &class) {
         Known::Yes(found) => found,
         // **The class was not found, which on a real project is usually "not read yet".** `<xstring>` declares
@@ -1190,7 +1207,12 @@ fn members_of_a_type(
     let mut declared_by: std::collections::HashMap<&str, Vec<&str>> =
         std::collections::HashMap::new();
     for member in &members.members {
-        if member.declared_in == class {
+        // **A name the class itself declares is not a base's** — and the class here is the **instantiation**
+        // (`Combined<First, Second, Third>`) while a fact records the bare name (`Combined`), so the two are compared
+        // without the arguments. Without this the `using`-declaration's own `id` was offered as `Combined::id`.
+        if index::project::base_type_name(&member.declared_in)
+            == index::project::base_type_name(&class)
+        {
             continue;
         }
         let bases = declared_by.entry(member.fact.name.as_str()).or_default();
