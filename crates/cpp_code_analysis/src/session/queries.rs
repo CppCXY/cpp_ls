@@ -26,6 +26,12 @@ pub struct WrittenAttribute {
     pub written: String,
     /// What a macro invocation expands to, when the file defines it — one line, whitespace collapsed.
     pub expansion: Option<String>,
+    /// **Is the written text a macro invocation the index knows to be a macro?** An `[[attribute]]` is a specifier
+    /// of the language and is shown as written. A **known** macro is a spelling whose meaning is elsewhere: one whose
+    /// expansion this session cannot compute has no business in a synthesized card — see
+    /// `the_annotations_as_the_card_shows_them` in the server. A name with **no definition anywhere** is *not* known
+    /// to be a macro (it may be a type from a header the project has not read), so it keeps its written place.
+    pub a_macro_the_index_knows: bool,
 }
 
 /// **The `#define` a cooked use was actually expanded from**, with the text and file to show it.
@@ -989,7 +995,19 @@ impl<F: FileProvider + Clone> Session<F> {
                 })
                 .flatten()
                 .map(|expanded| expanded.split_whitespace().collect::<Vec<_>>().join(" "));
-            found.push(WrittenAttribute { written, expansion });
+            // **The name, not the invocation**: a function-like macro is written `API(x)`, and the index knows it by
+            // `API`. A name nothing defines is a type as far as any reader can tell — see the field.
+            let name = written
+                .split(|character: char| !(character.is_alphanumeric() || character == '_'))
+                .next()
+                .unwrap_or_default();
+            let a_macro_the_index_knows =
+                is_a_macro && !self.store.index().files_defining_macro(name).is_empty();
+            found.push(WrittenAttribute {
+                written,
+                expansion,
+                a_macro_the_index_knows,
+            });
             sibling = node.prev_sibling();
         }
         found.reverse();

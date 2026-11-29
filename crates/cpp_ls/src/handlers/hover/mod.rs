@@ -2278,9 +2278,20 @@ fn the_annotations_as_the_card_shows_them(
         // `std::string`, whose card read `_GLIBCXX_END_NAMESPACE_CXX11 using string = basic_string<char>;`. An
         // expansion that is known and is not a specifier is evidence the macro is something else entirely, so it is
         // skipped; only a macro with no known expansion keeps its written spelling (there is nothing else to show).
+        // **A macro whose expansion is unknown is left out, and only a macro the index knows.** The card is
+        // *synthesized* from the declaration's facts — a type is a `Type`, a parameter list is parsed and rebuilt —
+        // and a macro's **name** is not one of those facts: it is a spelling whose meaning lives in a header this
+        // session could not expand. Printed anyway, MSVC's `_EXPORT_STD template <class _Ty, …> bool
+        // holds_alternative(…)` read as `_EXPORT_STD constexpr bool holds_alternative(…)`, i.e. a macro name made to
+        // look like part of the type. A name **nothing defines** is not known to be a macro — it may be a type the
+        // project has not read (`__global__`, `WINBASEAPI`) — and keeps its written place.
+        //
+        // An `[[attribute]]` written in the file is a specifier of the **language**, so only the macro case is
+        // refused here.
         let text = match (expanded, &annotation.expansion) {
             (Some(expanded), _) => expanded,
             (None, Some(_)) => continue,
+            (None, None) if annotation.a_macro_the_index_knows => continue,
             (None, None) => annotation.written.as_str(),
         };
         let (their_attributes, their_specifiers) =
