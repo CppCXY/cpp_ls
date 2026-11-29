@@ -258,7 +258,32 @@ where
                 if !writes_auto_in_the_declaration(&node) {
                     continue;
                 }
-                let at = usize::from(list.text_range().end());
+                // **A trailing return type is already written.** `auto f() -> int` states the type after the `)`, so a
+                // hint would print the line twice — the same refusal the lambda branch above makes, with the same test.
+                // Measured on `corpus/findings/templates.cpp`: `auto use_them() -> int` showed the written `-> int`
+                // *and* a second one from the hint.
+                let after_the_parameters = {
+                    let declarator_start = usize::from(declarator.text_range().start());
+                    let list_end = usize::from(list.text_range().end());
+                    let text = declarator.text().to_string();
+                    let from = list_end.saturating_sub(declarator_start).min(text.len());
+                    text[from..].to_string()
+                };
+                if after_the_parameters.contains("->") {
+                    continue;
+                }
+                // **After the specifiers, where a trailing return type would go.** `const`, `noexcept` and the ref
+                // qualifiers are written *inside* the declarator, after its parameter list
+                // (`Declarator "f() const noexcept"`), so the list's end drew the hint between `)` and `const` — the
+                // editor showed `auto f() -> int const noexcept`. The place a trailing return type is written is the
+                // body's start when there is one, and the end of the declarator — just before the `;` — otherwise.
+                let at = match node
+                    .children()
+                    .find(|child| CppSyntaxKind::from(child.kind()) == CppSyntaxKind::CompoundStat)
+                {
+                    Some(body) => usize::from(body.text_range().start()),
+                    None => usize::from(declarator.text_range().end()),
+                };
                 if !contains(range, at) {
                     continue;
                 }

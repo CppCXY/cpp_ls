@@ -592,3 +592,44 @@ void f() {
         "no hint for `++counter`: {hints:?}"
     );
 }
+
+/// **A written return type is not hinted a second time, and a specifier does not split the hint.**
+///
+/// Two shapes of the same line: `auto f() -> int` already says the type after the `)`, so the hint would print the line
+/// twice; and `auto f() const noexcept { … }` writes its specifiers *inside* the declarator, after the parameter list, so
+/// the hint drawn at the list's end landed between `)` and `const` — the editor read `auto f() -> int const noexcept`.
+/// A trailing return type is written after every specifier, which is the body's start (or the `;` of a declaration).
+#[test]
+fn a_trailing_return_type_is_not_hinted_twice() {
+    let source = "\
+struct S {
+    auto member() const noexcept { return 1; }
+    auto trailing() -> int { return 2; }
+    auto declared() const noexcept;
+};
+auto one() -> int { return 1; }
+auto plain() const noexcept { return 3; }
+";
+    let session = session_with(&[("/p/a.cpp", source)]);
+    let view = session.view("/p/a.cpp").expect("the file is held");
+    let whole_file = cpp_parser::SourceRange::new(0, view.source.len());
+    let hints: Vec<(usize, String)> = session
+        .type_hints(&view, whole_file)
+        .into_iter()
+        .filter(|hint| hint.kind == cpp_code_analysis::TypeHintKind::DeducedReturn)
+        .map(|hint| (hint.offset, hint.label))
+        .collect();
+
+    let at_the_body = |signature: &str| source.find(signature).expect(signature) + signature.len();
+    let member = at_the_body("auto member() const noexcept ");
+    let plain = at_the_body("auto plain() const noexcept ");
+
+    // **The bodyless declaration is not hinted either**, and for a different reason: `returns_at` answers the type a
+    // body deduces, and `auto declared() const noexcept;` has no body to deduce from. Asking `returns_at` is what
+    // keeps the two silences apart — a hint here would have to invent a type.
+    assert_eq!(
+        hints,
+        vec![(member, "int".to_string()), (plain, "int".to_string())],
+        "`member` and `plain` after `const noexcept`; no hint for either trailing return, and none for a bodyless `auto`"
+    );
+}
