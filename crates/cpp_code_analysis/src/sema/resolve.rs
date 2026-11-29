@@ -1156,19 +1156,32 @@ pub fn definitions_at(
     root: &CppSyntaxNode,
     offset: usize,
 ) -> Known<Vec<Binding>> {
-    let Some((written, _)) = qualified_name_at(root, offset) else {
-        // **An enumerator's own declaration answers with itself, and nothing else does.** Its name is a plain token in
-        // an `EnumeratorDecl` rather than a `NameExpr`, so the reader that takes a name's spelling has nothing to read
-        // — measured on `enum { MyClass = 123, AnotherClass };`, where hover on the *definition* showed nothing while
-        // the use resolved fine. The restriction is the point: an out-of-line definition, a `using namespace`
-        // directive and an `operator+` are also declarations the cursor can sit on, and each of those has an answer
-        // that is **not** its own binding — see the three tests that pin them below.
-        if let Some(binding) = scopes.binding_declared_at(offset)
-            && binding.kind == BindingKind::Enumerator
-        {
-            return Known::Yes(vec![binding.clone()]);
+    // **A capture names a variable of the enclosing function** — asked before the name read, because a `LambdaCapture`
+    // holds no name node for that read to find: `[&total]` is `LambdaCapture "&total"`, and the question at `total`
+    // answered `UnparsableName` before this rule existed. The variable is what the reader pointed at, and the closure's
+    // own scope is skipped by starting the walk just before the lambda — see
+    // [`a_capture_is_not_a_scope_question`].
+    let a_capture = a_capture_is_not_a_scope_question(scopes, root, offset);
+    let written = match qualified_name_at(root, offset) {
+        Some((written, _)) => written,
+        None => {
+            // **An enumerator's own declaration answers with itself, and nothing else does.** Its name is a plain
+            // token in an `EnumeratorDecl` rather than a `NameExpr`, so the reader that takes a name's spelling has
+            // nothing to read — measured on `enum { MyClass = 123, AnotherClass };`, where hover on the *definition*
+            // showed nothing while the use resolved fine. The restriction is the point: an out-of-line definition, a
+            // `using namespace` directive and an `operator+` are also declarations the cursor can sit on, and each of
+            // those has an answer that is **not** its own binding — see the three tests that pin them below.
+            if let Some(binding) = scopes.binding_declared_at(offset)
+                && binding.kind == BindingKind::Enumerator
+            {
+                return Known::Yes(vec![binding.clone()]);
+            }
+            // A capture's name is a token of its own, and the token is the spelling.
+            let Some(token) = a_capture.and(cpp_parser::token_at(root, offset)) else {
+                return Known::Unknown(UnknownReason::UnparsableName);
+            };
+            token.text().to_string()
         }
-        return Known::Unknown(UnknownReason::UnparsableName);
     };
 
     // The scope chain starts at the innermost scope *containing the offset*, and the scopes that merely enclose
@@ -1176,6 +1189,10 @@ pub fn definitions_at(
     let Some(innermost) = scopes.scope_at(offset) else {
         return Known::No;
     };
+
+    // A capture is resolved from the scope the lambda is written in, not from the closure's — its name is the
+    // variable's, and the closure binds nothing for it.
+    let innermost = a_capture.unwrap_or(innermost);
 
     // **`Super` and `ThisClass` stand for a name the generated code declares.** Unreal's build tool writes
     // `typedef <Base> Super;` and `typedef <TheClass> ThisClass;` into the generated header, so a project whose
@@ -1425,6 +1442,31 @@ fn using_directive_targets(scopes: &ScopeTree, offset: usize) -> Vec<ScopeId> {
 /// crash, it is a jump to the file-scope `count` where a local one shadows it. The first version put the chain
 /// on the stack first and the enclosing scopes on top, which made the *outermost* scope win every time: the
 /// shadowing test caught it, and nothing else would have.
+/// **The scope a lambda's capture is written in** — the one outside the lambda, so its name resolves to the variable
+/// rather than to nothing.
+///
+/// `None` for every position that is not a capture's name, which is every position but one per capture. The lambda's
+/// own scope begins at the lambda (`by_start` answers the latest-started scope at or before an offset), so the anchor
+/// is the offset **just before** it: at the lambda's own start the walk would enter the closure and ask the same
+/// question again.
+fn a_capture_is_not_a_scope_question(
+    scopes: &ScopeTree,
+    root: &CppSyntaxNode,
+    offset: usize,
+) -> Option<ScopeId> {
+    // **The capture's name is a token, not a name node.** `[&total]` is `LambdaCapture "&total"`: there is no
+    // `NameExpr` inside it for `name_node_around` to find, which is why the first attempt at this rule never fired.
+    let token = cpp_parser::token_at(root, offset)?;
+    let capture = token.parent()?.ancestors().find(|node| {
+        cpp_parser::CppLambdaCapture::can_cast(CppSyntaxKind::from(node.kind()))
+    })?;
+    let lambda = capture.ancestors().find(|node| {
+        cpp_parser::CppLambdaExpr::can_cast(CppSyntaxKind::from(node.kind()))
+    })?;
+    let start = cpp_parser::source_range(lambda.text_range()).start_offset;
+    scopes.scope_at(start.saturating_sub(1))
+}
+
 fn scopes_to_search(scopes: &ScopeTree, innermost: ScopeId) -> Vec<ScopeId> {
     // Outermost first, so that after the reversal below the innermost of these is popped first.
     let mut enclosing: Vec<ScopeId> = scopes
@@ -1574,6 +1616,27 @@ mod tests {
         definition_at(&scopes, &root, at(source, needle))
     }
 
+    /// **A capture names the variable it captures.** `[&total]` is a `LambdaCapture "&total"` with no name node, so the
+    /// question answered `UnparsableName`: go-to-definition found nothing, and the hover fell through to the **lambda
+    /// expression's** card — "has type `bool`", about a closure type nothing in the language names. The variable is
+    /// what the reader pointed at, and it is found by asking from the scope the lambda is written in.
+    #[test]
+    fn a_capture_names_the_variable_it_captures() {
+        let source = "int use(int total) {\n    auto add = [&total](int left) { return total + left; };\n    return add(1);\n}\n";
+        let parsed = tree(source);
+        let root = parsed.get_red_root();
+        let scopes = build_scopes(&root, &NoMacroBodies);
+        // The **capture**, not the use in the body, and the `+ 1` puts the cursor on the name rather than on the `&`.
+        let capture = source.find("&total").expect("the capture") + 1;
+
+        match definition_at(&scopes, &root, capture) {
+            Known::Yes(binding) => {
+                assert_eq!(binding.name.text(), "total");
+                assert_eq!(binding.kind, BindingKind::Variable);
+            }
+            other => panic!("the captured variable, not {other:?}"),
+        }
+    }
     /// **A member access with nothing written after the operator.**
     ///
     /// The shape a live server gets and a fixture test can miss: `full.` at the end of a line is a file being typed

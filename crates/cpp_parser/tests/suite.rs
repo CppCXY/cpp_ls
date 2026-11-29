@@ -14,6 +14,9 @@ mod ascend;
 #[path = "suite/nesting.rs"]
 mod nesting;
 
+#[path = "suite/template_parameters.rs"]
+mod template_parameters;
+
 #[path = "suite/using_pack.rs"]
 mod using_pack;
 

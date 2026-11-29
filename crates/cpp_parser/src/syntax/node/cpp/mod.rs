@@ -2015,15 +2015,39 @@ impl CppTemplateParam {
     /// `template <typename T, typename Alloc = int>` as `template <typename, typename = int>`. The fallback is the
     /// **first** name in the subtree: the parameter's own name precedes its default's (`typename Alloc = std::allocator<T>`
     /// names `Alloc` first), and `T` in that default is a different question.
+    ///
+    /// **A non-type parameter names itself *after* its type**, and the first name in its subtree is the type's:
+    /// `std::size_t... I` has no declarator in this tree, so the first name is `std` and the hover rendered a
+    /// template head of `template <class Function, class Tuple, ... std>` — the parameter was `std`, with the pack's
+    /// dots where its type should be. The name is therefore the **last** name **before a default**: `std::size_t... I`
+    /// names `I`, `int N = sizeof(T)` names `N`, and `T` is the default's question.
     pub fn get_name(&self) -> Option<CppNameToken> {
-        self.get_declarator()
+        if let Some(name) = self
+            .get_declarator()
             .and_then(|declarator| declarator.get_name())
-            .or_else(|| {
-                self.syntax()
-                    .descendants()
-                    .find_map(CppNameExpr::cast)
-                    .and_then(|name| name.get_name_token())
-            })
+        {
+            return Some(name);
+        }
+        let names: Vec<CppNameExpr> = self
+            .syntax()
+            .descendants()
+            .filter_map(CppNameExpr::cast)
+            .collect();
+        if !self.is_type_param() {
+            let start = syntax::node::traits::source_range(self.syntax().text_range()).start_offset;
+            let written = self.syntax().text().to_string();
+            let default = written.find('=').map(|at| start + at);
+            let before_the_default = names.iter().rev().find(|name| {
+                default.is_none_or(|default| {
+                    syntax::node::traits::source_range(name.syntax().text_range()).end_offset()
+                        <= default
+                })
+            });
+            if let Some(name) = before_the_default {
+                return name.get_name_token();
+            }
+        }
+        names.first().and_then(|name| name.get_name_token())
     }
 
     pub fn get_declarator(&self) -> Option<CppDeclarator> {
