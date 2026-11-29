@@ -4684,3 +4684,29 @@ fn a_scope_a_macro_body_opens_is_resolved_after_the_unit_read() {
         "and the unit read scopes it: `std` is the namespace `OPEN` opens"
     );
 }
+
+/// **A module unit is not reported for a name its interface supplies.** `module report;` is an implementation unit:
+/// the types it spells in the interface's declarations — `std::string` in `Report::add` — come from the interface's
+/// `import std;`, and a prebuilt module's interface is not in the index at all. The rule reads absence out of the
+/// index, so its silence here is the only honest answer; the same name in a plain translation unit is still a finding.
+///
+/// Measured on `cpp_modules` before this: `report.cpp` (`module report;`, no includes of its own) reported
+/// `std::string` and `std::string_view` unresolved, while `report.cppm` (`import std;` + `#include <cstddef>`)
+/// declared them and the project compiles.
+#[test]
+fn a_module_unit_is_not_reported_for_a_name_its_interface_supplies() {
+    let module_unit = codes_of_a_file(
+        "/p/report.cpp",
+        "module report;\nvoid take(std::string const& line);\n",
+    );
+    assert!(
+        !module_unit.contains(&DiagnosticCode::UnresolvedType),
+        "an implementation unit's names can come from its interface: {module_unit:?}"
+    );
+
+    let plain = codes_of_a_file("/p/a.cpp", "void take(std::string const& line);\n");
+    assert!(
+        plain.contains(&DiagnosticCode::UnresolvedType),
+        "a plain translation unit has no such excuse: {plain:?}"
+    );
+}

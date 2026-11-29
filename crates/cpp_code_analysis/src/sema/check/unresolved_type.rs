@@ -72,7 +72,13 @@ impl Check for UnresolvedType {
         {
             return;
         }
-        if !context.summary.modules.imports.is_empty() {
+        // **A module unit is not this rule's business.** The names a module unit spells can come from an `import` —
+        // a prebuilt module's interface is not in the index at all, so absence here is not evidence — and an
+        // **implementation unit** is part of its interface's program: `report.cpp` (`module report;`, no includes of
+        // its own) spells `std::string` that `report.cppm` (`export module report;`, `import std;`) supplies, and the
+        // finding was a false positive. The rule reads absence out of the index, and the index cannot see through a
+        // module edge; the honest answer is silence.
+        if !context.summary.modules.imports.is_empty() || context.summary.modules.module.is_some() {
             return;
         }
 
