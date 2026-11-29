@@ -488,8 +488,32 @@ fn include_fix<F: FileProvider + Clone>(
     let mut offered: Vec<std::path::PathBuf> = Vec::new();
     let mut fixes = Vec::new();
     for name in &names {
-        for (file, _) in context.session.index().every_fact_named(name) {
-            if file == context.view.path || offered.contains(&file) {
+        // **The candidates, best first.** A name declared in `vector`, `bits/stl_vector.h` and `debug/vector` is not
+        // three equally good answers: the file named after the name is the header a reader means, and a long path is
+        // the spelling an editor showed instead (the report: a standard header offered as
+        // `../../../mingw/w64devkit/lib/gcc/x86_64-w64-mingw32/16.2.0/include/c++/vector`). Sorting is by that
+        // order — named for it, then shallowest, then the path itself so the list is stable.
+        let mut candidates: Vec<std::path::PathBuf> = context
+            .session
+            .index()
+            .every_fact_named(name)
+            .into_iter()
+            .map(|(file, _)| file)
+            .filter(|file| *file != context.view.path)
+            .collect();
+        candidates.sort_by_key(|file| {
+            let named_for_it = !file
+                .file_stem()
+                .is_some_and(|stem| stem.to_string_lossy().eq_ignore_ascii_case(name));
+            (
+                named_for_it,
+                file.components().count(),
+                normalised_text(file),
+            )
+        });
+        candidates.dedup();
+        for file in candidates {
+            if offered.contains(&file) {
                 continue;
             }
             offered.push(file.clone());
@@ -510,12 +534,18 @@ fn include_fix<F: FileProvider + Clone>(
                 }
                 continue;
             }
-            let spelling = the_include_spelling(&file, &context.view.path, &include_paths);
+            let (spelling, angle) =
+                the_include_spelling_and_form(&file, &context.view.path, &include_paths);
+            let written = if angle {
+                format!("#include <{spelling}>")
+            } else {
+                format!("#include \"{spelling}\"")
+            };
             if let Some(fix) = context.insert_at(
-                format!("add `#include \"{spelling}\"` for `{name}`"),
+                format!("add `{written}` for `{name}`"),
                 CodeActionKind::QUICKFIX,
                 context.after_the_includes(),
-                format!("#include \"{spelling}\"\n"),
+                format!("{written}\n"),
             ) {
                 fixes.push(fix);
             }
@@ -540,56 +570,99 @@ fn the_module_of<F: FileProvider + Clone>(
     (!module.is_empty()).then(|| module.to_string())
 }
 
-/// **How to spell an `#include` for `header` from `asking`**, given this file's include directories.
+/// **The spelling and whether it is an angle include** — the pair a quick fix needs, because `#include <vector>` and
+/// `#include "vector"` are not the same instruction to a compiler.
 ///
-/// Relative to an include directory first (that is what `-I` means, and what survives a move of the project), then
-/// relative to the including file, then — only when neither applies — the absolute path, which is a spelling that
-/// compiles on this machine and nowhere else.
-pub fn the_include_spelling(
+/// # The order, and why it is not the old one
+///
+/// 1. **An include directory**, and the **longest** one that holds the header: a toolchain's
+///    `…/include/c++/16.2.0` spells `<vector>`, and a project's `include/` spells `"widgets/widget.h"`. The directory's
+///    own `is_system` decides the form — the field exists for exactly this question.
+/// 2. **The common ancestor with the asking file**, as a plain path — `include/widgets/widget.h`, not
+///    `../include/widgets/widget.h`. A `..` spelling is what an editor showed for a standard header
+///    (`../../../mingw/w64devkit/lib/gcc/…/vector`), which is a path that says nothing about the include path a
+///    compiler already has, and is wrong the moment the project moves.
+/// 3. The absolute path, which compiles on this machine and nowhere else.
+///
+/// Both sides are compared **normalized** — case-insensitively, with `/`, and without the `\\?\` prefix Windows puts on
+/// a canonical path. Without that, a header the index spells `\\?\C:\…` never matched an include directory spelled
+/// `C:\…`, and every fix fell through to the `..` form.
+pub fn the_include_spelling_and_form(
     header: &std::path::Path,
     asking: &std::path::Path,
     include_paths: &[cpp_code_analysis::include::config::IncludePath],
-) -> String {
-    let header_normal = header.to_string_lossy().replace('\\', "/");
+) -> (String, bool) {
+    let header_normal = normalised_text(header);
+
+    // **The longest matching directory**, so `…/include/c++/16.2.0/bits` wins over `…/include/c++/16.2.0` for a
+    // header that is in both — the shorter spelling is the one a compiler's search reaches first.
+    let mut best: Option<(usize, String, bool)> = None;
     for path in include_paths {
-        let directory = path.directory.to_string_lossy().replace('\\', "/");
+        let directory = normalised_text(&path.directory);
         let directory = directory.trim_end_matches('/');
         if directory.is_empty() {
             continue;
         }
-        let with_slash = format!("{directory}/");
-        if let Some(relative) = header_normal.strip_prefix(&with_slash) {
-            return relative.to_string();
+        let prefix = format!("{directory}/");
+        let Some(relative) = header_normal.strip_prefix(&prefix) else {
+            continue;
+        };
+        if relative.is_empty() {
+            continue;
+        }
+        let longer = best
+            .as_ref()
+            .is_none_or(|(length, _, _)| directory.len() > *length);
+        if longer {
+            best = Some((directory.len(), relative.to_string(), path.is_system));
         }
     }
-    // **Relative to the file**, which is what a quoted include searches first: `../include/widget.h`.
-    if let (Some(from), Some(to)) = (asking.parent(), header.parent()) {
-        let from: Vec<String> = from
-            .components()
-            .map(|part| part.as_os_str().to_string_lossy().to_string())
-            .collect();
-        let to: Vec<String> = to
-            .components()
-            .map(|part| part.as_os_str().to_string_lossy().to_string())
-            .collect();
-        let shared = from
-            .iter()
-            .zip(&to)
-            .take_while(|(left, right)| left.eq_ignore_ascii_case(right))
-            .count();
-        if shared > 0 {
-            let mut relative: Vec<String> = vec!["..".to_string(); from.len() - shared];
-            relative.extend(to[shared..].iter().cloned());
-            if let Some(file) = header.file_name() {
-                relative.push(file.to_string_lossy().to_string());
-            }
-            let spelled = relative.join("/");
-            if !spelled.is_empty() {
-                return spelled;
-            }
-        }
+    if let Some((_, spelling, is_system)) = best {
+        return (spelling, is_system);
     }
-    header_normal
+
+    // **No `..`**: the common ancestor with the file, which is the spelling a project that puts its root on the
+    // include path writes.
+    if let Some(relative) = the_common_ancestors_relative(header, asking) {
+        return (relative, false);
+    }
+    (header_normal, false)
+}
+
+/// A path as text two sides can be compared by: lower case, `/` separators, and no `\\?\` prefix.
+fn normalised_text(path: &std::path::Path) -> String {
+    let text = path
+        .to_string_lossy()
+        .replace('\\', "/")
+        .to_ascii_lowercase();
+    text.strip_prefix("//?/")
+        .map(str::to_string)
+        .unwrap_or(text)
+}
+
+/// **`header` relative to the deepest directory it shares with `asking`** — `include/widgets/widget.h` for
+/// `/p/include/widgets/widget.h` asked from `/p/src/use.cpp`, and `None` when only the drive is shared.
+fn the_common_ancestors_relative(
+    header: &std::path::Path,
+    asking: &std::path::Path,
+) -> Option<String> {
+    let header_text = normalised_text(header);
+    let asking_text = normalised_text(asking);
+    let mut header_parts: Vec<&str> = header_text.split('/').collect();
+    let header_file = header_parts.pop()?;
+    let asking_parts: Vec<&str> = asking_text.split('/').collect();
+    let shared = header_parts
+        .iter()
+        .zip(asking_parts.iter())
+        .take_while(|(left, right)| left == right)
+        .count();
+    if shared < 2 {
+        // The drive (or the leading empty component of a POSIX path) alone says nothing.
+        return None;
+    }
+    let mut relative: Vec<&str> = header_parts[shared..].to_vec();
+    relative.push(header_file);
+    (!relative.is_empty()).then(|| relative.join("/"))
 }
 
 pub struct CodeActionCapabilities;
@@ -693,7 +766,7 @@ mod tests {
     /// so the fix spells `widgets/widget.h` for a header under `include/`.
     #[test]
     fn an_include_is_spelled_relative_to_the_include_directory() {
-        let spelling = the_include_spelling(
+        let (spelling, _) = the_include_spelling_and_form(
             std::path::Path::new("/p/include/widgets/widget.h"),
             std::path::Path::new("/p/src/use.cpp"),
             &[cpp_code_analysis::include::config::IncludePath::user(
@@ -702,14 +775,49 @@ mod tests {
         );
         assert_eq!(spelling, "widgets/widget.h");
 
-        // **With no include directory**, relative to the file — `../include/widgets/widget.h` — which a quoted include
-        // searches before anything else.
-        let relative = the_include_spelling(
+        // **With no include directory**, relative to the deepest directory the two share — `include/widgets/widget.h`,
+        // not `../include/widgets/widget.h`. The report that changed this: a standard header was offered as
+        // `../../../mingw/w64devkit/lib/gcc/x86_64-w64-mingw32/16.2.0/include/c++/vector`, a spelling that says nothing
+        // about the include path a compiler already has.
+        let (relative, _) = the_include_spelling_and_form(
             std::path::Path::new("/p/include/widgets/widget.h"),
             std::path::Path::new("/p/src/use.cpp"),
             &[],
         );
-        assert_eq!(relative, "../include/widgets/widget.h");
+        assert_eq!(relative, "include/widgets/widget.h");
+    }
+
+    /// **A system include directory is angle-included**, and the index's canonical spelling of the header does not stop
+    /// the match: `\\?\C:\…\vector` against `C:\…` is one file, and the old comparison (raw text, case-sensitive) made
+    /// every such header fall through to a `..` path.
+    #[test]
+    fn a_system_include_directory_spells_an_angle_include() {
+        let include = cpp_code_analysis::include::config::IncludePath {
+            directory: PathBuf::from("C:\\toolchain\\include\\c++\\16"),
+            is_system: true,
+        };
+        let (spelling, angle) = the_include_spelling_and_form(
+            std::path::Path::new("\\\\?\\C:\\toolchain\\include\\c++\\16\\vector"),
+            std::path::Path::new("C:\\project\\src\\use.cpp"),
+            &[include],
+        );
+        assert_eq!(spelling, "vector");
+        assert!(angle, "a system directory is reached with angle brackets");
+    }
+
+    /// **The longest matching directory wins** — a header in `…/include/c++/16/bits/` is spelled `stl_vector.h` from
+    /// there, not `bits/stl_vector.h` from the parent, because that is the directory a compiler's search reaches first.
+    #[test]
+    fn the_longest_include_directory_decides_the_spelling() {
+        let parent = cpp_code_analysis::include::config::IncludePath::user("/t/include/c++/16");
+        let child = cpp_code_analysis::include::config::IncludePath::user("/t/include/c++/16/bits");
+        let (spelling, angle) = the_include_spelling_and_form(
+            std::path::Path::new("/t/include/c++/16/bits/stl_vector.h"),
+            std::path::Path::new("/p/src/use.cpp"),
+            &[parent, child],
+        );
+        assert_eq!(spelling, "stl_vector.h");
+        assert!(!angle, "a user directory is quoted");
     }
 
     /// **A module interface is imported, not included** — `import report;`, placed after the module declaration.

@@ -50,6 +50,8 @@ use crate::DeclKind;
 use crate::Known;
 use crate::UnknownReason;
 
+use cpp_parser::SourceRange;
+
 use super::missing_include::{is_ours, type_names_in, types_this_declaration_uses};
 use super::{Check, CheckContext, DiagnosticCode};
 use crate::file;
@@ -153,7 +155,7 @@ impl Check for UnresolvedType {
                     }
                     context.add_in_the_file(
                         DiagnosticCode::UnresolvedType,
-                        fact.range,
+                        the_names_range(context, fact, &name),
                         name.clone(),
                         format!(
                             "`{spelling}` is a type this file does not have: nothing here, in its includes, or in \
@@ -264,4 +266,36 @@ fn is_a_qualifier(spelling: &str, name: &str) -> bool {
     spelling
         .match_indices(name)
         .any(|(at, _)| spelling[at + name.len()..].trim_start().starts_with("::"))
+}
+
+/// **The range of the name inside its type spelling**, not the whole declaration's.
+///
+/// The finding is about one word — `vector` in `std::vector<T>` — and underlining the declaration was reported from an
+/// editor as a range that says nothing about which part is wrong (the whole line lit up, the name lost in it).
+///
+/// Two places the name can be, because a fact records two shapes of declarator:
+///
+/// ```text
+///   void test(std::vector<T> vec)   the parameter list is inside the declarator -> search within it, first match
+///   std::vector<T> vec;             the type stands before the declarator      -> search back from it, last match
+/// ```
+///
+/// The backward search stops at a statement boundary (`;`, `{`, `}`), so a type written on the line above is not
+/// attributed to this declaration. Falling back to `fact.range` is the old answer and the safe one: a range that is too
+/// wide is still a place the reader can look.
+fn the_names_range(context: &CheckContext<'_>, fact: &crate::DeclFact, name: &str) -> SourceRange {
+    let written = context.written;
+    let start = fact.range.start_offset.min(written.len());
+    let end = (fact.range.start_offset + fact.range.length).min(written.len());
+    if start < end
+        && let Some(at) = written[start..end].find(name)
+    {
+        return SourceRange::new(start + at, name.len());
+    }
+    let before = &written[..start];
+    let boundary = before.rfind([';', '{', '}']).map(|at| at + 1).unwrap_or(0);
+    match before[boundary..].rfind(name) {
+        Some(at) => SourceRange::new(boundary + at, name.len()),
+        None => fact.range,
+    }
 }
