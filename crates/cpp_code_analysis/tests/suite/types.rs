@@ -1389,6 +1389,68 @@ void f() {
     );
 }
 
+/// **A container's `reference` reached through allocator traits** — the libstdc++ shape, and the chain the test above
+/// does not cover.
+///
+/// `reference` is not `T&` directly: it is `typename tp_alloc::reference`, `tp_alloc` is an alias of
+/// `alloc_traits<allocator<T>>`, and that class's `reference` is `value_type&` where `value_type` is
+/// `typename A::value_type`. Four class hops, each pairing a different parameter — which is what the real headers do
+/// (`_Alloc_traits` → `__alloc_traits<_Tp_alloc_type>` → `value_type&` → `_Tp_alloc_type` →
+/// `_Base::_Tp_alloc_type` → `allocator<T>`).
+///
+/// # This fixture passes; the real headers still do not
+///
+/// Measured on the real libstdc++ headers, `std::vector<int> v; auto& r = v[0];` answers
+/// `_Tp_alloc_type::value_type&`: the walk resolves the traits and then leaves the allocator's `value_type` standing,
+/// while this four-class chain resolves end to end. The steps the headers add are `_Base::_Tp_alloc_type` (a typedef
+/// whose target is a *member of a base*), `__alloc_traits`'s `rebind<_Tp>::other`, and a partial specialization keyed
+/// on a `void_t`; reproducing those here is what the next round starts from, and this test is the boundary that says
+/// the chain itself is not the problem.
+#[test]
+fn a_reference_through_allocator_traits_is_the_element_type() {
+    let source = "\
+template <class T>
+class allocator {
+public:
+    using value_type = T;
+};
+
+template <class A>
+class alloc_traits {
+public:
+    using value_type = typename A::value_type;
+    using reference = value_type&;
+};
+
+template <class T>
+class vector_base {
+public:
+    using alloc_type = allocator<T>;
+    using tp_alloc = alloc_traits<alloc_type>;
+};
+
+template <class T>
+class vector : public vector_base<T> {
+    using base = vector_base<T>;
+public:
+    using tp_alloc = typename base::tp_alloc;
+    using reference = typename tp_alloc::reference;
+    reference operator[](unsigned long index);
+};
+
+void f() {
+    vector<int> v;
+    auto& x = v[0];
+    (void)x;
+}
+";
+    assert_eq!(
+        type_of_use(source, "x").as_deref(),
+        Some("int&"),
+        "`reference` is `value_type&`, and the allocator's `value_type` is `T` at `int`"
+    );
+}
+
 /// **A member of an unnamed union, and of an unnamed struct inside it** — the shape `MarkEvent` is written in, and the
 /// report behind it ("我们依然无法正确的推断出 Union 的后续").
 ///
