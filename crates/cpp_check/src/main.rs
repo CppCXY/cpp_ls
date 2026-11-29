@@ -76,7 +76,16 @@ fn main() {
         }
     };
 
-    let files = match cli::files_to_check(&root, &args) {
+    // **The project's own configuration is read before the walk**, because it says which files the project has:
+    // `[workspace] exclude` is what an editor already hides, and a check that walked past it reported a vendored
+    // dependency's sources as this project's findings (measured on `cpp_modules`: `libuv/**` was 546 of them).
+    let project_filter = {
+        let discovery =
+            cpp_code_analysis::project::discover(&cpp_code_analysis::DiskFiles, &root, None);
+        walk::the_projects_filter(&root, &discovery.config.config)
+    };
+
+    let files = match cli::files_to_check(&root, &args, &project_filter) {
         Ok(files) => files,
         Err(problem) => {
             eprintln!("cpp_check: {problem}");
@@ -92,7 +101,7 @@ fn main() {
     // not one of the files a check run names. Headers are included for that reason, and the walk is the same one
     // `files_to_check` uses when nothing is named.
     let project = if args.index {
-        walk::discover(&root, true, &args.exclude)
+        walk::discover_with(&root, true, &args.exclude, &project_filter)
     } else {
         files.clone()
     };

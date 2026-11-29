@@ -134,7 +134,11 @@ impl Level {
 ///
 /// A named path is **absolute-ized but not canonicalized**, for the reason `main` documents about `ROOT`: on Windows
 /// `canonicalize` answers `\\?\C:\…`, and the analysis keys everything on the spelling a client writes.
-pub fn files_to_check(root: &Path, args: &Args) -> Result<Vec<PathBuf>, String> {
+pub fn files_to_check(
+    root: &Path,
+    args: &Args,
+    project: &cpp_code_analysis::WatchFilter,
+) -> Result<Vec<PathBuf>, String> {
     let named = args.files.iter().cloned().chain(
         args.files_from
             .as_deref()
@@ -151,7 +155,7 @@ pub fn files_to_check(root: &Path, args: &Args) -> Result<Vec<PathBuf>, String> 
         .collect::<Result<_, _>>()?;
 
     if files.is_empty() {
-        files = walk::discover(root, args.headers, &args.exclude);
+        files = walk::discover_with(root, args.headers, &args.exclude, project);
     } else {
         // **One entry per file.** A list that names a file twice (a hook that appends the changed files to a base
         // list) should check it once, and the order is the reader's: sorted, like the walk's.
@@ -231,7 +235,12 @@ mod tests {
 
         let mut args = args();
         args.files_from = Some(list);
-        let files = files_to_check(&directory, &args).expect("the list resolves");
+        let files = files_to_check(
+            &directory,
+            &args,
+            &cpp_code_analysis::WatchFilter::new(&directory),
+        )
+        .expect("the list resolves");
         let names: Vec<String> = files
             .iter()
             .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
@@ -255,7 +264,11 @@ mod tests {
     fn a_missing_list_is_an_error() {
         let mut args = args();
         args.files_from = Some(PathBuf::from("no-such-list-anywhere.txt"));
-        let answer = files_to_check(Path::new("."), &args);
+        let answer = files_to_check(
+            Path::new("."),
+            &args,
+            &cpp_code_analysis::WatchFilter::new("."),
+        );
         assert!(
             answer.expect_err("a missing list").contains("cannot read"),
             "the message says which file could not be read"
@@ -276,13 +289,23 @@ mod tests {
         let mut args = args();
         args.root = directory.clone();
         args.files = vec![directory.join("b.c")];
-        let files = files_to_check(&directory, &args).expect("the named file");
+        let files = files_to_check(
+            &directory,
+            &args,
+            &cpp_code_analysis::WatchFilter::new(&directory),
+        )
+        .expect("the named file");
         assert_eq!(files.len(), 1, "the walk did not run: {files:?}");
         assert_eq!(files[0].file_name().unwrap(), "b.c");
 
         args.files.push(directory.join("a.c"));
         args.max_files = Some(1);
-        let files = files_to_check(&directory, &args).expect("both named files");
+        let files = files_to_check(
+            &directory,
+            &args,
+            &cpp_code_analysis::WatchFilter::new(&directory),
+        )
+        .expect("both named files");
         assert_eq!(files.len(), 1, "`--max-files` caps a named set too");
 
         let _ = std::fs::remove_dir_all(&directory);
