@@ -3980,4 +3980,24 @@ void f() {
         !labels.iter().any(|label| label == "Combined::id"),
         "the `using`-declaration own name is not a base: {labels:?}"
     );
+
+    // **The base itself, for a client that filters on the label.** `First::id` carries its `filter`, and a client
+    // that compares labels against the typed prefix cannot match it; `First` can be matched and inserts `First::`, and
+    // the completion after `::` lists that base's members.
+    for base in ["First", "Second", "Third"] {
+        let item = session
+            .completions(
+                &view,
+                cpp_code_analysis::file::coordinates::FileOffset::new(at),
+            )
+            .items
+            .into_iter()
+            .find(|item| item.label == base)
+            .unwrap_or_else(|| panic!("`{base}` is offered as a base: {labels:?}"));
+        assert_eq!(
+            item.insert,
+            format!("{base}::"),
+            "accepting it writes the qualifier, so the next completion is the member"
+        );
+    }
 }

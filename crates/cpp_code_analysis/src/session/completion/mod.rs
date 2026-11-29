@@ -1206,6 +1206,8 @@ fn members_of_a_type(
     // bare spelling valid too, and only the reader knows which they meant.
     let mut declared_by: std::collections::HashMap<&str, Vec<&str>> =
         std::collections::HashMap::new();
+    // **A base is offered once**, however many of its members turn out to be ambiguous.
+    let mut offered_bases: std::collections::HashSet<String> = std::collections::HashSet::new();
     for member in &members.members {
         // **A name the class itself declares is not a base's** — and the class here is the **instantiation**
         // (`Combined<First, Second, Third>`) while a fact records the bare name (`Combined`), so the two are compared
@@ -1276,6 +1278,45 @@ fn members_of_a_type(
         // valid, and this rule adds the choice rather than taking it away.
         let kind = item.kind;
         let detail = item.detail.clone();
+        // **The base itself, for a client that filters on the label.** `First::id` is what a reader wants, but a
+        // client that compares the **label** against what was typed cannot match it against `i` — the qualified
+        // item carries a `filter`, and not every client reads one. `First` can be matched, and it inserts `First::`:
+        // the completion after `::` then lists that base's members (`combined.First::id`), the two-step path a reader
+        // typing `f` expects.
+        if let Some(bases) = declared_by.get(member.fact.name.as_str())
+            && bases.len() >= 2
+        {
+            for base in bases {
+                if !offered_bases.insert(base.to_string()) {
+                    continue;
+                }
+                let matched = matching::quality(base, &prefix);
+                if matched == matching::NONE {
+                    continue;
+                }
+                let score = member_score(member, &class);
+                scored.push(Scored {
+                    score: Score {
+                        tier: score.tier + 60,
+                        penalty: score.penalty,
+                    },
+                    matched,
+                    item: CompletionItem {
+                        label: base.to_string(),
+                        kind: ItemKind::Class,
+                        insert: format!("{base}::"),
+                        snippet: false,
+                        detail: Some(format!("base class — `{base}::` then the member")),
+                        identity: None,
+                        filter: None,
+                        fact: None,
+                        replace,
+                        inclusion: None,
+                        additional_edits: Vec::new(),
+                    },
+                });
+            }
+        }
         if let Some(bases) = declared_by.get(member.fact.name.as_str())
             && bases.len() >= 2
         {
