@@ -496,7 +496,17 @@ use std::path::{Path, PathBuf};
 /// left `SHAPE(Widget)` unexpanded in the program's own rendering. A rendering is stored, and serving one written
 /// before this is serving a text a compiler would not have produced — measured: the test for it failed on a warm
 /// cache and passed on a cold one, which is what a version bump is for.
-pub const FORMAT_VERSION: u32 = 66;
+///
+/// # Why this moved to 67
+///
+/// **A braced initializer whose element cannot be an expression no longer takes the class with it.** The recovery
+/// used to return the error, which closed the member declaration and let the **class body** swallow every
+/// declaration written after the class — MSVC's `<variant>` filed `holds_alternative` under
+/// `_Variant_raw_dispatch_table1`, and its card reported the return type as `_Ty, _Types>`. The parse is better, so
+/// every summary and rendering written by the old parser describes a file that no longer parses that way; serving one
+/// is serving the old wrong scope. Measured: with a warm cache the fact still said `_Variant_raw_dispatch_table1`
+/// after the parser was fixed, and with a cold one it said file scope, which is the difference this number is for.
+pub const FORMAT_VERSION: u32 = 67;
 
 /// **The fingerprint of the readers a summary was built by**, in the key.
 ///
