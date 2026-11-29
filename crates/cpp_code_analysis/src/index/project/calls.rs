@@ -1842,5 +1842,79 @@ pub(crate) fn a_members_answer_as_a_type(
         &defaults,
         &arguments,
     );
+    // **`reference` is `value_type&`** — the standard's definition for every container, and the one an allocator's
+    // alias chain can hide. See [`a_reference_resolved_through_its_value_type`].
+    let target = a_reference_resolved_through_its_value_type(
+        index,
+        scopes,
+        root,
+        path,
+        &class_type,
+        &core,
+        &target,
+        &parameters,
+        &defaults,
+        &arguments,
+    )
+    .unwrap_or(target);
     format!("{leading}{target}{trailing}")
+}
+
+/// **`reference` is `value_type&`** — the standard's own definition for every container, and the one an
+/// implementation's allocator alias chain can hide.
+///
+/// libstdc++ writes `vector::reference` as `_Alloc_traits::reference` →
+/// `__alloc_traits<_Tp_alloc_type>::reference` → `value_type&` → `_Tp_alloc_type::value_type`, and `_Tp_alloc_type`
+/// is `__alloc_traits<…>::rebind_alloc<_Tp>` — a `rebind` through a partial specialization, which this layer does not
+/// instantiate. The walk therefore hands back `_Tp_alloc_type::value_type&`: a spelling no reader can use, and one
+/// that names **`value_type`**, the very name the standard defines `reference` in terms of — and which the member
+/// list has already substituted for the instantiation the reader wrote.
+///
+/// So when a `reference`/`const_reference` alias still names `value_type` after the walk, the class's own
+/// `value_type` is the answer: `std::vector<T>`'s is `std::vector<T>`, `std::map`'s is `pair<const K, V>`, and both
+/// are what the standard says. A container whose `reference` is written out — `basic_string`'s `_CharT&` — resolves
+/// in the walk and never reaches this, because the trigger is the **unresolved** spelling.
+#[allow(clippy::too_many_arguments)]
+fn a_reference_resolved_through_its_value_type(
+    index: &ProjectIndex,
+    scopes: &ScopeTree,
+    root: &cpp_parser::CppSyntaxNode,
+    path: &Path,
+    class_type: &Type,
+    member: &str,
+    target: &str,
+    parameters: &[String],
+    defaults: &[String],
+    arguments: &[String],
+) -> Option<String> {
+    let is_const = match member {
+        "reference" => false,
+        "const_reference" => true,
+        _ => return None,
+    };
+    if !target.contains("::value_type") {
+        return None;
+    }
+    let Known::Yes((fact, _)) = member_fact(
+        &sema::declarations::ShapeTable::new(),
+        index,
+        scopes,
+        root,
+        path,
+        &the_class_spelling(class_type),
+        "value_type",
+        None,
+    ) else {
+        return None;
+    };
+    let written = fact.type_of.as_deref()?;
+    let value_type =
+        sema::types::substituted_spelling_with_defaults(written, parameters, defaults, arguments);
+    if value_type.trim().is_empty() || value_type.contains("::value_type") {
+        return None;
+    }
+    Some(match is_const {
+        true => format!("const {value_type}&"),
+        false => format!("{value_type}&"),
+    })
 }

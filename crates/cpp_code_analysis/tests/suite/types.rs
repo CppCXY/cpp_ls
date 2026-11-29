@@ -1451,6 +1451,41 @@ void f() {
     );
 }
 
+/// **`reference` is `value_type&`, even when the alias chain hides that behind a rebind this layer cannot do.**
+///
+/// libstdc++ writes `vector::reference` as `_Alloc_traits::reference`, and `_Alloc_traits` is
+/// `__alloc_traits<_Tp_alloc_type>` where `_Tp_alloc_type` is itself `rebind_alloc<_Tp>` — a `rebind` through a
+/// partial specialization, which is not something this layer instantiates. The walk therefore ends on
+/// `_Tp_alloc_type::value_type&`, and the card read exactly that: measured on the real `<vector>` headers and on
+/// `templates_danger.cpp`'s `auto& x = t[1]` ("我们模板的正确展开需要很长的一段路").
+///
+/// The standard defines `reference` as `value_type&` for every container, so the class's own `value_type` is the
+/// answer — and that alias **is** substituted in the member list (`std::vector<T>`'s is `std::vector<T>`). The fixture
+/// writes an alias this layer cannot resolve where the headers write `rebind_alloc`, which is the same shape: the
+/// walked spelling still names `value_type`.
+#[test]
+fn a_reference_hidden_behind_an_unresolved_alias_is_still_the_value_type() {
+    let source = "\
+template <class T>
+class container {
+public:
+    using value_type = T;
+    using reference = typename some_allocator<T>::value_type&;
+    reference operator[](unsigned long index);
+};
+void f() {
+    container<int> c;
+    auto& x = c[0];
+    (void)x;
+}
+";
+    assert_eq!(
+        type_of_use(source, "x").as_deref(),
+        Some("int&"),
+        "`reference` is `value_type&`, and `value_type` is `T` at `int`"
+    );
+}
+
 /// **A member of an unnamed union, and of an unnamed struct inside it** — the shape `MarkEvent` is written in, and the
 /// report behind it ("我们依然无法正确的推断出 Union 的后续").
 ///
