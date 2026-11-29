@@ -385,6 +385,7 @@ impl<F: FileProvider> DetachedRead<F> {
                 let (tokens, _) =
                     cpp_parser::lex(&self.source, &cpp_parser::LexerConfig::default());
                 let macros = cooked::FileMacros::new(&view, &definitions, Some(&seed), true);
+                let macros = crate::expansion_bindings(&macros, &self.config, &self.path);
                 let rendered = cooked::cook_with_file(
                     &self.source,
                     &tokens,
@@ -1264,6 +1265,7 @@ impl<F: FileProvider> SummaryStore<F> {
         let definitions = unit.definitions();
         let (tokens, _) = cpp_parser::lex(source, &cpp_parser::LexerConfig::default());
         let macros = { cooked::FileMacros::new(&view, &definitions, Some(&seed), true) };
+        let macros = crate::expansion_bindings(&macros, &self.config, path);
         let rendered = {
             cooked::cook_with_file(
                 source,
@@ -2663,6 +2665,7 @@ impl<F: FileProvider> SummaryStore<F> {
                 let definitions = unit.definitions();
                 let (tokens, _) = cpp_parser::lex(source, &cpp_parser::LexerConfig::default());
                 let macros = cooked::FileMacros::new(&view, &definitions, Some(&seed), true);
+                let macros = crate::expansion_bindings(&macros, &self.config, path);
                 let rendered = {
                     cooked::cook_with_file(
                         source,
@@ -2727,6 +2730,7 @@ impl<F: FileProvider> SummaryStore<F> {
             // a file, which is what the timeline-less half of this pass cannot do (see the note on `eager`).
             let (tokens, _) = cpp_parser::lex(source, &cpp_parser::LexerConfig::default());
             let macros = cooked::FileMacros::new(&view, definitions, Some(&seed), true);
+            let macros = crate::expansion_bindings(&macros, &self.config, path);
             let rendered = {
                 cooked::cook_with_file(
                     source,

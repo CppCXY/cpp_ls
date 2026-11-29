@@ -564,3 +564,32 @@ impl CppAstToken for CppScopeToken {
 /// Nodes have no tokens of their own; this alias exists so `CppAstToken` implementations can name
 /// the syntax kind of a token's parent without importing rowan.
 pub type CppTokenParentKind = CppSyntaxKind;
+
+/// **Is this spelling a keyword?** — the lexer's own answer, for a caller that holds a name as text.
+///
+/// A `#define` whose name is a keyword is ill-formed, and MSVC's `xkeycheck.h` writes `#define int EMIT WARNING C4005`
+/// inside `#if defined(int)` to diagnose exactly that mistake; the name reaches the preprocessor as text there, so the
+/// answer has to be available without a token. Lexing one identifier keeps the lexer's table the only list of keywords,
+/// rather than a second list that could disagree with it.
+///
+/// `final` and `override` are **not** keywords here: they are identifiers with a special meaning, and `#define final …`
+/// is macroizable — see [`is_keyword`].
+pub fn a_keyword_name(name: &str) -> bool {
+    let (tokens, errors) = crate::lex(name, &crate::LexerConfig::default());
+    if !errors.is_empty() {
+        return false;
+    }
+    let mut significant = tokens.iter().filter(|token| {
+        !matches!(
+            token.kind,
+            CppTokenKind::Whitespace
+                | CppTokenKind::Newline
+                | CppTokenKind::LineComment
+                | CppTokenKind::BlockComment
+        )
+    });
+    match (significant.next(), significant.next()) {
+        (Some(token), None) => is_keyword(token.kind),
+        _ => false,
+    }
+}

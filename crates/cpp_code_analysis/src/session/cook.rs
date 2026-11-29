@@ -441,12 +441,19 @@ impl<F: FileProvider + Clone> Session<F> {
         // **The fallback is not a substitute**, and the difference is measured: converting *both* to a `Configuration`
         // failed the two `tests/semantic.rs` tests about a directive-split return type, because a materialised table is
         // the state a file *starts* with rather than the state at each line.
+        // **A keyword is not a macro name** — see `KeywordsAreNotMacros`. MSVC's `xkeycheck.h` writes
+        // `#define int EMIT WARNING C4005` inside `#if defined(int)`, and expanding it cooked every file that included
+        // `<format>` into `EMIT WARNING C4005` — which the parser then reported as three syntax errors that were not in
+        // the file, and which overflowed the language server's worker stack.
+        let family = config.language_for(path).family();
         let stream = match (unit, configuration) {
             (Some(unit), _) => {
                 let definitions = unit.definitions();
                 let view = unit.environment_of(path)?;
                 let macros =
                     preprocess::cooked::FileMacros::new(&view, &definitions, Some(seed), true);
+                let macros =
+                    preprocess::cooked::KeywordsAreNotMacros::for_language(&macros, family);
                 preprocess::cooked::cook_with_file_and_features(
                     text,
                     &tokens,
@@ -457,6 +464,7 @@ impl<F: FileProvider + Clone> Session<F> {
             }
             (None, Some(configuration)) => {
                 let start = preprocess::cooked::Over::new(&configuration.table, seed);
+                let start = preprocess::cooked::KeywordsAreNotMacros::for_language(&start, family);
                 preprocess::cooked::cook_with_file_and_features(
                     text,
                     &tokens,
@@ -856,6 +864,7 @@ impl<F: FileProvider + Clone> Session<F> {
         let view = unit.environment_of(&path)?;
         let macros =
             preprocess::cooked::FileMacros::new(&view, &unit_definitions, Some(&seed), true);
+        let macros = crate::expansion_bindings(&macros, &self.config, &path);
         // **The probe belongs here too**: a rendering rebuilt for a `view` must decide `#if __has_builtin(…)` the
         // way the compiler does, or the text and the facts disagree about which branch was compiled.
         let features = self.feature_probe(&path);

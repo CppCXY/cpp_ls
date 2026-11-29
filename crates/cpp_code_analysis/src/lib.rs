@@ -163,6 +163,21 @@ pub use config::{
     ProjectLanguage, config_from_arguments, parse_compile_commands, predefined_macros_of,
     project_config_from_flags, split_command_line,
 };
+
+/// **The macro bindings a cook expands through**, with a keyword refused as a macro name in C++ — see
+/// [`cooked::KeywordsAreNotMacros`].
+///
+/// The file's **own** language decides, and C is the reason it is a decision rather than a rule: `<stdbool.h>` defines
+/// `bool` as `_Bool`, and expanding it is exactly what a C compiler does. Every other family (and an unknown one) is
+/// treated as C++, where `#define int …` is ill-formed and MSVC's `xkeycheck.h` writes it on purpose inside
+/// `#if defined(int)` — a rendering that pastes it is not the program.
+pub fn expansion_bindings<'a>(
+    inner: &'a dyn MacroBindings,
+    config: &CompilerConfig,
+    path: &std::path::Path,
+) -> cooked::KeywordsAreNotMacros<'a> {
+    cooked::KeywordsAreNotMacros::for_language(inner, config.language_for(path).family())
+}
 pub use directive::{
     Define, Directive, DirectiveKind, Include, IncludeForm, SpannedDirective,
     parse_directive_tokens, scan_directives,

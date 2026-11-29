@@ -67,10 +67,13 @@ mod inactive_regions;
 mod inlay;
 #[path = "suite/iterator_element_of_a_const_container.rs"]
 mod iterator_element_of_a_const_container;
+#[path = "suite/keyword_macro.rs"]
+mod keyword_macro;
 #[path = "suite/lambda_parameters.rs"]
 mod lambda_parameters;
 #[path = "suite/language.rs"]
 mod language;
+
 #[path = "suite/layout.rs"]
 mod layout;
 #[path = "suite/library_config.rs"]

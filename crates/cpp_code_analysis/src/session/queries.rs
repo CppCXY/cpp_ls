@@ -891,6 +891,7 @@ impl<F: FileProvider + Clone> Session<F> {
             )
         };
         let start_state = preprocess::cooked::Over::new(&configuration.table, &seed);
+        let start_state = crate::expansion_bindings(&start_state, &self.config, &view.path);
         let (tokens, _) = cpp_parser::lex(&source, &cpp_parser::LexerConfig::default());
         let rendered = preprocess::cooked::cook_with_file(
             &source,

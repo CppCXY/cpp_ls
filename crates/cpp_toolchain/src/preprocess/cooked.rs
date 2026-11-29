@@ -1361,6 +1361,77 @@ impl MacroValues for Live<'_> {
 /// is newest. The **closure** path does: what a file starts with there is a `Configuration` built for that file,
 /// and underneath it the builtins are the same table for every file in the run. Copying one into the other is what
 /// `MacroTable::extend_from` used to do per file — and it is a copy of bindings that are already shared.
+/// **A keyword is not a macro name, so a C++ unit never pastes one.**
+///
+/// `#define int …` is ill-formed, and MSVC's own `xkeycheck.h` writes exactly that inside `#if defined(int)` to turn a
+/// keyword macroized by the user into warning C4005 — a header included by `<format>`, `<string>` and the rest of the STL
+/// through `yvals_core.h`. A rendering that expands it is not the program: `int value = 1;` cooked to
+/// `EMIT WARNING C4005 value = 1;`, three syntax errors appeared on lines the reader never wrote, and `cpp_ls` resumed
+/// the analysis of that garbage until its worker stack overflowed, so the editor could not open the file at all.
+///
+/// This is the second line of defence: whatever put a keyword into the table — a conditional nobody settled, a header's
+/// dead branch, a table seeded from the whole index — a C++ unit does not expand it. The first line is the same rule
+/// where the definition is *decided*; this one is where it is *used*, and it needs no answer about the condition.
+///
+/// **C is the exception, and the reason the wrapper is per-language**: `<stdbool.h>` defines `bool` as `_Bool`, and
+/// expanding it is exactly what a C compiler does. See [`KeywordsAreNotMacros::for_language`].
+///
+/// `final` and `override` are not keyword tokens (they are identifiers with a special meaning), so a macro of one of
+/// those names still expands — which is right: headers rely on it.
+pub struct KeywordsAreNotMacros<'a> {
+    inner: &'a dyn MacroBindings,
+    /// Does this unit forbid the expansion — `false` for a C translation unit. See [`for_language`].
+    ///
+    /// [`for_language`]: KeywordsAreNotMacros::for_language
+    bans: bool,
+}
+
+impl<'a> KeywordsAreNotMacros<'a> {
+    /// The wrapper for a C++ unit: every keyword name answers "not a macro".
+    pub fn new(inner: &'a dyn MacroBindings) -> Self {
+        Self { inner, bans: true }
+    }
+
+    /// The wrapper a cook picks for its file's language: **C is exempt** (`<stdbool.h>`), everything else is not.
+    pub fn for_language(
+        inner: &'a dyn MacroBindings,
+        family: Option<cpp_parser::features::Family>,
+    ) -> Self {
+        Self {
+            inner,
+            bans: family != Some(cpp_parser::features::Family::C),
+        }
+    }
+}
+
+impl MacroBindings for KeywordsAreNotMacros<'_> {
+    fn definition_at(&self, name: &str, offset: usize) -> Option<&MacroDef> {
+        if self.bans && cpp_parser::a_keyword_name(name) {
+            return None;
+        }
+        self.inner.definition_at(name, offset)
+    }
+
+    fn definition(&self, name: &str) -> Option<&MacroDef> {
+        if self.bans && cpp_parser::a_keyword_name(name) {
+            return None;
+        }
+        self.inner.definition(name)
+    }
+
+    fn builtin_operator(&self, name: &str, operand: &str) -> Option<condition::Value> {
+        self.inner.builtin_operator(name, operand)
+    }
+
+    fn undefined_at(&self, name: &str, offset: usize) -> bool {
+        self.inner.undefined_at(name, offset)
+    }
+
+    fn undefined(&self, name: &str) -> bool {
+        self.inner.undefined(name)
+    }
+}
+
 pub struct Over<'a> {
     newest: &'a dyn MacroBindings,
     oldest: &'a dyn MacroBindings,

@@ -26,6 +26,9 @@ fn the_style_codes_are_named_and_round_trip() {
             "implicit-bool-conversion",
             DiagnosticCode::ImplicitBoolConversion,
         ),
+        // Not a style check, and in this list because the list is a mirror of `ALL`: a code added without its
+        // spelling here is a code the round trip does not cover.
+        ("keyword-macro", DiagnosticCode::KeywordMacro),
     ];
     for (name, code) in expected {
         assert_eq!(code.name(), name);
@@ -34,7 +37,7 @@ fn the_style_codes_are_named_and_round_trip() {
     }
     assert_eq!(
         DiagnosticCode::ALL.len(),
-        48,
+        49,
         "every code is in the list, `redefinition` and `missing-include` included"
     );
 }

@@ -178,6 +178,7 @@ mod final_hierarchy;
 mod final_misplaced;
 mod implicit_bool_conversion;
 mod include_not_found;
+mod keyword_macro;
 mod macro_parentheses;
 mod macro_redefined;
 mod missing_include;

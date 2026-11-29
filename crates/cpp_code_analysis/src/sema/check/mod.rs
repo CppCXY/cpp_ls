@@ -128,6 +128,7 @@ pub mod final_hierarchy;
 pub mod final_misplaced;
 mod implicit_bool_conversion;
 pub mod include_not_found;
+pub mod keyword_macro;
 mod macro_parentheses;
 pub mod macro_redefined;
 mod missing_include;
@@ -1876,6 +1877,7 @@ pub fn run(context: CheckContext<'_>) -> Vec<Finding> {
     // finding is only worth the noise if it can name where the type comes from.
     run_check::<missing_include::MissingInclude>(&mut context);
     run_check::<macro_redefined::MacroRedefined>(&mut context);
+    run_check::<keyword_macro::KeywordMacro>(&mut context);
     run_check::<macro_parentheses::MacroParentheses>(&mut context);
     if !context.errors.is_empty() {
         return std::mem::take(&mut context.findings);
