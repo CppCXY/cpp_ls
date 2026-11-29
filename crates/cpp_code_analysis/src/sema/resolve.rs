@@ -1457,12 +1457,13 @@ fn a_capture_is_not_a_scope_question(
     // **The capture's name is a token, not a name node.** `[&total]` is `LambdaCapture "&total"`: there is no
     // `NameExpr` inside it for `name_node_around` to find, which is why the first attempt at this rule never fired.
     let token = cpp_parser::token_at(root, offset)?;
-    let capture = token.parent()?.ancestors().find(|node| {
-        cpp_parser::CppLambdaCapture::can_cast(CppSyntaxKind::from(node.kind()))
-    })?;
-    let lambda = capture.ancestors().find(|node| {
-        cpp_parser::CppLambdaExpr::can_cast(CppSyntaxKind::from(node.kind()))
-    })?;
+    let capture = token
+        .parent()?
+        .ancestors()
+        .find(|node| cpp_parser::CppLambdaCapture::can_cast(CppSyntaxKind::from(node.kind())))?;
+    let lambda = capture
+        .ancestors()
+        .find(|node| cpp_parser::CppLambdaExpr::can_cast(CppSyntaxKind::from(node.kind())))?;
     let start = cpp_parser::source_range(lambda.text_range()).start_offset;
     scopes.scope_at(start.saturating_sub(1))
 }

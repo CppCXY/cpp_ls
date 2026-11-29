@@ -4,9 +4,7 @@
 //! parameter's subtree is the type's `std`. The card rendered `template <class Function, class Tuple, ... std>`, so
 //! the parameter was `std` and the pack's dots stood where its type should be.
 
-use cpp_parser::{
-    CppAstNode, CppDeclaration, CppParser, CppTemplateDecl, CppTranslationUnit, ParserConfig,
-};
+use cpp_parser::{CppAstNode, CppParser, CppTemplateDecl, CppTranslationUnit, ParserConfig};
 
 /// The names of the template parameters of the file's first declaration.
 fn parameter_names(source: &str) -> Vec<String> {
