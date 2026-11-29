@@ -4618,3 +4618,69 @@ static void use(cleanup_fn xCleanup, ctx *c, void *p) { xCleanup(c, p); }
         "`void *` is exactly what `xCleanup` takes for its second parameter: {codes:?}"
     );
 }
+
+/// **A scope another header's macro body opens** — the `_STD_BEGIN` shape, and the reason a check run reads the unit
+/// before it asks the rules.
+///
+/// A file is read **before** the files it includes — its own `#include`s are a product of parsing it — so a header whose
+/// scope comes out of a macro body written in a *different* header is read at **file scope** the first time:
+/// `OPEN struct Widget … CLOSE` is `Widget` at file scope until `OPEN`'s body (`namespace std {`) is known. The second
+/// pass re-reads it through the unit, which is what [`Session::read_the_unit`] asks for. Measured on `cpp_modules`:
+/// MSVC's `<xstring>` scopes `std::string` the same way, and `widget.cpp`'s `std::string` was reported unresolved while
+/// the same question asked after a unit read resolved it.
+#[test]
+fn a_scope_a_macro_body_opens_is_resolved_after_the_unit_read() {
+    let fixture = || {
+        MemoryFiles::new()
+            .with_file(
+                "/p/open.h",
+                "#define OPEN namespace std {\n#define CLOSE }\n",
+            )
+            .with_file(
+                "/p/widget.h",
+                "#include \"open.h\"\nOPEN struct Widget { int size() const; }; CLOSE\n",
+            )
+            .with_file(
+                "/p/a.cpp",
+                "#include \"widget.h\"\nint f(std::Widget const& w) { return w.size(); }\n",
+            )
+    };
+    let codes = |with_the_unit: bool| {
+        let files = fixture();
+        let providers = SessionFiles::new(OpenDocuments::new(), files);
+        let mut session = Session::with_config(
+            "/p",
+            providers,
+            WatchFilter::new("/p"),
+            CompilerConfig::default(),
+        );
+        let a = std::path::Path::new("/p/a.cpp");
+        session.add_project_files([a.to_path_buf()]);
+        session.catch_up(a);
+        session.read_the_closure_of(a);
+        session.cook(a).expect("the file reads");
+        if with_the_unit {
+            let _ = session.read_the_unit(a);
+        }
+        session
+            .diagnostics(a)
+            .map(|found| {
+                found
+                    .checks
+                    .iter()
+                    .map(|finding| finding.code)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default()
+    };
+
+    assert!(
+        codes(false).contains(&DiagnosticCode::UnresolvedType),
+        "the file read alone puts `Widget` at file scope, so `std::Widget` has no `std` — this is the finding the \
+         unit read exists to remove"
+    );
+    assert!(
+        !codes(true).contains(&DiagnosticCode::UnresolvedType),
+        "and the unit read scopes it: `std` is the namespace `OPEN` opens"
+    );
+}

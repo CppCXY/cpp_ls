@@ -134,6 +134,14 @@ pub fn check_files(
         }
         run.stages.pump += pumped.elapsed();
         run.stages.pump_rounds += rounds;
+        // **The program's own reading, before the checks are asked.** A file read alone has its declarations at
+        // **file scope** when the scope comes out of a macro body another header writes (`_STD_BEGIN` and
+        // `namespace std {`), so a name declared in `<xstring>` is not `std::string` yet — measured on `cpp_modules`,
+        // where `widget.cpp`'s `std::string` was reported unresolved while `cpp_inspect --cook` (which reads the unit)
+        // resolved it. The unit read files each declaration under the file that wrote it, with the program's scopes.
+        let unit_read = Instant::now();
+        let _ = session.read_the_unit(file);
+        run.stages.pump += unit_read.elapsed();
         let diagnosed = Instant::now();
         let Some(mut diagnostics) = session.diagnostics(file) else {
             run.no_reading.push(file.clone());
