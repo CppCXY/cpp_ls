@@ -1039,3 +1039,95 @@ fn parameter_names_are_drawn_at_the_arguments() {
     server.request(999, "shutdown", Value::Null);
     server.notify("exit", Value::Null);
 }
+
+/// **A macro-declared type survives an edit over the protocol** — the `Array` regression, end to end.
+///
+/// `defs.h` writes `DECLARE_ARRAY(Array);`; the raw summary has a macro call there, while the cooked reading has
+/// `typedef int Array;`. The server must classify `Array` before the edit and keep the classification after a body
+/// edit, which is exactly the path that used to drop the cooked reading and leave the name white.
+#[test]
+fn a_macro_declared_type_survives_a_body_edit_over_the_protocol() {
+    let defs = "#define DECLARE_ARRAY(name) typedef int name\nDECLARE_ARRAY(Array);\n";
+    let before = "#include \"defs.h\"\nArray global;\nvoid f(void) {\n    global = 0;\n}\n";
+    let after = "#include \"defs.h\"\nArray global;\nvoid f(void) {\n    int local = 1;\n    global = local;\n}\n";
+    let project = Project::new("macro-type-after-edit");
+    project.write("defs.h", defs);
+    project.write("use.c", before);
+
+    let mut server = Server::start(project.root());
+    let use_uri = uri_of(&project.root().join("use.c"));
+
+    let capabilities = server.request(
+        1,
+        "initialize",
+        json!({
+            "processId": std::process::id(),
+            "rootUri": uri_of(project.root()),
+            "capabilities": {
+                "textDocument": {
+                    "semanticTokens": {
+                        "requests": { "full": true },
+                        "tokenTypes": [],
+                        "tokenModifiers": [],
+                        "formats": ["relative"],
+                    },
+                },
+            },
+        }),
+    );
+    let type_index =
+        capabilities["result"]["capabilities"]["semanticTokensProvider"]["legend"]["tokenTypes"]
+            .as_array()
+            .expect("a legend")
+            .iter()
+            .position(|kind| kind == "type")
+            .expect("the legend has `type`") as u64;
+    server.notify("initialized", json!({}));
+    server.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": { "uri": use_uri, "languageId": "c", "version": 1, "text": before }
+        }),
+    );
+
+    let find_the_type = |answer: &Value| {
+        let data = answer["result"]["data"]
+            .as_array()
+            .unwrap_or_else(|| panic!("a token array was expected, got {answer}"));
+        let numbers: Vec<u64> = data
+            .iter()
+            .map(|value| value.as_u64().expect("the encoding is numbers"))
+            .collect();
+        let mut line = 0u64;
+        let mut character = 0u64;
+        for token in numbers.chunks(5) {
+            if token[0] == 0 {
+                character += token[1];
+            } else {
+                line += token[0];
+                character = token[1];
+            }
+            if line == 1 && character == 0 && token[3] == type_index {
+                return true;
+            }
+        }
+        false
+    };
+    let request = |id: i64| {
+        json!({
+            "id": id,
+            "method": "textDocument/semanticTokens/full",
+            "params": { "textDocument": { "uri": use_uri } },
+        })
+    };
+    server.ask_until_it(10, request, find_the_type);
+
+    server.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": { "uri": use_uri, "version": 2 },
+            "contentChanges": [{ "text": after }],
+        }),
+    );
+    server.ask_until_it(100, request, find_the_type);
+}
