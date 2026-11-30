@@ -43,6 +43,9 @@ pub struct MemoryReport {
     /// The cooked reading: how many files have one, and their estimated bytes.
     pub cooked_files: usize,
     pub cooked_bytes: usize,
+    /// The byte budget the cooked map is kept under, and how many readings eviction has dropped.
+    pub cooked_budget_bytes: usize,
+    pub cooked_evictions: u64,
 
     /// Entries in `MacroDefinitions`, and their estimated bytes.
     pub definitions: usize,
@@ -179,7 +182,7 @@ impl std::fmt::Display for MemoryReport {
         };
         write!(
             formatter,
-            "vfs {} files {} ({}) | summaries {} ({}) | cooked {} ({}) | definitions {} ({}) | \
+            "vfs {} files {} ({}) | summaries {} ({}) | cooked {} ({}, budget {}, {} evicted) | definitions {} ({}) | \
              units {} ({}) | renderings {} ({}) | views {} ({}) | bookkeeping {} dead-macro offsets, {} signatures, \
              {} searches, {} units-read | walk cache {} ({}) | walks by content {} ({}, {} shared with units)",
             self.vfs_files,
@@ -189,6 +192,8 @@ impl std::fmt::Display for MemoryReport {
             mb(self.summary_bytes),
             self.cooked_files,
             mb(self.cooked_bytes),
+            mb(self.cooked_budget_bytes),
+            self.cooked_evictions,
             thousands(self.definitions),
             mb(self.definition_bytes),
             self.units,

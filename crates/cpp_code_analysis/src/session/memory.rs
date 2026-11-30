@@ -219,6 +219,8 @@ impl<F: FileProvider + Clone> Session<F> {
             summary_bytes,
             cooked_files,
             cooked_bytes,
+            cooked_budget_bytes: self.store.index().cooked_budget_bytes(),
+            cooked_evictions: self.store.index().cooked_evictions(),
             definitions,
             definition_bytes,
             units,

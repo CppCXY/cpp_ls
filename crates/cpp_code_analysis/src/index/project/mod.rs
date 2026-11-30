@@ -96,6 +96,13 @@ pub use queries::*;
 /// and dropped the errors would make the index answer "nothing is wrong with this file" for a rendering the parser
 /// had something to say about, and a caller that replaced the declarations without replacing the errors would
 /// publish the *old* file's errors beside the new file's names.
+/// **The default byte budget for cooked readings** — see [`ProjectIndex::set_cooked_budget`].
+///
+/// Not a file count: a closure of 500 files of small headers and a closure of 20 generated headers have very different
+/// footprints. A miss re-cooks on demand (through the session's forgotten-reading handshake), so an eviction costs
+/// latency rather than correctness.
+pub const DEFAULT_COOKED_BUDGET_BYTES: usize = 256 * 1024 * 1024;
+
 #[derive(Debug, Clone, Default)]
 pub struct CookedFile {
     /// The declarations the rendering read as, every range mapped back into the file.
@@ -137,6 +144,18 @@ impl CookedFile {
             diagnostics: Vec::new(),
             unplaced: 0,
         }
+    }
+
+    /// The reading's estimated heap footprint, the unit the budget is expressed in.
+    pub fn heap_bytes(&self) -> usize {
+        size_of::<Self>()
+            + self
+                .declarations
+                .iter()
+                .map(DeclFact::heap_bytes)
+                .sum::<usize>()
+            + self.macros.iter().map(MacroFact::heap_bytes).sum::<usize>()
+            + self.diagnostics.len() * size_of::<CookedDiagnostic>()
     }
 }
 
@@ -339,6 +358,15 @@ pub struct ProjectIndex {
     ///
     /// **Per program**, because the same bytes read in two translation units are two answers — see [`Readings`].
     cooked: HashMap<String, Readings>,
+    /// **The byte budget for cooked readings** — `0` means [`DEFAULT_COOKED_BUDGET_BYTES`]. Set by a test or by a
+    /// future session configuration; a miss is re-cooked, not answered from raw text.
+    cooked_budget: usize,
+    /// The current estimated bytes of `cooked`, maintained by the insert/forget paths.
+    cooked_bytes: usize,
+    /// Insertion order for the budget's victims. Not LRU: a hit does not need to take a lock, and a miss re-cooks.
+    cooked_order: std::sync::Mutex<VecDeque<String>>,
+    /// How many readings the budget has evicted; a metric, not an answer.
+    cooked_evictions: std::sync::atomic::AtomicU64,
     /// **Files whose readings were dropped because their summary was re-keyed** — a hint for the session, which
     /// remembers what it has already asked to cook. Without it the ask survives the drop and the closure loop skips
     /// the file for ever, while the index has no cooked facts for it. Drained by the caller after an insert.

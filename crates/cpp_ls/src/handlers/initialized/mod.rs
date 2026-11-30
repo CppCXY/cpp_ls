@@ -1325,13 +1325,15 @@ async fn index_in_background(context: ServerContextSnapshot, version: i64, load:
 /// because the workspace was reloaded): neither called this. `LoadIndicator` ends the bar when it is dropped, and
 /// this retires it early for the ordinary "the load is settled, the rest is idle work" case.
 async fn finish_the_load(context: &ServerContextSnapshot, load: &LoadIndicator) {
-    // **The load's one program read is over.** A later edit is rebuilt by its own cook; it must not queue another
+    // **The load's one program read is over.** A later *body* edit is rebuilt by its own cook and does not queue
+    // another program; a later *directive* edit clears `units_read` for the edited root, so the pump reads that
+    // program once more when the reader pauses. Keeping the schedule armed is what gives the new closure the
+    // compiler's reading instead of only the depth-bounded fast path.
     load.retire();
     log::info!(
         "the workspace is indexed — the longest an update held the analysis was {} ms",
         context.analysis().worst_write_hold()
     );
-    context.analysis().stop_reading_focused_programs().await;
 }
 
 /// The folders the client opened.

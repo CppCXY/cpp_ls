@@ -5,7 +5,6 @@
 //! decided which branch was taken, and the order the files were included in.
 
 use super::*;
-use crate::CookedDiagnostic;
 use crate::FactGuard;
 use crate::MacroKind;
 use crate::ProjectMember;
@@ -910,6 +909,16 @@ impl ProjectIndex {
 
         // **Filed, in place of whatever that program (or the file itself) read before.**
 
+        let before = self
+            .cooked
+            .get(&path)
+            .map(|readings| {
+                readings
+                    .every()
+                    .map(|(_, reading)| reading.heap_bytes())
+                    .sum::<usize>()
+            })
+            .unwrap_or(0);
         let readings = self.cooked.entry(path.clone()).or_default();
         match program {
             None => readings.on_its_own = Some(reading),
@@ -926,6 +935,75 @@ impl ProjectIndex {
             readings.reading(id).is_some(),
             "the id an insert decided on is the id it filled"
         );
+        let after = self
+            .cooked
+            .get(&path)
+            .map(|readings| {
+                readings
+                    .every()
+                    .map(|(_, reading)| reading.heap_bytes())
+                    .sum::<usize>()
+            })
+            .unwrap_or(0);
+        self.cooked_bytes = self
+            .cooked_bytes
+            .saturating_sub(before)
+            .saturating_add(after);
+        if let Ok(mut order) = self.cooked_order.lock()
+            && !order.iter().any(|known| known == &path)
+        {
+            order.push_back(path.clone());
+        }
+        self.evict_cooked_over_budget();
+    }
+
+    /// **Keep the cooked map inside its byte budget** — the victim is the oldest path; a query that needs it asks the
+    /// session to re-cook, so eviction is a latency cost rather than a wrong reading.
+    fn evict_cooked_over_budget(&mut self) {
+        let budget = if self.cooked_budget == 0 {
+            DEFAULT_COOKED_BUDGET_BYTES
+        } else {
+            self.cooked_budget
+        };
+        if budget == usize::MAX {
+            return;
+        }
+        let mut victims = Vec::new();
+        if let Ok(mut order) = self.cooked_order.lock() {
+            while self.cooked_bytes > budget && self.cooked.len().saturating_sub(victims.len()) > 1
+            {
+                let Some(oldest) = order.pop_front() else {
+                    break;
+                };
+                if self.cooked.contains_key(&oldest) {
+                    victims.push(oldest);
+                }
+            }
+        }
+        for victim in victims {
+            self.cooked_evictions
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.forget_the_readings_of(&victim);
+        }
+    }
+
+    /// **Set the cooked-reading byte budget** — `usize::MAX` disables eviction.
+    pub fn set_cooked_budget(&mut self, bytes: usize) {
+        self.cooked_budget = bytes;
+        self.evict_cooked_over_budget();
+    }
+
+    pub fn cooked_budget_bytes(&self) -> usize {
+        if self.cooked_budget == 0 {
+            DEFAULT_COOKED_BUDGET_BYTES
+        } else {
+            self.cooked_budget
+        }
+    }
+
+    pub fn cooked_evictions(&self) -> u64 {
+        self.cooked_evictions
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// **Drop every reading of one path, and the name entries they made** — the one place that has to know a reading
@@ -934,6 +1012,15 @@ impl ProjectIndex {
         let Some(readings) = self.cooked.remove(path) else {
             return;
         };
+        self.cooked_bytes = self.cooked_bytes.saturating_sub(
+            readings
+                .every()
+                .map(|(_, reading)| reading.heap_bytes())
+                .sum::<usize>(),
+        );
+        if let Ok(mut order) = self.cooked_order.lock() {
+            order.retain(|known| known != path);
+        }
         if let Ok(mut dropped) = self.forgotten_readings.lock() {
             dropped.insert(path.to_string());
         }
@@ -977,23 +1064,7 @@ impl ProjectIndex {
             .values()
             .map(FileSummary::heap_bytes)
             .sum::<usize>();
-        let mut cooked_bytes = 0usize;
-        for readings in self.cooked.values() {
-            for (_, reading) in readings.every() {
-                cooked_bytes += size_of::<CookedFile>()
-                    + reading
-                        .declarations
-                        .iter()
-                        .map(DeclFact::heap_bytes)
-                        .sum::<usize>()
-                    + reading
-                        .macros
-                        .iter()
-                        .map(MacroFact::heap_bytes)
-                        .sum::<usize>()
-                    + reading.diagnostics.len() * size_of::<CookedDiagnostic>();
-            }
-        }
+        let cooked_bytes = self.cooked_bytes;
         (
             self.summaries.len(),
             summary_bytes,

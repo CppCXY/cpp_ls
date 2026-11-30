@@ -4089,3 +4089,43 @@ fn a_body_edit_keeps_the_completion_snapshot() {
         "a declaration change did not rebuild the completion snapshot"
     );
 }
+
+/// **The cooked byte budget evicts the oldest reading and marks it for re-cooking.**
+///
+/// This is the memory half of the `Array` fix: eviction is allowed, but it must not leave the session believing the
+/// file was read. `take_forgotten_readings` is what clears that mark; the budget is tiny so the test does not need a
+/// real standard library.
+#[test]
+fn the_cooked_budget_evicts_and_marks_the_reading_for_a_re_cook() {
+    let mut index = index(&[
+        ("/p/a.h", "struct A { int a; };\n"),
+        ("/p/b.h", "struct B { int b; };\n"),
+    ]);
+    index.set_cooked_budget(1);
+
+    let cooked_of = |index: &ProjectIndex, path: &str| {
+        let summary = index.summary(Path::new(path)).expect("summarized");
+        CookedFile::declarations(summary.declarations.clone())
+    };
+    index.insert_cooked(Path::new("/p/a.h"), cooked_of(&index, "/p/a.h"));
+    index.insert_cooked(Path::new("/p/b.h"), cooked_of(&index, "/p/b.h"));
+
+    assert_eq!(
+        index.cooked_size().0,
+        1,
+        "the byte budget keeps one small reading rather than growing without a ceiling"
+    );
+    assert!(
+        index.cooked_evictions() >= 1,
+        "the budget records what it dropped"
+    );
+    let forgotten = index.take_forgotten_readings();
+    assert!(
+        forgotten.iter().any(|path| path.ends_with("a.h")),
+        "the evicted path is the one the session has to ask for again: {forgotten:?}"
+    );
+    assert!(
+        index.accounting().3 > 0,
+        "the maintained byte count is reported to the memory report"
+    );
+}
