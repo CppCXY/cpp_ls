@@ -50,7 +50,7 @@ The first three phases have started; the plan below is kept as the contract, not
 | P1 explicit declaration sources | **Done** — `Raw`/`Cooked`/`Required`; checks migrated; borrow-based findings | `0e05fb5a` |
 | P2 open-file program/closure schedule | **Done for open files** — focused first, then every other open document, one program per idle turn; directive edits re-queue the edited root | `c097e612`, follow-up |
 | P3 cooked byte budget | **Done** — 256 MB default, byte-accounted eviction, forgotten-reading asks, metrics | `c097e612` |
-| P3 soak/regression | **Mechanics done** — 64-file budget test and the macro-typedef edit regression; resident-set soak still pending | follow-up |
+| P3 soak/regression | **Done for the cache mechanics** — 64-file budget test, macro-typedef edit regression and protocol semantic-token test | `768a0835`, `959c002e` |
 | P4 cooked-closure diagnostics gate | **Pending** | — |
 | P5 unified request readiness | **Partial** — hover waits for the edited file's cooked reading | `9e479b5e` |
 
@@ -263,7 +263,8 @@ pump reads the changed program again at the next quiet moment. A body edit still
 pay for a program read.
 
 Remaining: wire `read_a_looked_at_unit` into `Session::advance` for batch/test callers, and decide whether the 64/24
-depth fast path can be removed once the program read always covers the open file.
+depth fast path can be removed once the program read always covers the open file. Neither blocks an editor buffer:
+the server pump schedules every open document.
 
 Goal: stop depending on which files a request happened to name.
 
@@ -290,8 +291,10 @@ Done: a 256 MB default byte budget, insertion-order eviction, maintained byte ac
 insert path and the closure pass. `cooked` misses are re-cooked; they do not silently fall back to raw. The 64-file
 population test pins the bound and the forgotten-path handshake.
 
-Remaining: a resident-set soak with repeated edits on a standard-library-heavy project, and a decision on whether the
-budget is configurable from `.cppls.toml` or only from the session.
+Remaining: a resident-set measurement with repeated edits on a standard-library-heavy project (the mechanical bound
+and forgotten-path handshake are tested), and a decision on whether the budget is configurable from `.cppls.toml` or
+only from the session. The protocol test
+`handshake::features::a_macro_declared_type_survives_a_body_edit_over_the_protocol` pins the end-to-end answer.
 
 Goal: keep the 512-entry problem fixed without unbounded growth.
 
