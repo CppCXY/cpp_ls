@@ -181,9 +181,10 @@ where
                 // declaration in any file with a macro above it.
                 if let Some(parameters) = &candidate.parameters {
                     let (tidy, _) = sema::call_syntax::tidy_list_text(parameters);
+                    let label = format!("{spelling}{tidy}");
                     signatures.push(CallSignature {
-                        label: format!("{spelling}{tidy}"),
-                        parameters: Vec::new(),
+                        parameters: parameters_from_a_written_list(&tidy, spelling.len()),
+                        label,
                         active_parameter: active,
                         declared_in: candidate.file.clone(),
                         declared_at: candidate.name_offset,
@@ -245,9 +246,10 @@ where
             && let Some(parameters) = &candidate.parameters
         {
             let (tidy, _) = sema::call_syntax::tidy_list_text(parameters);
+            let label = format!("{spelling}{tidy}");
             signatures.push(CallSignature {
-                label: format!("{spelling}{tidy}"),
-                parameters: Vec::new(),
+                parameters: parameters_from_a_written_list(&tidy, spelling.len()),
+                label,
                 active_parameter: active,
                 declared_in: candidate.file.clone(),
                 declared_at: candidate.name_offset,
@@ -600,6 +602,59 @@ where
     })
 }
 
+/// **The parameters of a tidy list, with their spans in that list.**
+///
+/// A fallback signature has the declaration's `parameter_list` text and no tree to ask, so the spans a client
+/// bolds were left empty. Splitting on **top-level** commas is enough for the spelling the fact records: commas
+/// inside `(...)`, `[...]`, `{...}` and template angle brackets belong to one parameter. The text is the tidy
+/// list's own, so the offsets are exactly what `SignatureInformation.label` contains.
+fn parameters_from_a_written_list(tidy: &str, base: usize) -> Vec<(Range<usize>, String)> {
+    let bytes = tidy.as_bytes();
+    if bytes.len() < 2 {
+        return Vec::new();
+    }
+    let mut found = Vec::new();
+    let mut depth = 0i32;
+    let mut start = 1usize;
+    for (at, byte) in bytes
+        .iter()
+        .enumerate()
+        .take(bytes.len().saturating_sub(1))
+        .skip(1)
+    {
+        match *byte {
+            b'(' | b'[' | b'{' | b'<' => depth += 1,
+            b')' | b']' | b'}' | b'>' => depth = (depth - 1).max(0),
+            b',' if depth == 0 => {
+                push_a_parameter(tidy, start, at, base, &mut found);
+                start = at + 1;
+            }
+            _ => {}
+        }
+    }
+    push_a_parameter(tidy, start, bytes.len() - 1, base, &mut found);
+    found
+}
+
+fn push_a_parameter(
+    tidy: &str,
+    start: usize,
+    end: usize,
+    base: usize,
+    found: &mut Vec<(Range<usize>, String)>,
+) {
+    let raw = &tidy[start..end];
+    let leading = raw.len() - raw.trim_start().len();
+    let trailing = raw.len() - raw.trim_end().len();
+    let text = raw.trim();
+    if text.is_empty() {
+        return;
+    }
+    let start = base + start + leading;
+    let end = base + end.saturating_sub(trailing);
+    found.push((start..end, text.to_string()));
+}
+
 /// The `)` that closes the `(` at `open`, in `text`.
 fn matching_paren(text: &str, open: usize) -> Option<usize> {
     let mut depth = 0usize;
@@ -786,9 +841,10 @@ fn constructors_in_the_index(
             continue;
         };
         let (tidy, _) = sema::call_syntax::tidy_list_text(parameters);
+        let label = format!("{class}{tidy}");
         constructors.push(CallSignature {
-            label: format!("{class}{tidy}"),
-            parameters: Vec::new(),
+            parameters: parameters_from_a_written_list(&tidy, class.len()),
+            label,
             active_parameter: active,
             declared_in: declaration.file.clone(),
             declared_at: declaration.fact.name_range.start_offset,

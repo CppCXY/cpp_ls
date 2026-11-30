@@ -224,8 +224,9 @@ pub struct SignatureHelpCapabilities;
 impl RegisterCapabilities for SignatureHelpCapabilities {
     fn register_capabilities(server_capabilities: &mut ServerCapabilities, _: &ClientCapabilities) {
         server_capabilities.signature_help_provider = Some(SignatureHelpOptions {
-            // `(` opens a call and `,` moves to the next parameter — the two moments a reader wants this.
-            trigger_characters: Some(vec!["(".to_string(), ",".to_string()]),
+            // `(` opens a call, `,` moves to the next parameter, and `<` opens a template argument list — the
+            // three moments a reader wants this. The client's setting may trigger more; these are the protocol's.
+            trigger_characters: Some(vec!["(".to_string(), ",".to_string(), "<".to_string()]),
             retrigger_characters: Some(vec![",".to_string()]),
             work_done_progress_options: Default::default(),
         });

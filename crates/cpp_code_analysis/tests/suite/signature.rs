@@ -431,9 +431,15 @@ fn a_declaration_in_an_uncooked_file_still_answers() {
         Some(0),
         "the count and the active parameter do not need a tree"
     );
-    assert!(
-        signatures[0].parameters.is_empty(),
-        "the spans do need one, and are honestly absent rather than wrong"
+    let spans: Vec<&str> = signatures[0]
+        .parameters
+        .iter()
+        .map(|(range, _)| &signatures[0].label[range.clone()])
+        .collect();
+    assert_eq!(
+        spans,
+        ["int lhs", "int rhs"],
+        "the fallback still gives the client the parameter spans it bolds"
     );
 }
 
