@@ -4,8 +4,9 @@
 //! name could exist without this layer seeing it has to be silent — a template parameter, a dependent spelling, a
 //! macro, and a file whose own includes this layer could not find.
 
-use super::{assert_reported, assert_silent_about, codes_of};
+use super::{assert_reported, assert_silent_about, codes_in_family, codes_of};
 use crate::DiagnosticCode;
+use crate::ProjectLanguage;
 
 /// **A type nothing declares is reported.** `Widget w;` in a file with no `Widget` anywhere.
 #[test]
@@ -65,6 +66,28 @@ fn a_non_type_template_parameter_is_silent() {
         &codes,
         DiagnosticCode::UnresolvedType,
         "`N` is a template parameter",
+    );
+}
+
+/// **An Ascend C memory-space qualifier is not a type name.**
+///
+/// `__gm__ T *` is a pointer to `T` in global memory. The qualifier is a bare token in the specifier sequence, but
+/// the declaration's parameter spelling keeps it, and the type rule used to ask the index to declare `__gm__` —
+/// reported on every `GlobalTensor` method in the toolkit's `kernel_operator.h`.
+#[test]
+fn an_ascend_memory_space_qualifier_is_silent() {
+    let codes = codes_in_family(
+        &[(
+            "/p/kernel_operator.h",
+            "template <typename T> struct GlobalTensor {\n    __gm__ T *address;\n    void Set(__gm__ T *buffer);\n};\n",
+        )],
+        "/p/kernel_operator.h",
+        ProjectLanguage::AscendC,
+    );
+    assert_silent_about(
+        &codes,
+        DiagnosticCode::UnresolvedType,
+        "`__gm__` is a qualifier, not a type the toolkit must declare",
     );
 }
 

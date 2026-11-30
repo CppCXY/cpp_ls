@@ -148,3 +148,35 @@ void f() {
 ",
     );
 }
+
+/// **A memory-space qualifier is not the type's name.**
+///
+/// `__gm__ T *address` is parsed as a specifier sequence around `T`; the qualifier is a bare token in that sequence.
+/// A type reader that takes the first `NameExpr` must not take `__gm__`, or the declaration's type is the qualifier
+/// and every use reports an unresolved type.
+#[test]
+fn a_memory_space_qualifier_is_not_the_type_name() {
+    use cpp_parser::{CppAstNode, CppDeclSpecifierSeq, CppSyntaxKind};
+
+    let source = "template <typename T> struct GlobalTensor { __gm__ T *address; };\n";
+    let tree = CppParser::parse(
+        source,
+        ParserConfig::default().with_language_family(ProjectLanguage::AscendC),
+    );
+    assert!(!tree.has_syntax_errors(), "{:?}", tree.get_errors());
+    let specifiers = tree
+        .get_red_root()
+        .descendants()
+        .filter(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::DeclSpecifierSeq)
+        .filter_map(CppDeclSpecifierSeq::cast)
+        .find(|specifiers| specifiers.get_type_text().trim() == "__gm__ T")
+        .expect("the member's specifier sequence");
+    assert_eq!(
+        specifiers
+            .get_type_name()
+            .map(|name| name.syntax().text().to_string()),
+        Some("T".to_string()),
+        "the type is `T`, not the qualifier: {}",
+        specifiers.get_type_text()
+    );
+}
