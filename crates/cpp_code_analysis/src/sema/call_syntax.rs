@@ -47,6 +47,53 @@ pub(crate) fn parameter_names_from_text(parameter_list: &str) -> Option<Vec<Opti
     (!names.is_empty()).then_some(names)
 }
 
+/// **The parameters of a written list, with their spans in that list** — the tree's answer to a question a
+/// fallback signature has only text for.
+///
+/// A fact's `parameter_list` is a string such as `(const char* __format, ...)`. Splitting it on top-level commas is
+/// not the grammar: `operator<`, a default argument containing a comma (`std::map<int, int> m = {}`), a function
+/// pointer's nested list, and a lambda's braces all have commas that are not separators. The string is parsed as one
+/// synthetic declaration — `void __hint(const char* __format, ...);` — and the parameter nodes are then the answer.
+/// This is the same synthetic parse [`parameter_names_from_text`] uses, reused rather than growing a second scanner.
+///
+/// The returned ranges are byte offsets **into `parameter_list`**, and the text is right-trimmed as the signature
+/// label spells it. `None` when the text is not a parameter list this parser can read; a signature should then show
+/// its label without parameter spans rather than point a client at the wrong bytes.
+pub(crate) fn parameters_in_a_written_list(
+    parameter_list: &str,
+) -> Option<Vec<(std::ops::Range<usize>, String)>> {
+    if !parameter_list.trim_start().starts_with('(') {
+        return None;
+    }
+
+    let text = format!("void __hint{parameter_list};");
+    let tree = cpp_parser::CppParser::parse(&text, cpp_parser::ParserConfig::default());
+    let root = tree.get_red_root();
+    let declarator = root
+        .descendants()
+        .find(|node| cpp_parser::CppDeclarator::can_cast(node.kind().into()))?;
+    let list = cpp_parser::first_child_of_kind(&declarator, &[CppSyntaxKind::ParameterList])?;
+    let list_start = usize::from(list.text_range().start());
+
+    let parameters: Vec<(std::ops::Range<usize>, String)> = parameters_of(&list)
+        .into_iter()
+        .filter_map(|(parameter, _)| {
+            let raw = parameter.text().to_string();
+            let text = raw.trim();
+            if text.is_empty() {
+                return None;
+            }
+            let leading = raw.len() - raw.trim_start().len();
+            let trailing = raw.len() - raw.trim_end().len();
+            let start = usize::from(parameter.text_range().start()) - list_start + leading;
+            let end = usize::from(parameter.text_range().end()) - list_start - trailing;
+            Some((start..end, text.to_string()))
+        })
+        .collect();
+
+    Some(parameters)
+}
+
 /// The declaration's **own** parameter list: the one belonging to the declarator the named at `offset` is a name
 /// of.
 ///
@@ -283,5 +330,45 @@ mod tests {
     fn a_line_comment_ends_at_the_newline() {
         let (text, _map) = tidy_list_text("(int a, // the first\n int b)");
         assert_eq!(text, "(int a, int b)");
+    }
+
+    /// **A comma inside a default argument does not split a parameter**, and neither does a comparison operator.
+    ///
+    /// This is the fallback signature's splitter replaced by the parser: the old text walk treated `<` as a template
+    /// depth and `std::map<int, int>` as nested, which was right there, but `bool ok = 1 < 2` opened a depth it never
+    /// closed and swallowed the next parameter.
+    #[test]
+    fn parameters_in_a_written_list_follow_the_grammar() {
+        let parameters = parameters_in_a_written_list(
+            "(int first, bool ok = 1 < 2, std::map<int, int> values = {})",
+        )
+        .expect("the synthetic declaration parses");
+
+        let texts: Vec<&str> = parameters.iter().map(|(_, text)| text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "int first",
+                "bool ok = 1 < 2",
+                "std::map<int, int> values = {}"
+            ],
+            "the commas inside the default argument and the template stay inside their parameter"
+        );
+        for (range, text) in &parameters {
+            assert_eq!(
+                &"(int first, bool ok = 1 < 2, std::map<int, int> values = {})"[range.clone()],
+                text,
+                "each span points at the parameter it names"
+            );
+        }
+    }
+
+    /// A function pointer's nested list is one parameter, not two.
+    #[test]
+    fn a_function_pointer_parameter_is_one_span() {
+        let parameters = parameters_in_a_written_list("(int (*callback)(int a, int b), int count)")
+            .expect("the synthetic declaration parses");
+        let texts: Vec<&str> = parameters.iter().map(|(_, text)| text.as_str()).collect();
+        assert_eq!(texts, ["int (*callback)(int a, int b)", "int count"]);
     }
 }

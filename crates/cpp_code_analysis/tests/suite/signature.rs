@@ -370,8 +370,9 @@ fn the_active_parameter_follows_the_arguments() {
 /// C++23 module project, `math::add(` answered **nothing** on its first `(` and one signature on the second, which
 /// from the outside is "the signature popup almost never appears".
 ///
-/// The fallback is the declaration's own **fact**, which every summary already carries a parameter list in. What it
-/// gives up is the parameter spans; what it keeps is the label, the count and the active parameter.
+/// The fallback is the declaration's own **fact**, which every summary already carries a parameter list in. Its
+/// parameter spans are parsed from that list as one synthetic declaration; the label, the count and the active
+/// parameter are all known even when the declaring file has no rendering.
 #[test]
 fn a_declaration_in_an_uncooked_file_still_answers() {
     // **Only the caller is cooked.** `session_with` asks for every file's rendering, which would answer this test

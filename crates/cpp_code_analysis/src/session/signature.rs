@@ -174,11 +174,12 @@ where
                 // Measured on a C++23 module project: `math::add(` answered **nothing** on the first `(` and
                 // everything on the second, which is exactly the shape of "signature help almost never appears".
                 //
-                // What the fallback gives up is the parameter **spans** (a client bolds the active one): they are
-                // offsets into a list read from a tree, and there is no tree here. The label, the count and the
-                // active parameter are all known, so the popup is useful rather than absent — and the detail is
-                // right, unlike parsing the file's own text at a *rendering* offset, which would name the wrong
-                // declaration in any file with a macro above it.
+                // **The fallback's spans come from a synthetic declaration**, not from the file's rendering: the
+                // fact's parameter list is parsed as `void __hint(…);`, so a comparison in a default argument or a
+                // function-pointer list is split by the grammar. A shape that parse cannot read leaves the spans empty
+                // rather than pointing a client at the wrong bytes; the label, the count and the active parameter
+                // remain right — unlike parsing the file's own text at a *rendering* offset, which would name the
+                // wrong declaration in any file with a macro above it.
                 if let Some(parameters) = &candidate.parameters {
                     let (tidy, _) = sema::call_syntax::tidy_list_text(parameters);
                     let label = format!("{spelling}{tidy}");
@@ -604,55 +605,16 @@ where
 
 /// **The parameters of a tidy list, with their spans in that list.**
 ///
-/// A fallback signature has the declaration's `parameter_list` text and no tree to ask, so the spans a client
-/// bolds were left empty. Splitting on **top-level** commas is enough for the spelling the fact records: commas
-/// inside `(...)`, `[...]`, `{...}` and template angle brackets belong to one parameter. The text is the tidy
-/// list's own, so the offsets are exactly what `SignatureInformation.label` contains.
+/// A fallback signature has the declaration's `parameter_list` text and no tree to ask, so the text is parsed as a
+/// synthetic declaration by [`sema::call_syntax::parameters_in_a_written_list`]. That matters for the shapes a
+/// top-level comma walk gets wrong: a default argument with a comma, a function pointer's nested list, and a
+/// comparison such as `bool ok = 1 < 2`, whose `<` is not a template bracket.
 fn parameters_from_a_written_list(tidy: &str, base: usize) -> Vec<(Range<usize>, String)> {
-    let bytes = tidy.as_bytes();
-    if bytes.len() < 2 {
-        return Vec::new();
-    }
-    let mut found = Vec::new();
-    let mut depth = 0i32;
-    let mut start = 1usize;
-    for (at, byte) in bytes
-        .iter()
-        .enumerate()
-        .take(bytes.len().saturating_sub(1))
-        .skip(1)
-    {
-        match *byte {
-            b'(' | b'[' | b'{' | b'<' => depth += 1,
-            b')' | b']' | b'}' | b'>' => depth = (depth - 1).max(0),
-            b',' if depth == 0 => {
-                push_a_parameter(tidy, start, at, base, &mut found);
-                start = at + 1;
-            }
-            _ => {}
-        }
-    }
-    push_a_parameter(tidy, start, bytes.len() - 1, base, &mut found);
-    found
-}
-
-fn push_a_parameter(
-    tidy: &str,
-    start: usize,
-    end: usize,
-    base: usize,
-    found: &mut Vec<(Range<usize>, String)>,
-) {
-    let raw = &tidy[start..end];
-    let leading = raw.len() - raw.trim_start().len();
-    let trailing = raw.len() - raw.trim_end().len();
-    let text = raw.trim();
-    if text.is_empty() {
-        return;
-    }
-    let start = base + start + leading;
-    let end = base + end.saturating_sub(trailing);
-    found.push((start..end, text.to_string()));
+    sema::call_syntax::parameters_in_a_written_list(tidy)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(range, text)| (base + range.start..base + range.end, text))
+        .collect()
 }
 
 /// The `)` that closes the `(` at `open`, in `text`.

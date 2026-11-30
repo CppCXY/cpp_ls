@@ -51,6 +51,8 @@ The first three phases have started; the plan below is kept as the contract, not
 | P2 open-file program/closure schedule | **Done for open files** — focused first, then every other open document, one program per idle turn; directive edits re-queue the edited root | `c097e612`, follow-up |
 | P3 cooked byte budget | **Done** — 256 MB default, byte-accounted eviction, forgotten-reading asks, metrics | `c097e612` |
 | P3 soak/regression | **Done for the cache mechanics** — 64-file budget test, macro-typedef edit regression and protocol semantic-token test | `768a0835`, `959c002e` |
+| P3 configuration | **Done** — `[index] cooked_budget_mb` in `.cppls.toml`; zero is rejected with a warning | `a87e0969` |
+| P6 structural fallbacks | **Done** — the signature fallback parses one synthetic declaration instead of walking commas | this change |
 | P4 cooked-closure diagnostics gate | **Pending** | — |
 | P5 unified request readiness | **Partial** — hover waits for the edited file's cooked reading | `9e479b5e` |
 
@@ -188,18 +190,19 @@ The current state is intentionally uneven:
 The rule "read requests must not write" is correct and should stay. The missing piece is a **read-only readiness
 contract** that every request can state in one place, instead of each handler inventing its own wait.
 
-### 2.9 String-level heuristics remain
+### 2.9 The signature fallback now uses the parser, not a comma walk
 
-The signature fallback parameter spans were implemented by splitting a tidied parameter list on top-level commas.
-That is a text parser beside a CST. It is vulnerable to:
+The fallback signature (a declaration whose rendering is not built) used to split a tidied parameter list on
+top-level commas. That is a text parser beside a CST, and it was vulnerable to comparisons inside default arguments,
+nested template brackets, function-pointer parameter lists and macro-generated parameters.
 
-- `operator<` and comparisons inside default arguments;
-- nested `>`/`>>` in template arguments;
-- macro-generated parameters;
-- comments and line continuations.
+P6 replaced it with `sema::call_syntax::parameters_in_a_written_list`, which parses one synthetic declaration —
+`void __hint(…);` — and returns the parameter nodes and their spans. The helper has fixtures for
+`bool ok = 1 < 2`, `std::map<int, int> values = {}` and `int (*callback)(int a, int b)`.
 
-The codebase already has a synthetic-declaration parse (`parameter_names_from_text`) that can answer this shape
-structurally. The fallback should reuse one CST-based helper, not grow another scanner.
+Other type-string scanners remain (`overload::a_type_without_its_name`, argument-count spellings). They are type
+normalisation rather than parameter splitting, and the next one that grows a bracket walk should get the same
+treatment.
 
 ### 2.10 Test and deployment gaps
 
@@ -292,8 +295,8 @@ insert path and the closure pass. `cooked` misses are re-cooked; they do not sil
 population test pins the bound and the forgotten-path handshake.
 
 Remaining: a resident-set measurement with repeated edits on a standard-library-heavy project (the mechanical bound
-and forgotten-path handshake are tested), and a decision on whether the budget is configurable from `.cppls.toml` or
-only from the session. The protocol test
+and forgotten-path handshake are tested). The budget is project-configurable with `[index] cooked_budget_mb`; a
+value of `0` is rejected with a warning. The protocol test
 `handshake::features::a_macro_declared_type_survives_a_body_edit_over_the_protocol` pins the end-to-end answer.
 
 Goal: keep the 512-entry problem fixed without unbounded growth.
@@ -362,17 +365,13 @@ Acceptance:
 - an edit makes `Array` recover without a restart;
 - the client receives a refresh after every cook that changes the answer.
 
-### Phase 6 — Structural fallbacks instead of scanners
+### Phase 6 — Structural fallbacks instead of scanners — **done**
 
-- Replace the signature fallback text splitter with the existing synthetic-declaration parse (or a shared CST
-  helper).
-- Audit other type-string rescans; where the CST can answer, prefer it.
-- Keep `SmolStr` for stored spellings and avoid re-materialising type strings on every lookup.
-
-Acceptance:
-
-- signature spans are correct for `operator<`, nested templates and default arguments;
-- no new hand-written type-string parser without a fixture.
+- The signature fallback now calls `sema::call_syntax::parameters_in_a_written_list`, one synthetic-declaration
+  parse shared with `parameter_names_from_text`.
+- Fixtures cover a comparison in a default argument, a template with a comma, and a function-pointer parameter.
+- Remaining type-string normalisation (`a_type_without_its_name`, argument-count spellings) is not a parameter
+  splitter; a future bracket-walking helper there should follow this one rather than add a second scanner.
 
 ### Phase 7 — Regression coverage and docs
 
