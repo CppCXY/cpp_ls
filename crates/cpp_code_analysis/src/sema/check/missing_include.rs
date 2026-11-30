@@ -67,6 +67,7 @@
 
 use crate::DeclFact;
 use crate::file;
+use crate::sema::call_syntax::parameters_in_a_written_list;
 use std::path::Path;
 
 use super::{Check, CheckContext, DeclarationSource, DiagnosticCode};
@@ -321,7 +322,7 @@ pub(super) fn types_this_declaration_uses(fact: &DeclFact) -> Vec<String> {
         // **A comma walk is not the language's split.** `std::pair<int, int>` is one parameter and a function
         // pointer's list is one parameter too. The synthetic declaration is the same one the signature fallback
         // uses; when it cannot read the spelling, keep the old split rather than losing the whole parameter list.
-        match crate::sema::call_syntax::parameters_in_a_written_list(parameters) {
+        match parameters_in_a_written_list(parameters) {
             Some(parsed) => spellings.extend(parsed.into_iter().map(|(_, text)| text)),
             None => spellings.extend(parameters.split(',').map(|one| one.trim().to_string())),
         }

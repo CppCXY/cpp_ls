@@ -11,6 +11,7 @@ use crate::ReferenceBudget;
 use crate::SymbolReferences;
 use crate::SymbolToFind;
 use crate::completion;
+use crate::expansion_bindings;
 use crate::header_at;
 use crate::index;
 use crate::paths;
@@ -897,7 +898,7 @@ impl<F: FileProvider + Clone> Session<F> {
             )
         };
         let start_state = preprocess::cooked::Over::new(&configuration.table, &seed);
-        let start_state = crate::expansion_bindings(&start_state, &self.config, &view.path);
+        let start_state = expansion_bindings(&start_state, &self.config, &view.path);
         let (tokens, _) = cpp_parser::lex(&source, &cpp_parser::LexerConfig::default());
         let rendered = preprocess::cooked::cook_with_file(
             &source,

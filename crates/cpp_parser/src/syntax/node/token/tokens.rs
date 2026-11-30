@@ -6,6 +6,8 @@
 //! The shape follows the reference implementation (`docs/open-questions.md`): a newtype over a
 //! [`CppSyntaxToken`] plus a `CppAstToken` impl, with accessors as inherent methods.
 
+use crate::LexerConfig;
+use crate::lex;
 use crate::{
     CppSyntaxToken,
     kind::{CppKind, CppSyntaxKind, CppTokenKind},
@@ -575,7 +577,7 @@ pub type CppTokenParentKind = CppSyntaxKind;
 /// `final` and `override` are **not** keywords here: they are identifiers with a special meaning, and `#define final …`
 /// is macroizable — see [`is_keyword`].
 pub fn a_keyword_name(name: &str) -> bool {
-    let (tokens, errors) = crate::lex(name, &crate::LexerConfig::default());
+    let (tokens, errors) = lex(name, &LexerConfig::default());
     if !errors.is_empty() {
         return false;
     }

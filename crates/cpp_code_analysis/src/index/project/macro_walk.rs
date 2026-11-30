@@ -12,6 +12,7 @@ use crate::UnlistedBase;
 use crate::Visibility;
 use crate::cache;
 use crate::index;
+use crate::summary::DeclarationAccounting;
 
 /// **What one file contributes to a visibility walk**, as a number — see [`ProjectIndex::the_walks_fingerprint`].
 ///
@@ -1079,8 +1080,8 @@ impl ProjectIndex {
     /// This walks the summaries, so it is for a memory report rather than a request path. `detail_bytes` is a lower
     /// bound with the same method as [`ProjectIndex::accounting`]: it counts the detail struct and its payloads, not
     /// the allocator's spare capacity.
-    pub fn declaration_accounting(&self) -> crate::summary::DeclarationAccounting {
-        let mut accounting = crate::summary::DeclarationAccounting::default();
+    pub fn declaration_accounting(&self) -> DeclarationAccounting {
+        let mut accounting = DeclarationAccounting::default();
         for summary in self.summaries.values() {
             let one = summary.declaration_accounting();
             accounting.declarations += one.declarations;

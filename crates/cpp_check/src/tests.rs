@@ -2,11 +2,12 @@
 
 use crate::report::{position_of, relative};
 use crate::rules::codes;
+use crate::walk::{discover_with, the_projects_filter};
 
 /// The walk with only the run's own words — the project's filter is the empty one, which is what a fixture with no
 /// configuration gets. The real run passes the filter from [`crate::walk::the_projects_filter`].
 fn discover(root: &std::path::Path, headers: bool, exclude: &[String]) -> Vec<std::path::PathBuf> {
-    crate::walk::discover_with(
+    discover_with(
         root,
         headers,
         exclude,
@@ -138,8 +139,8 @@ fn the_walk_skips_the_trees_the_project_excludes() {
     let config = cpp_code_analysis::project::discover(&cpp_code_analysis::DiskFiles, &root, None)
         .config
         .config;
-    let filter = crate::walk::the_projects_filter(&root, &config);
-    let named: Vec<String> = crate::walk::discover_with(&root, false, &[], &filter)
+    let filter = the_projects_filter(&root, &config);
+    let named: Vec<String> = discover_with(&root, false, &[], &filter)
         .iter()
         .map(|path| relative(&root, path).replace('\\', "/"))
         .collect();

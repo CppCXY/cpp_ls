@@ -70,6 +70,8 @@
 //! method with a default implementation, so an existing implementation keeps compiling and simply answers `None`
 //! for what it does not know — which is exactly the fallback above.
 
+use crate::CppTokenKind;
+
 /// What a caller can tell the parser about a name it has already resolved.
 ///
 /// Implemented by whoever has the index — `cpp_code_analysis`, or a test. See the module documentation for the
@@ -797,16 +799,16 @@ fn a_sole_name_in(text: &str) -> Option<&str> {
     let mut significant = lexer.tokenize().into_iter().filter(|token| {
         !matches!(
             token.kind,
-            crate::CppTokenKind::Whitespace
-                | crate::CppTokenKind::Newline
-                | crate::CppTokenKind::LineContinuation
-                | crate::CppTokenKind::LineComment
-                | crate::CppTokenKind::BlockComment
+            CppTokenKind::Whitespace
+                | CppTokenKind::Newline
+                | CppTokenKind::LineContinuation
+                | CppTokenKind::LineComment
+                | CppTokenKind::BlockComment
         )
     });
 
     let first = significant.next()?;
-    if first.kind != crate::CppTokenKind::Identifier {
+    if first.kind != CppTokenKind::Identifier {
         return None;
     }
     if significant.next().is_some() {
@@ -827,9 +829,7 @@ fn a_sole_name_in(text: &str) -> Option<&str> {
 /// keywords are here because they are the same shape one construct along — `_CATCH_ALL` is `catch (…) {`, and
 /// `do {`, `else {`, `if (…) {` are each written as a macro somewhere — and because a list that had to be extended
 /// every time a header spelled one would be extended by whoever hit it next.
-fn heads_a_braced_block(kind: Option<crate::CppTokenKind>) -> bool {
-    use crate::CppTokenKind;
-
+fn heads_a_braced_block(kind: Option<CppTokenKind>) -> bool {
     matches!(
         kind,
         Some(
@@ -1096,7 +1096,7 @@ pub fn shape_of_a_body(text: &str) -> BodyShape {
 /// and no macro can stand for it here — a body that begins with an expandable name is a body whose *shape* the
 /// reader settles first, and this is only ever asked about one whose shape it settled as a namespace head.
 pub fn a_body_opens_an_inline_namespace(text: &str) -> bool {
-    use crate::{CppLexer, CppTokenKind, LexerConfig};
+    use crate::{CppLexer, LexerConfig};
 
     let mut errors = Vec::new();
     let mut lexer = CppLexer::new(text, LexerConfig::default(), &mut errors);
@@ -1140,7 +1140,7 @@ pub fn shape_of_a_body_at(
     // out, and the answer was **6 ms over 5 000 calls in an index of a real project**. The surrounding stage timer
     // (`Stage::Shapes`) already reports what it costs, so the counter is gone: it was reporting a number that was not
     // the problem, on a path taken millions of times.
-    use crate::{CppLexer, CppTokenKind, LexerConfig};
+    use crate::{CppLexer, LexerConfig};
 
     // **A token's kind and what it is spelled as.** The spelling is carried rather than the token's range, because
     // a **spliced** token — one that came out of a replacement list — has offsets into the *body's* text and not

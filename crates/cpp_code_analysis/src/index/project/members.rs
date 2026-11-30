@@ -1371,7 +1371,7 @@ pub(crate) fn members_of_inner(
     let re_exposed: HashSet<String> = list
         .members
         .iter()
-        .filter(|member| member.fact.kind == crate::DeclKind::Other)
+        .filter(|member| member.fact.kind == DeclKind::Other)
         .map(|member| member.fact.name.to_string())
         .collect();
 

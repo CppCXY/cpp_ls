@@ -8,6 +8,7 @@ use crate::FileSummary;
 use crate::MapReport;
 use crate::SummaryKey;
 use crate::cache;
+use crate::expansion_bindings;
 use crate::index;
 use crate::preprocess;
 use crate::summarize;
@@ -863,7 +864,7 @@ impl<F: FileProvider + Clone> Session<F> {
         let view = unit.environment_of(&path)?;
         let macros =
             preprocess::cooked::FileMacros::new(&view, &unit_definitions, Some(&seed), true);
-        let macros = crate::expansion_bindings(&macros, &self.config, &path);
+        let macros = expansion_bindings(&macros, &self.config, &path);
         // **The probe belongs here too**: a rendering rebuilt for a `view` must decide `#if __has_builtin(…)` the
         // way the compiler does, or the text and the facts disagree about which branch was compiled.
         let features = self.feature_probe(&path);

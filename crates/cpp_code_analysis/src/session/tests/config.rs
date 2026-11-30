@@ -7,6 +7,7 @@ use crate::file::paths::DiskFiles;
 use crate::include::config::CompilerConfig;
 use crate::index::watch::WatchFilter;
 use crate::session::{OpenDocuments, Session, SessionFiles};
+use crate::summary::DeclDetail;
 
 use super::*;
 
@@ -618,7 +619,7 @@ pub(crate) fn the_memory_report_counts_boxed_details() {
         "the function's parameter list is boxed: {report}"
     );
     assert!(
-        report.declaration_detail_bytes >= std::mem::size_of::<crate::summary::DeclDetail>(),
+        report.declaration_detail_bytes >= size_of::<DeclDetail>(),
         "the detail's own struct is in the report: {report}"
     );
 }

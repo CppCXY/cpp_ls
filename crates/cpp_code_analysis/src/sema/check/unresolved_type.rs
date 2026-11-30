@@ -46,6 +46,7 @@
 //! spelling whose names include one of those bindings, is skipped whole — a dependent name is a name whose meaning the
 //! instantiation supplies.
 
+use crate::DeclFact;
 use crate::DeclKind;
 use crate::Known;
 use crate::UnknownReason;
@@ -292,7 +293,7 @@ fn is_a_qualifier(spelling: &str, name: &str) -> bool {
 /// The backward search stops at a statement boundary (`;`, `{`, `}`), so a type written on the line above is not
 /// attributed to this declaration. Falling back to `fact.range` is the old answer and the safe one: a range that is too
 /// wide is still a place the reader can look.
-fn the_names_range(context: &CheckContext<'_>, fact: &crate::DeclFact, name: &str) -> SourceRange {
+fn the_names_range(context: &CheckContext<'_>, fact: &DeclFact, name: &str) -> SourceRange {
     let written = context.written;
     let start = fact.range.start_offset.min(written.len());
     let end = (fact.range.start_offset + fact.range.length).min(written.len());
