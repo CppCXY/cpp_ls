@@ -251,6 +251,12 @@ async fn apply_buffer_as(
     let applied = analysis
         .update_session("didOpen", move |session| {
             session.did_open_as(&for_session, &text, family);
+            // **The module interface is queued by the writer, not by a read request.** `import std;` has no
+            // `#include` edge, so `did_open_as` alone leaves its interface unit unknown; a completion (a read) then
+            // has nothing to enumerate, while a hover only works because it pays for a request-side read. Catch the
+            // new buffer up enough to see its import directives, then queue the unit for the ordinary pump slices.
+            session.catch_up(&for_session);
+            session.queue_the_modules_a_file_imports(&for_session);
         })
         .await;
 

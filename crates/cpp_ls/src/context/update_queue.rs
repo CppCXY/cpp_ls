@@ -501,6 +501,9 @@ async fn apply_text_batch(
                 let caught = phase.elapsed();
                 let phase = std::time::Instant::now();
                 session.cook(path);
+                // A changed buffer can add `import std;`; queue its interface in the writer as well, so a later
+                // completion does not have to pay for a module read from its own thread.
+                session.queue_the_modules_a_file_imports(path);
                 log::debug!(
                     "writer phase: {} catch_up {:?}, cook {:?}",
                     path.display(),
