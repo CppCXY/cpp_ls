@@ -280,6 +280,29 @@ pub(crate) fn the_cache_goes_where_the_project_says_and_the_filter_follows_it() 
 }
 
 #[test]
+pub(crate) fn the_cooked_budget_reaches_the_index() {
+    // The key is read by `cpp_toolchain` and applied by the session; this pins the crossing between the two, which
+    // is where a settings key otherwise becomes documentation that nothing acts on.
+    let project = Project::new("config-cooked-budget");
+    project.write("main.cpp", "int main() { return 0; }\n");
+    project.write(".cppls.toml", "[index]\ncooked_budget_mb = 64\n");
+
+    let providers = SessionFiles::new(OpenDocuments::new(), DiskFiles);
+    let session = Session::with_config(
+        &project.root,
+        providers,
+        WatchFilter::new(&project.root),
+        CompilerConfig::default(),
+    );
+
+    assert_eq!(
+        session.memory_report().cooked_budget_bytes,
+        64 * 1024 * 1024,
+        "the project's [index] key is the budget the index enforces"
+    );
+}
+
+#[test]
 pub(crate) fn the_sections_a_language_server_reads_come_from_the_same_parse() {
     // One file, one parser: the server's keys are read from the session's report rather than by a second
     // TOML reader in the other crate, which is what keeps the two from disagreeing about what it says.

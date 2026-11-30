@@ -224,12 +224,18 @@ different question from the CUDA flag: on Windows `nvcc` drives `cl.exe`, on Lin
 cache_dir = ".cppls"     # one component, relative to the root; where cooked readings are cached
 max_files = 20000        # how many files the project scan may list
 modules = true           # read the interface unit of a module a file imports (`import std;`)
+cooked_budget_mb = 256   # memory for cooked readings; evicted readings are re-cooked on demand
 ```
 
 `modules = false` is the switch for a project that would rather not pay for `import std;`: the read is a whole program
 (223 files, a 1.99 MB rendering) and costs **minutes** on a cold cache, where the cached result serves in 264 ms. A
 project that never imports a module pays nothing either way; one that does pays that cost after every cache
 invalidation, and while it runs the machine is busy. With the key off, `std` is simply not read.
+
+`cooked_budget_mb` bounds the cooked readings — the compiler's view of a file, which is where a macro-declared type
+such as `typedef kvec_t(Object) Array;` exists. The default is **256 MB**; an evicted reading is marked unread and
+re-cooked when a query needs it, so this key trades memory for the latency of that re-cook rather than changing any
+answer. `0` is rejected with a warning because it would leave every type query to a re-cook.
 
 ### `[[library]]` — a dependency outside the workspace
 
@@ -376,7 +382,7 @@ needs the standard library's index, which is the reason the rule can run at all.
 
 [[library]]  name  path  includes  modules  defines  headers_only
 
-[index]      cache_dir  max_files  modules
+[index]      cache_dir  max_files  modules  cooked_budget_mb
 
 [diagnostics] on_change_ms  enable  disable
 [hover]      enable

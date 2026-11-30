@@ -681,6 +681,14 @@ pub struct IndexSection {
     /// How many files the project scan may list.
     #[serde(default)]
     pub max_files: Option<usize>,
+    /// **The byte budget for cooked readings**, in mebibytes. Absent uses the server's 256 MB default; a value of
+    /// `0` is ignored with a warning because "keep no cooked reading" is not a useful state — it would make every
+    /// type query a re-cook.
+    ///
+    /// This bounds the readings that let a macro-declared type (`typedef kvec_t(Object) Array;`) answer a query. A
+    /// miss after eviction is re-cooked; the key trades memory for the latency of that re-cook.
+    #[serde(default)]
+    pub cooked_budget_mb: Option<usize>,
     /// **Read the interface units of the modules a file imports** — `import std;` and friends — when a request asks.
     /// Absent means on.
     ///
@@ -1250,6 +1258,15 @@ fn validate(report: &mut ConfigReport) {
         report.config.index.max_files = None;
     }
 
+    if report.config.index.cooked_budget_mb == Some(0) {
+        report.problems.push(ConfigProblem::warning(
+            "index.cooked_budget_mb = 0 would leave every type query to a re-cook, so the default 256 MB is used \
+             instead"
+                .to_string(),
+        ));
+        report.config.index.cooked_budget_mb = None;
+    }
+
     // The patterns are compiled by the caller that builds the filter, but a bad one is a *configuration* problem
     // and belongs in the report the user reads — so it is checked here, once, where the file is read.
     //
@@ -1369,6 +1386,29 @@ mod tests {
 
     fn parse(text: &str) -> ConfigReport {
         parse_config(text, Path::new("/p/.cppls.toml"))
+    }
+
+    /// **The cooked-reading budget is a project statement**, and zero is not a budget: it is reported and left at
+    /// the default rather than making every type query a re-cook.
+    #[test]
+    fn a_cooked_budget_is_read_and_zero_is_not_a_budget() {
+        assert_eq!(
+            parse("[index]\ncooked_budget_mb = 64\n")
+                .config
+                .index
+                .cooked_budget_mb,
+            Some(64)
+        );
+
+        let report = parse("[index]\ncooked_budget_mb = 0\n");
+        assert_eq!(report.config.index.cooked_budget_mb, None);
+        assert!(
+            problems(&report)
+                .iter()
+                .any(|problem| problem.contains("cooked_budget_mb = 0")),
+            "the file is told why zero is ignored: {:?}",
+            problems(&report)
+        );
     }
 
     /// **`[format]` is read**, and a key it does not have is reported rather than silently ignored — a project that

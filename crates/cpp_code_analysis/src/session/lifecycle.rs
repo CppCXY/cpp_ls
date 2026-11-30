@@ -243,6 +243,16 @@ impl<F: FileProvider + Clone> Session<F> {
             walks_by_root: std::sync::Mutex::new(HashMap::new()),
         };
 
+        // **The cooked-reading budget the project chose.** The key is in MB because that is the unit a person
+        // reasons about; the index stores bytes because that is the unit it measures. Absent leaves the index's
+        // 256 MB default in place.
+        if let Some(megabytes) = project_config.config.index.cooked_budget_mb {
+            session
+                .store
+                .index_mut()
+                .set_cooked_budget(megabytes.saturating_mul(1024 * 1024));
+        }
+
         // The scan is the queue's **seed**, not a list to consult later: opening a project is the caller saying
         // "index this", and the order it is indexed in is the whole of what this type is for. Doing it here rather
         // than leaving it to the caller is what keeps `pending()` an honest answer from the first moment.
