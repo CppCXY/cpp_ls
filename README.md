@@ -212,8 +212,27 @@ cargo build --release -p cpp_ls
 cpp_ls --help          # stdio by default; also --tcp, --log-level, --config
 ```
 
-Point an editor at `cpp_ls` on `PATH` (or `target/release/cpp_ls` when building from source). The VS Code client is
-[CppCXY/VSCode-Cppls](https://github.com/CppCXY/VSCode-Cppls); any other LSP client works directly.
+Point an editor at `cpp_ls` on `PATH` (or `target/release/cpp_ls` when building from source). The clients below are
+thin LSP front ends for the same server binary; any other LSP client can also launch `cpp_ls` over stdio.
+
+### Editor setup
+
+- **VS Code** — install [`vscode-cppls`](https://github.com/CppCXY/VSCode-Cppls). The extension starts `cpp_ls`
+  and wires completion, hover, diagnostics, formatting and the other editor features; no separate server
+  configuration is required.
+
+- **Neovim** — use the [`cpp_ls` configuration](https://github.com/CppCXY/nvim-lspconfig/blob/master/lsp/cpp_ls.lua)
+  from nvim-lspconfig. With nvim-lspconfig on `runtimepath` and `cpp_ls` on `PATH`:
+
+  ```lua
+  vim.lsp.enable('cpp_ls')
+  ```
+
+  The configuration registers the `c`, `cpp` and `cuda` filetypes, the project root markers, source/header
+  switching, and inactive-region dimming.
+
+- **Zed** — install the [`Zed-Cppls`](https://github.com/CppCXY/Zed-Cppls) extension (search for `cpp_ls` in
+  `zed: extensions`) and make sure `cpp_ls` is on `PATH`.
 
 A project needs no configuration. When it wants some, a `.cppls.toml` in the workspace root names the language
 standard, include paths, defines, per-path rules and diagnostic switches. A **compilation database** supplies exact
