@@ -249,3 +249,20 @@ fn a_body_whose_code_is_one_call_is_silent_however_many_comments_it_has() {
         "a top-level `<<` is still a loose operator after the comment is gone",
     );
 }
+
+/// **A statement macro is not an expression**, so it has no precedence to protect.
+///
+/// `GET_TILING_DATA(tiling, raw)` expands to `int64_t tiling = 0; (void)raw`. A caller cannot put that in an
+/// expression, and wrapping it in `( … )` would make it invalid; the `=` is a declarator's and the `;` is a statement
+/// boundary. The rule must stay quiet.
+#[test]
+fn a_statement_macro_is_not_reported() {
+    let codes = codes_of(
+        "#define GET_TILING_DATA(tiling, raw) int64_t tiling = 0; (void)raw\nint f() { return 0; }\n",
+    );
+    assert_silent_about(
+        &codes,
+        DiagnosticCode::MacroParentheses,
+        "a declaration followed by a statement is not one expression",
+    );
+}

@@ -1020,3 +1020,55 @@ void f(void) { ASSERT(1); }
     server.request(999, "shutdown", Value::Null);
     server.notify("exit", Value::Null);
 }
+
+/// **A template function's return type is not reconstructed from a conditional macro named after a keyword.**
+///
+/// MSVC's `xkeycheck.h` writes `#define void …` inside `#if defined(void)`. The index records that conditional macro,
+/// and the hover correction used to see `void` as a macro substitution and rewrite it as the last words of the
+/// template head (`T, U, V>`). A language keyword is not a macro's spelling, and the card must show `void DataCopy(…)`.
+#[test]
+fn a_template_function_keeps_its_void_return_type() {
+    const HEADER: &str = "#if defined(NEVER)\n# define void bogus\n#endif\n";
+    const SOURCE: &str = "\
+#include \"evil.h\"
+template <typename T, typename U, typename V>
+void DataCopy(T &dst, U &src, V count) { (void)dst; (void)src; (void)count; }
+";
+    let project = Project::new("template-function-hover");
+    project.write("evil.h", HEADER);
+    project.write("main.cpp", SOURCE);
+    let mut server = Server::start(project.root());
+    let uri = uri_of(&project.root().join("main.cpp"));
+    server.request(
+        1,
+        "initialize",
+        json!({
+            "processId": std::process::id(),
+            "rootUri": uri_of(project.root()),
+            "capabilities": {},
+        }),
+    );
+    server.notify("initialized", json!({}));
+    server.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": { "uri": uri, "languageId": "cpp", "version": 1, "text": SOURCE }
+        }),
+    );
+
+    let answer = hover_at(&mut server, 100, &uri, SOURCE, "DataCopy", 1);
+    let value = answer["result"]["contents"]["value"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the function has a popup: {answer}"));
+    assert!(
+        value.contains("void DataCopy"),
+        "the return type is the one the declaration wrote: {value}"
+    );
+    assert!(
+        !value.contains("T, U, V>"),
+        "a conditional `#define void` does not replace a keyword: {value}"
+    );
+
+    server.request(999, "shutdown", Value::Null);
+    server.notify("exit", Value::Null);
+}

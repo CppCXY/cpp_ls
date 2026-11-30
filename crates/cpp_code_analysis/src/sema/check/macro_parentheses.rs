@@ -83,6 +83,13 @@ impl Check for MacroParentheses {
             if starts_a_declaration(&body) || body.contains("##") || is_a_call(&body) {
                 continue;
             }
+            // **A top-level `;` means this is not one expression.** `GET_TILING_DATA(tiling, raw)` expands to
+            // `int64_t tiling = 0; (void)raw`, a declaration followed by a statement; a caller cannot splice it into
+            // an expression, so there is no precedence to lose. The `=` is a declarator's and the `;` is the
+            // boundary, not operators of a replacement expression.
+            if has_a_top_level_semicolon(&body) {
+                continue;
+            }
             if !has_a_loose_operator(&body) {
                 continue;
             }
@@ -102,6 +109,24 @@ impl Check for MacroParentheses {
             );
         }
     }
+}
+
+/// **Is there a `;` outside every group in this replacement list?**
+///
+/// A semicolon at the body's own level ends a declaration or a statement. It cannot be part of one expression, and a
+/// caller's expression is not spliced into either, so the precedence rule has nothing to say about it. Semicolons
+/// inside parentheses, brackets or braces belong to a call, an array or a lambda/statement body and do not count.
+fn has_a_top_level_semicolon(body: &str) -> bool {
+    let mut depth = 0i32;
+    for character in body.chars() {
+        match character {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            ';' if depth <= 0 => return true,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Does this replacement list **begin a declaration** rather than an expression?

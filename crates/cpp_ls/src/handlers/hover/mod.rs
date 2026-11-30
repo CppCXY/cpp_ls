@@ -1388,6 +1388,13 @@ fn the_type_the_macros_leave<F: cpp_code_analysis::FileProvider + Clone>(
     returns: &str,
 ) -> Option<String> {
     let last = returns.split_whitespace().next_back()?;
+    // **A keyword is never a macro's spelling**, whatever a header under an `#if` claims. MSVC's `xkeycheck.h`
+    // writes `#define void ...` inside `#if defined(void)`, and the name index registers that conditional fact; the
+    // correction below then rewrote `void` as the last words of a template head (`T, U, V>`) on every template
+    // function. A language word is the answer no header can replace.
+    if cpp_parser::a_keyword_name(last) {
+        return None;
+    }
     if !last
         .chars()
         .all(|character| character.is_alphanumeric() || character == '_' || character == ':')
