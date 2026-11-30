@@ -6322,6 +6322,43 @@ int Box<int>::Inner::deep = 0;
         )
     }
 
+    /// **The memory report's detail numbers are computed from the box, not from the struct's width.** A function's
+    /// `parameter_list` puts a `DeclDetail` on the heap; an ordinary variable has none, and the report must distinguish
+    /// the two — otherwise the decision about whether to keep the box is made on a number that cannot see it.
+    #[test]
+    fn detail_storage_is_counted_in_the_fact_and_in_the_population() {
+        let (facts, _) = facts(
+            "template <class T>\nstruct Box { T value; };\nvoid f(int first, int second);\nint plain;\n",
+        );
+
+        let function = facts
+            .iter()
+            .find(|fact| fact.name == "f")
+            .expect("the function");
+        let plain = facts
+            .iter()
+            .find(|fact| fact.name == "plain")
+            .expect("the variable");
+        let class = facts
+            .iter()
+            .find(|fact| fact.name == "Box")
+            .expect("the template");
+
+        assert!(function.detail().is_some(), "a parameter list is a detail");
+        assert!(class.detail().is_some(), "template parameters are a detail");
+        assert!(plain.detail().is_none(), "an ordinary variable has none");
+        assert_eq!(plain.detail_bytes(), 0);
+        assert!(
+            function.detail_bytes() >= std::mem::size_of::<summary::DeclDetail>(),
+            "the box itself is part of the detail bytes: {}",
+            function.detail_bytes()
+        );
+        assert!(
+            function.heap_bytes() > plain.heap_bytes(),
+            "a fact with a detail must report more than one without it"
+        );
+    }
+
     /// **The reflection annotation a declaration was written under**, with its specifiers as the file spelled them.
     ///
     /// `UCLASS` and `UPROPERTY` expand to nothing, so the tree a fact is built from holds neither: the specifiers survive

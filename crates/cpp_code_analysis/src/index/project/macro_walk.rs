@@ -1073,6 +1073,23 @@ impl ProjectIndex {
         )
     }
 
+    /// **How many declarations the summaries hold and how much of their storage is boxed detail** — the data a
+    /// decision about [`crate::summary::DeclFact::detail`] needs, separate from the total byte count.
+    ///
+    /// This walks the summaries, so it is for a memory report rather than a request path. `detail_bytes` is a lower
+    /// bound with the same method as [`ProjectIndex::accounting`]: it counts the detail struct and its payloads, not
+    /// the allocator's spare capacity.
+    pub fn declaration_accounting(&self) -> crate::summary::DeclarationAccounting {
+        let mut accounting = crate::summary::DeclarationAccounting::default();
+        for summary in self.summaries.values() {
+            let one = summary.declaration_accounting();
+            accounting.declarations += one.declarations;
+            accounting.with_detail += one.with_detail;
+            accounting.detail_bytes += one.detail_bytes;
+        }
+        accounting
+    }
+
     /// **What the index's own tables cost**, which [`ProjectIndex::accounting`] does not answer.
     ///
     /// `accounting` counts the *facts* — the summaries and the cooked readings — and those are what the index is

@@ -4166,3 +4166,26 @@ fn a_cooked_population_stays_within_its_byte_budget() {
         "evicted paths are ready for the session to re-cook"
     );
 }
+
+/// **The index reports the declaration population and its boxed details**, which is what the memory report uses to
+/// decide whether the box is paying for itself.
+#[test]
+fn declaration_accounting_separates_boxed_details() {
+    let index = index(&[(
+        "/p/facts.h",
+        "void f(int first, int second);\nint plain;\nstruct Empty {};\n",
+    )]);
+    let accounting = index.declaration_accounting();
+    assert!(
+        accounting.declarations >= 3,
+        "the fixture has a function, a variable and a class: {accounting:?}"
+    );
+    assert!(
+        accounting.with_detail >= 1,
+        "the function's parameter list is a boxed detail: {accounting:?}"
+    );
+    assert!(
+        accounting.detail_bytes > 0,
+        "the boxed detail has a measured cost: {accounting:?}"
+    );
+}

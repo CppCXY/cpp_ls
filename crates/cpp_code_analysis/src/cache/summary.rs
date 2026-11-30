@@ -416,7 +416,71 @@ impl DeclDetail {
     }
 }
 
+impl DeclDetail {
+    /// **What the boxed fields cost outside the struct itself** — a lower bound with the same method as the rest of
+    /// [`crate::MemoryReport`]: the detail struct, every `SmolStr` that fell out of line, and the element arrays of
+    /// every `Vec`.
+    ///
+    /// The struct's own `size_of` already covers the `Vec` headers and inline `SmolStr`s; the payloads and the arrays
+    /// they point at are what this adds. Spare capacity is not counted, so a report that uses this is an estimate of
+    /// the live bytes rather than of the allocator's high-water mark.
+    pub fn heap_bytes(&self) -> usize {
+        size_of::<Self>()
+            + on_the_heap_option(&self.in_namespace)
+            + on_the_heap_option(&self.returns_in_the_class)
+            + on_the_heap_option(&self.requires_clause)
+            + on_the_heap_option(&self.pattern)
+            + on_the_heap_option(&self.parameter_list)
+            + strings_bytes(&self.bases)
+            + strings_bytes(&self.parameters)
+            + strings_bytes(&self.constraints)
+            + strings_bytes(&self.parameter_defaults)
+            + self.reflection.as_ref().map_or(0, |reflection| {
+                on_the_heap(&reflection.macro_name)
+                    + reflection.specifiers.len() * size_of::<SmolStr>()
+                    + reflection.specifiers.iter().map(on_the_heap).sum::<usize>()
+            })
+    }
+}
+
+/// The bytes a `Vec<String>` owns: its element array and each string's payload.
+fn strings_bytes(values: &[String]) -> usize {
+    values.len() * size_of::<String>() + values.iter().map(String::len).sum::<usize>()
+}
+
+/// The bytes an optional `SmolStr` owns outside the `Option` that holds it.
+fn on_the_heap_option(text: &Option<SmolStr>) -> usize {
+    text.as_ref().map_or(0, on_the_heap)
+}
+
+/// **The facts in one file, and how much of their storage is in [`DeclFact::detail`]** — the measurement a memory
+/// decision about the box needs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DeclarationAccounting {
+    pub declarations: usize,
+    pub with_detail: usize,
+    /// The boxed `DeclDetail` itself plus the strings and arrays it owns. The inline `DeclFact` is in
+    /// [`FileSummary::heap_bytes`], not here.
+    pub detail_bytes: usize,
+}
+
+impl DeclarationAccounting {
+    /// What fraction of the declarations carry a boxed detail, in percent — `0` for a file with no declarations.
+    pub fn detail_percent(self) -> usize {
+        if self.declarations == 0 {
+            0
+        } else {
+            self.with_detail * 100 / self.declarations
+        }
+    }
+}
+
 impl DeclFact {
+    /// The boxed half's cost, or zero for the common fact that has no box.
+    pub fn detail_bytes(&self) -> usize {
+        self.detail.as_deref().map_or(0, DeclDetail::heap_bytes)
+    }
+
     /// The boxed half, when this fact has one.
     pub fn detail(&self) -> Option<&DeclDetail> {
         self.detail.as_deref()
@@ -1309,8 +1373,10 @@ impl DeclFact {
     pub fn heap_bytes(&self) -> usize {
         size_of::<DeclFact>()
             + on_the_heap(&self.name)
-            + self.scope.as_ref().map_or(0, on_the_heap)
-            + self.in_namespace().map_or(0, str::len)
+            + on_the_heap_option(&self.scope)
+            + on_the_heap_option(&self.type_of)
+            + on_the_heap_option(&self.returns)
+            + self.detail_bytes()
     }
 }
 
@@ -1346,6 +1412,19 @@ impl IncludeFact {
 }
 
 impl FileSummary {
+    /// **The declaration population and its boxed shares** — the data a decision about `DeclFact::detail` needs.
+    pub fn declaration_accounting(&self) -> DeclarationAccounting {
+        let mut accounting = DeclarationAccounting::default();
+        for fact in &self.declarations {
+            accounting.declarations += 1;
+            if fact.detail.is_some() {
+                accounting.with_detail += 1;
+                accounting.detail_bytes += fact.detail_bytes();
+            }
+        }
+        accounting
+    }
+
     /// **What this summary costs in memory** — the struct, its facts, and the strings they own.
     ///
     /// The estimate every consumer of [`crate::MemoryReport`] is built on: it counts the vectors' *contents*, not

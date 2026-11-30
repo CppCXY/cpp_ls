@@ -592,3 +592,33 @@ pub(crate) fn a_define_the_compile_database_carries_decides_a_condition_in_a_fil
     // and `Session::tokens_of` is the first half of that. What is missing is the entry point, not the reading:
     // see the note on `Session::macro_references`.
 }
+
+/// **The memory report separates the inline fact from its boxed detail**, which is the measurement a decision about
+/// `DeclFact::detail` needs: total declarations, how many carry a detail, and how many bytes the detail owns.
+#[test]
+pub(crate) fn the_memory_report_counts_boxed_details() {
+    let project = Project::new("config-memory-detail");
+    project.write("main.cpp", "void f(int first, int second);\nint plain;\n");
+    let providers = SessionFiles::new(OpenDocuments::new(), DiskFiles);
+    let mut session = Session::with_config(
+        &project.root,
+        providers,
+        WatchFilter::new(&project.root),
+        CompilerConfig::default(),
+    );
+    session.index_everything();
+
+    let report = session.memory_report();
+    assert!(
+        report.declarations >= 2,
+        "the function and the variable are both counted: {report}"
+    );
+    assert!(
+        report.declarations_with_detail >= 1,
+        "the function's parameter list is boxed: {report}"
+    );
+    assert!(
+        report.declaration_detail_bytes >= std::mem::size_of::<crate::summary::DeclDetail>(),
+        "the detail's own struct is in the report: {report}"
+    );
+}

@@ -40,6 +40,13 @@ pub struct MemoryReport {
     /// Summaries in the index, and their estimated bytes.
     pub summaries: usize,
     pub summary_bytes: usize,
+    /// **The declaration population inside those summaries**, and how much of it is boxed
+    /// [`DeclFact::detail`](crate::summary::DeclFact::detail). This is the measurement a decision about the box
+    /// needs: `with_detail / declarations` is the break-even ratio, and `declaration_detail_bytes` is the part a
+    /// no-detail fact does not pay.
+    pub declarations: usize,
+    pub declarations_with_detail: usize,
+    pub declaration_detail_bytes: usize,
     /// The cooked reading: how many files have one, and their estimated bytes.
     pub cooked_files: usize,
     pub cooked_bytes: usize,
@@ -182,7 +189,8 @@ impl std::fmt::Display for MemoryReport {
         };
         write!(
             formatter,
-            "vfs {} files {} ({}) | summaries {} ({}) | cooked {} ({}, budget {}, {} evicted) | definitions {} ({}) | \
+            "vfs {} files {} ({}) | summaries {} ({}) | declarations {} ({}% with detail, {} detail) | \
+             cooked {} ({}, budget {}, {} evicted) | definitions {} ({}) | \
              units {} ({}) | renderings {} ({}) | views {} ({}) | bookkeeping {} dead-macro offsets, {} signatures, \
              {} searches, {} units-read | walk cache {} ({}) | walks by content {} ({}, {} shared with units)",
             self.vfs_files,
@@ -190,6 +198,13 @@ impl std::fmt::Display for MemoryReport {
             mb(self.vfs_line_index_bytes),
             self.summaries,
             mb(self.summary_bytes),
+            thousands(self.declarations),
+            if self.declarations == 0 {
+                0
+            } else {
+                self.declarations_with_detail * 100 / self.declarations
+            },
+            mb(self.declaration_detail_bytes),
             self.cooked_files,
             mb(self.cooked_bytes),
             mb(self.cooked_budget_bytes),
