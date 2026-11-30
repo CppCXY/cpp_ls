@@ -679,18 +679,27 @@ pub(crate) fn the_focused_document_gets_its_program() {
         "and it is read when the session gets the chance"
     );
     assert_eq!(
+        session.the_program_to_read().as_deref(),
+        Some(Path::new("/p/main.cpp")),
+        "the background tab is read next, one program per idle turn"
+    );
+    assert!(
+        session.read_a_program_now().is_some(),
+        "and the background tab is read too"
+    );
+    assert_eq!(
         session.the_program_to_read(),
         None,
-        "the background tab is not a program to read"
+        "every open file has had its whole program read"
     );
 
-    // **Focusing the other tab makes it the next one** — and only then.
-    session.did_change("/p/main.cpp", main);
+    // **A directive edit makes the edited root the next program again** — a body edit would not.
+    session.did_change("/p/main.cpp", "#include \"api.h\"\nApi b;\n#define PAD 1\n");
     session.pretend_a_pause(std::time::Duration::from_millis(1_100));
     assert_eq!(
         session.the_program_to_read().as_deref(),
         Some(Path::new("/p/main.cpp")),
-        "the file that was just typed into is the one whose program is next"
+        "the file whose directives moved is the one whose program is next"
     );
 }
 

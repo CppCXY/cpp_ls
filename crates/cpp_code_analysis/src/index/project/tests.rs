@@ -4129,3 +4129,40 @@ fn the_cooked_budget_evicts_and_marks_the_reading_for_a_re_cook() {
         "the maintained byte count is reported to the memory report"
     );
 }
+
+/// **The byte budget stays bounded under a larger cooked population** — the soak shape for P3.
+///
+/// Sixty-four small headers with a 4 KB budget: the map must evict, the byte accounting must stay near the budget,
+/// and every evicted path must be handed to the session for a re-cook rather than answered from raw text.
+#[test]
+fn a_cooked_population_stays_within_its_byte_budget() {
+    let mut index = ProjectIndex::new();
+    for number in 0..64 {
+        let path = format!("/p/f{number}.h");
+        let source = "struct Item { int field; };\n";
+        index.insert(summarize(Path::new(&path), source, SummaryKey::new(0, 0)));
+    }
+    index.set_cooked_budget(4096);
+    for number in 0..64 {
+        let path = format!("/p/f{number}.h");
+        let summary = index.summary(Path::new(&path)).expect("summarized");
+        index.insert_cooked(
+            Path::new(&path),
+            CookedFile::declarations(summary.declarations.clone()),
+        );
+    }
+
+    assert!(
+        index.cooked_size().0 < 64,
+        "the budget must evict rather than hold every reading"
+    );
+    assert!(
+        index.accounting().3 <= 4096 + 4096,
+        "a single reading may exceed the budget, but the population must stay near it: {}",
+        index.accounting().3
+    );
+    assert!(
+        !index.take_forgotten_readings().is_empty(),
+        "evicted paths are ready for the session to re-cook"
+    );
+}

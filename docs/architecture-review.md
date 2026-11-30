@@ -48,9 +48,9 @@ The first three phases have started; the plan below is kept as the contract, not
 | Item | Status | Commit |
 | --- | --- | --- |
 | P1 explicit declaration sources | **Done** — `Raw`/`Cooked`/`Required`; checks migrated; borrow-based findings | `0e05fb5a` |
-| P2 focused program/closure schedule | **First slice** — the server keeps the focused program schedule armed, so a directive edit re-reads the unit; all-open-file closure and removing the depth fast path remain | `c097e612` |
+| P2 open-file program/closure schedule | **Done for open files** — focused first, then every other open document, one program per idle turn; directive edits re-queue the edited root | `c097e612`, follow-up |
 | P3 cooked byte budget | **Done** — 256 MB default, byte-accounted eviction, forgotten-reading asks, metrics | `c097e612` |
-| P3 soak/large-closure test | **Pending** | — |
+| P3 soak/regression | **Mechanics done** — 64-file budget test and the macro-typedef edit regression; resident-set soak still pending | follow-up |
 | P4 cooked-closure diagnostics gate | **Pending** | — |
 | P5 unified request readiness | **Partial** — hover waits for the edited file's cooked reading | `9e479b5e` |
 
@@ -112,30 +112,24 @@ recover. It does not stop the provisional wrong answer from being published firs
 `channel.c`, the `Dict` false positive existed at 20 seconds and disappeared by 45 seconds. That is better than the
 old permanent answer, but still not a correct readiness gate.
 
-### 2.3 The full unit read is still outside `Session::advance`
+### 2.3 The full unit read is now scheduled for open files
 
-`want_the_closure_cooked` covers a file's direct includes and only a bounded number of levels beyond them:
+`want_the_closure_cooked` still covers a file's direct includes and only a bounded number of levels beyond them
+(64 and 24). That is the fast first answer for headers.
 
-```text
-COOK_ONE_LEVEL_FURTHER  64 files
-COOK_TWO_LEVELS_FURTHER 24 files
-```
+The server's focused-program read at load uses the three-phase `gather_a_unit_read` / `read_the_program` /
+`commit_a_program` path, and the schedule now walks **all open documents**, focused first and then the others one
+per idle turn. A directive edit clears the edited root's unit, so the changed closure is read again. What remains is
+the non-open file and `Session::advance`'s direct unit path; neither is needed for an open editor buffer, and the
+depth fast path remains a latency optimization rather than the only answer.
 
-The server has a focused-program read at load (the three-phase `gather_a_unit_read` / `read_the_program` /
-`commit_a_program` path), and P2's first slice removed the post-load `stop_reading_focused_programs`, so a directive
-edit now clears the root's unit and the pump reads the changed closure again. What remains is the file nobody focused:
-`read_a_looked_at_unit` is still not wired into `Session::advance`, and a declaration deeper than the budgeted fast
-path is absent until a request names it.
-
-### 2.4 The cooked cap is now a byte budget — and the miss path still needs a soak
+### 2.4 The cooked cap is now a byte budget
 
 `MAX_COOKED_FILES` and its LRU were deleted, then P3 added a **256 MB byte budget** with insertion-order eviction,
-byte accounting, eviction metrics and the forgotten-reading handshake. A miss is now a re-cook rather than a raw
+byte accounting, eviction metrics and the forgotten-reading handshake. A miss is a re-cook rather than a raw
 fallback, so correctness no longer depends on an entry surviving.
 
-That is the intended model. What is missing is a large-closure soak: repeated edits and evictions on a
-standard-library-heavy project, with the resident set measured and the re-cook latency bounded. The earlier program
-read measurements are the warning:
+The earlier program-read measurements remain the warning:
 
 ```text
 8 files opened    951 MB private
@@ -143,8 +137,8 @@ read measurements are the warning:
 ```
 
 Those numbers came mainly from whole-program reads, not only cooked declarations, so they are not a direct
-prediction. They are a warning that "keep every reading" is not a viable end state and that the budget needs the same
-kind of measurement.
+prediction. They are a warning that the byte budget needs the same kind of measurement; the 64-file budget test now
+pins the mechanics.
 
 ### 2.5 Diagnostics memo invalidation is global
 
@@ -261,15 +255,15 @@ Acceptance:
 - no check clones a full declaration list per pull;
 - tests pin both the missing-cooked and present-cooked cases.
 
-### Phase 2 — Complete the cooked closure on the writer — **first slice (`c097e612`)**
+### Phase 2 — Complete the cooked closure on the writer — **done for open files**
 
-Done in this slice: the server no longer disables focused-program reads after the initial load. A directive edit
-clears the edited root's unit, and the pump reads the changed program again at the next quiet moment. A body edit
-still uses the per-file cook and does not pay for a program read.
+Done: the server no longer disables focused-program reads after the initial load. The schedule walks focused first,
+then every other open document, one program per idle turn; a directive edit clears the edited root's unit and the
+pump reads the changed program again at the next quiet moment. A body edit still uses the per-file cook and does not
+pay for a program read.
 
-Remaining: decide whether the other open files should get the same treatment (today only the focused file is
-scheduled), wire `read_a_looked_at_unit` into the pump's ordinary drain, and replace the two depth limits with the
-unit read as the complete answer where the budget allows.
+Remaining: wire `read_a_looked_at_unit` into `Session::advance` for batch/test callers, and decide whether the 64/24
+depth fast path can be removed once the program read always covers the open file.
 
 Goal: stop depending on which files a request happened to name.
 
@@ -289,14 +283,15 @@ Acceptance:
 - `Array` is classified after an edit even when the edit does not touch a directive;
 - a test opens two files and asserts one unit read per root, not one per file.
 
-### Phase 3 — Memory budget with correct misses — **budget done (`c097e612`); soak pending**
+### Phase 3 — Memory budget with correct misses — **done for the cache**
 
-Done in this slice: a 256 MB default byte budget, insertion-order eviction, maintained byte accounting, an eviction
-counter, `forgotten_readings` on every drop, and the session-side clearing of the "already asked to cook" marks in
-both the insert path and the closure pass. `cooked` misses are re-cooked; they do not silently fall back to raw.
+Done: a 256 MB default byte budget, insertion-order eviction, maintained byte accounting, an eviction counter,
+`forgotten_readings` on every drop, and the session-side clearing of the "already asked to cook" marks in both the
+insert path and the closure pass. `cooked` misses are re-cooked; they do not silently fall back to raw. The 64-file
+population test pins the bound and the forgotten-path handshake.
 
-Remaining: a large-closure soak (repeated edits, evictions and recooks with resident-set measurements), and a
-decision on whether the budget is configurable from `.cppls.toml` or only from the session.
+Remaining: a resident-set soak with repeated edits on a standard-library-heavy project, and a decision on whether the
+budget is configurable from `.cppls.toml` or only from the session.
 
 Goal: keep the 512-entry problem fixed without unbounded growth.
 

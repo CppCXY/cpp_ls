@@ -1332,9 +1332,10 @@ impl<F: FileProvider + Clone> Session<F> {
     /// **The next file whose whole program is worth reading** — an open file the program of which nobody has read,
     /// and — the clock — which nothing has been typed into for a moment.
     ///
-    /// Open files only, in the order the client sent them: a project with two hundred translation units does not
-    /// read two hundred programs because one file is open. `units_read` is what makes it once per program, and it is
-    /// keyed by the root rather than by the program's bytes because the root is what the schedule iterates.
+    /// Open files only, the focused one first and the other open documents after it; `units_read` is what makes a root
+    /// once per program shape, so the pump spends one idle turn per file rather than reading a project because a tab is
+    /// open. `units_read` is keyed by the root rather than by the program's bytes because the root is what the schedule
+    /// iterates.
     ///
     /// **Nothing here prices a program.** Two bounds used to — a source size and a session-wide byte budget — and both
     /// were removed when a counter that counts frees showed what they were bounding: seventeen whole-program reads take
@@ -1374,20 +1375,24 @@ impl<F: FileProvider + Clone> Session<F> {
             return None;
         }
 
-        // **The focused document, and only it.** Every open document used to be a candidate, and twenty files open was
-        // measured as **19 whole-program reads in a twenty-second idle window** on `test_cpp` — each re-parsing the
-        // same 116 headers, ~90 MB of churn apiece, for tabs nobody was looking at. A program read is the most
-        // expensive thing this session does, and the file that was just opened, edited or saved is the one whose
-        // answers the next request needs. Everything else keeps the reading its own text gives it, which is what
-        // every file nobody has open gets already.
+        // **The focused document first, then every other open document.** One program is read per idle turn, so a
+        // tab nobody is looking at cannot crowd out the file the reader just named; `units_read` makes each root
+        // once per shape. The earlier policy stopped after the focused file (twenty tabs produced nineteen whole
+        // programs and ~90 MB of churn each), which left a background tab's closure on the depth-bounded fast path
+        // for ever. P2 makes the complete reading the eventual answer for every open file, at one read per pause.
         let focused = self
             .focused_document
             .lock()
             .ok()
             .and_then(|focused| focused.clone());
-        let open = focused.into_iter().find(|path| {
-            self.documents.is_open(path)
-                && !self.units_read.contains(&queue_key(path))
+        let mut open = self.documents.paths();
+        open.sort();
+        if let Some(focused) = focused {
+            open.retain(|path| path != &focused);
+            open.insert(0, focused);
+        }
+        let open = open.into_iter().find(|path| {
+            !self.units_read.contains(&queue_key(path))
                 // **A file that imports a module is not read as a program.** Its `import std;` is not an `#include`:
                 // the unit walk would read the file *alone* — measured, 1 file and 33 tokens — and replace its
                 // rendering with one that has no `std` in it at all, after which every completion in the file is

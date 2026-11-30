@@ -232,21 +232,11 @@ pub(crate) fn a_program_is_read_before_its_root_has_a_summary() {
     while let Some(reading) = session.read_a_looked_at_unit() {
         read.push(reading.root.clone());
     }
+    read.sort();
     assert_eq!(
-        read.len(),
-        1,
-        "the focused document is read, and the background tab is not: {read:?}"
-    );
-    // **Focus the other tab**, which has no summary either: the same question, one document at a time.
-    session.did_change("/p/a.cpp", a);
-    let reading = session
-        .read_a_looked_at_unit()
-        .expect("the newly focused document is read");
-    read.push(reading.root.clone());
-    assert_eq!(
-        read.len(),
-        2,
-        "both open files are read, summary or not: {read:?}"
+        read,
+        [PathBuf::from("/p/a.cpp"), PathBuf::from("/p/b.cpp")],
+        "both open files are read, summary or not, one program at a time"
     );
 }
 
