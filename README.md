@@ -285,6 +285,8 @@ inspect facts    --fixture "a.cpp=struct S { int x; };" --file a.cpp
 - [`docs/configuration.md`](docs/configuration.md) — `.cppls.toml`, the compilation database, include paths and
   standards
 - [`docs/cpp-check.md`](docs/cpp-check.md) — project-wide checks outside an editor
+- [`docs/architecture-review.md`](docs/architecture-review.md) — the raw/cooked reading contract, its known
+  failure modes, and the implementation plan
 
 ## AI assistance
 
