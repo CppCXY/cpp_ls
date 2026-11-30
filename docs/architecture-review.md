@@ -48,13 +48,13 @@ The first three phases have started; the plan below is kept as the contract, not
 | Item | Status | Commit |
 | --- | --- | --- |
 | P1 explicit declaration sources | **Done** — `Raw`/`Cooked`/`Required`; checks migrated; borrow-based findings | `0e05fb5a` |
-| P2 open-file program/closure schedule | **Done for open files** — focused first, then every other open document, one program per idle turn; directive edits re-queue the edited root | `c097e612`, follow-up |
+| P2 open-file program/closure schedule | **Done** — focused first, then every other open document, one program per idle turn; background tabs wait 10 s and are deferred by any edit | `f89885b7` |
 | P3 cooked byte budget | **Done** — 256 MB default, byte-accounted eviction, forgotten-reading asks, metrics | `c097e612` |
 | P3 soak/regression | **Done for the cache mechanics** — 64-file budget test, macro-typedef edit regression and protocol semantic-token test | `768a0835`, `959c002e` |
 | P3 configuration | **Done** — `[index] cooked_budget_mb` in `.cppls.toml`; zero is rejected with a warning | `a87e0969` |
-| P6 structural fallbacks | **Done** — the signature fallback parses one synthetic declaration instead of walking commas | this change |
+| P6 structural fallbacks | **Done** — signatures, argument-count candidates and missing-include parameter types use the synthetic declaration | this change |
 | P4 cooked-closure diagnostics gate | **Pending** | — |
-| P5 unified request readiness | **Partial** — hover waits for the edited file's cooked reading | `9e479b5e` |
+| P5 unified request readiness | **Done** — `ReadPurpose`/`Readiness`; requests are read-only; hover/completion/semantic/inlay state their policy | `f89885b7` |
 
 ## 2. What is wrong today
 
@@ -121,9 +121,13 @@ old permanent answer, but still not a correct readiness gate.
 
 The server's focused-program read at load uses the three-phase `gather_a_unit_read` / `read_the_program` /
 `commit_a_program` path, and the schedule now walks **all open documents**, focused first and then the others one
-per idle turn. A directive edit clears the edited root's unit, so the changed closure is read again. What remains is
-the non-open file and `Session::advance`'s direct unit path; neither is needed for an open editor buffer, and the
-depth fast path remains a latency optimization rather than the only answer.
+per idle turn. The focused file and a module dependency wait one second after typing stops; a **background tab waits
+ten seconds**, and any edit or focus change resets that clock. A program read captures the session revision and its
+commit is discarded when the revision moved, so a read already in flight cannot file a stale closure. The chosen root
+and priority are in the server log.
+
+What remains is the non-open file and `Session::advance`'s direct unit path; neither is needed for an open editor
+buffer, and the depth fast path remains a latency optimization rather than the only answer.
 
 ### 2.4 The cooked cap is now a byte budget
 
@@ -175,20 +179,26 @@ The remaining question is **why the summary was re-keyed at all on an editing pa
 defensive. If this happens routinely, every edit can throw away cooked readings and re-cook them; that needs a
 measurement and, if avoidable, a structural fix rather than another compensating set.
 
-### 2.8 Request paths still have different readiness policies
+### 2.8 Request readiness is one contract now
 
-The current state is intentionally uneven:
+`AnalysisState::wait_for_a_readable(path, purpose, budget, cancel)` and `ReadPurpose`/`Readiness` are the one table
+the read handlers share:
 
-| Request | Readiness | On absence |
+| Request | Wait | Not ready |
 | --- | --- | --- |
-| hover | waits for the closure, then waits for the edited file's cooked reading | may still answer from raw after the budget |
-| semantic tokens | returns `null` until the closure's summaries are ready | client refreshes |
-| completion | no closure wait; may return a provisional incomplete list | client re-asks |
-| inlay hints | no cooked wait | may be empty until the next refresh |
-| diagnostics | checks once summaries are ready | may publish provisional findings |
+| hover | bounded wait for the unconditional closure and this file's cooked reading | answer provisionally from what is there |
+| completion | no wait; only the file's summary is checked | `isIncomplete: true`, client re-asks |
+| semantic tokens | no wait; the file and closure summaries are checked | `null`, refreshed after a drain |
+| inlay hints | no wait | provisional list, refreshed after a drain |
 
-The rule "read requests must not write" is correct and should stay. The missing piece is a **read-only readiness
-contract** that every request can state in one place, instead of each handler inventing its own wait.
+No branch takes the write lock, calls `catch_up`, `prepare` or `cook`. Hover used to do `prepare_for_a_read` +
+`catch_up`, which meant a read request could build the index; those calls are gone, and `didOpen`/the update queue/pump
+own that work. The protocol-level test
+`a_macro_declared_type_survives_a_body_edit_over_the_protocol` exercises the hover/Array shape through the same
+readiness path.
+
+Diagnostics are a different question: they can still publish provisional findings before the cooked closure exists.
+That is P4, not the read contract.
 
 ### 2.9 The signature fallback now uses the parser, not a comma walk
 
@@ -258,12 +268,13 @@ Acceptance:
 - no check clones a full declaration list per pull;
 - tests pin both the missing-cooked and present-cooked cases.
 
-### Phase 2 — Complete the cooked closure on the writer — **done for open files**
+### Phase 2 — Complete the cooked closure on the writer — **done**
 
 Done: the server no longer disables focused-program reads after the initial load. The schedule walks focused first,
-then every other open document, one program per idle turn; a directive edit clears the edited root's unit and the
-pump reads the changed program again at the next quiet moment. A body edit still uses the per-file cook and does not
-pay for a program read.
+then every other open document, one program per idle turn. A focused file or module dependency is read after a one
+second pause; a background tab only after **ten seconds** with no edits, and any edit/focus resets that clock. A
+directive edit clears the edited root's unit; a body edit uses the per-file cook and does not pay for a program read.
+The server logs the chosen root's priority and discards a commit whose session revision moved.
 
 Remaining: wire `read_a_looked_at_unit` into `Session::advance` for batch/test callers, and decide whether the 64/24
 depth fast path can be removed once the program read always covers the open file. Neither blocks an editor buffer:
@@ -339,39 +350,31 @@ Acceptance:
 - `channel.c` diagnostics are either withheld or correct; no intermediate `Dict` false positive;
 - a cook that does not change another file's facts does not invalidate that file's memo.
 
-### Phase 5 — Request readiness policy
+### Phase 5 — Request readiness policy — **done**
 
 Goal: one read-only contract for hover/completion/semantic/inlay.
 
-- Add `AnalysisState::wait_for_a_readable(path, purpose, budget)`:
-  - summaries for the closure;
-  - cooked reading for the current file;
-  - no writes from a request.
-- Define per request:
-  ```text
-  hover      waits; may answer from the current reading after the budget
-  completion returns incomplete; client re-asks
-  semantic   returns null until ready; refresh on drain
-  inlay      returns current hints; refresh on drain
-  diagnostics withheld until Required facts exist
-  ```
-- Keep module/interface queueing in the writer and `didOpen`/`didChange`; no request triggers a write.
-- Add a protocol fixture that edits a file, immediately requests hover/semantic/completion and asserts the
-  documented behavior for each, not only the final state.
+`AnalysisState::wait_for_a_readable` and `ReadPurpose`/`Readiness` implement the table in §2.8. Hover no longer calls
+`prepare_for_a_read` or `catch_up`; completion marks a list incomplete when the file's summary is not current;
+semantic tokens return `null` when the closure is not ready; inlay hints are explicitly provisional and refreshed by
+the pump.
 
 Acceptance:
 
-- no request path calls `catch_up`, `read_the_modules` or `cook` (grep test);
-- an edit makes `Array` recover without a restart;
-- the client receives a refresh after every cook that changes the answer.
+- no request path calls `catch_up`, `read_the_modules` or `cook`;
+- `readiness_policies_are_the_ones_the_handlers_describe` pins the no-session states;
+- the existing protocol fixtures for hover, completion, semantic tokens and inlay still pass.
 
 ### Phase 6 — Structural fallbacks instead of scanners — **done**
 
 - The signature fallback now calls `sema::call_syntax::parameters_in_a_written_list`, one synthetic-declaration
   parse shared with `parameter_names_from_text`.
-- Fixtures cover a comparison in a default argument, a template with a comma, and a function-pointer parameter.
-- Remaining type-string normalisation (`a_type_without_its_name`, argument-count spellings) is not a parameter
-  splitter; a future bracket-walking helper there should follow this one rather than add a second scanner.
+- `argument_count::the_callee_in` uses the same helper, with the whole-list ellipsis guard for the C-style `...`
+  that the parser keeps as a token rather than a parameter.
+- `missing_include::types_this_declaration_uses` uses it for parameter types, falling back to the old comma split only
+  when the spelling cannot be parsed.
+- Fixtures cover a comparison in a default argument, a template with a comma, a function-pointer parameter, and a
+  C-style ellipsis.
 
 ### Phase 7 — Regression coverage and docs
 

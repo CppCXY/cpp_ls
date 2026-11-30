@@ -207,3 +207,18 @@ fn a_call_through_a_variable_is_not_a_free_function_of_that_name() {
         "the name is a structured binding here, not the function",
     );
 }
+
+/// **A comparison in a default argument does not swallow the rest of the parameter list.**
+///
+/// The old text walk treated every `<` as a template depth; `bool ok = 1 < 2` therefore left the depth open and
+/// counted the two parameters as one, so a call with two arguments was "too many". The synthetic declaration splits
+/// the list by the grammar.
+#[test]
+fn a_comparison_in_a_default_argument_does_not_change_the_arity() {
+    let codes = codes_of("void f(int first, bool ok = 1 < 2);\nvoid g() { f(1, true); }\n");
+    assert_silent_about(
+        &codes,
+        DiagnosticCode::ArgumentCount,
+        "the second argument is the defaulted parameter, not a third one",
+    );
+}

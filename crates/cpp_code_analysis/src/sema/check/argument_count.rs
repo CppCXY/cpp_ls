@@ -403,78 +403,40 @@ fn callees_from_the_index(context: &CheckContext<'_>, name: &str) -> Vec<Callee>
 
 /// **One candidate out of a `parameter_list` spelling** — the text side of [`callees_from_the_index`].
 fn the_callee_in(parameters: &str) -> Option<Callee> {
-    // **The parameters, split where the language splits them**: a comma at depth zero. `std::pair<int, int>` is one
-    // parameter, and splitting on every comma would count it as two.
-    let inner = parameters
-        .trim()
-        .trim_start_matches('(')
-        .trim_end_matches(')');
-    let mut depth = 0i32;
+    // **The parameters, split by the parser rather than by a comma walk.** This list is a `DeclFact`'s text, so
+    // there is no tree to ask for the declaration itself — but the text can be parsed as one synthetic declaration,
+    // which makes `std::pair<int, int>`, a function-pointer parameter and `bool ok = 1 < 2` one parameter each. The
+    // old walk treated every `<` as a template bracket and never closed it in a comparison, so it could swallow the
+    // parameters after the default.
+    let written_parameters = sema::call_syntax::parameters_in_a_written_list(parameters)?;
+
     let mut written = 0usize;
     let mut required = 0usize;
-    let mut variadic = false;
-    let mut current = String::new();
+    // **The C-style `...` is a token, not a `CppParam`**, so the synthetic tree does not hand it back as a parameter.
+    // The whole list is checked for it with the same literal guard the old text walk used.
+    let mut variadic = has_an_ellipsis(parameters);
     let mut spellings: Vec<String> = Vec::new();
-    let take = |parameter: &str,
-                written: &mut usize,
-                required: &mut usize,
-                variadic: &mut bool,
-                spellings: &mut Vec<String>| {
+    for parameter in written_parameters.into_iter().map(|(_, text)| text) {
         let parameter = parameter.trim();
         if parameter.is_empty() {
-            return;
+            continue;
         }
-        // **A pack is a `...` that is not the whole parameter, and this test used to miss every real spelling of it.**
-        //
-        // The file-scope half above asks the **tokens** of each parameter for an `Ellipsis`, so `Args&&... args` marks
-        // the callee variadic there. Here the parameter list is text — it is a `DeclFact` produced by the cook, read
-        // when the declaration lives in another file — and the test was `parameter.ends_with("...")`, which is true of
-        // the C-style `...` and of `Args...` and of **nothing else people write**. Measured shape of the defect:
-        // `template <class... Args> void f(Args&&... args)` recorded one written, one required parameter, so a call
-        // `f(1, 2, 3)` was reported as *"takes 1 argument(s) and this call passes more"*.
-        //
-        // The rule is now the file half's rule — an ellipsis anywhere in the parameter means the parameter (or the
-        // callee) is a pack — with one guard the token half gets for free: an ellipsis inside a literal is text, not a
-        // pack, so `const char* dots = "..."` does not make a callee variadic.
+        // **A pack is a `...` that is not the whole parameter** — `Args&&... args` and the C-style `...` alike. The
+        // file-scope half asks the tokens; this half has only text, and the token half's literal guard would need a
+        // lexer, so a `"..."` default is the one false positive this leaves. It is stated here rather than hidden.
         if has_an_ellipsis(parameter) {
-            *variadic = true;
-            return;
+            variadic = true;
+            continue;
         }
-        *written += 1;
+        written += 1;
         // A default is the `=` the declaration writes.
         if !parameter.contains('=') {
-            *required += 1;
+            required += 1;
         }
         // The type, with any default and any parameter name dropped — see `a_type_without_its_name`.
         let without_default = parameter.split('=').next().unwrap_or(parameter).trim();
         spellings.push(sema::overload::a_type_without_its_name(without_default));
-    };
-    for character in inner.chars() {
-        match character {
-            '<' | '(' | '[' => depth += 1,
-            '>' | ')' | ']' => depth -= 1,
-            ',' if depth == 0 => {
-                take(
-                    &current,
-                    &mut written,
-                    &mut required,
-                    &mut variadic,
-                    &mut spellings,
-                );
-                current.clear();
-                continue;
-            }
-            _ => {}
-        }
-        current.push(character);
     }
-    take(
-        &current,
-        &mut written,
-        &mut required,
-        &mut variadic,
-        &mut spellings,
-    );
 
     // **`(void)` is the C spelling of *no parameters*** — the same rule the token half applies, and it has to be
     // applied here too or a declaration read from **another file** keeps the wrong arity: `int f(void);` answered one
