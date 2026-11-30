@@ -374,6 +374,7 @@ pub(crate) fn fact_from_binding_with(
                     None
                 } else {
                     sema::declarations::the_returns_the_class_has_to_resolve(shapes, root, binding)
+                        .map(Into::into)
                 }
             },
             bases: sema::declarations::declared_bases_of_with(shapes, binding),
@@ -388,11 +389,12 @@ pub(crate) fn fact_from_binding_with(
             constraints: Vec::new(),
             // **The clause the declaration writes**, from the same shape table the modifiers come from — the two
             // paths that build a fact must say the same thing.
-            requires_clause: sema::declarations::the_requires_clause_with(shapes, binding),
+            requires_clause: sema::declarations::the_requires_clause_with(shapes, binding)
+                .map(Into::into),
             parameter_defaults: sema::declarations::declared_parameter_defaults_with(
                 shapes, binding,
             ),
-            pattern: sema::declarations::pattern_of(shapes, binding),
+            pattern: sema::declarations::pattern_of(shapes, binding).map(Into::into),
             // …but the **parameter list as written** is here, because this is the path a member list's detail line is
             // built from: `size()` and `size_type size() const` are two rows a reader tells apart by exactly this.
             // See [DeclFact::parameter_list].
@@ -403,7 +405,7 @@ pub(crate) fn fact_from_binding_with(
                 | BindingKind::ConversionFunction
                 | BindingKind::OperatorFunction
                 | BindingKind::LiteralOperator => {
-                    sema::declarations::declared_parameters_with(shapes, binding)
+                    sema::declarations::declared_parameters_with(shapes, binding).map(Into::into)
                 }
                 _ => None,
             },

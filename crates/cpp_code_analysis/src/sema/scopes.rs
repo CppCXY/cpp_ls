@@ -340,8 +340,8 @@ impl ScopeWalker<'_> {
                     // the evidence has to be able to see both.
                     self.table.macro_readings.push(MacroScopeReading {
                         range,
-                        name,
-                        body,
+                        name: name.into(),
+                        body: body.into(),
                         opens: None,
                     });
                     if let Some((_, enclosing)) = opened.pop() {
@@ -453,9 +453,9 @@ impl ScopeWalker<'_> {
 
         self.table.macro_readings.push(MacroScopeReading {
             range,
-            name: name.to_string(),
-            body: body.to_string(),
-            opens: Some(segments.to_vec()),
+            name: name.into(),
+            body: body.into(),
+            opens: Some(segments.iter().map(Into::into).collect()),
         });
 
         inner

@@ -679,7 +679,7 @@ pub fn decode(bytes: &[u8]) -> Result<FileSummary, DecodeError> {
         };
         includes.push(IncludeFact {
             form,
-            spelling,
+            spelling: spelling.into(),
             resolved,
             is_next,
             range: reader.range()?,
@@ -740,9 +740,9 @@ pub fn decode(bytes: &[u8]) -> Result<FileSummary, DecodeError> {
 
         macro_readings.push(MacroScopeReading {
             range,
-            name,
-            body,
-            opens,
+            name: name.into(),
+            body: body.into(),
+            opens: opens.map(|segments| segments.into_iter().map(Into::into).collect()),
         });
     }
 
@@ -1237,11 +1237,11 @@ mod tests {
                         // This declaration has an annotation and the two after it have none, which is what the
                         // presence byte distinguishes.
                         reflection: Some(summary::ReflectionFact {
-                            macro_name: "UCLASS".to_string(),
+                            macro_name: "UCLASS".into(),
                             specifiers: vec![
-                                "Blueprintable".to_string(),
-                                "Category = \"UI\"".to_string(),
-                                "meta=(DisplayName=\"W\", ToolTip=\"a, b\")".to_string(),
+                                "Blueprintable".into(),
+                                "Category = \"UI\"".into(),
+                                "meta=(DisplayName=\"W\", ToolTip=\"a, b\")".into(),
                             ],
                         }),
                         returns_in_the_class: None,
@@ -1257,11 +1257,11 @@ mod tests {
                         parameter_defaults: Vec::new(),
                         // **A pattern**, so the round trip carries one: the field a member lookup uses to tell a
                         // partial specialization from its primary template. `None` is covered by the facts below.
-                        pattern: Some("Widget<_Ty, _Alloc>".to_string()),
-                        parameter_list: Some("(int, int)".to_string()),
+                        pattern: Some("Widget<_Ty, _Alloc>".into()),
+                        parameter_list: Some("(int, int)".into()),
                         // The `Some` branch, which is the one only a **local** ever has — see
                         // [`DeclFact::in_namespace`]. The two facts below cover `None`.
-                        in_namespace: Some("std::ranges".to_string()),
+                        in_namespace: Some("std::ranges".into()),
                     }),
                 },
                 DeclFact {
@@ -1290,7 +1290,7 @@ mod tests {
                     // The one rare field this fact *has*: a function with no parameters is written `()`, which is an
                     // answer, and `None` would be "nobody looked".
                     detail: summary::DeclDetail::in_a_box(summary::DeclDetail {
-                        parameter_list: Some("()".to_string()),
+                        parameter_list: Some("()".into()),
                         ..Default::default()
                     }),
                 },
@@ -1319,7 +1319,7 @@ mod tests {
                 },
             ],
             macros: vec![MacroFact {
-                name: "MY_API".to_string(),
+                name: "MY_API".into(),
                 kind: MacroKind::Definition,
                 function_like: false,
                 body: MacroBody::Specifier,
@@ -1339,7 +1339,7 @@ mod tests {
             includes: vec![
                 IncludeFact {
                     form: IncludeForm::Angle,
-                    spelling: "vector".to_string(),
+                    spelling: "vector".into(),
                     resolved: Some(std::path::PathBuf::from("/usr/include/c++/13/vector")),
                     is_next: false,
                     range: range(1, 18),
@@ -1347,7 +1347,7 @@ mod tests {
                 },
                 IncludeFact {
                     form: IncludeForm::Quote,
-                    spelling: "missing.h".to_string(),
+                    spelling: "missing.h".into(),
                     resolved: None,
                     // The one field no other part of the crate reads, and `every_field` exists so that the codec is
                     // tested on values a test wrote down rather than on values a round trip happened to produce: a
@@ -1405,14 +1405,14 @@ mod tests {
             macro_readings: vec![
                 MacroScopeReading {
                     range: range(400, 10),
-                    name: "_STD_BEGIN".to_string(),
-                    body: "namespace std {".to_string(),
-                    opens: Some(vec!["std".to_string()]),
+                    name: "_STD_BEGIN".into(),
+                    body: "namespace std {".into(),
+                    opens: Some(vec!["std".into()]),
                 },
                 MacroScopeReading {
                     range: range(500, 8),
-                    name: "_STD_END".to_string(),
-                    body: "}".to_string(),
+                    name: "_STD_END".into(),
+                    body: "}".into(),
                     opens: None,
                 },
             ],
@@ -1675,10 +1675,10 @@ fn get_declaration(reader: &mut Reader<'_>) -> Result<DeclFact, DecodeError> {
             let count = reader.count()?;
             let mut specifiers = Vec::with_capacity(count);
             for _ in 0..count {
-                specifiers.push(reader.string()?);
+                specifiers.push(reader.string()?.into());
             }
             Some(summary::ReflectionFact {
-                macro_name,
+                macro_name: macro_name.into(),
                 specifiers,
             })
         }
@@ -1705,16 +1705,16 @@ fn get_declaration(reader: &mut Reader<'_>) -> Result<DeclFact, DecodeError> {
         exported,
         definition,
         detail: summary::DeclDetail::in_a_box(summary::DeclDetail {
-            in_namespace,
-            returns_in_the_class,
+            in_namespace: in_namespace.map(Into::into),
+            returns_in_the_class: returns_in_the_class.map(Into::into),
             bases,
             reflection,
             parameters,
             constraints,
-            requires_clause,
+            requires_clause: requires_clause.map(Into::into),
             parameter_defaults,
-            pattern,
-            parameter_list,
+            pattern: pattern.map(Into::into),
+            parameter_list: parameter_list.map(Into::into),
         }),
     })
 }
@@ -1731,7 +1731,7 @@ fn get_strings(reader: &mut Reader<'_>) -> Result<Vec<String>, DecodeError> {
 /// Read one macro fact — the reader half of [`put_macro`].
 fn get_macro(reader: &mut Reader<'_>) -> Result<MacroFact, DecodeError> {
     Ok(MacroFact {
-        name: reader.string()?,
+        name: reader.string()?.into(),
         kind: macro_kind_from(reader.u8()?)?,
         function_like: reader.u8()? != 0,
         body: macro_body_from(reader.u8()?)?,
@@ -2048,14 +2048,14 @@ fn a_cooked_reading_round_trips() {
                     bases: vec!["Base".to_string()],
                     parameters: vec!["T".to_string()],
                     constraints: Vec::new(),
-                    requires_clause: Some("sizeof(T) > 0".to_string()),
+                    requires_clause: Some("sizeof(T) > 0".into()),
                     parameter_defaults: Vec::new(),
                     parameter_list: None,
-                    pattern: Some("Widget<T>".to_string()),
-                    in_namespace: Some("std".to_string()),
+                    pattern: Some("Widget<T>".into()),
+                    in_namespace: Some("std".into()),
                     reflection: Some(summary::ReflectionFact {
-                        macro_name: "UPROPERTY".to_string(),
-                        specifiers: vec!["EditAnywhere".to_string()],
+                        macro_name: "UPROPERTY".into(),
+                        specifiers: vec!["EditAnywhere".into()],
                     }),
                 }),
             },
@@ -2085,7 +2085,7 @@ fn a_cooked_reading_round_trips() {
                     constraints: vec!["Copyable<T>".to_string()],
                     requires_clause: None,
                     parameter_defaults: vec!["0".to_string()],
-                    parameter_list: Some("(int a)".to_string()),
+                    parameter_list: Some("(int a)".into()),
                     pattern: None,
                     in_namespace: None,
                     reflection: None,
@@ -2093,7 +2093,7 @@ fn a_cooked_reading_round_trips() {
             },
         ],
         macros: vec![MacroFact {
-            name: "_STD_BEGIN".to_string(),
+            name: "_STD_BEGIN".into(),
             kind: MacroKind::Definition,
             function_like: false,
             body: MacroBody::Expression,

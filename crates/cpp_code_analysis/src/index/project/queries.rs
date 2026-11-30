@@ -79,7 +79,7 @@ pub fn header_at(
 
     match &fact.resolved {
         Some(resolved) => Known::Yes(HeaderTarget {
-            spelling: fact.spelling.clone(),
+            spelling: fact.spelling.to_string(),
             form: fact.form,
             range: fact.range,
             resolved: resolved.clone(),

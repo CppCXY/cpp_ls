@@ -1238,7 +1238,7 @@ fn macro_fact(spanned: &SpannedDirective) -> Option<MacroFact> {
             let definition = define.macro_def.as_ref()?;
 
             Some(MacroFact {
-                name: definition.name.to_string(),
+                name: definition.name.as_ref().into(),
                 kind: summary::MacroKind::Definition,
                 function_like: definition.is_function_like(),
                 body: macro_body_shape(definition),
@@ -1261,7 +1261,7 @@ fn macro_fact(spanned: &SpannedDirective) -> Option<MacroFact> {
             })
         }
         Directive::Undef { name: Some(name) } => Some(MacroFact {
-            name: name.to_string(),
+            name: name.as_ref().into(),
             kind: summary::MacroKind::Undefinition,
             function_like: false,
             // Nothing to say about a body, and saying `Unknown` is the honest way to say it.
@@ -1725,7 +1725,7 @@ fn include_fact<F: FileProvider>(
 
     Some(IncludeFact {
         form: include.form,
-        spelling: include.target.to_string(),
+        spelling: include.target.as_ref().into(),
         resolved,
         is_next: include.is_next,
         range,

@@ -504,7 +504,7 @@ pub fn name_completions_at(
             declaration.detail_mut().in_namespace = None;
             // **A function-like macro is offered with its parenthesis**, which is the only hint a completion item can carry
             // about how it is used: `MAX(` tells the reader the name takes arguments, and `MAX` alone does not.
-            declaration.detail_mut().parameter_list = function_like.then(|| "(".to_string());
+            declaration.detail_mut().parameter_list = function_like.then(|| "(".into());
             let ours = written_in == summary.path.as_path();
             names.push(OfferedName {
                 file: written_in.to_path_buf(),

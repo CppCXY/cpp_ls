@@ -95,7 +95,7 @@ pub fn document_link_of(
     Some(DocumentLink {
         range: lsp_types::Range { start, end },
         target: path_to_uri(resolved),
-        tooltip: Some(include.spelling.clone()),
+        tooltip: Some(include.spelling.to_string()),
         data: None,
     })
 }
@@ -172,7 +172,7 @@ mod tests {
     ) -> IncludeFact {
         IncludeFact {
             form: IncludeForm::Quote,
-            spelling: spelling.to_string(),
+            spelling: spelling.into(),
             resolved,
             is_next: false,
             range,

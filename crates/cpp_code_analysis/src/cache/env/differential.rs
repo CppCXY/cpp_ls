@@ -251,7 +251,7 @@ fn composition<F: FileProvider + Clone>(
             if found.is_some() {
                 rescued.set(rescued.get() + 1);
             } else if missed.borrow().len() < 8 {
-                missed.borrow_mut().push(fact.spelling.clone());
+                missed.borrow_mut().push(fact.spelling.to_string());
             }
             found
         });

@@ -1401,17 +1401,14 @@ fn a_scope_a_macro_body_opens_holds_the_declarations_behind_it() {
 
     // (2) The evidence is kept, both halves of it: the invocation that opened the scope and the one that closed
     // it, each with the replacement list it was read from.
-    let readings: Vec<(&str, Option<Vec<String>>)> = summary
+    let readings: Vec<(&str, Option<Vec<smol_str::SmolStr>>)> = summary
         .macro_readings
         .iter()
         .map(|reading| (reading.name.as_str(), reading.opens.clone()))
         .collect();
     assert_eq!(
         readings,
-        vec![
-            ("_STD_BEGIN", Some(vec!["std".to_string()])),
-            ("_STD_END", None),
-        ],
+        vec![("_STD_BEGIN", Some(vec!["std".into()])), ("_STD_END", None),],
         "both invocations are recorded, and the closer is told apart by having no scope"
     );
     // The body is kept **verbatim** — the slice `MacroFact::body_range` covers, whitespace and all — because it is
@@ -1919,17 +1916,14 @@ int at_file_scope;
     let tree = CppParser::parse(FORMAT, ParserConfig::default());
     let scopes = build_scopes(&tree.get_red_root(), &environment);
 
-    let readings: Vec<(&str, Option<Vec<String>>)> = scopes
+    let readings: Vec<(&str, Option<Vec<smol_str::SmolStr>>)> = scopes
         .macro_readings
         .iter()
         .map(|reading| (reading.name.as_str(), reading.opens.clone()))
         .collect();
     assert_eq!(
         readings,
-        vec![
-            ("_STD_BEGIN", Some(vec!["std".to_string()])),
-            ("_STD_END", None),
-        ],
+        vec![("_STD_BEGIN", Some(vec!["std".into()])), ("_STD_END", None),],
         "the two invocations are read **through** the empty word between their own names and the braces"
     );
 

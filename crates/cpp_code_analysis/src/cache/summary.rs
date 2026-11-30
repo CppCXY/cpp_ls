@@ -361,12 +361,16 @@ pub struct DeclFact {
 }
 
 /// **The fields of a [`DeclFact`] that most declarations do not have** — boxed as a group, see [`DeclFact::detail`].
+/// **Spellings in a detail are `SmolStr` because a detail is storage.** A declaration's detail is kept in a
+/// summary, cloned by queries and written to the cache; a short spelling lives inline, and a long one is an
+/// `Arc<str>` whose clone is a refcount. The fields that remain `Vec<String>` are the substitution inputs whose
+/// consumers still take `&[String]` — they are the next API to move, not a different storage decision.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DeclDetail {
     /// The **qualified** name of the namespace this declaration is written in, when that is not its scope.
-    pub in_namespace: Option<String>,
+    pub in_namespace: Option<SmolStr>,
     /// The class of a function declared out of line — `Widget` in `int Widget::size() const`.
-    pub returns_in_the_class: Option<String>,
+    pub returns_in_the_class: Option<SmolStr>,
     /// The **named** bases of a class-like definition, in the order the file wrote them.
     pub bases: Vec<String>,
     /// A reflection annotation — `UCLASS(Blueprintable)` — when the declaration carries one.
@@ -376,13 +380,13 @@ pub struct DeclDetail {
     /// The constraints a `template <…>` head writes after its parameters.
     pub constraints: Vec<String>,
     /// The `requires`-clause written after a function's parameter list, or in a template head.
-    pub requires_clause: Option<String>,
+    pub requires_clause: Option<SmolStr>,
     /// The default arguments of [`DeclDetail::parameters`], position for position.
     pub parameter_defaults: Vec<String>,
     /// A class template's written pattern with its arguments — `map<_Kty, _Ty>`.
-    pub pattern: Option<String>,
+    pub pattern: Option<SmolStr>,
     /// The parameter list as the file spells it, parentheses included.
-    pub parameter_list: Option<String>,
+    pub parameter_list: Option<SmolStr>,
 }
 
 impl DeclDetail {
@@ -582,14 +586,14 @@ pub struct MacroScopeReading {
     /// Where the invocation is written in this file.
     pub range: cpp_parser::SourceRange,
     /// The macro's name, as this file spells it.
-    pub name: String,
+    pub name: SmolStr,
     /// The replacement list it was read as, verbatim — the evidence itself.
-    pub body: String,
+    pub body: SmolStr,
     /// The namespace it opened, outermost segment first; empty for `namespace {`.
     ///
     /// `None` for an invocation whose body is `}` — the closing half of a reading, which is why the two cases are
     /// distinguished by the option rather than by an empty list.
-    pub opens: Option<Vec<String>>,
+    pub opens: Option<Vec<SmolStr>>,
 }
 
 impl MacroScopeReading {
@@ -807,10 +811,10 @@ pub enum DeclKind {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReflectionFact {
     /// `UCLASS`, `USTRUCT`, `UENUM`, `UINTERFACE`, `UPROPERTY`, `UFUNCTION` — the macro as written.
-    pub macro_name: String,
+    pub macro_name: SmolStr,
     /// The arguments between the parentheses, split at the top-level commas and trimmed: `["EditAnywhere", "Category =
     /// \"Game\""]`. An empty list is the ordinary `UPROPERTY()`.
-    pub specifiers: Vec<String>,
+    pub specifiers: Vec<SmolStr>,
 }
 
 impl ReflectionFact {
@@ -956,7 +960,8 @@ type ConditionalBodyValue = (bool, Option<Box<str>>, Box<str>);
 /// project.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MacroFact {
-    pub name: String,
+    /// The identifier, not a document: inline for the ordinary name, `Arc<str>` when long.
+    pub name: SmolStr,
     /// Whether this is the name becoming a macro or ceasing to be one.
     pub kind: MacroKind,
     pub function_like: bool,
@@ -1068,8 +1073,9 @@ impl MacroKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IncludeFact {
     pub form: IncludeForm,
-    /// The spelling between the delimiters, as written.
-    pub spelling: String,
+    /// The spelling between the delimiters, as written. A header name is a short identifier almost always; a long
+    /// path falls back to `SmolStr`'s `Arc<str>` sharing rather than a copy.
+    pub spelling: SmolStr,
     /// Where the include resolved to, when the resolver found it.
     pub resolved: Option<std::path::PathBuf>,
     /// Whether the directive was `#include_next`.

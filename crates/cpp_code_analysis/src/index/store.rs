@@ -1590,7 +1590,7 @@ impl<F: FileProvider> SummaryStore<F> {
                     Some(target) => pending.push((target, depth + 1)),
                     None => outcome.unresolved.push(UnresolvedEdge {
                         from: path.clone(),
-                        spelling: include.spelling,
+                        spelling: include.spelling.to_string(),
                         range: include.range,
                     }),
                 }

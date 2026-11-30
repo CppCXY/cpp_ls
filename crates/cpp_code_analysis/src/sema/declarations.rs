@@ -2027,8 +2027,11 @@ fn fill_the_reflection(root: &CppSyntaxNode, written: &str, facts: &mut [DeclFac
         }
         if let Some((macro_name, arguments)) = annotations.get(&fact.name_range.start_offset) {
             fact.detail_mut().reflection = Some(summary::ReflectionFact {
-                macro_name: (*macro_name).to_string(),
-                specifiers: the_specifiers(arguments),
+                macro_name: (*macro_name).into(),
+                specifiers: the_specifiers(arguments)
+                    .into_iter()
+                    .map(Into::into)
+                    .collect(),
             });
         }
     }
@@ -4079,18 +4082,18 @@ fn fact_for(
         returns: returns.map(SmolStr::from),
         split_by_a_directive,
         detail: summary::DeclDetail::in_a_box(summary::DeclDetail {
-            in_namespace,
-            returns_in_the_class,
+            in_namespace: in_namespace.map(Into::into),
+            returns_in_the_class: returns_in_the_class.map(Into::into),
             bases,
             // **The annotation is filled after the facts exist** — see `fill_the_reflection`, which reads the file
             // text once for the whole file rather than once per declaration.
             reflection: None,
             parameters,
             constraints,
-            requires_clause: the_requires_clause_with(shapes, binding),
+            requires_clause: the_requires_clause_with(shapes, binding).map(Into::into),
             parameter_defaults,
-            pattern,
-            parameter_list,
+            pattern: pattern.map(Into::into),
+            parameter_list: parameter_list.map(Into::into),
         }),
         access,
         exported,
@@ -4895,7 +4898,7 @@ impl<'a> DeclarationFacts<'a> {
                 // from has no name (a qualified definition's name is in the specifier sequence). The pass read the
                 // list from the declaration itself, so the fact a call site's signature is built from is complete.
                 if fact.parameter_list().is_none() {
-                    fact.detail_mut().parameter_list = parameters;
+                    fact.detail_mut().parameter_list = parameters.map(Into::into);
                 }
                 by_offset
                     .entry(fact.name_range.start_offset)

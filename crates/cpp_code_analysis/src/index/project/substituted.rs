@@ -288,7 +288,7 @@ pub fn substituted_members(
     {
         if !alias_names.is_empty() {
             if let Some(spelling) = member.fact.detail_mut().parameter_list.as_mut() {
-                *spelling = through_the_aliases(spelling);
+                *spelling = through_the_aliases(spelling).into();
             }
             if let Some(spelling) = member.fact.returns.as_mut() {
                 *spelling = through_the_aliases(spelling).into();
@@ -305,7 +305,8 @@ pub fn substituted_members(
         if let Some(spelling) = member.fact.detail_mut().parameter_list.as_mut() {
             *spelling = sema::types::substituted_spelling_with_defaults(
                 spelling, &names, &defaults, &arguments,
-            );
+            )
+            .into();
         }
         if let Some(spelling) = member.fact.returns.as_mut() {
             *spelling = sema::types::substituted_spelling_with_defaults(

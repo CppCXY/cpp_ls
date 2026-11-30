@@ -2553,7 +2553,7 @@ mod tests {
             definition: true,
             // The one rare field this fixture has: the list the detail line is built from.
             detail: summary::DeclDetail::in_a_box(summary::DeclDetail {
-                parameter_list: parameter_list.map(str::to_string),
+                parameter_list: parameter_list.map(Into::into),
                 ..Default::default()
             }),
         };
