@@ -199,11 +199,9 @@ impl std::fmt::Display for MemoryReport {
             self.summaries,
             mb(self.summary_bytes),
             thousands(self.declarations),
-            if self.declarations == 0 {
-                0
-            } else {
-                self.declarations_with_detail * 100 / self.declarations
-            },
+            (self.declarations_with_detail * 100)
+                .checked_div(self.declarations)
+                .unwrap_or(0),
             mb(self.declaration_detail_bytes),
             self.cooked_files,
             mb(self.cooked_bytes),

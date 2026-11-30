@@ -6349,7 +6349,7 @@ int Box<int>::Inner::deep = 0;
         assert!(plain.detail().is_none(), "an ordinary variable has none");
         assert_eq!(plain.detail_bytes(), 0);
         assert!(
-            function.detail_bytes() >= std::mem::size_of::<summary::DeclDetail>(),
+            function.detail_bytes() >= size_of::<summary::DeclDetail>(),
             "the box itself is part of the detail bytes: {}",
             function.detail_bytes()
         );

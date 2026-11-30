@@ -445,7 +445,7 @@ impl DeclDetail {
 
 /// The bytes a `Vec<String>` owns: its element array and each string's payload.
 fn strings_bytes(values: &[String]) -> usize {
-    values.len() * size_of::<String>() + values.iter().map(String::len).sum::<usize>()
+    size_of_val(values) + values.iter().map(String::len).sum::<usize>()
 }
 
 /// The bytes an optional `SmolStr` owns outside the `Option` that holds it.
@@ -467,11 +467,9 @@ pub struct DeclarationAccounting {
 impl DeclarationAccounting {
     /// What fraction of the declarations carry a boxed detail, in percent — `0` for a file with no declarations.
     pub fn detail_percent(self) -> usize {
-        if self.declarations == 0 {
-            0
-        } else {
-            self.with_detail * 100 / self.declarations
-        }
+        (self.with_detail * 100)
+            .checked_div(self.declarations)
+            .unwrap_or(0)
     }
 }
 
