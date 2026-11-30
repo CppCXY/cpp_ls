@@ -737,19 +737,21 @@ impl AnalysisState {
     /// context, so it must not occupy an `async` one: a 4.9 second task on the runtime would take
     /// the executor away from every request in flight — the same reason `run_blocking` exists.
     ///
-    /// Returns whether a program was attempted. `false` when none was owed, or when the clock
-    /// ([`cpp_code_analysis::Session::the_program_to_read`]) or the size budget said no.
-    pub async fn read_a_program(&self) -> bool {
-        // **The four phases, timed.** This is the server's largest unprompted piece of work and every one of its parts
-        // has been a separate investigation — the walk, the cook and the parse, the per-file records, the inserts — so
-        // the line that says what a program read cost is the instrument the next one starts from.
+    /// Returns the program's hash when a reading was committed, `None` when none was owed, or when the clock
+    /// ([`cpp_code_analysis::Session::the_program_to_read`]) or the size budget said no. **Its per-file records are
+    /// owed, not written**: [`AnalysisState::persist_the_unit_records`] files them for the next run, after the load.
+    pub async fn read_a_program(&self) -> Option<u64> {
+        // **The phases, timed.** This is the server's largest unprompted piece of work and every one of its parts has
+        // been a separate investigation — the walk, the cook and the parse, the per-file records, the inserts — so the
+        // line that says what a program read cost is the instrument the next one starts from. The records are no
+        // longer one of its phases: preparing them is a closure walk per file, and it moved behind the load indicator.
         let started = Instant::now();
         let Some(Some((root, priority, revision))) = self.with_snapshot(|session| {
             session
                 .the_program_to_read_with_priority()
                 .map(|(root, priority)| (root, priority, session.revision()))
         }) else {
-            return false;
+            return None;
         };
         let choosing = started.elapsed();
 
@@ -770,7 +772,7 @@ impl AnalysisState {
                     Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
                     Err(error) => {
                         log::error!("the background program read failed: {error}");
-                        return false;
+                        return None;
                     }
                 }
             }
@@ -779,45 +781,12 @@ impl AnalysisState {
         let gathered = started.elapsed() - choosing;
         let was_read = prepared.is_some();
 
-        // **The per-file cache records, prepared with a read lock and no writer.**
-        //
-        // Each record's key needs its file's **environment fingerprint** — the file's whole closure, built — and a
-        // program read writes one record per file it read: **460** of them for neovim's `ui.c`, measured at **17.9 s**
-        // of environment building against **0.4 s** of encoding and writing. Under the writer that froze every request
-        // in flight for the full 17.9 s (reported as the editor hanging), so the two halves are apart now, the way a
-        // slice's prepare and commit already are. See `Session::prepare_the_unit_records`.
-        //
-        // The `Arc` is what lets the read-lock phase borrow the reading on a blocking thread that must be `'static`;
-        // it is handed back with `try_unwrap` because the phase that borrowed it has returned.
-        let prepared = prepared.map(Arc::new);
-        let records = match &prepared {
-            Some(reading) => {
-                let reading = reading.clone();
-                // **`spawn_blocking`, not `run_blocking`**: the latter takes one of the **permits a request waits for**,
-                // and this is eighteen seconds of environment building for neovim's `ui.c` — the background's work, on
-                // the same terms as the program read above, which takes no permit for exactly this reason.
-                let inner = self.inner.clone();
-                tokio::task::spawn_blocking(move || {
-                    let session = inner
-                        .read()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    session
-                        .as_ref()
-                        .map(|session| session.prepare_the_unit_records(&reading))
-                        .unwrap_or_default()
-                })
-                .await
-                .unwrap_or_default()
-            }
-            None => Vec::new(),
-        };
-        let prepared = match prepared {
-            Some(reading) => Arc::try_unwrap(reading).ok(),
-            None => None,
-        };
-
-        let prepared_for_the_records = started.elapsed() - choosing - gathered;
-
+        // **No records here.** The per-file cache records are for the *next* run, and preparing one is a closure walk
+        // per file — 5.2 s of a 588-file program on neovim, on the reader's startup path, before the load indicator
+        // could end. The commit below files the reading; [`AnalysisState::persist_the_unit_records`] writes the records
+        // afterwards, in slices, and the pump asks for them once the load is over. The program's hash is what names
+        // them: the session's one-entry memo holds the `IndexedUnit` the records are built from.
+        let program = prepared.as_ref().map(|prepared| prepared.program());
         // **And the inserts, under the writer.** The root is marked read even when the read declined, so a program
         // that cannot be built is not chosen again on the next wake.
         let committing = Instant::now();
@@ -829,7 +798,7 @@ impl AnalysisState {
                     );
                     return None;
                 }
-                session.commit_a_program(&root, prepared, records)
+                session.commit_a_program(&root, prepared, Vec::new())
             })
             .await
             .flatten();
@@ -837,8 +806,8 @@ impl AnalysisState {
 
         if read.is_some() || was_read {
             log::info!(
-                "a {priority:?} program read cost: choose {choosing:?}, gather + read {gathered:?}, records {prepared_for_the_records:?}, \
-                 commit {committed:?} = {:?}",
+                "a {priority:?} program read cost: choose {choosing:?}, gather + read {gathered:?}, commit {committed:?} = {:?} \
+                 (its records are written after the load)",
                 started.elapsed()
             );
         }
@@ -855,7 +824,48 @@ impl AnalysisState {
                 reading.errors
             );
         }
-        read.is_some()
+        read.and(program)
+    }
+
+    /// **Write the per-file cache records a program read owes, in slices** — after the load, not before it.
+    ///
+    /// A record is keyed by its file's **environment fingerprint** (a walk of that file's closure) and carries the
+    /// file's whole rendering: 5.2 s and the renderings' bytes for neovim's 588-file program. Neither belongs on the
+    /// reader's startup path — the reading is already in the index when this runs, and the records are for the *next*
+    /// run — so the pump calls this once the load indicator has retired, one slice per iteration.
+    ///
+    /// Returns how many records the slice wrote; `0` means the program has no more to write (or its one-entry memo was
+    /// replaced by a later program, in which case the cache loses the difference and the next run rebuilds it).
+    pub async fn persist_the_unit_records(&self, program: u64, from: usize, most: usize) -> usize {
+        let started = Instant::now();
+        // **`spawn_blocking`, not `run_blocking`**: the latter takes one of the permits a request waits for, and this
+        // is the background's work on the same terms as the program read it belongs to.
+        let inner = self.inner.clone();
+        let prepared = tokio::task::spawn_blocking(move || {
+            let session = inner
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            session
+                .as_ref()
+                .map(|session| session.prepare_the_unit_records_of(program, from, most))
+                .unwrap_or_default()
+        })
+        .await
+        .unwrap_or_default();
+        if prepared.is_empty() {
+            return 0;
+        }
+        let written = prepared.len();
+        self.update_session("write the program's records", move |session| {
+            session.put_the_unit_records(prepared)
+        })
+        .await
+        .unwrap_or(0);
+        log::info!(
+            "program records: {written} written from {from}, {:?} of the load's path",
+            started.elapsed()
+        );
+        written
     }
 
     /// Wait for a wake-up, or for `timeout` to pass.

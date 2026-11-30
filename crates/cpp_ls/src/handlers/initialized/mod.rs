@@ -512,6 +512,11 @@ async fn index_in_background(context: ServerContextSnapshot, version: i64, load:
         // machine stayed busy with no indicator. These flags keep it on screen until the post-drain work has run.
         let mut settling_the_load = false;
 
+        // **The next run's cache, owed by a program read** — `(program, records written so far)`. See
+        // `AnalysisState::read_a_program`, which commits the reading and hands the records back instead of waiting for
+        // them, and the branch below that writes them a slice at a time *after* the bar has retired.
+        let mut records_owed: Option<(u64, usize)> = None;
+
         // **The wave the pump is asking for**, adjusted after every slice (see below). It starts small because the first
         // wave of a cold start is the expensive one — measured: a fixed cap of 32 held the writer for 3309 ms on the
         // latency fixture's first wave and a completion that arrived inside it waited for all of it; a fixed 4 answered in
@@ -1121,6 +1126,25 @@ async fn index_in_background(context: ServerContextSnapshot, version: i64, load:
                 }
             }
 
+            // **The next run's cache, written after the reader's load is over.** A program read commits its reading
+            // first (`AnalysisState::read_a_program`) and hands its records back here: a record is a closure walk per
+            // file, and the 5.2 s they cost on a 588-file program used to sit on the load indicator's path. One slice
+            // per round, with the queue drained, so the writer is held for a slice rather than for the whole program.
+            if let Some((program, from)) = records_owed {
+                // **Sixteen: the parallel path's floor, and a bounded slice.** A record is a file's whole
+                // rendering, so the slice is also the memory the preparation holds — measured, 64 of neovim's
+                // renderings put the peak back at 1.4 GiB. Sixteen costs nothing extra in time because
+                // `prepare_the_records` fans out over sixteen.
+                const RECORDS_A_ROUND: usize = 16;
+                let written = context
+                    .analysis()
+                    .persist_the_unit_records(program, from, RECORDS_A_ROUND)
+                    .await;
+                records_owed = (written > 0).then_some((program, from + written));
+                tokio::task::yield_now().await;
+                continue;
+            }
+
             // Nothing to read. The first time that happens the project is loaded, and the diagnostics that were
             // waiting for it are published — after that the loop waits for the next edit.
             if first_pass {
@@ -1261,7 +1285,10 @@ async fn index_in_background(context: ServerContextSnapshot, version: i64, load:
                     // every pump stage reporting 0 MB. `CPPLS_NO_PROGRAM_READ=1` made the same run flat at 511 MB
                     // for 60 s, which is how the read was named.
                     let read = context.analysis().read_a_program().await;
-                    if read {
+                    // **The next run's cache is owed, not awaited** — see the records branch above, which runs once
+                    // the bar has retired.
+                    records_owed = read.map(|program| (program, 0));
+                    if read.is_some() {
                         context.diagnostics().refresh_pull(context.clone());
                         context
                             .diagnostics()
@@ -1277,7 +1304,7 @@ async fn index_in_background(context: ServerContextSnapshot, version: i64, load:
                     // **The bar retires when no program is still owed**, not when the first one finished: a
                     // project has one program per open translation unit.
                     if settling_the_load {
-                        let still_owed = read
+                        let still_owed = read.is_some()
                             && context
                                 .analysis()
                                 .with_snapshot(|session| {

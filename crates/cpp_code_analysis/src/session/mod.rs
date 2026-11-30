@@ -896,7 +896,14 @@ pub struct Session<F: FileProvider = DiskFiles> {
     /// Because the read that fills it is the expensive half of a unit read — a render, a parse and a sweep — and that
     /// half has to be payable **outside the write lock** ([`Session::prepare_a_unit_reading`]) if a whole program is
     /// ever to be read as one. Same reason, and same shape, as [`Session::units`].
-    unit_index: std::sync::Mutex<Option<(u64, IndexedUnit)>>,
+    ///
+    /// # Why it is shared behind an `Arc`
+    ///
+    /// So the records can be prepared **after** the reading is committed. A record is keyed by its file's environment
+    /// fingerprint — a closure walk — and a program of 588 files paid 5.2 s of those on the reader's startup path
+    /// before the load indicator could end. The memo already cloned the [`IndexedUnit`] once; sharing that clone is
+    /// what lets a later slice prepare from it without a second copy.
+    unit_index: std::sync::Mutex<Option<(u64, Arc<IndexedUnit>)>>,
     /// **The last unit this session rendered, and what its inputs were** — one entry, keyed by the *content* of
     /// every file the walk read.
     ///
@@ -1811,6 +1818,13 @@ pub struct PreparedUnitReading {
     /// depending on whether the cache was warm (measured: a cold run still answered 34 completions where a warm one
     /// answered 38).
     walked: Vec<PathBuf>,
+}
+
+impl PreparedUnitReading {
+    /// **The hash of the rendering these facts were read from** — the id a deferred records write names.
+    pub fn program(&self) -> u64 {
+        self.program
+    }
 }
 
 /// **What a program read needs, gathered under the session lock and read without it.**

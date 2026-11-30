@@ -954,7 +954,7 @@ impl<F: FileProvider + Clone> Session<F> {
                 .and_then(|memo| {
                     memo.as_ref()
                         .filter(|(seen, _)| *seen == program)
-                        .map(|(_, cached)| cached.clone())
+                        .map(|(_, cached)| (**cached).clone())
                 })
                 .or_else(|| self.store.cached_indexed_unit(program));
             return Some(UnitReadMaterials {
@@ -1002,7 +1002,7 @@ impl<F: FileProvider + Clone> Session<F> {
                     .and_then(|memo| {
                         memo.as_ref()
                             .filter(|(seen, _)| *seen == program)
-                            .map(|(_, cached)| cached.clone())
+                            .map(|(_, cached)| (**cached).clone())
                     })
                     .or_else(|| self.store.cached_indexed_unit(program));
                 (Some(program), known)
@@ -1095,7 +1095,7 @@ impl<F: FileProvider + Clone> Session<F> {
     /// Remember what a program's parse came out as — the one-entry memo `Session::unit_index` holds.
     pub(crate) fn remember_the_unit_index(&self, program: u64, indexed: &IndexedUnit) {
         if let Ok(mut memo) = self.unit_index.lock() {
-            *memo = Some((program, indexed.clone()));
+            *memo = Some((program, Arc::new(indexed.clone())));
         }
     }
 
@@ -1126,7 +1126,44 @@ impl<F: FileProvider + Clone> Session<F> {
         &self,
         prepared: &PreparedUnitReading,
     ) -> Vec<(cache::cache_db::CacheKey, Vec<u8>)> {
-        let files = &prepared.indexed.files;
+        self.prepare_the_records(&prepared.indexed.files)
+    }
+
+    /// **The records for the program a commit just filed, a slice at a time.**
+    ///
+    /// The memo the commit leaves behind ([`Session::remember_the_unit_index`]) is the whole input: a caller that
+    /// does not want to wait for the next run's cache — the server, whose load indicator should not sit on it — comes
+    /// back after the reading is in and prepares `files[from..from + most]`. Both bounds matter: a record is a whole
+    /// rendering, so preparing all of a 588-file program holds all of them at once, and it is the same 5.2 s of
+    /// environment fingerprints however it is cut.
+    pub fn prepare_the_unit_records_of(
+        &self,
+        program: u64,
+        from: usize,
+        most: usize,
+    ) -> Vec<(cache::cache_db::CacheKey, Vec<u8>)> {
+        // **The `Arc` is cloned under the lock and the lock is dropped** — preparing is seconds of work and the memo
+        // is also read by queries. Sharing the clone the commit already paid for is the point of the `Arc`.
+        let indexed = self.unit_index.lock().ok().and_then(|memo| {
+            memo.as_ref()
+                .filter(|(seen, _)| *seen == program)
+                .map(|(_, cached)| Arc::clone(cached))
+        });
+        let Some(indexed) = indexed else {
+            return Vec::new();
+        };
+        let files = &indexed.files;
+        let start = from.min(files.len());
+        let end = files.len().min(start.saturating_add(most));
+        self.prepare_the_records(&files[start..end])
+    }
+
+    /// **Prepare one slice of a program's records**, the shared body of the two forms above: parallel over the
+    /// machine's cores, because each fingerprint is a walk of its own file's closure.
+    fn prepare_the_records(
+        &self,
+        files: &[(PathBuf, CookedFile)],
+    ) -> Vec<(cache::cache_db::CacheKey, Vec<u8>)> {
         let prepare = |(path, cooked): &(PathBuf, CookedFile)| {
             self.store.prepare_a_cooked_record(path, cooked)
         };
@@ -1158,6 +1195,18 @@ impl<F: FileProvider + Clone> Session<F> {
             }
         });
         records
+    }
+
+    /// **Put a program's prepared records in the database** — the writer's half, and the only part that needs `&mut`.
+    pub fn put_the_unit_records(
+        &mut self,
+        records: Vec<(cache::cache_db::CacheKey, Vec<u8>)>,
+    ) -> usize {
+        let written = records.len();
+        for (key, bytes) in records {
+            self.store.put_a_cooked_record(key, &bytes);
+        }
+        written
     }
 
     pub fn commit_a_unit_reading(
@@ -1243,9 +1292,7 @@ impl<F: FileProvider + Clone> Session<F> {
 
         // **The writer's half only**: the records were prepared with a read lock (see
         // `prepare_the_unit_records`), and what is left is the encode-and-insert this loop does in milliseconds.
-        for (key, bytes) in records {
-            self.store.put_a_cooked_record(key, &bytes);
-        }
+        self.put_the_unit_records(records);
         Some(UnitReading {
             root,
             files: placed,
