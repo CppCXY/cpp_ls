@@ -61,6 +61,17 @@ impl<F: FileProvider + Clone> Session<F> {
     /// project the way an editor does, and asking for one file's reading instead of this was measuring a smaller
     /// machine than the server is.
     pub fn want_the_closure_cooked(&mut self, root: &Path) {
+        // **A summary re-keyed outside `index_one` can drop its cooked readings here.** Clear the asks for those
+        // files before the closure loop reads the map, or the "already asked" mark hides the missing reading from
+        // every later drain. This is the session-side half of `ProjectIndex::take_forgotten_readings`.
+        for dropped in self.store.index_mut().take_forgotten_readings() {
+            if let Ok(mut asked) = self.cooked_or_wanted.lock() {
+                asked.remove(&dropped);
+            }
+            if let Ok(mut asked) = self.renderings_asked.lock() {
+                asked.retain(|(known, _)| known != Path::new(&dropped));
+            }
+        }
         let already_read =
             |session: &Self, path: &Path| session.store.index().cooked_declarations(path).is_some();
 

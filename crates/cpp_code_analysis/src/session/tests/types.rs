@@ -1304,3 +1304,51 @@ pub(crate) fn a_macro_declared_type_survives_a_body_edit() {
         "`ret` is still an `Array` after a body edit: {after:?}"
     );
 }
+
+/// **A macro-declared type is still classified after a body edit** — the semantic-token path, not just `type_at`.
+#[test]
+pub(crate) fn a_macro_declared_type_is_classified_after_a_body_edit() {
+    use crate::semantic::NameKind;
+
+    let kvec = "#define kvec_t(type) struct { size_t size; size_t capacity; type *items; }\n";
+    let defs = "#pragma once\n#include \"kvec.h\"\ntypedef kvec_t(int) Array;\n";
+    let source = "#include \"defs.h\"\nArray ret;\n";
+    let edited = "#include \"defs.h\"\nArray ret;\nint padding;\n";
+    let files = MemoryFiles::new()
+        .with_file("/p/kvec.h", kvec)
+        .with_file("/p/defs.h", defs)
+        .with_file("/p/use.c", source);
+    let fixture = Memory::new("a-macro-type-classified-after-an-edit", &files);
+    let mut session = fixture.session();
+    session.did_open("/p/use.c", source);
+    session.index_everything();
+    let path = std::path::PathBuf::from("/p/use.c");
+    let at = source.find("Array ret").expect("the fixture");
+    let view = session.view_of_the_file(&path).expect("a view");
+    let before = session
+        .classified_names(&view)
+        .into_iter()
+        .find(|name| name.range.start_offset == at)
+        .map(|name| name.kind);
+    assert_eq!(
+        before,
+        Some(NameKind::Type),
+        "`Array` is a type before the edit"
+    );
+
+    session.did_change("/p/use.c", edited);
+    session.index_everything();
+    let view = session
+        .view_of_the_file(&path)
+        .expect("a view after the edit");
+    let after = session
+        .classified_names(&view)
+        .into_iter()
+        .find(|name| name.range.start_offset == at)
+        .map(|name| name.kind);
+    assert_eq!(
+        after,
+        Some(NameKind::Type),
+        "`Array` is still a type after the edit"
+    );
+}

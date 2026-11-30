@@ -339,6 +339,10 @@ pub struct ProjectIndex {
     ///
     /// **Per program**, because the same bytes read in two translation units are two answers — see [`Readings`].
     cooked: HashMap<String, Readings>,
+    /// **Files whose readings were dropped because their summary was re-keyed** — a hint for the session, which
+    /// remembers what it has already asked to cook. Without it the ask survives the drop and the closure loop skips
+    /// the file for ever, while the index has no cooked facts for it. Drained by the caller after an insert.
+    forgotten_readings: std::sync::Mutex<HashSet<String>>,
     /// A visibility walk's answer, by the file it was asked about.
     ///
     /// **The whole-walk memo, beside the per-condition one**, and it exists for the reason the numbers say: the walk

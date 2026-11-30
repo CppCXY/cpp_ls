@@ -934,12 +934,24 @@ impl ProjectIndex {
         let Some(readings) = self.cooked.remove(path) else {
             return;
         };
+        if let Ok(mut dropped) = self.forgotten_readings.lock() {
+            dropped.insert(path.to_string());
+        }
         if let Some(&sequence) = self.sequence.get(path) {
             for (id, reading) in readings.every() {
                 self.names
                     .remove_declarations(sequence, id, &reading.declarations);
             }
         }
+    }
+
+    /// **Files whose cooked readings were dropped by a re-keyed summary** — drain them and let the session forget
+    /// the corresponding "already asked to cook" marks.
+    pub fn take_forgotten_readings(&self) -> Vec<String> {
+        self.forgotten_readings
+            .lock()
+            .map(|mut dropped| dropped.drain().collect())
+            .unwrap_or_default()
     }
 
     /// The declarations the file at `path` was **cooked** into, when it was cooked at all.

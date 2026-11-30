@@ -245,6 +245,18 @@ impl<F: FileProvider + Clone> Session<F> {
                     .collect()
             })
             .unwrap_or_default();
+        // **A re-keyed summary drops its cooked readings, but not this session's "already asked" marks.** If those
+        // survived, the closure loop would consider the file read and never cook it again; see
+        // `ProjectIndex::take_forgotten_readings`.
+        for dropped in self.store.index_mut().take_forgotten_readings() {
+            if let Ok(mut asked) = self.cooked_or_wanted.lock() {
+                asked.remove(&dropped);
+            }
+            if let Ok(mut asked) = self.renderings_asked.lock() {
+                asked.retain(|(known, _)| known != Path::new(&dropped));
+            }
+        }
+
         let after = self.store.stats();
         let outcome = outcome_of(before, after);
 
