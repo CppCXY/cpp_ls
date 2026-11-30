@@ -54,7 +54,7 @@ use std::collections::BTreeSet;
 
 use cpp_parser::CppAstNode;
 
-use super::{Check, CheckContext, DiagnosticCode};
+use super::{Check, CheckContext, DeclarationSource, DiagnosticCode};
 
 pub struct UseAfterFree;
 
@@ -308,11 +308,16 @@ fn the_frees_of(context: &CheckContext<'_>, callee: &cpp_parser::CppSyntaxNode) 
         let name = binding.name.text();
         let scope = context.scopes().qualified_name_of(binding.scope);
         // **This file's summary first** — the facts the reading already produced, and the callee is usually here.
-        if let Some(fact) = context.summary.declarations.iter().find(|fact| {
-            fact.name == name
-                && fact.scope.as_deref() == scope.as_deref()
-                && fact.kind == DeclKind::Function
-        }) {
+        if let Some(fact) = context
+            .declarations(DeclarationSource::Cooked)
+            .unwrap_or_default()
+            .iter()
+            .find(|fact| {
+                fact.name == name
+                    && fact.scope.as_deref() == scope.as_deref()
+                    && fact.kind == DeclKind::Function
+            })
+        {
             return Some(u64::from(fact.frees));
         }
         let spelling = match scope.as_deref() {

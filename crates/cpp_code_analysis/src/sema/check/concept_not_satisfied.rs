@@ -41,7 +41,7 @@ use crate::Known;
 use crate::sema;
 use cpp_parser::{CppAstNode, CppCallExpr};
 
-use super::{Check, CheckContext, DiagnosticCode};
+use super::{Check, CheckContext, DeclarationSource, DiagnosticCode};
 
 /// **`concept-not-satisfied`** — see the module documentation.
 pub struct ConceptNotSatisfied;
@@ -121,7 +121,10 @@ fn constraints_of_a_declaration<'a>(
 ) -> Option<&'a [String]> {
     let mut own: Option<&[String]> = None;
     let mut own_declarations = 0;
-    for fact in &context.summary.declarations {
+    for fact in context
+        .declarations(DeclarationSource::Cooked)
+        .unwrap_or_default()
+    {
         if fact.name != name || fact.parameter_list().is_none() {
             continue;
         }

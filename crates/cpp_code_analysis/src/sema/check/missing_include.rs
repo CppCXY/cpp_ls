@@ -69,7 +69,7 @@ use crate::DeclFact;
 use crate::file;
 use std::path::Path;
 
-use super::{Check, CheckContext, DiagnosticCode};
+use super::{Check, CheckContext, DeclarationSource, DiagnosticCode};
 use crate::DeclKind;
 
 /// **`missing-include`** — see the module documentation.
@@ -86,12 +86,14 @@ impl Check for MissingInclude {
         // iteration over the context's own declarations would keep the whole context borrowed. A macro-declared
         // type exists only in the cooked reading, and cloning its facts is the price of reading them while a
         // finding is recorded.
-        let declarations = context.declarations().to_vec();
+        let Some(declarations) = context.declarations(DeclarationSource::Required) else {
+            return;
+        };
         let own: std::collections::HashSet<String> = context
             .summary
             .declarations
             .iter()
-            .chain(&declarations)
+            .chain(declarations)
             .map(|fact| fact.name.to_string())
             .collect();
 
@@ -120,7 +122,7 @@ impl Check for MissingInclude {
         let reached = context.index().include_closure(&path);
 
         let mut reported: std::collections::HashSet<String> = std::collections::HashSet::new();
-        for fact in &declarations {
+        for fact in declarations {
             // Only a declaration: a body's locals are the scope tree's question, and `auto` is not a type at all.
             if fact.local || matches!(fact.kind, DeclKind::MacroLike | DeclKind::Other) {
                 continue;

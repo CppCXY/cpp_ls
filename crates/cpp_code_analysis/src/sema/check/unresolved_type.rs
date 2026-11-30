@@ -53,7 +53,7 @@ use crate::UnknownReason;
 use cpp_parser::SourceRange;
 
 use super::missing_include::{is_ours, type_names_in, types_this_declaration_uses};
-use super::{Check, CheckContext, DiagnosticCode};
+use super::{Check, CheckContext, DeclarationSource, DiagnosticCode};
 use crate::file;
 
 /// **`unresolved-type`** — see the module documentation.
@@ -97,7 +97,9 @@ impl Check for UnresolvedType {
         // class's head, which is not this member's own binding, and the scope tree may not carry it either.
         // **The cooked facts, owned for the duration of the loop** — see the same choice in `missing_include`:
         // `add` mutably borrows the context, and a macro-declared type exists only in this reading.
-        let declarations = context.declarations().to_vec();
+        let Some(declarations) = context.declarations(DeclarationSource::Required) else {
+            return;
+        };
         let template_parameters: std::collections::HashSet<&str> = declarations
             .iter()
             .flat_map(|fact| fact.parameters().iter().map(String::as_str))
@@ -115,7 +117,7 @@ impl Check for UnresolvedType {
         let reached = context.index().include_closure(context.path);
 
         let mut reported: std::collections::HashSet<String> = std::collections::HashSet::new();
-        for fact in &declarations {
+        for fact in declarations {
             if fact.local || matches!(fact.kind, DeclKind::MacroLike | DeclKind::Other) {
                 continue;
             }

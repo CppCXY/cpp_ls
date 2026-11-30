@@ -24,7 +24,7 @@
 //! the engine's business. Nor whether two specifiers conflict (`EditAnywhere` with `VisibleAnywhere`), which is a
 //! different question with a different table.
 
-use super::{Check, CheckContext, DiagnosticCode};
+use super::{Check, CheckContext, DeclarationSource, DiagnosticCode};
 use crate::project;
 
 pub struct UeSpecifier;
@@ -37,7 +37,10 @@ impl Check for UeSpecifier {
         // stored on the declaration it was written for. A check that re-read the text would be a second answer to the
         // same question, and the two could drift.
         let mut findings = Vec::new();
-        for fact in &context.summary.declarations {
+        for fact in context
+            .declarations(DeclarationSource::Raw)
+            .unwrap_or_default()
+        {
             let Some(reflection) = &fact.reflection() else {
                 continue;
             };

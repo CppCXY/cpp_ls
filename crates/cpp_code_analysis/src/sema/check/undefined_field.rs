@@ -30,7 +30,7 @@
 //! member list from the model. A chain like `a.b.c` therefore asks about `a.b` first, and is only judged when that
 //! answer is a type whose member list was read.
 
-use super::{Check, CheckContext, DiagnosticCode};
+use super::{Check, CheckContext, DeclarationSource, DiagnosticCode};
 use crate::DeclKind;
 use crate::Known;
 use crate::ScopeKind;
@@ -124,9 +124,15 @@ impl Check for UndefinedField {
             // Measured: `other.handle_` inside `Task`'s move constructor, twice on `coroutines.cpp` of the C++ corpus.
             // The fact's `parameters` are the template's own, so a class fact that has them is a template —
             // `pattern` is about `auto` and is empty here.
-            let is_a_template = context.summary.declarations.iter().any(|fact| {
-                fact.kind == DeclKind::Type && fact.name == class && !fact.parameters().is_empty()
-            });
+            let is_a_template = context
+                .declarations(DeclarationSource::Cooked)
+                .unwrap_or_default()
+                .iter()
+                .any(|fact| {
+                    fact.kind == DeclKind::Type
+                        && fact.name == class
+                        && !fact.parameters().is_empty()
+                });
             if is_a_template {
                 continue;
             }

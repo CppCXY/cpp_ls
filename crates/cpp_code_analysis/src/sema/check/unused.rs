@@ -32,7 +32,7 @@ use std::collections::HashMap;
 
 use cpp_parser::CppTokenKind;
 
-use super::{Check, CheckContext, DiagnosticCode};
+use super::{Check, CheckContext, DeclarationSource, DiagnosticCode};
 
 /// The headers whose "unused" says nothing: a file included by others is used by *them*.
 ///
@@ -157,7 +157,10 @@ impl Check for Unused {
             .collect();
         bodies.sort_by_key(|body| body.start);
 
-        for fact in &context.summary.declarations {
+        let declarations = context
+            .declarations(DeclarationSource::Cooked)
+            .unwrap_or_default();
+        for fact in declarations {
             // **A local variable inside a function body**, which is the only shape this rule claims — see the module
             // documentation for the reasoning behind each condition.
             if !fact.local || fact.kind != DeclKind::Variable {

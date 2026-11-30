@@ -307,7 +307,7 @@ pub struct CheckContext<'a> {
     /// toolchain header, a module unit read for `import std;` and a vendored tree outside the workspace are all in the
     /// index, and none of them may be suggested — see [`super::missing_include`].
     pub inside: &'a [std::path::PathBuf],
-    findings: Vec<Finding>,
+    findings: std::cell::RefCell<Vec<Finding>>,
     /// **Every node of this file's own text, walked once.**
     ///
     /// Each rule asks [`CheckContext::own_syntax_nodes`] for its own node kind, and the walk behind that answer is
@@ -319,6 +319,22 @@ pub struct CheckContext<'a> {
     /// **The file's own function definitions**, walked and classified once — three rules ask for them, each with its
     /// own walk over every declaration in the file. See `CheckContext::functions`.
     functions: std::cell::OnceCell<Vec<cpp_parser::CppSyntaxNode>>,
+}
+
+/// **Which reading a check is asking for.**
+///
+/// The two readings are not interchangeable: a macro definition or an `#include` edge is only in the written text, while
+/// a type declared by a macro (`typedef kvec_t(Object) Array;`) is only in the cooked reading. A check states its source
+/// rather than reaching into `summary.declarations` and getting whichever reading happens to exist.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeclarationSource {
+    /// Facts about the file's own text.
+    Raw,
+    /// The best declaration list available: cooked when present, otherwise raw. A caller that can tolerate the weaker
+    /// reading for a non-type question uses this; a caller that needs the compiler's reading uses [`Self::Required`].
+    Cooked,
+    /// The cooked declarations, or no answer. A check that reads a type must use this rather than silently fall back.
+    Required,
 }
 
 impl<'a> CheckContext<'a> {
@@ -354,17 +370,23 @@ impl<'a> CheckContext<'a> {
             unreal,
             ascend_c,
             inside,
-            findings: Vec::new(),
+            findings: std::cell::RefCell::new(Vec::new()),
             nodes: std::cell::OnceCell::new(),
             functions: std::cell::OnceCell::new(),
         }
     }
 
-    /// **The declarations a rule should read** — the cooked ones when the file has a cooking, the summary's
-    /// otherwise. The two are not interchangeable for a macro-declared type, which is why this is a method rather
-    /// than every caller reaching for `summary.declarations`.
-    pub fn declarations(&self) -> &[DeclFact] {
-        self.cooked.unwrap_or(&self.summary.declarations)
+    /// **The declarations a rule asks for** — see [`DeclarationSource`].
+    ///
+    /// `Required` is the no-fallback form: a check that reads a type must use it, because the raw summary has no fact
+    /// for `typedef kvec_t(Object) Array;`. `Cooked` is for a non-type question that can still answer from the written
+    /// text when no cooking exists. Neither is a silent fallback: the source is named at the call site.
+    pub fn declarations(&self, source: DeclarationSource) -> Option<&[DeclFact]> {
+        match source {
+            DeclarationSource::Raw => Some(&self.summary.declarations),
+            DeclarationSource::Cooked => Some(self.cooked.unwrap_or(&self.summary.declarations)),
+            DeclarationSource::Required => self.cooked,
+        }
     }
 
     /// **Report a finding whose range is in the *tree*.**
@@ -387,7 +409,7 @@ impl<'a> CheckContext<'a> {
             .any(|span| span.start_offset <= offset && offset < span.end_offset())
     }
     pub fn add(
-        &mut self,
+        &self,
         code: DiagnosticCode,
         range: SourceRange,
         name: impl Into<String>,
@@ -404,7 +426,7 @@ impl<'a> CheckContext<'a> {
     /// A second method rather than a flag, because the difference is which text the range came from and a check
     /// that got it wrong would put a squiggle on another line rather than fail to compile.
     pub fn add_in_the_file(
-        &mut self,
+        &self,
         code: DiagnosticCode,
         range: SourceRange,
         name: impl Into<String>,
@@ -546,7 +568,7 @@ impl<'a> CheckContext<'a> {
 
     /// The one place a finding becomes a [`Finding`] — see [`CheckContext::add`].
     fn push(
-        &mut self,
+        &self,
         code: DiagnosticCode,
         range: SourceRange,
         in_the_reading: Option<SourceRange>,
@@ -601,7 +623,7 @@ impl<'a> CheckContext<'a> {
         {
             return;
         }
-        self.findings.push(Finding {
+        self.findings.borrow_mut().push(Finding {
             range,
             name: name.into(),
             code,
@@ -814,14 +836,14 @@ impl<'a> CheckContext<'a> {
     }
 
     /// Take the findings, sorted the way a list reads — see [`run`].
-    fn into_findings(mut self) -> Vec<Finding> {
+    fn into_findings(self) -> Vec<Finding> {
         // **Sorted by position**, because the order the checks happen to be listed in is an implementation detail
         // and a diagnostics list sorted by it is a list that reshuffles when a check is added. Two findings at the
         // same offset keep the order they were produced in, which is the order of `run` — deliberate, so that the
         // more specific check is written first and reads first.
-        self.findings
-            .sort_by_key(|finding| (finding.range.start_offset, finding.range.length));
-        self.findings
+        let mut findings = self.findings.into_inner();
+        findings.sort_by_key(|finding| (finding.range.start_offset, finding.range.length));
+        findings
     }
 }
 
@@ -1900,7 +1922,7 @@ pub fn run(context: CheckContext<'_>) -> Vec<Finding> {
     run_check::<unresolved_type::UnresolvedType>(&mut context);
     run_check::<macro_parentheses::MacroParentheses>(&mut context);
     if !context.errors.is_empty() {
-        return std::mem::take(&mut context.findings);
+        return context.findings.take();
     }
 
     // **`syntax_error` is NOT run, and this is where the duplicate was.**

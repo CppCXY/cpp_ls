@@ -37,7 +37,7 @@ use crate::Known;
 use crate::ScopeKind;
 use std::collections::HashMap;
 
-use super::{Check, CheckContext, DiagnosticCode};
+use super::{Check, CheckContext, DeclarationSource, DiagnosticCode};
 
 /// **`redefinition`** — see the module documentation.
 pub struct Redefinition;
@@ -147,7 +147,10 @@ impl Check for Redefinition {
         if context.is_c() {
             let mut returns: HashMap<&str, (&str, cpp_parser::SourceRange)> = HashMap::new();
             let mut conflicts: Vec<(cpp_parser::SourceRange, String, String, String)> = Vec::new();
-            for fact in &context.summary.declarations {
+            for fact in context
+                .declarations(DeclarationSource::Cooked)
+                .unwrap_or_default()
+            {
                 // Only this file's own file-scope functions: a local, a member and a declaration another file
                 // contributed are different questions.
                 if fact.local || fact.scope.is_some() || fact.kind != DeclKind::Function {

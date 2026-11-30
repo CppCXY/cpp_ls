@@ -48,7 +48,7 @@ use std::collections::HashMap;
 
 use cpp_parser::CppAstNode;
 
-use super::{Check, CheckContext, DiagnosticCode};
+use super::{Check, CheckContext, DeclarationSource, DiagnosticCode};
 
 /// **`assign-type-check`** — see the module documentation.
 pub struct AssignTypeCheck;
@@ -78,8 +78,11 @@ impl Check for AssignTypeCheck {
         // A name the file writes two ways has no single answer to give, and this check's whole premise is that the
         // type is written down beside the value. `auto` in any of them is the same answer — the file already said it
         // does not want that declaration judged.
+        let declarations = context
+            .declarations(DeclarationSource::Cooked)
+            .unwrap_or_default();
         let mut declared: HashMap<&str, Option<&str>> = HashMap::new();
-        for fact in &context.summary.declarations {
+        for fact in declarations {
             if fact.kind != DeclKind::Variable {
                 continue;
             }
@@ -389,7 +392,7 @@ fn is_a_deduced_auto(written: &str) -> bool {
 /// The single comparison both halves end in — see the module documentation — so that the two cannot drift into
 /// having different opinions about the same conversion.
 fn report_if_it_does_not_convert(
-    context: &mut CheckContext<'_>,
+    context: &CheckContext<'_>,
     expression: &cpp_parser::CppSyntaxNode,
     written: &str,
     name: &str,
@@ -442,7 +445,7 @@ fn report_if_it_does_not_convert(
 
 /// Put the finding where every other one goes.
 fn report(
-    context: &mut CheckContext<'_>,
+    context: &CheckContext<'_>,
     expression: &cpp_parser::CppSyntaxNode,
     name: &str,
     how: &str,

@@ -30,7 +30,7 @@
 //! The override is matched by **name and depth**, the same comparison [`super::abstract_class_instantiated`] makes and
 //! for the same reason: the summary records no parameter list for a function, so a signature cannot be compared.
 
-use super::{Check, CheckContext, DiagnosticCode};
+use super::{Check, CheckContext, DeclarationSource, DiagnosticCode};
 use crate::DeclKind;
 use crate::DeclModifiers;
 use crate::Known;
@@ -45,7 +45,10 @@ impl Check for PureVirtualNotOverridden {
         // **The classes that wrote an `override`**, which is the sign that the class is meant to be concrete. Cloned
         // because a finding needs `&mut context` while the declarations borrow it.
         let mut tried: Vec<(String, cpp_parser::SourceRange)> = Vec::new();
-        for fact in &context.summary.declarations {
+        for fact in context
+            .declarations(DeclarationSource::Cooked)
+            .unwrap_or_default()
+        {
             if fact.kind != DeclKind::Function || !fact.modifiers.contains(DeclModifiers::OVERRIDE)
             {
                 continue;
