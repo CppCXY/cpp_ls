@@ -96,10 +96,6 @@ pub use queries::*;
 /// and dropped the errors would make the index answer "nothing is wrong with this file" for a rendering the parser
 /// had something to say about, and a caller that replaced the declarations without replacing the errors would
 /// publish the *old* file's errors beside the new file's names.
-/// **How many cooked readings are kept** — the map is sparse by design, so this only bounds the closure of the
-/// open files, not what a query can answer: a miss falls back to the file`s own reading.
-const MAX_COOKED_FILES: usize = 512;
-
 #[derive(Debug, Clone, Default)]
 pub struct CookedFile {
     /// The declarations the rendering read as, every range mapped back into the file.
@@ -343,15 +339,6 @@ pub struct ProjectIndex {
     ///
     /// **Per program**, because the same bytes read in two translation units are two answers — see [`Readings`].
     cooked: HashMap<String, Readings>,
-    /// **The cooked files in the order they were last used** — what [`ProjectIndex::insert_cooked`] evicts from.
-    ///
-    /// A queue rather than a counter, and behind a lock so that a **read** can move its file to the back: the policy
-    /// is least-recently-*used*, not first-in-first-out, because the file a query just asked about is the one that
-    /// must survive the wave that follows it. Measured on `EmmyLuaCodeStyle`: `nlohmann/json.hpp` was rendered and
-    /// indexed with **761** declarations, then evicted by the standard-library headers cooked after it, and the hover
-    /// that needed it answered `NotDeclaredHere` — the eviction made the answer depend on the order of a walk nobody
-    /// asked for.
-    cooked_order: std::sync::Mutex<VecDeque<String>>,
     /// A visibility walk's answer, by the file it was asked about.
     ///
     /// **The whole-walk memo, beside the per-condition one**, and it exists for the reason the numbers say: the walk

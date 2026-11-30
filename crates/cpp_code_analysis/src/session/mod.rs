@@ -1133,12 +1133,12 @@ pub struct Session<F: FileProvider = DiskFiles> {
     cooking_refused: std::sync::Mutex<HashSet<String>>,
     /// **The files this session has already asked to cook** — so a closure is wanted once, not once per drain.
     ///
-    /// `already_read` is the *index's* answer, and the index keeps a **bounded** map ([`crate::index::MAX_COOKED_FILES`]):
-    /// a reading that is evicted reads as "nobody cooked this" again, and [`Session::want_the_closure_cooked`] — called
-    /// for every open document on every idle drain — queued it again. Measured on `test_cpp` with twenty files open and
-    /// **no request at all**: 486 cook commits for **179 distinct files** in 33 s, the cooked map 124 → 179, session
-    /// tables 63 → 114 MB, and private bytes 600 → **900 MB** before a 1 GB cap killed the process. The work was not the
-    /// project: it was the same headers, cooked over and over.
+    /// `already_read` is the *index's* answer. The cooked map is no longer bounded; while it was, an evicted
+    /// reading read as "nobody cooked this" again, and [`Session::want_the_closure_cooked`] — called for every open
+    /// document on every idle drain — queued it again. Measured on `test_cpp` with twenty files open and **no request
+    /// at all**: 486 cook commits for **179 distinct files** in 33 s, the cooked map 124 → 179, session tables 63 →
+    /// 114 MB, and private bytes 600 → **900 MB** before a 1 GB cap killed the process. The work was not the project:
+    /// it was the same headers, cooked over and over.
     ///
     /// A file that has been *asked for* is asked for once per text. A query that needs the reading after an eviction
     /// asks for it itself ([`Session::want_cooked_reading`], [`Session::view`]), and that is the asking side this loop

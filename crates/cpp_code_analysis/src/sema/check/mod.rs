@@ -89,6 +89,7 @@
 //! measurement that keeps it honest is a corpus that is *known good*: the standard library. A check that reports
 //! anything at all on a header it read correctly is wrong, and that is a test that can fail.
 
+use crate::DeclFact;
 use crate::IncludeForm;
 use crate::Known;
 use crate::ScopeTree;
@@ -232,6 +233,12 @@ pub struct CheckContext<'a> {
     /// The file's summary: the facts its own text produced. A check that needs only this is a check that cannot be
     /// wrong about another file.
     pub summary: &'a FileSummary,
+    /// **The declarations the cooked reading gives this file**, when one exists.
+    ///
+    /// A macro-declared type is in this reading and not in the summary: `typedef kvec_t(Object) Array;` is a
+    /// `typedef` of a macro invocation, so the file's own text has no `Array` fact. Checks that read type spellings
+    /// use [`CheckContext::declarations`] and therefore see the type the compiler saw.
+    pub cooked: Option<&'a [DeclFact]>,
     /// **The file's questions, and the only way a check asks them.**
     pub model: sema::model::SemanticModel<'a>,
     /// **The text a range from the *tree* is an offset into** — the view's own reading, which is the **rendering**:
@@ -319,6 +326,7 @@ impl<'a> CheckContext<'a> {
     pub fn new(
         path: &'a Path,
         summary: &'a FileSummary,
+        cooked: Option<&'a [DeclFact]>,
         model: sema::model::SemanticModel<'a>,
         source: &'a str,
         written: &'a str,
@@ -334,6 +342,7 @@ impl<'a> CheckContext<'a> {
         CheckContext {
             path,
             summary,
+            cooked,
             model,
             source,
             written,
@@ -349,6 +358,13 @@ impl<'a> CheckContext<'a> {
             nodes: std::cell::OnceCell::new(),
             functions: std::cell::OnceCell::new(),
         }
+    }
+
+    /// **The declarations a rule should read** — the cooked ones when the file has a cooking, the summary's
+    /// otherwise. The two are not interchangeable for a macro-declared type, which is why this is a method rather
+    /// than every caller reaching for `summary.declarations`.
+    pub fn declarations(&self) -> &[DeclFact] {
+        self.cooked.unwrap_or(&self.summary.declarations)
     }
 
     /// **Report a finding whose range is in the *tree*.**
@@ -1088,7 +1104,7 @@ pub struct FunctionHead {
 ///
 /// The bases need the same treatment for a second reason: `members_of` is keyed by the qualified name, and a base
 /// written `Base` inside `n` is `n::Base`.
-pub fn qualified_class_and_bases(fact: &crate::DeclFact) -> (String, Vec<String>) {
+pub fn qualified_class_and_bases(fact: &DeclFact) -> (String, Vec<String>) {
     let space = fact.scope.as_deref();
     let class = match space {
         Some(space) => format!("{space}::{}", fact.name),

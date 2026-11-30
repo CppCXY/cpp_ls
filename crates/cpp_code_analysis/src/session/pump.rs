@@ -90,11 +90,11 @@ impl<F: FileProvider + Clone> Session<F> {
                 .map(|refused| refused.contains(&queue_key(path)))
                 .unwrap_or(false)
         };
-        // **And a file this session has already asked for is not asked for again.** `already_read` answers from the
-        // index's *bounded* cooked map, so an evicted reading reads as "nobody cooked this" and this loop — once per
-        // open document per idle drain — queued it a second, third and fourth time. See
-        // [`Session::cooked_or_wanted`] for the measurement that made the difference between a bounded pump and one
-        // that never idles.
+        // **And a file this session has already asked for is not asked for again.** The cooked map used to be
+        // bounded, so an evicted reading read as "nobody cooked this" and this loop — once per open document per
+        // idle drain — queued it a second, third and fourth time. The map is unbounded now, but an answer that was
+        // asked for is still remembered across a re-cook. See [`Session::cooked_or_wanted`] for the measurement that
+        // made the difference between a pump that never idles and one that does.
         let asked = |session: &Self, path: &Path| {
             session
                 .cooked_or_wanted

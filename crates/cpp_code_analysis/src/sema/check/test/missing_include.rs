@@ -257,3 +257,50 @@ fn a_header_inside_its_includers_order_is_silent() {
         "an includer that does not reach the enum is the broken translation unit",
     );
 }
+
+/// **A type declared by a macro-expanded typedef is read from the cooked declarations.**
+///
+/// `typedef kvec_t(int) Array;` has no `Array` fact in the file's raw summary — `kvec_t` is a macro invocation — while
+/// the cooked reading has the anonymous struct and the typedef. The checks used to read `context.summary` only, so a
+/// file that included the header still heard that `Array` was not a type it had, and the same raw summary made
+/// `missing-include` name a header the file already included.
+#[test]
+fn a_macro_declared_type_is_read_from_the_cooked_reading() {
+    let files = [
+        (
+            "/p/kvec.h",
+            "#define kvec_t(type) struct { size_t size; size_t capacity; type *items; }\n",
+        ),
+        (
+            "/p/defs.h",
+            "#pragma once\n#include \"kvec.h\"\ntypedef kvec_t(int) Array;\n",
+        ),
+        ("/p/use.c", "#include \"defs.h\"\nArray ret;\n"),
+    ];
+    // **The production shape**: the file is open, so the session cooks its closure — the state a check runs in.
+    let mut session = super::session_with(&files, "/p/use.c");
+    session.did_open("/p/use.c", files[2].1);
+    session.index_everything();
+    let codes: Vec<DiagnosticCode> = session
+        .diagnostics("/p/use.c")
+        .map(|found| {
+            found
+                .checks
+                .iter()
+                .map(|finding| finding.code)
+                .chain(found.errors.iter().map(|error| error.code))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    assert_silent_about(
+        &codes,
+        DiagnosticCode::UnresolvedType,
+        "`Array` is declared by the typedef in the included header",
+    );
+    assert_silent_about(
+        &codes,
+        DiagnosticCode::MissingInclude,
+        "the header that declares `Array` is already included",
+    );
+}

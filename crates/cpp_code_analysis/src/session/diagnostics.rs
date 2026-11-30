@@ -445,7 +445,6 @@ impl<F: FileProvider + Clone> Session<F> {
         }
         self.pull_runs
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let model = self.semantic_model(view);
 
         // **The config, and the run.** The rules come from `.cppls.toml`'s `[diagnostics]` section when a project
         // writes one, and every rule is on otherwise — see `CheckConfig::default`. The filtering lives in
@@ -486,9 +485,12 @@ impl<F: FileProvider + Clone> Session<F> {
             .inactive_regions(key)
             .map(|regions| regions.spans)
             .unwrap_or_default();
+        let cooked = self.store.index().cooked_declarations(key);
+        let model = self.semantic_model(view);
         let findings = sema::check::run(sema::check::CheckContext::new(
             key,
             summary,
+            cooked,
             model,
             &view.source,
             // **Both texts**: the checks read ranges from the tree (the rendering) and from the summary (the
@@ -557,6 +559,9 @@ impl<F: FileProvider + Clone> Session<F> {
             None => bytes.extend_from_slice(&self.store.revision().to_le_bytes()),
         }
         bytes.extend_from_slice(&(self.store.index().len() as u64).to_le_bytes());
+        // **A cook can add a declaration without changing the file's text or its include edges.** The closure
+        // fingerprint is about the graph; the declaration revision is about the facts the checks read.
+        bytes.extend_from_slice(&self.store.index().declaration_revision().to_le_bytes());
         let config = self.project_config();
         for rule in config
             .config

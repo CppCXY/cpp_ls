@@ -565,9 +565,8 @@ impl<F: FileProvider + Clone> Session<F> {
             }
             self.store.index_mut().insert_cooked(&path, cooked);
 
-            // **Cooked here counts as asked**, so the closure loop does not queue it again the moment its reading is
-            // evicted from the index's bounded map — a file cooked by a program read or by a query is exactly the
-            // "already read" this loop is trying to reach.
+            // **Cooked here counts as asked**, so the closure loop does not queue it again on its next drain — a
+            // file cooked by a program read or by a query is exactly the "already read" this loop is trying to reach.
             if let Ok(mut asked) = self.cooked_or_wanted.lock() {
                 asked.insert(queue_key(&path));
             }

@@ -132,6 +132,15 @@ fn cooked_declaration_shape(declarations: &[DeclFact]) -> u64 {
 }
 
 impl ProjectIndex {
+    /// **How many times the declaration set changed**, including a cooked reading that added or removed a fact.
+    ///
+    /// The diagnostics memo needs this beside the closure fingerprint: a cook does not change the file's text or
+    /// its include edges, so a fingerprint-only state kept the findings computed from the raw summary after the
+    /// cooked reading had landed. A macro-declared typedef is exactly that change.
+    pub fn declaration_revision(&self) -> u64 {
+        self.declaration_revision
+    }
+
     /// **Drop only the declaration answers that actually cite this file.** A body edit hashes to the same
     /// declaration shape as the text before it, and a class in a header does not stop being a class because a
     /// character moved in somebody's function body.
@@ -917,27 +926,6 @@ impl ProjectIndex {
             readings.reading(id).is_some(),
             "the id an insert decided on is the id it filled"
         );
-
-        // **Bounded, least-recently-*used* first.** Cooking runs for the closure of every open file — a thousand
-        // headers on a project that includes the standard library — and each reading is a declaration list as large
-        // as the file's own summary. The map is *sparse by design* ("a file with no entry here is one nobody
-        // cooked"), and the order is touched by reads (`cooked_reading` moves its file to the back), so the entry a
-        // query just used is the last one evicted. FIFO by insertion was the earlier policy, and it dropped
-        // `nlohmann/json.hpp` — 761 declarations, filed and then evicted by the standard headers cooked after it —
-        // between the query that needed it and the query that would have used it.
-        let mut victims = Vec::new();
-        if let Ok(mut order) = self.cooked_order.lock() {
-            order.push_back(path);
-            while self.cooked.len() - victims.len() > MAX_COOKED_FILES {
-                let Some(oldest) = order.pop_front() else {
-                    break;
-                };
-                victims.push(oldest);
-            }
-        }
-        for oldest in victims {
-            self.forget_the_readings_of(&oldest);
-        }
     }
 
     /// **Drop every reading of one path, and the name entries they made** — the one place that has to know a reading

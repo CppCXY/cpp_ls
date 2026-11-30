@@ -95,9 +95,10 @@ impl Check for UnresolvedType {
             .collect();
         // **A template parameter of any declaration in the file** — a member of a class template spells `N` from the
         // class's head, which is not this member's own binding, and the scope tree may not carry it either.
-        let template_parameters: std::collections::HashSet<&str> = context
-            .summary
-            .declarations
+        // **The cooked facts, owned for the duration of the loop** — see the same choice in `missing_include`:
+        // `add` mutably borrows the context, and a macro-declared type exists only in this reading.
+        let declarations = context.declarations().to_vec();
+        let template_parameters: std::collections::HashSet<&str> = declarations
             .iter()
             .flat_map(|fact| fact.parameters().iter().map(String::as_str))
             .collect();
@@ -114,7 +115,7 @@ impl Check for UnresolvedType {
         let reached = context.index().include_closure(context.path);
 
         let mut reported: std::collections::HashSet<String> = std::collections::HashSet::new();
-        for fact in &context.summary.declarations {
+        for fact in &declarations {
             if fact.local || matches!(fact.kind, DeclKind::MacroLike | DeclKind::Other) {
                 continue;
             }
