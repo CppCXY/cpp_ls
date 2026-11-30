@@ -886,6 +886,46 @@ impl AnalysisState {
         }
     }
 
+    /// **Wait until an open file has a cooked reading, or `at_most` passes.**
+    ///
+    /// An edit drops the file's cooked reading before the replacement is built ([`Session::buffer_changed`]). Hover
+    /// is asked immediately after a keystroke, and the written view has no macro-expanded type for a name such as
+    /// `Array`; the rendering is what answers it. The pump owns the replacement, so this wait is read-only: it lets
+    /// the pump finish, then the caller answers from the reading instead of from the raw text.
+    ///
+    /// A file nobody has open, or an open file with no work outstanding (a cook that was refused), settles at once;
+    /// this must not turn every header hover into a two-second wait.
+    pub async fn wait_for_the_cooked_file(
+        &self,
+        path: &std::path::Path,
+        at_most: Duration,
+        cancel: &tokio_util::sync::CancellationToken,
+    ) -> bool {
+        let deadline = Instant::now() + at_most;
+        loop {
+            if cancel.is_cancelled() {
+                return false;
+            }
+            let settled = self
+                .with_snapshot(|session| {
+                    session.index().cooked_reading(path).is_some()
+                        || !session.documents().is_open(path)
+                        || session.pending_work() == 0
+                })
+                .unwrap_or(true);
+            if settled {
+                return true;
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            let _ = self
+                .wait_for_work(left.min(Duration::from_millis(25)))
+                .await;
+        }
+    }
+
     /// Run `f` against the live session, or answer `None` when no workspace has been opened.
     ///
     /// **The read happens on a blocking-capable thread.** The lock is synchronous, and this is called from `async`

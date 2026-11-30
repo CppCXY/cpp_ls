@@ -102,6 +102,13 @@ pub async fn on_hover(
             .analysis()
             .wait_for_the_closure(&path, HOVER_CLOSURE_BUDGET, &cancel_token)
             .await;
+        // **An edit drops the file's cooked reading, and the replacement is the pump's.** Waiting for it here is
+        // read-only and is what keeps a hover on `Array` from answering from the raw text: the macro-expanded type
+        // exists only in the rendering. A file nobody has open, or a refused cook, settles immediately.
+        let _ = context
+            .analysis()
+            .wait_for_the_cooked_file(&path, HOVER_CLOSURE_BUDGET, &cancel_token)
+            .await;
 
         // **And then the query, which no longer waits for the project's index to drain.**
         //

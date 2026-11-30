@@ -1268,3 +1268,39 @@ pub(crate) fn the_real_adaptor_shape_deduces_the_closure() {
         typed.type_of
     );
 }
+
+/// **A macro-declared type survives a body edit** — the shape an editor sees after one keystroke in the file that uses it.
+#[test]
+pub(crate) fn a_macro_declared_type_survives_a_body_edit() {
+    let kvec = "#define kvec_t(type) struct { size_t size; size_t capacity; type *items; }\n";
+    let defs = "#pragma once\n#include \"kvec.h\"\ntypedef kvec_t(int) Array;\n";
+    let source = "#include \"defs.h\"\nArray ret;\n";
+    let edited = "#include \"defs.h\"\nArray ret;\nint padding;\n";
+    let files = MemoryFiles::new()
+        .with_file("/p/kvec.h", kvec)
+        .with_file("/p/defs.h", defs)
+        .with_file("/p/use.c", source);
+    let fixture = Memory::new("a-macro-type-after-an-edit", &files);
+    let mut session = fixture.session();
+    session.did_open("/p/use.c", source);
+    session.index_everything();
+    let path = std::path::PathBuf::from("/p/use.c");
+    let at = source.find("ret").expect("the fixture");
+    let view = session.view_of_the_file(&path).expect("a view");
+    let before = session.type_at(&view, file::coordinates::ReadingOffset::new(at));
+    assert!(
+        matches!(&before, Known::Yes(found) if found.type_of == "Array"),
+        "`ret` is an `Array` before the edit: {before:?}"
+    );
+
+    session.did_change("/p/use.c", edited);
+    session.index_everything();
+    let view = session
+        .view_of_the_file(&path)
+        .expect("a view after the edit");
+    let after = session.type_at(&view, file::coordinates::ReadingOffset::new(at));
+    assert!(
+        matches!(&after, Known::Yes(found) if found.type_of == "Array"),
+        "`ret` is still an `Array` after a body edit: {after:?}"
+    );
+}
