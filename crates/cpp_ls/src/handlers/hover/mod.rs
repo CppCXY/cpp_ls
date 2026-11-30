@@ -45,7 +45,9 @@ use lsp_types::{
 use tokio_util::sync::CancellationToken;
 
 use super::RegisterCapabilities;
-use crate::context::{RequestOutcome, ServerContextSnapshot, snapshot_query};
+use crate::context::{
+    ReadPurpose, Readiness, RequestOutcome, ServerContextSnapshot, snapshot_query,
+};
 use crate::util::{file_offset_at_position, uri_to_file_path};
 
 /// The two vocabularies a popup has an answer for and the analysis does not: keywords, and Doxygen's commands.
@@ -72,55 +74,31 @@ pub async fn on_hover(
     let uri = params.text_document_position_params.text_document.uri;
     let position = params.text_document_position_params.position;
 
-    // **The read-only form of the step below**: hover is answered from the file's own text, so a wait for the write
-    // lock — which during an index is the pump's — buys nothing. `AnalysisState::prepare_for_a_read` carries the
-    // measurement: the first hover of an open file went from 1 103 ms to 12–34 ms.
+    // **The read-only readiness contract, shared with the other read requests.** Hover waits — bounded — for this
+    // file's unconditional closure and for its own cooked reading, then answers from whatever the session has. It no
+    // longer calls `prepare_for_a_read` or `catch_up`: those take the write lock, and the writer (`didOpen`, the update
+    // queue, the pump) owns every index mutation. A hover that arrives first is allowed to be provisional; it must not
+    // become the request that builds the index.
+    //
+    // The wait is what keeps a macro-declared type such as `Array` visible after an edit: the raw text has no `Array`
+    // fact, the cooked reading does, and the pump is the only thing allowed to build it. A file nobody has open, or a
+    // cook that was refused, settles at once.
     if let Some(path) = uri_to_file_path(&uri) {
-        context.analysis().prepare_for_a_read(&path).await;
-
-        // **And this file's own closure, which is what a name in a header needs.** `prepare` puts the file's *text*
-        // in reach and `read_the_modules` reads what it imports; neither reads the headers it `#include`s, and a name
-        // declared ten headers down is answered from the index. Measured over the protocol on
-        // `test_cpp/src/containers.cpp`: the first `textDocument/hover` on `std::to_string` answered **null** and the
-        // second, 700 ms later, answered the card — the pump had read the closure in between. A reader sees the first
-        // one. `catch_up` is the same step the semantic-token and inlay-hint handlers take, for the same reason, and it
-        // is bounded to the files this one names (9), so it cannot become the settle that used to make every hover
-        // wait for the whole project.
-        //
-        // **`catch_up` first, and the wait second.** The wait is a ceiling on the *whole* closure, and a C project's
-        // `<stdio.h>` closure is hundreds of files: measured on a six-file C project whose `main.c` includes ten
-        // headers, the ninth is its own `strbuf.h`, a hover on `sb_append` answered null while an earlier include's
-        // header answered — the pump had reached the depth-2 system headers and not the file's own ninth include.
-        // `catch_up` reads exactly the unread includes of *this* file, which is what a hover about this file needs,
-        // and it is the same step a completion takes.
-        context.analysis().catch_up(&path).await;
-        // **`catch_up` is nine files and this name is fourteen headers down**, so the readiness that decides the
-        // answer is [`AnalysisState::wait_for_the_closure`] — the same condition the semantic-token handler checks,
-        // waited for instead of answered with `null`. The budget is a ceiling: on a warm index the first check
-        // answers, and the result is not consulted because the query below answers from whatever is there.
-        let _ = context
+        let readiness = context
             .analysis()
-            .wait_for_the_closure(&path, HOVER_CLOSURE_BUDGET, &cancel_token)
+            .wait_for_a_readable(
+                &path,
+                ReadPurpose::Hover,
+                HOVER_CLOSURE_BUDGET,
+                &cancel_token,
+            )
             .await;
-        // **An edit drops the file's cooked reading, and the replacement is the pump's.** Waiting for it here is
-        // read-only and is what keeps a hover on `Array` from answering from the raw text: the macro-expanded type
-        // exists only in the rendering. A file nobody has open, or a refused cook, settles immediately.
-        let _ = context
-            .analysis()
-            .wait_for_the_cooked_file(&path, HOVER_CLOSURE_BUDGET, &cancel_token)
-            .await;
-
-        // **And then the query, which no longer waits for the project's index to drain.**
-        //
-        // The defect this used to paper over was real and is worth keeping on the record: `std::endl` lives in
-        // `__msvc_ostream.hpp`, inside a namespace opened by `_STD_BEGIN`, and it is filed under `std` only by that
-        // header's **cooked** reading — so hovering it in a file just opened answered nothing at all, at once, at
-        // 250 ms, at 1 s and at 3 s, and the report was "`endl` has no hover" rather than "it is slow". The wait was
-        // `AnalysisState::settle`, which asked whether the *whole project's* indexing queue was empty.
-        //
-        // What the answer actually needs is this file, and it is read in above: `prepare` puts the
-        // file's text in reach, `read_the_modules` catches the summary up and reads what it
-        // imports. The global question was never a prerequisite for either.
+        if readiness != Readiness::Ready {
+            log::debug!(
+                "hover answers provisionally: {readiness:?} for {}",
+                path.display()
+            );
+        }
     }
 
     snapshot_query(context.analysis(), cancel_token, move |session| {

@@ -216,6 +216,30 @@ fn identifier_before(text: &str, offset: usize) -> String {
     before[start..].to_string()
 }
 
+/// **What a read request is asking for** — the one policy table behind [`AnalysisState::wait_for_a_readable`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadPurpose {
+    /// A card about a name: a short, read-only wait for the closure and the edited file's cooked reading.
+    Hover,
+    /// A list the client may ask for again: never wait; an incomplete list is a provisional answer.
+    Completion,
+    /// A whole-file classification: never wait; answer `null` while the closure is not ready.
+    Semantic,
+    /// Hints that refresh after the pump drains: never wait; fewer hints are a provisional answer.
+    Inlay,
+}
+
+/// **Whether a read may be answered now**, which is not the same as whether the index is finished.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Readiness {
+    /// The reading the request needs is in hand.
+    Ready,
+    /// Answer from what is known; the client/writer will refresh it.
+    Provisional,
+    /// The protocol has a "not yet" answer for this request (semantic tokens: `null`).
+    NotReady,
+}
+
 impl AnalysisState {
     pub fn new() -> Self {
         let documents = OpenDocuments::new();
@@ -721,10 +745,10 @@ impl AnalysisState {
         // has been a separate investigation — the walk, the cook and the parse, the per-file records, the inserts — so
         // the line that says what a program read cost is the instrument the next one starts from.
         let started = Instant::now();
-        let Some(Some((root, revision))) = self.with_snapshot(|session| {
+        let Some(Some((root, priority, revision))) = self.with_snapshot(|session| {
             session
-                .the_program_to_read()
-                .map(|root| (root, session.revision()))
+                .the_program_to_read_with_priority()
+                .map(|(root, priority)| (root, priority, session.revision()))
         }) else {
             return false;
         };
@@ -801,7 +825,9 @@ impl AnalysisState {
         let read = self
             .update_session("read a program", move |session| {
                 if !session.is_current(&revision) {
-                    log::debug!("discarding a program read from an older session revision");
+                    log::debug!(
+                        "discarding a {priority:?} program read from an older session revision"
+                    );
                     return None;
                 }
                 session.commit_a_program(&root, prepared, records)
@@ -812,7 +838,7 @@ impl AnalysisState {
 
         if read.is_some() || was_read {
             log::info!(
-                "a program read cost: choose {choosing:?}, gather + read {gathered:?}, records {prepared_for_the_records:?}, \
+                "a {priority:?} program read cost: choose {choosing:?}, gather + read {gathered:?}, records {prepared_for_the_records:?}, \
                  commit {committed:?} = {:?}",
                 started.elapsed()
             );
@@ -883,6 +909,63 @@ impl AnalysisState {
             let _ = self
                 .wait_for_work(left.min(Duration::from_millis(25)))
                 .await;
+        }
+    }
+
+    /// **The read-only readiness contract** — one place that states what each request waits for, and what it does
+    /// when the answer is not ready.
+    ///
+    /// ```text
+    /// hover       waits (bounded) for the closure and this file's cooked reading; Provisional after the budget
+    /// completion  never waits; Ready when the file's summary is current, otherwise Provisional
+    /// semantic    never waits; NotReady until the file and its unconditional closure have summaries
+    /// inlay       never waits; Provisional by design, repaired by the refresh after a drain
+    /// ```
+    ///
+    /// No branch takes the write lock, catches a file up, cooks a file or asks the pump for work. The writer owns
+    /// those; a request that arrived before the writer finished is allowed to give a provisional answer, never a
+    /// wrong final one. `at_most` is used only by [`ReadPurpose::Hover`].
+    pub async fn wait_for_a_readable(
+        &self,
+        path: &std::path::Path,
+        purpose: ReadPurpose,
+        at_most: Duration,
+        cancel: &tokio_util::sync::CancellationToken,
+    ) -> Readiness {
+        match purpose {
+            ReadPurpose::Hover => {
+                if !self.wait_for_the_closure(path, at_most, cancel).await {
+                    return Readiness::Provisional;
+                }
+                if self.wait_for_the_cooked_file(path, at_most, cancel).await {
+                    Readiness::Ready
+                } else {
+                    Readiness::Provisional
+                }
+            }
+            ReadPurpose::Completion => {
+                let current = self
+                    .with_snapshot(|session| session.is_locally_ready(path))
+                    .unwrap_or(false);
+                if current {
+                    Readiness::Ready
+                } else {
+                    Readiness::Provisional
+                }
+            }
+            ReadPurpose::Semantic => {
+                let ready = self
+                    .with_snapshot(|session| {
+                        session.is_locally_ready(path) && session.is_closure_ready(path)
+                    })
+                    .unwrap_or(false);
+                if ready {
+                    Readiness::Ready
+                } else {
+                    Readiness::NotReady
+                }
+            }
+            ReadPurpose::Inlay => Readiness::Provisional,
         }
     }
 
@@ -1758,4 +1841,42 @@ mod tests {
             "waiting for the lock must remain cancellable"
         );
     }
+}
+
+/// **The readiness contract is non-blocking when there is no analysis and never writes.** A request that arrives
+/// before a workspace is open gets the protocol's "not ready" or a provisional answer; it does not create a session,
+/// catch a file up or take the write lock.
+#[tokio::test]
+async fn readiness_policies_are_the_ones_the_handlers_describe() {
+    let state = AnalysisState::new();
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let path = std::path::Path::new("/p/main.cpp");
+    assert_eq!(
+        state
+            .wait_for_a_readable(path, ReadPurpose::Hover, Duration::ZERO, &cancel)
+            .await,
+        Readiness::Provisional,
+        "a hover without a session is answered provisionally"
+    );
+    assert_eq!(
+        state
+            .wait_for_a_readable(path, ReadPurpose::Semantic, Duration::ZERO, &cancel)
+            .await,
+        Readiness::NotReady,
+        "semantic tokens have an explicit null answer"
+    );
+    assert_eq!(
+        state
+            .wait_for_a_readable(path, ReadPurpose::Completion, Duration::ZERO, &cancel)
+            .await,
+        Readiness::Provisional,
+        "completion is allowed to be incomplete"
+    );
+    assert_eq!(
+        state
+            .wait_for_a_readable(path, ReadPurpose::Inlay, Duration::ZERO, &cancel)
+            .await,
+        Readiness::Provisional,
+        "inlay hints are refreshed rather than awaited"
+    );
 }

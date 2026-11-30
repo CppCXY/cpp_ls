@@ -10,7 +10,7 @@ mod status_bar;
 mod update_queue;
 mod workspace_manager;
 mod workspace_state;
-pub use analysis_state::AnalysisState;
+pub use analysis_state::{AnalysisState, ReadPurpose, Readiness};
 pub use client::ClientProxy;
 pub use client_id::{ClientId, the_effective_client_id};
 pub use diagnostics::DiagnosticService;

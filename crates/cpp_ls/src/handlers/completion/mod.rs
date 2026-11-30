@@ -58,7 +58,9 @@ use lsp_types::{
 use tokio_util::sync::CancellationToken;
 
 use super::RegisterCapabilities;
-use crate::context::{RequestOutcome, ServerContextSnapshot, snapshot_query};
+use crate::context::{
+    ReadPurpose, Readiness, RequestOutcome, ServerContextSnapshot, snapshot_query,
+};
 use crate::handlers::hover::documentation_text;
 use crate::util::{file_offset_at_position, position_at_offset, position_in, uri_to_file_path};
 
@@ -77,6 +79,24 @@ pub async fn on_completion(
     // for a newly opened buffer. A completion that drained nine unread includes here would repeat that work on the
     // keystroke path, without a cancellation token, and could hold the session's write lock after the client has
     // already superseded the request. The first answer may be provisional; the writer and the pump make it current.
+
+    // **The readiness contract, non-blocking for completion.** A completion is allowed to be provisional: when the
+    // file's summary is not current the list may be shorter, and `isIncomplete` is the protocol's way of asking the
+    // client to come back after the writer has caught up. This branch never takes the write lock or catches a file up.
+    let readiness = match requested_path.as_ref() {
+        Some(path) => {
+            context
+                .analysis()
+                .wait_for_a_readable(
+                    path,
+                    ReadPurpose::Completion,
+                    std::time::Duration::ZERO,
+                    &cancel_token,
+                )
+                .await
+        }
+        None => Readiness::Ready,
+    };
 
     // **The reading a semantic answer comes from.** The file's own view keeps the positions and the prefix; the
     // rendering owns bindings, types and members. Asking for the current buffer's rendering here is what makes a
@@ -159,7 +179,10 @@ pub async fn on_completion(
                         .as_deref()
                         .is_some_and(|filter| filter.starts_with(&found.prefix))
             });
-        let is_incomplete = found.incomplete || found.prefix.is_empty() || !answers_the_prefix;
+        let is_incomplete = found.incomplete
+            || found.prefix.is_empty()
+            || !answers_the_prefix
+            || readiness != Readiness::Ready;
 
         Some(CompletionResponse::List(lsp_types::CompletionList {
             // **Never ask the client to keep re-querying a list it can filter.** `isIncomplete: true` makes the

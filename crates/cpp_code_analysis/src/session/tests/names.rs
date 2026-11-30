@@ -679,6 +679,18 @@ pub(crate) fn the_focused_document_gets_its_program() {
         "and it is read when the session gets the chance"
     );
     assert_eq!(
+        session.the_program_to_read(),
+        None,
+        "a background tab waits for the long quiet period instead of following the focused read"
+    );
+    assert!(
+        session.the_wait_before_a_program_may_be_read().is_some(),
+        "the background program is owed, just not yet"
+    );
+
+    // **Ten seconds of no typing, and the background tab gets its turn.**
+    session.pretend_a_pause(std::time::Duration::from_millis(10_100));
+    assert_eq!(
         session.the_program_to_read().as_deref(),
         Some(Path::new("/p/main.cpp")),
         "the background tab is read next, one program per idle turn"
@@ -735,5 +747,48 @@ pub(crate) fn after_the_load_an_edit_does_not_queue_the_focused_program() {
     assert!(
         session.the_program_to_read().is_none(),
         "an edit does not put it back on the schedule"
+    );
+}
+
+/// **An edit resets the background program clock**, so a tab nobody focused is not read while the reader is typing.
+#[test]
+pub(crate) fn a_background_program_is_deferred_by_an_edit() {
+    let main = "#include \"api.h\"\nApi a;\n";
+    let second = "#include \"api.h\"\nApi b;\n";
+    let files = MemoryFiles::new()
+        .with_file("/p/api.h", "struct Api { int x; };\n")
+        .with_file("/p/main.cpp", main)
+        .with_file("/p/second.cpp", second);
+    let fixture = Memory::new("a-background-program-is-deferred", &files);
+    let mut session = fixture.session();
+    session.did_open("/p/main.cpp", main);
+    session.did_open("/p/second.cpp", second);
+    session.index_everything();
+    session.pretend_a_pause(std::time::Duration::from_millis(1_100));
+    assert!(
+        session.read_a_program_now().is_some(),
+        "the focused file is read"
+    );
+
+    session.pretend_a_pause(std::time::Duration::from_millis(10_100));
+    assert_eq!(
+        session.the_program_to_read().as_deref(),
+        Some(Path::new("/p/main.cpp")),
+        "after the long pause the background tab is next"
+    );
+
+    // A body edit focuses `second.cpp` again and pushes the clock back; the background tab must wait.
+    session.did_change("/p/second.cpp", "#include \"api.h\"\nApi c;\n");
+    assert_eq!(
+        session.the_program_to_read(),
+        None,
+        "typing defers the background program rather than starting it"
+    );
+
+    session.pretend_a_pause(std::time::Duration::from_millis(10_100));
+    assert_eq!(
+        session.the_program_to_read().as_deref(),
+        Some(Path::new("/p/main.cpp")),
+        "and it is still owed once the reader stops again"
     );
 }

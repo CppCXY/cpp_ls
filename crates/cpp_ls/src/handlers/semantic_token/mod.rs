@@ -54,7 +54,9 @@ use lsp_types::{
 use tokio_util::sync::CancellationToken;
 
 use super::RegisterCapabilities;
-use crate::context::{RequestOutcome, ServerContextSnapshot, snapshot_query};
+use crate::context::{
+    ReadPurpose, Readiness, RequestOutcome, ServerContextSnapshot, snapshot_query,
+};
 use crate::util::uri_to_file_path;
 
 mod builder;
@@ -663,6 +665,27 @@ pub async fn on_semantic_tokens(
         context.lsp_features().client_id(),
     );
     let multi_line = multi_line_support(&context);
+
+    // **The shared readiness contract, in its non-blocking form.** Semantic tokens have a protocol answer for "not
+    // yet" — `null` — so this waits for nothing; it asks whether the file and its unconditional closure have
+    // summaries, and returns the "ask again later" answer otherwise. The pump refreshes the client when it drains.
+    if let Some(path) = uri_to_file_path(&uri) {
+        let readiness = context
+            .analysis()
+            .wait_for_a_readable(
+                &path,
+                ReadPurpose::Semantic,
+                std::time::Duration::ZERO,
+                &cancel_token,
+            )
+            .await;
+        if readiness == Readiness::NotReady {
+            log::debug!(
+                "no semantic tokens yet: the file or its closure has no summary (contract NotReady)"
+            );
+            return RequestOutcome::Missing;
+        }
+    }
 
     snapshot_query(context.analysis(), cancel_token, move |session| {
         let path = uri_to_file_path(&uri)?;

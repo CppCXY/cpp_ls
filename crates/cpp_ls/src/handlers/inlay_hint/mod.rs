@@ -55,34 +55,14 @@ pub async fn on_inlay_hint(
     let uri = params.text_document.uri;
     let requested = params.range;
 
-    // Read in first, under the write lock: a hint needs the file's text, and a file nobody has read has none. The
-    // *callee's* file is not prepared here — the analysis reaches it through the session, which reads it on demand.
-    if let Some(path) = uri_to_file_path(&uri) {
-        let _ = path;
-
-        // **And this file's own reading, because the wait this replaced was doing that too.**
-        //
-        // The wait was `AnalysisState::settle`, and what it bought was not only "the project's queue is empty": an
-        // edit **drops this file's summary** (`Session::buffer_changed`), the pump rebuilds it later, and a request
-        // that arrives in between reads a file whose declarations are not in the index — so a call in it resolves to
-        // nothing and the hint is missing. Inlay hints carry no "incomplete" flag, so an empty answer here stands
-        // until something else moves the editor.
-        //
-        // `catch_up` is that, as a question about **this file**: one parse of it when an edit is waiting, and
-        // nothing at all when there is not. Handlers that reach the index through a name — `hover`, `definition`,
-        // `signature_help` — get it from `read_the_modules`; the ones that ask about a *position* say it here.
-    }
-
-    // **A hint no longer waits for the project's index to drain.**
+    // **The readiness policy for a hint is "provisional, then refresh".** Hints carry no incomplete flag, so this
+    // request does not wait: it answers from the current index, and the pump sends `workspace/inlayHint/refresh` after
+    // a drain. The writer owns the file's text and summary (`didOpen`, the update queue); a request never takes the
+    // write lock, catches a file up or cooks one.
     //
-    // It did, and the reason is worth keeping: a hint's parameter names come from the callee's declaration, so an
-    // answer built while the index is filling can be **empty** — and inlay hints carry no "incomplete" flag, so a
-    // client has no reason to ask again. The wait was `AnalysisState::settle`, which asked whether the *whole
-    // project's* queue was empty with a two-second budget.
-    //
-    // The question that matters is about this file, and it is answered above: `prepare` puts the
-    // file's text in reach, `catch_up` puts its declarations in the index, `read_the_modules` reads
-    // what it imports.
+    // The old `settle` wait was removed for that reason, and the empty block that replaced it is gone too: it claimed
+    // to prepare the file while doing nothing. A hint whose callee is not read yet is **skipped**, not wrong.
+    let _ = &uri;
 
     snapshot_query(context.analysis(), cancel_token, move |session| {
         let path = uri_to_file_path(&uri)?;

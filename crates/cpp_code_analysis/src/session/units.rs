@@ -21,6 +21,17 @@ use crate::paths;
 use crate::preprocess;
 use crate::sema;
 
+/// **Why a program is being read** — the schedule's priority, and the log line's explanation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProgramReadPriority {
+    /// The document the reader is looking at: worth a read one pause after typing stops.
+    Focused,
+    /// A module interface unit a file imports: a dependency, so it gets the focused deadline.
+    Module,
+    /// A tab nobody is looking at: only after a long quiet period, one program per idle turn.
+    Background,
+}
+
 impl<F: FileProvider + Clone> Session<F> {
     /// **The query entry point for one file** — a [`crate::sema::model::SemanticModel`] over `view`, with the
     /// session as its resolver.
@@ -1323,10 +1334,12 @@ impl<F: FileProvider + Clone> Session<F> {
     }
 
     pub fn the_wait_before_a_program_may_be_read(&self) -> Option<std::time::Duration> {
-        // **One clock.** An open file becomes readable one second after the reader stops typing, and nothing else is
-        // read as a program at all — see [`UNTIL_A_UNIT_MAY_BE_READ`].
-        self.the_next_unit_to_read()
-            .map(|_| UNTIL_A_UNIT_MAY_BE_READ.saturating_sub(self.last_edit.elapsed()))
+        let (_, priority) = self.the_next_unit_to_read_with_priority()?;
+        let wait = match priority {
+            ProgramReadPriority::Focused | ProgramReadPriority::Module => UNTIL_A_UNIT_MAY_BE_READ,
+            ProgramReadPriority::Background => UNTIL_A_BACKGROUND_PROGRAM_MAY_BE_READ,
+        };
+        Some(wait.saturating_sub(self.last_edit.elapsed()))
     }
 
     /// **The next file whose whole program is worth reading** — an open file the program of which nobody has read,
@@ -1344,15 +1357,35 @@ impl<F: FileProvider + Clone> Session<F> {
     /// [`Session::the_next_unit_to_read`] is the same question without the clock, for a caller that is itself the
     /// signal that now is a good moment (`Session::read_a_looked_at_unit`).
     pub fn the_program_to_read(&self) -> Option<PathBuf> {
-        // **Open files only.** A project with two hundred translation units does not read two hundred programs because
-        // one file is open — the files nobody has open keep the reading their own text gives them, which is what
-        // `clangd` does too: it parses a unit when a file is opened, not for the whole project in the background.
-        let open = self.the_next_unit_to_read()?;
-        self.a_unit_may_be_read_now().then_some(open)
+        self.the_program_to_read_with_priority()
+            .map(|(root, _)| root)
+    }
+
+    /// **The next program and why it has that priority** — the form the server logs and the pump can pace by.
+    ///
+    /// A focused document and a module dependency use [`UNTIL_A_UNIT_MAY_BE_READ`]; a background tab waits for
+    /// [`UNTIL_A_BACKGROUND_PROGRAM_MAY_BE_READ`] and is read one idle turn at a time.
+    pub fn the_program_to_read_with_priority(&self) -> Option<(PathBuf, ProgramReadPriority)> {
+        let (root, priority) = self.the_next_unit_to_read_with_priority()?;
+        let may_read = match priority {
+            ProgramReadPriority::Focused | ProgramReadPriority::Module => {
+                self.a_unit_may_be_read_now()
+            }
+            ProgramReadPriority::Background => {
+                self.last_edit.elapsed() >= UNTIL_A_BACKGROUND_PROGRAM_MAY_BE_READ
+            }
+        };
+        may_read.then_some((root, priority))
     }
 
     /// The root a program read would be for, ignoring the clock — see [`Session::the_program_to_read`].
     pub(crate) fn the_next_unit_to_read(&self) -> Option<PathBuf> {
+        self.the_next_unit_to_read_with_priority()
+            .map(|(root, _)| root)
+    }
+
+    /// The root and priority, ignoring the clock.
+    fn the_next_unit_to_read_with_priority(&self) -> Option<(PathBuf, ProgramReadPriority)> {
         // **The module interface units first, then the open documents.** A module is a *dependency* of the files that
         // import it: until `bits/std.cc` has been read as a translation unit, every header in its closure answers from
         // its raw summary, and an `import std;` file's completions are wrong for as long as that lasts. They are
@@ -1365,7 +1398,7 @@ impl<F: FileProvider + Clone> Session<F> {
             .collect();
         wanted.sort();
         if let Some(unit) = wanted.into_iter().next() {
-            return Some(unit);
+            return Some((unit, ProgramReadPriority::Module));
         }
 
         // **A focused document's program is read once, while the load settles.** After that, an edit rebuilds the
@@ -1387,7 +1420,7 @@ impl<F: FileProvider + Clone> Session<F> {
             .and_then(|focused| focused.clone());
         let mut open = self.documents.paths();
         open.sort();
-        if let Some(focused) = focused {
+        if let Some(focused) = focused.clone() {
             open.retain(|path| path != &focused);
             open.insert(0, focused);
         }
@@ -1405,8 +1438,13 @@ impl<F: FileProvider + Clone> Session<F> {
                     .summary(path)
                     .is_none_or(|summary| summary.modules.imports.is_empty())
         });
-        if open.is_some() {
-            return open;
+        if let Some(open) = open {
+            let priority = if focused.as_deref() == Some(open.as_path()) {
+                ProgramReadPriority::Focused
+            } else {
+                ProgramReadPriority::Background
+            };
+            return Some((open, priority));
         }
 
         // **Then the module interface units**, which are units of the project too and are nobody's open document — the
@@ -1418,7 +1456,10 @@ impl<F: FileProvider + Clone> Session<F> {
             .map(PathBuf::from)
             .collect();
         wanted.sort();
-        wanted.into_iter().next()
+        wanted
+            .into_iter()
+            .next()
+            .map(|root| (root, ProgramReadPriority::Module))
     }
 
     // **The next translation unit of the project nobody has read** — gone.

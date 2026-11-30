@@ -261,6 +261,17 @@ const MACRO_SLICE: usize = 1;
 /// read lock for 44 ms on the measured program — the cook and the parse come after it and hold no lock at all.
 const UNTIL_A_UNIT_MAY_BE_READ: std::time::Duration = std::time::Duration::from_secs(1);
 
+/// **How long a background tab waits before its whole program is read.**
+///
+/// A focused file is the one whose answers the next request needs, and one second after the typing stops is worth a
+/// program read. A file nobody is looking at is a completeness improvement, not a request path: measured before the
+/// focused-only policy, twenty tabs produced **nineteen whole-program reads in a twenty-second idle window**, each
+/// re-parsing the same headers. Ten seconds is longer than a pause between edits and shorter than "the reader has
+/// moved on", so a background program is read only when the session is genuinely quiet; every edit or focus change
+/// resets the clock.
+const UNTIL_A_BACKGROUND_PROGRAM_MAY_BE_READ: std::time::Duration =
+    std::time::Duration::from_secs(10);
+
 /// **How often a root's whole-program read is attempted before the session gives up on it.**
 ///
 /// Each attempt is a *gather* — the walk, the texts — and a read declines when the closure cannot be walked (a
