@@ -59,10 +59,10 @@ jobs:
     steps:
     - name: Checkout
       uses: actions/checkout@v4
-    - name: crate paths
-      run: python lint/crate_paths.py check
+    - name: the shortest path
+      run: python lint/short_paths.py check
     - name: the rules' own tests
-      run: python lint/test_crate_paths.py
+      run: python lint/test_short_paths.py
 
   test:
     runs-on: ubuntu-latest
@@ -73,3 +73,4 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
       - name: Run Tests
         run: cargo test --release --workspace --all-features
+

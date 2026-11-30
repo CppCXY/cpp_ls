@@ -1,13 +1,12 @@
 repos:
   - repo: local
     hooks:
-      - id: crate-paths
-        name: crate paths
-        description: reject long crate:: paths in code
-        entry: python lint/crate_paths.py check
+      - id: short-paths
+        name: short paths
+        description: reject long paths in code (`crate::`, `super::`, a crate name)
+        entry: python lint/short_paths.py check
         language: system
         types: [rust]
-        pass_filenames: false
       - id: fmt
         name: fmt
         description: run cargo fmt
@@ -42,3 +41,4 @@ repos:
     rev: master
     hooks:
       - id: typos
+
