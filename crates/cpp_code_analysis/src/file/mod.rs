@@ -19,6 +19,9 @@
 //! search path and a filesystem. What this provides is everything that is decidable from one file's text,
 //! which is deliberately the majority of what an editor needs on a keystroke.
 
+use cpp_parser::CppParser;
+use cpp_parser::ParserConfig;
+use cpp_parser::source_range;
 use cpp_parser::{CppSyntaxNode, CppSyntaxTree, SourceRange};
 
 use crate::{
@@ -133,8 +136,8 @@ impl FileAnalysis {
     ///
     /// For callers that have no tree yet. A caller that already parsed the file should use
     /// [`new`](Self::new), because parsing twice is the most expensive thing this layer can do.
-    pub fn parse(source: &str, config: cpp_parser::ParserConfig<'_>) -> Self {
-        let tree = cpp_parser::CppParser::parse(source, config);
+    pub fn parse(source: &str, config: ParserConfig<'_>) -> Self {
+        let tree = CppParser::parse(source, config);
         FileAnalysis::new(source, &tree)
     }
 
@@ -151,7 +154,7 @@ impl FileAnalysis {
 
     /// Expand the macros in a node's range.
     pub fn expand_node(&self, node: &CppSyntaxNode) -> Expansion {
-        self.expand_range(cpp_parser::source_range(node.text_range()))
+        self.expand_range(source_range(node.text_range()))
     }
 
     /// Expand one line, identified by an offset inside it.

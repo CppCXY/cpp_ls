@@ -11,6 +11,14 @@ use crate::DeclKind;
 use crate::FileView;
 use crate::ScopeTree;
 use crate::sema;
+use cpp_parser::CppNameExpr;
+use cpp_parser::CppParam;
+use cpp_parser::CppReturnStat;
+use cpp_parser::CppSyntaxNode;
+use cpp_parser::SourceRange;
+use cpp_parser::source_range;
+use cpp_parser::token_at;
+use cpp_parser::typed_ancestors;
 
 /// **The element type of the range a `for` head binds** — `for (auto x : v)` answers `int` for a `vector<int>`.
 ///
@@ -22,7 +30,7 @@ pub(crate) fn range_for_element_type(
     index: &ProjectIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
     named: &NamedDeclaration,
     depth: usize,
@@ -32,7 +40,7 @@ pub(crate) fn range_for_element_type(
     };
 
     let declared_at = binding.name_range.start_offset;
-    let loop_node = cpp_parser::token_at(root, declared_at)?
+    let loop_node = token_at(root, declared_at)?
         .parent_ancestors()
         .find(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::RangeForStat)?;
 
@@ -113,9 +121,9 @@ pub(crate) fn element_of_a_range_expression(
     index: &ProjectIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
-    expression: &cpp_parser::CppSyntaxNode,
+    expression: &CppSyntaxNode,
     depth: usize,
 ) -> Option<Known<(Type, PathBuf)>> {
     use cpp_parser::CppAstNode;
@@ -173,7 +181,7 @@ pub(crate) fn element_of_a_range_expression(
     // **A name only**: `end_of_the_written_name` is defined for the four name shapes, and asking it of a call or a
     // binary expression would place its cursor at the next token — whose declaration is not this expression's.
     if depth <= MAX_TYPE_DEPTH
-        && cpp_parser::CppNameExpr::cast(expression.clone()).is_some()
+        && CppNameExpr::cast(expression.clone()).is_some()
         && let Some(initializer) = the_initializer_a_name_binds(expression, scopes, root)
         && let Some(element) = element_of_a_range_expression(
             memo,
@@ -244,10 +252,10 @@ pub(crate) fn element_of_a_range_expression(
 /// initializer and takes the declaration the way the `auto` path does; a name that resolves to a parameter, to a
 /// declaration of another file, or to one with no initializer answers `None` — the fallback the caller has either way.
 fn the_initializer_a_name_binds(
-    expression: &cpp_parser::CppSyntaxNode,
+    expression: &CppSyntaxNode,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
-) -> Option<cpp_parser::CppSyntaxNode> {
+    root: &CppSyntaxNode,
+) -> Option<CppSyntaxNode> {
     let at = end_of_the_written_name(expression);
     let Known::Yes(binding) = sema::resolve::definition_at(scopes, root, at) else {
         return None;
@@ -283,7 +291,7 @@ pub(crate) fn the_element_a_lambda_parameter_receives(
     index: &ProjectIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
     binding: &Binding,
     written: &str,
@@ -297,7 +305,7 @@ pub(crate) fn the_element_a_lambda_parameter_receives(
 
     // **The lambda this name is a parameter of, and which parameter it is.** The element goes to the callable's first
     // argument; any other position is a shape this table does not answer (`sort`'s comparator takes two elements).
-    let token = cpp_parser::token_at(root, binding.name_range.start_offset)?;
+    let token = token_at(root, binding.name_range.start_offset)?;
     let lambda = token
         .parent_ancestors()
         .find_map(cpp_parser::CppLambdaExpr::cast)?;
@@ -410,9 +418,9 @@ pub(crate) fn a_narrowed_generic_parameter(
     index: &ProjectIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
-    object: &cpp_parser::CppSyntaxNode,
+    object: &CppSyntaxNode,
     depth: usize,
 ) -> Option<(Type, PathBuf)> {
     use cpp_parser::{CppAstNode, CppIfStat, CppLambdaExpr};
@@ -431,7 +439,7 @@ pub(crate) fn a_narrowed_generic_parameter(
         return None;
     }
     let parameter_name = binding.name.identifier_text()?.to_string();
-    let token = cpp_parser::token_at(root, binding.name_range.start_offset)?;
+    let token = token_at(root, binding.name_range.start_offset)?;
     let lambda = token.parent_ancestors().find_map(CppLambdaExpr::cast)?;
     let mut is_placeholder = false;
     for parameter in lambda.get_params()?.get_params() {
@@ -468,8 +476,8 @@ pub(crate) fn a_narrowed_generic_parameter(
         return None;
     }
 
-    let object_at = cpp_parser::source_range(object.text_range()).start_offset;
-    for condition in cpp_parser::typed_ancestors::<CppIfStat>(object) {
+    let object_at = source_range(object.text_range()).start_offset;
+    for condition in typed_ancestors::<CppIfStat>(object) {
         if !condition.is_constexpr() {
             continue;
         }
@@ -495,7 +503,7 @@ pub(crate) fn a_narrowed_generic_parameter(
             _ => continue,
         };
         let in_the_else = condition.get_else_branch().is_some_and(|else_branch| {
-            object_at > cpp_parser::source_range(else_branch.get_range()).start_offset
+            object_at > source_range(else_branch.get_range()).start_offset
         });
         if !in_the_else {
             return Some((parse_type_spelling(alternative.trim()), path.to_path_buf()));
@@ -562,7 +570,7 @@ fn the_alternatives_a_visit_hands(
     index: &ProjectIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
     lambda: &cpp_parser::CppLambdaExpr,
     depth: usize,
@@ -649,8 +657,8 @@ fn the_same_type_name(one: &str, other: &str) -> bool {
 /// The operator is a **token** between two nodes, so the two children are the operands — the same shape every
 /// `BinaryExpr` has.
 pub(crate) fn the_two_operands_of_a_pipe(
-    expression: &cpp_parser::CppSyntaxNode,
-) -> Option<(cpp_parser::CppSyntaxNode, cpp_parser::CppSyntaxNode)> {
+    expression: &CppSyntaxNode,
+) -> Option<(CppSyntaxNode, CppSyntaxNode)> {
     if CppSyntaxKind::from(expression.kind()) != CppSyntaxKind::BinaryExpr {
         return None;
     }
@@ -671,10 +679,10 @@ pub(crate) fn the_two_operands_of_a_pipe(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn adapted_element(
     element: &Known<(Type, PathBuf)>,
-    adaptor: &cpp_parser::CppSyntaxNode,
+    adaptor: &CppSyntaxNode,
     index: &ProjectIndex,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
 ) -> Known<(Type, PathBuf)> {
     use cpp_parser::CppAstNode;
@@ -757,19 +765,15 @@ fn the_member_a_lambdas_return_names(
     element: &Type,
     index: &ProjectIndex,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
 ) -> Option<String> {
     use cpp_parser::CppAstNode;
 
     let body = lambda.get_body()?;
-    let parameters: Vec<cpp_parser::CppParam> = lambda.get_params()?.get_params().collect();
+    let parameters: Vec<CppParam> = lambda.get_params()?.get_params().collect();
     let mut agreed: Option<String> = None;
-    for statement in body
-        .syntax()
-        .descendants()
-        .filter_map(cpp_parser::CppReturnStat::cast)
-    {
+    for statement in body.syntax().descendants().filter_map(CppReturnStat::cast) {
         // **A nested lambda's return is its own** — the same rule the syntax-only deduction states.
         if statement
             .syntax()
@@ -781,7 +785,7 @@ fn the_member_a_lambdas_return_names(
         }
         let expression = statement.get_expr()?;
         let access = sema::resolve::member_access_of(expression.syntax())?;
-        let object = cpp_parser::CppNameExpr::cast(access.object)?.get_name_text()?;
+        let object = CppNameExpr::cast(access.object)?.get_name_text()?;
         let parameter = parameters
             .iter()
             .find(|parameter| parameter.get_name_text().as_deref() == Some(object.as_str()))?;
@@ -852,9 +856,9 @@ pub(crate) fn element_of_an_iterator_expression(
     index: &ProjectIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
-    expression: &cpp_parser::CppSyntaxNode,
+    expression: &CppSyntaxNode,
     depth: usize,
 ) -> Option<Known<(Type, PathBuf)>> {
     // `v.begin()` / `v.end()` — a member call whose object is the range.
@@ -896,9 +900,7 @@ pub(crate) fn element_of_an_iterator_expression(
 }
 
 /// **The callee of a call expression**, when the expression is one.
-pub(crate) fn a_call_to_a_function(
-    expression: &cpp_parser::CppSyntaxNode,
-) -> Option<cpp_parser::CppSyntaxNode> {
+pub(crate) fn a_call_to_a_function(expression: &CppSyntaxNode) -> Option<CppSyntaxNode> {
     if CppSyntaxKind::from(expression.kind()) != CppSyntaxKind::CallExpr {
         return None;
     }
@@ -997,7 +999,7 @@ pub(crate) fn initializer_type(
     index: &ProjectIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
     named: &NamedDeclaration,
     depth: usize,
@@ -1038,9 +1040,9 @@ pub(crate) fn initializer_type(
 /// `None` for the type-id form (`typeof(struct point)`), which the syntax reader already resolves, and for every
 /// declaration that has no `typeof` at all.
 pub(crate) fn a_typeof_payload(
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     named: &NamedDeclaration,
-) -> Option<cpp_parser::CppSyntaxNode> {
+) -> Option<CppSyntaxNode> {
     let NamedDeclaration::Here(binding) = named else {
         return None;
     };
@@ -1081,9 +1083,7 @@ pub(crate) fn a_typeof_payload(
 ///
 /// The shape whose type has no spelling, which the query path keys by the declarator's name. See the note on
 /// `NamedDeclaration::type_of`.
-pub(crate) fn an_unnamed_class_body(
-    specifiers: &cpp_parser::CppSyntaxNode,
-) -> Option<cpp_parser::CppSyntaxNode> {
+pub(crate) fn an_unnamed_class_body(specifiers: &CppSyntaxNode) -> Option<CppSyntaxNode> {
     let body = specifiers.children().find(|child| {
         matches!(
             CppSyntaxKind::from(child.kind()),
@@ -1096,9 +1096,9 @@ pub(crate) fn an_unnamed_class_body(
     (!tag).then_some(body)
 }
 pub(crate) fn deduction_inputs(
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     named: &NamedDeclaration,
-) -> Option<(String, cpp_parser::CppSyntaxNode)> {
+) -> Option<(String, CppSyntaxNode)> {
     let NamedDeclaration::Here(binding) = named else {
         return None;
     };
@@ -1109,9 +1109,8 @@ pub(crate) fn deduction_inputs(
     // among the outermost node's children found none and answered "this declaration has no initializer" — which is what
     // made class template argument deduction unreachable. Measured: `techniques::Box box(7)` typed as
     // `techniques::Box`.
-    let is_an_initializer = |node: &cpp_parser::CppSyntaxNode| {
-        CppSyntaxKind::from(node.kind()) == CppSyntaxKind::Initializer
-    };
+    let is_an_initializer =
+        |node: &CppSyntaxNode| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::Initializer;
     let declarator = if declarator.children().any(|child| is_an_initializer(&child)) {
         declarator
     } else {
@@ -1177,11 +1176,11 @@ pub(crate) fn deduction_inputs(
 /// A binding records a range, and the node it names can be several levels down; walking from the root along the
 /// child that contains the offset costs the depth of the tree rather than a search of it.
 pub(crate) fn node_covering(
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     offset: usize,
-    range: cpp_parser::SourceRange,
-) -> Option<cpp_parser::CppSyntaxNode> {
-    let matches = |node: &cpp_parser::CppSyntaxNode| {
+    range: SourceRange,
+) -> Option<CppSyntaxNode> {
+    let matches = |node: &CppSyntaxNode| {
         usize::from(node.text_range().start()) == range.start_offset
             && usize::from(node.text_range().end()) == range.end_offset()
     };
@@ -1425,9 +1424,9 @@ pub(crate) fn structured_binding_type(
     index: &ProjectIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
-    expression: &cpp_parser::CppSyntaxNode,
+    expression: &CppSyntaxNode,
     depth: usize,
 ) -> Option<Known<(Type, PathBuf)>> {
     // **The declaration the name resolves to**, and then the pattern it was declared in.
@@ -1440,7 +1439,7 @@ pub(crate) fn structured_binding_type(
     }
 
     let declared_at = binding.name_range.start_offset;
-    let pattern = cpp_parser::token_at(root, declared_at)?
+    let pattern = token_at(root, declared_at)?
         .parent_ancestors()
         .find(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::StructuredBinding)?;
 
@@ -1452,7 +1451,7 @@ pub(crate) fn structured_binding_type(
         if CppSyntaxKind::from(child.kind()) != CppSyntaxKind::NameExpr {
             continue;
         }
-        let range = cpp_parser::source_range(child.text_range());
+        let range = source_range(child.text_range());
         if range.start_offset == declared_at {
             position = Some(seen);
             break;
@@ -1536,7 +1535,7 @@ pub(crate) fn structured_binding_type(
 /// The two halves of `for ( declaration : range )` are on either side of one token, which is why the question is asked
 /// of the token rather than of the tree shape: the declaration may be a child of the loop or nested inside a
 /// `Declaration`, and the body is simply everything after the colon.
-pub(crate) fn is_in_the_head_of(loop_node: &cpp_parser::CppSyntaxNode, offset: usize) -> bool {
+pub(crate) fn is_in_the_head_of(loop_node: &CppSyntaxNode, offset: usize) -> bool {
     use cpp_parser::{CppSyntaxElement, CppTokenKind};
 
     let mut colon = None;
@@ -1557,9 +1556,7 @@ pub(crate) fn is_in_the_head_of(loop_node: &cpp_parser::CppSyntaxNode, offset: u
 }
 
 /// The expression after the `:` of the range-based `for` this pattern is a binding of.
-pub(crate) fn range_expression_of_the_pattern(
-    binding: &cpp_parser::CppSyntaxNode,
-) -> Option<cpp_parser::CppSyntaxNode> {
+pub(crate) fn range_expression_of_the_pattern(binding: &CppSyntaxNode) -> Option<CppSyntaxNode> {
     use cpp_parser::CppTokenKind;
 
     let loop_node = binding
@@ -1591,12 +1588,10 @@ pub(crate) fn range_expression_of_the_pattern(
 /// the declaration and found no `=` there, so every structured binding over a `pair` answered nothing and the name rule below
 /// then made up a spelling (`int()` for both names). The declarator is asked first and the declaration is the fallback for a
 /// tree that writes the initializer one level up.
-pub(crate) fn initializer_of_the_pattern(
-    pattern: &cpp_parser::CppSyntaxNode,
-) -> Option<cpp_parser::CppSyntaxNode> {
+pub(crate) fn initializer_of_the_pattern(pattern: &CppSyntaxNode) -> Option<CppSyntaxNode> {
     use cpp_parser::CppTokenKind;
 
-    let holders: Vec<cpp_parser::CppSyntaxNode> = pattern
+    let holders: Vec<CppSyntaxNode> = pattern
         .ancestors()
         .take_while(|node| {
             !matches!(
@@ -1873,7 +1868,7 @@ pub(crate) fn written_parameters(list: &str) -> Vec<String> {
 /// a node's range covers its trailing trivia (`NameExpr` for `w` in `int w = 1;` ends after the space), so the end
 /// offset lands *past* the name and the lookup answers `UnparsableName` — every plain name in the file losing its
 /// type at once.
-pub(crate) fn end_of_the_written_name(expression: &cpp_parser::CppSyntaxNode) -> usize {
+pub(crate) fn end_of_the_written_name(expression: &CppSyntaxNode) -> usize {
     // **Not the last identifier in the text — the last identifier of the *name*.** The difference is the whole of
     // how a template-id is called: `_Convert_size<size_type>(n)` holds two identifiers, and the later of them is
     // the template **argument**. Taking it asked the scope for `size_type` — an alias, not a function — and the

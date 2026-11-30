@@ -36,7 +36,18 @@
 //! the file that holds the body once — the same parse a hover would do — and then asks `definitions` per call.
 
 use crate::handlers;
+use cpp_code_analysis::BindingKind;
+use cpp_code_analysis::DeclFact;
+use cpp_code_analysis::DeclKind;
+use cpp_code_analysis::FileView;
+use cpp_code_analysis::VfsFile;
+use cpp_code_analysis::file;
+use cpp_code_analysis::sema;
 use cpp_code_analysis::{FileProvider, Known, Session};
+use cpp_parser::CppSyntaxKind;
+use cpp_parser::CppSyntaxNode;
+use cpp_parser::MacroEnvironment;
+use cpp_parser::SourceRange;
 use lsp_types::{
     CallHierarchyIncomingCall, CallHierarchyIncomingCallsParams, CallHierarchyItem,
     CallHierarchyOutgoingCall, CallHierarchyOutgoingCallsParams, CallHierarchyPrepareParams,
@@ -119,19 +130,18 @@ pub async fn on_outgoing_calls(
 /// is what a client draws differently; `detail` carries the signature, which is what the hover would show.
 pub fn item_at<F: FileProvider + Clone>(
     session: &Session<F>,
-    view: &cpp_code_analysis::FileView,
+    view: &FileView,
     offset: usize,
 ) -> Option<CallHierarchyItem> {
-    let Known::Yes(defined) = session.definitions(
-        view,
-        cpp_code_analysis::file::coordinates::ReadingOffset::new(offset),
-    ) else {
+    let Known::Yes(defined) =
+        session.definitions(view, file::coordinates::ReadingOffset::new(offset))
+    else {
         return None;
     };
     let definition = defined
         .found
         .iter()
-        .find(|definition| definition.fact.kind == cpp_code_analysis::DeclKind::Function)?;
+        .find(|definition| definition.fact.kind == DeclKind::Function)?;
     item_of(session, &definition.file, &definition.fact)
 }
 
@@ -139,7 +149,7 @@ pub fn item_at<F: FileProvider + Clone>(
 fn item_of<F: FileProvider + Clone>(
     session: &Session<F>,
     file: &std::path::Path,
-    fact: &cpp_code_analysis::DeclFact,
+    fact: &DeclFact,
 ) -> Option<CallHierarchyItem> {
     let uri = path_to_uri(file)?;
     let held = session.files().held(file)?;
@@ -179,7 +189,7 @@ fn item_of<F: FileProvider + Clone>(
 /// (the innermost function fact whose range contains it).
 pub fn incoming_calls_of<F: FileProvider + Clone>(
     session: &Session<F>,
-    view: &cpp_code_analysis::FileView,
+    view: &FileView,
     offset: usize,
     name: &str,
 ) -> Vec<CallHierarchyIncomingCall> {
@@ -187,13 +197,13 @@ pub fn incoming_calls_of<F: FileProvider + Clone>(
     let references = handlers::references::name_level_offsets(
         session,
         view,
-        cpp_code_analysis::file::coordinates::ReadingOffset::new(offset),
+        file::coordinates::ReadingOffset::new(offset),
         false,
     );
 
     // **One parse per file**, kept for both questions about it: is this reference a *declaration* (the defining file's
     // own fact is not in the reference list's `aimed` set, so it arrives here as a reference), and which function is it in.
-    let mut parsed: HashMap<PathBuf, Option<cpp_code_analysis::FileView>> = HashMap::new();
+    let mut parsed: HashMap<PathBuf, Option<FileView>> = HashMap::new();
     let mut callers: Vec<(CallHierarchyItem, Vec<Range>)> = Vec::new();
     for (file, range) in references {
         let Some(held) = session.files().held(&file) else {
@@ -201,12 +211,7 @@ pub fn incoming_calls_of<F: FileProvider + Clone>(
         };
         let parsed_view = parsed
             .entry(file.clone())
-            .or_insert_with(|| {
-                Some(cpp_code_analysis::FileView::parse_with(
-                    held,
-                    &cpp_parser::MacroEnvironment::default(),
-                ))
-            })
+            .or_insert_with(|| Some(FileView::parse_with(held, &MacroEnvironment::default())))
             .as_ref();
         let Some(parsed_view) = parsed_view else {
             continue;
@@ -249,24 +254,22 @@ pub fn incoming_calls_of<F: FileProvider + Clone>(
 /// A definition arrives in the reference list: the list excludes the declarations *visible from the asking file*, and a
 /// `.cpp` that defines a header's function is not visible from the header. Its name is followed by `(` too, so the
 /// lexical test cannot tell them apart — the file's own facts can.
-fn is_a_declaration(view: &cpp_code_analysis::FileView, range: cpp_parser::SourceRange) -> bool {
-    let Known::Yes(defined) = cpp_code_analysis::sema::resolve::definitions_at(
-        &view.scopes,
-        &view.root,
-        range.start_offset,
-    ) else {
+fn is_a_declaration(view: &FileView, range: SourceRange) -> bool {
+    let Known::Yes(defined) =
+        sema::resolve::definitions_at(&view.scopes, &view.root, range.start_offset)
+    else {
         return false;
     };
     defined.iter().any(|binding| {
         binding.name_range.start_offset == range.start_offset
             && matches!(
                 binding.kind,
-                cpp_code_analysis::BindingKind::Function
-                    | cpp_code_analysis::BindingKind::Constructor
-                    | cpp_code_analysis::BindingKind::Destructor
-                    | cpp_code_analysis::BindingKind::ConversionFunction
-                    | cpp_code_analysis::BindingKind::OperatorFunction
-                    | cpp_code_analysis::BindingKind::LiteralOperator
+                BindingKind::Function
+                    | BindingKind::Constructor
+                    | BindingKind::Destructor
+                    | BindingKind::ConversionFunction
+                    | BindingKind::OperatorFunction
+                    | BindingKind::LiteralOperator
             )
     })
 }
@@ -275,7 +278,7 @@ fn is_a_declaration(view: &cpp_code_analysis::FileView, range: cpp_parser::Sourc
 /// A lexical test on the file's text, and the honest one: the analysis resolves *names*, and whether a name is called
 /// is the one thing the tree records more finely than a fact does (a `CallExpr`'s callee against a bare use). The
 /// alternative — parsing every calling file — is what this feature does not need.
-fn is_a_call(text: &str, range: cpp_parser::SourceRange) -> bool {
+fn is_a_call(text: &str, range: SourceRange) -> bool {
     let Some(rest) = text.get(range.end_offset()..) else {
         return false;
     };
@@ -289,7 +292,7 @@ fn is_a_call(text: &str, range: cpp_parser::SourceRange) -> bool {
 /// the innermost declaration whose `CompoundStat` child contains the offset.
 fn the_caller_of<F: FileProvider + Clone>(
     session: &Session<F>,
-    view: &cpp_code_analysis::FileView,
+    view: &FileView,
     file: &std::path::Path,
     offset: usize,
 ) -> Option<CallHierarchyItem> {
@@ -316,8 +319,8 @@ fn the_caller_of<F: FileProvider + Clone>(
     while let Some(node) = current {
         let body = node.children().find(|child| {
             matches!(
-                cpp_parser::CppSyntaxKind::from(child.kind()),
-                cpp_parser::CppSyntaxKind::CompoundStat
+                CppSyntaxKind::from(child.kind()),
+                CppSyntaxKind::CompoundStat
             )
         });
         // **The body has to contain the offset.** A definition's own name is inside the declaration that has a body —
@@ -332,25 +335,19 @@ fn the_caller_of<F: FileProvider + Clone>(
             // `Declarator`, the same rule `qualified_declarations` uses.
             let declarator = node.children().find(|child| {
                 matches!(
-                    cpp_parser::CppSyntaxKind::from(child.kind()),
-                    cpp_parser::CppSyntaxKind::InitDeclarator
+                    CppSyntaxKind::from(child.kind()),
+                    CppSyntaxKind::InitDeclarator
                 )
             });
             let name_node = declarator.as_ref().and_then(|declarator| {
                 let outer = declarator
                     .children()
                     .find(|child| {
-                        matches!(
-                            cpp_parser::CppSyntaxKind::from(child.kind()),
-                            cpp_parser::CppSyntaxKind::Declarator
-                        )
+                        matches!(CppSyntaxKind::from(child.kind()), CppSyntaxKind::Declarator)
                     })
                     .unwrap_or_else(|| declarator.clone());
                 outer.children().find(|child| {
-                    matches!(
-                        cpp_parser::CppSyntaxKind::from(child.kind()),
-                        cpp_parser::CppSyntaxKind::NameExpr
-                    )
+                    matches!(CppSyntaxKind::from(child.kind()), CppSyntaxKind::NameExpr)
                 })
             })?;
             let name = name_node.text().to_string().trim().to_string();
@@ -390,7 +387,7 @@ fn the_caller_of<F: FileProvider + Clone>(
     None
 }
 /// A byte range in a file, as a protocol range.
-fn span(held: &cpp_code_analysis::VfsFile, start: usize, end: usize) -> Option<Range> {
+fn span(held: &VfsFile, start: usize, end: usize) -> Option<Range> {
     Some(Range::new(
         position_in_file(held, start)?,
         position_in_file(held, end)?,
@@ -403,33 +400,30 @@ fn span(held: &cpp_code_analysis::VfsFile, start: usize, end: usize) -> Option<R
 /// features use — so a call this answers is a call Go to Definition can follow.
 pub fn outgoing_calls_of<F: FileProvider + Clone>(
     session: &Session<F>,
-    view: &cpp_code_analysis::FileView,
+    view: &FileView,
     offset: usize,
 ) -> Vec<CallHierarchyOutgoingCall> {
     let Some(body) = the_body_of(view, offset) else {
         return Vec::new();
     };
     let mut calls: Vec<(CallHierarchyItem, Vec<Range>)> = Vec::new();
-    for call in body.descendants().filter(|node| {
-        matches!(
-            cpp_parser::CppSyntaxKind::from(node.kind()),
-            cpp_parser::CppSyntaxKind::CallExpr
-        )
-    }) {
+    for call in body
+        .descendants()
+        .filter(|node| matches!(CppSyntaxKind::from(node.kind()), CppSyntaxKind::CallExpr))
+    {
         let Some(callee) = call.children().next() else {
             continue;
         };
         let at = usize::from(callee.text_range().end()).saturating_sub(1);
-        let Known::Yes(defined) = session.definitions(
-            view,
-            cpp_code_analysis::file::coordinates::ReadingOffset::new(at),
-        ) else {
+        let Known::Yes(defined) =
+            session.definitions(view, file::coordinates::ReadingOffset::new(at))
+        else {
             continue;
         };
         let Some(definition) = defined
             .found
             .iter()
-            .find(|definition| definition.fact.kind == cpp_code_analysis::DeclKind::Function)
+            .find(|definition| definition.fact.kind == DeclKind::Function)
         else {
             continue;
         };
@@ -470,15 +464,12 @@ pub fn outgoing_calls_of<F: FileProvider + Clone>(
 /// **Up, then sideways**: a declaration's name is in its declarator and the body is the declaration's *sibling* child,
 /// so the walk goes down to the innermost node holding the offset, then up to the declaration, and takes the
 /// `CompoundStat` from there — a walk *down* through children never meets the body.
-fn the_body_of(
-    view: &cpp_code_analysis::FileView,
-    offset: usize,
-) -> Option<cpp_parser::CppSyntaxNode> {
-    let body_of = |node: &cpp_parser::CppSyntaxNode| {
+fn the_body_of(view: &FileView, offset: usize) -> Option<CppSyntaxNode> {
+    let body_of = |node: &CppSyntaxNode| {
         node.children().find(|child| {
             matches!(
-                cpp_parser::CppSyntaxKind::from(child.kind()),
-                cpp_parser::CppSyntaxKind::CompoundStat
+                CppSyntaxKind::from(child.kind()),
+                CppSyntaxKind::CompoundStat
             )
         })
     };

@@ -13,6 +13,8 @@
 //! cargo test --release -p cpp_code_analysis --test suite allocator_probe -- --nocapture
 //! ```
 
+use cpp_code_analysis::Known;
+use cpp_code_analysis::file;
 use cpp_code_analysis::{
     CompilerConfig, MemoryFiles, OpenDocuments, Session, SessionFiles, WatchFilter,
 };
@@ -39,12 +41,12 @@ fn asked(source: &str, needle: &str, skip: usize) -> String {
     let view = session.view("/p/a.cpp").expect("cooked");
     let at = source.find(needle).expect("the fixture writes it") + skip;
     let reading = view
-        .reading_offset_of(cpp_code_analysis::file::coordinates::FileOffset::new(at))
+        .reading_offset_of(file::coordinates::FileOffset::new(at))
         .expect("in the file");
     match session.type_at(&view, reading) {
-        cpp_code_analysis::Known::Yes(found) => format!("{} [{}]", found.type_of, found.expression),
-        cpp_code_analysis::Known::No => "no".to_string(),
-        cpp_code_analysis::Known::Unknown(reason) => format!("unknown({reason:?})"),
+        Known::Yes(found) => format!("{} [{}]", found.type_of, found.expression),
+        Known::No => "no".to_string(),
+        Known::Unknown(reason) => format!("unknown({reason:?})"),
     }
 }
 

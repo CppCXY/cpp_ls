@@ -10,6 +10,9 @@
 //! ```
 //!
 
+use cpp_formatter::format_file;
+use cpp_formatter::format_named;
+use cpp_formatter::output;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -89,12 +92,9 @@ fn main() {
             .as_deref()
             .and_then(|path| path.file_stem())
             .and_then(|stem| stem.to_str());
-        let formatted = cpp_formatter::format_named(&source, stem, &style);
+        let formatted = format_named(&source, stem, &style);
         if replacements_xml {
-            print!(
-                "{}",
-                cpp_formatter::output::replacements_xml(&source, &formatted, None)
-            );
+            print!("{}", output::replacements_xml(&source, &formatted, None));
         } else {
             print!("{formatted}");
         }
@@ -116,11 +116,11 @@ fn main() {
             failed = true;
             continue;
         };
-        let formatted = cpp_formatter::format_file(Path::new(file), &source, &style);
+        let formatted = format_file(Path::new(file), &source, &style);
         if replacements_xml {
             print!(
                 "{}",
-                cpp_formatter::output::replacements_xml(&source, &formatted, Some(Path::new(file)))
+                output::replacements_xml(&source, &formatted, Some(Path::new(file)))
             );
             continue;
         }

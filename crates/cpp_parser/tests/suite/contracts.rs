@@ -13,9 +13,12 @@
 //!
 //! No compiler here has contracts (GCC's is experimental and behind `-fcontracts`), so these pin the *syntax*.
 
+use cpp_parser::CppDeclaration;
+use cpp_parser::CppSyntaxNode;
+use cpp_parser::features;
 use cpp_parser::{CppParser, CppSyntaxKind, ParserConfig, features::LanguageConfig};
 
-fn parsed(source: &str) -> cpp_parser::CppSyntaxNode {
+fn parsed(source: &str) -> CppSyntaxNode {
     let tree = CppParser::parse(source, ParserConfig::default());
     assert_eq!(
         tree.get_errors(),
@@ -29,9 +32,9 @@ fn parsed(source: &str) -> cpp_parser::CppSyntaxNode {
 }
 
 /// **C++23, the default** — `contract_assert` is an ordinary identifier there.
-fn parsed_as_cpp23(source: &str) -> cpp_parser::CppSyntaxNode {
+fn parsed_as_cpp23(source: &str) -> CppSyntaxNode {
     let config = ParserConfig::default()
-        .with_language(LanguageConfig::new().with_standard(cpp_parser::features::Standard::Cpp23));
+        .with_language(LanguageConfig::new().with_standard(features::Standard::Cpp23));
     let tree = CppParser::parse(source, config);
     assert_eq!(
         tree.get_errors(),
@@ -43,7 +46,7 @@ fn parsed_as_cpp23(source: &str) -> cpp_parser::CppSyntaxNode {
 }
 
 /// **C++26**, where `contract_assert` is a keyword.
-fn parsed_as_cpp26(source: &str) -> cpp_parser::CppSyntaxNode {
+fn parsed_as_cpp26(source: &str) -> CppSyntaxNode {
     let tree = CppParser::parse(
         source,
         ParserConfig::default().with_language(LanguageConfig::cpp26()),
@@ -64,7 +67,7 @@ fn count(source: &str, kind: CppSyntaxKind) -> usize {
         .count()
 }
 
-fn count_in(root: &cpp_parser::CppSyntaxNode, kind: CppSyntaxKind) -> usize {
+fn count_in(root: &CppSyntaxNode, kind: CppSyntaxKind) -> usize {
     root.descendants()
         .filter(|node| CppSyntaxKind::from(node.kind()) == kind)
         .count()
@@ -143,7 +146,7 @@ int contract_assert_function();
         .descendants()
         .filter_map(|node| {
             use cpp_parser::CppAstNode as _;
-            cpp_parser::CppDeclaration::cast(node)
+            CppDeclaration::cast(node)
         })
         .filter_map(|declaration| declaration.get_name_text())
         .collect();

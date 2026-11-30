@@ -29,7 +29,15 @@
 //! blinks empty between a keystroke and the next drain.
 
 use crate::util;
+use cpp_code_analysis::DeclFact;
+use cpp_code_analysis::file;
 use cpp_code_analysis::{FileView, OutlineSymbol};
+use cpp_parser::CppSyntaxKind;
+use cpp_parser::CppSyntaxNode;
+use cpp_parser::CppTokenKind;
+use cpp_parser::LineIndex;
+use cpp_parser::SourceRange;
+use cpp_parser::is_trivia;
 use lsp_types::{
     ClientCapabilities, DocumentSymbol, DocumentSymbolParams, DocumentSymbolResponse, OneOf,
     Position, Range, ServerCapabilities,
@@ -157,10 +165,7 @@ fn document_symbol(view: &FileView, symbol: &OutlineSymbol) -> DocumentSymbol {
 ///
 /// The declaration is used only when it holds **exactly one** declarator. With two, `int a, b;`, the whole
 /// declaration is the wrong answer for either name and the fact's declarator is the best available one.
-fn declaration_range(
-    view: &FileView,
-    fact: &cpp_code_analysis::DeclFact,
-) -> cpp_parser::SourceRange {
+fn declaration_range(view: &FileView, fact: &DeclFact) -> SourceRange {
     let at = fact.name_range.start_offset;
 
     // **The fact's offset is the file's and the tree's are the rendering's**, so one has to be moved before they can
@@ -185,7 +190,7 @@ fn declaration_range(
     // answered `"oid last_one() {…"`. So the offset is converted first, and a fact that cannot be converted keeps
     // its own range rather than being searched for at an offset that means something else.
     let Some(at) = view
-        .reading_offset_of(cpp_code_analysis::file::coordinates::FileOffset::new(at))
+        .reading_offset_of(file::coordinates::FileOffset::new(at))
         .map(|offset| offset.get())
     else {
         return fact.range;
@@ -194,9 +199,10 @@ fn declaration_range(
     let Some(name_node) = innermost_holding(&view.root, at) else {
         return fact.range;
     };
-    let Some(declaration) = name_node.ancestors().find(|node| {
-        cpp_parser::CppSyntaxKind::from(node.kind()) == cpp_parser::CppSyntaxKind::Declaration
-    }) else {
+    let Some(declaration) = name_node
+        .ancestors()
+        .find(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::Declaration)
+    else {
         return fact.range;
     };
 
@@ -204,8 +210,8 @@ fn declaration_range(
         .children()
         .filter(|inner| {
             matches!(
-                cpp_parser::CppSyntaxKind::from(inner.kind()),
-                cpp_parser::CppSyntaxKind::InitDeclarator | cpp_parser::CppSyntaxKind::Declarator
+                CppSyntaxKind::from(inner.kind()),
+                CppSyntaxKind::InitDeclarator | CppSyntaxKind::Declarator
             )
         })
         .count();
@@ -239,7 +245,7 @@ fn declaration_range(
     let significant_end = declaration
         .descendants_with_tokens()
         .filter_map(|element| element.into_token())
-        .filter(|token| !cpp_parser::is_trivia(cpp_parser::CppTokenKind::from(token.kind())))
+        .filter(|token| !is_trivia(CppTokenKind::from(token.kind())))
         .map(|token| usize::from(token.text_range().end()))
         .collect::<Vec<_>>()
         .into_iter()
@@ -250,7 +256,7 @@ fn declaration_range(
         end = significant_end;
     }
 
-    let range = cpp_parser::SourceRange::new(start, end.saturating_sub(start));
+    let range = SourceRange::new(start, end.saturating_sub(start));
 
     // **Back into the file's coordinates**, because everything above this line walked the tree.
     //
@@ -305,12 +311,12 @@ fn declaration_range(
 /// The predicate is "the first child is a `TemplateDecl`" rather than "the node starts with `template`": a head
 /// written inside a conditional is still one node, and asking the tree about its own children is asking about the
 /// thing that is there rather than about the bytes.
-fn declaration_start(declaration: &cpp_parser::CppSyntaxNode) -> usize {
+fn declaration_start(declaration: &CppSyntaxNode) -> usize {
     let mut children = declaration.children();
     let Some(first) = children.next() else {
         return usize::from(declaration.text_range().start());
     };
-    if cpp_parser::CppSyntaxKind::from(first.kind()) != cpp_parser::CppSyntaxKind::TemplateDecl {
+    if CppSyntaxKind::from(first.kind()) != CppSyntaxKind::TemplateDecl {
         return usize::from(declaration.text_range().start());
     }
 
@@ -323,10 +329,7 @@ fn declaration_start(declaration: &cpp_parser::CppSyntaxNode) -> usize {
 }
 
 /// **The deepest node containing `offset`** — the node the offset names rather than any of its ancestors.
-fn innermost_holding(
-    root: &cpp_parser::CppSyntaxNode,
-    offset: usize,
-) -> Option<cpp_parser::CppSyntaxNode> {
+fn innermost_holding(root: &CppSyntaxNode, offset: usize) -> Option<CppSyntaxNode> {
     let mut node = root.clone();
     while let Some(next) = node.children().find(|child| {
         let range = child.text_range();
@@ -352,7 +355,7 @@ fn innermost_holding(
 /// [`FileView::written_lines`] paired with [`FileView::written_text`] is the file's own index and text, and they are
 /// the same pair `position_at_offset` uses once it has crossed the seam. When the view is of the file itself —
 /// `written` is `None` — this is that same call.
-fn range_in_file(view: &FileView, range: cpp_parser::SourceRange) -> Option<Range> {
+fn range_in_file(view: &FileView, range: SourceRange) -> Option<Range> {
     let text = view.written_text().unwrap_or(&view.source);
     let lines = view.written_lines();
     Some(Range::new(
@@ -366,7 +369,7 @@ fn range_in_file(view: &FileView, range: cpp_parser::SourceRange) -> Option<Rang
 /// These three lines are `crate::util::position_in`'s body. It is private because every other handler reaches it
 /// through a seam that first takes a *reading* offset, and this is the one caller whose offsets are already the
 /// file's — see [`range_in_file`].
-fn file_position(text: &str, lines: &cpp_parser::LineIndex, offset: usize) -> Option<Position> {
+fn file_position(text: &str, lines: &LineIndex, offset: usize) -> Option<Position> {
     let (line, column) = lines.position_of(offset, text)?;
     let body = util::line_body(text, lines, line)?;
     Some(Position::new(line as u32, util::utf16_column(body, column)))
@@ -383,6 +386,12 @@ impl RegisterCapabilities for DocumentSymbolCapabilities {
 #[cfg(test)]
 mod a_rendering_is_not_the_file {
     use super::*;
+    use cpp_code_analysis::CompilerConfig;
+    use cpp_code_analysis::MemoryFiles;
+    use cpp_code_analysis::OpenDocuments;
+    use cpp_code_analysis::Session;
+    use cpp_code_analysis::SessionFiles;
+    use cpp_code_analysis::WatchFilter;
 
     /// **The file is twelve lines and its rendering is one**, so an unmapped offset lands on the wrong line.
     ///
@@ -405,19 +414,16 @@ void last_one() {
 }
 ";
         // **Two files**, the shape a real project has: the macro is defined in a header and invoked here.
-        let files = cpp_code_analysis::MemoryFiles::new()
-            .with_file("/p/a.cpp", text)
-            .with_file(
-                "/p/h.h",
-                "#define BEFORE int a; int b; int c; int d; int e;\n",
-            );
-        let providers =
-            cpp_code_analysis::SessionFiles::new(cpp_code_analysis::OpenDocuments::new(), files);
-        let mut session = cpp_code_analysis::Session::with_config(
+        let files = MemoryFiles::new().with_file("/p/a.cpp", text).with_file(
+            "/p/h.h",
+            "#define BEFORE int a; int b; int c; int d; int e;\n",
+        );
+        let providers = SessionFiles::new(OpenDocuments::new(), files);
+        let mut session = Session::with_config(
             "/p",
             providers,
-            cpp_code_analysis::WatchFilter::new("/p"),
-            cpp_code_analysis::CompilerConfig::default(),
+            WatchFilter::new("/p"),
+            CompilerConfig::default(),
         );
         let path = std::path::PathBuf::from("/p/a.cpp");
         session.load(&path);
@@ -460,6 +466,7 @@ void last_one() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cpp_parser::LineIndex;
 
     /// **The two ranges, on the shapes that used to get them wrong.**
     ///
@@ -923,7 +930,7 @@ public:
             "the fixture's offset arithmetic must be right before anything else is asserted"
         );
 
-        let lines = cpp_parser::LineIndex::parse(text);
+        let lines = LineIndex::parse(text);
         let placed =
             file_position(text, &lines, start_of_line_4).expect("the offset is in the text");
 

@@ -13,6 +13,7 @@
 //! row stays on the `{` line unless starting it there costs at least two rows.
 
 use cpp_formatter::config::Style;
+use cpp_formatter::format_file;
 
 fn style() -> Style {
     let mut style = Style::preset("LLVM").expect("LLVM is a preset");
@@ -23,12 +24,12 @@ fn style() -> Style {
 
 fn check(input: &str, expected: &str) {
     let path = std::path::Path::new("snippet.cpp");
-    let actual = cpp_formatter::format_file(path, input, &style());
+    let actual = format_file(path, input, &style());
     assert_eq!(
         actual, expected,
         "formatting drifted\ninput:\n{input}\nexpected:\n{expected}\nactual:\n{actual}"
     );
-    let again = cpp_formatter::format_file(path, expected, &style());
+    let again = format_file(path, expected, &style());
     assert_eq!(again, expected, "the expected text is not a fixed point");
 }
 
@@ -81,5 +82,5 @@ fn a_braced_argument_is_not_a_table() {
     let llvm = Style::preset("LLVM").expect("LLVM is a preset");
     let path = std::path::Path::new("snippet.cpp");
     let input = "void f() {\n  frames.push_back(frame{nullptr, nullptr, slot, elements.size(),\n                         ordered_state(dest_member, false)});\n  std::vector<int> v{111, 2222, 33, 44444, 5,  666, 7777, 88,\n                     999, 10,   11, 12,    13, 14,  15};\n}\n";
-    assert_eq!(cpp_formatter::format_file(path, input, &llvm), input);
+    assert_eq!(format_file(path, input, &llvm), input);
 }

@@ -6,9 +6,13 @@
 //! can resolve. Each of those has to produce no hint rather than a plausible-looking wrong one: a hint is printed
 //! in the middle of the user's code, where nothing tells them it was a guess.
 
+use cpp_code_analysis::Known;
+use cpp_code_analysis::TypeHintKind;
+use cpp_code_analysis::file;
 use cpp_code_analysis::{
     CompilerConfig, MemoryFiles, OpenDocuments, Session, SessionFiles, WatchFilter,
 };
+use cpp_parser::SourceRange;
 
 /// A session over the given files, with all of them indexed so that a callee in another file resolves.
 fn session_with(files: &[(&str, &str)]) -> Session<MemoryFiles> {
@@ -44,7 +48,7 @@ fn session_with(files: &[(&str, &str)]) -> Session<MemoryFiles> {
 fn hints_in(files: &[(&str, &str)], path: &str) -> Vec<(usize, String)> {
     let session = session_with(files);
     let view = session.view(path).expect("the file is held");
-    let whole_file = cpp_parser::SourceRange::new(0, view.source.len());
+    let whole_file = SourceRange::new(0, view.source.len());
 
     session
         .inlay_hints(&view, whole_file)
@@ -120,7 +124,7 @@ fn a_call_into_an_uncooked_header_is_still_hinted() {
     let argument = caller
         .find("\"x = %d")
         .expect("the argument is in the file");
-    let whole_file = cpp_parser::SourceRange::new(0, view.source.len());
+    let whole_file = SourceRange::new(0, view.source.len());
     let hints: Vec<(usize, String)> = session
         .inlay_hints(&view, whole_file)
         .into_iter()
@@ -368,7 +372,7 @@ double f() { return scale(3, 0.5); }
     let first = source.find("scale(3").expect("the fixture") + "scale(".len();
 
     // A range that ends inside the first argument.
-    let partial = cpp_parser::SourceRange::new(0, first + 1);
+    let partial = SourceRange::new(0, first + 1);
     let hints = session.inlay_hints(&view, partial);
 
     assert_eq!(hints.len(), 1, "{hints:?}");
@@ -449,11 +453,9 @@ fn a_function_returning_a_function_pointer_is_bound() {
         matches!(
             session.definition(
                 &view,
-                cpp_code_analysis::file::coordinates::ReadingOffset::new(
-                    source.rfind("f(1)").expect("the call")
-                )
+                file::coordinates::ReadingOffset::new(source.rfind("f(1)").expect("the call"))
             ),
-            cpp_code_analysis::Known::Yes(_)
+            Known::Yes(_)
         ),
         "the declaration is bound, so the call resolves"
     );
@@ -513,9 +515,9 @@ auto one() { return 1; }
 ";
     let session = session_with(&[("/p/a.cpp", source)]);
     let view = session.view("/p/a.cpp").expect("the file is held");
-    let whole_file = cpp_parser::SourceRange::new(0, view.source.len());
+    let whole_file = SourceRange::new(0, view.source.len());
     let hints = session.type_hints(&view, whole_file);
-    let said: Vec<(String, cpp_code_analysis::TypeHintKind)> = hints
+    let said: Vec<(String, TypeHintKind)> = hints
         .iter()
         .map(|hint| (hint.label.clone(), hint.kind))
         .collect();
@@ -525,18 +527,12 @@ auto one() { return 1; }
     assert_eq!(
         said,
         vec![
-            ("int".to_string(), cpp_code_analysis::TypeHintKind::Auto),
-            ("int&".to_string(), cpp_code_analysis::TypeHintKind::Auto),
-            (
-                "const double".to_string(),
-                cpp_code_analysis::TypeHintKind::Auto
-            ),
-            ("int".to_string(), cpp_code_analysis::TypeHintKind::Auto),
-            ("Widget".to_string(), cpp_code_analysis::TypeHintKind::Auto),
-            (
-                "int".to_string(),
-                cpp_code_analysis::TypeHintKind::DeducedReturn
-            ),
+            ("int".to_string(), TypeHintKind::Auto),
+            ("int&".to_string(), TypeHintKind::Auto),
+            ("const double".to_string(), TypeHintKind::Auto),
+            ("int".to_string(), TypeHintKind::Auto),
+            ("Widget".to_string(), TypeHintKind::Auto),
+            ("int".to_string(), TypeHintKind::DeducedReturn),
         ],
         "`auto n`, `auto& r`, `const auto c`, the range-for's `auto item`, `auto untyped`, and `auto one()`"
     );
@@ -567,7 +563,7 @@ void f() {
 ";
     let session = session_with(&[("/p/a.cpp", source)]);
     let view = session.view("/p/a.cpp").expect("the file is held");
-    let whole_file = cpp_parser::SourceRange::new(0, view.source.len());
+    let whole_file = SourceRange::new(0, view.source.len());
     let hints: Vec<(usize, String)> = session
         .type_hints(&view, whole_file)
         .into_iter()
@@ -612,11 +608,11 @@ auto plain() const noexcept { return 3; }
 ";
     let session = session_with(&[("/p/a.cpp", source)]);
     let view = session.view("/p/a.cpp").expect("the file is held");
-    let whole_file = cpp_parser::SourceRange::new(0, view.source.len());
+    let whole_file = SourceRange::new(0, view.source.len());
     let hints: Vec<(usize, String)> = session
         .type_hints(&view, whole_file)
         .into_iter()
-        .filter(|hint| hint.kind == cpp_code_analysis::TypeHintKind::DeducedReturn)
+        .filter(|hint| hint.kind == TypeHintKind::DeducedReturn)
         .map(|hint| (hint.offset, hint.label))
         .collect();
 

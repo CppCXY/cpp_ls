@@ -43,6 +43,12 @@
 use super::{Check, CheckContext, DiagnosticCode};
 use crate::DeclKind;
 use crate::DeclModifiers;
+use cpp_parser::CppAstNode;
+use cpp_parser::CppDeclarator;
+use cpp_parser::CppSyntaxKind;
+use cpp_parser::CppTokenKind;
+use cpp_parser::SourceRange;
+use cpp_parser::source_range;
 
 /// **`contract-on-virtual-function` / `contract-on-defaulted-function`** — see the module documentation.
 pub struct ContractPlacement;
@@ -61,34 +67,27 @@ impl Check for ContractPlacement {
         .ok();
         // **The declarations that carry a contract**, by the name they declare and where that name is written in the
         // *file* — the same coordinates `DeclFact::name_range` uses.
-        let mut contracted: Vec<(String, cpp_parser::SourceRange)> = Vec::new();
+        let mut contracted: Vec<(String, SourceRange)> = Vec::new();
         for node in context.own_syntax_nodes() {
-            if cpp_parser::CppSyntaxKind::from(node.kind())
-                != cpp_parser::CppSyntaxKind::ContractSpecifierSeq
-            {
+            if CppSyntaxKind::from(node.kind()) != CppSyntaxKind::ContractSpecifierSeq {
                 continue;
             }
             // The declarator the specifiers belong to is the nearest one, and the name is the identifier inside it
             // before any parameter list.
-            let Some(declarator) = node.ancestors().find(|ancestor| {
-                cpp_parser::CppSyntaxKind::from(ancestor.kind())
-                    == cpp_parser::CppSyntaxKind::Declarator
-            }) else {
+            let Some(declarator) = node
+                .ancestors()
+                .find(|ancestor| CppDeclarator::can_cast(ancestor.kind().into()))
+            else {
                 continue;
             };
             let Some(name) = declarator
                 .descendants_with_tokens()
                 .filter_map(|element| element.into_token())
-                .find(|token| {
-                    cpp_parser::CppTokenKind::from(token.kind())
-                        == cpp_parser::CppTokenKind::Identifier
-                })
+                .find(|token| CppTokenKind::from(token.kind()) == CppTokenKind::Identifier)
             else {
                 continue;
             };
-            let Some(in_the_file) = context
-                .view
-                .file_range_of(cpp_parser::source_range(name.text_range()))
+            let Some(in_the_file) = context.view.file_range_of(source_range(name.text_range()))
             else {
                 continue;
             };
@@ -97,12 +96,7 @@ impl Check for ContractPlacement {
 
         // **What the summary says about those declarations.** A fact is matched by its name range, which is the
         // identifier the tree just gave us.
-        let declarations: Vec<(
-            String,
-            DeclModifiers,
-            cpp_parser::SourceRange,
-            Option<String>,
-        )> = context
+        let declarations: Vec<(String, DeclModifiers, SourceRange, Option<String>)> = context
             .summary
             .declarations
             .iter()

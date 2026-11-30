@@ -26,6 +26,10 @@ use super::*;
 use crate::CompletionItem;
 use crate::completion;
 use crate::sema;
+use cpp_parser::CppSyntaxKind;
+use cpp_parser::CppSyntaxNode;
+use cpp_parser::SourceRange;
+use cpp_parser::token_at;
 
 impl<F: FileProvider + Clone> Session<F> {
     /// **The completion items the concept constraining a parameter requires** — one per the names the concept names
@@ -37,7 +41,7 @@ impl<F: FileProvider + Clone> Session<F> {
         &self,
         view: &FileView,
         at: usize,
-        replace: cpp_parser::SourceRange,
+        replace: SourceRange,
     ) -> Vec<CompletionItem> {
         let Some(access) = sema::resolve::member_access_at(&view.root, at) else {
             return Vec::new();
@@ -89,13 +93,13 @@ impl<F: FileProvider + Clone> Session<F> {
     fn the_concepts_of_an_expression(
         &self,
         view: &FileView,
-        expression: &cpp_parser::CppSyntaxNode,
+        expression: &CppSyntaxNode,
         depth: usize,
     ) -> Vec<String> {
         if depth > 8 {
             return Vec::new();
         }
-        if cpp_parser::CppSyntaxKind::from(expression.kind()) == cpp_parser::CppSyntaxKind::CallExpr
+        if CppSyntaxKind::from(expression.kind()) == CppSyntaxKind::CallExpr
             && let Some(member) = the_member_a_call_names(expression)
             && let Some(callee) = expression.children().next()
             && let Some(receiver) = callee.children().next()
@@ -131,19 +135,20 @@ impl<F: FileProvider + Clone> Session<F> {
         let Some(view) = self.view_of_the_file(&found.file) else {
             return Vec::new();
         };
-        let Some(token) = cpp_parser::token_at(&view.root, found.fact.name_range.start_offset)
+        let Some(token) = token_at(&view.root, found.fact.name_range.start_offset) else {
+            return Vec::new();
+        };
+        let Some(concept_node) = token
+            .parent_ancestors()
+            .find(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::ConceptDecl)
         else {
             return Vec::new();
         };
-        let Some(concept_node) = token.parent_ancestors().find(|node| {
-            cpp_parser::CppSyntaxKind::from(node.kind()) == cpp_parser::CppSyntaxKind::ConceptDecl
-        }) else {
-            return Vec::new();
-        };
         let mut concepts: Vec<String> = Vec::new();
-        for requirement in concept_node.descendants().filter(|node| {
-            cpp_parser::CppSyntaxKind::from(node.kind()) == cpp_parser::CppSyntaxKind::Requirement
-        }) {
+        for requirement in concept_node
+            .descendants()
+            .filter(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::Requirement)
+        {
             let text = requirement.text().to_string();
             let Some(arrow) = text.find("->") else {
                 continue;
@@ -203,29 +208,27 @@ impl<F: FileProvider + Clone> Session<F> {
         let Some(view) = self.view_of_the_file(&found.file) else {
             return;
         };
-        let Some(token) = cpp_parser::token_at(&view.root, found.fact.name_range.start_offset)
+        let Some(token) = token_at(&view.root, found.fact.name_range.start_offset) else {
+            return;
+        };
+        let Some(concept_node) = token
+            .parent_ancestors()
+            .find(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::ConceptDecl)
         else {
             return;
         };
-        let Some(concept_node) = token.parent_ancestors().find(|node| {
-            cpp_parser::CppSyntaxKind::from(node.kind()) == cpp_parser::CppSyntaxKind::ConceptDecl
-        }) else {
-            return;
-        };
 
-        for requires in concept_node.descendants().filter(|node| {
-            cpp_parser::CppSyntaxKind::from(node.kind()) == cpp_parser::CppSyntaxKind::RequiresExpr
-        }) {
+        for requires in concept_node
+            .descendants()
+            .filter(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::RequiresExpr)
+        {
             let parameters = the_parameter_names_of(&requires);
             if parameters.is_empty() {
                 continue;
             }
             for node in requires.descendants() {
-                let kind = cpp_parser::CppSyntaxKind::from(node.kind());
-                if !matches!(
-                    kind,
-                    cpp_parser::CppSyntaxKind::IndexExpr | cpp_parser::CppSyntaxKind::ArrowExpr
-                ) {
+                let kind = CppSyntaxKind::from(node.kind());
+                if !matches!(kind, CppSyntaxKind::IndexExpr | CppSyntaxKind::ArrowExpr) {
                     continue;
                 }
                 let Some(access) = sema::resolve::member_access_of(&node) else {
@@ -243,8 +246,7 @@ impl<F: FileProvider + Clone> Session<F> {
                     continue;
                 }
                 let called = node.parent().is_some_and(|parent| {
-                    cpp_parser::CppSyntaxKind::from(parent.kind())
-                        == cpp_parser::CppSyntaxKind::CallExpr
+                    CppSyntaxKind::from(parent.kind()) == CppSyntaxKind::CallExpr
                 });
                 if !names.iter().any(|(name, _)| name == &access.member) {
                     names.push((access.member.clone(), called));
@@ -267,14 +269,15 @@ impl<F: FileProvider + Clone> Session<F> {
 /// * `template <A T> ... (T t)` — the parameter's type names a template parameter, and the constraint is in the head
 ///   one level up, under a `TemplateDecl`;
 /// * `template <class T> requires A<T> ...` — a requires-clause on the declaration, whose terms name concepts.
-fn the_concepts_constraining(root: &cpp_parser::CppSyntaxNode, name: usize) -> Vec<String> {
+fn the_concepts_constraining(root: &CppSyntaxNode, name: usize) -> Vec<String> {
     let mut concepts: Vec<String> = Vec::new();
-    let Some(token) = cpp_parser::token_at(root, name) else {
+    let Some(token) = token_at(root, name) else {
         return concepts;
     };
-    let Some(list) = token.parent_ancestors().find(|node| {
-        cpp_parser::CppSyntaxKind::from(node.kind()) == cpp_parser::CppSyntaxKind::ParameterList
-    }) else {
+    let Some(list) = token
+        .parent_ancestors()
+        .find(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::ParameterList)
+    else {
         return concepts;
     };
     let text = list.text().to_string();
@@ -299,14 +302,13 @@ fn the_concepts_constraining(root: &cpp_parser::CppSyntaxNode, name: usize) -> V
     // **Inside the declaration the parameter belongs to**, not anywhere above it: an ancestor's descendants reach
     // every other declaration in the file, and a clause three functions further down is not this parameter's. Measured
     // the first way: a completion in an unconstrained function offered the names of a concept another function wrote.
-    let declaration = list.ancestors().find(|node| {
-        cpp_parser::CppSyntaxKind::from(node.kind()) == cpp_parser::CppSyntaxKind::Declaration
-    });
+    let declaration = list
+        .ancestors()
+        .find(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::Declaration);
     if let Some(clause) = declaration.and_then(|declaration| {
-        declaration.descendants().find(|child| {
-            cpp_parser::CppSyntaxKind::from(child.kind())
-                == cpp_parser::CppSyntaxKind::RequiresClause
-        })
+        declaration
+            .descendants()
+            .find(|child| CppSyntaxKind::from(child.kind()) == CppSyntaxKind::RequiresClause)
     }) {
         for concept in the_concepts_a_constraint_names(&clause.text().to_string()) {
             if !concepts.contains(&concept) {
@@ -318,29 +320,24 @@ fn the_concepts_constraining(root: &cpp_parser::CppSyntaxNode, name: usize) -> V
 }
 
 /// **The constraint written in a template head** — `A` for `template <A T>` when the type being looked for is `T`.
-fn the_head_constraint_of(list: &cpp_parser::CppSyntaxNode, written_type: &str) -> Option<String> {
+fn the_head_constraint_of(list: &CppSyntaxNode, written_type: &str) -> Option<String> {
     // **The head is a *child* of the declaration the function sits in**, not an ancestor of the parameter list: the
     // grammar keeps `template <...>` and what it introduces in one `Declaration`, with the head under a
     // `TemplateDecl`, so that a caller can tell a template from its declaration.
-    let declaration = list.ancestors().find(|node| {
-        cpp_parser::CppSyntaxKind::from(node.kind()) == cpp_parser::CppSyntaxKind::Declaration
-    })?;
+    let declaration = list
+        .ancestors()
+        .find(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::Declaration)?;
     let head = declaration.ancestors().find_map(|ancestor| {
         let head = ancestor.children().find(|child| {
-            cpp_parser::CppSyntaxKind::from(child.kind())
-                == cpp_parser::CppSyntaxKind::TemplateParameterList
+            CppSyntaxKind::from(child.kind()) == CppSyntaxKind::TemplateParameterList
         });
         head.or_else(|| {
             ancestor
                 .children()
-                .find(|child| {
-                    cpp_parser::CppSyntaxKind::from(child.kind())
-                        == cpp_parser::CppSyntaxKind::TemplateDecl
-                })
+                .find(|child| CppSyntaxKind::from(child.kind()) == CppSyntaxKind::TemplateDecl)
                 .and_then(|introduced| {
                     introduced.children().find(|child| {
-                        cpp_parser::CppSyntaxKind::from(child.kind())
-                            == cpp_parser::CppSyntaxKind::TemplateParameterList
+                        CppSyntaxKind::from(child.kind()) == CppSyntaxKind::TemplateParameterList
                     })
                 })
         })
@@ -397,7 +394,7 @@ fn the_concepts_a_constraint_names(text: &str) -> Vec<String> {
 }
 
 /// **The member a call names** — `foo` for `a.foo()`.
-fn the_member_a_call_names(call: &cpp_parser::CppSyntaxNode) -> Option<String> {
+fn the_member_a_call_names(call: &CppSyntaxNode) -> Option<String> {
     let callee = call.children().next()?;
     let access = sema::resolve::member_access_of(&callee)?;
     (!access.member.is_empty()).then_some(access.member.clone())
@@ -417,7 +414,7 @@ fn the_words(text: &str) -> Vec<&str> {
 /// anything else is a constraint expression, and each of its `&&`/`||` terms starts with the concept it applies.
 /// The `=` is searched for **after** the word `concept`, so a default argument in the template head
 /// (`template <class T = int>`) is not mistaken for the definition.
-fn the_concepts_a_body_names(node: &cpp_parser::CppSyntaxNode) -> Vec<String> {
+fn the_concepts_a_body_names(node: &CppSyntaxNode) -> Vec<String> {
     let text = node.text().to_string();
     let after_the_keyword = text.find("concept").map_or(0, |at| at + "concept".len());
     let Some(equals) = text[after_the_keyword..].find('=') else {
@@ -445,7 +442,7 @@ fn the_concepts_a_body_names(node: &cpp_parser::CppSyntaxNode) -> Vec<String> {
 }
 
 /// The names a requires-expression binds — `(T a)` is `a`, `(T a, U b)` is `a` and `b`.
-fn the_parameter_names_of(requires: &cpp_parser::CppSyntaxNode) -> Vec<String> {
+fn the_parameter_names_of(requires: &CppSyntaxNode) -> Vec<String> {
     let Some(open) = requires.text().to_string().find('(') else {
         return Vec::new();
     };

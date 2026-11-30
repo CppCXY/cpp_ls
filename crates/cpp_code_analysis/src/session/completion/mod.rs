@@ -64,6 +64,7 @@ use crate::file;
 use crate::include;
 use crate::index;
 use crate::sema;
+use cpp_parser::every_command;
 pub mod context;
 pub mod includes;
 pub mod matching;
@@ -2000,7 +2001,7 @@ fn doc_comments(
         Some(_) => {}
         // **A command's own name**: the whole vocabulary, filtered by what has been typed.
         None => {
-            for spec in cpp_parser::every_command() {
+            for spec in every_command() {
                 if matching::quality(spec.name, written) == matching::NONE {
                     continue;
                 }

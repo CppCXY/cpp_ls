@@ -10,6 +10,9 @@
 //! [`CppAstNode::child`] work for expressions, so every node kind that can appear in expression
 //! position has to be listed there.
 
+use super::CppCompoundStat;
+use super::CppParamList;
+use super::CppTemplateArgList;
 use crate::syntax;
 use crate::{
     CppSyntaxNode,
@@ -469,7 +472,7 @@ impl CppNameExpr {
     }
 
     /// The template argument lists in this name, for `Foo<int>`.
-    pub fn get_template_arg_lists(&self) -> CppAstChildren<super::CppTemplateArgList> {
+    pub fn get_template_arg_lists(&self) -> CppAstChildren<CppTemplateArgList> {
         self.children()
     }
 }
@@ -1041,11 +1044,11 @@ impl CppAstNode for CppLambdaExpr {
 }
 
 impl CppLambdaExpr {
-    pub fn get_param_list(&self) -> Option<super::CppParamList> {
+    pub fn get_param_list(&self) -> Option<CppParamList> {
         self.child()
     }
 
-    pub fn get_body(&self) -> Option<super::CppCompoundStat> {
+    pub fn get_body(&self) -> Option<CppCompoundStat> {
         self.child()
     }
 
@@ -1066,7 +1069,7 @@ impl CppLambdaExpr {
     }
 
     /// The parameters, when the lambda writes a list. `[]`  has none: the list is optional in the grammar.
-    pub fn get_params(&self) -> Option<super::CppParamList> {
+    pub fn get_params(&self) -> Option<CppParamList> {
         self.get_param_list()
     }
 }

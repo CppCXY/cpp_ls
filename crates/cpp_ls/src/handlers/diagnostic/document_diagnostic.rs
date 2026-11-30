@@ -1,5 +1,6 @@
 //! Pull diagnostics for clients that request `textDocument/diagnostic`.
 
+use super::diagnose_file;
 use lsp_types::{
     Diagnostic, DocumentDiagnosticParams, DocumentDiagnosticReport, DocumentDiagnosticReportResult,
     FullDocumentDiagnosticReport, RelatedFullDocumentDiagnosticReport,
@@ -24,7 +25,7 @@ pub async fn on_pull_document_diagnostic(
     let for_the_query = path.clone();
     let retry_token = cancel_token.clone();
     let mut outcome = snapshot_query(context.analysis(), cancel_token, move |session| {
-        super::diagnose_file(session, &for_the_query).map(|(_, items)| items)
+        diagnose_file(session, &for_the_query).map(|(_, items)| items)
     })
     .await;
     if matches!(outcome, RequestOutcome::Missing) {
@@ -36,7 +37,7 @@ pub async fn on_pull_document_diagnostic(
         }
         let retry_path = path.clone();
         outcome = snapshot_query(context.analysis(), retry_token, move |session| {
-            super::diagnose_file(session, &retry_path).map(|(_, items)| items)
+            diagnose_file(session, &retry_path).map(|(_, items)| items)
         })
         .await;
     }

@@ -46,8 +46,13 @@
 //! and attaches `editor.action.showReferences` (or `cppls.showReferences` on VS Code), with the places the count was
 //! made of. A client that does not know the command still draws the title once resolved.
 
+use super::references;
 use crate::context;
+use cpp_code_analysis::DeclFact;
+use cpp_code_analysis::FileProvider;
+use cpp_code_analysis::FileView;
 use cpp_code_analysis::{DeclKind, Known};
+use cpp_parser::SourceRange;
 use lsp_types::{
     ClientCapabilities, CodeLens, CodeLensParams, Command, Location, Position, Range,
     ServerCapabilities, Uri,
@@ -97,9 +102,9 @@ pub async fn on_code_lens(
 }
 
 /// **The lens list without counts** — one anchor per eligible function, with the data [`on_code_lens_resolve`] needs.
-fn anchor_lenses_of<F: cpp_code_analysis::FileProvider + Clone>(
+fn anchor_lenses_of<F: FileProvider + Clone>(
     session: &cpp_code_analysis::Session<F>,
-    view: &cpp_code_analysis::FileView,
+    view: &FileView,
     uri: &Uri,
 ) -> Option<Vec<CodeLens>> {
     let held = session.files().held(&view.path)?;
@@ -151,8 +156,7 @@ pub async fn on_code_lens_resolve(
             fact.name_range.start_offset == data.name_start
                 && fact.name_range.end_offset() == data.name_end
         })?;
-        let Known::Yes(places) = super::references::places_of(session, fact, path.clone(), false)
-        else {
+        let Known::Yes(places) = references::places_of(session, fact, path.clone(), false) else {
             // Unknown is not a reason to erase a lens: the anchor is still valid, and the next refresh asks again.
             return Some(lens);
         };
@@ -173,9 +177,7 @@ pub async fn on_code_lens_resolve(
 
 /// The functions a lens is drawn over. One predicate for the first request and the resolve, so a lens cannot be
 /// resolved against a declaration the initial list would not have shown.
-fn eligible_functions(
-    declarations: &[cpp_code_analysis::DeclFact],
-) -> impl Iterator<Item = &cpp_code_analysis::DeclFact> {
+fn eligible_functions(declarations: &[DeclFact]) -> impl Iterator<Item = &DeclFact> {
     declarations.iter().filter(|fact| {
         fact.kind == DeclKind::Function
             && !fact.local
@@ -193,9 +195,9 @@ fn eligible_functions(
 /// is `Unknown` while the index is filling. The wire handler turns that into `ContentModified` rather than sending a
 /// partial list; see [`complete_lenses_of`] and `on_code_lens`.
 #[cfg(test)]
-pub fn lenses_of<F: cpp_code_analysis::FileProvider + Clone>(
+pub fn lenses_of<F: FileProvider + Clone>(
     session: &cpp_code_analysis::Session<F>,
-    view: &cpp_code_analysis::FileView,
+    view: &FileView,
     uri: &Uri,
     client: ClientId,
 ) -> Vec<CodeLens> {
@@ -205,9 +207,9 @@ pub fn lenses_of<F: cpp_code_analysis::FileProvider + Clone>(
 /// The complete answer, or `None` when one of its counts is not known yet — the test-side helper for the old
 /// synchronous shape. Production goes through [`anchor_lenses_of`] and [`on_code_lens_resolve`].
 #[cfg(test)]
-fn complete_lenses_of<F: cpp_code_analysis::FileProvider + Clone>(
+fn complete_lenses_of<F: FileProvider + Clone>(
     session: &cpp_code_analysis::Session<F>,
-    view: &cpp_code_analysis::FileView,
+    view: &FileView,
     uri: &Uri,
     client: ClientId,
 ) -> Option<Vec<CodeLens>> {
@@ -256,8 +258,7 @@ fn complete_lenses_of<F: cpp_code_analysis::FileProvider + Clone>(
         // **No view, no parse for the answer.** The reference query takes the declaration itself
         // (`symbol_references_of`), whose offsets are the summary's own file offsets — the coordinate system that
         // made a header count `0` while five `.cpp` files called the function.
-        let Known::Yes(places) =
-            super::references::places_of(session, fact, view.path.clone(), false)
+        let Known::Yes(places) = references::places_of(session, fact, view.path.clone(), false)
         else {
             // **Unknown is not zero, and it is not a list we may send partially.** The client would replace its
             // lenses with a list missing this function, then replace them again when the references index catches up.
@@ -280,9 +281,9 @@ fn complete_lenses_of<F: cpp_code_analysis::FileProvider + Clone>(
 ///
 /// A file the session cannot hold is skipped rather than guessed at: the count still says how many there are, and a
 /// missing entry in a list is better than a location nobody can show.
-fn locations_of<F: cpp_code_analysis::FileProvider + Clone>(
+fn locations_of<F: FileProvider + Clone>(
     session: &cpp_code_analysis::Session<F>,
-    places: &[(std::path::PathBuf, cpp_parser::SourceRange)],
+    places: &[(std::path::PathBuf, SourceRange)],
 ) -> Vec<Location> {
     let mut locations = Vec::new();
     for (file, range) in places {
@@ -360,8 +361,8 @@ impl RegisterCapabilities for CodeLensCapabilities {
 
 #[cfg(test)]
 mod tests {
-    use crate::handlers;
     use crate::util;
+    use cpp_code_analysis::FileView;
     use cpp_code_analysis::{
         CompilerConfig, MemoryFiles, OpenDocuments, Session, SessionFiles, WatchFilter,
     };
@@ -442,12 +443,8 @@ int f() { return grow(1) + grow(2); }
             .find(|fact| fact.name == "grow")
             .expect("the header's declaration")
             .clone();
-        let places = handlers::references::places_of(
-            &session,
-            &fact,
-            std::path::PathBuf::from("/p/a.h"),
-            false,
-        );
+        let places =
+            references::places_of(&session, &fact, std::path::PathBuf::from("/p/a.h"), false);
         let Known::Yes(places) = places else {
             panic!("the declaration is in the index");
         };
@@ -580,7 +577,7 @@ int use(Format &f, Builder &b) { return f.NameStyleCheck(b, 1); }
     }
 
     /// The name under a lens, from the file's own text — the fixture's text is what the lens ranges are in.
-    fn lens_name(view: &cpp_code_analysis::FileView, lens: &CodeLens) -> String {
+    fn lens_name(view: &FileView, lens: &CodeLens) -> String {
         let Some(offset) = util::offset_at_position(view, lens.range.start) else {
             return String::new();
         };

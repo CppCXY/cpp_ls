@@ -16,6 +16,7 @@
 //! replacement list that starts with `(` is already the answer.
 
 use super::{Check, CheckContext, DiagnosticCode};
+use cpp_parser::SourceRange;
 
 pub struct MacroParentheses;
 
@@ -101,7 +102,7 @@ impl Check for MacroParentheses {
             // dropped as unplaced, so `#define TWICE(x) x * 2` was never reported.
             context.add_in_the_file(
                 DiagnosticCode::MacroParentheses,
-                cpp_parser::SourceRange::new(start, end - start),
+                SourceRange::new(start, end - start),
                 name.clone(),
                 t!(
                     "`%{name}`'s replacement list is not parenthesised, so a caller's expression is spliced in without its precedence — write `#define %{name}(…) (…)`", name = name

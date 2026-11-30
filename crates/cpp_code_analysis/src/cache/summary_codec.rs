@@ -1175,6 +1175,8 @@ fn symbol_kind_code(kind: SymbolKind) -> u8 {
 
 #[cfg(test)]
 mod tests {
+    use super::Access;
+    use super::ModuleReading;
     use super::{CODEC_VERSION, DecodeError, MAGIC, decl_kind_code, decode, encode};
     use crate::DeclModifiers;
     use crate::DirectiveKind;
@@ -1218,7 +1220,7 @@ mod tests {
                     returns: None,
                     // A member of a class, with the level its class body gave it — the one field a completion
                     // filters on, so the round trip has to carry a *some* as well as the `None`s below.
-                    access: Some(super::Access::Protected),
+                    access: Some(Access::Protected),
                     // Exported, which is the other half of what a consumer may show: a fact from a module interface
                     // unit that an importer can name.
                     exported: true,
@@ -1418,7 +1420,7 @@ mod tests {
             ],
             // Every field of the module reading set, so that a round trip covers the edge the visibility walk
             // follows rather than only its default: an interface unit that imports two modules.
-            modules: super::ModuleReading {
+            modules: ModuleReading {
                 module: Some("widget.core".into()),
                 partition: Some("detail".into()),
                 is_interface: true,

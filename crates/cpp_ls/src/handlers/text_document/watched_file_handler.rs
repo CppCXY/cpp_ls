@@ -15,6 +15,7 @@
 //! because their search would now fail. All of that is `SummaryStore::respond`, and the response is what this module
 //! turns into work.
 
+use cpp_code_analysis::FileEvent;
 use lsp_types::{DidChangeWatchedFilesParams, FileChangeType};
 
 use crate::context::{ServerContextSnapshot, UpdateEvent};
@@ -132,7 +133,7 @@ pub async fn process_did_change_watched_files(
             FileChangeType::DELETED => {
                 deleted.push(change.uri.clone());
                 if !open {
-                    changes.push(cpp_code_analysis::FileEvent::removed(path.clone()));
+                    changes.push(FileEvent::removed(path.clone()));
                 }
             }
             FileChangeType::CREATED | FileChangeType::CHANGED => {
@@ -142,7 +143,7 @@ pub async fn process_did_change_watched_files(
                 // **And no source event for a configuration file**, open or not: a `.toml` is not a translation unit,
                 // and what a change to it means is the reload at the bottom of this loop.
                 if !configuration {
-                    changes.push(cpp_code_analysis::FileEvent::modified(path.clone()));
+                    changes.push(FileEvent::modified(path.clone()));
                 }
             }
             _ => continue,

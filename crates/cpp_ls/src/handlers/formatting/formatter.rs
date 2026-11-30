@@ -22,6 +22,7 @@
 //! inside the server without spawning anything, and a card laid out by an external program would be a request per
 //! hover. The two answers are deliberately decided in different places, and this note is the reason.
 
+use cpp_code_analysis::DEFAULT_FORMATTER;
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::{LazyLock, Mutex};
@@ -57,7 +58,7 @@ impl Formatter {
             return Formatter::Builtin;
         }
         if written.is_empty() {
-            return Formatter::Program(cpp_code_analysis::DEFAULT_FORMATTER.to_string());
+            return Formatter::Program(DEFAULT_FORMATTER.to_string());
         }
         Formatter::Program(written.to_string())
     }
@@ -286,6 +287,7 @@ pub fn warn_once(program: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cpp_code_analysis::DEFAULT_FORMATTER;
 
     #[test]
     fn the_built_in_formatter_is_named_by_its_three_spellings() {
@@ -307,7 +309,7 @@ mod tests {
         // An empty value is the default, and the default is clang-format — not the built-in one.
         assert_eq!(
             Formatter::of("   "),
-            Formatter::Program(cpp_code_analysis::DEFAULT_FORMATTER.to_string())
+            Formatter::Program(DEFAULT_FORMATTER.to_string())
         );
     }
 

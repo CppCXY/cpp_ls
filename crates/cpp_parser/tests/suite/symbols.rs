@@ -15,6 +15,7 @@
 //! * **the interface is usable from outside the crate**: built by hand, shared as a trait object, and passed
 //!   through `ParserConfig`.
 
+use cpp_parser::MacroBody;
 use cpp_parser::{
     CppParser, CppSyntaxKind, CppSyntaxTree, NoSymbols, ParserConfig, SymbolKind, SymbolMap,
     SymbolTable,
@@ -114,7 +115,7 @@ impl SymbolTable for EverythingIsAMacro {
     fn kind_of(&self, _name: &str) -> Option<SymbolKind> {
         Some(SymbolKind::Macro {
             function_like: true,
-            body: cpp_parser::MacroBody::Statement,
+            body: MacroBody::Statement,
         })
     }
 }

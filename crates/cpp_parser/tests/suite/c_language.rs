@@ -10,6 +10,7 @@
 //! The language comes from the compile database (`-std=gnu11`) or, when there is none, from the extension — see
 //! `CompilerConfig::language_for`.
 
+use cpp_parser::CppKind;
 use cpp_parser::features::{LanguageConfig, Standard};
 use cpp_parser::{
     CppAstNode, CppDeclaration, CppDeclarator, CppParser, CppSyntaxKind, CppTranslationUnit,
@@ -158,7 +159,7 @@ fn a_parenthesised_parameter_names_what_it_holds() {
     let mut names: Vec<String> = declaration
         .syntax()
         .descendants()
-        .filter(|node| node.kind() == cpp_parser::CppKind::Syntax(CppSyntaxKind::Parameter))
+        .filter(|node| node.kind() == CppKind::Syntax(CppSyntaxKind::Parameter))
         .flat_map(|parameter| parameter.descendants().filter_map(CppDeclarator::cast))
         .filter_map(|declarator| declarator.get_name_text())
         .collect();

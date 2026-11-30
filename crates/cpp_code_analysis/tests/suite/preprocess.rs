@@ -4,6 +4,9 @@
 //! the modules are not independent: a `#define`'s meaning depends on which `#if` branch it is in, and
 //! both depend on the tokens the parser produced.
 
+use cpp_code_analysis::MacroDef;
+use cpp_code_analysis::condition;
+use cpp_code_analysis::token;
 use cpp_code_analysis::{
     Directive, DirectiveKind, FilePreprocessing, Include, IncludeForm, Lookup, MacroValues,
     NoMacros, Token, Value, Visibility,
@@ -12,6 +15,12 @@ use cpp_code_analysis::{
     macros::MacroTable,
     preprocess::preprocess,
 };
+use cpp_parser::CppLexer;
+use cpp_parser::CppSyntaxKind;
+use cpp_parser::CppTokenKind;
+use cpp_parser::LexerConfig;
+use cpp_parser::SourceRange;
+use cpp_parser::is_trivia;
 use cpp_parser::{CppParser, ParserConfig, source_range};
 
 // ============================================================================
@@ -54,20 +63,14 @@ fn directive(text: &str) -> Directive {
     let node = tree
         .get_red_root()
         .descendants()
-        .find(|node| {
-            cpp_parser::CppSyntaxKind::from(node.kind())
-                == cpp_parser::CppSyntaxKind::PreprocessorDirective
-        })
+        .find(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::PreprocessorDirective)
         .expect("a directive node");
 
-    parse_directive_tokens(
-        &cpp_code_analysis::token::tokens_of(&node),
-        source_range(node.text_range()),
-    )
+    parse_directive_tokens(&token::tokens_of(&node), source_range(node.text_range()))
 }
 
 /// The macro a `#define` introduces.
-fn macro_of(source: &str) -> cpp_code_analysis::MacroDef {
+fn macro_of(source: &str) -> MacroDef {
     match first(source, DirectiveKind::Define) {
         Directive::Define(define) => define
             .macro_def
@@ -342,7 +345,7 @@ fn stringize_and_paste_are_recorded() {
     let paste = macro_of("#define CAT(a, b) a ## b\n");
     assert_eq!(paste.body.paste.len(), 1);
     assert!(paste.body.stringize.is_empty());
-    assert!(paste.body.tokens[paste.body.paste[0]].is(cpp_parser::CppTokenKind::HashHash));
+    assert!(paste.body.tokens[paste.body.paste[0]].is(CppTokenKind::HashHash));
 }
 
 /// A `#` that is not followed by a parameter is not the stringize operator, and recording it as one
@@ -956,9 +959,7 @@ fn an_unclosed_conditional_leaves_an_unclosed_guard() {
 fn an_elif_is_an_alternative_to_the_branches_before_it() {
     let mut stack = GuardStack::new();
 
-    let branch = |kind: DirectiveKind| {
-        Branch::new(kind, Vec::new(), None, cpp_parser::SourceRange::new(0, 1))
-    };
+    let branch = |kind: DirectiveKind| Branch::new(kind, Vec::new(), None, SourceRange::new(0, 1));
 
     stack.observe(DirectiveKind::If, branch(DirectiveKind::If));
     stack.observe(DirectiveKind::Elif, branch(DirectiveKind::Elif));
@@ -1198,19 +1199,18 @@ fn table_of(source: &str) -> MacroTable {
 /// Evaluate one condition against a table, the way every caller does: lex it, then ask.
 fn evaluate(condition: &str, macros: &impl MacroValues) -> Value {
     let mut errors = Vec::new();
-    let mut lexer =
-        cpp_parser::CppLexer::new(condition, cpp_parser::LexerConfig::default(), &mut errors);
+    let mut lexer = CppLexer::new(condition, LexerConfig::default(), &mut errors);
     let tokens: Vec<Token> = lexer
         .tokenize()
         .into_iter()
-        .filter(|token| !cpp_parser::is_trivia(token.kind))
+        .filter(|token| !is_trivia(token.kind))
         .map(|token| {
             let text = &condition[token.range.start_offset..token.range.end_offset()];
             Token::new(token.kind, text, token.range)
         })
         .collect();
 
-    cpp_code_analysis::condition::evaluate(&tokens, macros)
+    condition::evaluate(&tokens, macros)
 }
 
 /// **A condition expands the names it reads** — the question the whole Windows-header family turns on.

@@ -6,10 +6,18 @@
 //! that [`crate::project`] built; nothing is computed here that the analysis does not already answer.
 
 use crate::project;
+use cpp_code_analysis::FORMAT_VERSION;
+use cpp_code_analysis::FileView;
+use cpp_code_analysis::MacroKind;
+use cpp_code_analysis::READING_FINGERPRINT;
+use cpp_code_analysis::TypeHintKind;
 use cpp_code_analysis::file::coordinates::{FileOffset, ReadingOffset};
 use cpp_code_analysis::{
     DeclFact, DeclKind, DiskFiles, Known, ProjectDefinition, ProjectMember, Session,
 };
+use cpp_ls::handlers;
+use cpp_parser::SourceRange;
+use cpp_parser::token_at;
 use serde_json::{Value, json};
 
 use crate::place::{Place, line_col};
@@ -126,7 +134,7 @@ fn declaration_value(session: &Session<DiskFiles>, definition: &ProjectDefinitio
 /// the wrong token: `type` answered `not_an_expression` for a literal that is plainly an expression, `define` answered
 /// nothing for a call it had answered a declaration for on another run, and the answer depended on the file's shape
 /// rather than on the code. The mapping is what the server itself does on every request.
-fn reading_of(view: &cpp_code_analysis::FileView, at: usize) -> ReadingOffset {
+fn reading_of(view: &FileView, at: usize) -> ReadingOffset {
     view.reading_offset_of(FileOffset::new(at))
         .unwrap_or(ReadingOffset::new(at))
 }
@@ -174,7 +182,7 @@ pub fn the_hover(opened: &Opened, place: &Place) -> Result<Answer, String> {
     // `define` disagreed about the same cursor, and the difference had to be seen before `hover_text` composed
     // anything. See `docs/worklog.md`.
 
-    let shown = cpp_ls::handlers::hover::hover_text(
+    let shown = handlers::hover::hover_text(
         &opened.session,
         &opened.view,
         reading_of(&opened.view, at),
@@ -338,8 +346,8 @@ pub fn the_macro(opened: &Opened, place: &Place) -> Result<Answer, String> {
                     "macro at {where_at}: `{}` is {} at {}:{where_is} (function-like {})",
                     found.fact.name,
                     match found.fact.kind {
-                        cpp_code_analysis::MacroKind::Definition => "defined",
-                        cpp_code_analysis::MacroKind::Undefinition => "undefined",
+                        MacroKind::Definition => "defined",
+                        MacroKind::Undefinition => "undefined",
                     },
                     found.file.display(),
                     found.fact.function_like
@@ -477,7 +485,7 @@ pub fn the_facts(opened: &Opened, filters: &FactFilters<'_>) -> Result<Answer, S
 
 /// **The inlay hints the analysis asks an editor to draw** — parameter names and deduced types.
 pub fn the_inlay(opened: &Opened) -> Result<Answer, String> {
-    let whole = cpp_parser::SourceRange::new(0, opened.text.len());
+    let whole = SourceRange::new(0, opened.text.len());
     let parameters = opened.session.inlay_hints(&opened.view, whole);
     let types = opened.session.type_hints(&opened.view, whole);
     let mut text = format!(
@@ -493,7 +501,7 @@ pub fn the_inlay(opened: &Opened) -> Result<Answer, String> {
     for hint in &types {
         let (line, column) = line_col(&opened.text, hint.offset);
         let punctuation = match hint.kind {
-            cpp_code_analysis::TypeHintKind::DeducedReturn => "->",
+            TypeHintKind::DeducedReturn => "->",
             _ => ":",
         };
         text.push_str(&format!(
@@ -644,7 +652,7 @@ pub fn the_tree(opened: &Opened, place: &Place, limit: usize) -> Result<Answer, 
     let where_at = at_a_place(&opened.text, at);
     let mut text = format!("tree at {where_at}:\n");
     let mut chain: Vec<Value> = Vec::new();
-    if let Some(token) = cpp_parser::token_at(&opened.view.root, at) {
+    if let Some(token) = token_at(&opened.view.root, at) {
         text.push_str(&format!(
             "  token {:?} {:?}\n",
             token.kind(),
@@ -679,12 +687,11 @@ pub fn the_format() -> Answer {
     Answer::new(
         format!(
             "format version {}, reading fingerprint {:#018x}",
-            cpp_code_analysis::FORMAT_VERSION,
-            cpp_code_analysis::READING_FINGERPRINT
+            FORMAT_VERSION, READING_FINGERPRINT
         ),
         json!({
-            "format_version": cpp_code_analysis::FORMAT_VERSION,
-            "reading_fingerprint": cpp_code_analysis::READING_FINGERPRINT,
+            "format_version": FORMAT_VERSION,
+            "reading_fingerprint": READING_FINGERPRINT,
         }),
     )
 }

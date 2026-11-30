@@ -31,6 +31,33 @@
 //! than a binding in the wrong scope, and much better than a panic in an editor.
 
 use crate::{paths, symbol};
+use cpp_parser::BodyShape;
+use cpp_parser::CppClassBody;
+use cpp_parser::CppCompoundStat;
+use cpp_parser::CppDeclaration;
+use cpp_parser::CppDeclarator;
+use cpp_parser::CppEnumDef;
+use cpp_parser::CppEnumerator;
+use cpp_parser::CppFriendDecl;
+use cpp_parser::CppInitDeclarator;
+use cpp_parser::CppInitializer;
+use cpp_parser::CppKind;
+use cpp_parser::CppLambdaExpr;
+use cpp_parser::CppNameExpr;
+use cpp_parser::CppNamespaceDecl;
+use cpp_parser::CppParam;
+use cpp_parser::CppParamList;
+use cpp_parser::CppPreprocessorDirective;
+use cpp_parser::CppStructuredBinding;
+use cpp_parser::CppSyntaxToken;
+use cpp_parser::CppTemplateParam;
+use cpp_parser::CppTemplateParamList;
+use cpp_parser::SourceRange;
+use cpp_parser::a_body_opens_an_inline_namespace;
+use cpp_parser::is_trivia;
+use cpp_parser::shape_of_a_body_at;
+use cpp_parser::source_range;
+use cpp_parser::typed_descendants;
 use cpp_parser::{
     CppAstNode, CppAstToken, CppSyntaxKind, CppSyntaxNode, CppTokenKind, MacroBodies,
 };
@@ -97,7 +124,7 @@ pub fn build_scopes_with(
     let file = walker.table.create_scope(
         ScopeKind::TranslationUnit,
         None,
-        Some(cpp_parser::source_range(root.text_range())),
+        Some(source_range(root.text_range())),
     );
 
     walker.items(root, file);
@@ -180,7 +207,7 @@ fn begins_an_inline_namespace(node: &CppSyntaxNode) -> bool {
 
     while let Some(element) = previous {
         if let Some(token) = element.as_token() {
-            if cpp_parser::is_trivia(CppTokenKind::from(token.kind())) {
+            if is_trivia(CppTokenKind::from(token.kind())) {
                 previous = token.prev_sibling_or_token();
                 continue;
             }
@@ -204,7 +231,7 @@ fn begins_an_inline_namespace(node: &CppSyntaxNode) -> bool {
 /// the directive node. Continuations are already part of that node, so a body written across lines
 /// (`_STD_BEGIN`'s real spelling) arrives whole.
 fn a_define_at(node: &CppSyntaxNode) -> Option<(String, String)> {
-    if !cpp_parser::CppPreprocessorDirective::can_cast(node.kind().into()) {
+    if !CppPreprocessorDirective::can_cast(node.kind().into()) {
         return None;
     }
 
@@ -251,12 +278,12 @@ enum OpenedByBody {
         /// The namespace's segments, outermost first. Empty for `namespace {`.
         segments: Vec<String>,
         body: String,
-        range: cpp_parser::SourceRange,
+        range: SourceRange,
     },
     Closes {
         name: String,
         body: String,
-        range: cpp_parser::SourceRange,
+        range: SourceRange,
     },
     /// An invocation that **opens a brace** and names nothing (`try {`, `extern "C" {`).
     ///
@@ -268,7 +295,7 @@ enum OpenedByBody {
         #[allow(dead_code)]
         name: String,
         #[allow(dead_code)]
-        range: cpp_parser::SourceRange,
+        range: SourceRange,
     },
 }
 
@@ -385,7 +412,7 @@ impl ScopeWalker<'_> {
         }
 
         let name = invocation_name(node)?;
-        let range = cpp_parser::source_range(node.text_range());
+        let range = source_range(node.text_range());
         // **This file's own `#define`s first, then the includes'** — see [`ScopeWalker::own`]. Both the body and
         // the words *inside* it are read through the pair, because a body this file wrote may name a word a
         // header defines (`_STD_BEGIN` → `_EXTERN_CXX_WORKAROUND`) and the other way round.
@@ -399,14 +426,14 @@ impl ScopeWalker<'_> {
         // (`_GLIBCXX_BEGIN_NAMESPACE_VERSION` is `namespace __8 {` in one configuration and nothing in another),
         // and the words *inside* it (`_STD_BEGIN` is `_EXTERN_CXX_WORKAROUND namespace std {`, and
         // `_EXTERN_CXX_WORKAROUND` is empty in the arm that is in force — see [`cpp_parser::shape_of_a_body_at`]).
-        match cpp_parser::shape_of_a_body_at(&body, &bodies, range.start_offset) {
-            cpp_parser::BodyShape::OpensANamespace(segments) => Some(OpenedByBody::Opens {
+        match shape_of_a_body_at(&body, &bodies, range.start_offset) {
+            BodyShape::OpensANamespace(segments) => Some(OpenedByBody::Opens {
                 name,
                 segments,
                 body: body.to_string(),
                 range,
             }),
-            cpp_parser::BodyShape::ClosesABlock => Some(OpenedByBody::Closes {
+            BodyShape::ClosesABlock => Some(OpenedByBody::Closes {
                 name,
                 body: body.to_string(),
                 range,
@@ -415,11 +442,11 @@ impl ScopeWalker<'_> {
             // no reading is recorded (a reading is evidence about a *scope*); what it does is keep the brace
             // count honest, so the `}`-bodied invocation that closes it pops *this* frame rather than the
             // namespace around it.
-            cpp_parser::BodyShape::OpensABlock => Some(OpenedByBody::OpensABrace { name, range }),
+            BodyShape::OpensABlock => Some(OpenedByBody::OpensABrace { name, range }),
             // A qualifier (`_STD` = `::std::`) is not a construct: it changes how a *name* is read, which is the
             // parser's business (`exprs.rs`/`types.rs`), and it opens and closes nothing. Listed rather than
             // caught by `_` so that a new shape cannot be added without this match being looked at.
-            cpp_parser::BodyShape::QualifiesAName | cpp_parser::BodyShape::Other => None,
+            BodyShape::QualifiesAName | BodyShape::Other => None,
         }
     }
 
@@ -435,7 +462,7 @@ impl ScopeWalker<'_> {
         &mut self,
         segments: &[String],
         parent: ScopeId,
-        range: cpp_parser::SourceRange,
+        range: SourceRange,
         name: &str,
         body: &str,
     ) -> ScopeId {
@@ -447,7 +474,7 @@ impl ScopeWalker<'_> {
             // **`inline namespace X {` is opened, and contributes no segment.** See
             // [`cpp_parser::a_body_opens_an_inline_namespace`] for why the question is asked separately from the
             // shape, and [`ScopeWalker::open_namespace_chain`] for what leaving the name off does.
-            let inline = cpp_parser::a_body_opens_an_inline_namespace(body);
+            let inline = a_body_opens_an_inline_namespace(body);
             self.open_namespace_chain(segments, parent, range, inline)
         };
 
@@ -486,11 +513,11 @@ impl ScopeWalker<'_> {
                 let parameters = self.table.create_scope(
                     ScopeKind::TemplateParameters,
                     Some(scope),
-                    Some(cpp_parser::source_range(node.text_range())),
+                    Some(source_range(node.text_range())),
                 );
                 for list in node
                     .children()
-                    .filter(|child| cpp_parser::CppTemplateParamList::can_cast(child.kind().into()))
+                    .filter(|child| CppTemplateParamList::can_cast(child.kind().into()))
                 {
                     self.template_parameters(&list, parameters);
                 }
@@ -565,7 +592,7 @@ impl ScopeWalker<'_> {
     /// reached the construct that owns it is not visible any more — which is exactly how this went wrong the
     /// first time.
     fn descend(&mut self, node: &CppSyntaxNode, scope: ScopeId, body: Body) {
-        if cpp_parser::CppCompoundStat::can_cast(node.kind().into()) {
+        if CppCompoundStat::can_cast(node.kind().into()) {
             // **A program's reading keeps no bodies**: a local is a name no importer can write, and a body is half
             // of the standard library's tree. See `build_scopes_with`.
             if !self.want_bodies {
@@ -588,19 +615,19 @@ impl ScopeWalker<'_> {
         let handler = self.table.create_scope(
             ScopeKind::Block,
             Some(parent),
-            Some(cpp_parser::source_range(node.text_range())),
+            Some(source_range(node.text_range())),
         );
 
         for list in node
             .children()
-            .filter(|child| cpp_parser::CppParamList::can_cast(child.kind().into()))
+            .filter(|child| CppParamList::can_cast(child.kind().into()))
         {
             self.parameters(&list, handler);
         }
 
         for body in node
             .children()
-            .filter(|child| cpp_parser::CppCompoundStat::can_cast(child.kind().into()))
+            .filter(|child| CppCompoundStat::can_cast(child.kind().into()))
         {
             let block = self.block(&body, handler, Body::OpensAScope);
             self.items(&body, block);
@@ -612,14 +639,14 @@ impl ScopeWalker<'_> {
             Body::OpensAScope => self.table.create_scope(
                 ScopeKind::Block,
                 Some(parent),
-                Some(cpp_parser::source_range(node.text_range())),
+                Some(source_range(node.text_range())),
             ),
         }
     }
 
     /// `namespace ns { ... }`, the nested spelling `namespace a::b { ... }`, and the anonymous form.
     fn namespace(&mut self, node: &CppSyntaxNode, parent: ScopeId) {
-        let range = cpp_parser::source_range(node.text_range());
+        let range = source_range(node.text_range());
 
         // The body, found before anything is created, because the scope chain below has to know whether the
         // declaration has one at all.
@@ -678,11 +705,11 @@ impl ScopeWalker<'_> {
     fn bind_namespace_segments(
         &mut self,
         segments: &[String],
-        ranges: &[cpp_parser::SourceRange],
+        ranges: &[SourceRange],
         inner: ScopeId,
         parent: ScopeId,
         node: &CppSyntaxNode,
-        whole: cpp_parser::SourceRange,
+        whole: SourceRange,
     ) {
         // Innermost first, and each name lands one scope *outside* its own: `a` is usable from the scope that
         // encloses it, so that is where it is declared. `enclosing` therefore starts at the innermost scope's
@@ -731,7 +758,7 @@ impl ScopeWalker<'_> {
         &mut self,
         segments: &[String],
         parent: ScopeId,
-        range: cpp_parser::SourceRange,
+        range: SourceRange,
         inline: bool,
     ) -> ScopeId {
         let mut enclosing = parent;
@@ -834,7 +861,7 @@ impl ScopeWalker<'_> {
             self.table.create_named_scope(
                 ScopeKind::Class,
                 Some(inner),
-                Some(cpp_parser::source_range(node.text_range())),
+                Some(source_range(node.text_range())),
                 declared_text.as_deref(),
             )
         };
@@ -878,7 +905,7 @@ impl ScopeWalker<'_> {
         // rule [`declares_its_own_tag`] applies to a class, one kind over. `enum Color pick(void);` named `Color` in
         // the file that used it and shadowed the header's definition, which is the same defect the corpus project
         // showed for `struct bits`. `CppEnumDef::get_body` is the parser's own answer to "does this define anything".
-        let defines_a_body = cpp_parser::CppEnumDef::cast(node.clone())
+        let defines_a_body = CppEnumDef::cast(node.clone())
             .and_then(|definition| definition.get_body())
             .is_some();
         if !defines_a_body && !declares_its_own_tag(node) {
@@ -891,12 +918,12 @@ impl ScopeWalker<'_> {
         // (`name None`), every enumerator's fact was recorded with `scope: None` — as if it were a file-scope
         // variable — so `E::Yes` could not be resolved from another file, `Yes` was drawn as a variable rather than
         // as an enum member, and a bare `Yes` was reachable from anywhere in the project.
-        let from_the_parser = cpp_parser::CppEnumDef::cast(node.clone())
+        let from_the_parser = CppEnumDef::cast(node.clone())
             .and_then(|definition| definition.get_name())
             .and_then(|token| {
                 use cpp_parser::CppAstToken as _;
                 let text = token.syntax().text().to_string();
-                let range = cpp_parser::source_range(token.syntax().text_range());
+                let range = source_range(token.syntax().text_range());
                 name_from_text(&text, node).map(|name| (name, range))
             });
         // **No fallback to `declared_name`.** That reader answers a declaration's name by its *last* identifier —
@@ -911,7 +938,7 @@ impl ScopeWalker<'_> {
         let scope = self.table.create_named_scope(
             ScopeKind::Enum,
             Some(inner),
-            Some(cpp_parser::source_range(node.text_range())),
+            Some(source_range(node.text_range())),
             declared_text.as_deref(),
         );
 
@@ -940,7 +967,7 @@ impl ScopeWalker<'_> {
         // always a direct child, so it is searched for rather than assumed.
         for body in node
             .descendants()
-            .filter(|child| cpp_parser::CppCompoundStat::can_cast(child.kind().into()))
+            .filter(|child| CppCompoundStat::can_cast(child.kind().into()))
         {
             self.enumerators(&body, scope);
         }
@@ -949,7 +976,7 @@ impl ScopeWalker<'_> {
     /// Bind every enumerator declared in a body.
     fn enumerators(&mut self, body: &CppSyntaxNode, scope: ScopeId) {
         for enumerator in body.children() {
-            if !cpp_parser::CppEnumerator::can_cast(enumerator.kind().into()) {
+            if !CppEnumerator::can_cast(enumerator.kind().into()) {
                 continue;
             }
             if let Some((name, name_range)) = declared_name(&enumerator) {
@@ -984,7 +1011,7 @@ impl ScopeWalker<'_> {
     fn concept_decl(&mut self, node: &CppSyntaxNode, scope: ScopeId, parameters: ScopeId) {
         let Some(name_expr) = node
             .children()
-            .find(|child| cpp_parser::CppNameExpr::can_cast(child.kind().into()))
+            .find(|child| CppNameExpr::can_cast(child.kind().into()))
         else {
             return;
         };
@@ -1009,7 +1036,7 @@ impl ScopeWalker<'_> {
             Name::identifier(text),
             BindingKind::Alias,
             node,
-            cpp_parser::source_range(token.text_range()),
+            source_range(token.text_range()),
         );
 
         // **And the constraint is walked inside the parameter list's scope.** `template <typename T> concept Number =
@@ -1036,7 +1063,7 @@ impl ScopeWalker<'_> {
         // the other half of the same fact.
         for declarator in node
             .children()
-            .filter(|child| cpp_parser::CppDeclarator::can_cast(child.kind().into()))
+            .filter(|child| CppDeclarator::can_cast(child.kind().into()))
         {
             if let Some((name, name_range)) = declared_name(&declarator) {
                 self.bind(scope, name, BindingKind::Typedef, node, name_range);
@@ -1082,7 +1109,7 @@ impl ScopeWalker<'_> {
         };
 
         let text = token.text().to_string();
-        let name_range = cpp_parser::source_range(token.text_range());
+        let name_range = source_range(token.text_range());
 
         let Some(name) = name_from_text(&text, node) else {
             return;
@@ -1214,12 +1241,12 @@ impl ScopeWalker<'_> {
         let parameters = self.table.create_scope(
             ScopeKind::TemplateParameters,
             Some(scope),
-            Some(cpp_parser::source_range(node.text_range())),
+            Some(source_range(node.text_range())),
         );
 
         for list in template
             .children()
-            .filter(|child| cpp_parser::CppTemplateParamList::can_cast(child.kind().into()))
+            .filter(|child| CppTemplateParamList::can_cast(child.kind().into()))
         {
             self.template_parameters(&list, parameters);
         }
@@ -1278,7 +1305,7 @@ impl ScopeWalker<'_> {
     /// invisible to `Next`.
     fn template_parameters(&mut self, list: &CppSyntaxNode, scope: ScopeId) {
         for parameter in list.children() {
-            if !cpp_parser::CppTemplateParam::can_cast(parameter.kind().into()) {
+            if !CppTemplateParam::can_cast(parameter.kind().into()) {
                 continue;
             }
 
@@ -1318,7 +1345,7 @@ impl ScopeWalker<'_> {
         // itself when there is none.
         let declaration = node
             .ancestors()
-            .find(|ancestor| cpp_parser::CppDeclaration::can_cast(ancestor.kind().into()))
+            .find(|ancestor| CppDeclaration::can_cast(ancestor.kind().into()))
             .unwrap_or_else(|| node.clone());
         // **A declarator written after the body**, which is the question itself: `struct { … } magic;` names its object with a
         // declarator beside the body, while `struct { … };` has none. The offsets used to be recovered by searching the body's
@@ -1336,18 +1363,18 @@ impl ScopeWalker<'_> {
     fn the_declarators_name_around(node: &CppSyntaxNode) -> Option<String> {
         let declaration = node
             .ancestors()
-            .find(|ancestor| cpp_parser::CppDeclaration::can_cast(ancestor.kind().into()))?;
-        let declaration = cpp_parser::CppDeclaration::cast(declaration)?;
+            .find(|ancestor| CppDeclaration::can_cast(ancestor.kind().into()))?;
+        let declaration = CppDeclaration::cast(declaration)?;
         declaration.get_name_text()
     }
     fn sits_in_a_class_body(node: &CppSyntaxNode) -> bool {
         for ancestor in node.ancestors() {
             // **A class body or a block, and a block is what stops the search**: a declaration written in a function's body is
             // not a member, whatever class it names.
-            if cpp_parser::CppClassBody::can_cast(ancestor.kind().into()) {
+            if CppClassBody::can_cast(ancestor.kind().into()) {
                 return true;
             }
-            if cpp_parser::CppCompoundStat::can_cast(ancestor.kind().into())
+            if CppCompoundStat::can_cast(ancestor.kind().into())
                 || CppSyntaxKind::from(ancestor.kind()) == CppSyntaxKind::TranslationUnit
             {
                 return false;
@@ -1413,8 +1440,8 @@ impl ScopeWalker<'_> {
         if qualified_name.is_some()
             && node.ancestors().any(|ancestor| {
                 ancestor.parent().is_some_and(|parent| {
-                    cpp_parser::CppCompoundStat::can_cast(ancestor.kind().into())
-                        && !cpp_parser::CppNamespaceDecl::can_cast(parent.kind().into())
+                    CppCompoundStat::can_cast(ancestor.kind().into())
+                        && !CppNamespaceDecl::can_cast(parent.kind().into())
                 })
             })
         {
@@ -1436,10 +1463,10 @@ impl ScopeWalker<'_> {
         // parameters and body of a perfectly ordinary function were never walked.
         let is_friend = node
             .children()
-            .any(|child| cpp_parser::CppFriendDecl::can_cast(child.kind().into()))
+            .any(|child| CppFriendDecl::can_cast(child.kind().into()))
             || node
                 .parent()
-                .is_some_and(|parent| cpp_parser::CppFriendDecl::can_cast(parent.kind().into()));
+                .is_some_and(|parent| CppFriendDecl::can_cast(parent.kind().into()));
 
         if let Some((qualifier, _)) = &qualified_name
             && self.scope_of_the_qualifier(qualifier, outer).is_none()
@@ -1579,7 +1606,7 @@ impl ScopeWalker<'_> {
             && declarators(node)
                 .iter()
                 .all(|declarator| declared_name(declarator).is_none())
-            && let Some(declaration) = cpp_parser::CppDeclaration::cast(node.clone())
+            && let Some(declaration) = CppDeclaration::cast(node.clone())
             && declaration.get_param_list().is_some()
             && let Some(token) = declaration.get_name()
         {
@@ -1593,7 +1620,7 @@ impl ScopeWalker<'_> {
                     name,
                     BindingKind::Constructor,
                     node,
-                    cpp_parser::source_range(token.get_range()),
+                    source_range(token.get_range()),
                 );
             }
         }
@@ -1605,7 +1632,7 @@ impl ScopeWalker<'_> {
         // **inside** the declarator — reached nothing. `item()`'s own `LambdaExpr` arm covers the ones a
         // statement walk meets; this covers the ones written in an initialiser.
         for declarator in declarators(node) {
-            for lambda in cpp_parser::typed_descendants::<cpp_parser::CppLambdaExpr>(&declarator) {
+            for lambda in typed_descendants::<CppLambdaExpr>(&declarator) {
                 self.lambda(lambda.syntax(), outer);
             }
         }
@@ -1636,7 +1663,7 @@ impl ScopeWalker<'_> {
         for declarator in declarators(node) {
             if let Some(binding) = declarator
                 .descendants()
-                .find(|child| cpp_parser::CppStructuredBinding::can_cast(child.kind().into()))
+                .find(|child| CppStructuredBinding::can_cast(child.kind().into()))
             {
                 return Some(binding.children().collect());
             }
@@ -2004,8 +2031,8 @@ impl ScopeWalker<'_> {
         };
 
         let range = span_of(
-            cpp_parser::source_range(declarator.text_range()),
-            cpp_parser::source_range(body.text_range()),
+            source_range(declarator.text_range()),
+            source_range(body.text_range()),
         );
         // The qualifier names no scope *here*, but it is still the answer to "which class is this a member of",
         // and it is read by the **same** reader that decided the site is foreign — one implementation, so "is the
@@ -2147,7 +2174,7 @@ impl ScopeWalker<'_> {
                     let function = self.table.create_scope(
                         ScopeKind::Function,
                         Some(outer),
-                        Some(cpp_parser::source_range(declarator.text_range())),
+                        Some(source_range(declarator.text_range())),
                     );
                     for parameter_list in parameter_lists(declarator) {
                         self.parameters(&parameter_list, function);
@@ -2193,12 +2220,12 @@ impl ScopeWalker<'_> {
         let parentheses_hold_a_value = is_function
             && declarator
                 .ancestors()
-                .any(|ancestor| cpp_parser::CppCompoundStat::can_cast(ancestor.kind().into()))
+                .any(|ancestor| CppCompoundStat::can_cast(ancestor.kind().into()))
             && parameter_lists(declarator).iter().any(|list| {
                 list.children().any(|parameter| {
                     let Some(named) = parameter
                         .descendants()
-                        .find(|child| cpp_parser::CppNameExpr::can_cast(child.kind().into()))
+                        .find(|child| CppNameExpr::can_cast(child.kind().into()))
                     else {
                         return false;
                     };
@@ -2268,10 +2295,10 @@ impl ScopeWalker<'_> {
         // ended at the parameter list would leave the whole body resolving to the enclosing class.
         let range = match body {
             Some(body) => span_of(
-                cpp_parser::source_range(declarator.text_range()),
-                cpp_parser::source_range(body.text_range()),
+                source_range(declarator.text_range()),
+                source_range(body.text_range()),
             ),
-            None => cpp_parser::source_range(declarator.text_range()),
+            None => source_range(declarator.text_range()),
         };
 
         // **`enclosing`, not `inner`.** For an ordinary declaration the two are the same scope and this makes no
@@ -2346,7 +2373,7 @@ impl ScopeWalker<'_> {
         // the declarator and there is nothing else here.
         let has_body = specifier
             .descendants()
-            .any(|child| cpp_parser::CppCompoundStat::can_cast(child.kind().into()));
+            .any(|child| CppCompoundStat::can_cast(child.kind().into()));
 
         if !has_body {
             return named_here;
@@ -2355,7 +2382,7 @@ impl ScopeWalker<'_> {
         let scope = self.table.create_named_scope(
             scope_kind,
             Some(inner),
-            Some(cpp_parser::source_range(specifier.text_range())),
+            Some(source_range(specifier.text_range())),
             named_text.as_deref(),
         );
 
@@ -2363,7 +2390,7 @@ impl ScopeWalker<'_> {
         // `Color` in its declarator instead, and the enumerators still belong to this scope.
         for body in specifier
             .descendants()
-            .filter(|child| cpp_parser::CppCompoundStat::can_cast(child.kind().into()))
+            .filter(|child| CppCompoundStat::can_cast(child.kind().into()))
         {
             self.enumerators(&body, scope);
         }
@@ -2389,7 +2416,7 @@ impl ScopeWalker<'_> {
         let scope = self.table.create_scope(
             ScopeKind::Block,
             Some(parent),
-            Some(cpp_parser::source_range(node.text_range())),
+            Some(source_range(node.text_range())),
         );
 
         self.items(node, scope);
@@ -2410,7 +2437,7 @@ impl ScopeWalker<'_> {
         let inner = self.table.create_scope(
             ScopeKind::Lambda,
             Some(scope),
-            Some(cpp_parser::source_range(node.text_range())),
+            Some(source_range(node.text_range())),
         );
         // **A lambda may write its own template parameter list** — `[]<typename T>(T value) { … }`, C++20's template
         // lambda. Its parameters are bound in a scope of their own, exactly as a `template <…>` head's are, and the
@@ -2420,25 +2447,25 @@ impl ScopeWalker<'_> {
         let mut inside = inner;
         if let Some(list) = node
             .children()
-            .find(|child| cpp_parser::CppTemplateParamList::can_cast(child.kind().into()))
+            .find(|child| CppTemplateParamList::can_cast(child.kind().into()))
         {
             let parameters = self.table.create_scope(
                 ScopeKind::TemplateParameters,
                 Some(inner),
-                Some(cpp_parser::source_range(list.text_range())),
+                Some(source_range(list.text_range())),
             );
             self.template_parameters(&list, parameters);
             inside = parameters;
         }
         for list in node
             .children()
-            .filter(|child| cpp_parser::CppParamList::can_cast(child.kind().into()))
+            .filter(|child| CppParamList::can_cast(child.kind().into()))
         {
             self.parameters(&list, inside);
         }
         for body in node
             .children()
-            .filter(|child| cpp_parser::CppCompoundStat::can_cast(child.kind().into()))
+            .filter(|child| CppCompoundStat::can_cast(child.kind().into()))
         {
             self.items(&body, inside);
         }
@@ -2462,7 +2489,7 @@ impl ScopeWalker<'_> {
         name: Name,
         kind: BindingKind,
         node: &CppSyntaxNode,
-        name_range: cpp_parser::SourceRange,
+        name_range: SourceRange,
     ) {
         self.table.add_binding(
             scope,
@@ -2516,10 +2543,10 @@ impl ScopeWalker<'_> {
 ///
 /// So the walk follows the chain of **last** children down to the deepest one that holds a real token, which is
 /// where the declaration actually ends, and takes the trivia off from there.
-pub(crate) fn without_trailing_trivia(node: &CppSyntaxNode) -> cpp_parser::SourceRange {
-    let range = cpp_parser::source_range(node.text_range());
+pub(crate) fn without_trailing_trivia(node: &CppSyntaxNode) -> SourceRange {
+    let range = source_range(node.text_range());
     let end = significant_end(node).unwrap_or(range.end_offset());
-    cpp_parser::SourceRange::new(
+    SourceRange::new(
         range.start_offset,
         end.max(range.start_offset) - range.start_offset,
     )
@@ -2539,8 +2566,8 @@ fn significant_end(node: &CppSyntaxNode) -> Option<usize> {
     {
         match element.clone().into_token() {
             Some(token) => {
-                if !cpp_parser::is_trivia(CppTokenKind::from(token.kind())) {
-                    return Some(cpp_parser::source_range(token.text_range()).end_offset());
+                if !is_trivia(CppTokenKind::from(token.kind())) {
+                    return Some(source_range(token.text_range()).end_offset());
                 }
                 // Trivia: this token does not end the declaration, so keep looking backwards.
             }
@@ -2609,7 +2636,7 @@ fn function_body(node: &CppSyntaxNode) -> Option<CppSyntaxNode> {
 
     for declarator in declarators(node) {
         for child in declarator.children() {
-            if cpp_parser::CppCompoundStat::can_cast(child.kind().into()) {
+            if CppCompoundStat::can_cast(child.kind().into()) {
                 return Some(child);
             }
         }
@@ -2618,7 +2645,7 @@ fn function_body(node: &CppSyntaxNode) -> Option<CppSyntaxNode> {
     // A member function's body is inside the class body, which is inside the specifier sequence.
     let specifiers = first_child(node, CppSyntaxKind::DeclSpecifierSeq)?;
     for child in specifiers.descendants() {
-        if !cpp_parser::CppClassBody::can_cast(child.kind().into()) {
+        if !CppClassBody::can_cast(child.kind().into()) {
             continue;
         }
 
@@ -2756,7 +2783,7 @@ fn declares_a_body(node: &CppSyntaxNode) -> bool {
 /// contextual), so the declaration's specifier is a `NamedType` whose text is that word. The names it declares are
 /// **labels**, in the namespace `goto` and `done:` share — see the caller for the measurement.
 fn is_a_local_label_declaration(node: &CppSyntaxNode) -> bool {
-    if !cpp_parser::CppDeclaration::can_cast(node.kind().into()) {
+    if !CppDeclaration::can_cast(node.kind().into()) {
         return false;
     }
     let Some(specifiers) = first_child(node, CppSyntaxKind::DeclSpecifierSeq) else {
@@ -2771,7 +2798,7 @@ fn is_a_local_label_declaration(node: &CppSyntaxNode) -> bool {
 }
 
 fn is_unnamed_declaration(node: &CppSyntaxNode) -> bool {
-    if !cpp_parser::CppDeclaration::can_cast(node.kind().into()) {
+    if !CppDeclaration::can_cast(node.kind().into()) {
         return false;
     }
 
@@ -2784,7 +2811,7 @@ fn is_unnamed_declaration(node: &CppSyntaxNode) -> bool {
     // and names `y`: what makes the declaration an operator's is that the keyword is in its own declarator.
     let declares_an_operator = node
         .children()
-        .filter(|child| !cpp_parser::CppInitializer::can_cast(child.kind().into()))
+        .filter(|child| !CppInitializer::can_cast(child.kind().into()))
         .flat_map(|child| child.descendants_with_tokens())
         .filter_map(|element| element.into_token())
         .any(|token| CppTokenKind::from(token.kind()) == CppTokenKind::OperatorKeyword);
@@ -2804,7 +2831,7 @@ fn is_unnamed_declaration(node: &CppSyntaxNode) -> bool {
         return false;
     }
 
-    match cpp_parser::CppDeclaration::cast(node.clone()) {
+    match CppDeclaration::cast(node.clone()) {
         Some(declaration) => declaration.get_name_text().is_none(),
         // Not castable, so the AST layer has no opinion and this layer should not invent one.
         None => false,
@@ -2945,7 +2972,7 @@ fn named_in_a_declarator(declarator: &CppSyntaxNode) -> bool {
 
         if let Some(node) = child.into_node() {
             // A parameter list is a type, not this declarator's name, and so is everything below one.
-            if cpp_parser::CppParamList::can_cast(node.kind().into()) {
+            if CppParamList::can_cast(node.kind().into()) {
                 continue;
             }
 
@@ -2978,12 +3005,12 @@ fn first_child(node: &CppSyntaxNode, kind: CppSyntaxKind) -> Option<CppSyntaxNod
 fn declares_its_own_tag(node: &CppSyntaxNode) -> bool {
     let Some(declaration) = node
         .ancestors()
-        .find(|ancestor| cpp_parser::CppDeclaration::can_cast(ancestor.kind().into()))
+        .find(|ancestor| CppDeclaration::can_cast(ancestor.kind().into()))
     else {
         // A specifier in a cast or a `sizeof` is a use of a type, not a declaration of one.
         return false;
     };
-    cpp_parser::CppDeclaration::cast(declaration)
+    CppDeclaration::cast(declaration)
         .and_then(|declaration| declaration.get_init_declarator())
         .is_none()
 }
@@ -3105,13 +3132,13 @@ fn the_naming_declarator(declarator: &CppSyntaxNode) -> Option<CppSyntaxNode> {
     loop {
         if naming
             .children()
-            .any(|child| cpp_parser::CppNameExpr::can_cast(child.kind().into()))
+            .any(|child| CppNameExpr::can_cast(child.kind().into()))
         {
             return Some(naming);
         }
         naming = naming
             .children()
-            .find(|child| cpp_parser::CppDeclarator::can_cast(child.kind().into()))?;
+            .find(|child| CppDeclarator::can_cast(child.kind().into()))?;
     }
 }
 
@@ -3133,28 +3160,28 @@ fn the_lists_of_the_name(naming: CppSyntaxNode) -> impl Iterator<Item = CppSynta
     let mut current = Some(naming);
     while let Some(node) = current {
         for child in node.children() {
-            if cpp_parser::CppParamList::can_cast(child.kind().into()) {
+            if CppParamList::can_cast(child.kind().into()) {
                 lists.push(child);
             }
         }
-        if let Some(typed) = cpp_parser::CppDeclarator::cast(node.clone())
+        if let Some(typed) = CppDeclarator::cast(node.clone())
             && (typed.is_a_pointer() || typed.is_a_reference())
         {
             break;
         }
         current = node
             .parent()
-            .filter(|parent| cpp_parser::CppDeclarator::can_cast(parent.kind().into()));
+            .filter(|parent| CppDeclarator::can_cast(parent.kind().into()));
     }
     lists.into_iter()
 }
 fn a_parameter_list_of_the_declarator(node: &CppSyntaxNode) -> bool {
     use cpp_parser::CppAstNode;
     for child in node.children() {
-        if cpp_parser::CppInitializer::can_cast(child.kind().into()) {
+        if CppInitializer::can_cast(child.kind().into()) {
             continue;
         }
-        if cpp_parser::CppParamList::can_cast(child.kind().into()) {
+        if CppParamList::can_cast(child.kind().into()) {
             return true;
         }
         if a_parameter_list_of_the_declarator(&child) {
@@ -3180,7 +3207,7 @@ fn declarators(node: &CppSyntaxNode) -> Vec<CppSyntaxNode> {
 
     let init: Vec<CppSyntaxNode> = node
         .children()
-        .filter(|child| cpp_parser::CppInitDeclarator::can_cast(child.kind().into()))
+        .filter(|child| CppInitDeclarator::can_cast(child.kind().into()))
         .filter(a_declarator)
         .collect();
 
@@ -3190,7 +3217,7 @@ fn declarators(node: &CppSyntaxNode) -> Vec<CppSyntaxNode> {
 
     let direct: Vec<CppSyntaxNode> = node
         .children()
-        .filter(|child| cpp_parser::CppDeclarator::can_cast(child.kind().into()))
+        .filter(|child| CppDeclarator::can_cast(child.kind().into()))
         .filter(a_declarator)
         .collect();
 
@@ -3199,7 +3226,7 @@ fn declarators(node: &CppSyntaxNode) -> Vec<CppSyntaxNode> {
     }
 
     node.children()
-        .filter(|child| cpp_parser::CppDeclaration::can_cast(child.kind().into()))
+        .filter(|child| CppDeclaration::can_cast(child.kind().into()))
         .flat_map(|wrapped| declarators(&wrapped))
         .collect()
 }
@@ -3230,7 +3257,7 @@ fn declarators(node: &CppSyntaxNode) -> Vec<CppSyntaxNode> {
 /// so this answers only the first: it looks for the `NameExpr` before the body and stops at the body, which is what
 /// keeps an enumerator's identifier from being read as the enumeration's name. `None` means the specifier names
 /// nothing — a forward declaration, or an anonymous `enum { A };` — and then the caller has nothing to bind.
-fn specifier_name(specifier: &CppSyntaxNode) -> Option<(Name, cpp_parser::SourceRange)> {
+fn specifier_name(specifier: &CppSyntaxNode) -> Option<(Name, SourceRange)> {
     for element in specifier.descendants_with_tokens() {
         let Some(node) = element.as_node() else {
             let Some(token) = element.as_token() else {
@@ -3241,9 +3268,9 @@ fn specifier_name(specifier: &CppSyntaxNode) -> Option<(Name, cpp_parser::Source
             }
             let text = token.text();
             let name = name_from_text(text, specifier)?;
-            return Some((name, cpp_parser::source_range(token.text_range())));
+            return Some((name, source_range(token.text_range())));
         };
-        if cpp_parser::CppCompoundStat::can_cast(node.kind().into()) {
+        if CppCompoundStat::can_cast(node.kind().into()) {
             return None;
         }
     }
@@ -3274,9 +3301,7 @@ fn the_typedef_name_around(node: &CppSyntaxNode) -> Option<String> {
     // The nearest declaration-like ancestor is the one that owns the specifiers this body was written in, so it is
     // the one that answers. Both spellings are accepted — the parser produces a `TypedefDecl` of its own for this,
     // and a `Declaration` whose text begins with the keyword is the same thing written the general way.
-    let declaration = node
-        .ancestors()
-        .find_map(cpp_parser::CppDeclaration::cast)?;
+    let declaration = node.ancestors().find_map(CppDeclaration::cast)?;
     // **The two spellings of `typedef`**, asked of the declaration rather than of its text.
     let owns_a_typedef = declaration.is_a_typedef();
     if !owns_a_typedef {
@@ -3291,8 +3316,8 @@ fn the_typedef_name_around(node: &CppSyntaxNode) -> Option<String> {
     let body_end = node
         .children()
         .find(|child| {
-            cpp_parser::CppClassBody::can_cast(child.kind().into())
-                || cpp_parser::CppCompoundStat::can_cast(child.kind().into())
+            CppClassBody::can_cast(child.kind().into())
+                || CppCompoundStat::can_cast(child.kind().into())
         })
         .map(|body| usize::from(body.text_range().end()))
         .unwrap_or(0);
@@ -3313,7 +3338,7 @@ fn the_typedef_name_around(node: &CppSyntaxNode) -> Option<String> {
     // A name that is the class's own tag (`struct Name { … }`) never reaches here, so anything found is the typedef's.
     last.filter(|name| !name.is_empty())
 }
-fn declared_name(node: &CppSyntaxNode) -> Option<(Name, cpp_parser::SourceRange)> {
+fn declared_name(node: &CppSyntaxNode) -> Option<(Name, SourceRange)> {
     // The name is looked for *only* along the declarator-to-name path. That restriction is the whole
     // correctness of this function: a search that descends freely finds the first identifier anywhere, which
     // for `a = b;` is `a` inside the initializer and for `use(x);` is the argument — so a scope ends up
@@ -3346,10 +3371,7 @@ fn declared_name(node: &CppSyntaxNode) -> Option<(Name, cpp_parser::SourceRange)
                 .map(str::trim)
                 .unwrap_or(spelling);
             if !symbol.is_empty() {
-                return Some((
-                    Name::operator(symbol),
-                    cpp_parser::source_range(name_node.text_range()),
-                ));
+                return Some((Name::operator(symbol), source_range(name_node.text_range())));
             }
         }
 
@@ -3361,9 +3383,9 @@ fn declared_name(node: &CppSyntaxNode) -> Option<(Name, cpp_parser::SourceRange)
         // range of nothing is what every consumer would slice the file with, giving a member row with no label. The
         // node spans the whole spelling (`~Derived`), which is what `NameKind::Destructor` holds.
         let range = if token.text_range().is_empty() {
-            cpp_parser::source_range(name_node.text_range())
+            source_range(name_node.text_range())
         } else {
-            cpp_parser::source_range(token.text_range())
+            source_range(token.text_range())
         };
 
         // The **name node** decides what the name is, not the declaration around it. See
@@ -3386,12 +3408,12 @@ fn declared_name(node: &CppSyntaxNode) -> Option<(Name, cpp_parser::SourceRange)
     //
     // Asked **last**, so every declaration whose declarator names it is unchanged, and only for a declaration: a
     // declarator and a parameter reach this function too.
-    if let Some(declaration) = cpp_parser::CppDeclaration::cast(node.clone())
+    if let Some(declaration) = CppDeclaration::cast(node.clone())
         && let Some(token) = declaration.get_name()
     {
         let text = token.get_name_text().to_string();
         if let Some(name) = name_from_text(&text, node) {
-            return Some((name, cpp_parser::source_range(token.get_range())));
+            return Some((name, source_range(token.get_range())));
         }
     }
 
@@ -3402,7 +3424,7 @@ fn declared_name(node: &CppSyntaxNode) -> Option<(Name, cpp_parser::SourceRange)
     let text = token.text();
     let name = name_from_text(text, node)?;
 
-    Some((name, cpp_parser::source_range(token.text_range())))
+    Some((name, source_range(token.text_range())))
 }
 
 /// A function's parameters, in order: each one's declarator, and the name it declares where it declares one.
@@ -3425,13 +3447,13 @@ fn declared_name(node: &CppSyntaxNode) -> Option<(Name, cpp_parser::SourceRange)
 /// nested parameter list belongs to the function pointer's own type.
 pub(crate) fn parameters_of(
     list: &CppSyntaxNode,
-) -> Vec<(CppSyntaxNode, Option<(Name, cpp_parser::SourceRange)>)> {
+) -> Vec<(CppSyntaxNode, Option<(Name, SourceRange)>)> {
     list.children()
-        .filter(|child| cpp_parser::CppParam::can_cast(child.kind().into()))
+        .filter(|child| CppParam::can_cast(child.kind().into()))
         .map(|parameter| {
             let declared = parameter
                 .children()
-                .filter(|child| cpp_parser::CppDeclarator::can_cast(child.kind().into()))
+                .filter(|child| CppDeclarator::can_cast(child.kind().into()))
                 .find_map(|declarator| declared_name(&declarator));
 
             (parameter, declared)
@@ -3468,7 +3490,7 @@ fn namespace_segments(node: &CppSyntaxNode) -> Vec<String> {
 /// A binding's `name_range` is what a rename edits and what a reference search matches, so it has to be the
 /// segment's own span and not the whole declaration's: collapsing them is the difference between renaming `b`
 /// in `namespace a::b` and renaming the entire namespace declaration.
-fn namespace_segment_ranges(node: &CppSyntaxNode) -> Vec<cpp_parser::SourceRange> {
+fn namespace_segment_ranges(node: &CppSyntaxNode) -> Vec<SourceRange> {
     namespace_segments_with_ranges(node)
         .into_iter()
         .map(|(_, range)| range)
@@ -3476,7 +3498,7 @@ fn namespace_segment_ranges(node: &CppSyntaxNode) -> Vec<cpp_parser::SourceRange
 }
 
 /// The segments of a namespace's name with their ranges, outermost first.
-fn namespace_segments_with_ranges(node: &CppSyntaxNode) -> Vec<(String, cpp_parser::SourceRange)> {
+fn namespace_segments_with_ranges(node: &CppSyntaxNode) -> Vec<(String, SourceRange)> {
     let Some(name) = first_child(node, CppSyntaxKind::NameExpr) else {
         // `namespace { }` — anonymous. No node at all rather than an empty one, because there is no name to
         // have written.
@@ -3486,12 +3508,7 @@ fn namespace_segments_with_ranges(node: &CppSyntaxNode) -> Vec<(String, cpp_pars
     name.children_with_tokens()
         .filter_map(|child| child.into_token())
         .filter(|token| CppTokenKind::from(token.kind()) == CppTokenKind::Identifier)
-        .map(|token| {
-            (
-                token.text().to_string(),
-                cpp_parser::source_range(token.text_range()),
-            )
-        })
+        .map(|token| (token.text().to_string(), source_range(token.text_range())))
         .collect()
 }
 
@@ -3533,7 +3550,7 @@ fn name_node_along_declarator(node: &CppSyntaxNode) -> Option<CppSyntaxNode> {
             // **nothing**: `definitions("fp")` answered `NotDeclaredHere` in the function that declares it, and the
             // undeclared-identifier check reported the file's own variable.
             for child in node.children() {
-                if cpp_parser::CppDeclarator::can_cast(child.kind().into())
+                if CppDeclarator::can_cast(child.kind().into())
                     && let Some(found) = name_node_along_declarator(&child)
                 {
                     return Some(found);
@@ -3541,7 +3558,7 @@ fn name_node_along_declarator(node: &CppSyntaxNode) -> Option<CppSyntaxNode> {
             }
 
             for child in node.children() {
-                if cpp_parser::CppNameExpr::can_cast(child.kind().into()) {
+                if CppNameExpr::can_cast(child.kind().into()) {
                     return Some(child);
                 }
             }
@@ -3571,13 +3588,13 @@ fn name_node_along_declarator(node: &CppSyntaxNode) -> Option<CppSyntaxNode> {
 /// A `NameExpr` may hold its identifier directly (`first`, from a binding pattern) or hold another `NameExpr`
 /// that holds it (a qualified or templated name). Both are searched, because the two shapes are produced for
 /// constructs that this layer cannot tell apart by kind alone.
-fn first_identifier_in_name(node: &CppSyntaxNode) -> Option<cpp_parser::CppSyntaxToken> {
+fn first_identifier_in_name(node: &CppSyntaxNode) -> Option<CppSyntaxToken> {
     if let Some(token) = last_identifier(node) {
         return Some(token);
     }
 
     for child in node.children() {
-        if !cpp_parser::CppNameExpr::can_cast(child.kind().into()) {
+        if !CppNameExpr::can_cast(child.kind().into()) {
             continue;
         }
         if let Some(token) = first_identifier_in_name(&child) {
@@ -3594,14 +3611,11 @@ fn first_identifier_in_name(node: &CppSyntaxNode) -> Option<cpp_parser::CppSynta
 /// offset and the body lies *past* the declarator. Taking just the declarator's range leaves every local
 /// declaration resolving to the enclosing scope, which is a wrong answer rather than a missing one: completion
 /// inside a function would offer the class's members and none of its locals.
-fn span_of(
-    first: cpp_parser::SourceRange,
-    second: cpp_parser::SourceRange,
-) -> cpp_parser::SourceRange {
+fn span_of(first: SourceRange, second: SourceRange) -> SourceRange {
     let start = first.start_offset.min(second.start_offset);
     let end = first.end_offset().max(second.end_offset());
 
-    cpp_parser::SourceRange {
+    SourceRange {
         start_offset: start,
         length: end.saturating_sub(start),
     }
@@ -3618,7 +3632,7 @@ fn span_of(
 /// tokens are `ns` and its `::`. Descending before answering is what makes the answer the last component —
 /// the thing the statement introduces — rather than the qualifier.
 fn find_name_node(node: &CppSyntaxNode) -> Option<CppSyntaxNode> {
-    if !cpp_parser::CppNameExpr::can_cast(node.kind().into()) {
+    if !CppNameExpr::can_cast(node.kind().into()) {
         return find_name_child(node);
     }
 
@@ -3651,7 +3665,7 @@ fn find_name_child(node: &CppSyntaxNode) -> Option<CppSyntaxNode> {
 /// The grammar writes that declaration flat — `class` is one specifier and `Widget` the next — so the name is
 /// the type written beside the class-like keyword rather than a declarator's. Asked only when the declaration has
 /// no declarator at all; with one, the declarator is the name and this would report the type instead.
-fn elaborated_type_name(node: &CppSyntaxNode) -> Option<(Name, cpp_parser::SourceRange)> {
+fn elaborated_type_name(node: &CppSyntaxNode) -> Option<(Name, SourceRange)> {
     let specifiers = first_child(node, CppSyntaxKind::DeclSpecifierSeq)?;
 
     let has_class_keyword = specifiers.children().any(|child| {
@@ -3674,7 +3688,7 @@ fn elaborated_type_name(node: &CppSyntaxNode) -> Option<(Name, cpp_parser::Sourc
     let token = first_identifier_in_name(&name_node)?;
     let name = name_from_text(token.text(), node)?;
 
-    Some((name, cpp_parser::source_range(token.text_range())))
+    Some((name, source_range(token.text_range())))
 }
 
 /// Is this built-in specifier a class-like keyword?
@@ -3684,10 +3698,10 @@ fn is_class_like_keyword_token(node: &CppSyntaxNode) -> bool {
         .any(|token| {
             matches!(
                 token.kind(),
-                cpp_parser::CppKind::Token(CppTokenKind::ClassKeyword)
-                    | cpp_parser::CppKind::Token(CppTokenKind::StructKeyword)
-                    | cpp_parser::CppKind::Token(CppTokenKind::UnionKeyword)
-                    | cpp_parser::CppKind::Token(CppTokenKind::EnumKeyword)
+                CppKind::Token(CppTokenKind::ClassKeyword)
+                    | CppKind::Token(CppTokenKind::StructKeyword)
+                    | CppKind::Token(CppTokenKind::UnionKeyword)
+                    | CppKind::Token(CppTokenKind::EnumKeyword)
             )
         })
 }
@@ -3696,9 +3710,7 @@ fn is_class_like_keyword_token(node: &CppSyntaxNode) -> bool {
 ///
 /// `void Widget::grow(int)` declares `grow`, and it declares it *in `Widget`* — the two facts this returns.
 /// `None` for every other declarator, which is the ordinary case and the one whose reading is [`declared_name`].
-fn qualified_declarator_name(
-    declarator: &CppSyntaxNode,
-) -> Option<(String, (Name, cpp_parser::SourceRange))> {
+fn qualified_declarator_name(declarator: &CppSyntaxNode) -> Option<(String, (Name, SourceRange))> {
     let node = name_node_along_declarator(declarator)?;
 
     // Everything up to the final `::` is the qualifier, and what follows it is the name — which is `None` when it
@@ -3731,7 +3743,7 @@ fn qualified_declarator_name(
 /// `None` for a declaration whose name is not qualified (the ordinary case) and for one with no name at all.
 pub(crate) fn the_qualified_name_of_a_declaration(
     node: &CppSyntaxNode,
-) -> Option<(String, (Name, cpp_parser::SourceRange))> {
+) -> Option<(String, (Name, SourceRange))> {
     declarators(node)
         .iter()
         .find_map(qualified_declarator_name)
@@ -3752,12 +3764,10 @@ pub(crate) fn the_qualified_name_of_a_declaration(
 /// first name in it as the declared name would answer `void` for `void f()`; the qualifier is what makes this
 /// unambiguous, and [`is_unnamed_declaration`] has already established that the declaration is this shape before
 /// this is called.
-fn qualified_specifier_name(
-    declarator: &CppSyntaxNode,
-) -> Option<(String, (Name, cpp_parser::SourceRange))> {
+fn qualified_specifier_name(declarator: &CppSyntaxNode) -> Option<(String, (Name, SourceRange))> {
     let declaration = declarator
         .ancestors()
-        .find(|node| cpp_parser::CppDeclaration::can_cast(node.kind().into()))?;
+        .find(|node| CppDeclaration::can_cast(node.kind().into()))?;
 
     qualified_specifier_name_of_the_declaration(&declaration)
 }
@@ -3766,7 +3776,7 @@ fn qualified_specifier_name(
 /// declaration rather than one of its declarators.
 fn qualified_specifier_name_of_the_declaration(
     declaration: &CppSyntaxNode,
-) -> Option<(String, (Name, cpp_parser::SourceRange))> {
+) -> Option<(String, (Name, SourceRange))> {
     qualified_name(qualified_specifier_name_node(declaration)?)
 }
 
@@ -3809,7 +3819,7 @@ fn qualified_specifier_name_node(declaration: &CppSyntaxNode) -> Option<CppSynta
     // TemplateType > NameExpr` for `void Box<int>::grow` — so a search of the direct children finds nothing and
     // the declaration is read as one that declares nothing. That a qualified name is here at all is what
     // `declaration_is_qualified` established, and it is the only `::` in this declaration's specifiers.
-    cpp_parser::typed_descendants::<cpp_parser::CppNameExpr>(&specifiers)
+    typed_descendants::<CppNameExpr>(&specifiers)
         .find(|name| name.is_qualified())
         .map(|name| name.syntax().clone())
 }
@@ -3830,12 +3840,12 @@ fn qualified_specifier_name_node(declaration: &CppSyntaxNode) -> Option<CppSynta
 /// So the text is assembled from the **leaves** of the subtree (every token of every descendant), which is the
 /// node's text by definition, with trivia dropped as it goes. The qualifier is then everything before the last `::`
 /// that is outside every `<…>`.
-fn qualified_name(node: CppSyntaxNode) -> Option<(String, (Name, cpp_parser::SourceRange))> {
+fn qualified_name(node: CppSyntaxNode) -> Option<(String, (Name, SourceRange))> {
     /// The subtree's text, with trivia dropped, as characters — and for each one the token it came from.
     struct Spelled {
         characters: Vec<char>,
         /// `(the token, how many characters of it came before this one)`.
-        origins: Vec<(cpp_parser::CppSyntaxToken, usize)>,
+        origins: Vec<(CppSyntaxToken, usize)>,
     }
 
     fn spell(node: &CppSyntaxNode, into: &mut Spelled) {
@@ -3925,7 +3935,7 @@ fn qualified_name(node: CppSyntaxNode) -> Option<(String, (Name, cpp_parser::Sou
         qualifier,
         (
             Name::identifier(written.clone()),
-            cpp_parser::SourceRange::new(starts_at, written.len()),
+            SourceRange::new(starts_at, written.len()),
         ),
     ))
 }
@@ -3954,7 +3964,7 @@ fn is_qualified(node: &CppSyntaxNode) -> bool {
 ///
 /// **The name node's own tokens only**, so it answers `None` for a name whose segments are child nodes
 /// (`Outer<T>::grow`) — see [`qualified_name`], which reads the subtree instead and says why.
-fn last_identifier(node: &CppSyntaxNode) -> Option<cpp_parser::CppSyntaxToken> {
+fn last_identifier(node: &CppSyntaxNode) -> Option<CppSyntaxToken> {
     node.children_with_tokens()
         .filter_map(|child| child.into_token())
         .filter(|token| CppTokenKind::from(token.kind()) == CppTokenKind::Identifier)
@@ -4000,7 +4010,7 @@ fn name_from_text(text: &str, node: &CppSyntaxNode) -> Option<Name> {
     // which node the caller happened to pass.
     let declarator_text = node
         .parent()
-        .filter(|parent| cpp_parser::CppDeclarator::can_cast(parent.kind().into()))
+        .filter(|parent| CppDeclarator::can_cast(parent.kind().into()))
         .map(|parent| parent.text().to_string())
         .unwrap_or_else(|| node.text().to_string());
     let has_tilde = declarator_text.trim_start().starts_with('~');
@@ -4102,10 +4112,7 @@ pub fn included_origin(file: paths::FileId) -> BindingOrigin {
 }
 
 /// A binding origin for a declaration produced by a macro.
-pub fn macro_origin(
-    macro_name: impl Into<String>,
-    definition: cpp_parser::SourceRange,
-) -> BindingOrigin {
+pub fn macro_origin(macro_name: impl Into<String>, definition: SourceRange) -> BindingOrigin {
     BindingOrigin::MacroExpansion {
         macro_name: macro_name.into(),
         definition,

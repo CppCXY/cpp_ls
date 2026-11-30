@@ -71,6 +71,20 @@
 //! `std::vector<T>::size_type` answerable once `T` is known.
 
 use crate::sema;
+use cpp_parser::CppArrayType;
+use cpp_parser::CppDeclaration;
+use cpp_parser::CppDeclarator;
+use cpp_parser::CppInitDeclarator;
+use cpp_parser::CppNameExpr;
+use cpp_parser::CppParam;
+use cpp_parser::CppParamList;
+use cpp_parser::CppPointerType;
+use cpp_parser::CppTemplateParam;
+use cpp_parser::CppTypeId;
+use cpp_parser::SourceRange;
+use cpp_parser::source_range;
+use cpp_parser::subtree_text_spaced;
+use cpp_parser::typed_descendants;
 use std::fmt;
 use std::sync::Arc;
 
@@ -1564,7 +1578,7 @@ pub fn template_parameters_with_defaults(
     let mut found = Vec::new();
 
     for parameter in list.children() {
-        if !cpp_parser::CppTemplateParam::can_cast(parameter.kind().into()) {
+        if !CppTemplateParam::can_cast(parameter.kind().into()) {
             continue;
         }
 
@@ -1678,10 +1692,7 @@ fn default_of(parameter: &str) -> Option<String> {
 /// engine re-asking the same declarations because its recursion had no memo (see
 /// [`crate::index::project::type_of_expression_memoed`]). The descent is kept as the smaller walk with the same
 /// answers rather than as a fix for a measured defect.
-pub fn declarator_declaring(
-    root: &CppSyntaxNode,
-    name: cpp_parser::SourceRange,
-) -> Option<CppSyntaxNode> {
+pub fn declarator_declaring(root: &CppSyntaxNode, name: SourceRange) -> Option<CppSyntaxNode> {
     // **The outermost declarator that declares this name**, which is the one under the declaration or under its
     // `InitDeclarator` — not a search for the shortest one containing the name, and the difference is every
     // function pointer and every array: `typedef void (*Callback)(int);` nests `(* Callback)(int)`, `(* Callback)`
@@ -1719,9 +1730,7 @@ pub fn declarator_declaring(
         // while the same spelling declared at the top of a body worked.
         // **The three declaring forms and a parameter.** `CppDeclaration::cast` accepts exactly `Declaration`, `TypedefDecl`
         // and `UsingDecl`; its narrower `can_cast` is what the descendant walks ask, and this site needs the wider question.
-        if cpp_parser::CppDeclaration::cast(node.clone()).is_none()
-            && !cpp_parser::CppParam::can_cast(node.kind().into())
-        {
+        if CppDeclaration::cast(node.clone()).is_none() && !CppParam::can_cast(node.kind().into()) {
             continue;
         }
         let own = node.text_range();
@@ -1742,20 +1751,18 @@ pub fn declarator_declaring(
                 && usize::from(own.end()) >= name.end_offset()
         };
         let init = node.children().find(|child| {
-            cpp_parser::CppInitDeclarator::can_cast(child.kind().into()) && holds_the_name(child)
+            CppInitDeclarator::can_cast(child.kind().into()) && holds_the_name(child)
         });
         let declarator = init
             .as_ref()
             .and_then(|init| {
                 init.children().find(|child| {
-                    cpp_parser::CppDeclarator::can_cast(child.kind().into())
-                        && holds_the_name(child)
+                    CppDeclarator::can_cast(child.kind().into()) && holds_the_name(child)
                 })
             })
             .or_else(|| {
                 node.children().find(|child| {
-                    cpp_parser::CppDeclarator::can_cast(child.kind().into())
-                        && holds_the_name(child)
+                    CppDeclarator::can_cast(child.kind().into()) && holds_the_name(child)
                 })
             });
         if declarator.is_some() {
@@ -1767,7 +1774,7 @@ pub fn declarator_declaring(
         // makes this rewrite equivalent; the scan is here only for that shape, so the common case never pays it.
         if node
             .descendants()
-            .any(|inner| cpp_parser::CppDeclarator::can_cast(inner.kind().into()))
+            .any(|inner| CppDeclarator::can_cast(inner.kind().into()))
         {
             return None;
         }
@@ -1801,7 +1808,7 @@ pub fn declarator_declaring(
 pub fn type_of_declaration(
     specifiers: &CppSyntaxNode,
     declarator: Option<&CppSyntaxNode>,
-    name: cpp_parser::SourceRange,
+    name: SourceRange,
     // **Does this declaration declare an object?** See [`type_of_declaration_named`], which is where the question is
     // answered; this wrapper exists only because most callers do not need to say which name is being declared.
     declares_an_object: bool,
@@ -1825,7 +1832,7 @@ pub fn type_of_declaration(
 pub fn type_of_declaration_named(
     specifiers: &CppSyntaxNode,
     declarator: Option<&CppSyntaxNode>,
-    name: cpp_parser::SourceRange,
+    name: SourceRange,
     declared_name: Option<&str>,
     // **Does this declaration declare an object** (a variable, a field, a parameter) rather than a type or a function?
     // It decides one question the tree cannot: a `ParamList` at the name's own level is the declaration's
@@ -1872,7 +1879,7 @@ pub fn type_of_declaration_named(
         && let Some(parent) = declarator.parent()
         && let Some(list) = parent
             .children()
-            .find(|child| cpp_parser::CppParamList::can_cast(child.kind().into()))
+            .find(|child| CppParamList::can_cast(child.kind().into()))
     {
         // **The pointer is to the function, not the function of the pointer**: `int (*fp)(int)` is
         // `Pointer { to: Function { returns: int } }`, and wrapping the pointer itself made it a function *returning*
@@ -1901,10 +1908,10 @@ pub fn type_of_declaration_named(
 /// declarator's own name is written **before** everything that belongs to what it declares — a parameter list
 /// (`f(int x)`), an array extent (`arr[N]`), an initializer (`x = f()`). So the first name in a declarator is the
 /// declared one, and every name after it belongs to something else.
-fn declared_name_range(declarator: &CppSyntaxNode) -> Option<cpp_parser::SourceRange> {
-    cpp_parser::typed_descendants::<cpp_parser::CppNameExpr>(declarator)
+fn declared_name_range(declarator: &CppSyntaxNode) -> Option<SourceRange> {
+    typed_descendants::<CppNameExpr>(declarator)
         .next()
-        .map(|child| cpp_parser::source_range(child.get_range()))
+        .map(|child| source_range(child.get_range()))
 }
 
 /// The specifier sequence's contribution: the base type, with its leading `const`/`volatile` kept.
@@ -1948,7 +1955,7 @@ fn the_type_a_typeof_names(node: &CppSyntaxNode) -> Option<Type> {
     // The payload is the node inside the parentheses; a type-id is written as a TypeId holding a
     // DeclSpecifierSeq, which is the node this reader understands.
     let payload = node.descendants().find(|child| {
-        cpp_parser::CppTypeId::can_cast(child.kind().into())
+        CppTypeId::can_cast(child.kind().into())
             || cpp_parser::CppDeclSpecifierSeq::can_cast(child.kind().into())
     })?;
     let specifiers = if cpp_parser::CppDeclSpecifierSeq::can_cast(payload.kind().into()) {
@@ -1958,22 +1965,14 @@ fn the_type_a_typeof_names(node: &CppSyntaxNode) -> Option<Type> {
             .children()
             .find(|child| cpp_parser::CppDeclSpecifierSeq::can_cast(child.kind().into()))?
     };
-    let read = read_specifiers_named(
-        &specifiers,
-        None,
-        cpp_parser::source_range(specifiers.text_range()),
-    );
+    let read = read_specifiers_named(&specifiers, None, source_range(specifiers.text_range()));
     // An elaborated name is the type's *name* on its own: struct point reaches this reader as a specifier sequence
     // holding BuiltinType "struct" and NamedType "point", and the answer is point — which is what a member list is
     // keyed under. A payload that resolved to nothing is not an answer.
     (!read.to_string().trim().is_empty()).then_some(read)
 }
 pub(crate) fn read_specifiers(specifiers: &CppSyntaxNode) -> Type {
-    read_specifiers_named(
-        specifiers,
-        None,
-        cpp_parser::source_range(specifiers.text_range()),
-    )
+    read_specifiers_named(specifiers, None, source_range(specifiers.text_range()))
 }
 
 /// **Does this specifier sequence deduce the type it declares?** — see the note at the top of
@@ -2016,7 +2015,7 @@ pub(crate) fn read_specifiers_named(
     declared_name: Option<&str>,
     // Where the declared name is, so that a specifier which *is* that name (an out-of-line definition's
     // `LuaLexer::LuaReserved`) is told apart from a type that merely ends the same way (`std::any any`).
-    declared_range: cpp_parser::SourceRange,
+    declared_range: SourceRange,
 ) -> Type {
     // **A specifier that *deduces* the type declares no written type**, and the answer is the empty spelling — the
     // one [`type_of_declaration_named`] returns before wrapping a declarator, which records `type_of: None`.
@@ -2187,7 +2186,7 @@ pub(crate) fn read_specifiers_named(
             | CppSyntaxKind::EnumClassDef => {
                 let tag = node
                     .children()
-                    .filter(|child| cpp_parser::CppNameExpr::can_cast(child.kind().into()))
+                    .filter(|child| CppNameExpr::can_cast(child.kind().into()))
                     .map(|child| written_trimmed(&child))
                     .find(|written| !written.is_empty());
                 match tag {
@@ -2431,7 +2430,7 @@ fn read_argument(node: &CppSyntaxNode) -> Type {
 /// the name **whole** is therefore the wrong question on the way down (`* p`'s inner declarator ends where the name
 /// does, so it does not "cover" it), while asking whether it contains the name's *start* is exactly the question
 /// every level of the chain answers yes to.
-fn reaches(node: &CppSyntaxNode, range: cpp_parser::SourceRange) -> bool {
+fn reaches(node: &CppSyntaxNode, range: SourceRange) -> bool {
     let own = node.text_range();
     usize::from(own.start()) <= range.start_offset && usize::from(own.end()) >= range.start_offset
 }
@@ -2448,16 +2447,13 @@ fn reaches(node: &CppSyntaxNode, range: cpp_parser::SourceRange) -> bool {
 /// `(6, 8)` — while the name is `(8, 9)`: the end is one byte short, so a descent that asked "does this child
 /// contain the name" would refuse the very node it is looking for and stop at the outer one, which is the shape
 /// that read `Widget* p` as `Widget`.
-fn declarator_holding_the_name(
-    declarator: &CppSyntaxNode,
-    name: cpp_parser::SourceRange,
-) -> CppSyntaxNode {
+fn declarator_holding_the_name(declarator: &CppSyntaxNode, name: SourceRange) -> CppSyntaxNode {
     let mut node = declarator.clone();
 
     loop {
         let next = node
             .children()
-            .filter(|child| cpp_parser::CppDeclarator::can_cast(child.kind().into()))
+            .filter(|child| CppDeclarator::can_cast(child.kind().into()))
             .find(|child| reaches(child, name));
 
         match next {
@@ -2497,7 +2493,7 @@ fn wrap(
     base: Type,
     outermost: &CppSyntaxNode,
     innermost: &CppSyntaxNode,
-    name: cpp_parser::SourceRange,
+    name: SourceRange,
     // **Is the declared thing an object?** See [`type_of_declaration_named`]: an object's parameter list at the
     // name's own level is its **constructor call**, not its type.
     declares_an_object: bool,
@@ -2513,7 +2509,7 @@ fn wrap(
     fn apply(wrapped: &Type, node: &CppSyntaxNode, reserve_the_list: bool) -> Option<Type> {
         // **The three pointer kinds are one node type**: `*`, `&` and `&&` are a `CppPointerType`, and the reference questions are
         // its own — the `&&` used to be read from the node's text.
-        if let Some(pointer) = cpp_parser::CppPointerType::cast(node.clone()) {
+        if let Some(pointer) = CppPointerType::cast(node.clone()) {
             return Some(if pointer.is_reference() {
                 Type::Reference {
                     to: Arc::new(wrapped.clone()),
@@ -2525,13 +2521,13 @@ fn wrap(
                 }
             });
         }
-        if cpp_parser::CppArrayType::can_cast(node.kind().into()) {
+        if CppArrayType::can_cast(node.kind().into()) {
             return Some(Type::Array {
                 of: Arc::new(wrapped.clone()),
                 extent: array_extent(node),
             });
         }
-        if cpp_parser::CppParamList::can_cast(node.kind().into()) {
+        if CppParamList::can_cast(node.kind().into()) {
             // **An object's own parameter list is its constructor call**, not its type — see
             // [`type_of_declaration_named`]. The flag is false only at the level that holds the name, so
             // `int (*fp)(int)` (a list at the *pointer*'s level) still wraps into a function type.
@@ -2553,7 +2549,7 @@ fn wrap(
         //
         // Recursing here applies the wrapper's own operators, in the order they are written, to what has been read so far — which
         // is what [`at_level`] would have done with them had they been written one level up.
-        if !cpp_parser::CppDeclarator::can_cast(node.kind().into()) {
+        if !CppDeclarator::can_cast(node.kind().into()) {
             return None;
         }
         let mut wrapped = wrapped.clone();
@@ -2575,7 +2571,7 @@ fn wrap(
     /// skipping them because the inner answer had not arrived yet is how `Widget* p` came back as `Widget`.
     fn at_level(
         level: &CppSyntaxNode,
-        name: cpp_parser::SourceRange,
+        name: SourceRange,
         inside: Option<Type>,
         base: &Type,
         declares_an_object: bool,
@@ -2590,7 +2586,7 @@ fn wrap(
             // name". The containment test is true of a `ParameterList` and an `ArrayType` as well — they are written
             // after the name and their spans reach past it — so using it skipped exactly the operators this function
             // exists to apply, which is how `void (*Callback)(int)` came back as `void*(int)`.
-            if cpp_parser::CppDeclarator::can_cast(child.kind().into()) && reaches(&child, name) {
+            if CppDeclarator::can_cast(child.kind().into()) && reaches(&child, name) {
                 continue;
             }
             // **The level that holds the name owns its list.** An object's list there is its constructor call, so
@@ -2614,7 +2610,7 @@ fn wrap(
     while current.text_range() != innermost.text_range() {
         let Some(down) = current
             .children()
-            .filter(|child| cpp_parser::CppDeclarator::can_cast(child.kind().into()))
+            .filter(|child| CppDeclarator::can_cast(child.kind().into()))
             .find(|child| reaches(child, name))
         else {
             break;
@@ -2673,7 +2669,7 @@ pub(crate) fn read_parameters(list: &CppSyntaxNode) -> Vec<Type> {
     let mut parameters = Vec::new();
 
     for parameter in list.children() {
-        if !cpp_parser::CppParam::can_cast(parameter.kind().into()) {
+        if !CppParam::can_cast(parameter.kind().into()) {
             continue;
         }
 
@@ -2682,7 +2678,7 @@ pub(crate) fn read_parameters(list: &CppSyntaxNode) -> Vec<Type> {
             .find(|child| cpp_parser::CppDeclSpecifierSeq::can_cast(child.kind().into()));
         let declarator = parameter
             .children()
-            .find(|child| cpp_parser::CppDeclarator::can_cast(child.kind().into()));
+            .find(|child| CppDeclarator::can_cast(child.kind().into()));
 
         let Some(specifiers) = specifiers else {
             continue;
@@ -2695,20 +2691,18 @@ pub(crate) fn read_parameters(list: &CppSyntaxNode) -> Vec<Type> {
                 // pointer and no name at all, and the fallback took the `*` for a *name* and stripped it: measured,
                 // `void take(ctx*)` read the parameter as `ctx`, so a call through a function pointer whose signature
                 // is `(ctx*, void*)` was compared against `(ctx, void)` and a correct call was reported.
-                let Some(named) =
-                    cpp_parser::typed_descendants::<cpp_parser::CppNameExpr>(&declarator).next()
-                else {
+                let Some(named) = typed_descendants::<CppNameExpr>(&declarator).next() else {
                     let written = format!(
                         "{} {}",
-                        cpp_parser::subtree_text_spaced(&specifiers),
-                        cpp_parser::CppDeclarator::cast(declarator.clone())
+                        subtree_text_spaced(&specifiers),
+                        CppDeclarator::cast(declarator.clone())
                             .map(|typed| typed.get_type_suffix())
                             .unwrap_or_default()
                     );
                     parameters.push(parse_type_spelling(written.trim()));
                     continue;
                 };
-                let name = cpp_parser::source_range(named.get_range());
+                let name = source_range(named.get_range());
                 // A parameter is an object: a list of its own is the constructor call of a default argument
                 // shape, not a function type.
                 parameters.push(type_of_declaration(
@@ -2877,6 +2871,11 @@ fn substituted_spelling_from(written: &str, names: &[String], replacements: &[St
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cpp_parser::CppDeclSpecifierSeq;
+    use cpp_parser::CppDeclarator;
+    use cpp_parser::CppNameExpr;
+    use cpp_parser::source_range;
+    use cpp_parser::typed_descendants;
     use cpp_parser::{CppParser, ParserConfig};
 
     use crate::Known;
@@ -2959,9 +2958,9 @@ mod tests {
 
         let declared = root
             .descendants()
-            .filter(|child| cpp_parser::CppDeclarator::can_cast(child.kind().into()))
+            .filter(|child| CppDeclarator::can_cast(child.kind().into()))
             .filter(|child| {
-                cpp_parser::typed_descendants::<cpp_parser::CppNameExpr>(child)
+                typed_descendants::<CppNameExpr>(child)
                     .any(|inner| inner.syntax().text().to_string().trim() == name)
             })
             .min_by_key(|child| {
@@ -2973,14 +2972,14 @@ mod tests {
             .ancestors()
             .find_map(|node| {
                 node.children()
-                    .find(|child| cpp_parser::CppDeclSpecifierSeq::can_cast(child.kind().into()))
+                    .find(|child| CppDeclSpecifierSeq::can_cast(child.kind().into()))
             })
             .unwrap_or_else(|| panic!("{name} has a specifier sequence in {source:?}"));
 
         type_of_declaration(
             &specifiers,
             Some(&declared),
-            cpp_parser::source_range(declared.text_range()),
+            source_range(declared.text_range()),
             // The test helper asks "what type does this declaration write", not "what is this object" — a
             // declaration whose own list is its type (a function, a typedef) must keep it.
             false,

@@ -333,6 +333,9 @@ pub fn word(name: &str) -> Option<Word> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cpp_parser::CppParser;
+    use cpp_parser::ParserConfig;
+    use cpp_parser::ProjectLanguage;
 
     /// **The table is a table**: nothing is listed twice, and every entry says something.
     #[test]
@@ -425,10 +428,9 @@ mod tests {
             } else {
                 format!("{} void f() {{ }}\n", word.name)
             };
-            let tree = cpp_parser::CppParser::parse(
+            let tree = CppParser::parse(
                 &source,
-                cpp_parser::ParserConfig::default()
-                    .with_language_family(cpp_parser::ProjectLanguage::Cuda),
+                ParserConfig::default().with_language_family(ProjectLanguage::Cuda),
             );
             assert!(
                 tree.get_errors().is_empty(),

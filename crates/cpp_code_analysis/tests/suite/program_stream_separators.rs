@@ -17,6 +17,9 @@
 //! ever adjacent, and each got a space. The expander already keeps the answer per token
 //! (`ExpandedToken::space_before`), and the writer now takes it for the tokens the cook produced.
 
+use cpp_parser::CppParser;
+use cpp_parser::ParserConfig;
+use cpp_parser::source_range;
 use std::path::PathBuf;
 
 use cpp_code_analysis::{DiskFiles, OpenDocuments, Session, SessionFiles, WatchFilter};
@@ -89,9 +92,9 @@ fn an_operators_two_characters_survive_the_program_stream() {
     }
 
     // **The stream parses**, which is the measurement the report is about: 15 errors before, 0 after.
-    let tree = cpp_parser::CppParser::parse(
+    let tree = CppParser::parse(
         &unit.text,
-        cpp_parser::ParserConfig::default().with_file_boundaries(unit.file_boundaries()),
+        ParserConfig::default().with_file_boundaries(unit.file_boundaries()),
     );
     assert_eq!(
         tree.get_errors().len(),
@@ -100,7 +103,7 @@ fn an_operators_two_characters_survive_the_program_stream() {
         tree.get_errors()
             .iter()
             .map(|error| (error.message.clone(), {
-                let range = cpp_parser::source_range(error.range);
+                let range = source_range(error.range);
                 unit.text
                     .get(range.start_offset.saturating_sub(40)..range.start_offset + 80)
                     .unwrap_or("")

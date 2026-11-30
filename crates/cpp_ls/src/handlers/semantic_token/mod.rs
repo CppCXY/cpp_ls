@@ -43,7 +43,12 @@
 
 use crate::context;
 use crate::handlers;
+use cpp_code_analysis::format;
 use cpp_code_analysis::semantic::{Name, NameKind};
+use cpp_parser::CppSyntaxKind;
+use cpp_parser::command_kind;
+use cpp_parser::is_keyword;
+use cpp_parser::source_range;
 
 use cpp_code_analysis::{FileView, VfsFile};
 use lsp_types::{
@@ -200,9 +205,7 @@ fn push_keywords(builder: &mut Builder<'_>, view: Option<&FileView>) {
                 Some("bool") => TypeKind::Type,
                 _ => TypeKind::Variable,
             },
-            other if cpp_parser::is_keyword(other) => {
-                kind_of_keyword(other).unwrap_or(TypeKind::Keyword)
-            }
+            other if is_keyword(other) => kind_of_keyword(other).unwrap_or(TypeKind::Keyword),
             // Punctuation, literals, comments: not this pass's business.
             _ => continue,
         };
@@ -265,10 +268,10 @@ fn push_module_declarations(builder: &mut Builder<'_>, view: Option<&FileView>) 
     // was under — which is proportional to the file, and on a header that imports nothing (`<algorithm>`, 4 100
     // tokens) it was 4 100 ancestor walks to colour nothing at all.
     for node in view.root.descendants() {
-        let directive = cpp_parser::CppSyntaxKind::from(node.kind());
+        let directive = CppSyntaxKind::from(node.kind());
         if !matches!(
             directive,
-            cpp_parser::CppSyntaxKind::ModuleDecl | cpp_parser::CppSyntaxKind::ImportDecl
+            CppSyntaxKind::ModuleDecl | CppSyntaxKind::ImportDecl
         ) {
             continue;
         }
@@ -277,7 +280,7 @@ fn push_module_declarations(builder: &mut Builder<'_>, view: Option<&FileView>) 
             let Some(token) = element.into_token() else {
                 continue;
             };
-            let range = cpp_parser::source_range(token.text_range());
+            let range = source_range(token.text_range());
             let Some(text) = view.get_token_text(range) else {
                 continue;
             };
@@ -285,8 +288,7 @@ fn push_module_declarations(builder: &mut Builder<'_>, view: Option<&FileView>) 
             // The name is the token under a `ModuleName`, which is the only child that is a module's name: a
             // **header unit** (`import <vector>;`) has no `ModuleName`, so nothing inside it is coloured here.
             let in_a_module_name = token.parent().is_some_and(|parent| {
-                cpp_parser::CppSyntaxKind::from(parent.kind())
-                    == cpp_parser::CppSyntaxKind::ModuleName
+                CppSyntaxKind::from(parent.kind()) == CppSyntaxKind::ModuleName
             });
 
             let drawn = match text {
@@ -329,7 +331,7 @@ pub fn encode(
     names: &[Name],
     drawable: &Option<Vec<SemanticTokenType>>,
     multi_line_support: bool,
-    formats: &[cpp_code_analysis::format::FormatLiteral],
+    formats: &[format::FormatLiteral],
 ) -> Vec<SemanticToken> {
     let mut builder = Builder::new(file, drawable.as_deref(), multi_line_support);
     push_names(&mut builder, names);
@@ -562,7 +564,7 @@ fn push_doc_commands(builder: &mut Builder<'_>, view: Option<&FileView>) {
                 // A name, and a command this parser knows: `@` in an e-mail address or a `\` in a path is not one.
                 if word_end > word_start + 1 {
                     let name = &line[word_start + 1..word_end];
-                    if cpp_parser::command_kind(name).is_some() {
+                    if command_kind(name).is_some() {
                         builder.push_range(
                             line_start + word_start,
                             line_start + word_end,
@@ -773,6 +775,8 @@ impl RegisterCapabilities for SemanticTokenCapabilities {
 #[cfg(test)]
 mod tests {
     use crate::context;
+    use cpp_code_analysis::format;
+    use cpp_code_analysis::semantic;
 
     /// **A name in a mem-initialiser is the field it initialises**, not a function.
     ///
@@ -1395,7 +1399,7 @@ int f(CallInfo *ci) {
             // Empty: this helper builds a name with **no modifier**, which is the shape the encoder's own tests ask
             // about. The modifier half is checked by the tests that go through `Session::classified_names`.
             modifiers: Vec::new(),
-            provenance: cpp_code_analysis::semantic::Provenance::DeclaredHere,
+            provenance: semantic::Provenance::DeclaredHere,
         }
     }
 
@@ -2405,7 +2409,7 @@ void f(int width, double d) {
         let file = session.files().held(&path).expect("the file is held");
         let names = session.classified_names(&view);
 
-        let off = cpp_code_analysis::format::FormatConfig {
+        let off = format::FormatConfig {
             std_format: false,
             printf: false,
             scanf: false,

@@ -65,6 +65,7 @@
 //! value is ever persisted). FNV-1a is fixed by definition, is a few lines, and is strong enough for this job: the
 //! key guards a **local** cache, and a collision costs a stale summary for one file — a wrong answer a re-parse
 //! fixes, not a security boundary.
+use cpp_parser::VERSION;
 pub mod cache_db;
 pub mod cache_lru;
 
@@ -551,7 +552,7 @@ pub const FORMAT_VERSION: u32 = 67;
 /// the reason the macro environment could not stay in it.
 pub const READING_FINGERPRINT: u64 = {
     let mut hash = FNV_OFFSET_BASIS;
-    hash = fnv1a(hash, cpp_parser::VERSION.as_bytes());
+    hash = fnv1a(hash, VERSION.as_bytes());
     hash = fnv1a(hash, env!("CARGO_PKG_VERSION").as_bytes());
     hash = fnv1a(hash, &FORMAT_VERSION.to_le_bytes());
     hash = fnv1a(hash, &summary_codec::CODEC_VERSION.to_le_bytes());
@@ -741,6 +742,9 @@ fn a_rendering_key_by(inputs: &[(&Path, u64)], fingerprint: u64) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use super::READING_FINGERPRINT;
+    use super::a_rendering_key;
+    use super::a_rendering_key_by;
     use super::{CACHE_DIRECTORY, FORMAT_VERSION, SummaryKey, content_hash, fnv1a64};
     use crate::index;
     use std::path::{Path, PathBuf};
@@ -792,13 +796,12 @@ mod tests {
         // contains. A zero here would mean the computation broke — the one way this could silently stop working,
         // since a constant component invalidates nothing.
         assert_ne!(
-            super::READING_FINGERPRINT,
-            0,
+            READING_FINGERPRINT, 0,
             "the fingerprint is the hash of the grammar and of this crate's semantic layer"
         );
         assert_eq!(
             SummaryKey::new(0, 0).reading_fingerprint,
-            super::READING_FINGERPRINT,
+            READING_FINGERPRINT,
             "every key this binary builds carries it, and no caller has an opinion about it"
         );
     }
@@ -839,8 +842,8 @@ mod tests {
         ];
 
         assert_eq!(
-            super::a_rendering_key(&inputs),
-            super::a_rendering_key(&flipped),
+            a_rendering_key(&inputs),
+            a_rendering_key(&flipped),
             "the same files and texts are the same program"
         );
 
@@ -849,15 +852,15 @@ mod tests {
             (two, content_hash("int y;\n")),
         ];
         assert_ne!(
-            super::a_rendering_key(&inputs),
-            super::a_rendering_key(&edited),
+            a_rendering_key(&inputs),
+            a_rendering_key(&edited),
             "an edit changes the program"
         );
 
-        let reader = super::READING_FINGERPRINT;
+        let reader = READING_FINGERPRINT;
         assert_ne!(
-            super::a_rendering_key_by(&inputs, reader),
-            super::a_rendering_key_by(&inputs, reader ^ 1),
+            a_rendering_key_by(&inputs, reader),
+            a_rendering_key_by(&inputs, reader ^ 1),
             "a rendering is keyed by the reader that produced it"
         );
     }

@@ -6,10 +6,13 @@
 //! there". The second is that the **reverse edge is the point**: a change to a module interface unit has to
 //! name the files that must be re-analysed without re-scanning the project.
 
+use cpp_code_analysis::IncludePath;
+use cpp_code_analysis::file;
 use cpp_code_analysis::{
     CompilerConfig, FileProvider, ImportEdge, ImportOutcome, ImportTarget, MAX_IMPORT_DEPTH,
     MemoryFiles, ModuleGraph, ModuleUnit, PathInterner, Session, scan_imports,
 };
+use cpp_parser::SourceRange;
 use cpp_parser::{CppParser, ParserConfig};
 use std::path::Path;
 
@@ -398,7 +401,7 @@ fn an_unknown_module_is_unknown_rather_than_absent() {
 fn the_standard_module_is_found_wherever_the_toolchain_ships_it() {
     let resolves = |files: MemoryFiles, include: &str, module: &str| {
         let mut config = CompilerConfig::new();
-        config.include_paths = vec![cpp_code_analysis::IncludePath::system(include)];
+        config.include_paths = vec![IncludePath::system(include)];
         let source = format!("import {module};\n");
         let files = files.with_file("main.cpp", source.as_str());
         let (graph, interner) = scan_with(&files, "main.cpp", &config);
@@ -456,9 +459,7 @@ fn a_libcxx_manifest_names_the_module_file() {
             .with_file("/llvm/share/libc++/v1/libc++.modules.json", manifest)
             .with_file(path, "module;\n#include <vector>\nexport module std;\n");
         let mut config = CompilerConfig::new();
-        config.include_paths = vec![cpp_code_analysis::IncludePath::system(
-            "/llvm/include/c++/v1",
-        )];
+        config.include_paths = vec![IncludePath::system("/llvm/include/c++/v1")];
         let (graph, interner) = scan_with(&files, "main.cpp", &config);
         let outcome = imports_of(&graph, &interner, "main.cpp")[0].outcome.clone();
         assert!(
@@ -497,9 +498,7 @@ fn a_manifest_is_consulted_for_any_module_it_lists() {
             "module;\n#include <vector>\nexport module mylib;\n",
         );
     let mut config = CompilerConfig::new();
-    config.include_paths = vec![cpp_code_analysis::IncludePath::system(
-        "/llvm/include/c++/v1",
-    )];
+    config.include_paths = vec![IncludePath::system("/llvm/include/c++/v1")];
     let (graph, interner) = scan_with(&files, "main.cpp", &config);
     let outcome = imports_of(&graph, &interner, "main.cpp")[0].outcome.clone();
     assert!(
@@ -1382,7 +1381,7 @@ fn a_module_name_is_offered_after_import() {
     assert_eq!(labels, ["shapes"], "the prefix filters the list");
     assert_eq!(
         narrowed.replace,
-        cpp_parser::SourceRange::new(partial - 2, 2),
+        SourceRange::new(partial - 2, 2),
         "and the client replaces the typed word"
     );
 }
@@ -1422,7 +1421,7 @@ fn the_standard_module_is_found_in_gcc_include_tree() {
         );
 
     let mut config = CompilerConfig::new();
-    config.include_paths = vec![cpp_code_analysis::IncludePath::system("/inc")];
+    config.include_paths = vec![IncludePath::system("/inc")];
     let providers = SessionFiles::new(OpenDocuments::new(), files);
     let mut session = Session::with_config("/p", providers, WatchFilter::new("/p"), config);
     session.add_project_files([std::path::PathBuf::from("/p/std_demo.cpp")]);
@@ -1637,10 +1636,7 @@ fn a_names_imported_from_the_standard_module_are_offered_after_the_scope() {
     // when the popup appears. The offset is found from the text rather than written as a number, because a fixture
     // edited above must not silently move the question.
     let after_the_scope = main.find("std::").expect("the fixture writes `std::`") + "std::".len();
-    let found = session.completions(
-        &view,
-        cpp_code_analysis::file::coordinates::FileOffset::new(after_the_scope),
-    );
+    let found = session.completions(&view, file::coordinates::FileOffset::new(after_the_scope));
 
     let labels: Vec<&str> = found.items.iter().map(|item| item.label.as_str()).collect();
 
@@ -2090,7 +2086,7 @@ fn a_module_unit_is_read_as_a_translation_unit() {
         .with_file("/inc/bits/thing.h", thing)
         .with_file("/p/std_demo.cpp", demo);
     let mut config = CompilerConfig::new();
-    config.include_paths = vec![cpp_code_analysis::IncludePath::system("/inc")];
+    config.include_paths = vec![IncludePath::system("/inc")];
     let mut session = Session::with_config(
         "/p",
         SessionFiles::new(OpenDocuments::new(), files),

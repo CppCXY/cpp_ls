@@ -35,6 +35,10 @@
 use crate::DeclFact;
 use crate::file::coordinates::{FileOffset, ReadingOffset};
 use crate::{DeclKind, DeclModifiers, FileProvider, FileView, Known, Session};
+use cpp_parser::CppDeclaration;
+use cpp_parser::CppDeclarator;
+use cpp_parser::CppParamList;
+use cpp_parser::token_at;
 
 /// **A definition a file does not have yet.**
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -233,14 +237,12 @@ fn written_parameters_and_qualifiers(
 ) -> Option<(String, String)> {
     use cpp_parser::CppAstNode;
     let reading = view.reading_offset_of(FileOffset::new(in_the_file))?;
-    let token = cpp_parser::token_at(&view.root, reading.get())?;
+    let token = token_at(&view.root, reading.get())?;
     let declarator = token
         .parent()?
         .ancestors()
-        .find(|node| cpp_parser::CppDeclarator::can_cast(node.kind().into()))?;
-    let parameters = declarator
-        .children()
-        .find_map(cpp_parser::CppParamList::cast)?;
+        .find(|node| CppDeclarator::can_cast(node.kind().into()))?;
+    let parameters = declarator.children().find_map(CppParamList::cast)?;
     let text = parameters.syntax().text().to_string();
     let after = parameters.syntax().text_range().end();
 
@@ -249,7 +251,7 @@ fn written_parameters_and_qualifiers(
     // and an operand of `noexcept(…)` is dropped because a definition may write the plain spelling.
     let declaration = declarator
         .ancestors()
-        .find(|node| cpp_parser::CppDeclaration::can_cast(node.kind().into()))?;
+        .find(|node| CppDeclaration::can_cast(node.kind().into()))?;
     let mut words: Vec<String> = Vec::new();
     for element in declaration.descendants_with_tokens() {
         let Some(token) = element.as_token() else {

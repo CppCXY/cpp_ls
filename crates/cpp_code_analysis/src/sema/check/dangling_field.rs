@@ -44,6 +44,12 @@
 //! pointer and a `*` in a default argument as the member's own.
 
 use cpp_parser::CppAstNode;
+use cpp_parser::CppClassBody;
+use cpp_parser::CppClassDef;
+use cpp_parser::CppDeclaration;
+use cpp_parser::CppMemberInitializer;
+use cpp_parser::CppSyntaxNode;
+use cpp_parser::source_range;
 
 use super::borrowed::{Borrowed, Origin, origin_of, view_name_of};
 use super::{Check, CheckContext, DiagnosticCode};
@@ -54,13 +60,13 @@ impl Check for DanglingField {
     const CODES: &'static [DiagnosticCode] = &[DiagnosticCode::DanglingField];
 
     fn check(context: &mut CheckContext<'_>) {
-        let bodies: Vec<cpp_parser::CppSyntaxNode> = context
-            .own::<cpp_parser::CppClassBody>()
+        let bodies: Vec<CppSyntaxNode> = context
+            .own::<CppClassBody>()
             .map(|body| body.syntax().clone())
             .collect();
 
         for body in bodies {
-            let Some(body) = cpp_parser::CppClassBody::cast(body) else {
+            let Some(body) = CppClassBody::cast(body) else {
                 continue;
             };
             let Some(class_name) = the_class_name(&body) else {
@@ -97,7 +103,7 @@ impl Check for DanglingField {
                 };
                 if let Some(message) = the_message(borrowing, &borrowed, &name, "initialised from")
                 {
-                    let range = cpp_parser::source_range(expression.get_range());
+                    let range = source_range(expression.get_range());
                     context.add(DiagnosticCode::DanglingField, range, name, message);
                 }
             }
@@ -126,7 +132,7 @@ impl Check for DanglingField {
                     if let Some(message) =
                         the_message(borrowing, &borrowed, &member_name, "initialised from")
                     {
-                        let range = cpp_parser::source_range(argument.get_range());
+                        let range = source_range(argument.get_range());
                         context.add(DiagnosticCode::DanglingField, range, member_name, message);
                     }
                 }
@@ -147,19 +153,14 @@ enum Borrowing {
 }
 
 /// The class a body belongs to, for recognising its constructors.
-fn the_class_name(body: &cpp_parser::CppClassBody) -> Option<String> {
-    let class = body
-        .syntax()
-        .parent()
-        .and_then(cpp_parser::CppClassDef::cast)?;
+fn the_class_name(body: &CppClassBody) -> Option<String> {
+    let class = body.syntax().parent().and_then(CppClassDef::cast)?;
     class.get_name_text()
 }
 
 /// **The borrowing members of one class body**, by name. An owning member is not in the map, which is what makes the rest of
 /// the rule skip it without a second test.
-fn borrowing_members(
-    body: &cpp_parser::CppClassBody,
-) -> std::collections::BTreeMap<String, Borrowing> {
+fn borrowing_members(body: &CppClassBody) -> std::collections::BTreeMap<String, Borrowing> {
     let mut members = std::collections::BTreeMap::new();
     for declaration in body.get_members() {
         if let Some((name, borrowing)) = the_member_type(&declaration) {
@@ -171,7 +172,7 @@ fn borrowing_members(
 
 /// The member a declaration declares, and the kind of borrowing its type is — `None` for an owning member and for a
 /// declaration that is not a member at all (a nested class, a `using`, a function).
-fn the_member_type(declaration: &cpp_parser::CppDeclaration) -> Option<(String, Borrowing)> {
+fn the_member_type(declaration: &CppDeclaration) -> Option<(String, Borrowing)> {
     let declarator = declaration.get_init_declarator()?.get_declarator()?;
     let name = declarator.get_name()?.get_name_text().to_string();
     // **The borrow is the declarator's own**: a `&`/`&&` part makes a reference, a `*` part a pointer, and anything else is the
@@ -194,17 +195,14 @@ fn the_member_type(declaration: &cpp_parser::CppDeclaration) -> Option<(String, 
 ///
 /// The parser writes `S(std::string s) : v(s) {}` as an outer declaration (the body included) around an inner one (the name, the
 /// parameters, the member list), so the outer node is what a caller wants and the inner one is what names it.
-fn constructors_of(
-    body: &cpp_parser::CppClassBody,
-    class_name: &str,
-) -> Vec<cpp_parser::CppDeclaration> {
+fn constructors_of(body: &CppClassBody, class_name: &str) -> Vec<CppDeclaration> {
     body.get_members()
         .filter(|declaration| declaration.get_decl_specifiers().is_none())
         .filter(|declaration| declaration.get_init_declarator().is_none())
         .filter(|declaration| declaration.get_body().is_some())
         .filter(|declaration| {
             declaration
-                .children::<cpp_parser::CppDeclaration>()
+                .children::<CppDeclaration>()
                 .any(|inner| inner.get_name_text().as_deref() == Some(class_name))
         })
         .collect()
@@ -212,14 +210,12 @@ fn constructors_of(
 
 /// **A constructor's `MemberInitializer`s**, wherever the parser put them: the list hangs off the prototype declaration, which
 /// the body's declaration wraps.
-fn member_initialisers_of(
-    constructor: &cpp_parser::CppDeclaration,
-) -> Vec<cpp_parser::CppMemberInitializer> {
+fn member_initialisers_of(constructor: &CppDeclaration) -> Vec<CppMemberInitializer> {
     let mut found = Vec::new();
-    for child in constructor.children::<cpp_parser::CppDeclaration>() {
-        found.extend(child.children::<cpp_parser::CppMemberInitializer>());
+    for child in constructor.children::<CppDeclaration>() {
+        found.extend(child.children::<CppMemberInitializer>());
     }
-    found.extend(constructor.children::<cpp_parser::CppMemberInitializer>());
+    found.extend(constructor.children::<CppMemberInitializer>());
     found
 }
 

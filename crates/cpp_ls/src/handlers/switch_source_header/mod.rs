@@ -40,6 +40,8 @@
 //! A file whose extension is none of the three kinds answers `null`, and so does a **source** with no counterpart anywhere —
 //! printing a wrong file would move the reader somewhere the language does not name.
 
+use cpp_code_analysis::FileProvider;
+use cpp_parser::features;
 use lsp_types::{ClientCapabilities, ServerCapabilities, TextDocumentIdentifier, Uri};
 use tokio_util::sync::CancellationToken;
 
@@ -151,10 +153,7 @@ impl Kind {
     /// `family` is the language the file is read as, which decides the order between `.c` and `.cpp`: a header a C project
     /// includes answers `.c` before `.cpp`, and one a C++ project includes does the reverse. A module interface is C++ by
     /// definition, so its own order is the C++ one.
-    fn counterpart_extensions(
-        self,
-        family: Option<cpp_parser::features::Family>,
-    ) -> Vec<&'static str> {
+    fn counterpart_extensions(self, family: Option<features::Family>) -> Vec<&'static str> {
         use cpp_parser::features::Family;
         let sources: Vec<&'static str> = match family {
             Some(Family::C) => vec!["c", "m", "mm", "cpp", "cc", "cxx", "c++"],
@@ -184,10 +183,7 @@ impl Kind {
     /// Only a header and a module interface answer one: both declare something a source implements, and a reader standing in
     /// one is usually on their way to writing that source. A source with no header anywhere has no "would-be" pair — the
     /// answer would be a name the project never chose.
-    fn expected_counterpart(
-        self,
-        family: Option<cpp_parser::features::Family>,
-    ) -> Option<&'static str> {
+    fn expected_counterpart(self, family: Option<features::Family>) -> Option<&'static str> {
         use cpp_parser::features::Family;
         match self {
             Kind::Header if family == Some(Family::C) => Some("c"),
@@ -205,7 +201,7 @@ pub(crate) fn the_counterpart_of<F>(
     path: &std::path::Path,
 ) -> Option<std::path::PathBuf>
 where
-    F: cpp_code_analysis::FileProvider + Clone,
+    F: FileProvider + Clone,
 {
     let extension = path.extension()?.to_str()?.to_ascii_lowercase();
     let kind = Kind::of(&extension)?;
@@ -275,7 +271,7 @@ where
 /// is the same question.
 fn exists<F>(session: &cpp_code_analysis::Session<F>, path: &std::path::Path) -> bool
 where
-    F: cpp_code_analysis::FileProvider + Clone,
+    F: FileProvider + Clone,
 {
     if path.exists() {
         return true;
@@ -295,7 +291,7 @@ fn includes<F>(
     target: &std::path::Path,
 ) -> bool
 where
-    F: cpp_code_analysis::FileProvider + Clone,
+    F: FileProvider + Clone,
 {
     let Some(summary) = session.directive_summary(file) else {
         return false;

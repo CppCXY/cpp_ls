@@ -19,6 +19,9 @@
 
 use crate::handlers;
 use crate::util;
+use cpp_code_analysis::DeclKind;
+use cpp_code_analysis::file;
+use cpp_code_analysis::include;
 use cpp_code_analysis::{FileProvider, FileView, Known, Session};
 use lsp_types::{
     ClientCapabilities, CodeAction, CodeActionKind, CodeActionOrCommand, CodeActionParams,
@@ -54,9 +57,8 @@ pub async fn on_code_action(
         let written = session.view_of_the_file(&path)?;
         let in_the_file = util::file_offset_at_position(&written, position)?;
         let view = session.view(&path)?;
-        let offset = view.reading_offset_of(
-            cpp_code_analysis::file::coordinates::FileOffset::new(in_the_file.get()),
-        )?;
+        let offset =
+            view.reading_offset_of(file::coordinates::FileOffset::new(in_the_file.get()))?;
 
         let fixes = fixes_of_named(session, &view, offset, &wanted);
 
@@ -74,7 +76,7 @@ pub async fn on_code_action(
 pub struct FixContext<'a, F: FileProvider + Clone> {
     pub session: &'a Session<F>,
     pub view: &'a FileView,
-    pub offset: cpp_code_analysis::file::coordinates::ReadingOffset,
+    pub offset: file::coordinates::ReadingOffset,
 }
 
 impl<F: FileProvider + Clone> FixContext<'_, F> {
@@ -211,7 +213,7 @@ impl<F: FileProvider + Clone> FixContext<'_, F> {
 pub fn fixes_of<F: FileProvider + Clone>(
     session: &Session<F>,
     view: &FileView,
-    offset: cpp_code_analysis::file::coordinates::ReadingOffset,
+    offset: file::coordinates::ReadingOffset,
 ) -> Vec<CodeAction> {
     fixes_of_named(session, view, offset, &[])
 }
@@ -223,7 +225,7 @@ pub fn fixes_of<F: FileProvider + Clone>(
 pub fn fixes_of_named<F: FileProvider + Clone>(
     session: &Session<F>,
     view: &FileView,
-    offset: cpp_code_analysis::file::coordinates::ReadingOffset,
+    offset: file::coordinates::ReadingOffset,
     wanted: &[String],
 ) -> Vec<CodeAction> {
     let context = FixContext {
@@ -412,12 +414,12 @@ fn the_class_at_the_cursor<F: FileProvider + Clone>(
         .iter()
         .find(|fact| fact.name_range.start_offset == in_the_file)?;
     let class = match fact.kind {
-        cpp_code_analysis::DeclKind::Type => fact.name.to_string(),
-        cpp_code_analysis::DeclKind::Function => fact.scope.clone()?.to_string(),
+        DeclKind::Type => fact.name.to_string(),
+        DeclKind::Function => fact.scope.clone()?.to_string(),
         _ => return None,
     };
     let is_a_template = summary.declarations.iter().any(|declared| {
-        declared.kind == cpp_code_analysis::DeclKind::Type
+        declared.kind == DeclKind::Type
             && declared.name == class
             && !declared.parameters().is_empty()
     });
@@ -590,7 +592,7 @@ fn the_module_of<F: FileProvider + Clone>(
 pub fn the_include_spelling_and_form(
     header: &std::path::Path,
     asking: &std::path::Path,
-    include_paths: &[cpp_code_analysis::include::config::IncludePath],
+    include_paths: &[include::config::IncludePath],
 ) -> (String, bool) {
     let header_normal = normalised_text(header);
 
@@ -675,6 +677,9 @@ impl RegisterCapabilities for CodeActionCapabilities {
 
 #[cfg(test)]
 mod tests {
+    use cpp_code_analysis::file;
+    use cpp_code_analysis::include;
+    use cpp_parser::MacroEnvironment;
     use std::path::PathBuf;
 
     use cpp_code_analysis::{
@@ -709,14 +714,10 @@ mod tests {
         let session = a_project(source);
         let path = PathBuf::from("/p/use.cpp");
         let held = session.files().held(&path).expect("the file is held");
-        let view = FileView::parse_with(held, &cpp_parser::MacroEnvironment::default());
+        let view = FileView::parse_with(held, &MacroEnvironment::default());
         let at = source.find("Widget").expect("the fixture names it");
 
-        let fixes = fixes_of(
-            &session,
-            &view,
-            cpp_code_analysis::file::coordinates::ReadingOffset::new(at),
-        );
+        let fixes = fixes_of(&session, &view, file::coordinates::ReadingOffset::new(at));
         assert_eq!(fixes.len(), 1, "one header declares it: {fixes:?}");
         assert!(fixes[0].title.contains("base.h"), "{:?}", fixes[0].title);
 
@@ -746,16 +747,11 @@ mod tests {
         let session = a_project(source);
         let path = PathBuf::from("/p/use.cpp");
         let held = session.files().held(&path).expect("the file is held");
-        let view = FileView::parse_with(held, &cpp_parser::MacroEnvironment::default());
+        let view = FileView::parse_with(held, &MacroEnvironment::default());
         let at = source.find("Widget").expect("the fixture names it");
 
         assert!(
-            fixes_of(
-                &session,
-                &view,
-                cpp_code_analysis::file::coordinates::ReadingOffset::new(at)
-            )
-            .is_empty(),
+            fixes_of(&session, &view, file::coordinates::ReadingOffset::new(at)).is_empty(),
             "a name that resolves is not a missing include"
         );
     }
@@ -769,9 +765,7 @@ mod tests {
         let (spelling, _) = the_include_spelling_and_form(
             std::path::Path::new("/p/include/widgets/widget.h"),
             std::path::Path::new("/p/src/use.cpp"),
-            &[cpp_code_analysis::include::config::IncludePath::user(
-                "/p/include",
-            )],
+            &[include::config::IncludePath::user("/p/include")],
         );
         assert_eq!(spelling, "widgets/widget.h");
 
@@ -792,7 +786,7 @@ mod tests {
     /// every such header fall through to a `..` path.
     #[test]
     fn a_system_include_directory_spells_an_angle_include() {
-        let include = cpp_code_analysis::include::config::IncludePath {
+        let include = include::config::IncludePath {
             directory: PathBuf::from("C:\\toolchain\\include\\c++\\16"),
             is_system: true,
         };
@@ -809,8 +803,8 @@ mod tests {
     /// there, not `bits/stl_vector.h` from the parent, because that is the directory a compiler's search reaches first.
     #[test]
     fn the_longest_include_directory_decides_the_spelling() {
-        let parent = cpp_code_analysis::include::config::IncludePath::user("/t/include/c++/16");
-        let child = cpp_code_analysis::include::config::IncludePath::user("/t/include/c++/16/bits");
+        let parent = include::config::IncludePath::user("/t/include/c++/16");
+        let child = include::config::IncludePath::user("/t/include/c++/16/bits");
         let (spelling, angle) = the_include_spelling_and_form(
             std::path::Path::new("/t/include/c++/16/bits/stl_vector.h"),
             std::path::Path::new("/p/src/use.cpp"),
@@ -845,13 +839,13 @@ mod tests {
         session.index_everything();
         let path = PathBuf::from("/p/use.cpp");
         let held = session.files().held(&path).expect("the file is held");
-        let view = FileView::parse_with(held, &cpp_parser::MacroEnvironment::default());
+        let view = FileView::parse_with(held, &MacroEnvironment::default());
         let at = use_cpp.find("Report").expect("the fixture names it");
 
         let fixes = fixes_of_named(
             &session,
             &view,
-            cpp_code_analysis::file::coordinates::ReadingOffset::new(at),
+            file::coordinates::ReadingOffset::new(at),
             &["Report".to_string()],
         );
         let import = fixes
@@ -890,7 +884,7 @@ mod tests {
         let view = session.view("/p/shape.h").expect("the header is cooked");
         let at = view.written_text().unwrap().find("area").unwrap();
         let reading = view
-            .reading_offset_of(cpp_code_analysis::file::coordinates::FileOffset::new(at))
+            .reading_offset_of(file::coordinates::FileOffset::new(at))
             .expect("the name is in the rendering");
         let fixes = fixes_of(&session, &view, reading);
         let action = fixes
@@ -929,7 +923,7 @@ mod tests {
         let view = session.view("/p/shape.h").expect("the header is cooked");
         let at = view.written_text().unwrap().find("area").unwrap();
         let reading = view
-            .reading_offset_of(cpp_code_analysis::file::coordinates::FileOffset::new(at))
+            .reading_offset_of(file::coordinates::FileOffset::new(at))
             .expect("the name is in the rendering");
         let fixes = fixes_of(&session, &view, reading);
         assert!(
@@ -954,7 +948,7 @@ mod tests {
         let view = session.view("/p/box.h").expect("the header is cooked");
         let at = view.written_text().unwrap().find("put").unwrap();
         let reading = view
-            .reading_offset_of(cpp_code_analysis::file::coordinates::FileOffset::new(at))
+            .reading_offset_of(file::coordinates::FileOffset::new(at))
             .expect("the name is in the rendering");
         let fixes = fixes_of(&session, &view, reading);
         let action = fixes
@@ -995,7 +989,7 @@ mod tests {
         let view = session.view("/p/shapes.h").expect("the header is cooked");
         let at = view.written_text().unwrap().find("Circle").unwrap();
         let reading = view
-            .reading_offset_of(cpp_code_analysis::file::coordinates::FileOffset::new(at))
+            .reading_offset_of(file::coordinates::FileOffset::new(at))
             .expect("the class name is in the rendering");
         let fixes = fixes_of(&session, &view, reading);
         let action = fixes
@@ -1037,7 +1031,7 @@ mod tests {
         let view = session.view("/p/shapes.h").expect("the header is cooked");
         let at = view.written_text().unwrap().find("Circle").unwrap();
         let reading = view
-            .reading_offset_of(cpp_code_analysis::file::coordinates::FileOffset::new(at))
+            .reading_offset_of(file::coordinates::FileOffset::new(at))
             .expect("the class name is in the rendering");
         let fixes = fixes_of(&session, &view, reading);
         assert!(
@@ -1058,7 +1052,7 @@ mod tests {
         let view = session.view("/p/shape.h").expect("the header is cooked");
         let at = view.written_text().unwrap().find("area").unwrap();
         let reading = view
-            .reading_offset_of(cpp_code_analysis::file::coordinates::FileOffset::new(at))
+            .reading_offset_of(file::coordinates::FileOffset::new(at))
             .expect("the name is in the rendering");
         let fixes = fixes_of(&session, &view, reading);
         let action = fixes

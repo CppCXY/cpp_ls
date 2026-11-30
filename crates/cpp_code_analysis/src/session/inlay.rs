@@ -51,6 +51,10 @@ use crate::BindingKind;
 use crate::DeclKind;
 use crate::index;
 use crate::sema;
+use cpp_parser::CppLambdaExpr;
+use cpp_parser::CppParamList;
+use cpp_parser::CppTokenKind;
+use cpp_parser::typed_descendants;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -589,7 +593,7 @@ fn a_lambdas_parameter_names(
     // binding's own name range, so a declaration of two lambdas on one line answers for the right one.
     let declarator = sema::types::declarator_declaring(&view.root, binding.name_range)?;
     let holder = declarator.parent()?;
-    let lambda = cpp_parser::typed_descendants::<cpp_parser::CppLambdaExpr>(&holder).next()?;
+    let lambda = typed_descendants::<CppLambdaExpr>(&holder).next()?;
     let list = lambda.get_params()?;
     let text = list.syntax().text().to_string();
     let names = parameter_names_from_text(&text)?;
@@ -741,7 +745,7 @@ where
         }
         let Some(list) = node.descendants().find_map(|child| {
             use cpp_parser::CppAstNode as _;
-            cpp_parser::CppParamList::cast(child)
+            CppParamList::cast(child)
         }) else {
             continue;
         };
@@ -754,10 +758,7 @@ where
             let Some(name) = CppAstNode::syntax(&parameter)
                 .descendants_with_tokens()
                 .filter_map(|element| element.into_token())
-                .filter(|token| {
-                    cpp_parser::CppTokenKind::from(token.kind())
-                        == cpp_parser::CppTokenKind::Identifier
-                })
+                .filter(|token| CppTokenKind::from(token.kind()) == CppTokenKind::Identifier)
                 .last()
             else {
                 continue;

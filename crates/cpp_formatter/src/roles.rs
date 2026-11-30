@@ -9,6 +9,9 @@
 //! The tree is used for **classification only** — never for the layout. A file that does not parse still formats
 //! (the parser is lossless and total), it just falls back to the token-level heuristics.
 
+use cpp_parser::CppSyntaxNode;
+use cpp_parser::CppSyntaxToken;
+use cpp_parser::is_trivia;
 use std::collections::HashSet;
 
 use cpp_parser::{CppParser, CppSyntaxKind, CppTokenKind, ParserConfig};
@@ -223,7 +226,7 @@ pub fn of(source: &str) -> Roles {
 /// **A nested compound statement is not a function body**, and `compounds` is what says so: the body's own brace
 /// reaches the `FunctionDef` with one `CompoundStat` between them, a bare block inside that body with two — and the
 /// wrapping rule for a bare block is the control one (attach), not the function one (wrap in Microsoft's style).
-fn body_kind_of(open: &cpp_parser::CppSyntaxToken) -> Option<BraceKind> {
+fn body_kind_of(open: &CppSyntaxToken) -> Option<BraceKind> {
     // **The brace this call is about**, which is what `first_brace` must be compared with: a namespace whose body is
     // itself a `CompoundStat` would otherwise look like a function's body.
     let this_brace = token_range_start(open);
@@ -304,12 +307,12 @@ fn body_kind_of(open: &cpp_parser::CppSyntaxToken) -> Option<BraceKind> {
 /// ```
 ///
 /// The matching parenthesis is walked so that `if (f(x))` and `for (auto &a : v)` both reach their own keyword.
-fn control_keyword_before(open: &cpp_parser::CppSyntaxToken) -> Option<BraceKind> {
+fn control_keyword_before(open: &CppSyntaxToken) -> Option<BraceKind> {
     let mut previous = open.prev_token();
     let mut seen = Vec::new();
     while let Some(token) = previous {
         let kind = CppTokenKind::from(token.kind());
-        if cpp_parser::is_trivia(kind) {
+        if is_trivia(kind) {
             previous = token.prev_token();
             continue;
         }
@@ -332,7 +335,7 @@ fn control_keyword_before(open: &cpp_parser::CppSyntaxToken) -> Option<BraceKind
                     let mut before = token.prev_token();
                     while let Some(token) = before {
                         let kind = CppTokenKind::from(token.kind());
-                        if cpp_parser::is_trivia(kind) {
+                        if is_trivia(kind) {
                             before = token.prev_token();
                             continue;
                         }
@@ -373,7 +376,7 @@ fn is_a_comment(kind: CppTokenKind) -> bool {
 /// **Does this `{` open the body of a `case`/`default` label?** — `case 1: {`. The label is a `CaseStat` in the tree
 /// but the body is not inside it (measured: the body`s parent is the `SwitchStat`), so the tokens are the evidence:
 /// a `:` immediately before the brace, and a `case`/`default` between it and the previous label, statement or block.
-fn opens_a_case_body(open: &cpp_parser::CppSyntaxToken) -> bool {
+fn opens_a_case_body(open: &CppSyntaxToken) -> bool {
     // **Only trivia may stand between the `:` and the `{`**, and the colon must be the label's: walking back past the
     // whole condition of an `if` inside a case body found the label's colon and classified the `if`'s brace as the
     // label's (measured on nlohmann json under `Microsoft`: after `default:` the `if (…) {` came out attached where
@@ -383,7 +386,7 @@ fn opens_a_case_body(open: &cpp_parser::CppSyntaxToken) -> bool {
         let kind = CppTokenKind::from(token.kind());
         // **A comment between the label's `:` and the brace is trivia too**: `default: // end` and then `{` is a
         // braced case body, and the parser keeps the comment as a token this walk sees.
-        if cpp_parser::is_trivia(kind) || is_a_comment(kind) {
+        if is_trivia(kind) || is_a_comment(kind) {
             previous = token.prev_token();
             continue;
         }
@@ -436,11 +439,11 @@ fn namespace_name(source: &str, brace: usize) -> Option<String> {
 }
 
 /// The kind of the token before this one that is not trivia — `)`, `=`, a name.
-fn previous_non_trivia(token: &cpp_parser::CppSyntaxToken) -> Option<CppTokenKind> {
+fn previous_non_trivia(token: &CppSyntaxToken) -> Option<CppTokenKind> {
     let mut previous = token.prev_token();
     while let Some(token) = previous {
         let kind = CppTokenKind::from(token.kind());
-        if !cpp_parser::is_trivia(kind) {
+        if !is_trivia(kind) {
             return Some(kind);
         }
         previous = token.prev_token();
@@ -448,12 +451,12 @@ fn previous_non_trivia(token: &cpp_parser::CppSyntaxToken) -> Option<CppTokenKin
     None
 }
 
-fn token_range_start(token: &cpp_parser::CppSyntaxToken) -> usize {
+fn token_range_start(token: &CppSyntaxToken) -> usize {
     u32::from(token.text_range().start()) as usize
 }
 
 /// The offset of the first `{` a node holds, if it holds one before any nested body.
-fn first_brace(node: &cpp_parser::CppSyntaxNode) -> Option<usize> {
+fn first_brace(node: &CppSyntaxNode) -> Option<usize> {
     node.descendants_with_tokens()
         .filter_map(|it| it.into_token())
         .find(|token| CppTokenKind::from(token.kind()) == CppTokenKind::LeftBrace)

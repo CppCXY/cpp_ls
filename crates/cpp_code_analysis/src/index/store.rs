@@ -74,6 +74,15 @@ use crate::index;
 use crate::macros;
 use crate::summary;
 use crate::summary_codec;
+use cpp_parser::IncludedMacro;
+use cpp_parser::LexerConfig;
+use cpp_parser::MacroBody;
+use cpp_parser::MacroEnvironment;
+use cpp_parser::MacroFacts;
+use cpp_parser::SourceRange;
+use cpp_parser::lex;
+use cpp_parser::shape_of_a_body;
+use cpp_parser::shape_of_a_body_at;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
@@ -153,10 +162,7 @@ pub struct SummaryStore<F: FileProvider = DiskFiles> {
     /// Keyed by the index's spelling and the file's context hash; bounded, because an environment is tens of
     /// thousands of entries and this is a cache of the files somebody is actually looking at.
     environments: std::sync::Mutex<
-        std::collections::HashMap<
-            (String, u64),
-            (u64, u64, std::sync::Arc<cpp_parser::MacroEnvironment>, u64),
-        >,
+        std::collections::HashMap<(String, u64), (u64, u64, std::sync::Arc<MacroEnvironment>, u64)>,
     >,
     /// **When each entry above was last used** — the clock that makes the cache an LRU rather than a lottery.
     ///
@@ -383,8 +389,7 @@ impl<F: FileProvider> DetachedRead<F> {
                     .expect("the captured timeline contains the file");
                 let definitions = unit.definitions();
                 let seed = macros::MacroTable::from_marked(&self.seed);
-                let (tokens, _) =
-                    cpp_parser::lex(&self.source, &cpp_parser::LexerConfig::default());
+                let (tokens, _) = lex(&self.source, &LexerConfig::default());
                 let macros = cooked::FileMacros::new(&view, &definitions, Some(&seed), true);
                 let macros = expansion_bindings(&macros, &self.config, &self.path);
                 let rendered = cooked::cook_with_file(
@@ -555,7 +560,7 @@ pub struct UnresolvedEdge {
     /// The name between the delimiters, as written.
     pub spelling: String,
     /// The directive's span, so a caller can point at the line.
-    pub range: cpp_parser::SourceRange,
+    pub range: SourceRange,
 }
 
 /// A file the walk reached but did not index, and why.
@@ -914,7 +919,7 @@ impl<F: FileProvider> SummaryStore<F> {
         &mut self,
         path: &Path,
         rendered: &cooked::RenderedCooked,
-        environment: Option<&dyn cpp_parser::MacroFacts>,
+        environment: Option<&dyn MacroFacts>,
     ) -> Option<&FileSummary> {
         let source = self.files.read(path)?;
         let mut key = SummaryKey::new(content_hash(&source), self.context_hash(path));
@@ -1264,7 +1269,7 @@ impl<F: FileProvider> SummaryStore<F> {
     ) -> (FileSummary, CookedFile) {
         let seed = macros::MacroTable::from_marked(self.index.macros());
         let definitions = unit.definitions();
-        let (tokens, _) = cpp_parser::lex(source, &cpp_parser::LexerConfig::default());
+        let (tokens, _) = lex(source, &LexerConfig::default());
         let macros = { cooked::FileMacros::new(&view, &definitions, Some(&seed), true) };
         let macros = expansion_bindings(&macros, &self.config, path);
         let rendered = {
@@ -1815,7 +1820,7 @@ impl<F: FileProvider> SummaryStore<F> {
     pub(crate) fn the_environment(
         &self,
         path: &Path,
-    ) -> Option<(u64, std::sync::Arc<cpp_parser::MacroEnvironment>)> {
+    ) -> Option<(u64, std::sync::Arc<MacroEnvironment>)> {
         let key = (normalize_path(path, cfg!(windows)), self.context_hash(path));
         let witness = self.the_closure_fingerprint_of(path, false, false)?;
         let tick = self
@@ -1853,7 +1858,7 @@ impl<F: FileProvider> SummaryStore<F> {
     pub(crate) fn an_environment_of(
         &self,
         path: &Path,
-    ) -> Option<std::sync::Arc<cpp_parser::MacroEnvironment>> {
+    ) -> Option<std::sync::Arc<MacroEnvironment>> {
         self.the_environment(path)
             .map(|(_, environment)| environment)
     }
@@ -2446,7 +2451,7 @@ impl<F: FileProvider> SummaryStore<F> {
                 continue;
             };
 
-            let mut environment: Option<cpp_parser::MacroEnvironment> = None;
+            let mut environment: Option<MacroEnvironment> = None;
             let bodies = bodies_of(&environments, &summary.path);
 
             for fact in &summary.macros {
@@ -2478,7 +2483,7 @@ impl<F: FileProvider> SummaryStore<F> {
                         Some((view, definitions)) => {
                             let bodies =
                                 cooked::FileMacros::new(view, *definitions, Some(&seed), true);
-                            cpp_parser::shape_of_a_body_at(body, &bodies, range.start_offset)
+                            shape_of_a_body_at(body, &bodies, range.start_offset)
                                 .a_reading_uses_this()
                         }
                         // A caller with **no timeline at all** — a probe indexing a closure from an entry point,
@@ -2500,11 +2505,11 @@ impl<F: FileProvider> SummaryStore<F> {
                                     &mut definitions,
                                 );
 
-                                cpp_parser::MacroEnvironment::from_included_macros(evidence.macros)
+                                MacroEnvironment::from_included_macros(evidence.macros)
                                     .with_bodies_in_force(evidence.conditional_bodies)
                             });
 
-                            cpp_parser::shape_of_a_body_at(body, environment, range.start_offset)
+                            shape_of_a_body_at(body, environment, range.start_offset)
                                 .a_reading_uses_this()
                         }
                     },
@@ -2664,7 +2669,7 @@ impl<F: FileProvider> SummaryStore<F> {
                 && let Some(view) = unit.environment_of(path)
             {
                 let definitions = unit.definitions();
-                let (tokens, _) = cpp_parser::lex(source, &cpp_parser::LexerConfig::default());
+                let (tokens, _) = lex(source, &LexerConfig::default());
                 let macros = cooked::FileMacros::new(&view, &definitions, Some(&seed), true);
                 let macros = expansion_bindings(&macros, &self.config, path);
                 let rendered = {
@@ -2729,7 +2734,7 @@ impl<F: FileProvider> SummaryStore<F> {
             let key = SummaryKey::new(content_hash(source), self.context_hash(path));
             // **The reading is the rendering's**, and this is the branch that makes it possible: a timeline can render
             // a file, which is what the timeline-less half of this pass cannot do (see the note on `eager`).
-            let (tokens, _) = cpp_parser::lex(source, &cpp_parser::LexerConfig::default());
+            let (tokens, _) = lex(source, &LexerConfig::default());
             let macros = cooked::FileMacros::new(&view, definitions, Some(&seed), true);
             let macros = expansion_bindings(&macros, &self.config, path);
             let rendered = {
@@ -2906,7 +2911,7 @@ impl<F: FileProvider> SummaryStore<F> {
         &self,
         path: &Path,
         sources: &std::collections::HashMap<String, String>,
-    ) -> Option<cpp_parser::MacroEnvironment> {
+    ) -> Option<MacroEnvironment> {
         let summary = self.index.summary(path)?;
         let mut definitions = summary::MacroDefinitions::default();
 
@@ -2926,7 +2931,7 @@ impl<F: FileProvider> SummaryStore<F> {
         );
 
         Some(
-            cpp_parser::MacroEnvironment::from_included_macros(evidence.macros)
+            MacroEnvironment::from_included_macros(evidence.macros)
                 .with_bodies_in_force(evidence.conditional_bodies),
         )
     }
@@ -2948,10 +2953,7 @@ impl<F: FileProvider> SummaryStore<F> {
     ///
     /// What it costs: a walk over summaries, one file read per defining file, a slice per body, and one condition
     /// evaluation per branch of the conditionals the facts are written in.
-    pub(crate) fn the_indexed_environment(
-        &self,
-        path: &Path,
-    ) -> Option<cpp_parser::MacroEnvironment> {
+    pub(crate) fn the_indexed_environment(&self, path: &Path) -> Option<MacroEnvironment> {
         // **The closure in reading order, and where each file's contribution lands.** Two things are computed
         // together:
         //
@@ -3059,7 +3061,7 @@ impl<F: FileProvider> SummaryStore<F> {
         // yes for one.
         let mut decisions: std::collections::HashMap<
             (usize, String),
-            (bool, cpp_parser::MacroBody, Option<String>, Option<String>),
+            (bool, MacroBody, Option<String>, Option<String>),
         > = std::collections::HashMap::new();
         let mut texts: std::collections::HashMap<String, String> = std::collections::HashMap::new();
         // **A region's answer is remembered per file**: the question "is this `#if` taken" is asked about the
@@ -3168,11 +3170,11 @@ impl<F: FileProvider> SummaryStore<F> {
                 ),
             );
         }
-        let mut entries: Vec<cpp_parser::IncludedMacro> = decisions
+        let mut entries: Vec<IncludedMacro> = decisions
             .into_iter()
             .map(
                 |((from, name), (function_like, shape, body, parameters))| match body {
-                    Some(body) => cpp_parser::IncludedMacro::defined_with_body_and_parameters(
+                    Some(body) => IncludedMacro::defined_with_body_and_parameters(
                         from,
                         &name,
                         function_like,
@@ -3182,7 +3184,7 @@ impl<F: FileProvider> SummaryStore<F> {
                     ),
                     // An `#undef`: the name is not a macro from `from` on, and the entry says so — the table the
                     // renderer builds applies it with the same offset the definitions carry.
-                    None => cpp_parser::IncludedMacro {
+                    None => IncludedMacro {
                         from_offset: from,
                         name: std::sync::Arc::from(name.as_str()),
                         definition: None,
@@ -3198,7 +3200,7 @@ impl<F: FileProvider> SummaryStore<F> {
                 .then_with(|| left.name.cmp(&right.name))
         });
 
-        Some(cpp_parser::MacroEnvironment::from_included_macros(entries))
+        Some(MacroEnvironment::from_included_macros(entries))
     }
 
     /// **The file's own timeline, walked from what this store holds** — the second pass's fallback arm needs one.
@@ -3730,7 +3732,7 @@ fn store_it(
 }
 
 fn the_plain_shape(body: &str) -> APlainShape {
-    if cpp_parser::shape_of_a_body(body).a_reading_uses_this() {
+    if shape_of_a_body(body).a_reading_uses_this() {
         return APlainShape::Used;
     }
     // The first significant character, after the line splices and whitespace a replacement list may begin with.
@@ -3811,7 +3813,7 @@ mod tests;
 /// Sorted first, so two environments that differ only in the order a walk met the definitions hash the same: the
 /// whole point of the number is that a header included by two roots shares one summary when it sees the same macros,
 /// and only then. See [`SummaryKey::env_hash`].
-fn environment_hash(facts: &dyn cpp_parser::MacroFacts) -> u64 {
+fn environment_hash(facts: &dyn MacroFacts) -> u64 {
     let mut pairs: Vec<(String, String)> = Vec::new();
     facts.for_each_body_in_force(&mut |body| {
         pairs.push((body.name.to_string(), body.body.to_string()));

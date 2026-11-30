@@ -34,6 +34,11 @@
 //! server, and one child process per hover would be a request the editor never asked for. [`formatter`]'s own docs
 //! say so where the choice is made.
 
+use cpp_code_analysis::DiskFiles;
+use cpp_code_analysis::Session;
+use cpp_formatter::config;
+use cpp_formatter::format_file;
+use cpp_formatter::format_range;
 use std::path::Path;
 
 use lsp_types::{
@@ -185,10 +190,10 @@ async fn the_built_in_answer(
 /// **The built-in formatter**, which is a library call and knows nothing about the protocol.
 fn format_with_the_builtin(path: &Path, text: &str, lines: Option<(usize, usize)>) -> String {
     // **The same rule the command-line tool uses**: the nearest `.clang-format`, else the project's fallback.
-    let style = cpp_formatter::config::style_for_file(path);
+    let style = config::style_for_file(path);
     match lines {
-        Some((first, last)) => cpp_formatter::format_range(text, &style, first, last),
-        None => cpp_formatter::format_file(path, text, &style),
+        Some((first, last)) => format_range(text, &style, first, last),
+        None => format_file(path, text, &style),
     }
 }
 
@@ -244,10 +249,7 @@ pub fn edits_between(old: &str, formatted: &str) -> Vec<TextEdit> {
 /// `held` is what a formatting request usually finds (the buffer was opened and the analysis read it); the disk read is
 /// the fallback for a file that is open but not yet read, which is the state a client that formats right after
 /// `didOpen` can put the server in.
-fn read_text(
-    session: &cpp_code_analysis::Session<cpp_code_analysis::DiskFiles>,
-    path: &Path,
-) -> Option<String> {
+fn read_text(session: &Session<DiskFiles>, path: &Path) -> Option<String> {
     if let Some(held) = session.files().held(path) {
         return Some(held.text.to_string());
     }

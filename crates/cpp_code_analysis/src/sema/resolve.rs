@@ -27,6 +27,20 @@
 //! says the name is somewhere else, which is a fact about the file, while [`Known::No`] would say it is nowhere.
 
 use crate::ScopeKind;
+use cpp_parser::CppBaseSpecifier;
+use cpp_parser::CppDocComment;
+use cpp_parser::CppExpr;
+use cpp_parser::CppLambdaCapture;
+use cpp_parser::CppLambdaExpr;
+use cpp_parser::CppNameExpr;
+use cpp_parser::CppSpliceExpr;
+use cpp_parser::CppSyntaxElement;
+use cpp_parser::CppSyntaxToken;
+use cpp_parser::CppTokenKind;
+use cpp_parser::is_trivia;
+use cpp_parser::source_range;
+use cpp_parser::token_at;
+use cpp_parser::typed_descendants;
 use cpp_parser::{CppAstNode, CppSyntaxKind, CppSyntaxNode, SourceRange};
 
 use crate::sema::symbol::{
@@ -103,11 +117,11 @@ pub fn identifier_written_at(name: &CppSyntaxNode, offset: usize) -> Option<Stri
 }
 
 /// The identifier token of a name node that holds `offset`.
-fn identifier_token_at(name: &CppSyntaxNode, offset: usize) -> Option<cpp_parser::CppSyntaxToken> {
+fn identifier_token_at(name: &CppSyntaxNode, offset: usize) -> Option<CppSyntaxToken> {
     name.children_with_tokens()
         .filter_map(|child| child.into_token())
         .find(|token| {
-            cpp_parser::CppTokenKind::from(token.kind()) == cpp_parser::CppTokenKind::Identifier
+            CppTokenKind::from(token.kind()) == CppTokenKind::Identifier
                 && contains_token(token, offset)
         })
 }
@@ -125,10 +139,7 @@ pub fn name_at(root: &CppSyntaxNode, offset: usize) -> Option<(String, SourceRan
     // when the user pointed at `Widget` is visibly wrong.
     let token = identifier_token_at(&node, offset)?;
 
-    Some((
-        token.text().to_string(),
-        cpp_parser::source_range(token.text_range()),
-    ))
+    Some((token.text().to_string(), source_range(token.text_range())))
 }
 
 /// **The header name written at `offset`**, if the cursor is on one: `"vector"` for `#include <vector>`.
@@ -149,7 +160,7 @@ pub fn name_at(root: &CppSyntaxNode, offset: usize) -> Option<(String, SourceRan
 pub fn header_name_at(root: &CppSyntaxNode, offset: usize) -> Option<(String, SourceRange)> {
     let token = header_name_token_at(root, offset)?;
     let text = token.text();
-    let range = cpp_parser::source_range(token.text_range());
+    let range = source_range(token.text_range());
 
     let spelling = text
         .strip_prefix('<')
@@ -168,11 +179,11 @@ pub fn header_name_at(root: &CppSyntaxNode, offset: usize) -> Option<(String, So
 /// Strictly inside rather than at its edge: a cursor at the end of `#include <vector>|` is past the name, and a
 /// completion there is not asking about the header that was just written — see
 /// [`crate::completion::context`], which is the other consumer of that boundary.
-fn header_name_token_at(root: &CppSyntaxNode, offset: usize) -> Option<cpp_parser::CppSyntaxToken> {
+fn header_name_token_at(root: &CppSyntaxNode, offset: usize) -> Option<CppSyntaxToken> {
     root.descendants_with_tokens()
         .filter_map(|element| element.into_token())
         .find(|token| {
-            cpp_parser::CppTokenKind::from(token.kind()) == cpp_parser::CppTokenKind::HeaderName
+            CppTokenKind::from(token.kind()) == CppTokenKind::HeaderName
                 && contains_token(token, offset)
         })
 }
@@ -196,12 +207,12 @@ pub fn header_name_in(root: &CppSyntaxNode, directive: SourceRange) -> Option<So
         .descendants_with_tokens()
         .filter_map(|element| element.into_token())
         .find(|token| {
-            cpp_parser::CppTokenKind::from(token.kind()) == cpp_parser::CppTokenKind::HeaderName
+            CppTokenKind::from(token.kind()) == CppTokenKind::HeaderName
                 && directive.start_offset <= usize::from(token.text_range().start())
                 && usize::from(token.text_range().end()) <= directive.end_offset()
         })?;
 
-    let range = cpp_parser::source_range(token.text_range());
+    let range = source_range(token.text_range());
     let text = token.text();
 
     // The delimiters are one byte each when they are there, and a token without them (`#include vector`, which is a
@@ -227,8 +238,8 @@ pub fn header_name_in(root: &CppSyntaxNode, directive: SourceRange) -> Option<So
 ///
 /// The whole token, not a byte: `token_at` is right-biased, so at a boundary it answers with the token that
 /// *follows*, which is what makes a window of offsets turn into "the token at the cursor, and the one next to it".
-pub fn operator_in(root: &CppSyntaxNode, position: usize) -> Option<cpp_parser::CppSyntaxToken> {
-    let token = cpp_parser::token_at(root, position)?;
+pub fn operator_in(root: &CppSyntaxNode, position: usize) -> Option<CppSyntaxToken> {
+    let token = token_at(root, position)?;
 
     if matches!(token.text(), "." | "->") {
         return Some(token);
@@ -237,7 +248,7 @@ pub fn operator_in(root: &CppSyntaxNode, position: usize) -> Option<cpp_parser::
     // The token before it: `full2|.` has the cursor on the operator, and the operator the *next* token after the
     // cursor's own is a different question.
     let before = position.checked_sub(1)?;
-    let token = cpp_parser::token_at(root, before)?;
+    let token = token_at(root, before)?;
 
     matches!(token.text(), "." | "->").then_some(token)
 }
@@ -282,7 +293,7 @@ pub fn name_ending_before_an_operator(
             return Some(node);
         }
 
-        let token = cpp_parser::token_at(root, at)?;
+        let token = token_at(root, at)?;
 
         // **`this` is an object, and it is not a name.** The refusal below is right for `x + full.` — anything that is
         // neither an operator nor trivia ends the walk — and wrong for the plainest member access there is:
@@ -293,7 +304,7 @@ pub fn name_ending_before_an_operator(
         // The node handed back is the keyword's own — `ThisExpr`, whose text is exactly `this` — because the object is
         // read by its *spelling*: `type_of_expression` types `"this"` as the enclosing class, and a node holding the
         // operator as well would spell something else.
-        if cpp_parser::CppTokenKind::from(token.kind()) == cpp_parser::CppTokenKind::ThisKeyword {
+        if CppTokenKind::from(token.kind()) == CppTokenKind::ThisKeyword {
             return token
                 .parent_ancestors()
                 .find(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::ThisExpr)
@@ -308,7 +319,7 @@ pub fn name_ending_before_an_operator(
 
         // Anything else that is not trivia ends the walk: `x + full.` must not reach `x`, and a member list
         // inferred from the wrong object is worse than no list at all.
-        if !cpp_parser::is_trivia(cpp_parser::CppTokenKind::from(token.kind())) {
+        if !is_trivia(CppTokenKind::from(token.kind())) {
             return None;
         }
     }
@@ -357,14 +368,8 @@ pub fn name_at_including_directives(
         .filter_map(|element| element.into_token())
         .find(|token| contains_token(token, offset))?;
 
-    (cpp_parser::CppTokenKind::from(token.kind()) == cpp_parser::CppTokenKind::Identifier).then(
-        || {
-            (
-                token.text().to_string(),
-                cpp_parser::source_range(token.text_range()),
-            )
-        },
-    )
+    (CppTokenKind::from(token.kind()) == CppTokenKind::Identifier)
+        .then(|| (token.text().to_string(), source_range(token.text_range())))
 }
 
 /// The name the cursor is on as the file **writes** it, which is what a lookup has to be given: `ns::Widget` for
@@ -398,22 +403,19 @@ pub fn qualified_name_at(root: &CppSyntaxNode, offset: usize) -> Option<(String,
             continue;
         };
 
-        match cpp_parser::CppTokenKind::from(child.kind()) {
-            cpp_parser::CppTokenKind::Identifier => {
+        match CppTokenKind::from(child.kind()) {
+            CppTokenKind::Identifier => {
                 if !written.is_empty() {
                     written.push_str("::");
                 }
                 written.push_str(child.text());
 
                 if contains_token(&child, offset) {
-                    return Some((
-                        spell(global, &written),
-                        cpp_parser::source_range(token.text_range()),
-                    ));
+                    return Some((spell(global, &written), source_range(token.text_range())));
                 }
             }
             // A `::` before any identifier is a leading one, which is what asks about the global name space.
-            cpp_parser::CppTokenKind::Scope if written.is_empty() => global = true,
+            CppTokenKind::Scope if written.is_empty() => global = true,
             _ => {}
         }
     }
@@ -422,7 +424,7 @@ pub fn qualified_name_at(root: &CppSyntaxNode, offset: usize) -> Option<(String,
     // found it in — but returning the identifier alone is a better answer than `None` if it ever does.
     Some((
         spell(global, token.text()),
-        cpp_parser::source_range(token.text_range()),
+        source_range(token.text_range()),
     ))
 }
 
@@ -494,7 +496,7 @@ pub fn name_position_at(root: &CppSyntaxNode, offset: usize) -> Option<NamePosit
             return None;
         }
 
-        if let Some(token) = cpp_parser::token_at(root, offset)
+        if let Some(token) = token_at(root, offset)
             && inside_a_comment_or_a_literal(&token)
         {
             return None;
@@ -518,19 +520,15 @@ pub fn name_position_at(root: &CppSyntaxNode, offset: usize) -> Option<NamePosit
         // So the token under the cursor — or the one whose last character the cursor is just past, which is where a
         // client puts it after a keystroke — answers both halves: its text up to the cursor is the prefix, and the
         // whole word is the range, so that accepting the item replaces what has been typed rather than appending to it.
-        let word = cpp_parser::token_at(root, offset)
-            .filter(|token| {
-                cpp_parser::CppTokenKind::from(token.kind()) == cpp_parser::CppTokenKind::Identifier
-            })
+        let word = token_at(root, offset)
+            .filter(|token| CppTokenKind::from(token.kind()) == CppTokenKind::Identifier)
             .or_else(|| {
-                cpp_parser::token_at(root, offset.saturating_sub(1)).filter(|token| {
-                    cpp_parser::CppTokenKind::from(token.kind())
-                        == cpp_parser::CppTokenKind::Identifier
-                })
+                token_at(root, offset.saturating_sub(1))
+                    .filter(|token| CppTokenKind::from(token.kind()) == CppTokenKind::Identifier)
             });
 
         if let Some(token) = word {
-            let range = cpp_parser::source_range(token.text_range());
+            let range = source_range(token.text_range());
             let written = token
                 .text()
                 .chars()
@@ -567,25 +565,25 @@ pub fn name_position_at(root: &CppSyntaxNode, offset: usize) -> Option<NamePosit
         .children_with_tokens()
         .filter_map(|child| child.into_token())
     {
-        let token_range = cpp_parser::source_range(token.text_range());
+        let token_range = source_range(token.text_range());
 
-        if cpp_parser::is_trivia(cpp_parser::CppTokenKind::from(token.kind())) {
+        if is_trivia(CppTokenKind::from(token.kind())) {
             continue;
         }
         // Everything from here on is **after** the cursor, so it is not part of what is being written — and it is
         // not part of the scope either. This is what keeps a recovery from answering: `ns::` at the end of a body
         // has the closing `}` inside the same node, and a reader that walked past it would report a name that is
         // not there.
-        let kind = cpp_parser::CppTokenKind::from(token.kind());
+        let kind = CppTokenKind::from(token.kind());
         let previous_was_a_scope = last_was_a_scope;
-        last_was_a_scope = kind == cpp_parser::CppTokenKind::Scope;
+        last_was_a_scope = kind == CppTokenKind::Scope;
 
         if token_range.start_offset >= offset {
             // **The cursor sits exactly at the start of a name**, which is a position a client does ask about —
             // the user puts the cursor on `Widget` and presses the completion key. Nothing of it is written, so
             // nothing filters, but the chosen name has to **replace** it: an answer that only inserted would turn
             // `Widget` into `WidgetWidget`. That is this type's `Wid|` rule, one keystroke earlier.
-            if token_range.start_offset == offset && kind == cpp_parser::CppTokenKind::Identifier {
+            if token_range.start_offset == offset && kind == CppTokenKind::Identifier {
                 range = Some(token_range);
 
                 // **The qualification belongs to this name only when a `::` stands immediately before it.** A
@@ -645,21 +643,21 @@ pub fn name_position_at(root: &CppSyntaxNode, offset: usize) -> Option<NamePosit
             // What may appear *inside* a qualified name is an identifier, a `::`, and the angle brackets and commas of
             // a template argument list — so those are the ones that do **not** reset, and the list below is the
             // punctuators that cannot appear there at all. Deliberately not `<` and `>`, which a template-id needs.
-            cpp_parser::CppTokenKind::Semicolon
-            | cpp_parser::CppTokenKind::LeftBrace
-            | cpp_parser::CppTokenKind::RightBrace
-            | cpp_parser::CppTokenKind::LeftParen
-            | cpp_parser::CppTokenKind::RightParen
-            | cpp_parser::CppTokenKind::LeftBracket
-            | cpp_parser::CppTokenKind::RightBracket
-            | cpp_parser::CppTokenKind::Comma
-            | cpp_parser::CppTokenKind::Assign => {
+            CppTokenKind::Semicolon
+            | CppTokenKind::LeftBrace
+            | CppTokenKind::RightBrace
+            | CppTokenKind::LeftParen
+            | CppTokenKind::RightParen
+            | CppTokenKind::LeftBracket
+            | CppTokenKind::RightBracket
+            | CppTokenKind::Comma
+            | CppTokenKind::Assign => {
                 segments.clear();
                 written.clear();
                 global = false;
                 range = None;
             }
-            cpp_parser::CppTokenKind::Identifier => {
+            CppTokenKind::Identifier => {
                 if token_range.end_offset() <= offset {
                     written.push_str(token.text());
                     range = Some(token_range);
@@ -671,7 +669,7 @@ pub fn name_position_at(root: &CppSyntaxNode, offset: usize) -> Option<NamePosit
                 range = Some(token_range);
                 break;
             }
-            cpp_parser::CppTokenKind::Scope => {
+            CppTokenKind::Scope => {
                 if written.is_empty() && segments.is_empty() {
                     // A leading `::` — the global name space, which is a scope and not an empty qualifier.
                     global = true;
@@ -701,20 +699,20 @@ pub fn name_position_at(root: &CppSyntaxNode, offset: usize) -> Option<NamePosit
 /// A **comment is a node** in this tree, and its text is re-lexed into finer tokens by the documentation layer, so
 /// a cursor inside `/// a note` is not on a `LineComment` token at all: the question is asked of the ancestors, and
 /// the token check stays for the brace of the block form and for the literals, which are single tokens.
-fn inside_a_comment_or_a_literal(token: &cpp_parser::CppSyntaxToken) -> bool {
+fn inside_a_comment_or_a_literal(token: &CppSyntaxToken) -> bool {
     if matches!(
-        cpp_parser::CppTokenKind::from(token.kind()),
-        cpp_parser::CppTokenKind::LineComment
-            | cpp_parser::CppTokenKind::BlockComment
-            | cpp_parser::CppTokenKind::StringLiteral
-            | cpp_parser::CppTokenKind::CharLiteral
+        CppTokenKind::from(token.kind()),
+        CppTokenKind::LineComment
+            | CppTokenKind::BlockComment
+            | CppTokenKind::StringLiteral
+            | CppTokenKind::CharLiteral
     ) {
         return true;
     }
 
     token
         .parent_ancestors()
-        .any(|node| cpp_parser::CppDocComment::can_cast(node.kind().into()))
+        .any(|node| CppDocComment::can_cast(node.kind().into()))
 }
 
 /// The name node a cursor is **in or at the end of**, innermost first.
@@ -741,7 +739,7 @@ fn name_node_around(root: &CppSyntaxNode, offset: usize) -> Option<CppSyntaxNode
         }
 
         // **The two spellings of a name expression** — `CppNameExpr` is exactly this pair.
-        if cpp_parser::CppNameExpr::can_cast(node.kind().into()) {
+        if CppNameExpr::can_cast(node.kind().into()) {
             found = Some(node.clone());
         }
 
@@ -776,7 +774,7 @@ fn name_node_around(root: &CppSyntaxNode, offset: usize) -> Option<CppSyntaxNode
 }
 
 /// Does this element end exactly at `offset`, one past its last token?
-fn ends_at(element: &cpp_parser::CppSyntaxElement, offset: usize) -> bool {
+fn ends_at(element: &CppSyntaxElement, offset: usize) -> bool {
     let range = element.text_range();
     usize::from(range.end()) == offset && usize::from(range.start()) < offset
 }
@@ -846,7 +844,7 @@ pub fn expression_at(root: &CppSyntaxNode, offset: usize) -> Option<CppSyntaxNod
             return found;
         }
 
-        if cpp_parser::CppExpr::can_cast(node.kind().into()) {
+        if CppExpr::can_cast(node.kind().into()) {
             found = Some(node.clone());
         }
 
@@ -877,7 +875,7 @@ pub fn the_smallest_expression_covering(
 ) -> Option<CppSyntaxNode> {
     let mut best: Option<CppSyntaxNode> = None;
     for node in root.descendants() {
-        if !cpp_parser::CppExpr::can_cast(node.kind().into()) {
+        if !CppExpr::can_cast(node.kind().into()) {
             continue;
         }
         let range = node.text_range();
@@ -909,7 +907,7 @@ pub fn the_largest_expression_between(
 ) -> Option<CppSyntaxNode> {
     let mut best: Option<CppSyntaxNode> = None;
     for node in root.descendants() {
-        if !cpp_parser::CppExpr::can_cast(node.kind().into()) {
+        if !CppExpr::can_cast(node.kind().into()) {
             continue;
         }
         let range = node.text_range();
@@ -936,7 +934,7 @@ pub fn the_largest_expression_between(
 /// `None` for a node that is not a member access: `arr[0]` is the same node kind with brackets instead of a dot.
 /// An access whose member is not written yet is **not** `None` — see [`MemberAccess`].
 pub fn member_access_of(node: &CppSyntaxNode) -> Option<MemberAccess> {
-    let elements: Vec<cpp_parser::CppSyntaxElement> = node.children_with_tokens().collect();
+    let elements: Vec<CppSyntaxElement> = node.children_with_tokens().collect();
 
     // The operator, found by its text rather than by a token kind: the grammar gives `.` and `->` kinds of their
     // own, and a shape reader that had to know their names would be a second place to update if either changed.
@@ -966,10 +964,10 @@ pub fn member_access_of(node: &CppSyntaxNode) -> Option<MemberAccess> {
         .iter()
         .find_map(|element| element.as_node())
         .is_some_and(|node| {
-            cpp_parser::CppSpliceExpr::can_cast(node.kind().into())
+            CppSpliceExpr::can_cast(node.kind().into())
                 || node
                     .descendants()
-                    .any(|inside| cpp_parser::CppSpliceExpr::can_cast(inside.kind().into()))
+                    .any(|inside| CppSpliceExpr::can_cast(inside.kind().into()))
         })
     {
         return Some(MemberAccess {
@@ -990,11 +988,11 @@ pub fn member_access_of(node: &CppSyntaxNode) -> Option<MemberAccess> {
     // member as **`CommandService`** and looked it up as a member of `LanguageServer` — so every
     // `GetService<T>()->…` in the file answered `Unknown(NotDeclaredHere("LanguageServer::T"))` and nothing after the
     // arrow could be typed.
-    let after_operator: Vec<cpp_parser::CppSyntaxToken> = node
+    let after_operator: Vec<CppSyntaxToken> = node
         .descendants_with_tokens()
         .filter_map(|element| element.into_token())
         .filter(|token| {
-            cpp_parser::CppTokenKind::from(token.kind()) == cpp_parser::CppTokenKind::Identifier
+            CppTokenKind::from(token.kind()) == CppTokenKind::Identifier
                 && token.text_range().start() >= operator_range.end()
         })
         .collect();
@@ -1022,23 +1020,21 @@ pub fn member_access_of(node: &CppSyntaxNode) -> Option<MemberAccess> {
         .filter(|token| token.text_range().start() >= member_token.text_range().end())
         .find(|token| {
             !matches!(
-                cpp_parser::CppTokenKind::from(token.kind()),
-                cpp_parser::CppTokenKind::Whitespace
-                    | cpp_parser::CppTokenKind::Newline
-                    | cpp_parser::CppTokenKind::LineComment
-                    | cpp_parser::CppTokenKind::BlockComment
+                CppTokenKind::from(token.kind()),
+                CppTokenKind::Whitespace
+                    | CppTokenKind::Newline
+                    | CppTokenKind::LineComment
+                    | CppTokenKind::BlockComment
             )
         });
-    if next.is_some_and(|token| {
-        cpp_parser::CppTokenKind::from(token.kind()) == cpp_parser::CppTokenKind::Scope
-    }) {
+    if next.is_some_and(|token| CppTokenKind::from(token.kind()) == CppTokenKind::Scope) {
         return None;
     }
 
     Some(MemberAccess {
         object,
         member: member_token.text().to_string(),
-        member_range: cpp_parser::source_range(member_token.text_range()),
+        member_range: source_range(member_token.text_range()),
         arrow,
     })
 }
@@ -1154,19 +1150,19 @@ fn the_generated_member_spelling(
             CppSyntaxKind::ClassDef | CppSyntaxKind::StructDef
         )
     })?;
-    let has_generated_code = cpp_parser::typed_descendants::<cpp_parser::CppNameExpr>(&class)
+    let has_generated_code = typed_descendants::<CppNameExpr>(&class)
         .any(|name| name.syntax().text().to_string().trim() == "StaticClass");
     if !has_generated_code {
         return None;
     }
     if generated == "ThisClass" {
-        let own = cpp_parser::typed_descendants::<cpp_parser::CppNameExpr>(&class).next()?;
+        let own = typed_descendants::<CppNameExpr>(&class).next()?;
         return Some(format!("{}{rest}", own.syntax().text()));
     }
     let base = class
         .descendants()
-        .find(|node| cpp_parser::CppBaseSpecifier::can_cast(node.kind().into()))?;
-    let base_name = cpp_parser::typed_descendants::<cpp_parser::CppNameExpr>(&base).next()?;
+        .find(|node| CppBaseSpecifier::can_cast(node.kind().into()))?;
+    let base_name = typed_descendants::<CppNameExpr>(&base).next()?;
     Some(format!("{}{rest}", base_name.syntax().text()))
 }
 /// **Every declaration the name at `offset` has** — [`definition_at`]'s plural, and the query a call needs.
@@ -1201,7 +1197,7 @@ pub fn definitions_at(
                 return Known::Yes(vec![binding.clone()]);
             }
             // A capture's name is a token of its own, and the token is the spelling.
-            let Some(token) = a_capture.and(cpp_parser::token_at(root, offset)) else {
+            let Some(token) = a_capture.and(token_at(root, offset)) else {
                 return Known::Unknown(UnknownReason::UnparsableName);
             };
             token.text().to_string()
@@ -1480,15 +1476,15 @@ fn a_capture_is_not_a_scope_question(
 ) -> Option<ScopeId> {
     // **The capture's name is a token, not a name node.** `[&total]` is `LambdaCapture "&total"`: there is no
     // `NameExpr` inside it for `name_node_around` to find, which is why the first attempt at this rule never fired.
-    let token = cpp_parser::token_at(root, offset)?;
+    let token = token_at(root, offset)?;
     let capture = token
         .parent()?
         .ancestors()
-        .find(|node| cpp_parser::CppLambdaCapture::can_cast(CppSyntaxKind::from(node.kind())))?;
+        .find(|node| CppLambdaCapture::can_cast(CppSyntaxKind::from(node.kind())))?;
     let lambda = capture
         .ancestors()
-        .find(|node| cpp_parser::CppLambdaExpr::can_cast(CppSyntaxKind::from(node.kind())))?;
-    let start = cpp_parser::source_range(lambda.text_range()).start_offset;
+        .find(|node| CppLambdaExpr::can_cast(CppSyntaxKind::from(node.kind())))?;
+    let start = source_range(lambda.text_range()).start_offset;
     scopes.scope_at(start.saturating_sub(1))
 }
 
@@ -1577,19 +1573,19 @@ fn reaches(node: &CppSyntaxNode, offset: usize) -> bool {
 }
 
 /// The same question as [`reaches`], for an element.
-fn reaches_element(element: &cpp_parser::CppSyntaxElement, offset: usize) -> bool {
+fn reaches_element(element: &CppSyntaxElement, offset: usize) -> bool {
     let range = element.text_range();
     offset >= usize::from(range.start()) && offset <= usize::from(range.end())
 }
 
 /// Is `offset` inside this element's range?
-fn contains_element(element: &cpp_parser::CppSyntaxElement, offset: usize) -> bool {
+fn contains_element(element: &CppSyntaxElement, offset: usize) -> bool {
     let range = element.text_range();
     offset >= usize::from(range.start()) && offset < usize::from(range.end())
 }
 
 /// Is offset inside this token?
-fn contains_token(token: &cpp_parser::CppSyntaxToken, offset: usize) -> bool {
+fn contains_token(token: &CppSyntaxToken, offset: usize) -> bool {
     let range = token.text_range();
     offset >= usize::from(range.start()) && offset < usize::from(range.end())
 }
@@ -1609,9 +1605,10 @@ mod tests {
     use crate::NoMacroBodies;
     use crate::sema::scopes::build_scopes;
     use crate::sema::symbol::{BindingKind, Known, UnknownReason};
+    use cpp_parser::CppSyntaxTree;
     use cpp_parser::{CppParser, ParserConfig};
 
-    fn tree(source: &str) -> cpp_parser::CppSyntaxTree {
+    fn tree(source: &str) -> CppSyntaxTree {
         let tree = CppParser::parse(source, ParserConfig::default());
         assert_eq!(
             tree.get_errors(),

@@ -4,6 +4,8 @@
 //! exactly the word the reader is typing. A range that starts too early eats the text before it — reported from an
 //! editor as "按 Tab 会把前面的补全吃掉", i.e. accepting a name after `@see` removed the text already written.
 
+use cpp_code_analysis::CompletionSet;
+use cpp_code_analysis::file;
 use cpp_code_analysis::{
     CompilerConfig, MemoryFiles, OpenDocuments, Session, SessionFiles, WatchFilter,
 };
@@ -25,7 +27,7 @@ fn session_with(source: &str) -> Session<MemoryFiles> {
 }
 
 /// The completion at the `|` marker, through the **plain view** the handler uses.
-fn completion_where_marked(source: &str) -> (cpp_code_analysis::CompletionSet, usize) {
+fn completion_where_marked(source: &str) -> (CompletionSet, usize) {
     let marker = source.find('|').expect("the fixture marks the cursor");
     let text = source.replace('|', "");
     let mut session = session_with(&text);
@@ -34,10 +36,7 @@ fn completion_where_marked(source: &str) -> (cpp_code_analysis::CompletionSet, u
     let _ = session.view_of_the_file(path);
     session.index_everything();
     let view = session.view_of_the_file(path).expect("the file is held");
-    let set = session.completions(
-        &view,
-        cpp_code_analysis::file::coordinates::FileOffset::new(marker),
-    );
+    let set = session.completions(&view, file::coordinates::FileOffset::new(marker));
     (set, marker)
 }
 

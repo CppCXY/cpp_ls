@@ -21,6 +21,7 @@
 //! conversion. This file turns that into `CompletionItem`s: the item's kind, the text edit that **replaces** the
 //! character under the cursor, and the filter text.
 
+use super::config_for;
 use crate::util;
 use cpp_code_analysis::VfsFile;
 use cpp_code_analysis::file::coordinates::FileOffset;
@@ -42,7 +43,7 @@ pub fn format_string_complete(
     if view.written_text().is_some() {
         return None;
     }
-    let config = super::config_for(session)?;
+    let config = config_for(session)?;
 
     let literals = session.format_literals(view, &config);
     let literal = literals

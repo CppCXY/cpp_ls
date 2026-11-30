@@ -2,9 +2,11 @@
 //!
 //! Moved here from `types.rs` without a change.
 
+use super::super::decls;
+use super::super::exprs;
+use super::super::stats;
 use super::*;
 use crate::features;
-use crate::grammar;
 use crate::parser;
 
 pub fn parse_decl_specifier_seq(p: &mut CppParser) -> ParseResult {
@@ -278,7 +280,7 @@ pub(crate) fn parse_decl_specifier_seq_with(
             && p.current_token() == CppTokenKind::Identifier
             && p.peek_next_token() == CppTokenKind::LeftParen
             && !at_an_attribute(p)
-            && !super::super::decls::a_bitint_declaration_starts_here(p)
+            && !decls::a_bitint_declaration_starts_here(p)
             // **`_Atomic(type) name` is a declaration, not a macro specifier.** The follower is a name, which this
             // arm reads as a further specifier (any identifier can be a type), so it consumed `n` into the type and
             // left the declaration with no declarator — `expected a declarator name` at the `=`. The compiler's own
@@ -292,9 +294,7 @@ pub(crate) fn parse_decl_specifier_seq_with(
             p.bump();
             name.complete(p);
 
-            if super::super::decls::parse_balanced_token_group(p, CppSyntaxKind::ArgumentList)
-                .is_err()
-            {
+            if decls::parse_balanced_token_group(p, CppSyntaxKind::ArgumentList).is_err() {
                 // An unterminated group is not this shape: give the name back and let the loop report whatever it
                 // reported before, the same way [`super::super::decls::eat_a_macro_suffix`] does.
                 p.rollback(checkpoint);
@@ -356,7 +356,7 @@ pub(crate) fn parse_decl_specifier_seq_with(
             // `#endif` is deliberately **not** a boundary of this kind: after it the declaration continues with
             // whatever the branches agreed on, which is exactly the knowledge the tail needs.
             let starts_the_other_branch = matches!(p.peek_token_text_at(1), "else" | "elif");
-            if let Err(err) = super::super::stats::parse_preprocessor_directive(p) {
+            if let Err(err) = stats::parse_preprocessor_directive(p) {
                 p.close_marks_above(base);
                 return Err(err);
             }
@@ -395,7 +395,7 @@ pub(crate) fn parse_decl_specifier_seq_with(
             // the whole text for a spelling — see the note on `DeclFact::returns`.
             while p.current_token() == CppTokenKind::TemplateKeyword {
                 p.set_a_template_id_may_be_the_name(true);
-                if let Err(err) = super::super::decls::parse_template_head(p) {
+                if let Err(err) = decls::parse_template_head(p) {
                     p.close_marks_above(base);
                     return Err(err);
                 }
@@ -432,14 +432,14 @@ pub(crate) fn parse_decl_specifier_seq_with(
         // correctly, and where adding it made `_BitInt(37) wide = (_BitInt(37))1 << 30;` fail instead.
         if allow_second_name
             && specifiers == 0
-            && !super::super::decls::a_bitint_declaration_starts_here(p)
+            && !decls::a_bitint_declaration_starts_here(p)
             // **`_Atomic(int) n` is a declaration, not a macro call.** The shape is a name, a group and a name,
             // which is what the macro arm below looks for; `_Atomic` is the compiler's own spelling and the
             // specifier rule above reads it, so the arm stands aside for it exactly as it does for `_BitInt`.
             && p.current_token_text() != "_Atomic"
             && a_macro_call_begins_the_declaration(p)
         {
-            if let Err(err) = super::super::stats::parse_a_macro_that_stands_for_a_declaration(p) {
+            if let Err(err) = stats::parse_a_macro_that_stands_for_a_declaration(p) {
                 p.close_marks_above(base);
                 return Err(err);
             }
@@ -534,10 +534,8 @@ pub(crate) fn parse_decl_specifier_seq_with(
         let a_known_type_ends_the_type = has_type_specifier
             && p.token_kind_at(p.current_token_index()) == CppTokenKind::Identifier
             && p.is_a_known_type_name(p.current_token_text())
-            && p.token_kind_at(super::super::decls::next_significant_index(
-                p,
-                p.current_token_index(),
-            )) == CppTokenKind::Identifier;
+            && p.token_kind_at(decls::next_significant_index(p, p.current_token_index()))
+                == CppTokenKind::Identifier;
 
         if let Err(err) = parse_one_decl_specifier(
             p,
@@ -746,7 +744,7 @@ pub(crate) fn parse_one_decl_specifier_inner(
             let m = p.mark(CppSyntaxKind::BuiltinType);
             p.bump(); // `_BitInt`
             expect_token(p, CppTokenKind::LeftParen)?;
-            super::super::exprs::parse_assignment_expr(p)?;
+            exprs::parse_assignment_expr(p)?;
             expect_token(p, CppTokenKind::RightParen)?;
             return Ok(m.complete(p));
         }
@@ -915,7 +913,7 @@ pub(crate) fn parse_one_decl_specifier_inner(
                 {
                     parse_type_id(p)?;
                 } else {
-                    super::super::exprs::parse_expr(p)?;
+                    exprs::parse_expr(p)?;
                 }
 
                 // **The payload's end is the matching `)`, and that is true however the expression read went.**
@@ -971,7 +969,7 @@ pub(crate) fn parse_one_decl_specifier_inner(
                 && p.peek_next_token() == CppTokenKind::Colon
             {
                 *name_allowed = false;
-                if let Err(err) = grammar::cpp::exprs::parse_splice_expression(p) {
+                if let Err(err) = exprs::parse_splice_expression(p) {
                     p.close_marks_above(base);
                     return Err(err);
                 }
@@ -1025,7 +1023,7 @@ pub(crate) fn parse_one_decl_specifier_inner(
         CppTokenKind::FriendKeyword => {
             let m = p.mark(CppSyntaxKind::FriendDecl);
             p.bump();
-            if let Err(err) = super::super::decls::parse_declaration(p) {
+            if let Err(err) = decls::parse_declaration(p) {
                 p.close_marks_above(base);
                 return Err(err);
             }
@@ -1060,7 +1058,7 @@ pub(crate) fn parse_one_decl_specifier_inner(
             // `explicit` may carry a condition in C++20: `explicit(false) T(int);`.
             if p.current_token() == CppTokenKind::LeftParen {
                 p.bump();
-                if let Err(err) = super::super::exprs::parse_expr(p) {
+                if let Err(err) = exprs::parse_expr(p) {
                     p.close_marks_above(base);
                     return Err(err);
                 }
@@ -1090,7 +1088,7 @@ pub(crate) fn parse_one_decl_specifier_inner(
             // value again. Read by the same rule `sizeof(...)` uses, which is the same ambiguity and the same
             // answer — try the type first, because a type-id is the reading that can be *refused*, and read an
             // expression when it is. That rule is shared rather than copied, so this cannot drift from it.
-            if let Err(err) = super::super::exprs::parse_type_id_or_expression(p) {
+            if let Err(err) = exprs::parse_type_id_or_expression(p) {
                 p.close_marks_above(base);
                 return Err(err);
             }
@@ -1188,7 +1186,7 @@ pub(crate) fn parse_one_decl_specifier_inner(
             // The first name in type position is the type, and it is worth remembering — see the note where the
             // loop begins. The whole name is reported, not the first token of it, because a qualified type has to
             // be recorded under the name a *lookup* would use: `std::string` is the type `string`, qualified.
-            p.note_declaration_type_name(super::super::decls::type_name_at(p, type_start));
+            p.note_declaration_type_name(decls::type_name_at(p, type_start));
 
             // **A plain name is a `NamedType`; a template-id is a `TemplateType`.**
             //

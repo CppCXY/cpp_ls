@@ -36,6 +36,7 @@ use super::{Check, CheckContext, DiagnosticCode};
 use crate::DeclKind;
 use crate::DeclModifiers;
 use crate::Known;
+use cpp_parser::SourceRange;
 
 /// **`final-class-derived` / `override-of-final`** — see the module documentation.
 pub struct FinalHierarchy;
@@ -48,7 +49,7 @@ impl Check for FinalHierarchy {
 
     fn check(context: &mut CheckContext<'_>) {
         // The classes this file declares, with their bases and the range of their name.
-        let classes: Vec<(String, Vec<String>, cpp_parser::SourceRange)> = context
+        let classes: Vec<(String, Vec<String>, SourceRange)> = context
             .summary
             .declarations
             .iter()
@@ -86,7 +87,7 @@ impl Check for FinalHierarchy {
         }
 
         // **The overriding members of this file**, each judged against what its bases say about the name.
-        let overriders: Vec<(String, String, cpp_parser::SourceRange)> = context
+        let overriders: Vec<(String, String, SourceRange)> = context
             .summary
             .declarations
             .iter()

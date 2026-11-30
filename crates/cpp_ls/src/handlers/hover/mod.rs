@@ -33,11 +33,39 @@
 
 use crate::handlers;
 use crate::util;
+use cpp_code_analysis::DeclModifiers;
+use cpp_code_analysis::FileProvider;
+use cpp_code_analysis::HeaderTarget;
+use cpp_code_analysis::IncludeForm;
+use cpp_code_analysis::MacroFact;
+use cpp_code_analysis::ProjectDefinitions;
+use cpp_code_analysis::ProjectMember;
+use cpp_code_analysis::WrittenAttribute;
+use cpp_code_analysis::doc;
+use cpp_code_analysis::file;
+use cpp_code_analysis::normalize_path;
+use cpp_code_analysis::sema;
+use cpp_code_analysis::session;
 use cpp_code_analysis::{
     DeclFact, DeclKind, DiskFiles, FactGuard, FileView, Known, ProjectDefinition, ProjectMacro,
     Session, UnknownReason,
 };
+use cpp_parser::CppDeclaration;
 use cpp_parser::CppDocComment;
+#[cfg(test)]
+use cpp_parser::CppParser;
+use cpp_parser::CppSyntaxKind;
+use cpp_parser::CppSyntaxNode;
+use cpp_parser::CppSyntaxToken;
+use cpp_parser::CppTokenKind;
+#[cfg(test)]
+use cpp_parser::ParserConfig;
+use cpp_parser::ProjectLanguage;
+use cpp_parser::SourceRange;
+use cpp_parser::a_keyword_name;
+use cpp_parser::is_trivia;
+use cpp_parser::source_range;
+use cpp_parser::token_at;
 use lsp_types::{
     ClientCapabilities, Hover, HoverContents, HoverParams, HoverProviderCapability, MarkedString,
     MarkupContent, MarkupKind, ServerCapabilities,
@@ -150,7 +178,7 @@ pub async fn on_hover(
         // Everything below — `definitions`, `type_at`, `members_of`, the doc comment — is a name or type question, and
         // the scopes that answer those are the written text's.
         let view = written.clone();
-        let offset = cpp_code_analysis::file::coordinates::ReadingOffset::new(in_the_file.get());
+        let offset = file::coordinates::ReadingOffset::new(in_the_file.get());
         if let Known::Yes(header) = session.header_at(&view, in_the_file) {
             return Some(markdown(header_markdown(&header)));
         }
@@ -248,11 +276,8 @@ fn doc_command_at(text: &str, offset: usize) -> Option<String> {
 /// The rule itself lives one layer down, in [`cpp_code_analysis::doc`], because a symbol reference is one question
 /// with four consumers — the colour, this card, the jump and the completion — and a second copy of it here would be a
 /// second answer to disagree with the first.
-pub(crate) fn doc_target_at(
-    text: &str,
-    offset: usize,
-) -> Option<cpp_code_analysis::doc::DocTarget> {
-    cpp_code_analysis::doc::target_at(text, offset)
+pub(crate) fn doc_target_at(text: &str, offset: usize) -> Option<doc::DocTarget> {
+    doc::target_at(text, offset)
 }
 
 /// What the name at `offset` is — `None` when it does not name anything the analysis can answer about.
@@ -263,10 +288,7 @@ pub(crate) fn doc_target_at(
 ///
 /// The same walk `Session::macro_at_a_file_offset` makes; it is repeated here because the answer is needed *before*
 /// that query, to ask the toolchain about a name that no file defines.
-fn word_in_the_file(
-    view: &FileView,
-    offset: cpp_code_analysis::file::coordinates::FileOffset,
-) -> String {
+fn word_in_the_file(view: &FileView, offset: file::coordinates::FileOffset) -> String {
     // **The file's own text, from whichever view this is** — see `FileView::the_written_text`: the handler holds the
     // plain view, whose root is the file's own text, and `written_text()` alone is `None` for it.
     let Some(written) = view.the_written_text() else {
@@ -292,8 +314,8 @@ fn word_in_the_file(
 pub fn hover_text(
     session: &Session<DiskFiles>,
     view: &FileView,
-    offset: cpp_code_analysis::file::coordinates::ReadingOffset,
-    in_the_file: cpp_code_analysis::file::coordinates::FileOffset,
+    offset: file::coordinates::ReadingOffset,
+    in_the_file: file::coordinates::FileOffset,
 ) -> Option<String> {
     let hover = hover(session, view, offset, in_the_file)?;
     Some(match hover.contents {
@@ -331,8 +353,8 @@ macro_rules! timed {
 pub fn hover(
     session: &Session<DiskFiles>,
     view: &FileView,
-    offset: cpp_code_analysis::file::coordinates::ReadingOffset,
-    in_the_file: cpp_code_analysis::file::coordinates::FileOffset,
+    offset: file::coordinates::ReadingOffset,
+    in_the_file: file::coordinates::FileOffset,
 ) -> Option<Hover> {
     // **An attribute is a word with a meaning of its own, and it is not a name in the program.** `[[maybe_unused]]`
     // declares nothing, so every question below answers "no" and the popup was the declaration's documentation or
@@ -390,15 +412,15 @@ pub fn hover(
     // on a blank line maps into the next token in it: measured, hovering the empty line above `void f()` was
     // answered with what `void` means. The token's own span, mapped back to the file, is what says whether the reader
     // is looking at it.
-    if let Some(token) = cpp_parser::token_at(&view.root, offset.get()) {
-        let in_the_rendering = cpp_parser::source_range(token.text_range());
+    if let Some(token) = token_at(&view.root, offset.get()) {
+        let in_the_rendering = source_range(token.text_range());
         let start = view
-            .file_offset_of(cpp_code_analysis::file::coordinates::ReadingOffset::new(
+            .file_offset_of(file::coordinates::ReadingOffset::new(
                 in_the_rendering.start_offset,
             ))
             .map(|at| at.get());
         let end = view
-            .file_offset_of_end(cpp_code_analysis::file::coordinates::ReadingOffset::new(
+            .file_offset_of_end(file::coordinates::ReadingOffset::new(
                 in_the_rendering.end_offset(),
             ))
             .map(|at| at.get());
@@ -418,7 +440,7 @@ pub fn hover(
             // and the index files the fact under exactly it, so this is one lookup rather than a second reading of the
             // declaration. Asked before the vocabulary and only for `operator`: every other keyword that reaches here
             // (`constexpr`, `noexcept`, `friend`) declares nothing.
-            if cpp_parser::CppTokenKind::from(token.kind()) == cpp_parser::CppTokenKind::OperatorKeyword
+            if CppTokenKind::from(token.kind()) == CppTokenKind::OperatorKeyword
                 && let Some(name) = session.the_name_declared_at(view, in_the_file.get())
                 && name.starts_with("operator")
                 && let Known::Yes(found) = session.index().definitions(&name, &view.path)
@@ -459,8 +481,8 @@ pub fn hover(
         if covers_the_cursor {
             let family = session.config().language();
             let text = match family {
-                cpp_parser::ProjectLanguage::Cuda => vocabulary::cuda_hover(&token, true),
-                cpp_parser::ProjectLanguage::AscendC => vocabulary::ascend_hover(&token, true),
+                ProjectLanguage::Cuda => vocabulary::cuda_hover(&token, true),
+                ProjectLanguage::AscendC => vocabulary::ascend_hover(&token, true),
                 _ => None,
             };
             if let Some(text) = text {
@@ -524,14 +546,14 @@ pub fn hover(
 fn hover_of_the_rendering(
     session: &Session<DiskFiles>,
     view: &FileView,
-    in_the_file: cpp_code_analysis::file::coordinates::FileOffset,
+    in_the_file: file::coordinates::FileOffset,
 ) -> Option<Hover> {
     let rendered = session.view(&view.path)?;
     // **The spelling is what keeps a macro argument's call site from mapping to the invocation's first token.** The
     // ordinary map walks written starts and, for an argument token whose written span the cook dropped, answers with
     // the previous token: `ids.items` inside `DICT_OBJ(...)` landed on `ids` ten lines above. The rendered view can
     // check the span's own spelling, which is the fact the map does not carry.
-    let spelling = cpp_parser::token_at(&view.root, in_the_file.get())
+    let spelling = token_at(&view.root, in_the_file.get())
         .map(|token| token.text().to_string())
         .unwrap_or_default();
     let mapped = rendered
@@ -541,7 +563,7 @@ fn hover_of_the_rendering(
 
     let offset = mapped?;
 
-    let offset = cpp_code_analysis::file::coordinates::ReadingOffset::new(offset);
+    let offset = file::coordinates::ReadingOffset::new(offset);
     hover_of_the_program(session, &rendered, offset, in_the_file)
 }
 
@@ -601,23 +623,20 @@ fn a_standard_integer_typedef(name: &str) -> Option<&'static str> {
 /// The walk is the one every other question here uses: up from the token, stopping at the first node that is a
 /// *declaration*. An attribute list is written inside the declaration it belongs to, so reaching a declaration first
 /// means the token is one of the declaration's own names and not an attribute's.
-fn the_attribute_at(
-    view: &FileView,
-    offset: cpp_code_analysis::file::coordinates::ReadingOffset,
-) -> Option<String> {
-    let token = cpp_parser::token_at(&view.root, offset.get())?;
-    if cpp_parser::CppTokenKind::from(token.kind()) != cpp_parser::CppTokenKind::Identifier {
+fn the_attribute_at(view: &FileView, offset: file::coordinates::ReadingOffset) -> Option<String> {
+    let token = token_at(&view.root, offset.get())?;
+    if CppTokenKind::from(token.kind()) != CppTokenKind::Identifier {
         return None;
     }
     let mut node = token.parent();
     while let Some(current) = node {
-        match cpp_parser::CppSyntaxKind::from(current.kind()) {
-            cpp_parser::CppSyntaxKind::AttributeList => {
+        match CppSyntaxKind::from(current.kind()) {
+            CppSyntaxKind::AttributeList => {
                 return vocabulary::attribute_hover(token.text());
             }
-            cpp_parser::CppSyntaxKind::Declaration
-            | cpp_parser::CppSyntaxKind::CompoundStat
-            | cpp_parser::CppSyntaxKind::TranslationUnit => return None,
+            CppSyntaxKind::Declaration
+            | CppSyntaxKind::CompoundStat
+            | CppSyntaxKind::TranslationUnit => return None,
             _ => node = current.parent(),
         }
     }
@@ -627,8 +646,8 @@ fn the_attribute_at(
 fn hover_of_the_program(
     session: &Session<DiskFiles>,
     view: &FileView,
-    offset: cpp_code_analysis::file::coordinates::ReadingOffset,
-    in_the_file: cpp_code_analysis::file::coordinates::FileOffset,
+    offset: file::coordinates::ReadingOffset,
+    in_the_file: file::coordinates::FileOffset,
 ) -> Option<Hover> {
     // A project can turn the popup off (`hover.enable = false` in `.cppls.toml`), which is a preference about the
     // editor rather than about the analysis — so it is checked here, at the edge, and the queries below do not know
@@ -668,9 +687,7 @@ fn hover_of_the_program(
     // to the name query, which answers "every declaration called `append` in the project" — nine `basic_string::append`
     // overloads for a `std::vector`. The honest answers are two: the member the object's type actually has, or a popup
     // that says the type is not known here. Listing unrelated names is neither.
-    if let Some(access) =
-        cpp_code_analysis::sema::resolve::member_access_at(&view.root, offset.get())
-    {
+    if let Some(access) = sema::resolve::member_access_at(&view.root, offset.get()) {
         return Some(markdown(member_markdown(session, view, &access)));
     }
 
@@ -743,7 +760,7 @@ fn hover_of_the_program(
                 );
                 return Some(markdown(card));
             }
-            let written = cpp_parser::token_at(&view.root, offset.get())
+            let written = token_at(&view.root, offset.get())
                 .map(|token| token.text().to_string())
                 .unwrap_or_default();
             if !written.is_empty() {
@@ -896,7 +913,7 @@ fn hover_of_the_program(
 fn member_markdown(
     session: &Session<DiskFiles>,
     view: &FileView,
-    access: &cpp_code_analysis::sema::resolve::MemberAccess,
+    access: &sema::resolve::MemberAccess,
 ) -> String {
     let object = access.object.text().to_string();
     let object = object.trim();
@@ -979,7 +996,7 @@ fn member_markdown(
     // **Every declaration of the name, not the first.** A class that declares `void call(Fn &&fn)` and
     // `void call(Fn &&fn) const` has two members, and which one is callable depends on the object's constness — which the
     // type model does not carry yet (`type_of` is `Foo` for both `Foo foo;` and `const Foo cfoo;`).
-    let candidates: Vec<&cpp_code_analysis::ProjectMember> = list
+    let candidates: Vec<&ProjectMember> = list
         .members
         .iter()
         .filter(|member| member.fact.name == access.member)
@@ -1001,7 +1018,7 @@ fn member_markdown(
                     session
                         .text(&candidate.file)
                         .map(|text| {
-                            cpp_code_analysis::sema::deduction::template_parameters_before(
+                            sema::deduction::template_parameters_before(
                                 &text,
                                 candidate.fact.name_range.start_offset,
                             )
@@ -1011,9 +1028,7 @@ fn member_markdown(
                 .collect();
             session.the_declarations_a_call_means(
                 view,
-                cpp_code_analysis::file::coordinates::ReadingOffset::new(
-                    access.member_range.start_offset,
-                ),
+                file::coordinates::ReadingOffset::new(access.member_range.start_offset),
                 &parameter_lists,
                 &template_parameters,
             )
@@ -1051,7 +1066,7 @@ fn member_markdown(
     let object_is_const = session
         .the_object_is_const(view, usize::from(access.object.text_range().start()))
         .unwrap_or(false);
-    let mut shown: Vec<&cpp_code_analysis::ProjectMember> = match &call_selected {
+    let mut shown: Vec<&ProjectMember> = match &call_selected {
         Some(selected) => selected
             .iter()
             .filter_map(|at| candidates.get(*at).copied())
@@ -1059,15 +1074,10 @@ fn member_markdown(
         None => candidates.clone(),
     };
     if object_is_const {
-        let const_ones: Vec<&cpp_code_analysis::ProjectMember> = shown
+        let const_ones: Vec<&ProjectMember> = shown
             .iter()
             .copied()
-            .filter(|candidate| {
-                candidate
-                    .fact
-                    .modifiers
-                    .contains(cpp_code_analysis::DeclModifiers::CONST)
-            })
+            .filter(|candidate| candidate.fact.modifiers.contains(DeclModifiers::CONST))
             .collect();
         // **Only when one is left**: a class that declares no `const` overload at all (`std::list::remove`) is a
         // member no `const` object can call, and that is a *finding* about the code rather than a reason to empty the
@@ -1164,8 +1174,8 @@ fn member_markdown(
 fn overloads_markdown(
     session: &Session<DiskFiles>,
     view: Option<&FileView>,
-    offset: cpp_code_analysis::file::coordinates::ReadingOffset,
-    found: &cpp_code_analysis::ProjectDefinitions,
+    offset: file::coordinates::ReadingOffset,
+    found: &ProjectDefinitions,
 ) -> String {
     // **Which of them this call can reach, if the reader is on a call.**
     //
@@ -1190,7 +1200,7 @@ fn overloads_markdown(
                 session
                     .text(&declaration.file)
                     .map(|text| {
-                        cpp_code_analysis::sema::deduction::template_parameters_before(
+                        sema::deduction::template_parameters_before(
                             &text,
                             declaration.fact.name_range.start_offset,
                         )
@@ -1256,20 +1266,19 @@ fn overloads_markdown(
             // `take(int* value)` is what this call means; a reader who sees only the first cannot tell that the analysis
             // deduced anything. The substitution is whole-word (`types::substituted_spelling`), so `T` does not reach
             // into `Trait`.
-            let names = cpp_code_analysis::sema::deduction::template_parameters_before(
+            let names = sema::deduction::template_parameters_before(
                 &text,
                 declaration.fact.name_range.start_offset,
             );
             let (parameters, _) = declaration
                 .fact
                 .parameter_list()
-                .map(cpp_code_analysis::sema::overload::parameters_in)
+                .map(sema::overload::parameters_in)
                 .unwrap_or_default();
             if let Some(arguments) =
                 session.the_deduced_arguments(view, offset, &names, &parameters)
             {
-                line =
-                    cpp_code_analysis::sema::types::substituted_spelling(&line, &names, &arguments);
+                line = sema::types::substituted_spelling(&line, &names, &arguments);
             }
         }
         // **One line per distinct signature.** A name declared twice with the same shape — `std::is_same_v` is
@@ -1366,7 +1375,7 @@ fn overloads_markdown(
 /// `None` means "leave the fact's answer alone" — the ordinary case, and also every case the text cannot answer: a
 /// declaration whose written text holds no specifiers (a constructor, a `using`), or one where dropping the macros
 /// would leave nothing.
-fn the_type_the_macros_leave<F: cpp_code_analysis::FileProvider + Clone>(
+fn the_type_the_macros_leave<F: FileProvider + Clone>(
     session: &Session<F>,
     file: &std::path::Path,
     fact: &DeclFact,
@@ -1377,7 +1386,7 @@ fn the_type_the_macros_leave<F: cpp_code_analysis::FileProvider + Clone>(
     // writes `#define void ...` inside `#if defined(void)`, and the name index registers that conditional fact; the
     // correction below then rewrote `void` as the last words of a template head (`T, U, V>`) on every template
     // function. A language word is the answer no header can replace.
-    if cpp_parser::a_keyword_name(last) {
+    if a_keyword_name(last) {
         return None;
     }
     if !last
@@ -1504,7 +1513,7 @@ fn is_a_specifier_word(word: &str) -> bool {
 /// The type writer and the parameter parser live in [`cpp_code_analysis::sema::render`], so a line printed in a list and
 /// the same line printed above a card are the same line, generated the same way.
 fn a_line(fact: &DeclFact) -> String {
-    cpp_code_analysis::sema::render::a_line(fact, None, None)
+    sema::render::a_line(fact, None, None)
 }
 
 pub(crate) fn markdown(value: String) -> Hover {
@@ -1552,12 +1561,12 @@ fn with_the_inactive_note(card: Hover) -> Hover {
 /// and the file is the thing they cannot see. The **delimiters are the form the directive used**, put back on the
 /// name so that the line reads as the reader wrote it — the two spellings search differently, and seeing which one
 /// was applied is how a reader tells "found beside the file" from "found on the search path".
-fn header_markdown(header: &cpp_code_analysis::HeaderTarget) -> String {
+fn header_markdown(header: &HeaderTarget) -> String {
     let (open, close) = match header.form {
-        cpp_code_analysis::IncludeForm::Quote => ('"', '"'),
+        IncludeForm::Quote => ('"', '"'),
         // A macro include never reaches here: its target is a macro, and the question about it is the macro
         // question, which is asked above. Both remaining forms are the angle one as far as a reader is concerned.
-        cpp_code_analysis::IncludeForm::Angle | cpp_code_analysis::IncludeForm::Macro => ('<', '>'),
+        IncludeForm::Angle | IncludeForm::Macro => ('<', '>'),
     };
 
     format!(
@@ -1575,8 +1584,8 @@ fn header_markdown(header: &cpp_code_analysis::HeaderTarget) -> String {
 fn on_the_definition(
     view: &FileView,
     file: &std::path::Path,
-    fact: &cpp_code_analysis::MacroFact,
-    at: cpp_code_analysis::file::coordinates::FileOffset,
+    fact: &MacroFact,
+    at: file::coordinates::FileOffset,
 ) -> bool {
     if !is_the_viewed_file(view, file) {
         return false;
@@ -1641,7 +1650,7 @@ fn documentation_text_from_the_lines(comment: &str) -> Option<String> {
 fn macro_invocation_markdown(
     session: &Session<DiskFiles>,
     view: &FileView,
-    found: &cpp_code_analysis::session::MacroInvocationSite,
+    found: &session::MacroInvocationSite,
 ) -> String {
     format!(
         "{}\n\n`{}` — the `#define` this use was expanded from, at {}\n",
@@ -1655,7 +1664,7 @@ fn macro_markdown(
     session: &Session<DiskFiles>,
     view: &FileView,
     found: &ProjectMacro,
-    at: Option<cpp_code_analysis::file::coordinates::FileOffset>,
+    at: Option<file::coordinates::FileOffset>,
 ) -> String {
     let fact = &found.fact;
 
@@ -1727,7 +1736,7 @@ fn macro_markdown(
             is_the_viewed_file(view, &found.file)
                 .then(|| {
                     let text = view.written_text().unwrap_or(&view.source);
-                    cpp_code_analysis::file::view::doc_comment_before(text, fact.range.start_offset)
+                    file::view::doc_comment_before(text, fact.range.start_offset)
                 })
                 .flatten()
                 .and_then(|comment| documentation_text_from_the_lines(&comment))
@@ -1754,9 +1763,9 @@ fn macro_markdown(
 /// text already answers.
 fn written_template_id(
     view: &FileView,
-    offset: cpp_code_analysis::file::coordinates::ReadingOffset,
+    offset: file::coordinates::ReadingOffset,
 ) -> Option<String> {
-    let node = cpp_code_analysis::sema::resolve::name_node_at(&view.root, offset.get())?;
+    let node = sema::resolve::name_node_at(&view.root, offset.get())?;
     let written = node.text().to_string();
     let written = written.trim();
 
@@ -1894,13 +1903,11 @@ fn declaration_markdown(
         && corrected
             .type_of
             .as_deref()
-            .is_none_or(cpp_code_analysis::sema::types::is_a_deduced_type)
+            .is_none_or(sema::types::is_a_deduced_type)
         && is_the_viewed_file(view, &found.file)
         && let Known::Yes(deduced) = session.type_at(
             view,
-            cpp_code_analysis::file::coordinates::ReadingOffset::new(
-                corrected.name_range.start_offset,
-            ),
+            file::coordinates::ReadingOffset::new(corrected.name_range.start_offset),
         )
     {
         corrected.type_of = Some(deduced.type_of.into());
@@ -2058,10 +2065,8 @@ fn declaration_markdown(
     // `static const struct { unsigned char left; unsigned char right; } priority[]`, whose card said
     // "static const const void priority" while the fact's own `type_of` was empty.
     if matches!(fact.kind, DeclKind::Variable)
-        && let Some(qualifiers) = Some(cpp_code_analysis::sema::render::the_qualifiers_of_node(
-            node.as_ref(),
-        ))
-        .filter(|qualifiers| !qualifiers.is_empty())
+        && let Some(qualifiers) = Some(sema::render::the_qualifiers_of_node(node.as_ref()))
+            .filter(|qualifiers| !qualifiers.is_empty())
         && let Some(written) = fact
             .type_of
             .clone()
@@ -2073,15 +2078,14 @@ fn declaration_markdown(
     }
     let the_declaration = node.as_ref().and_then(|node| {
         use cpp_parser::CppAstNode as _;
-        cpp_parser::CppDeclaration::cast(node.clone())
+        CppDeclaration::cast(node.clone())
             // **The hover is on a name inside the declaration, not on its first token.** `} T;` puts the
             // cursor on the typedef's name, whose node is a `NameExpr`; the declaration that carries the
             // `typedef` keyword and the body is an ancestor. Without this walk `an_item` got `None`, and a
             // typedef of a class rendered as `using T = T;` — the self-alias the ancestor can explain.
-            .or_else(|| node.ancestors().find_map(cpp_parser::CppDeclaration::cast))
+            .or_else(|| node.ancestors().find_map(CppDeclaration::cast))
     });
-    let mut declaration =
-        cpp_code_analysis::sema::render::an_item(fact, the_declaration.as_ref(), constant_value);
+    let mut declaration = sema::render::an_item(fact, the_declaration.as_ref(), constant_value);
     if !attributes.is_empty() {
         declaration.insert(0, attributes.join(" "));
     }
@@ -2109,7 +2113,7 @@ fn declaration_markdown(
     if !subject.is_empty() {
         out.push_str(&format!(
             "\nAs written here: `{}`\n",
-            cpp_code_analysis::sema::render::a_type(subject)
+            sema::render::a_type(subject)
         ));
     }
     let qualified = if subject.is_empty() {
@@ -2139,7 +2143,7 @@ fn declaration_markdown(
         && is_the_viewed_file(view, &found.file)
         && let Known::Unknown(reason) = session.type_at(
             view,
-            cpp_code_analysis::file::coordinates::ReadingOffset::new(fact.name_range.start_offset),
+            file::coordinates::ReadingOffset::new(fact.name_range.start_offset),
         )
     {
         out.push_str(&format!(
@@ -2256,7 +2260,7 @@ fn declaration_markdown(
 /// whose expansion is not a specifier sequence at all (it holds `;` or `{`, so it is a declaration macro and not
 /// something that belongs in front of a type).
 fn the_annotations_as_the_card_shows_them(
-    annotations: &[cpp_code_analysis::WrittenAttribute],
+    annotations: &[WrittenAttribute],
 ) -> (Vec<String>, Vec<String>) {
     let mut attributes = Vec::new();
     let mut specifiers = Vec::new();
@@ -2286,8 +2290,7 @@ fn the_annotations_as_the_card_shows_them(
             (None, None) if annotation.a_macro_the_index_knows => continue,
             (None, None) => annotation.written.as_str(),
         };
-        let (their_attributes, their_specifiers) =
-            cpp_code_analysis::sema::render::attributes_and_specifiers(text);
+        let (their_attributes, their_specifiers) = sema::render::attributes_and_specifiers(text);
         attributes.extend(their_attributes);
         specifiers.extend(their_specifiers);
     }
@@ -2565,7 +2568,7 @@ fn capitalize(word: &str) -> String {
 fn expression_markdown(
     session: &Session<DiskFiles>,
     view: &FileView,
-    offset: cpp_code_analysis::file::coordinates::ReadingOffset,
+    offset: file::coordinates::ReadingOffset,
 ) -> Option<String> {
     let Known::Yes(found) = session.type_at(view, offset) else {
         return None;
@@ -2627,37 +2630,31 @@ fn inline(text: &str) -> String {
 /// `None` when an explicit initialiser is not an integer literal — `1 << 4` or `Other` are values this layer does not
 /// evaluate, and a card that guessed at them would be worse than one that says the number it knows.
 fn enumerator_value(view: &FileView, offset: usize) -> Option<i64> {
-    let token = cpp_parser::token_at(&view.root, offset)?;
-    let declaration = token.parent_ancestors().find(|node| {
-        cpp_parser::CppSyntaxKind::from(node.kind()) == cpp_parser::CppSyntaxKind::EnumeratorDecl
-    })?;
+    let token = token_at(&view.root, offset)?;
+    let declaration = token
+        .parent_ancestors()
+        .find(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::EnumeratorDecl)?;
     let body = declaration.parent()?;
 
     let mut value: i64 = -1;
     for enumerator in body.children() {
-        if cpp_parser::CppSyntaxKind::from(enumerator.kind())
-            != cpp_parser::CppSyntaxKind::EnumeratorDecl
-        {
+        if CppSyntaxKind::from(enumerator.kind()) != CppSyntaxKind::EnumeratorDecl {
             continue;
         }
         // **The significant tokens of the whole enumerator, nested ones included**: `A = 1 << 4` holds three of them
         // after the name, and an initialiser that is not exactly one integer literal is not a value this layer
         // evaluates — `None` rather than the first number it happened to see.
-        let mut tokens: Vec<cpp_parser::CppSyntaxToken> = enumerator
+        let mut tokens: Vec<CppSyntaxToken> = enumerator
             .descendants_with_tokens()
             .filter_map(|element| element.into_token())
-            .filter(|token| !cpp_parser::is_trivia(cpp_parser::CppTokenKind::from(token.kind())))
+            .filter(|token| !is_trivia(CppTokenKind::from(token.kind())))
             .collect();
         tokens.retain(|token| !token.text().trim().is_empty());
         match tokens.get(1) {
-            Some(token)
-                if cpp_parser::CppTokenKind::from(token.kind())
-                    == cpp_parser::CppTokenKind::Assign =>
-            {
+            Some(token) if CppTokenKind::from(token.kind()) == CppTokenKind::Assign => {
                 let literal = tokens.get(2)?;
                 if tokens.len() != 3
-                    || cpp_parser::CppTokenKind::from(literal.kind())
-                        != cpp_parser::CppTokenKind::IntegerLiteral
+                    || CppTokenKind::from(literal.kind()) != CppTokenKind::IntegerLiteral
                 {
                     return None;
                 }
@@ -2742,15 +2739,13 @@ fn kind_words(fact: &DeclFact) -> String {
     match (&fact.type_of, &fact.returns) {
         // **A typedef of a class records its own name as its type**, so "a type of type `T`" said nothing that the
         // code block does not say better. The alias's target is only prose when it is a different spelling.
-        (Some(written), _) if written.trim() != fact.name => words.push_str(&format!(
-            " of type `{}`",
-            cpp_code_analysis::sema::render::a_type(written)
-        )),
+        (Some(written), _) if written.trim() != fact.name => {
+            words.push_str(&format!(" of type `{}`", sema::render::a_type(written)))
+        }
         (Some(_), _) => {}
-        (None, Some(written)) => words.push_str(&format!(
-            " returning `{}`",
-            cpp_code_analysis::sema::render::a_type(written)
-        )),
+        (None, Some(written)) => {
+            words.push_str(&format!(" returning `{}`", sema::render::a_type(written)))
+        }
         (None, None) => {}
     }
 
@@ -2797,8 +2792,7 @@ fn the_text_a_facts_offsets_are_in<'a>(
 /// path against a raw one is never equal, and the branch that depends on this then answers as if the fact were about
 /// some other file. Measured: a popup read `#include <vector>` where the declaration was.
 fn is_the_viewed_file(view: &FileView, file: &std::path::Path) -> bool {
-    cpp_code_analysis::normalize_path(&view.path, cfg!(windows))
-        == cpp_code_analysis::normalize_path(file, cfg!(windows))
+    normalize_path(&view.path, cfg!(windows)) == normalize_path(file, cfg!(windows))
 }
 
 /// The `#define` line a macro fact points at, body included.
@@ -2807,7 +2801,7 @@ fn definition_line(
     view: &FileView,
     file: &std::path::Path,
     name_offset: usize,
-    body_range: Option<cpp_parser::SourceRange>,
+    body_range: Option<SourceRange>,
 ) -> RenderedText {
     // **The text the offsets are into**, not simply the file's — see [`the_text_a_facts_offsets_are_in`]: a macro
     // fact about the viewed file carries the rendering's offsets, and its `#define` line is the rendering's line.
@@ -2872,11 +2866,7 @@ fn where_clause(
     // file's**: a plain view of the written text carries `written_text()` of `None` and no line index of its own, and
     // measuring a file offset against that answered `templates.cpp:6:12` for `Pair::sum`, which is written on line 18.
     let in_the_file = view
-        .and_then(|view| {
-            view.file_offset_of(cpp_code_analysis::file::coordinates::ReadingOffset::new(
-                offset,
-            ))
-        })
+        .and_then(|view| view.file_offset_of(file::coordinates::ReadingOffset::new(offset)))
         .map(|at| at.get())
         .unwrap_or(offset);
     let asked = session
@@ -2940,6 +2930,14 @@ fn a_standard_macro_meaning(word: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cpp_code_analysis::CompilerConfig;
+    use cpp_code_analysis::MemoryFiles;
+    use cpp_code_analysis::OpenDocuments;
+    use cpp_code_analysis::SessionFiles;
+    use cpp_code_analysis::WatchFilter;
+    use cpp_code_analysis::file;
+    use cpp_parser::CppParser;
+    use cpp_parser::ParserConfig;
 
     /// **An expansion is a block of lines, not a wall of `\\`** — measured on neovim's `kvec.h`, where
     /// `kvi_ensure_more_space`'s six-line body arrived as one line in a code span.
@@ -2956,14 +2954,14 @@ mod tests {
     #[test]
     fn the_comment_above_a_define_is_the_macros_documentation() {
         let text = "/// Drop last n items.\n///\n/// @param[out] v the vector.\n#define kv_drop(v, n) ((v).size -= (n))\n";
-        let comment = cpp_code_analysis::file::view::doc_comment_before(text, 60)
+        let comment = file::view::doc_comment_before(text, 60)
             .expect("the comment is directly above the directive");
         assert!(comment.contains("Drop last n items."), "{comment}");
         assert!(comment.contains("@param[out] v the vector."), "{comment}");
 
         let separated = "/// Not this one.\n\n#define kv_drop(v, n) ((v).size -= (n))\n";
         assert!(
-            cpp_code_analysis::file::view::doc_comment_before(separated, 20).is_none(),
+            file::view::doc_comment_before(separated, 20).is_none(),
             "a blank line between the comment and the directive ends the attachment"
         );
     }
@@ -3007,13 +3005,13 @@ mod tests {
     #[test]
     fn an_enumerators_value_is_counted_from_the_ones_before_it() {
         let text = "enum class Kind { A = 1, B, C = 0x10, D, E = 100, F };\n";
-        let tree = cpp_parser::CppParser::parse(text, cpp_parser::ParserConfig::default());
-        let files = cpp_code_analysis::MemoryFiles::new().with_file("/p/a.cpp", text);
+        let tree = CppParser::parse(text, ParserConfig::default());
+        let files = MemoryFiles::new().with_file("/p/a.cpp", text);
         let mut session = Session::with_config(
             "/p",
-            cpp_code_analysis::SessionFiles::new(cpp_code_analysis::OpenDocuments::new(), files),
-            cpp_code_analysis::WatchFilter::new("/p"),
-            cpp_code_analysis::CompilerConfig::default(),
+            SessionFiles::new(OpenDocuments::new(), files),
+            WatchFilter::new("/p"),
+            CompilerConfig::default(),
         );
         session.load("/p/a.cpp");
         let view = session
@@ -3040,12 +3038,12 @@ mod tests {
         // **A non-literal initialiser is not guessed at**: `1 << 4` is a value this layer does not evaluate, and the
         // answer is `None` rather than a number nobody computed.
         let shifted = "enum class S { A = 1 << 4, B };\n";
-        let files = cpp_code_analysis::MemoryFiles::new().with_file("/p/s.cpp", shifted);
+        let files = MemoryFiles::new().with_file("/p/s.cpp", shifted);
         let mut session = Session::with_config(
             "/p",
-            cpp_code_analysis::SessionFiles::new(cpp_code_analysis::OpenDocuments::new(), files),
-            cpp_code_analysis::WatchFilter::new("/p"),
-            cpp_code_analysis::CompilerConfig::default(),
+            SessionFiles::new(OpenDocuments::new(), files),
+            WatchFilter::new("/p"),
+            CompilerConfig::default(),
         );
         session.load("/p/s.cpp");
         let view = session
@@ -3066,15 +3064,15 @@ mod tests {
     fn a_return_type_that_is_a_macros_name_is_read_without_the_macros() {
         let definition = "#define WINBASEAPI __declspec(dllimport)\n#define WINAPI __attribute__((__stdcall__))\n";
         let declaration = "#include \"defs.h\"\nWINBASEAPI WINBOOL WINAPI SetConsoleOutputCP(UINT wCodePageID);\n";
-        let files = cpp_code_analysis::MemoryFiles::new()
+        let files = MemoryFiles::new()
             .with_file("/p/defs.h", definition)
             .with_file("/p/wincon.h", declaration)
             .with_file("/p/main.cpp", "#include \"wincon.h\"\n");
         let mut session = Session::with_config(
             "/p",
-            cpp_code_analysis::SessionFiles::new(cpp_code_analysis::OpenDocuments::new(), files),
-            cpp_code_analysis::WatchFilter::new("/p"),
-            cpp_code_analysis::CompilerConfig::default(),
+            SessionFiles::new(OpenDocuments::new(), files),
+            WatchFilter::new("/p"),
+            CompilerConfig::default(),
         );
         session.add_project_files([std::path::PathBuf::from("/p/main.cpp")]);
         session.load("/p/wincon.h");
@@ -3153,10 +3151,7 @@ mod tests {
     /// that only called `t!` directly would not prove the file was found.
     #[test]
     fn a_keyword_and_a_doc_command_explain_themselves() {
-        let tree = cpp_parser::CppParser::parse(
-            "constexpr int f(int value);\n",
-            cpp_parser::ParserConfig::default(),
-        );
+        let tree = CppParser::parse("constexpr int f(int value);\n", ParserConfig::default());
         let root = tree.get_red_root();
         let token = root
             .descendants_with_tokens()
@@ -3339,21 +3334,19 @@ fn a_c_command_is_the_word_it_names() {
 /// around it", which for a call is the return type — a card about the function that never mentions the function (see
 /// the caller).
 fn past_a_scope_operator(
-    root: &cpp_parser::CppSyntaxNode,
-    offset: cpp_code_analysis::file::coordinates::ReadingOffset,
-) -> cpp_code_analysis::file::coordinates::ReadingOffset {
-    let Some(operator) = cpp_parser::token_at(root, offset.get()) else {
+    root: &CppSyntaxNode,
+    offset: file::coordinates::ReadingOffset,
+) -> file::coordinates::ReadingOffset {
+    let Some(operator) = token_at(root, offset.get()) else {
         return offset;
     };
-    if cpp_parser::CppTokenKind::from(operator.kind()) != cpp_parser::CppTokenKind::Scope {
+    if CppTokenKind::from(operator.kind()) != CppTokenKind::Scope {
         return offset;
     }
     let mut token = operator.next_token();
     while let Some(next) = token {
-        if !cpp_parser::is_trivia(cpp_parser::CppTokenKind::from(next.kind())) {
-            return cpp_code_analysis::file::coordinates::ReadingOffset::new(usize::from(
-                next.text_range().start(),
-            ));
+        if !is_trivia(CppTokenKind::from(next.kind())) {
+            return file::coordinates::ReadingOffset::new(usize::from(next.text_range().start()));
         }
         token = next.next_token();
     }
@@ -3363,13 +3356,11 @@ fn past_a_scope_operator(
 #[test]
 fn a_scope_operator_points_at_the_segment_it_introduces() {
     let source = "void f() { std::meta::eval(); }\n";
-    let parsed = cpp_parser::CppParser::parse(source, cpp_parser::ParserConfig::default());
+    let parsed = CppParser::parse(source, ParserConfig::default());
     assert_eq!(parsed.get_errors(), [], "the fixture parses");
     let root = parsed.get_red_root();
     let at = |needle: &str| {
-        cpp_code_analysis::file::coordinates::ReadingOffset::new(
-            source.find(needle).expect("the fixture writes it"),
-        )
+        file::coordinates::ReadingOffset::new(source.find(needle).expect("the fixture writes it"))
     };
 
     // The first `::` introduces `meta`, the second `eval`.

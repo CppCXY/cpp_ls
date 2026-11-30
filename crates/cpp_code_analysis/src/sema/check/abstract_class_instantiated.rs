@@ -40,6 +40,7 @@ use super::{Check, CheckContext, DiagnosticCode};
 use crate::DeclKind;
 use crate::DeclModifiers;
 use crate::Known;
+use cpp_parser::SourceRange;
 
 /// **`abstract-class-instantiated`** — see the module documentation.
 pub struct AbstractClassInstantiated;
@@ -53,7 +54,7 @@ impl Check for AbstractClassInstantiated {
         let mut known: std::collections::BTreeMap<String, Option<bool>> =
             std::collections::BTreeMap::new();
 
-        let variables: Vec<(String, String, cpp_parser::SourceRange)> = context
+        let variables: Vec<(String, String, SourceRange)> = context
             .summary
             .declarations
             .iter()

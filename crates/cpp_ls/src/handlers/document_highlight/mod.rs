@@ -19,8 +19,12 @@
 //! move, so the honest behaviour for a name this file cannot resolve alone is an empty list rather than a partial one.
 
 use crate::handlers;
+use cpp_code_analysis::FileProvider;
+use cpp_code_analysis::FileView;
 use cpp_code_analysis::VfsFile;
+use cpp_code_analysis::file;
 use cpp_code_analysis::sema::declarations::{LocalReferences, local_references_of};
+use cpp_parser::SourceRange;
 use lsp_types::{
     ClientCapabilities, DocumentHighlight, DocumentHighlightKind, DocumentHighlightParams, OneOf,
     Range, ServerCapabilities,
@@ -58,7 +62,7 @@ pub async fn on_document_highlight(
             found = symbol_highlights(
                 session,
                 &view,
-                cpp_code_analysis::file::coordinates::ReadingOffset::new(offset),
+                file::coordinates::ReadingOffset::new(offset),
             );
         }
         Some(found)
@@ -73,21 +77,21 @@ pub async fn on_document_highlight(
 /// class's member, its declaration, and its uses — and not another class's member of the same spelling. The protocol
 /// wants a *kind* per range, so the declaration's own name is a `Write` and the rest are `Read`s; which one is a
 /// declaration is asked of the same facts that produced the list.
-fn symbol_highlights<F: cpp_code_analysis::FileProvider + Clone>(
+fn symbol_highlights<F: FileProvider + Clone>(
     session: &cpp_code_analysis::Session<F>,
-    view: &cpp_code_analysis::FileView,
-    offset: cpp_code_analysis::file::coordinates::ReadingOffset,
+    view: &FileView,
+    offset: file::coordinates::ReadingOffset,
 ) -> Vec<DocumentHighlight> {
     use cpp_code_analysis::Known;
 
     if !matches!(session.definitions(view, offset), Known::Yes(_)) {
         return Vec::new();
     }
-    let here = cpp_code_analysis::file::paths::normalize_path(&view.path, cfg!(windows));
+    let here = file::paths::normalize_path(&view.path, cfg!(windows));
 
     let mut found = Vec::new();
     for (file, range) in handlers::references::name_level_offsets(session, view, offset, true) {
-        if cpp_code_analysis::file::paths::normalize_path(&file, cfg!(windows)) != here {
+        if file::paths::normalize_path(&file, cfg!(windows)) != here {
             continue;
         }
         let Some(held) = session.files().held(&file) else {
@@ -113,20 +117,19 @@ fn symbol_highlights<F: cpp_code_analysis::FileProvider + Clone>(
 }
 
 /// Is `(file, range)` one of the declarations the cursor's name resolves to?
-fn is_a_declaration_here<F: cpp_code_analysis::FileProvider + Clone>(
+fn is_a_declaration_here<F: FileProvider + Clone>(
     session: &cpp_code_analysis::Session<F>,
-    view: &cpp_code_analysis::FileView,
-    offset: cpp_code_analysis::file::coordinates::ReadingOffset,
+    view: &FileView,
+    offset: file::coordinates::ReadingOffset,
     file: &std::path::Path,
-    range: cpp_parser::SourceRange,
+    range: SourceRange,
 ) -> bool {
     let cpp_code_analysis::Known::Yes(defined) = session.definitions(view, offset) else {
         return false;
     };
-    let normalized = cpp_code_analysis::file::paths::normalize_path(file, cfg!(windows));
+    let normalized = file::paths::normalize_path(file, cfg!(windows));
     defined.found.iter().any(|definition| {
-        cpp_code_analysis::file::paths::normalize_path(&definition.file, cfg!(windows))
-            == normalized
+        file::paths::normalize_path(&definition.file, cfg!(windows)) == normalized
             && definition.fact.name_range == range
     })
 }
@@ -203,6 +206,8 @@ impl RegisterCapabilities for DocumentHighlightCapabilities {
 
 #[cfg(test)]
 mod tests {
+    use cpp_code_analysis::FileView;
+    use cpp_parser::MacroEnvironment;
     use std::path::PathBuf;
 
     use cpp_code_analysis::{
@@ -233,8 +238,7 @@ mod tests {
         let held = session.files().held(&path).expect("the file is held");
         // The view without a project: the file's own text, parsed and scoped, which is what a highlight of a local
         // needs — no include closure is involved in resolving a local.
-        let view =
-            cpp_code_analysis::FileView::parse_with(held, &cpp_parser::MacroEnvironment::default());
+        let view = FileView::parse_with(held, &MacroEnvironment::default());
         let locals = local_references_of(&view.scopes, &view.root);
 
         // The cursor on the first use of `value` on the third line: a use selects its declaration's entry.
@@ -264,6 +268,9 @@ mod tests {
 }
 #[cfg(test)]
 mod a_symbol {
+    use cpp_code_analysis::FileView;
+    use cpp_code_analysis::file;
+    use cpp_parser::MacroEnvironment;
     use std::path::PathBuf;
 
     use cpp_code_analysis::{
@@ -311,17 +318,12 @@ void Second::update() { _value = 2; }
 
         let path = PathBuf::from("/p/use.cpp");
         let held = session.files().held(&path).expect("the file is held");
-        let view =
-            cpp_code_analysis::FileView::parse_with(held, &cpp_parser::MacroEnvironment::default());
+        let view = FileView::parse_with(held, &MacroEnvironment::default());
         let at = USE_CPP
             .find("_value = 1")
             .expect("the fixture writes it in First::update");
 
-        let found = symbol_highlights(
-            &session,
-            &view,
-            cpp_code_analysis::file::coordinates::ReadingOffset::new(at),
-        );
+        let found = symbol_highlights(&session, &view, file::coordinates::ReadingOffset::new(at));
         println!(
             "highlights: {:?}",
             found

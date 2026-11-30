@@ -21,6 +21,11 @@
 //!
 //! Pull-capable clients request reports. Other clients receive debounced push diagnostics for open documents; the
 //! diagnostic service cancels superseded work, checks the document version and clears the result on close.
+use cpp_code_analysis::DiagnosticCode;
+use cpp_code_analysis::Finding;
+use cpp_code_analysis::ModuleNote;
+use cpp_code_analysis::VfsFile;
+use cpp_code_analysis::sema;
 mod document_diagnostic;
 
 use std::path::Path;
@@ -166,8 +171,8 @@ pub fn diagnose_file(session: &Session<DiskFiles>, path: &Path) -> Option<(Uri, 
 /// of what the errors above do: a parse error the reader cannot locate is still worth its message, while a check's
 /// finding is *about a place* and one that cannot be placed is one this layer has nothing to say about.
 fn check_findings<'a>(
-    findings: &'a [cpp_code_analysis::Finding],
-    held: &'a cpp_code_analysis::VfsFile,
+    findings: &'a [Finding],
+    held: &'a VfsFile,
 ) -> impl Iterator<Item = Diagnostic> + 'a {
     findings.iter().filter_map(move |finding| {
         let start = position_in_file(held, finding.range.start_offset)?;
@@ -187,14 +192,12 @@ fn check_findings<'a>(
 }
 
 /// The protocol's severity for one of this analysis's codes.
-fn severity_of(code: cpp_code_analysis::DiagnosticCode) -> DiagnosticSeverity {
+fn severity_of(code: DiagnosticCode) -> DiagnosticSeverity {
     match code.severity() {
-        cpp_code_analysis::sema::check::RuleSeverity::Error => DiagnosticSeverity::ERROR,
-        cpp_code_analysis::sema::check::RuleSeverity::Warning => DiagnosticSeverity::WARNING,
-        cpp_code_analysis::sema::check::RuleSeverity::Hint => DiagnosticSeverity::HINT,
-        cpp_code_analysis::sema::check::RuleSeverity::Information => {
-            DiagnosticSeverity::INFORMATION
-        }
+        sema::check::RuleSeverity::Error => DiagnosticSeverity::ERROR,
+        sema::check::RuleSeverity::Warning => DiagnosticSeverity::WARNING,
+        sema::check::RuleSeverity::Hint => DiagnosticSeverity::HINT,
+        sema::check::RuleSeverity::Information => DiagnosticSeverity::INFORMATION,
     }
 }
 
@@ -202,12 +205,12 @@ fn severity_of(code: cpp_code_analysis::DiagnosticCode) -> DiagnosticSeverity {
 ///
 /// `None` rather than an empty list when there are none: the protocol distinguishes "no tags" from "an empty set
 /// of tags", and a client that reads the second as the first is not a client this layer should be guessing about.
-fn tags_of(code: cpp_code_analysis::DiagnosticCode) -> Option<Vec<DiagnosticTag>> {
+fn tags_of(code: DiagnosticCode) -> Option<Vec<DiagnosticTag>> {
     let tags: Vec<DiagnosticTag> = code
         .tags()
         .iter()
         .map(|tag| match tag {
-            cpp_code_analysis::sema::check::RuleTag::Unnecessary => DiagnosticTag::UNNECESSARY,
+            sema::check::RuleTag::Unnecessary => DiagnosticTag::UNNECESSARY,
         })
         .collect();
     (!tags.is_empty()).then_some(tags)
@@ -225,8 +228,8 @@ fn tags_of(code: cpp_code_analysis::DiagnosticCode) -> Option<Vec<DiagnosticTag>
 /// system rather than the file. They are appended **after** the errors so that a reader sees the parse failures
 /// first.
 fn module_notes<'a>(
-    notes: &'a [cpp_code_analysis::ModuleNote],
-    held: &'a cpp_code_analysis::VfsFile,
+    notes: &'a [ModuleNote],
+    held: &'a VfsFile,
 ) -> impl Iterator<Item = Diagnostic> + 'a {
     notes.iter().map(move |note| {
         // `VfsFile` carries the line index of the text the offsets are into, which is the same index the errors
@@ -244,11 +247,9 @@ fn module_notes<'a>(
             severity: Some(DiagnosticSeverity::INFORMATION),
             source: Some("cpp_ls".to_string()),
             // A note is a diagnostic a client shows, so it has a code like everything else — see
-            // `cpp_code_analysis::sema::check::DiagnosticCode::ModuleNote`.
+            // `cpp_code_analysis::DiagnosticCode::ModuleNote`.
             code: Some(lsp_types::NumberOrString::String(
-                cpp_code_analysis::sema::check::DiagnosticCode::ModuleNote
-                    .name()
-                    .to_string(),
+                DiagnosticCode::ModuleNote.name().to_string(),
             )),
             message: note.message.clone(),
             ..Diagnostic::default()

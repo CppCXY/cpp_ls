@@ -9,12 +9,13 @@ use crate::DeclKind;
 use crate::FileView;
 use crate::ScopeTree;
 use crate::sema;
+use cpp_parser::CppSyntaxNode;
 
 pub(crate) fn member_fact(
     shapes: &sema::declarations::ShapeTable,
     index: &ProjectIndex,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
     class: &str,
     member: &str,
@@ -27,7 +28,7 @@ pub(crate) fn member_fact_inner(
     shapes: &sema::declarations::ShapeTable,
     index: &ProjectIndex,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
     class: &str,
     member: &str,
@@ -242,7 +243,7 @@ pub(crate) fn without_arguments(class: &str) -> &str {
 pub(crate) fn member_bindings(
     index: &ProjectIndex,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
     class: &str,
     arguments: &[Type],
@@ -295,7 +296,7 @@ pub(crate) fn member_bindings(
 pub(crate) fn deduced_class_template_arguments(
     index: &ProjectIndex,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     class: &str,
@@ -350,7 +351,7 @@ pub(crate) fn deduced_class_template_arguments(
 /// The two sources are tried in the order the answer is cheapest: the tree this file's reading already holds, then the
 /// index's facts for the header that declares it.
 pub(crate) fn the_constructor_takes(
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     _class: &str,
     simple: &str,
     only: &str,
@@ -412,7 +413,7 @@ pub(crate) fn the_constructor_takes(
 /// parameter — because anything else (`Name<T*>`, two parameters, a pack) is a pattern match this layer does not do, and a
 /// wrong argument would print an instantiation nobody asked for.
 pub(crate) fn the_deduction_guide_deduces(
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     class: &str,
     simple: &str,
     only: &str,
@@ -464,7 +465,7 @@ pub(crate) fn class_template_parameters(
     shapes: &sema::declarations::ShapeTable,
     index: &ProjectIndex,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
     class: &str,
 ) -> Vec<String> {
@@ -523,7 +524,7 @@ pub(crate) fn resolve_aliases(
     shapes: &sema::declarations::ShapeTable,
     index: &ProjectIndex,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
     class: &str,
 ) -> String {
@@ -556,7 +557,7 @@ pub(crate) fn resolve_aliases_with_arguments(
     shapes: &sema::declarations::ShapeTable,
     index: &ProjectIndex,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
     class: &str,
 ) -> (String, Vec<Type>) {
@@ -579,7 +580,7 @@ pub(crate) fn resolve_aliases_or_unresolved(
     shapes: &sema::declarations::ShapeTable,
     index: &ProjectIndex,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
     class: &str,
 ) -> (String, Vec<Type>, Option<String>) {
@@ -808,7 +809,7 @@ pub(crate) fn alias_target_of(
     shapes: &sema::declarations::ShapeTable,
     index: &ProjectIndex,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
     class: &str,
 ) -> Option<(String, Option<String>)> {

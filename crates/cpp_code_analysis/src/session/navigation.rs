@@ -11,6 +11,12 @@ use crate::index;
 use crate::sema;
 use crate::semantic;
 use crate::signature;
+use cpp_parser::CppParser;
+use cpp_parser::LexerConfig;
+use cpp_parser::ParserConfig;
+use cpp_parser::SourceRange;
+use cpp_parser::is_keyword;
+use cpp_parser::lex;
 
 impl<F: FileProvider + Clone> Session<F> {
     /// **What each name in this file is** — the classification a semantic highlighter draws colours from.
@@ -112,7 +118,7 @@ impl<F: FileProvider + Clone> Session<F> {
                         continue;
                     }
                     names.push(semantic::Name {
-                        range: cpp_parser::SourceRange::new(at, name.len()),
+                        range: SourceRange::new(at, name.len()),
                         kind: semantic::NameKind::Macro,
                         declaration: false,
                         modifiers: Vec::new(),
@@ -144,8 +150,7 @@ impl<F: FileProvider + Clone> Session<F> {
             let end = view
                 .file_offset_of(ReadingOffset::new(name.range.end_offset()))
                 .unwrap_or(start);
-            name.range =
-                cpp_parser::SourceRange::new(start.get(), end.get().saturating_sub(start.get()));
+            name.range = SourceRange::new(start.get(), end.get().saturating_sub(start.get()));
             placed.push(name);
         }
         names = placed;
@@ -257,14 +262,14 @@ impl<F: FileProvider + Clone> Session<F> {
             let text: &str = view.written_text().unwrap_or(&view.source);
             for block in doc::code_blocks(text) {
                 let body = &text[block.start_offset..block.end_offset()];
-                let (tokens, _) = cpp_parser::lex(body, &cpp_parser::LexerConfig::default());
+                let (tokens, _) = lex(body, &LexerConfig::default());
                 for token in tokens {
                     let Some(spelling) =
                         body.get(token.range.start_offset..token.range.end_offset())
                     else {
                         continue;
                     };
-                    let is_a_keyword = cpp_parser::is_keyword(token.kind);
+                    let is_a_keyword = is_keyword(token.kind);
                     if !is_a_keyword && token.kind != CppTokenKind::Identifier {
                         continue;
                     }
@@ -285,7 +290,7 @@ impl<F: FileProvider + Clone> Session<F> {
                         continue;
                     };
                     names.push(semantic::Name {
-                        range: cpp_parser::SourceRange::new(
+                        range: SourceRange::new(
                             block.start_offset + token.range.start_offset,
                             token.range.length,
                         ),
@@ -388,16 +393,12 @@ impl<F: FileProvider + Clone> Session<F> {
     /// Folding answers the same question the same way for the same reason, and so does documentation for comments.
     /// **Three facts, one rule**: a selection, a fold and a doc comment are things the reader sees in their buffer,
     /// so they are asked of the buffer.
-    pub fn selection_chain(
-        &self,
-        view: &FileView,
-        offset: FileOffset,
-    ) -> Vec<cpp_parser::SourceRange> {
+    pub fn selection_chain(&self, view: &FileView, offset: FileOffset) -> Vec<SourceRange> {
         let Some(written) = view.written_text() else {
             // No rendering: this view *is* a parse of the file's own text, so its offsets are already the file's.
             return view.selection_chain(ReadingOffset::new(offset.get()));
         };
-        let tree = cpp_parser::CppParser::parse(written, cpp_parser::ParserConfig::default());
+        let tree = CppParser::parse(written, ParserConfig::default());
         file::view::selection_chain_of(&tree.get_red_root(), offset.get())
     }
 
@@ -426,7 +427,7 @@ impl<F: FileProvider + Clone> Session<F> {
             // No rendering: this view *is* the file's own text, and its tokens are already the right ones.
             return folding::folding_ranges(&view.source, view.tree.get_tokens());
         };
-        let (tokens, _) = cpp_parser::lex(written, &cpp_parser::LexerConfig::default());
+        let (tokens, _) = lex(written, &LexerConfig::default());
         folding::folding_ranges(written, &tokens)
     }
 

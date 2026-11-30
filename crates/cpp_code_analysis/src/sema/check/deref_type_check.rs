@@ -36,6 +36,8 @@
 
 use crate::Known;
 use crate::sema;
+use cpp_parser::CppUnaryExpr;
+use cpp_parser::source_range;
 
 use cpp_parser::CppAstNode;
 
@@ -48,10 +50,7 @@ impl Check for DerefTypeCheck {
     const CODES: &'static [DiagnosticCode] = &[DiagnosticCode::DerefTypeCheck];
 
     fn check(context: &mut CheckContext<'_>) {
-        for unary in context
-            .own::<cpp_parser::CppUnaryExpr>()
-            .collect::<Vec<_>>()
-        {
+        for unary in context.own::<CppUnaryExpr>().collect::<Vec<_>>() {
             if unary.get_operator_text().as_deref() != Some("*") {
                 continue;
             }
@@ -82,7 +81,7 @@ impl Check for DerefTypeCheck {
             };
             context.add(
                 DiagnosticCode::DerefTypeCheck,
-                cpp_parser::source_range(operand.syntax().text_range()),
+                source_range(operand.syntax().text_range()),
                 name.clone(),
                 message,
             );

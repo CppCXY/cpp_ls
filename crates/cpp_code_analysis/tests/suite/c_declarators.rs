@@ -13,12 +13,16 @@
 //! The function-pointer variable beside it has the same node shape and must not gain a list: `void (*bar)(int a);` is
 //! a variable of type `void(int)*`, and `(int a)` belongs to the pointed-to type.
 
+use cpp_code_analysis::DeclFact;
+use cpp_code_analysis::DeclKind;
+use cpp_code_analysis::FileView;
 use cpp_code_analysis::{
     CompilerConfig, MemoryFiles, OpenDocuments, Session, SessionFiles, WatchFilter,
 };
+use cpp_parser::MacroEnvironment;
 
 /// The facts of one source file, as the index files them.
-fn facts_of(source: &str) -> Vec<cpp_code_analysis::DeclFact> {
+fn facts_of(source: &str) -> Vec<DeclFact> {
     let files = MemoryFiles::new().with_file("/p/a.c", source);
     let providers = SessionFiles::new(OpenDocuments::new(), files);
     let mut session = Session::with_config(
@@ -52,7 +56,7 @@ void  plain (int a, char *b);
         .iter()
         .find(|fact| fact.name == "foo")
         .expect("foo is declared");
-    assert_eq!(foo.kind, cpp_code_analysis::DeclKind::Function);
+    assert_eq!(foo.kind, DeclKind::Function);
     assert_eq!(
         foo.parameter_list(),
         Some("(int a, char *b)"),
@@ -65,7 +69,7 @@ void  plain (int a, char *b);
         .expect("bar is declared");
     assert_eq!(
         bar.kind,
-        cpp_code_analysis::DeclKind::Variable,
+        DeclKind::Variable,
         "a function pointer variable declares a variable"
     );
     assert_eq!(
@@ -106,8 +110,7 @@ fn a_parenthesised_declarators_parameters_are_locals() {
         .held(std::path::Path::new("/p/a.c"))
         .expect("the file is readable")
         .clone();
-    let view =
-        cpp_code_analysis::FileView::parse_with(&held, &cpp_parser::MacroEnvironment::default());
+    let view = FileView::parse_with(&held, &MacroEnvironment::default());
 
     let at = source.find("int a").expect("the parameter") + "int ".len();
     match session.definitions(&view, ReadingOffset::new(at)) {
@@ -159,8 +162,7 @@ int g(StkId s) { return s->val; }
         .held(std::path::Path::new("/p/a.c"))
         .expect("the file is readable")
         .clone();
-    let view =
-        cpp_code_analysis::FileView::parse_with(&held, &cpp_parser::MacroEnvironment::default());
+    let view = FileView::parse_with(&held, &MacroEnvironment::default());
 
     // The `val` at the end of each chain, and what the chain says it is.
     for (needle, expected) in [("ci->func.p->val", "int"), ("return s->val", "int")] {
@@ -208,8 +210,7 @@ int f(void *object) {
         .held(std::path::Path::new("/p/a.c"))
         .expect("the file is readable")
         .clone();
-    let view =
-        cpp_code_analysis::FileView::parse_with(&held, &cpp_parser::MacroEnvironment::default());
+    let view = FileView::parse_with(&held, &MacroEnvironment::default());
 
     let at = source.find("nup;").expect("the member") + 1;
     match session.type_at(&view, ReadingOffset::new(at)) {

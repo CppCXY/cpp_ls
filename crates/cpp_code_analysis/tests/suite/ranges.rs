@@ -5,12 +5,14 @@
 //! `ranges.cpp`'s: a pipe chain, `views::iota`, `views::keys`/`values`, `views::join`, and the `std::ranges` algorithms
 //! whose answers the standard fixes.
 
+use cpp_code_analysis::FileView;
+use cpp_code_analysis::file;
 use cpp_code_analysis::{
     CompilerConfig, MemoryFiles, OpenDocuments, Session, SessionFiles, WatchFilter,
 };
 
 /// A session over one file, cooked and indexed, so a type question reads the same tree the server would.
-fn session_with(source: &str) -> (Session<MemoryFiles>, cpp_code_analysis::FileView) {
+fn session_with(source: &str) -> (Session<MemoryFiles>, FileView) {
     let memory = MemoryFiles::new().with_file("/p/a.cpp", source);
     let providers = SessionFiles::new(OpenDocuments::new(), memory);
     let mut session = Session::with_config(
@@ -31,10 +33,7 @@ fn type_after(source: &str, needle: &str) -> Option<String> {
     let (session, view) = session_with(source);
     let at = source.find(needle).expect("the fixture writes it");
     session
-        .type_at(
-            &view,
-            cpp_code_analysis::file::coordinates::ReadingOffset::new(at),
-        )
+        .type_at(&view, file::coordinates::ReadingOffset::new(at))
         .value()
         .map(|found| found.type_of.clone())
 }

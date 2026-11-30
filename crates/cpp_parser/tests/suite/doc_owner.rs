@@ -13,6 +13,8 @@
 //!   question a hover or a signature help asks and which has no answer for a comment that documents
 //!   nothing.
 
+use cpp_parser::CppClassBody;
+use cpp_parser::CppTranslationUnit;
 use cpp_parser::{
     CppAstNode, CppDeclaration, CppDocComment, CppParser, CppSyntaxKind, CppSyntaxTree,
     ParserConfig, documentation_of,
@@ -78,7 +80,7 @@ fn the_owner_is_the_next_node_not_the_parent() {
 
     assert_eq!(
         comment
-            .get_parent::<cpp_parser::CppTranslationUnit>()
+            .get_parent::<CppTranslationUnit>()
             .map(|unit| unit.syntax().text().to_string()),
         Some("/// Doc.\nint x;\n".to_string()),
         "the parent is the translation unit, not the declaration"
@@ -245,7 +247,7 @@ fn a_comment_in_a_class_body_documents_the_member_after_it() {
 
     assert_eq!(documented_name(&comment), Some("n".to_string()));
     assert!(
-        comment.get_parent::<cpp_parser::CppClassBody>().is_some(),
+        comment.get_parent::<CppClassBody>().is_some(),
         "the comment belongs to the class body, like the members do"
     );
 }

@@ -13,10 +13,12 @@
 
 use cpp_code_analysis::macros::MacroTable;
 use cpp_code_analysis::preprocess::cooked::cook_with;
+use cpp_parser::LexerConfig;
+use cpp_parser::lex;
 
 /// Cook `source` with no macros to begin with — the `#define`s in it are what the walk reads.
 fn cooked(source: &str) -> String {
-    let (tokens, _) = cpp_parser::lex(source, &cpp_parser::LexerConfig::default());
+    let (tokens, _) = lex(source, &LexerConfig::default());
     cook_with(source, &tokens, &MacroTable::new()).render().text
 }
 

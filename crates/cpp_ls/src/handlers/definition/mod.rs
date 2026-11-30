@@ -44,6 +44,15 @@
 //! decides which question applies, and there is no position at which both can be true.
 
 use crate::handlers;
+use cpp_code_analysis::DeclFact;
+use cpp_code_analysis::FileProvider;
+use cpp_code_analysis::FileView;
+use cpp_code_analysis::HeaderTarget;
+use cpp_code_analysis::ProjectDefinition;
+use cpp_code_analysis::ProjectDefinitions;
+use cpp_code_analysis::doc;
+use cpp_code_analysis::file;
+use cpp_code_analysis::sema;
 use cpp_code_analysis::{DiskFiles, Known, Session};
 use lsp_types::{
     ClientCapabilities, GotoDefinitionParams, GotoDefinitionResponse, Location, OneOf, Range,
@@ -201,10 +210,7 @@ pub async fn on_goto_definition_handler(
 ///
 /// `None` when the resolved path cannot be spelled as a URI or is not in the VFS, which leaves the client with the
 /// same "no definition" it had before rather than with a URI it cannot open.
-fn location_of_a_file(
-    session: &Session<DiskFiles>,
-    header: &cpp_code_analysis::HeaderTarget,
-) -> Option<Location> {
+fn location_of_a_file(session: &Session<DiskFiles>, header: &HeaderTarget) -> Option<Location> {
     let uri = path_to_uri(&header.resolved)?;
     let file = session.files().held(&header.resolved)?;
 
@@ -227,12 +233,12 @@ fn location_of_a_file(
 ///
 /// A link whose target nothing declares answers `None`, which is the same "nothing to go to" a name the analysis
 /// cannot place gets.
-fn definition_of_a_documentation_link<F: cpp_code_analysis::FileProvider + Clone>(
+fn definition_of_a_documentation_link<F: FileProvider + Clone>(
     session: &Session<F>,
-    view: &cpp_code_analysis::FileView,
-    in_the_file: cpp_code_analysis::file::coordinates::FileOffset,
+    view: &FileView,
+    in_the_file: file::coordinates::FileOffset,
 ) -> Option<Location> {
-    let target = cpp_code_analysis::doc::target_at(
+    let target = doc::target_at(
         view.written_text().unwrap_or(&view.source),
         in_the_file.get(),
     )?;
@@ -271,7 +277,7 @@ fn definition_of_a_documentation_link<F: cpp_code_analysis::FileProvider + Clone
 fn name_range(
     session: &Session<DiskFiles>,
     file: &std::path::Path,
-    fact: &cpp_code_analysis::DeclFact,
+    fact: &DeclFact,
 ) -> Option<Range> {
     // The declaring file, from the VFS: its text and **its line index**, which is the pair the entry was made with.
     // No parse — a name's line and column do not need a tree — and no second read of a header this session is
@@ -310,10 +316,10 @@ pub struct DefinitionCapabilities;
 /// The braces are looked for **inside** the range as well, because a class's range already contains its body while a
 /// function's does not; and nothing is claimed when the file's text is not held — a filter that guessed about a file
 /// it cannot read would be removing answers it knows nothing about.
-fn definitions_where_there_are_bodies<F: cpp_code_analysis::FileProvider + Clone>(
+fn definitions_where_there_are_bodies<F: FileProvider + Clone>(
     session: &Session<F>,
-    found: cpp_code_analysis::ProjectDefinitions,
-) -> cpp_code_analysis::ProjectDefinitions {
+    found: ProjectDefinitions,
+) -> ProjectDefinitions {
     if found.found.len() < 2 {
         return found;
     }
@@ -352,7 +358,7 @@ fn definitions_where_there_are_bodies<F: cpp_code_analysis::FileProvider + Clone
         return found;
     }
 
-    let kept: Vec<cpp_code_analysis::ProjectDefinition> = found
+    let kept: Vec<ProjectDefinition> = found
         .found
         .into_iter()
         .zip(written_as_a_definition)
@@ -371,17 +377,17 @@ fn definitions_where_there_are_bodies<F: cpp_code_analysis::FileProvider + Clone
         .map(|(declaration, _)| declaration)
         .collect();
 
-    cpp_code_analysis::ProjectDefinitions {
+    ProjectDefinitions {
         found: kept,
         ..found
     }
 }
 
 /// **Is this declaration written with a body?** — see [`definitions_where_there_are_bodies`].
-fn is_written_as_a_definition<F: cpp_code_analysis::FileProvider + Clone>(
+fn is_written_as_a_definition<F: FileProvider + Clone>(
     session: &Session<F>,
     file: &std::path::Path,
-    fact: &cpp_code_analysis::DeclFact,
+    fact: &DeclFact,
 ) -> bool {
     let Some(text) = session.text(file) else {
         return false;
@@ -428,9 +434,9 @@ impl RegisterCapabilities for DefinitionCapabilities {
 /// nothing — the three cases in which there is no first location to move forward.
 fn chosen_definition(
     session: &Session<DiskFiles>,
-    view: &cpp_code_analysis::FileView,
-    offset: cpp_code_analysis::file::coordinates::ReadingOffset,
-    found: &cpp_code_analysis::ProjectDefinitions,
+    view: &FileView,
+    offset: file::coordinates::ReadingOffset,
+    found: &ProjectDefinitions,
 ) -> Option<usize> {
     if found.found.len() < 2 {
         return None;
@@ -447,7 +453,7 @@ fn chosen_definition(
             session
                 .text(&declaration.file)
                 .map(|text| {
-                    cpp_code_analysis::sema::deduction::template_parameters_before(
+                    sema::deduction::template_parameters_before(
                         &text,
                         declaration.fact.name_range.start_offset,
                     )
@@ -461,6 +467,7 @@ fn chosen_definition(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cpp_code_analysis::file;
     use cpp_code_analysis::{
         CompilerConfig, MemoryFiles, OpenDocuments, Session, SessionFiles, WatchFilter,
     };
@@ -498,7 +505,7 @@ struct Widget {
         let found = definition_of_a_documentation_link(
             &session,
             &view,
-            cpp_code_analysis::file::coordinates::FileOffset::new(at),
+            file::coordinates::FileOffset::new(at),
         )
         .expect("a link jumps");
 

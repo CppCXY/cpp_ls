@@ -9,6 +9,9 @@
 //! a `ParenExpr` that keeps its parentheses, a `TernaryExpr` with three parts, and a `LambdaExpr` whose capture
 //! list is its own node.
 
+use cpp_parser::CppCallExpr;
+use cpp_parser::CppDeclaration;
+use cpp_parser::typed_descendants;
 use cpp_parser::{CppParser, CppSyntaxKind, ParserConfig};
 
 fn parses(source: &str) {
@@ -842,8 +845,7 @@ fn a_qualified_name_that_names_two_different_things_is_a_call() {
         ParserConfig::default(),
     );
     assert_eq!(tree.get_errors(), [], "the statement parses cleanly");
-    let calls =
-        cpp_parser::typed_descendants::<cpp_parser::CppCallExpr>(&tree.get_red_root()).count();
+    let calls = typed_descendants::<CppCallExpr>(&tree.get_red_root()).count();
     assert_eq!(calls, 1, "the statement is one call expression");
 
     // **And the shapes that *are* declarations keep their reading.**
@@ -858,9 +860,7 @@ fn a_qualified_name_that_names_two_different_things_is_a_call() {
             [],
             "`{declaration}` is a declaration and parses cleanly"
         );
-        let declarations =
-            cpp_parser::typed_descendants::<cpp_parser::CppDeclaration>(&tree.get_red_root())
-                .count();
+        let declarations = typed_descendants::<CppDeclaration>(&tree.get_red_root()).count();
         assert!(
             declarations >= 2,
             "`{declaration}` kept its declaration reading: {declarations}"
@@ -882,7 +882,7 @@ fn a_qualified_name_is_judged_at_the_end_of_its_chain() {
     );
     assert_eq!(tree.get_errors(), [], "the statement parses cleanly");
     assert_eq!(
-        cpp_parser::typed_descendants::<cpp_parser::CppCallExpr>(&tree.get_red_root()).count(),
+        typed_descendants::<CppCallExpr>(&tree.get_red_root()).count(),
         1,
         "`std::ranges::find_if(items, 1);` is one call expression"
     );
@@ -892,7 +892,7 @@ fn a_qualified_name_is_judged_at_the_end_of_its_chain() {
     let tree = CppParser::parse(declarations, ParserConfig::default());
     assert_eq!(tree.get_errors(), [], "both are declarations");
     assert_eq!(
-        cpp_parser::typed_descendants::<cpp_parser::CppCallExpr>(&tree.get_red_root()).count(),
+        typed_descendants::<CppCallExpr>(&tree.get_red_root()).count(),
         0,
         "`a::B::B()` and `a::B::~B()` declare, they do not call"
     );

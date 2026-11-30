@@ -36,6 +36,8 @@ use crate::Value;
 use crate::cache;
 use crate::macros;
 use crate::token;
+use cpp_parser::LexerConfig;
+use cpp_parser::lex;
 use std::sync::Arc;
 
 use crate::cache::summary::MacroFact;
@@ -503,7 +505,7 @@ fn build_macro_def(fact: &MacroFact, text: &str, body: Option<&str>) -> Option<m
     let tokens: Vec<token::Token> = if value.is_some() {
         Vec::new()
     } else {
-        let (lexed, _) = cpp_parser::lex(body_text, &cpp_parser::LexerConfig::default());
+        let (lexed, _) = lex(body_text, &LexerConfig::default());
         lexed
             .iter()
             .map(|data| {

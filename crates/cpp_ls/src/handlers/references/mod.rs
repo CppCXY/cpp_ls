@@ -24,7 +24,25 @@
 //! caveat, so the list carries the occurrences and the rename carries the caution.
 
 use crate::util;
+use cpp_code_analysis::DeclFact;
+use cpp_code_analysis::FileProvider;
+use cpp_code_analysis::FileView;
+use cpp_code_analysis::ProjectDefinition;
+use cpp_code_analysis::ProjectDefinitions;
+use cpp_code_analysis::ReferenceBudget;
+use cpp_code_analysis::ScopeKind;
+use cpp_code_analysis::ScopeTree;
+use cpp_code_analysis::UnknownReason;
+use cpp_code_analysis::file;
+use cpp_code_analysis::index;
+use cpp_code_analysis::sema;
 use cpp_code_analysis::{Known, ReferenceKind, Session};
+use cpp_parser::CppSyntaxKind;
+use cpp_parser::CppSyntaxNode;
+use cpp_parser::LineIndex;
+use cpp_parser::MacroEnvironment;
+use cpp_parser::SourceRange;
+use cpp_parser::token_at;
 use lsp_types::{ClientCapabilities, Location, ReferenceParams, ServerCapabilities};
 use tokio_util::sync::CancellationToken;
 
@@ -128,10 +146,10 @@ pub async fn on_references(
 ///
 /// Generic over the file provider so that a test can build the refused state exactly — a session whose queue has
 /// work in it — instead of hoping to catch a real one between two keystrokes.
-pub fn locations<F: cpp_code_analysis::FileProvider + Clone>(
+pub fn locations<F: FileProvider + Clone>(
     session: &Session<F>,
-    view: &cpp_code_analysis::FileView,
-    offset: cpp_code_analysis::file::coordinates::ReadingOffset,
+    view: &FileView,
+    offset: file::coordinates::ReadingOffset,
     include_declaration: bool,
 ) -> Option<Vec<Location>> {
     // **Answered from what is indexed, and the omission is on the record.** This used to answer `null` while any file
@@ -216,13 +234,12 @@ pub fn locations<F: cpp_code_analysis::FileProvider + Clone>(
 /// `name_at_including_directives` rather than `name_at` for the reason that function documents: half the time the
 /// name a user asks about is written in a `#define`, which is tokens in a directive rather than a name node the
 /// scope walker sees.
-pub(super) fn macro_at<F: cpp_code_analysis::FileProvider + Clone>(
+pub(super) fn macro_at<F: FileProvider + Clone>(
     session: &Session<F>,
-    view: &cpp_code_analysis::FileView,
-    offset: cpp_code_analysis::file::coordinates::ReadingOffset,
-) -> Option<(String, cpp_parser::SourceRange)> {
-    let (name, range) =
-        cpp_code_analysis::sema::resolve::name_at_including_directives(&view.root, offset.get())?;
+    view: &FileView,
+    offset: file::coordinates::ReadingOffset,
+) -> Option<(String, SourceRange)> {
+    let (name, range) = sema::resolve::name_at_including_directives(&view.root, offset.get())?;
 
     match session.macro_definition(view, offset) {
         Known::Yes(_) => Some((name, range)),
@@ -242,6 +259,10 @@ impl RegisterCapabilities for ReferencesCapabilities {
 
 #[cfg(test)]
 mod tests {
+    use super::name_level_offsets;
+    use cpp_code_analysis::FileView;
+    use cpp_code_analysis::file;
+    use cpp_parser::MacroEnvironment;
 
     /// **The class comes from the declaration, not from where the cursor is.**
     ///
@@ -273,10 +294,10 @@ struct Format {
             .expect("a view");
 
         let at_the_use = SOURCE.find("b.SpellCheck").expect("the use on a Builder") + "b.".len();
-        let places = super::name_level_offsets(
+        let places = name_level_offsets(
             &session,
             &view,
-            cpp_code_analysis::file::coordinates::ReadingOffset::new(at_the_use),
+            file::coordinates::ReadingOffset::new(at_the_use),
             false,
         );
         assert_eq!(
@@ -333,16 +354,15 @@ int Format::SpellCheck(int t) { return t; }
             .files()
             .held("/p/format.h")
             .expect("the header is held");
-        let view =
-            cpp_code_analysis::FileView::parse_with(held, &cpp_parser::MacroEnvironment::default());
+        let view = FileView::parse_with(held, &MacroEnvironment::default());
         let declaration = FORMAT_H
             .rfind("int SpellCheck(int t);")
             .expect("Format's own member")
             + "int ".len();
-        let places = super::name_level_offsets(
+        let places = name_level_offsets(
             &session,
             &view,
-            cpp_code_analysis::file::coordinates::ReadingOffset::new(declaration),
+            file::coordinates::ReadingOffset::new(declaration),
             false,
         );
         let spelled: Vec<String> = places
@@ -390,10 +410,10 @@ struct Format {
             .rfind("int SpellCheck(int t) { return t; }")
             .expect("Format's own member")
             + "int ".len();
-        let places = super::name_level_offsets(
+        let places = name_level_offsets(
             &session,
             &view,
-            cpp_code_analysis::file::coordinates::ReadingOffset::new(declaration),
+            file::coordinates::ReadingOffset::new(declaration),
             false,
         );
         assert_eq!(
@@ -449,8 +469,7 @@ struct Format {
             .files()
             .held("/p/items.cpp")
             .expect("the file is held");
-        let view =
-            cpp_code_analysis::FileView::parse_with(held, &cpp_parser::MacroEnvironment::default());
+        let view = FileView::parse_with(held, &MacroEnvironment::default());
         let on_the_use = ITEMS_CPP
             .find("MAX_ITEMS")
             .expect("the fixture uses the macro");
@@ -462,7 +481,7 @@ struct Format {
         let partial = locations(
             &session,
             &view,
-            cpp_code_analysis::file::coordinates::ReadingOffset::new(on_the_use),
+            file::coordinates::ReadingOffset::new(on_the_use),
             true,
         )
         .expect("a list is answered from what the index has, not refused");
@@ -484,12 +503,11 @@ struct Format {
             .files()
             .held("/p/items.cpp")
             .expect("the file is held");
-        let view =
-            cpp_code_analysis::FileView::parse_with(held, &cpp_parser::MacroEnvironment::default());
+        let view = FileView::parse_with(held, &MacroEnvironment::default());
         let found = locations(
             &session,
             &view,
-            cpp_code_analysis::file::coordinates::ReadingOffset::new(on_the_use),
+            file::coordinates::ReadingOffset::new(on_the_use),
             true,
         )
         .expect("the index is complete now");
@@ -504,7 +522,7 @@ struct Format {
             locations(
                 &session,
                 &view,
-                cpp_code_analysis::file::coordinates::ReadingOffset::new(on_the_use),
+                file::coordinates::ReadingOffset::new(on_the_use),
                 false
             )
             .expect("complete")
@@ -553,18 +571,17 @@ const NAME_REFERENCE_BUDGET: usize = 2000;
 /// One reference query, and one parse per file that has an occurrence **when the declaration is a class member** (the
 /// scopes are what say which class an occurrence sits in). The parse is cached per file for the one call, and a file
 /// with no occurrence is never parsed — the same shape, and the same price, as [`name_level_offsets`].
-pub fn places_of<F: cpp_code_analysis::FileProvider + Clone>(
+pub fn places_of<F: FileProvider + Clone>(
     session: &Session<F>,
-    fact: &cpp_code_analysis::DeclFact,
+    fact: &DeclFact,
     file: std::path::PathBuf,
     include_declaration: bool,
-) -> Known<Vec<(std::path::PathBuf, cpp_parser::SourceRange)>> {
-    let Known::Yes(found) =
-        session.symbol_references_of(fact, file, cpp_code_analysis::ReferenceBudget::default())
+) -> Known<Vec<(std::path::PathBuf, SourceRange)>> {
+    let Known::Yes(found) = session.symbol_references_of(fact, file, ReferenceBudget::default())
     else {
-        return Known::Unknown(cpp_code_analysis::UnknownReason::NotDeclaredHere(
-            Box::from(fact.name.to_string()),
-        ));
+        return Known::Unknown(UnknownReason::NotDeclaredHere(Box::from(
+            fact.name.to_string(),
+        )));
     };
 
     // **The class whose member this is** — `None` for a free function, and for a constructor, whose name is the
@@ -575,10 +592,8 @@ pub fn places_of<F: cpp_code_analysis::FileProvider + Clone>(
         _ => None,
     };
 
-    let mut parsed: std::collections::HashMap<
-        std::path::PathBuf,
-        Option<cpp_code_analysis::FileView>,
-    > = std::collections::HashMap::new();
+    let mut parsed: std::collections::HashMap<std::path::PathBuf, Option<FileView>> =
+        std::collections::HashMap::new();
     let mut places = Vec::new();
     for reference_group in &found.files {
         for reference in &reference_group.references {
@@ -594,12 +609,10 @@ pub fn places_of<F: cpp_code_analysis::FileProvider + Clone>(
                 let view = parsed
                     .entry(reference_group.file.clone())
                     .or_insert_with(|| {
-                        session.files().held(&reference_group.file).map(|held| {
-                            cpp_code_analysis::FileView::parse_with(
-                                held,
-                                &cpp_parser::MacroEnvironment::default(),
-                            )
-                        })
+                        session
+                            .files()
+                            .held(&reference_group.file)
+                            .map(|held| FileView::parse_with(held, &MacroEnvironment::default()))
                     });
                 if let Some(view) = view.as_ref()
                     && an_occurrence_of_another_class(
@@ -646,12 +659,12 @@ pub fn places_of<F: cpp_code_analysis::FileProvider + Clone>(
 /// ```
 ///
 /// The declarations are filtered by the same rule, which is what keeps another class's *declaration* out of the list.
-pub fn name_level_offsets<F: cpp_code_analysis::FileProvider + Clone>(
+pub fn name_level_offsets<F: FileProvider + Clone>(
     session: &Session<F>,
-    view: &cpp_code_analysis::FileView,
-    offset: cpp_code_analysis::file::coordinates::ReadingOffset,
+    view: &FileView,
+    offset: file::coordinates::ReadingOffset,
     include_declaration: bool,
-) -> Vec<(std::path::PathBuf, cpp_parser::SourceRange)> {
+) -> Vec<(std::path::PathBuf, SourceRange)> {
     let Known::Yes(defined) = session.definitions(view, offset) else {
         return Vec::new();
     };
@@ -663,15 +676,14 @@ pub fn name_level_offsets<F: cpp_code_analysis::FileProvider + Clone>(
     // **The class the cursor is in**, which is what says *which* of the declarations is meant.
     let owner = the_class_the_cursor_is_in(&view.scopes, &view.root, offset.get());
     let defined = narrowed_to_the_cursors_class(view, offset.get(), defined);
-    let aimed: Vec<&cpp_code_analysis::ProjectDefinition> = defined.found.iter().collect();
+    let aimed: Vec<&ProjectDefinition> = defined.found.iter().collect();
 
     // **A local's rename stays inside its own function.** A local, a parameter and a range-`for` variable are names
     // whose identity only the file's own scopes can answer — `local_references_of` is C++'s lookup, shadowing
     // respected — and the answer cannot leave the file, because nothing outside it can see the name. Renaming by
     // spelling instead would edit a *different* local of the same spelling in another function, which is exactly the
     // scope mistake this query exists to avoid.
-    let mut locals_here =
-        cpp_code_analysis::sema::declarations::local_references_of(&view.scopes, &view.root);
+    let mut locals_here = sema::declarations::local_references_of(&view.scopes, &view.root);
     // **Only what a function body owns is a local.** The table lists the file's bindings, and a file-scope variable is
     // one of them; asking it alone made a rename of a global take the local path and answer **only its declaration** —
     // measured: `int size = 0;` renamed nothing in the function that reads it, a half rename that breaks the build. The
@@ -684,9 +696,7 @@ pub fn name_level_offsets<F: cpp_code_analysis::FileProvider + Clone>(
             view.scopes.scope(id).is_some_and(|scope| {
                 matches!(
                     scope.kind,
-                    cpp_code_analysis::ScopeKind::Function
-                        | cpp_code_analysis::ScopeKind::Block
-                        | cpp_code_analysis::ScopeKind::Lambda
+                    ScopeKind::Function | ScopeKind::Block | ScopeKind::Lambda
                 )
             })
         })
@@ -704,7 +714,7 @@ pub fn name_level_offsets<F: cpp_code_analysis::FileProvider + Clone>(
             .first()
             .map(|definition| definition.fact.name_range.length)
             .unwrap_or(0);
-        let mut found: Vec<(std::path::PathBuf, cpp_parser::SourceRange)> = Vec::new();
+        let mut found: Vec<(std::path::PathBuf, SourceRange)> = Vec::new();
         if include_declaration {
             for definition in &aimed {
                 found.push((definition.file.clone(), definition.fact.name_range));
@@ -717,10 +727,7 @@ pub fn name_level_offsets<F: cpp_code_analysis::FileProvider + Clone>(
                 continue;
             }
             for use_at in entry.uses {
-                found.push((
-                    view.path.clone(),
-                    cpp_parser::SourceRange::new(use_at as usize, length),
-                ));
+                found.push((view.path.clone(), SourceRange::new(use_at as usize, length)));
             }
         }
         found.sort_by_key(|(file, range)| (file.clone(), range.start_offset));
@@ -735,10 +742,10 @@ pub fn name_level_offsets<F: cpp_code_analysis::FileProvider + Clone>(
     declaring.sort();
     declaring.dedup();
 
-    let mut found: Vec<(std::path::PathBuf, cpp_parser::SourceRange)> = Vec::new();
+    let mut found: Vec<(std::path::PathBuf, SourceRange)> = Vec::new();
     let push = |file: &std::path::Path,
-                range: cpp_parser::SourceRange,
-                found: &mut Vec<(std::path::PathBuf, cpp_parser::SourceRange)>| {
+                range: SourceRange,
+                found: &mut Vec<(std::path::PathBuf, SourceRange)>| {
         let key = (file.to_path_buf(), range);
         if !found.contains(&key) {
             found.push(key);
@@ -753,7 +760,7 @@ pub fn name_level_offsets<F: cpp_code_analysis::FileProvider + Clone>(
 
     let read =
         |path: &std::path::Path| session.files().held(path).map(|file| file.text.to_string());
-    let references = cpp_code_analysis::index::references::name_references(
+    let references = index::references::name_references(
         session.index(),
         &read,
         &name,
@@ -762,20 +769,16 @@ pub fn name_level_offsets<F: cpp_code_analysis::FileProvider + Clone>(
     );
     // **One parse per candidate file, and only if it has an occurrence.** The scopes are what says which class an
     // occurrence is inside, and a file with no occurrence of the name is never parsed.
-    let mut parsed: std::collections::HashMap<
-        std::path::PathBuf,
-        Option<cpp_code_analysis::FileView>,
-    > = std::collections::HashMap::new();
+    let mut parsed: std::collections::HashMap<std::path::PathBuf, Option<FileView>> =
+        std::collections::HashMap::new();
     for (file, ranges) in references.found {
         let scopes = match &owner {
             Some(class) => {
                 let view = parsed.entry(file.clone()).or_insert_with(|| {
-                    session.files().held(&file).map(|held| {
-                        cpp_code_analysis::FileView::parse_with(
-                            held,
-                            &cpp_parser::MacroEnvironment::default(),
-                        )
-                    })
+                    session
+                        .files()
+                        .held(&file)
+                        .map(|held| FileView::parse_with(held, &MacroEnvironment::default()))
                 });
                 view.as_ref().map(|view| (class, view))
             }
@@ -796,19 +799,15 @@ pub fn name_level_offsets<F: cpp_code_analysis::FileProvider + Clone>(
     // the whole file for it, which lost the use of a file-scope name in another function of the same file (measured: a
     // rename of `int size = 0;` answered 0 places). The question is per occurrence, and the file's own scopes answer it:
     // the occurrence is dropped when it resolves to a binding a function body owns.
-    let mut kept: Vec<(std::path::PathBuf, cpp_parser::SourceRange)> = Vec::new();
-    let mut parsed: std::collections::HashMap<
-        std::path::PathBuf,
-        Option<cpp_code_analysis::FileView>,
-    > = std::collections::HashMap::new();
+    let mut kept: Vec<(std::path::PathBuf, SourceRange)> = Vec::new();
+    let mut parsed: std::collections::HashMap<std::path::PathBuf, Option<FileView>> =
+        std::collections::HashMap::new();
     for (file, range) in found {
         let view = parsed.entry(file.clone()).or_insert_with(|| {
-            session.files().held(&file).map(|held| {
-                cpp_code_analysis::FileView::parse_with(
-                    held,
-                    &cpp_parser::MacroEnvironment::default(),
-                )
-            })
+            session
+                .files()
+                .held(&file)
+                .map(|held| FileView::parse_with(held, &MacroEnvironment::default()))
         });
         let Some(view) = view else {
             // A file this session cannot hold keeps its places: the answer is a name, and dropping them silently would
@@ -849,10 +848,10 @@ pub fn name_level_offsets<F: cpp_code_analysis::FileProvider + Clone>(
 }
 
 /// [`name_level_offsets`], as protocol positions.
-fn name_level_locations<F: cpp_code_analysis::FileProvider + Clone>(
+fn name_level_locations<F: FileProvider + Clone>(
     session: &Session<F>,
-    view: &cpp_code_analysis::FileView,
-    offset: cpp_code_analysis::file::coordinates::ReadingOffset,
+    view: &FileView,
+    offset: file::coordinates::ReadingOffset,
     include_declaration: bool,
 ) -> Vec<Location> {
     name_level_offsets(session, view, offset, include_declaration)
@@ -880,7 +879,7 @@ fn name_level_locations<F: cpp_code_analysis::FileProvider + Clone>(
 ///
 /// Split out of the `push` closure so that the disk path is testable on its own: a session over `MemoryFiles` holds
 /// every file it knows, and the case that matters is precisely the file it does not know.
-fn position_of<F: cpp_code_analysis::FileProvider + Clone>(
+fn position_of<F: FileProvider + Clone>(
     session: &Session<F>,
     file: &std::path::Path,
     offset: usize,
@@ -889,7 +888,7 @@ fn position_of<F: cpp_code_analysis::FileProvider + Clone>(
         return util::position_in(&held.text, &held.line_index, offset);
     }
     let text = std::fs::read_to_string(file).ok()?;
-    let index = cpp_parser::LineIndex::parse(&text);
+    let index = LineIndex::parse(&text);
     util::position_in(&text, &index, offset)
 }
 /// The **innermost class** whose body contains `offset` — by name, which is what a `DeclFact::scope` carries.
@@ -904,14 +903,14 @@ fn position_of<F: cpp_code_analysis::FileProvider + Clone>(
 /// Both are answered here, because the second is the ordinary case in a real project: without it every reference
 /// query in a `.cpp` had no class to compare against and nothing was filtered.
 pub fn the_class_the_cursor_is_in(
-    scopes: &cpp_code_analysis::ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    scopes: &ScopeTree,
+    root: &CppSyntaxNode,
     offset: usize,
 ) -> Option<String> {
     if let Some(id) = scopes.scope_at(offset)
         && let Some(class) = scopes.scope_chain(id).into_iter().find_map(|id| {
             let scope = scopes.scope(id)?;
-            (scope.kind == cpp_code_analysis::ScopeKind::Class)
+            (scope.kind == ScopeKind::Class)
                 .then(|| scope.name.as_ref().map(|name| name.to_string()))
                 .flatten()
         })
@@ -920,14 +919,14 @@ pub fn the_class_the_cursor_is_in(
     }
     // **The class a qualified definition names.** `void CodeFormat::UpdateCodeStyle(…)` is a `FunctionDef` whose
     // declarator reads `CodeFormat::UpdateCodeStyle`, so the last `::` segment before the parameter list is the class.
-    let token = cpp_parser::token_at(root, offset)?;
+    let token = token_at(root, offset)?;
     // **A definition parses as a `Declaration` with a body**, not as a `FunctionDef` — measured by printing the
     // ancestors of a name inside one: `IdentifierExpr, BinaryExpr, ExpressionStat, CompoundStat, Declaration,
     // TranslationUnit`. Both kinds are accepted because a function defined *inside* a class body is the other shape.
     let definition = token.parent_ancestors().find(|node| {
         matches!(
-            cpp_parser::CppSyntaxKind::from(node.kind()),
-            cpp_parser::CppSyntaxKind::FunctionDef | cpp_parser::CppSyntaxKind::Declaration
+            CppSyntaxKind::from(node.kind()),
+            CppSyntaxKind::FunctionDef | CppSyntaxKind::Declaration
         )
     })?;
     // **The declaration's own text, up to its parameter list.** The `InitDeclarator` of a definition holds only
@@ -958,14 +957,14 @@ pub fn the_class_the_cursor_is_in(
 /// A name the class does **not** declare itself is left alone: lookups reached further out (a base's member, a
 /// namespace's name), and the whole list is the honest answer then.
 pub(crate) fn narrowed_to_the_cursors_class(
-    view: &cpp_code_analysis::FileView,
+    view: &FileView,
     offset: usize,
-    found: cpp_code_analysis::ProjectDefinitions,
-) -> cpp_code_analysis::ProjectDefinitions {
+    found: ProjectDefinitions,
+) -> ProjectDefinitions {
     let Some(class) = the_class_the_cursor_is_in(&view.scopes, &view.root, offset) else {
         return found;
     };
-    let inside: Vec<cpp_code_analysis::ProjectDefinition> = found
+    let inside: Vec<ProjectDefinition> = found
         .found
         .iter()
         .filter(|definition| definition.fact.scope.as_deref() == Some(class.as_str()))
@@ -991,9 +990,9 @@ pub(crate) fn narrowed_to_the_cursors_class(
 ///
 /// A receiver whose type cannot be worked out keeps the occurrence: a list a reader cannot rename from is a
 /// smaller problem than a list that hides a use.
-fn an_occurrence_of_another_class<F: cpp_code_analysis::FileProvider + Clone>(
+fn an_occurrence_of_another_class<F: FileProvider + Clone>(
     session: &Session<F>,
-    view: &cpp_code_analysis::FileView,
+    view: &FileView,
     offset: usize,
     owner: &str,
 ) -> bool {
@@ -1001,18 +1000,15 @@ fn an_occurrence_of_another_class<F: cpp_code_analysis::FileProvider + Clone>(
 
     // **Qualified**: the member access the occurrence is in names it, and its object's type is the answer.
 
-    if let Some(access) = cpp_code_analysis::sema::resolve::member_access_at(&view.root, offset)
+    if let Some(access) = sema::resolve::member_access_at(&view.root, offset)
         && access.member_range.start_offset == offset
     {
-        let at = cpp_code_analysis::file::coordinates::ReadingOffset::new(usize::from(
-            access.object.text_range().start(),
-        ));
+        let at =
+            file::coordinates::ReadingOffset::new(usize::from(access.object.text_range().start()));
         return match session.type_at(view, at) {
-            Known::Yes(found) => {
-                cpp_code_analysis::sema::types::parse_type_spelling(&found.type_of)
-                    .class_name()
-                    .is_some_and(|class| !the_same_class(class, owner))
-            }
+            Known::Yes(found) => sema::types::parse_type_spelling(&found.type_of)
+                .class_name()
+                .is_some_and(|class| !the_same_class(class, owner)),
             _ => false,
         };
     }
@@ -1043,6 +1039,9 @@ fn the_same_class(one: &str, other: &str) -> bool {
 }
 #[cfg(test)]
 mod name_level {
+    use cpp_code_analysis::FileView;
+    use cpp_code_analysis::file;
+    use cpp_parser::MacroEnvironment;
     use std::path::PathBuf;
 
     use cpp_code_analysis::{
@@ -1077,14 +1076,13 @@ mod name_level {
 
         let use_path = PathBuf::from("/p/use.cpp");
         let held = session.files().held(&use_path).expect("the file is held");
-        let view =
-            cpp_code_analysis::FileView::parse_with(held, &cpp_parser::MacroEnvironment::default());
+        let view = FileView::parse_with(held, &MacroEnvironment::default());
         let at = USE_CPP.find("Widget").expect("the fixture uses it");
 
         let locations = name_level_locations(
             &session,
             &view,
-            cpp_code_analysis::file::coordinates::ReadingOffset::new(at),
+            file::coordinates::ReadingOffset::new(at),
             true,
         );
 
@@ -1104,6 +1102,9 @@ mod name_level {
 }
 #[cfg(test)]
 mod a_member_of_one_class {
+    use cpp_code_analysis::FileView;
+    use cpp_code_analysis::file;
+    use cpp_parser::MacroEnvironment;
     use std::path::PathBuf;
 
     use cpp_code_analysis::{
@@ -1152,8 +1153,7 @@ void Second::update() { _value = 2; }
 
         let path = PathBuf::from("/p/use.cpp");
         let held = session.files().held(&path).expect("the file is held");
-        let view =
-            cpp_code_analysis::FileView::parse_with(held, &cpp_parser::MacroEnvironment::default());
+        let view = FileView::parse_with(held, &MacroEnvironment::default());
         // The cursor on `_value` **inside `First::update`** — the member the reader asked about.
         let at = USE_CPP
             .find("_value = 1")
@@ -1162,7 +1162,7 @@ void Second::update() { _value = 2; }
         let locations = name_level_locations(
             &session,
             &view,
-            cpp_code_analysis::file::coordinates::ReadingOffset::new(at),
+            file::coordinates::ReadingOffset::new(at),
             true,
         );
         println!(
@@ -1234,6 +1234,11 @@ mod a_file_the_session_does_not_hold {
 }
 #[cfg(test)]
 mod a_definition_in_a_class {
+    use super::narrowed_to_the_cursors_class;
+    use cpp_code_analysis::FileView;
+    use cpp_code_analysis::Known;
+    use cpp_code_analysis::file;
+    use cpp_parser::MacroEnvironment;
     use std::path::PathBuf;
 
     use cpp_code_analysis::{
@@ -1276,14 +1281,12 @@ void First::update() { _value = 1; }
 
         let path = PathBuf::from("/p/use.cpp");
         let held = session.files().held(&path).expect("the file is held");
-        let view =
-            cpp_code_analysis::FileView::parse_with(held, &cpp_parser::MacroEnvironment::default());
+        let view = FileView::parse_with(held, &MacroEnvironment::default());
         let at = use_cpp.find("_value").expect("the fixture uses it");
 
-        let cpp_code_analysis::Known::Yes(found) = session.definitions(
-            &view,
-            cpp_code_analysis::file::coordinates::ReadingOffset::new(at),
-        ) else {
+        let Known::Yes(found) =
+            session.definitions(&view, file::coordinates::ReadingOffset::new(at))
+        else {
             panic!("`_value` is declared");
         };
         println!(
@@ -1296,7 +1299,7 @@ void First::update() { _value = 1; }
         );
         assert_eq!(found.found.len(), 2, "the fixture is two classes' members");
 
-        let narrowed = super::narrowed_to_the_cursors_class(&view, at, found);
+        let narrowed = narrowed_to_the_cursors_class(&view, at, found);
         let names: Vec<String> = narrowed
             .found
             .iter()
@@ -1312,6 +1315,9 @@ void First::update() { _value = 1; }
 }
 #[cfg(test)]
 mod a_receiver_of_another_class {
+    use cpp_code_analysis::FileView;
+    use cpp_code_analysis::file;
+    use cpp_parser::MacroEnvironment;
     use std::path::PathBuf;
 
     use cpp_code_analysis::{
@@ -1363,8 +1369,7 @@ void Second::update() {
 
         let path = PathBuf::from("/p/use.cpp");
         let held = session.files().held(&path).expect("the file is held");
-        let view =
-            cpp_code_analysis::FileView::parse_with(held, &cpp_parser::MacroEnvironment::default());
+        let view = FileView::parse_with(held, &MacroEnvironment::default());
 
         // **From `First::update`**: its own use, the receiver-qualified one, and not `Second`'s.
         let at = USE_CPP
@@ -1373,7 +1378,7 @@ void Second::update() {
         let found = name_level_locations(
             &session,
             &view,
-            cpp_code_analysis::file::coordinates::ReadingOffset::new(at),
+            file::coordinates::ReadingOffset::new(at),
             true,
         );
         let lines: Vec<u32> = found
@@ -1395,10 +1400,8 @@ void Second::update() {
 /// The file's own scopes answer it (`definition_at`), and the declaration's scope chain says whether the binding lives
 /// inside a function. That is the per-occurrence question the scan cannot ask and the reason a file-level "declares a
 /// local" guard was wrong: the same file can hold a local `size` *and* a use of a file-scope `size`.
-fn resolves_to_a_function_local(view: &cpp_code_analysis::FileView, offset: usize) -> bool {
-    let Known::Yes(binding) =
-        cpp_code_analysis::sema::resolve::definition_at(&view.scopes, &view.root, offset)
-    else {
+fn resolves_to_a_function_local(view: &FileView, offset: usize) -> bool {
+    let Known::Yes(binding) = sema::resolve::definition_at(&view.scopes, &view.root, offset) else {
         return false;
     };
     view.scopes
@@ -1408,9 +1411,7 @@ fn resolves_to_a_function_local(view: &cpp_code_analysis::FileView, offset: usiz
             view.scopes.scope(id).is_some_and(|scope| {
                 matches!(
                     scope.kind,
-                    cpp_code_analysis::ScopeKind::Function
-                        | cpp_code_analysis::ScopeKind::Block
-                        | cpp_code_analysis::ScopeKind::Lambda
+                    ScopeKind::Function | ScopeKind::Block | ScopeKind::Lambda
                 )
             })
         })

@@ -15,6 +15,7 @@
 //! program that read it. What these tests pin is that a query made **from** that translation unit finds it: the
 //! name lookup has to ask for the reading of the asking program, not for the header's own.
 
+use cpp_code_analysis::include;
 use cpp_code_analysis::{
     CompilerConfig, Known, MemoryFiles, OpenDocuments, Session, SessionFiles, WatchFilter,
 };
@@ -36,7 +37,7 @@ fn session_of(files: &[(&str, &str)], args: &[&str]) -> Session<MemoryFiles> {
         include_paths: args
             .iter()
             .filter_map(|argument| argument.strip_prefix("-I"))
-            .map(cpp_code_analysis::include::config::IncludePath::user)
+            .map(include::config::IncludePath::user)
             .collect(),
         ..CompilerConfig::default()
     };

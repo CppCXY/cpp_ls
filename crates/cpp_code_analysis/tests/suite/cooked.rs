@@ -4,11 +4,33 @@
 //! not compiled, and the macro names — and about what a consumer can still ask afterwards. The shapes are
 //! deliberately the ones a real header is written in rather than the smallest input that would compile.
 
+use cpp_code_analysis::MacroTable;
+use cpp_code_analysis::Over;
+use cpp_code_analysis::RenderedCooked;
+use cpp_code_analysis::SummaryKey;
+use cpp_code_analysis::Token;
+use cpp_code_analysis::configuration_from_environment;
+use cpp_code_analysis::configuration_from_environment_with;
+use cpp_code_analysis::cook_with;
+use cpp_code_analysis::preprocess;
+use cpp_code_analysis::summarize;
 use cpp_code_analysis::{CookedStream, Origin, cook};
+use cpp_parser::CppParser;
+use cpp_parser::CppSyntaxKind;
+use cpp_parser::CppSyntaxTree;
+use cpp_parser::CppTokenKind;
+use cpp_parser::IncludedMacro;
+use cpp_parser::LexerConfig;
+use cpp_parser::MacroBody;
+use cpp_parser::MacroEnvironment;
+use cpp_parser::ParserConfig;
+use cpp_parser::SourceRange;
+use cpp_parser::lex;
+use cpp_parser::source_range;
 
 /// Cook a source string, without a tree.
 fn cooked(source: &str) -> CookedStream {
-    let (tokens, _) = cpp_parser::lex(source, &cpp_parser::LexerConfig::default());
+    let (tokens, _) = lex(source, &LexerConfig::default());
     cook(source, &tokens)
 }
 
@@ -34,16 +56,16 @@ fn text(source: &str) -> String {
 /// asserting a property nothing depends on. The stronger claim, **that the same tokens come out**, is what they
 /// make now: a token missing, doubled or merged fails this, and one written `3+2` instead of `3 + 2` does not.
 fn spelled(rendered: &str) -> Vec<String> {
-    let (tokens, _) = cpp_parser::lex(rendered, &cpp_parser::LexerConfig::default());
+    let (tokens, _) = lex(rendered, &LexerConfig::default());
     tokens
         .iter()
         .filter(|token| {
             !matches!(
                 token.kind,
-                cpp_parser::CppTokenKind::Whitespace
-                    | cpp_parser::CppTokenKind::Newline
-                    | cpp_parser::CppTokenKind::LineComment
-                    | cpp_parser::CppTokenKind::BlockComment
+                CppTokenKind::Whitespace
+                    | CppTokenKind::Newline
+                    | CppTokenKind::LineComment
+                    | CppTokenKind::BlockComment
             )
         })
         .map(|token| rendered[token.range.start_offset..token.range.end_offset()].to_string())
@@ -243,19 +265,19 @@ fn cooking_is_idempotent_on_its_own_output() {
 // ============================================================================
 
 /// A macro table built from a string of `#define`s — the "configuration" a level-1 cook starts with.
-fn defines(source: &str) -> cpp_code_analysis::MacroTable {
-    let mut table = cpp_code_analysis::MacroTable::new();
+fn defines(source: &str) -> MacroTable {
+    let mut table = MacroTable::new();
 
     for line in source.lines() {
         let Some(definition) = line.strip_prefix("#define ") else {
             continue;
         };
-        let (tokens, _) = cpp_parser::lex(definition, &cpp_parser::LexerConfig::default());
-        let range = cpp_parser::SourceRange::new(0, definition.len());
-        let tokens: Vec<cpp_code_analysis::Token> = tokens
+        let (tokens, _) = lex(definition, &LexerConfig::default());
+        let range = SourceRange::new(0, definition.len());
+        let tokens: Vec<Token> = tokens
             .iter()
             .map(|token| {
-                cpp_code_analysis::Token::new(
+                Token::new(
                     token.kind,
                     &definition[token.range.start_offset..token.range.end_offset()],
                     token.range,
@@ -263,9 +285,7 @@ fn defines(source: &str) -> cpp_code_analysis::MacroTable {
             })
             .collect();
 
-        if let Some(definition) =
-            cpp_code_analysis::preprocess::macros::parse_define(&tokens, range)
-        {
+        if let Some(definition) = preprocess::macros::parse_define(&tokens, range) {
             table.define(definition);
         }
     }
@@ -274,12 +294,12 @@ fn defines(source: &str) -> cpp_code_analysis::MacroTable {
 }
 
 /// Parse a cooked stream's rendering, the way the real tree will.
-fn parse_rendered(rendered: &cpp_code_analysis::RenderedCooked) -> cpp_parser::CppSyntaxTree {
-    cpp_parser::CppParser::parse(&rendered.text, cpp_parser::ParserConfig::default())
+fn parse_rendered(rendered: &RenderedCooked) -> CppSyntaxTree {
+    CppParser::parse(&rendered.text, ParserConfig::default())
 }
 
 /// How many tokens of a tree spell `word` — a query that needs no accessor and cannot be fooled by shape.
-fn count_of(tree: &cpp_parser::CppSyntaxTree, word: &str) -> usize {
+fn count_of(tree: &CppSyntaxTree, word: &str) -> usize {
     tree.get_red_root()
         .descendants_with_tokens()
         .filter_map(|element| element.into_token())
@@ -297,13 +317,13 @@ fn the_raw_reading_reads_every_branch_and_the_cooked_one_reads_the_compiled_bran
     let source =
         "struct S {\n#if FEATURE\n  int only_when_on;\n#else\n  int only_when_off;\n#endif\n};\n";
 
-    let raw = cpp_parser::CppParser::parse(source, cpp_parser::ParserConfig::default());
+    let raw = CppParser::parse(source, ParserConfig::default());
     assert_eq!(raw.get_errors(), [], "both branches are readable as text");
     assert_eq!(count_of(&raw, "only_when_on"), 1);
     assert_eq!(count_of(&raw, "only_when_off"), 1);
 
     // `FEATURE` is not defined, so C's rule applies and the `#else` branch is the compiled one.
-    let (tokens, _) = cpp_parser::lex(source, &cpp_parser::LexerConfig::default());
+    let (tokens, _) = lex(source, &LexerConfig::default());
     let cooked = cook(source, &tokens);
     let rendered = cooked.render();
     let tree = parse_rendered(&rendered);
@@ -317,8 +337,7 @@ fn the_raw_reading_reads_every_branch_and_the_cooked_one_reads_the_compiled_bran
     // and not as an empty body on purpose: `#if FEATURE` after a replacement that leaves nothing is an
     // expression with no expression in it, which C does not define — GCC rejects it, we treat it as
     // not-taken, and neither is a fact about *this* file.
-    let cooked =
-        cpp_code_analysis::cook_with(source, tokens.as_slice(), &defines("#define FEATURE 1\n"));
+    let cooked = cook_with(source, tokens.as_slice(), &defines("#define FEATURE 1\n"));
     let tree = parse_rendered(&cooked.render());
     assert_eq!(count_of(&tree, "only_when_on"), 1);
     assert_eq!(count_of(&tree, "only_when_off"), 0);
@@ -347,11 +366,10 @@ fn the_annotation_families_read_the_same_way_cooked_as_they_do_raw() {
     ];
 
     for (source, configuration) in cases {
-        let raw = cpp_parser::CppParser::parse(source, cpp_parser::ParserConfig::default());
+        let raw = CppParser::parse(source, ParserConfig::default());
 
-        let (tokens, _) = cpp_parser::lex(source, &cpp_parser::LexerConfig::default());
-        let cooked =
-            cpp_code_analysis::cook_with(source, tokens.as_slice(), &defines(configuration));
+        let (tokens, _) = lex(source, &LexerConfig::default());
+        let cooked = cook_with(source, tokens.as_slice(), &defines(configuration));
         let rendered = cooked.render();
         let tree = parse_rendered(&rendered);
 
@@ -373,7 +391,7 @@ fn a_pragma_stays_in_the_stream_the_way_the_compiler_keeps_it() {
     // **every one of the four remaining differences was a `#`** (`sal.h:13`, `sal.h:707`, `sal.h:1471`,
     // `concurrencysal.h:18`). With the `#` kept as well, that file matches exactly: 42 and 42, no differences.
     let source = "#pragma once\n#pragma pack(push, 1)\n#pragma region Name\nint x;\n#pragma endregion Name\n";
-    let (tokens, _) = cpp_parser::lex(source, &cpp_parser::LexerConfig::default());
+    let (tokens, _) = lex(source, &LexerConfig::default());
     let cooked = cook(source, &tokens);
 
     // The `#`, the word `pragma`, and the arguments — nothing else, and nothing missing.
@@ -395,7 +413,7 @@ fn a_pragma_stays_in_the_stream_the_way_the_compiler_keeps_it() {
     // And a pragma in a **region nobody compiles** is not in the stream, because it is not in the program — the same
     // rule every other directive follows.
     let source = "#if 0\n#pragma pack(1)\n#endif\nint y;\n";
-    let (tokens, _) = cpp_parser::lex(source, &cpp_parser::LexerConfig::default());
+    let (tokens, _) = lex(source, &LexerConfig::default());
     let cooked = cook(source, &tokens);
     assert_eq!(
         cooked.spellings(),
@@ -421,7 +439,7 @@ int during = WIDTH;
 #pragma pop_macro(\"WIDTH\")
 int after = WIDTH;
 ";
-    let (tokens, _) = cpp_parser::lex(source, &cpp_parser::LexerConfig::default());
+    let (tokens, _) = lex(source, &LexerConfig::default());
     let cooked = cook(source, &tokens);
 
     // `WIDTH` is gone between the two pragmas and back afterwards, and neither pragma is in the stream.
@@ -434,7 +452,7 @@ int after = WIDTH;
     // A name that was **not defined** when pushed comes back undefined, which is a different thing from coming back
     // empty: `#ifdef` can tell the two apart.
     let source = "#pragma push_macro(\"GONE\")\n#define GONE 1\n#pragma pop_macro(\"GONE\")\n#ifdef GONE\nint defined;\n#else\nint not_defined;\n#endif\n";
-    let (tokens, _) = cpp_parser::lex(source, &cpp_parser::LexerConfig::default());
+    let (tokens, _) = lex(source, &LexerConfig::default());
     assert_eq!(
         cook(source, &tokens).spellings(),
         "int not_defined ;",
@@ -443,7 +461,7 @@ int after = WIDTH;
 
     // The pragmas that are **not** these two are still printed, with their arguments expanded.
     let source = "#define P 8\n#pragma pack(push, P)\nint x;\n";
-    let (tokens, _) = cpp_parser::lex(source, &cpp_parser::LexerConfig::default());
+    let (tokens, _) = lex(source, &LexerConfig::default());
     assert_eq!(
         cook(source, &tokens).spellings(),
         "# pragma pack ( push , 8 ) int x ;",
@@ -456,8 +474,8 @@ fn an_empty_body_leaves_nothing_behind_and_the_declaration_still_reads() {
     // `_NODISCARD` is the case that needed a shape rule on the raw side: an empty-bodied macro read as a type
     // name. Cooked, it is simply not there — and nothing downstream has to know it ever was.
     let source = "_NODISCARD int f(void);\n";
-    let (tokens, _) = cpp_parser::lex(source, &cpp_parser::LexerConfig::default());
-    let cooked = cpp_code_analysis::cook_with(source, &tokens, &defines("#define _NODISCARD\n"));
+    let (tokens, _) = lex(source, &LexerConfig::default());
+    let cooked = cook_with(source, &tokens, &defines("#define _NODISCARD\n"));
 
     assert_eq!(cooked.spellings(), "int f ( void ) ;");
     assert_eq!(parse_rendered(&cooked.render()).get_errors(), []);
@@ -466,7 +484,7 @@ fn an_empty_body_leaves_nothing_behind_and_the_declaration_still_reads() {
 #[test]
 fn a_token_out_of_a_body_maps_back_to_the_define() {
     let source = "#define API __declspec(dllexport)\nAPI int f(void);\n";
-    let (tokens, _) = cpp_parser::lex(source, &cpp_parser::LexerConfig::default());
+    let (tokens, _) = lex(source, &LexerConfig::default());
     let rendered = cook(source, &tokens).render();
 
     // `__declspec` in the rendering came out of the `#define` on line 1, so that is where a consumer must send
@@ -500,7 +518,7 @@ fn a_pasted_token_maps_to_the_call_site() {
     // `xy` exists nowhere in the file, so no range spells it. The expander records the call site for exactly
     // this reason, and the map reports that.
     let source = "#define P(a, b) a##b\nint xy = P(x, y);\n";
-    let (tokens, _) = cpp_parser::lex(source, &cpp_parser::LexerConfig::default());
+    let (tokens, _) = lex(source, &LexerConfig::default());
     let rendered = cook(source, &tokens).render();
 
     let offset = rendered.text.rfind("xy").expect("the pasted token");
@@ -515,19 +533,17 @@ fn a_pasted_token_maps_to_the_call_site() {
 #[test]
 fn a_node_maps_to_the_span_its_tokens_cover() {
     let source = "#define U unsigned\nU int a;\nU int b;\n";
-    let (tokens, _) = cpp_parser::lex(source, &cpp_parser::LexerConfig::default());
+    let (tokens, _) = lex(source, &LexerConfig::default());
     let rendered = cook(source, &tokens).render();
     let tree = parse_rendered(&rendered);
 
     let declaration = tree
         .get_red_root()
         .descendants()
-        .find(|node| {
-            cpp_parser::CppSyntaxKind::from(node.kind()) == cpp_parser::CppSyntaxKind::Declaration
-        })
+        .find(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::Declaration)
         .expect("a declaration is in the rendered tree");
 
-    let range = cpp_parser::source_range(declaration.text_range());
+    let range = source_range(declaration.text_range());
     let written = rendered
         .written_span(range)
         .expect("it came from somewhere");
@@ -543,18 +559,10 @@ fn a_node_maps_to_the_span_its_tokens_cover() {
 // ============================================================================
 
 /// An environment built by hand: `(name, function_like, body)` as an included header would supply it.
-fn environment(entries: &[(&str, bool, &str)]) -> cpp_parser::MacroEnvironment {
-    cpp_parser::MacroEnvironment::from_included_macros(entries.iter().map(
-        |(name, function_like, body)| {
-            cpp_parser::IncludedMacro::defined_with_body(
-                0,
-                name,
-                *function_like,
-                cpp_parser::MacroBody::Unknown,
-                Some(body),
-            )
-        },
-    ))
+fn environment(entries: &[(&str, bool, &str)]) -> MacroEnvironment {
+    MacroEnvironment::from_included_macros(entries.iter().map(|(name, function_like, body)| {
+        IncludedMacro::defined_with_body(0, name, *function_like, MacroBody::Unknown, Some(body))
+    }))
 }
 
 #[test]
@@ -562,8 +570,8 @@ fn a_macro_from_an_included_header_is_expanded_by_the_cooked_stream() {
     // What level 2 buys: `_STD_BEGIN` is `namespace std {` in `yvals_core.h`, so the class below is inside
     // `std` — a fact that is nowhere in this file. Cooked, it is simply there.
     let source = "_STD_BEGIN\nclass W { int a; };\n_STD_END\n";
-    let (tokens, _) = cpp_parser::lex(source, &cpp_parser::LexerConfig::default());
-    let configuration = cpp_code_analysis::configuration_from_environment(&environment(&[
+    let (tokens, _) = lex(source, &LexerConfig::default());
+    let configuration = configuration_from_environment(&environment(&[
         ("_STD_BEGIN", false, "namespace std {"),
         ("_STD_END", false, "}"),
     ]));
@@ -572,7 +580,7 @@ fn a_macro_from_an_included_header_is_expanded_by_the_cooked_stream() {
     assert_eq!(configuration.without_a_body, 0);
     assert_eq!(configuration.unreadable, 0);
 
-    let rendered = cpp_code_analysis::cook_with(source, &tokens, &configuration.table).render();
+    let rendered = cook_with(source, &tokens, &configuration.table).render();
     assert!(
         spelled(&rendered.text).starts_with(&[
             "namespace".to_string(),
@@ -590,7 +598,7 @@ fn a_function_like_definition_without_its_parameters_is_counted_and_not_guessed(
     // Substitution is by parameter name, and the evidence the index keeps does not carry the parameter list.
     // Expanding `_Success_` anyway would leave `x` standing where the argument belongs — a wrong tree rather
     // than a missing one — so it is counted and left alone. That count is the size of the gap.
-    let configuration = cpp_code_analysis::configuration_from_environment(&environment(&[
+    let configuration = configuration_from_environment(&environment(&[
         ("_Success_", true, "((void)0)"),
         ("_In_", false, ""),
     ]));
@@ -605,16 +613,14 @@ fn a_function_like_definition_without_its_parameters_is_counted_and_not_guessed(
 
 #[test]
 fn a_definition_with_no_body_stored_is_counted_separately() {
-    let environment = cpp_parser::MacroEnvironment::from_included_macros([
-        cpp_parser::IncludedMacro::defined_with_body(
-            0,
-            "NO_BODY",
-            false,
-            cpp_parser::MacroBody::Unknown,
-            None,
-        ),
-    ]);
-    let configuration = cpp_code_analysis::configuration_from_environment(&environment);
+    let environment = MacroEnvironment::from_included_macros([IncludedMacro::defined_with_body(
+        0,
+        "NO_BODY",
+        false,
+        MacroBody::Unknown,
+        None,
+    )]);
+    let configuration = configuration_from_environment(&environment);
 
     assert_eq!(configuration.without_a_body, 1);
     assert!(configuration.table.defined_names().is_empty());
@@ -626,26 +632,25 @@ fn an_object_like_body_in_force_is_used_by_default_and_can_be_turned_off() {
     // region), so a body there is unusable only because nobody said whether the macro takes parameters. A caller
     // that knows — the index does, from `MacroFact::function_like` — can hand it over as object-like, and then
     // the declaration reads.
-    let environment =
-        cpp_parser::MacroEnvironment::from_included_macros([]).with_bodies_in_force([
-            (
-                Box::from("_ACRTIMP"),
-                Some(false),
-                Box::from("__declspec(dllimport)"),
-            ),
-            (Box::from("_Success_"), Some(true), Box::from("((void)0)")),
-            (Box::from("_Unknown_"), None, Box::from("int")),
-        ]);
+    let environment = MacroEnvironment::from_included_macros([]).with_bodies_in_force([
+        (
+            Box::from("_ACRTIMP"),
+            Some(false),
+            Box::from("__declspec(dllimport)"),
+        ),
+        (Box::from("_Success_"), Some(true), Box::from("((void)0)")),
+        (Box::from("_Unknown_"), None, Box::from("int")),
+    ]);
 
     let source = "_ACRTIMP int f(void);\n";
-    let (tokens, _) = cpp_parser::lex(source, &cpp_parser::LexerConfig::default());
+    let (tokens, _) = lex(source, &LexerConfig::default());
 
     // **By default the object-like one is used** — the switch is level 2, and the measurement that made it the
     // default is on [`configuration_from_environment_with`]. The function-like one and the unclassified one are
     // not: the count says how many were left behind.
-    let default = cpp_code_analysis::configuration_from_environment(&environment);
+    let default = configuration_from_environment(&environment);
     assert_eq!(default.in_force_without_a_parameter_list, 2);
-    let rendered = cpp_code_analysis::cook_with(source, &tokens, &default.table).render();
+    let rendered = cook_with(source, &tokens, &default.table).render();
     assert!(
         spelled(&rendered.text).starts_with(&[
             "__declspec".to_string(),
@@ -661,9 +666,9 @@ fn an_object_like_body_in_force_is_used_by_default_and_can_be_turned_off() {
 
     // …and the conservative reading — "a body is not a definition", so nothing from that channel is used — is
     // asked for explicitly.
-    let conservative = cpp_code_analysis::configuration_from_environment_with(&environment, false);
+    let conservative = configuration_from_environment_with(&environment, false);
     assert_eq!(conservative.in_force_without_a_parameter_list, 3);
-    let rendered = cpp_code_analysis::cook_with(source, &tokens, &conservative.table).render();
+    let rendered = cook_with(source, &tokens, &conservative.table).render();
     assert!(rendered.text.starts_with("_ACRTIMP"), "{:?}", rendered.text);
 }
 
@@ -683,11 +688,11 @@ fn a_cook_over_two_layers_answers_like_the_two_merged() {
     merged.extend_from(&environment);
 
     let source = "MY_API + ONLY_IN_THE_SEED + LATE(1)\n";
-    let (tokens, _) = cpp_parser::lex(source, &cpp_parser::LexerConfig::default());
+    let (tokens, _) = lex(source, &LexerConfig::default());
 
-    let layered = cpp_code_analysis::Over::new(&environment, &seed);
-    let from_layers = cpp_code_analysis::cook_with(source, &tokens, &layered).render();
-    let from_the_merge = cpp_code_analysis::cook_with(source, &tokens, &merged).render();
+    let layered = Over::new(&environment, &seed);
+    let from_layers = cook_with(source, &tokens, &layered).render();
+    let from_the_merge = cook_with(source, &tokens, &merged).render();
 
     assert_eq!(from_layers.text, from_the_merge.text);
     assert_eq!(
@@ -706,10 +711,10 @@ fn a_cook_over_two_layers_answers_like_the_two_merged() {
 #[test]
 fn a_fact_that_cannot_be_placed_is_dropped_and_counted() {
     let source = "int declared_here;\n";
-    let mut summary = cpp_code_analysis::summarize(
+    let mut summary = summarize(
         std::path::Path::new("/p/a.h"),
         source,
-        cpp_code_analysis::SummaryKey::new(0, 0),
+        SummaryKey::new(0, 0),
     );
     assert_eq!(
         summary.declarations.len(),
@@ -719,7 +724,7 @@ fn a_fact_that_cannot_be_placed_is_dropped_and_counted() {
 
     // A rendering with **no tokens at all**: every range in the summary is unplaceable, which is what a rendering
     // whose stream is empty looks like from the map's side.
-    let empty = cpp_code_analysis::RenderedCooked::default();
+    let empty = RenderedCooked::default();
     let report = summary.map_into_the_file(&empty);
 
     assert!(
@@ -742,8 +747,8 @@ fn a_live_error_and_warning_are_reported_as_what_the_file_said() {
     // Only the **live** ones. A message in a branch nobody compiles is not said by the compilation, and reporting it
     // would be reporting the answer to a condition that came out the other way.
     let source = "#define FLAG 1\n#if FLAG\n#error IT_FIRED\n#endif\n#if 0\n#error IN_A_DEAD_BRANCH\n#endif\n#warning A_WORD\nint x;\n";
-    let (tokens, _) = cpp_parser::lex(source, &cpp_parser::LexerConfig::default());
-    let cooked = cpp_code_analysis::cook_with(source, &tokens, &defines(""));
+    let (tokens, _) = lex(source, &LexerConfig::default());
+    let cooked = cook_with(source, &tokens, &defines(""));
 
     let said: Vec<String> = cooked
         .messages

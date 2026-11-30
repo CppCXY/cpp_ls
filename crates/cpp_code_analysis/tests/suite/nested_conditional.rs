@@ -26,6 +26,9 @@
 //! (in `src/effect.rs`) is the broader comparison that found it, and the three names it disagrees on are all this.
 //!
 
+use cpp_code_analysis::FileSummary;
+use cpp_code_analysis::WalkCache;
+use cpp_code_analysis::include;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -39,7 +42,7 @@ fn unit_of(files: &[(&str, &str)], root: &str) -> TranslationUnit {
     }
     let config = CompilerConfig::default().with_include_path(PathBuf::from("/p"));
     let indexer = FileIndexer::new(&provider, &config);
-    let mut summaries: HashMap<PathBuf, cpp_code_analysis::FileSummary> = HashMap::new();
+    let mut summaries: HashMap<PathBuf, FileSummary> = HashMap::new();
     let mut texts: HashMap<PathBuf, String> = HashMap::new();
     for (path, text) in files {
         let path = PathBuf::from(*path);
@@ -56,10 +59,10 @@ fn unit_of(files: &[(&str, &str)], root: &str) -> TranslationUnit {
                 .get(wanted)
                 .map(|summary| (summary, texts.get(wanted).map(String::as_str).unwrap_or("")))
         },
-        &cpp_code_analysis::include::graph::Marked::default(),
+        &include::graph::Marked::default(),
         &mut MacroDefinitions::default(),
         false,
-        &cpp_code_analysis::WalkCache::new(),
+        &WalkCache::new(),
     )
 }
 

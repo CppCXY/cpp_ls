@@ -6,6 +6,13 @@
 //! once, the other every time — and a graph that treated them alike would hide the duplicate definitions
 //! that guards exist to prevent.
 
+use cpp_code_analysis::CommandLineMacro;
+use cpp_code_analysis::Edge;
+use cpp_code_analysis::FileEntry;
+use cpp_code_analysis::FileGraph;
+use cpp_code_analysis::MAX_INCLUDE_DEPTH;
+use cpp_code_analysis::guards;
+use cpp_code_analysis::parse_compile_commands;
 use cpp_code_analysis::{
     CompilerConfig, FileProvider, MemoryFiles, PathInterner, SkipReason, Visit, walk,
 };
@@ -29,7 +36,7 @@ fn project() -> MemoryFiles {
 }
 
 /// Walk `src/main.cpp`, returning the graph and the interner so a test can ask about files by path.
-fn walk_project(files: &MemoryFiles) -> (cpp_code_analysis::FileGraph, PathInterner) {
+fn walk_project(files: &MemoryFiles) -> (FileGraph, PathInterner) {
     let source = files
         .read(Path::new("src/main.cpp"))
         .expect("the root exists");
@@ -49,7 +56,7 @@ fn walk_project(files: &MemoryFiles) -> (cpp_code_analysis::FileGraph, PathInter
 }
 
 /// Walk a project from a named root, with no compiler configuration.
-fn walk_from(files: &MemoryFiles, root: &str) -> (cpp_code_analysis::FileGraph, PathInterner) {
+fn walk_from(files: &MemoryFiles, root: &str) -> (FileGraph, PathInterner) {
     let source = files.read(Path::new(root)).expect("the root exists");
     let tree = CppParser::parse(&source, ParserConfig::default());
 
@@ -67,7 +74,7 @@ fn walk_from(files: &MemoryFiles, root: &str) -> (cpp_code_analysis::FileGraph, 
 }
 
 /// Analyse one file and nothing it includes.
-fn file_only(files: &MemoryFiles, root: &str) -> (cpp_code_analysis::FileGraph, PathInterner) {
+fn file_only(files: &MemoryFiles, root: &str) -> (FileGraph, PathInterner) {
     let source = files.read(Path::new(root)).expect("the root exists");
     let tree = CppParser::parse(&source, ParserConfig::default());
 
@@ -85,10 +92,7 @@ fn file_only(files: &MemoryFiles, root: &str) -> (cpp_code_analysis::FileGraph, 
 }
 
 /// The files a walk read, as paths, so a failure says which files rather than which numbers.
-fn analysed_as_paths<'a>(
-    graph: &'a cpp_code_analysis::FileGraph,
-    interner: &'a PathInterner,
-) -> Vec<&'a Path> {
+fn analysed_as_paths<'a>(graph: &'a FileGraph, interner: &'a PathInterner) -> Vec<&'a Path> {
     graph
         .analysed
         .iter()
@@ -97,10 +101,7 @@ fn analysed_as_paths<'a>(
 }
 
 /// The graph as `(from, to, visit)` triples with paths instead of ids, so a failure is readable.
-fn edges_as_paths(
-    graph: &cpp_code_analysis::FileGraph,
-    interner: &PathInterner,
-) -> Vec<(String, String, Visit)> {
+fn edges_as_paths(graph: &FileGraph, interner: &PathInterner) -> Vec<(String, String, Visit)> {
     let name = |file| {
         interner
             .path(file)
@@ -161,7 +162,7 @@ fn a_guarded_header_is_skipped_the_second_time() {
     let files = project();
     let (graph, _) = walk_project(&files);
 
-    let skipped: Vec<&cpp_code_analysis::Edge> = graph
+    let skipped: Vec<&Edge> = graph
         .edges
         .iter()
         .filter(|edge| matches!(edge.visit, Visit::Skipped(_)))
@@ -359,10 +360,7 @@ fn a_files_guard_and_defines_are_recorded() {
     let guarded = interner.get(Path::new("src/guarded.h")).expect("guarded.h");
     let entry = graph.entry(guarded).expect("an entry");
 
-    assert_eq!(
-        entry.guard,
-        cpp_code_analysis::guards::Guard::Macro("GUARDED_H".into())
-    );
+    assert_eq!(entry.guard, guards::Guard::Macro("GUARDED_H".into()));
     assert_eq!(
         entry.defines,
         vec!["GUARDED_H".into()],
@@ -712,8 +710,7 @@ fn a_command_line_define_is_in_force_from_the_start() {
 
     let source = files.read(Path::new("main.cpp")).expect("main.cpp");
     let tree = CppParser::parse(&source, ParserConfig::default());
-    let config = CompilerConfig::new()
-        .with_define(cpp_code_analysis::CommandLineMacro::defined("FROM_CMDLINE"));
+    let config = CompilerConfig::new().with_define(CommandLineMacro::defined("FROM_CMDLINE"));
 
     let mut interner = PathInterner::new(false);
     let graph = walk(
@@ -1053,9 +1050,7 @@ fn a_complete_walk_and_a_file_only_walk_agree_about_the_file_itself() {
         .find(|entry| entry.path == Path::new("only.h"))
         .expect("an entry");
 
-    let defines = |entry: &cpp_code_analysis::FileEntry, name: &str| {
-        entry.defines.iter().any(|n| &**n == name)
-    };
+    let defines = |entry: &FileEntry, name: &str| entry.defines.iter().any(|n| &**n == name);
 
     assert!(
         defines(full_entry, "OWN") && defines(partial_entry, "OWN"),
@@ -1115,7 +1110,7 @@ fn a_configured_project_answers_what_a_header_change_affects() {
             "command": "c++ -Iinclude -Isrc -DPROJECT=1 -std=c++20 -c /proj/src/two.cpp"
         }
     ]"#;
-    let commands = cpp_code_analysis::parse_compile_commands(database);
+    let commands = parse_compile_commands(database);
     assert_eq!(commands.len(), 2, "both entries parsed");
 
     let files = MemoryFiles::new()
@@ -1383,7 +1378,7 @@ fn the_walk_never_panics() {
 #[test]
 fn a_chain_deeper_than_the_limit_stops() {
     let mut files = MemoryFiles::new().with_file("h0.h", "#include \"h1.h\"\n");
-    for depth in 1..cpp_code_analysis::MAX_INCLUDE_DEPTH + 5 {
+    for depth in 1..MAX_INCLUDE_DEPTH + 5 {
         files.insert(
             format!("h{depth}.h"),
             format!("#include \"h{}.h\"\n", depth + 1),
@@ -1403,7 +1398,7 @@ fn a_chain_deeper_than_the_limit_stops() {
     );
 
     assert!(
-        graph.analysed.len() <= cpp_code_analysis::MAX_INCLUDE_DEPTH + 2,
+        graph.analysed.len() <= MAX_INCLUDE_DEPTH + 2,
         "the walk stopped: {} files",
         graph.analysed.len()
     );

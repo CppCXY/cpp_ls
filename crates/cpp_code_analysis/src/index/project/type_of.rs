@@ -18,6 +18,8 @@ use crate::completion;
 use crate::file;
 use crate::sema;
 use crate::symbol;
+use cpp_parser::CppSyntaxNode;
+use cpp_parser::CppTokenKind;
 use smol_str::SmolStr;
 
 /// How deep the type question may ask itself before it gives up.
@@ -56,7 +58,7 @@ pub(crate) const MAX_TYPE_ANSWERS: usize = 8192;
 ///
 /// The range is part of it on purpose: the same spelling at two places is two questions (`Widget` inside a class and
 /// outside one), and a `T` in a template is a parameter where a `T` at file scope is a class.
-pub(crate) fn the_type_key(path: &Path, expression: &cpp_parser::CppSyntaxNode) -> u64 {
+pub(crate) fn the_type_key(path: &Path, expression: &CppSyntaxNode) -> u64 {
     let range = expression.text_range();
     let mut bytes: Vec<u8> = Vec::with_capacity(96);
     bytes.extend_from_slice(normalize_path(path, cfg!(windows)).as_bytes());
@@ -78,7 +80,7 @@ pub(crate) fn the_type_key(path: &Path, expression: &cpp_parser::CppSyntaxNode) 
 /// A placement list comes first and parses as an `ArgumentList` rather than a `TypeId`, so taking the first
 /// `TypeId` child skips it without a rule about parentheses. `None` for a `new` with no type, which is a parse
 /// error rather than an allocation.
-pub(crate) fn new_expression_allocates(expression: &cpp_parser::CppSyntaxNode) -> Option<String> {
+pub(crate) fn new_expression_allocates(expression: &CppSyntaxNode) -> Option<String> {
     let allocated = expression
         .children()
         .find(|child| CppSyntaxKind::from(child.kind()) == CppSyntaxKind::TypeId)?;
@@ -126,9 +128,9 @@ pub(crate) fn type_of_expression(
     index: &ProjectIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
-    expression: &cpp_parser::CppSyntaxNode,
+    expression: &CppSyntaxNode,
     depth: usize,
 ) -> Known<(Type, PathBuf)> {
     // **One memo per entry point**, which is the smallest scope that already removes the duplication: the questions
@@ -227,9 +229,9 @@ pub(crate) fn type_of_expression_memoed(
     index: &ProjectIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
-    expression: &cpp_parser::CppSyntaxNode,
+    expression: &CppSyntaxNode,
     depth: usize,
 ) -> Known<(Type, PathBuf)> {
     let range = expression.text_range();
@@ -291,9 +293,9 @@ pub(crate) fn type_of_expression_inner(
     index: &ProjectIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
-    expression: &cpp_parser::CppSyntaxNode,
+    expression: &CppSyntaxNode,
     depth: usize,
 ) -> Known<(Type, PathBuf)> {
     let text = expression.text().to_string();
@@ -395,48 +397,36 @@ pub(crate) fn type_of_expression_inner(
     if let Some((kind, written_as)) = expression
         .children_with_tokens()
         .filter_map(|element| element.into_token())
-        .map(|token| {
-            (
-                cpp_parser::CppTokenKind::from(token.kind()),
-                token.text().to_string(),
-            )
-        })
-        .find(|(kind, _)| {
-            !matches!(
-                kind,
-                cpp_parser::CppTokenKind::Whitespace | cpp_parser::CppTokenKind::Newline
-            )
-        })
+        .map(|token| (CppTokenKind::from(token.kind()), token.text().to_string()))
+        .find(|(kind, _)| !matches!(kind, CppTokenKind::Whitespace | CppTokenKind::Newline))
     {
         let literal = match kind {
             // **The literal's own spelling is the type** — `1u` is `unsigned int`, `1.0f` is `float`, `L'x'` is
             // `wchar_t` — and one function reads it for every site that asks (`docs/worklog.md` P1-4).
-            cpp_parser::CppTokenKind::IntegerLiteral
-            | cpp_parser::CppTokenKind::FloatingLiteral
-            | cpp_parser::CppTokenKind::CharLiteral => sema::literal::a_literal_type(&written_as),
-            cpp_parser::CppTokenKind::BoolLiteral
-            | cpp_parser::CppTokenKind::TrueKeyword
-            | cpp_parser::CppTokenKind::FalseKeyword => Some("bool"),
+            CppTokenKind::IntegerLiteral
+            | CppTokenKind::FloatingLiteral
+            | CppTokenKind::CharLiteral => sema::literal::a_literal_type(&written_as),
+            CppTokenKind::BoolLiteral | CppTokenKind::TrueKeyword | CppTokenKind::FalseKeyword => {
+                Some("bool")
+            }
             // **A string literal's element type is its encoding prefix**, which is the one part of a literal's type
             // the text carries: `L"…"` is `const wchar_t*`, `u8"…"` is `const char*`, and the plain form is too.
             // Answering `const char*` for every literal made `std::format(L"x {}", 1)` deduce `string` — the width
             // rule that picks between `format_string` and `wformat_string` was reading the wrong half.
             // **The encoding prefix is the element type** — `L"…"` is `const wchar_t*`, `u8"…"` is `const char8_t*` —
             // and one function reads every literal's spelling (`docs/worklog.md` P1-4).
-            cpp_parser::CppTokenKind::StringLiteral => sema::literal::a_literal_type(&written_as),
-            cpp_parser::CppTokenKind::NullptrLiteral | cpp_parser::CppTokenKind::NullptrKeyword => {
-                Some("nullptr_t")
-            }
+            CppTokenKind::StringLiteral => sema::literal::a_literal_type(&written_as),
+            CppTokenKind::NullptrLiteral | CppTokenKind::NullptrKeyword => Some("nullptr_t"),
             // **A user-defined literal's type is its operator's return type.** `"numbers"sv` is
             // `operator""sv("numbers", 1)`, whose declaration is where the type is written — a lookup, and one the index
             // answers by name. Measured on `test_cpp`'s `strings.cpp`: `"numbers"sv.size()` had no type at all, so the
             // hover on `size` said the type of `"numbers"sv` was not known and go-to-definition reached nothing.
-            cpp_parser::CppTokenKind::UserDefinedLiteral => None,
+            CppTokenKind::UserDefinedLiteral => None,
             _ => None,
         };
         // **The one literal kind whose spelling is not its type.** Handled before the arm above so that the
         // `Some("int")`-style answers stay one match, and because this is the only case that needs the index.
-        if kind == cpp_parser::CppTokenKind::UserDefinedLiteral {
+        if kind == CppTokenKind::UserDefinedLiteral {
             // **An unknown answer says what is unknown**: the literal, with its suffix, rather than the whole
             // expression, because the suffix is the part that did not resolve.
             let a_user_defined_literal_is =
@@ -751,7 +741,7 @@ pub(crate) fn type_of_expression_inner(
     // usual arithmetic conversions, the same rule a fold uses. Measured: `auto widened = true ? 1 : 2.0;` answered
     // *"the type of `true ? 1 : 2.0` is not known here"*.
     if CppSyntaxKind::from(expression.kind()) == CppSyntaxKind::TernaryExpr {
-        let branches: Vec<cpp_parser::CppSyntaxNode> = expression.children().collect();
+        let branches: Vec<CppSyntaxNode> = expression.children().collect();
         if let (Some(one), Some(other)) = (branches.get(1), branches.get(2)) {
             let one_type = type_of_expression_memoed(
                 memo,
@@ -1141,7 +1131,7 @@ pub(crate) fn type_of_expression_inner(
     // Measured: this is `_Val ? *_VbFirst : ~*_VbFirst`, seven `auto` declarations in MSVC's `<vector>`. Both arms
     // are the `_Vb_reference` the bit iterator's operators return, so they agree, and the answer is that type.
     if CppSyntaxKind::from(expression.kind()) == CppSyntaxKind::TernaryExpr {
-        let arms: Vec<cpp_parser::CppSyntaxNode> = expression.children().collect();
+        let arms: Vec<CppSyntaxNode> = expression.children().collect();
         // Three nodes — the condition, the `?` arm and the `:` arm — with the two punctuation tokens between them.
         let (Some(then_arm), Some(else_arm)) = (arms.get(1), arms.get(2)) else {
             return Known::Unknown(UnknownReason::UnknownType(Box::from(written)));
@@ -1688,8 +1678,8 @@ pub(crate) fn declared_class(
 /// The node is left op right, so the operator is the one token between the two expression children — found by
 /// position rather than by spelling, because >> is one token here and > > would be two other readings.
 pub(crate) fn binary_operands_of(
-    node: &cpp_parser::CppSyntaxNode,
-) -> Option<(String, cpp_parser::CppSyntaxNode, cpp_parser::CppSyntaxNode)> {
+    node: &CppSyntaxNode,
+) -> Option<(String, CppSyntaxNode, CppSyntaxNode)> {
     if CppSyntaxKind::from(node.kind()) != CppSyntaxKind::BinaryExpr {
         return None;
     }
@@ -1702,8 +1692,8 @@ pub(crate) fn binary_operands_of(
         if let Some(token) = element.as_token() {
             if operator.is_none()
                 && !matches!(
-                    cpp_parser::CppTokenKind::from(token.kind()),
-                    cpp_parser::CppTokenKind::Whitespace | cpp_parser::CppTokenKind::Newline
+                    CppTokenKind::from(token.kind()),
+                    CppTokenKind::Whitespace | CppTokenKind::Newline
                 )
             {
                 operator = Some(token.text().to_string());
@@ -1753,10 +1743,10 @@ fn the_view_a_pipeline_names(
     index: &ProjectIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
-    left: &cpp_parser::CppSyntaxNode,
-    right: &cpp_parser::CppSyntaxNode,
+    left: &CppSyntaxNode,
+    right: &CppSyntaxNode,
     depth: usize,
 ) -> Option<(Type, PathBuf)> {
     let (view, carries_the_callable, callable) = the_adaptor_a_use_names(right)?;
@@ -1819,14 +1809,12 @@ fn the_view_a_pipeline_names(
 /// **lambda written at the call** — a lambda has no name, so it is described by where it is
 /// (`(lambda at a.cpp:12:34)`), which is the one spelling that designates it; a named function's type is a function
 /// reference, which is a second deduction this rule does not do.
-fn the_adaptor_a_use_names(
-    right: &cpp_parser::CppSyntaxNode,
-) -> Option<(&'static str, bool, Option<Type>)> {
+fn the_adaptor_a_use_names(right: &CppSyntaxNode) -> Option<(&'static str, bool, Option<Type>)> {
     let kind = CppSyntaxKind::from(right.kind());
     // `std::views::take(2)` — a call whose callee names the adaptor, and whose arguments are the adaptor's own.
     let (callee, arguments) = match kind {
         CppSyntaxKind::CallExpr => {
-            let mut arguments: Vec<cpp_parser::CppSyntaxNode> = Vec::new();
+            let mut arguments: Vec<CppSyntaxNode> = Vec::new();
             let mut callee = None;
             for child in right.children() {
                 match callee {
@@ -1883,7 +1871,7 @@ fn the_adaptor_a_use_names(
 /// served the fallback: `inspect inlay` alone printed `(lambda at a.cpp:7:17)`, and the same command with `--index`
 /// printed `(lambda)`. A type that changes with the order of the questions is not a type; `(lambda)` is the same
 /// answer from every caller.
-fn a_lambdas_spelling(node: &cpp_parser::CppSyntaxNode) -> Option<Type> {
+fn a_lambdas_spelling(node: &CppSyntaxNode) -> Option<Type> {
     if CppSyntaxKind::from(node.kind()) != CppSyntaxKind::LambdaExpr {
         return None;
     }
@@ -1910,7 +1898,7 @@ pub(crate) fn operator_returns_of(
     index: &ProjectIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
     class_type: &Type,
     operator: &str,
@@ -1935,7 +1923,7 @@ pub(crate) fn operator_returns_of_with_arguments(
     index: &ProjectIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
     class_type: &Type,
     operator: &str,
@@ -2351,7 +2339,7 @@ fn the_members_return(
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     index: &ProjectIndex,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
     fact: &DeclFact,
     member_file: &Path,
@@ -2410,7 +2398,7 @@ fn a_member_with_that_arity(
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     index: &ProjectIndex,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
     class_file: Option<&Path>,
     class_spelling: &str,
@@ -2573,18 +2561,14 @@ fn deduced_returns_of_the_member(
 /// because the keyword was in `is_expression_keyword` and no rule consumed it. The operand is the node after the
 /// keyword; a tree with none (a malformed `co_await` being typed at) answers `None`, and the caller falls through
 /// to the shapes that do not need one.
-pub(crate) fn a_co_awaits_operand(
-    expression: &cpp_parser::CppSyntaxNode,
-) -> Option<cpp_parser::CppSyntaxNode> {
+pub(crate) fn a_co_awaits_operand(expression: &CppSyntaxNode) -> Option<CppSyntaxNode> {
     if CppSyntaxKind::from(expression.kind()) != CppSyntaxKind::UnaryExpr {
         return None;
     }
     let mut children = expression.children_with_tokens();
     let keyword = children
         .find_map(|element| element.into_token())
-        .filter(|token| {
-            cpp_parser::CppTokenKind::from(token.kind()) == cpp_parser::CppTokenKind::CoAwaitKeyword
-        })?;
+        .filter(|token| CppTokenKind::from(token.kind()) == CppTokenKind::CoAwaitKeyword)?;
     let _ = keyword;
     children.find_map(|element| element.into_node())
 }
@@ -2621,7 +2605,7 @@ pub(crate) fn a_bare_type_and_its_operators(written: &str) -> Option<(&str, Stri
 pub(crate) fn a_base_operators_return(
     index: &ProjectIndex,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
     class: &str,
     declared_in: &str,
@@ -2688,7 +2672,7 @@ pub(crate) fn a_base_operators_return(
 pub(crate) fn the_arguments_of_a_base(
     index: &ProjectIndex,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
     class: &str,
     wanted: &str,
@@ -2736,10 +2720,7 @@ pub(crate) fn the_arguments_of_a_base(
     None
 }
 
-pub(crate) fn unary_operand_with(
-    node: &cpp_parser::CppSyntaxNode,
-    operator: &str,
-) -> Option<cpp_parser::CppSyntaxNode> {
+pub(crate) fn unary_operand_with(node: &CppSyntaxNode, operator: &str) -> Option<CppSyntaxNode> {
     if CppSyntaxKind::from(node.kind()) != CppSyntaxKind::UnaryExpr {
         return None;
     }
@@ -2761,9 +2742,7 @@ pub(crate) fn unary_operand_with(
 /// `arr[0]` and `w.size` are both `IndexExpr` — the parser reads `w.size` as an index expression with a `.`
 /// where the brackets would be — so the operator is
 /// what tells them apart. A member access is not a subscript and never reaches the inference for one.
-pub(crate) fn subscript_base(
-    node: &cpp_parser::CppSyntaxNode,
-) -> Option<cpp_parser::CppSyntaxNode> {
+pub(crate) fn subscript_base(node: &CppSyntaxNode) -> Option<CppSyntaxNode> {
     if CppSyntaxKind::from(node.kind()) != CppSyntaxKind::IndexExpr {
         return None;
     }
@@ -2783,9 +2762,7 @@ pub(crate) fn subscript_base(
 /// [`subscript_base`] answers the object; this answers the index, and the two are the halves of one expression: on a
 /// class with both `operator[](int)` and `operator[](const char*)`, `s["z"]` is the second — while a lookup that takes
 /// the first declaration answers the first. See [`member_candidates`] and [`operator_returns_of_with_arguments`].
-pub(crate) fn subscript_index(
-    node: &cpp_parser::CppSyntaxNode,
-) -> Option<cpp_parser::CppSyntaxNode> {
+pub(crate) fn subscript_index(node: &CppSyntaxNode) -> Option<CppSyntaxNode> {
     if CppSyntaxKind::from(node.kind()) != CppSyntaxKind::IndexExpr {
         return None;
     }
@@ -2910,11 +2887,7 @@ impl NamedDeclaration {
     ///
     /// `None` for a function — `make` is not a `Widget` and has no members — which is the distinction
     /// [`DeclFact::type_of`] documents.
-    pub(crate) fn type_of(
-        &self,
-        root: &cpp_parser::CppSyntaxNode,
-        scopes: &ScopeTree,
-    ) -> Option<Type> {
+    pub(crate) fn type_of(&self, root: &CppSyntaxNode, scopes: &ScopeTree) -> Option<Type> {
         match self {
             // **Read from the syntax**, which is where a type is written: the specifier sequence and the
             // declarator, handed to the one reader that knows how to assemble them. For a declaration in this
@@ -3021,7 +2994,7 @@ impl NamedDeclaration {
         index: &ProjectIndex,
         declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
         scopes: &ScopeTree,
-        root: &cpp_parser::CppSyntaxNode,
+        root: &CppSyntaxNode,
         path: &Path,
         written_arguments: &[Type],
         argument_types: &[Type],
@@ -3249,7 +3222,7 @@ impl NamedDeclaration {
         shapes: &sema::declarations::ShapeTable,
         index: &ProjectIndex,
         _scopes: &ScopeTree,
-        root: &cpp_parser::CppSyntaxNode,
+        root: &CppSyntaxNode,
         _path: &Path,
     ) -> (Vec<String>, Option<String>) {
         let _ = index;
@@ -3277,7 +3250,7 @@ impl NamedDeclaration {
     pub(crate) fn parameter_defaults_of(
         &self,
         _index: &ProjectIndex,
-        root: &cpp_parser::CppSyntaxNode,
+        root: &CppSyntaxNode,
     ) -> Vec<String> {
         let shapes = sema::declarations::ShapeTable::new();
         match self {
@@ -3347,7 +3320,7 @@ impl NamedDeclaration {
 pub(crate) fn finish_a_nested_name(
     index: &ProjectIndex,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
     class: &str,
     bindings: &TypeBindings,
@@ -3548,7 +3521,7 @@ pub(crate) fn the_head_and_the_member_of(nested: &str) -> Option<(&str, &str)> {
 pub(crate) fn a_trait_alias_resolved(
     index: &ProjectIndex,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
     named: &NamedDeclaration,
     written: &Type,
@@ -3616,7 +3589,7 @@ pub(crate) fn declared_type(
     index: &ProjectIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
     named: &NamedDeclaration,
     depth: usize,
@@ -3676,7 +3649,7 @@ pub(crate) fn declared_type(
         // arguments are: the `initializer_type` below answers the *list's* type, which is a `std::initializer_list` this
         // layer deliberately does not invent.
         if let Some(initialisation) = the_braced_initialiser_of(root, named) {
-            let elements: Vec<cpp_parser::CppSyntaxNode> = initialisation.children().collect();
+            let elements: Vec<CppSyntaxNode> = initialisation.children().collect();
             if let Some(with_arguments) = the_arguments_a_braced_initialisation_deduces(
                 memo,
                 index,
@@ -3797,7 +3770,7 @@ pub(crate) fn declared_type(
 /// from the shape are the ones that are decided by it — a name, a member of one, a dereference and a subscript are
 /// lvalues; a literal, an object construction and a call that does not return a reference are not. A call *returning*
 /// `T&` says so in its deduced type, which the caller has already put in hand.
-pub(crate) fn an_lvalue(expression: &cpp_parser::CppSyntaxNode) -> bool {
+pub(crate) fn an_lvalue(expression: &CppSyntaxNode) -> bool {
     use cpp_parser::CppSyntaxKind::{CallExpr, InitListExpr, LiteralExpr, NewExpr, ParenExpr};
     // **Everything is an lvalue except what is definitely a prvalue.** A negative list rather than a positive one
     // because the grammar reaches a name in four ways (`IdentifierExpr`, `NameExpr`, `RefExpr`, and a member's own

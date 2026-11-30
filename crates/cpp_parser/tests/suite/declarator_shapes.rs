@@ -21,6 +21,8 @@
 //! cargo test --release -p cpp_parser --test suite declarator_shapes -- --nocapture
 //! ```
 
+use cpp_parser::CppDeclarator;
+use cpp_parser::CppTranslationUnit;
 use cpp_parser::{
     CppAstNode, CppDeclaration, CppParser, CppSyntaxKind, CppSyntaxNode, ParserConfig,
 };
@@ -28,8 +30,8 @@ use cpp_parser::{
 /// Parse one declaration and hand back its typed node.
 fn declaration(source: &str) -> CppDeclaration {
     let tree = CppParser::parse(source, ParserConfig::default());
-    let root = cpp_parser::CppTranslationUnit::cast(tree.get_red_root())
-        .expect("the root is a translation unit");
+    let root =
+        CppTranslationUnit::cast(tree.get_red_root()).expect("the root is a translation unit");
     root.descendants::<CppDeclaration>()
         .next()
         .expect("a declaration")
@@ -134,7 +136,7 @@ fn survey() -> Vec<Row> {
             let declarator_text = declarator
                 .as_ref()
                 .map(|init| {
-                    init.child::<cpp_parser::CppDeclarator>()
+                    init.child::<CppDeclarator>()
                         .map(|declarator| declarator.syntax().text().to_string())
                         .unwrap_or_else(|| "(no declarator)".to_string())
                 })
@@ -200,9 +202,7 @@ fn every_declarator_keeps_its_suffixes_to_itself() {
             child_chain(init.syntax())
         );
         // …and the declarator's own text is the whole declarator spelling, the list included.
-        let declarator = init
-            .child::<cpp_parser::CppDeclarator>()
-            .expect("a declarator");
+        let declarator = init.child::<CppDeclarator>().expect("a declarator");
         let spelled = declarator.syntax().text().to_string();
         assert!(
             spelled.ends_with(')') && (spelled.contains('(') || spelled.contains('[')),
@@ -238,7 +238,7 @@ fn the_two_lists_of_a_function_returning_a_function_pointer() {
     let declaration = declaration("int (*maker(int a))(int b);");
     let outer = declaration
         .get_init_declarator()
-        .and_then(|init| init.child::<cpp_parser::CppDeclarator>())
+        .and_then(|init| init.child::<CppDeclarator>())
         .expect("a declarator");
     let lists: Vec<(String, String)> = outer
         .syntax()
@@ -271,7 +271,7 @@ fn debug_initialised_variable() {
     let declaration = declaration("std::unique_lock<M> lock(mutex, 1);");
     let declarator = declaration
         .get_init_declarator()
-        .and_then(|init| init.child::<cpp_parser::CppDeclarator>());
+        .and_then(|init| init.child::<CppDeclarator>());
     fn dump(node: &CppSyntaxNode, depth: usize) {
         println!(
             "{:indent$}{:?} {:?}",

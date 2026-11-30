@@ -25,6 +25,7 @@
 //! name" is a statement about the project, "here are 500 matches" is an answer to a query — and this module is
 //! where the difference is decided.
 
+use cpp_code_analysis::FileProvider;
 use cpp_code_analysis::Session;
 use lsp_types::{
     ClientCapabilities, Location, OneOf, ServerCapabilities, WorkspaceSymbol,
@@ -61,7 +62,7 @@ pub async fn on_workspace_symbol(
 ///
 /// A plain function, so that a test can search without a client and a `params` value — and so that the *guard* is
 /// testable where it is decided rather than through a timeout.
-pub fn symbols<F: cpp_code_analysis::FileProvider + Clone>(
+pub fn symbols<F: FileProvider + Clone>(
     session: &Session<F>,
     query: &str,
 ) -> Option<Vec<WorkspaceSymbol>> {

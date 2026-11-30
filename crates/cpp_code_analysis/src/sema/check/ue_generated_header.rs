@@ -32,6 +32,7 @@
 //! from [`super::unreal`], which reads them from the written text for the same reason: an empty macro leaves nothing
 //! behind.
 
+use super::unreal;
 use super::unreal::annotated_declarations;
 use super::{Check, CheckContext, DiagnosticCode};
 
@@ -73,7 +74,7 @@ impl Check for UeGeneratedHeader {
 
 /// The "no generated header at all" finding, placed on the first annotated declaration — the line that promised the
 /// build tool something it will not find.
-fn report_missing(context: &mut CheckContext<'_>, first: &super::unreal::Annotated) {
+fn report_missing(context: &mut CheckContext<'_>, first: &unreal::Annotated) {
     let name = first.name.clone();
     context.add_in_the_file(
         DiagnosticCode::UeGeneratedHeader,

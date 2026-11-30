@@ -13,6 +13,8 @@
 //! most, and there are as many directives as there are lines beginning with `#`, so the copying is
 //! bounded by the number of directives rather than by the size of the file.
 
+use cpp_parser::is_keyword;
+use cpp_parser::source_range;
 use cpp_parser::{CppKind, CppSyntaxNode, CppSyntaxToken, CppTokenKind, SourceRange};
 
 /// One token, with its text detached from the tree.
@@ -45,7 +47,7 @@ impl Token {
         Token {
             kind: CppTokenKind::from(token.kind()),
             text: smol_str::SmolStr::new(token.text()),
-            range: cpp_parser::source_range(token.text_range()),
+            range: source_range(token.text_range()),
         }
     }
 
@@ -107,7 +109,7 @@ pub fn is_hash(kind: CppTokenKind) -> bool {
 /// anything special in a directive. The lexer has no way to know it is inside one, so this is the test
 /// that recovers the distinction.
 pub fn is_keyword_like(kind: CppTokenKind) -> bool {
-    cpp_parser::is_keyword(kind)
+    is_keyword(kind)
 }
 
 /// The `CppKind` of a token kind, for callers that need to compare against tree kinds.

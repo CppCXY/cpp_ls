@@ -26,7 +26,11 @@
 //! guess.
 
 use crate::handlers;
+use cpp_code_analysis::DeclKind;
+use cpp_code_analysis::FileView;
+use cpp_code_analysis::file;
 use cpp_code_analysis::{FileProvider, Known, Session};
+use cpp_parser::SourceRange;
 use lsp_types::{
     ClientCapabilities, ImplementationProviderCapability, Location, Range, ServerCapabilities,
     request::{GotoImplementationParams, GotoImplementationResponse},
@@ -104,13 +108,12 @@ pub async fn on_goto_implementation(
 /// Only functions: a class's implementations are its derived classes, which [`implementations_of`] answers.
 pub fn definitions_of<F: FileProvider + Clone>(
     session: &Session<F>,
-    view: &cpp_code_analysis::FileView,
+    view: &FileView,
     offset: usize,
 ) -> Vec<Location> {
-    let Known::Yes(found) = session.definitions(
-        view,
-        cpp_code_analysis::file::coordinates::ReadingOffset::new(offset),
-    ) else {
+    let Known::Yes(found) =
+        session.definitions(view, file::coordinates::ReadingOffset::new(offset))
+    else {
         return Vec::new();
     };
 
@@ -123,7 +126,7 @@ pub fn definitions_of<F: FileProvider + Clone>(
     let mut wanted: Vec<(String, Option<String>)> = found
         .found
         .iter()
-        .filter(|definition| definition.fact.kind == cpp_code_analysis::DeclKind::Function)
+        .filter(|definition| definition.fact.kind == DeclKind::Function)
         .map(|definition| (definition.fact.name.to_string(), owner.clone()))
         .collect();
     wanted.sort();
@@ -137,7 +140,7 @@ pub fn definitions_of<F: FileProvider + Clone>(
 
     for (path, summary) in &summaries {
         for fact in &summary.declarations {
-            if fact.kind != cpp_code_analysis::DeclKind::Function {
+            if fact.kind != DeclKind::Function {
                 continue;
             }
             if !wanted.iter().any(|(name, scope)| {
@@ -189,7 +192,7 @@ fn the_same_class(left: Option<&str>, right: Option<&str>) -> bool {
 fn ends_with_a_body<F: FileProvider + Clone>(
     session: &Session<F>,
     path: &std::path::Path,
-    range: cpp_parser::SourceRange,
+    range: SourceRange,
 ) -> bool {
     let text = session
         .files()
@@ -272,7 +275,7 @@ fn last_segment(spelling: &str) -> &str {
 fn push_location<F: FileProvider + Clone>(
     session: &Session<F>,
     path: &std::path::Path,
-    range: cpp_parser::SourceRange,
+    range: SourceRange,
     found: &mut Vec<Location>,
 ) {
     let Some(uri) = path_to_uri(path) else {
@@ -369,6 +372,8 @@ mod tests {
 }
 #[cfg(test)]
 mod a_declaration_in_a_header {
+    use cpp_code_analysis::FileView;
+    use cpp_parser::MacroEnvironment;
     use std::path::PathBuf;
 
     use cpp_code_analysis::{
@@ -399,8 +404,7 @@ mod a_declaration_in_a_header {
 
         let path = PathBuf::from("/p/base.h");
         let held = session.files().held(&path).expect("the header is held");
-        let view =
-            cpp_code_analysis::FileView::parse_with(held, &cpp_parser::MacroEnvironment::default());
+        let view = FileView::parse_with(held, &MacroEnvironment::default());
         let at = "struct Base {\n    virtual void ".len();
 
         let found = definitions_of(&session, &view, at);

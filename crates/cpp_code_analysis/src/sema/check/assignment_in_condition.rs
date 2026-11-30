@@ -25,6 +25,15 @@
 //! and a condition with a mismatched parenthesis is exactly where the grammar recovers hardest. The text is what
 //! the reader wrote, and the question is about what they wrote.
 
+use cpp_parser::CppAst;
+use cpp_parser::CppBinaryExpr;
+use cpp_parser::CppOperatorToken;
+use cpp_parser::CppParenExpr;
+use cpp_parser::CppStat;
+use cpp_parser::CppSyntaxNode;
+use cpp_parser::CppTokenKind;
+use cpp_parser::is_trivia;
+use cpp_parser::source_range;
 use cpp_parser::{CppAstNode, CppAstToken};
 
 use super::{Check, CheckContext, DiagnosticCode};
@@ -50,13 +59,13 @@ impl Check for AssignmentInCondition {
         // two statements this check is about both hold their condition in a `CppParenExpr`, and asking for that is
         // the parser's answer rather than this layer's guess. Collected before the loop because a finding needs
         // `&mut context` while the iterator holds `&context`.
-        for node in context.own::<cpp_parser::CppAst>().collect::<Vec<_>>() {
+        for node in context.own::<CppAst>().collect::<Vec<_>>() {
             let parenthesised = match &node {
-                cpp_parser::CppAst::Stat(cpp_parser::CppStat::IfStat(statement)) => {
-                    statement.children::<cpp_parser::CppParenExpr>().next()
+                CppAst::Stat(CppStat::IfStat(statement)) => {
+                    statement.children::<CppParenExpr>().next()
                 }
-                cpp_parser::CppAst::Stat(cpp_parser::CppStat::WhileStat(statement)) => {
-                    statement.children::<cpp_parser::CppParenExpr>().next()
+                CppAst::Stat(CppStat::WhileStat(statement)) => {
+                    statement.children::<CppParenExpr>().next()
                 }
                 _ => None,
             };
@@ -74,9 +83,9 @@ impl Check for AssignmentInCondition {
             // whose child is the assignment; `((op = …) != 0)` is one whose child is a comparison *of* a parenthesised
             // assignment, which is the idiom. The operator **token** on the inner binary says which — the previous form
             // counted parentheses through text, which is how a `--port` comparison was once read as an assignment.
-            let is_a_comparison = cpp_parser::CppParenExpr::cast(condition.clone())
-                .and_then(|parenthesised| parenthesised.child::<cpp_parser::CppBinaryExpr>())
-                .and_then(|binary| binary.token::<cpp_parser::CppOperatorToken>())
+            let is_a_comparison = CppParenExpr::cast(condition.clone())
+                .and_then(|parenthesised| parenthesised.child::<CppBinaryExpr>())
+                .and_then(|binary| binary.token::<CppOperatorToken>())
                 .is_some_and(|operator| {
                     matches!(
                         operator.syntax().text().to_string().as_str(),
@@ -93,8 +102,8 @@ impl Check for AssignmentInCondition {
             //
             // The condition is *already* a `CppParenExpr` — the `if`'s own parentheses — so "doubled" is a paren whose
             // child is another paren. `if ((x = f()) != 0)` never reaches here: the comparison arm above takes it.
-            let deliberately_parenthesised = cpp_parser::CppParenExpr::cast(condition.clone())
-                .and_then(|outer| outer.child::<cpp_parser::CppParenExpr>())
+            let deliberately_parenthesised = CppParenExpr::cast(condition.clone())
+                .and_then(|outer| outer.child::<CppParenExpr>())
                 .is_some();
             if deliberately_parenthesised {
                 continue;
@@ -104,7 +113,7 @@ impl Check for AssignmentInCondition {
 
             context.add(
                 DiagnosticCode::AssignmentInCondition,
-                cpp_parser::source_range(condition.text_range()),
+                source_range(condition.text_range()),
                 String::new(),
                 t!(
                     "`%{text}` assigns rather than compares: `=` in a condition is almost always a `==`", text = text
@@ -148,26 +157,20 @@ impl Check for AssignmentInCondition {
 /// The distinction is **positional**, and it is the grammar's own: a real assignment's `=` is the operator of the
 /// expression, so it is the **first** token of the condition, while a split `>=` has its `>` before it. Asking for
 /// that asks the tree what the operator was rather than reading punctuation.
-fn is_an_assignment(condition: &cpp_parser::CppSyntaxNode) -> bool {
+fn is_an_assignment(condition: &CppSyntaxNode) -> bool {
     // **The condition arrives as the `ParenExpr`** — `(a = b)`, tokens `(`, `a`, `=`, `b`, `)` — so the leading and
     // trailing parentheses are skipped and what is left is the expression. A condition that is *only* parentheses
     // is not this shape.
     let mut significant = condition
         .descendants_with_tokens()
         .filter_map(|element| element.into_token())
-        .filter(|token| !cpp_parser::is_trivia(cpp_parser::CppTokenKind::from(token.kind())))
-        .map(|token| cpp_parser::CppTokenKind::from(token.kind()))
+        .filter(|token| !is_trivia(CppTokenKind::from(token.kind())))
+        .map(|token| CppTokenKind::from(token.kind()))
         .collect::<Vec<_>>();
-    while matches!(
-        significant.first(),
-        Some(cpp_parser::CppTokenKind::LeftParen)
-    ) {
+    while matches!(significant.first(), Some(CppTokenKind::LeftParen)) {
         significant.remove(0);
     }
-    while matches!(
-        significant.last(),
-        Some(cpp_parser::CppTokenKind::RightParen)
-    ) {
+    while matches!(significant.last(), Some(CppTokenKind::RightParen)) {
         significant.pop();
     }
 
@@ -179,7 +182,7 @@ fn is_an_assignment(condition: &cpp_parser::CppSyntaxNode) -> bool {
     if significant.next().is_none() {
         return false;
     }
-    let is_the_operator = significant.next() == Some(cpp_parser::CppTokenKind::Assign);
+    let is_the_operator = significant.next() == Some(CppTokenKind::Assign);
 
     is_the_operator
     // **And a compound condition is not this question.** `if (x = f() && ok)` is a rarer and different mistake than
@@ -189,10 +192,10 @@ fn is_an_assignment(condition: &cpp_parser::CppSyntaxNode) -> bool {
         .filter_map(|element| element.into_token())
         .any(|token| {
             matches!(
-                cpp_parser::CppTokenKind::from(token.kind()),
-                cpp_parser::CppTokenKind::LogicalAnd
-                    | cpp_parser::CppTokenKind::LogicalOr
-                    | cpp_parser::CppTokenKind::Comma
+                CppTokenKind::from(token.kind()),
+                CppTokenKind::LogicalAnd
+                    | CppTokenKind::LogicalOr
+                    | CppTokenKind::Comma
             )
         })
 }

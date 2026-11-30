@@ -40,6 +40,7 @@
 //! that exists always has text — an empty comment yields an empty string, which is what a renderer
 //! wants, rather than a `None` it would have to spell the same way.
 
+use super::traits;
 use crate::{
     CppSyntaxNode, DocCommandKind, command_kind, is_documentation_comment,
     kind::{CppSyntaxKind, CppTokenKind},
@@ -272,7 +273,7 @@ impl CppDocComment {
 
         // `using Point = shapes::Point;`: the declared name is the `NameExpr` before the `=`, which is
         // the first one — the target is a second `NameExpr` nested inside a `TypeId`.
-        super::traits::first_child_of_kind(declaration.syntax(), &[CppSyntaxKind::NameExpr])
+        traits::first_child_of_kind(declaration.syntax(), &[CppSyntaxKind::NameExpr])
             .and_then(CppNameExpr::cast)
             .and_then(|name| name.get_name_token())
             .map(|token| token.get_name_text().to_string())

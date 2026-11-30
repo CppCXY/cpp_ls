@@ -15,6 +15,7 @@
 //! The questions are the ones a reader of UE code has: do the engine's includes resolve, is `MYGAME_API` a name, do the
 //! two engine rules still run, and does the class keep its own members.
 
+use cpp_code_analysis::file;
 use std::path::{Path, PathBuf};
 
 use cpp_code_analysis::{
@@ -323,10 +324,9 @@ public:
     // **The cursor goes on the member**, not the qualifier: on `Super` the answer is the base class itself, which is the
     // right answer to a different question.
     let super_at = source.find("Super::BeginPlay").expect("the base call") + "Super::".len();
-    let Known::Yes(base) = session.definition(
-        &view,
-        cpp_code_analysis::file::coordinates::ReadingOffset::new(super_at),
-    ) else {
+    let Known::Yes(base) =
+        session.definition(&view, file::coordinates::ReadingOffset::new(super_at))
+    else {
         panic!("`Super::BeginPlay` resolves");
     };
     assert_eq!(base.fact.name, "BeginPlay", "{:?}", base.fact);
@@ -341,10 +341,8 @@ public:
     );
 
     let this_at = source.find("ThisClass* Self").expect("the class itself");
-    let Known::Yes(own) = session.definition(
-        &view,
-        cpp_code_analysis::file::coordinates::ReadingOffset::new(this_at),
-    ) else {
+    let Known::Yes(own) = session.definition(&view, file::coordinates::ReadingOffset::new(this_at))
+    else {
         panic!("`ThisClass` resolves");
     };
     assert_eq!(own.fact.name, "AMyActor", "{:?}", own.fact);

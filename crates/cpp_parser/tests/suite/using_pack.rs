@@ -8,10 +8,11 @@
 //! it went unnoticed: the window that reads a qualified name as **one** name matched, and then the `;` it expected was
 //! a `...`.
 
+use cpp_parser::CppSyntaxTree;
 use cpp_parser::{CppParser, CppSyntaxKind, ParserConfig};
 
 /// How many nodes of a kind the tree holds.
-fn count_of(tree: &cpp_parser::CppSyntaxTree, kind: CppSyntaxKind) -> usize {
+fn count_of(tree: &CppSyntaxTree, kind: CppSyntaxKind) -> usize {
     tree.get_red_root()
         .descendants()
         .filter(|node| CppSyntaxKind::from(node.kind()) == kind)

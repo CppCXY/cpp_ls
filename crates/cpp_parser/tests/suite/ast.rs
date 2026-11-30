@@ -8,13 +8,22 @@
 //! mid-edit, and an accessor that panicked on a half-written declaration would turn a typo into a
 //! crash.
 
+use cpp_parser::CppCallExpr;
+use cpp_parser::CppClassDef;
+use cpp_parser::CppCommentKind;
+use cpp_parser::CppCommentToken;
+use cpp_parser::CppDeclarator;
+use cpp_parser::CppImportDecl;
+use cpp_parser::CppParam;
+use cpp_parser::CppPreprocessorDirective;
+use cpp_parser::CppSyntaxTree;
 use cpp_parser::{
     CppAstNode, CppAstToken, CppDeclaration, CppExpr, CppParser, CppStat, CppSyntaxKind,
     CppTranslationUnit, ParserConfig,
 };
 
 /// Parse and hand back the typed root.
-fn unit(source: &str) -> (CppTranslationUnit, cpp_parser::CppSyntaxTree) {
+fn unit(source: &str) -> (CppTranslationUnit, CppSyntaxTree) {
     let tree = CppParser::parse(source, ParserConfig::default());
     let root = CppTranslationUnit::cast(tree.get_red_root()).expect("root is a translation unit");
     (root, tree)
@@ -68,14 +77,14 @@ class Following { };
     let following = root
         .syntax()
         .descendants()
-        .filter_map(cpp_parser::CppClassDef::cast)
+        .filter_map(CppClassDef::cast)
         .find(|definition| definition.get_name_text().as_deref() == Some("Following"))
         .expect("`Following` is a class");
     let enclosing = following
         .syntax()
         .ancestors()
         .skip(1)
-        .filter(|node| cpp_parser::CppClassDef::cast(node.clone()).is_some())
+        .filter(|node| CppClassDef::cast(node.clone()).is_some())
         .count();
     assert_eq!(
         enclosing, 0,
@@ -364,7 +373,7 @@ fn imports_cover_all_three_forms() {
     let tree_imports: Vec<_> = root
         .syntax()
         .descendants()
-        .filter_map(cpp_parser::CppImportDecl::cast)
+        .filter_map(CppImportDecl::cast)
         .collect();
     assert_eq!(
         tree_imports.len(),
@@ -417,7 +426,7 @@ fn call_expression_exposes_callee_and_args() {
     let call = root
         .syntax()
         .descendants()
-        .filter_map(cpp_parser::CppCallExpr::cast)
+        .filter_map(CppCallExpr::cast)
         .next()
         .expect("call expression");
 
@@ -440,7 +449,7 @@ fn a_cast_argument_is_counted() {
     let call = root
         .syntax()
         .descendants()
-        .filter_map(cpp_parser::CppCallExpr::cast)
+        .filter_map(CppCallExpr::cast)
         .next()
         .expect("call expression");
 
@@ -475,7 +484,7 @@ fn preprocessor_directives_are_typed() {
     let directives: Vec<_> = root
         .syntax()
         .descendants()
-        .filter_map(cpp_parser::CppPreprocessorDirective::cast)
+        .filter_map(CppPreprocessorDirective::cast)
         .collect();
 
     assert_eq!(directives.len(), 2);
@@ -502,7 +511,7 @@ fn comments_report_their_kind() {
         .get_red_root()
         .descendants_with_tokens()
         .filter_map(|it| it.into_token())
-        .filter_map(cpp_parser::CppCommentToken::cast)
+        .filter_map(CppCommentToken::cast)
         .collect();
 
     // One token per comment *marker*, now that the doc layer has taken over the grouping: the three
@@ -512,7 +521,7 @@ fn comments_report_their_kind() {
         .filter(|comment| {
             matches!(
                 comment.get_comment_kind(),
-                cpp_parser::CppCommentKind::Line | cpp_parser::CppCommentKind::Block
+                CppCommentKind::Line | CppCommentKind::Block
             )
         })
         .collect();
@@ -1158,7 +1167,7 @@ fn a_parameters_type_is_its_spelling_without_its_name() {
         .next()
         .expect("the function declares");
     let parameters: Vec<(String, String)> = declaration
-        .descendants::<cpp_parser::CppParam>()
+        .descendants::<CppParam>()
         .filter_map(|parameter| Some((parameter.get_name_text()?, parameter.get_type_text())))
         .collect();
 
@@ -1360,7 +1369,7 @@ fn a_parenthesised_declarator_names_its_parameter_list_as_a_child() {
     // …and it is that declarator's **child**, not its sibling.
     let declarator = declarations[0]
         .get_init_declarator()
-        .and_then(|init| init.child::<cpp_parser::CppDeclarator>())
+        .and_then(|init| init.child::<CppDeclarator>())
         .expect("a declarator");
     assert_eq!(
         declarator.syntax().text().to_string(),
@@ -1391,7 +1400,7 @@ fn a_function_pointer_parameter_keeps_its_signature() {
         .next()
         .expect("the function declares");
     let parameters: Vec<(String, String)> = declaration
-        .descendants::<cpp_parser::CppParam>()
+        .descendants::<CppParam>()
         .filter_map(|parameter| Some((parameter.get_name_text()?, parameter.get_type_text())))
         .collect();
 

@@ -10,6 +10,9 @@ use cpp_code_analysis::file::coordinates::{FileOffset, ReadingOffset};
 use cpp_code_analysis::{
     CompilerConfig, Known, MemoryFiles, OpenDocuments, Session, SessionFiles, WatchFilter,
 };
+use cpp_parser::CppParser;
+use cpp_parser::ParserConfig;
+use cpp_parser::source_range;
 
 fn session_of(files: &[(&str, &str)]) -> Session<MemoryFiles> {
     let mut memory = MemoryFiles::new();
@@ -197,11 +200,11 @@ void probe(bool check_parents) {
     }));
 }
 ";
-    let tree = cpp_parser::CppParser::parse(source, cpp_parser::ParserConfig::default());
+    let tree = CppParser::parse(source, ParserConfig::default());
     let errors = tree.get_errors();
     println!("{} error(s)", errors.len());
     for error in errors {
-        let at = cpp_parser::source_range(error.range).start_offset;
+        let at = source_range(error.range).start_offset;
         println!(
             "at {at}: {} — `{}`",
             error.message,

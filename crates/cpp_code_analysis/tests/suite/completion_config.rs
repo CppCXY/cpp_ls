@@ -14,6 +14,7 @@
 //!
 //! Measured on the reader's project. This test is the configuration half: the same query with and without the file.
 
+use cpp_code_analysis::project;
 use std::path::PathBuf;
 
 use cpp_code_analysis::file::coordinates::FileOffset;
@@ -101,7 +102,7 @@ fn the_completion_budget_is_a_project_setting() {
     let configured = Project::new("configured");
     configured.write(".cppls.toml", "[completion]\nmax_items = 3\n");
     // **The file parses first**, so a failure below says which half is wrong.
-    let report = cpp_code_analysis::project::load_config(&DiskFiles, configured.root(), None);
+    let report = project::load_config(&DiskFiles, configured.root(), None);
     assert_eq!(
         report.config.completion.max_items,
         Some(3),

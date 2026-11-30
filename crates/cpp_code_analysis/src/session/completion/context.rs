@@ -33,6 +33,13 @@
 //!   an unqualified name position means, and the closing `>` is the client's business.
 
 use crate::doc;
+use cpp_parser::CppTokenKind;
+use cpp_parser::DocCommandArgs;
+use cpp_parser::DocCommandKind;
+use cpp_parser::command_args;
+use cpp_parser::command_kind;
+use cpp_parser::source_range;
+use cpp_parser::token_at;
 use cpp_parser::{CppSyntaxKind, CppSyntaxNode, SourceRange};
 
 use crate::sema::resolve::{self, MemberAccess, NamePosition};
@@ -143,7 +150,7 @@ pub enum CompletionContext {
         ///
         /// `None` while a command's own name is being typed — the vocabulary is the answer there — and `Some` after
         /// `@param `, `@tparam ` or `@exception `, where a name is.
-        wants: Option<cpp_parser::DocCommandKind>,
+        wants: Option<DocCommandKind>,
     },
     /// Prose, or a position where nothing can be written.
     Nothing,
@@ -418,9 +425,7 @@ pub fn doc_comment_in(text: &str, offset: usize) -> Option<CompletionContext> {
         // `@see Widget::gr` is the program's names, which is the same answer a ``[`…`]`` link gets. The argument is
         // read as a *target* rather than as a word, because it may be qualified (`Widget::grow`) or templated
         // (`vector<int>`) — the things a word test refuses.
-        if is_a_word(command)
-            && cpp_parser::command_args(command) == cpp_parser::DocCommandArgs::ReferenceAndBody
-        {
+        if is_a_word(command) && command_args(command) == DocCommandArgs::ReferenceAndBody {
             let typed = argument.trim();
             // A body may follow the reference (`@see Foo for the rule`), and a target never holds a space — so once
             // the reader is past one, the position is the body's and there is nothing to complete.
@@ -436,11 +441,10 @@ pub fn doc_comment_in(text: &str, offset: usize) -> Option<CompletionContext> {
 
         if is_a_word(command)
             && is_a_word(argument)
-            && let Some(kind) = cpp_parser::command_kind(command)
+            && let Some(kind) = command_kind(command)
             && matches!(
-                cpp_parser::command_args(command),
-                cpp_parser::DocCommandArgs::NameAndBody
-                    | cpp_parser::DocCommandArgs::DirectionalNameAndBody
+                command_args(command),
+                DocCommandArgs::NameAndBody | DocCommandArgs::DirectionalNameAndBody
             )
         {
             // The name starts where the argument starts, which is **the cursor less what has been written** — the
@@ -981,7 +985,7 @@ fn node_ancestor_of_kind(
     offset: usize,
     kind: CppSyntaxKind,
 ) -> Option<CppSyntaxNode> {
-    let token = cpp_parser::token_at(root, offset);
+    let token = token_at(root, offset);
     match token {
         Some(token) => token
             .parent_ancestors()
@@ -1007,18 +1011,18 @@ fn node_ancestor_of_kind(
 /// documentation layer, so a cursor inside `/// a note` is not on a `LineComment` token at all — the question has
 /// to be asked of the ancestors as well.
 fn inside_a_comment_or_a_literal(root: &CppSyntaxNode, offset: usize) -> bool {
-    let Some(token) = cpp_parser::token_at(root, offset) else {
+    let Some(token) = token_at(root, offset) else {
         return false;
     };
 
     if matches!(
-        cpp_parser::CppTokenKind::from(token.kind()),
-        cpp_parser::CppTokenKind::LineComment
-            | cpp_parser::CppTokenKind::BlockComment
-            | cpp_parser::CppTokenKind::StringLiteral
-            | cpp_parser::CppTokenKind::CharLiteral
+        CppTokenKind::from(token.kind()),
+        CppTokenKind::LineComment
+            | CppTokenKind::BlockComment
+            | CppTokenKind::StringLiteral
+            | CppTokenKind::CharLiteral
     ) {
-        let range = cpp_parser::source_range(token.text_range());
+        let range = source_range(token.text_range());
         return range.start_offset < offset && offset < range.end_offset();
     }
 
@@ -1061,14 +1065,17 @@ fn condition_argument(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cpp_parser::CppParser;
+    use cpp_parser::CppTokenKind;
+    use cpp_parser::ParserConfig;
+    use cpp_parser::token_at;
 
     /// The context at a cursor written as `|` in the fixture — one marker per fixture, and the offset is where
     /// the marker is once it has been removed.
     fn context_in(source: &str) -> (CompletionContext, usize, String) {
         let offset = source.find('|').expect("the fixture marks the cursor");
         let text = source.replace('|', "");
-        let root =
-            cpp_parser::CppParser::parse(&text, cpp_parser::ParserConfig::default()).get_red_root();
+        let root = CppParser::parse(&text, ParserConfig::default()).get_red_root();
 
         (context_at(&root, offset), offset, text)
     }
@@ -1271,8 +1278,7 @@ mod tests {
         // the byte after it. Measured on a live server, the completion at the byte *after* the operator answered
         // `Name` — the names in scope — which is what this test is here to keep from happening.
         let source = "#include <string>\nint main() {\n    std::string full;\n    full.\n;\n}\n";
-        let root = cpp_parser::CppParser::parse(source, cpp_parser::ParserConfig::default())
-            .get_red_root();
+        let root = CppParser::parse(source, ParserConfig::default()).get_red_root();
 
         let dot = source.find("full.").expect("the fixture") + "full".len();
         assert_eq!(&source[dot..dot + 1], ".", "the fixture's operator");
@@ -1282,8 +1288,8 @@ mod tests {
                 panic!(
                     "the offset {offset} is on the `.` at {dot} and must read as a member access; the token there \
                      is {:?} and the object before the operator is {:?}",
-                    cpp_parser::token_at(&root, offset)
-                        .map(|token| (cpp_parser::CppTokenKind::from(token.kind()), token.text().to_string())),
+                    token_at(&root, offset)
+                        .map(|token| (CppTokenKind::from(token.kind()), token.text().to_string())),
                     resolve::name_ending_before_an_operator(&root, dot + 1)
                         .map(|node| node.text().to_string()),
                 )

@@ -20,6 +20,9 @@
 //! [`Directive::Other`], not a diagnostic: a file mid-edit has directives without arguments, and an
 //! editor that flags `#if` on the line the user is still typing is worse than one that stays quiet.
 
+use cpp_parser::LexerConfig;
+use cpp_parser::is_keyword;
+use cpp_parser::lex;
 use cpp_parser::{CppTokenData, CppTokenKind, SourceRange};
 
 use crate::{
@@ -425,7 +428,7 @@ pub struct DirectiveSignature {
 
 /// Read the [`DirectiveSignature`] of `source`.
 pub fn directive_signature(source: &str) -> DirectiveSignature {
-    let (tokens, _) = cpp_parser::lex(source, &cpp_parser::LexerConfig::default());
+    let (tokens, _) = lex(source, &LexerConfig::default());
 
     let mut environment = FNV_OFFSET;
     let mut layout = FNV_OFFSET;
@@ -703,7 +706,7 @@ fn first_identifier(tokens: &[Token]) -> Option<Box<str>> {
     tokens
         .iter()
         .find(|token| !is_trivia(token.kind))
-        .filter(|token| token.is_identifier() || cpp_parser::is_keyword(token.kind))
+        .filter(|token| token.is_identifier() || is_keyword(token.kind))
         .map(|token| token.text.as_str().into())
 }
 
@@ -776,6 +779,8 @@ pub fn fold_quoted_header_names(source: &str, tokens: &mut [CppTokenData]) {
 mod tests {
     use crate::directive;
     use crate::preprocess;
+    use cpp_parser::LexerConfig;
+    use cpp_parser::lex;
 
     /// **A quoted `#include` with a backslash is still an include.** The quoted operand of `#include` is a header name,
     /// and a header name has no escape sequences, so `"sub\header.h"` is a path. Three readers used to refuse it and the
@@ -787,7 +792,7 @@ mod tests {
             "#include \"sub\\header.h\"\n",
             "#include \"..\\..\\include\\config.h\"\n",
         ] {
-            let (tokens, _) = cpp_parser::lex(source, &cpp_parser::LexerConfig::default());
+            let (tokens, _) = lex(source, &LexerConfig::default());
             let preprocessing = preprocess::preprocess(source, &tokens);
 
             let include = preprocessing

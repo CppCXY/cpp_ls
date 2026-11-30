@@ -1,5 +1,6 @@
 //! **The card a reported hover needed** — a member of a class-template instantiation.
 
+use cpp_ls::handlers;
 use std::path::PathBuf;
 
 use cpp_code_analysis::file::coordinates::{FileOffset, ReadingOffset};
@@ -45,13 +46,9 @@ fn a_member_of_a_class_template_instantiation_is_named() {
     let view = session.view_of_the_file(&file).expect("the written text");
     let at =
         source.find("Pair<int, int>{1, 2}.sum").expect("the use") + "Pair<int, int>{1, 2}.".len();
-    let hover = cpp_ls::handlers::hover::hover(
-        &session,
-        &view,
-        ReadingOffset::new(at),
-        FileOffset::new(at),
-    )
-    .expect("a member has a card");
+    let hover =
+        handlers::hover::hover(&session, &view, ReadingOffset::new(at), FileOffset::new(at))
+            .expect("a member has a card");
     let text = match hover.contents {
         lsp_types::HoverContents::Markup(markup) => markup.value,
         other => format!("{other:?}"),
@@ -103,13 +100,9 @@ fn a_member_of_an_instance_answers_in_the_instance_terms() {
 
     let view = session.view_of_the_file(&file).expect("the written text");
     let at = source.find("box.query").expect("the use") + "box.".len();
-    let hover = cpp_ls::handlers::hover::hover(
-        &session,
-        &view,
-        ReadingOffset::new(at),
-        FileOffset::new(at),
-    )
-    .expect("a member has a card");
+    let hover =
+        handlers::hover::hover(&session, &view, ReadingOffset::new(at), FileOffset::new(at))
+            .expect("a member has a card");
     let text = match hover.contents {
         lsp_types::HoverContents::Markup(markup) => markup.value,
         other => format!("{other:?}"),
@@ -177,13 +170,9 @@ fn a_member_declared_twice_shows_both_declarations_and_their_clauses() {
     let card_at = |needle: &str| -> String {
         let line = source.rfind(needle).expect("the use");
         let at = line + needle.find("call").expect("the member name");
-        let hover = cpp_ls::handlers::hover::hover(
-            &session,
-            &view,
-            ReadingOffset::new(at),
-            FileOffset::new(at),
-        )
-        .expect("a member has a card");
+        let hover =
+            handlers::hover::hover(&session, &view, ReadingOffset::new(at), FileOffset::new(at))
+                .expect("a member has a card");
         match hover.contents {
             lsp_types::HoverContents::Markup(markup) => markup.value,
             other => format!("{other:?}"),
@@ -263,13 +252,9 @@ fn a_deduced_local_shows_its_type() {
 
     let view = session.view_of_the_file(&file).expect("the written text");
     let at = source.find("tree.HasError").expect("the use");
-    let hover = cpp_ls::handlers::hover::hover(
-        &session,
-        &view,
-        ReadingOffset::new(at),
-        FileOffset::new(at),
-    )
-    .expect("a local has a card");
+    let hover =
+        handlers::hover::hover(&session, &view, ReadingOffset::new(at), FileOffset::new(at))
+            .expect("a local has a card");
     let text = match hover.contents {
         lsp_types::HoverContents::Markup(markup) => markup.value,
         other => format!("{other:?}"),
@@ -325,13 +310,9 @@ fn a_member_through_a_smart_pointers_arrow_is_named() {
 
     let view = session.view_of_the_file(&file).expect("the written text");
     let at = source.find("called = true").expect("the member");
-    let hover = cpp_ls::handlers::hover::hover(
-        &session,
-        &view,
-        ReadingOffset::new(at),
-        FileOffset::new(at),
-    )
-    .expect("a member has a card");
+    let hover =
+        handlers::hover::hover(&session, &view, ReadingOffset::new(at), FileOffset::new(at))
+            .expect("a member has a card");
     let text = match hover.contents {
         lsp_types::HoverContents::Markup(markup) => markup.value,
         other => format!("{other:?}"),
@@ -390,13 +371,9 @@ fn a_local_is_not_answered_by_a_same_named_declaration_from_the_index() {
 
     let view = session.view_of_the_file(&file).expect("the written text");
     let at = source.find("result").expect("the local") + 1;
-    let text = cpp_ls::handlers::hover::hover_text(
-        &session,
-        &view,
-        ReadingOffset::new(at),
-        FileOffset::new(at),
-    )
-    .expect("the local has a card");
+    let text =
+        handlers::hover::hover_text(&session, &view, ReadingOffset::new(at), FileOffset::new(at))
+            .expect("the local has a card");
 
     assert!(
         !text.contains("codecvt_base"),
@@ -442,13 +419,9 @@ struct Widget {
 
     let view = session.view_of_the_file(&file).expect("the written text");
     let at = source.find("See [`").expect("the fixture") + "See [`Widget::".len();
-    let hover = cpp_ls::handlers::hover::hover(
-        &session,
-        &view,
-        ReadingOffset::new(at),
-        FileOffset::new(at),
-    )
-    .expect("a link has a card");
+    let hover =
+        handlers::hover::hover(&session, &view, ReadingOffset::new(at), FileOffset::new(at))
+            .expect("a link has a card");
     let text = match hover.contents {
         lsp_types::HoverContents::Markup(markup) => markup.value,
         other => format!("{other:?}"),
@@ -495,13 +468,9 @@ fn a_lambda_initializer_is_explained_rather_than_printed() {
 
     let view = session.view_of_the_file(&file).expect("the written text");
     let at = source.find("show_division =").expect("the declaration") + "show_divisi".len();
-    let hover = cpp_ls::handlers::hover::hover(
-        &session,
-        &view,
-        ReadingOffset::new(at),
-        FileOffset::new(at),
-    )
-    .expect("the declaration has a card");
+    let hover =
+        handlers::hover::hover(&session, &view, ReadingOffset::new(at), FileOffset::new(at))
+            .expect("the declaration has a card");
     let text = match hover.contents {
         lsp_types::HoverContents::Markup(markup) => markup.value,
         other => format!("{other:?}"),
@@ -564,13 +533,9 @@ fn a_construction_of_an_alias_in_a_namespace_names_the_member() {
     let view = session.view_of_the_file(&file).expect("the written text");
     let at = source.find("MadeInside<Duo, int>{}.put").expect("the use")
         + "MadeInside<Duo, int>{}.".len();
-    let hover = cpp_ls::handlers::hover::hover(
-        &session,
-        &view,
-        ReadingOffset::new(at),
-        FileOffset::new(at),
-    )
-    .expect("a member has a card");
+    let hover =
+        handlers::hover::hover(&session, &view, ReadingOffset::new(at), FileOffset::new(at))
+            .expect("a member has a card");
     let text = match hover.contents {
         lsp_types::HoverContents::Markup(markup) => markup.value,
         other => format!("{other:?}"),
@@ -642,13 +607,9 @@ int f() {
 
     let view = session.view_of_the_file(&file).expect("the written text");
     let at = source.find("thing.is_text()").expect("the use") + "thing.".len();
-    let hover = cpp_ls::handlers::hover::hover(
-        &session,
-        &view,
-        ReadingOffset::new(at),
-        FileOffset::new(at),
-    )
-    .expect("a member has a card");
+    let hover =
+        handlers::hover::hover(&session, &view, ReadingOffset::new(at), FileOffset::new(at))
+            .expect("a member has a card");
     let text = match hover.contents {
         lsp_types::HoverContents::Markup(markup) => markup.value,
         other => format!("{other:?}"),
@@ -734,13 +695,9 @@ struct User {
 
     let view = session.view_of_the_file(&file).expect("the written text");
     let at = source.find("it->second").expect("the use") + "it->".len();
-    let hover = cpp_ls::handlers::hover::hover(
-        &session,
-        &view,
-        ReadingOffset::new(at),
-        FileOffset::new(at),
-    )
-    .expect("a member has a card");
+    let hover =
+        handlers::hover::hover(&session, &view, ReadingOffset::new(at), FileOffset::new(at))
+            .expect("a member has a card");
     let text = match hover.contents {
         lsp_types::HoverContents::Markup(markup) => markup.value,
         other => format!("{other:?}"),
@@ -792,13 +749,9 @@ LUA_API int lua_getstack (void *L, int level, void *ar) {
 
     let view = session.view_of_the_file(&file).expect("the written text");
     let at = source.find("int level").expect("the parameter") + "int ".len();
-    let hover = cpp_ls::handlers::hover::hover(
-        &session,
-        &view,
-        ReadingOffset::new(at),
-        FileOffset::new(at),
-    )
-    .expect("a parameter has a card");
+    let hover =
+        handlers::hover::hover(&session, &view, ReadingOffset::new(at), FileOffset::new(at))
+            .expect("a parameter has a card");
     let text = match hover.contents {
         lsp_types::HoverContents::Markup(markup) => markup.value,
         other => format!("{other:?}"),
@@ -844,13 +797,9 @@ fn a_c_enumerator_card_has_its_own_enums_value() {
 
     let view = session.view_of_the_file(&file).expect("the written text");
     let at = source.find("EVENT_BUFADD").expect("the use");
-    let hover = cpp_ls::handlers::hover::hover(
-        &session,
-        &view,
-        ReadingOffset::new(at),
-        FileOffset::new(at),
-    )
-    .expect("an enumerator has a card");
+    let hover =
+        handlers::hover::hover(&session, &view, ReadingOffset::new(at), FileOffset::new(at))
+            .expect("an enumerator has a card");
     let text = match hover.contents {
         lsp_types::HoverContents::Markup(markup) => markup.value,
         other => format!("{other:?}"),
@@ -912,13 +861,9 @@ fn the_specifiers_of_a_card_are_expanded_in_the_unit_that_includes_the_header() 
     let view = session.view_of_the_file(&source).expect("the written text");
     let card_at = |needle: &str| {
         let at = source_text.find(needle).expect("the use");
-        let hover = cpp_ls::handlers::hover::hover(
-            &session,
-            &view,
-            ReadingOffset::new(at),
-            FileOffset::new(at),
-        )
-        .expect("the function has a card");
+        let hover =
+            handlers::hover::hover(&session, &view, ReadingOffset::new(at), FileOffset::new(at))
+                .expect("the function has a card");
         match hover.contents {
             lsp_types::HoverContents::Markup(markup) => markup.value,
             other => format!("{other:?}"),

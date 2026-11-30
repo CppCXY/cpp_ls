@@ -27,6 +27,7 @@
 //! wearing a tooltip's clothes, and it would be wrong wherever the analysis cannot see a template's instantiation.
 //! The check is Phase 3's other half and it is not here.
 
+use super::config_for;
 use cpp_code_analysis::file::coordinates::FileOffset;
 use cpp_code_analysis::format::{self, FormatKind, FormatLiteral, PieceKind};
 use cpp_code_analysis::{DiskFiles, FileView, Session};
@@ -50,7 +51,7 @@ pub fn format_string_hover(
     // **The one translation**, from [`super::config_for`]: a project that turned the feature off gets no popup, which
     // is the same answer the colouring gives — the three faces are one feature and `[format_strings] enable = false` is all
     // of it.
-    let config = super::config_for(session)?;
+    let config = config_for(session)?;
 
     let literals = session.format_literals(view, &config);
     let source = view.source.as_ref();

@@ -14,6 +14,13 @@ use crate::outline_of;
 use crate::preprocess;
 use crate::project;
 use crate::sema;
+use cpp_parser::CppDeclaration;
+use cpp_parser::CppSyntaxKind;
+use cpp_parser::CppSyntaxNode;
+use cpp_parser::Dialect;
+use cpp_parser::SourceRange;
+use cpp_parser::source_range;
+use cpp_parser::token_at;
 
 /// **A member's written type with the macros in it expanded** — `const l_signalT` is `const sig_atomic_t` where
 /// `#define l_signalT sig_atomic_t` is in force at the member.
@@ -455,10 +462,10 @@ impl<F: FileProvider + Clone> Session<F> {
         parameter_lists: &[Option<String>],
         template_parameters: &[Vec<String>],
     ) -> Option<(Vec<Known<String>>, Vec<sema::overload::Candidate>)> {
-        let token = cpp_parser::token_at(&view.root, offset.get())?;
-        let call = token.parent_ancestors().find(|node| {
-            cpp_parser::CppSyntaxKind::from(node.kind()) == cpp_parser::CppSyntaxKind::CallExpr
-        })?;
+        let token = token_at(&view.root, offset.get())?;
+        let call = token
+            .parent_ancestors()
+            .find(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::CallExpr)?;
         let arguments = sema::call_syntax::arguments_of(&call)?;
 
         // The engine answers with a parsed `Type` and the file it came from; the resolver ranks spellings, which is the
@@ -535,11 +542,11 @@ impl<F: FileProvider + Clone> Session<F> {
     /// One parse and one fact-building pass, the price [`Session::outline`] already pays per request.
     pub fn facts_of_the_view(&self, view: &FileView) -> Vec<DeclFact> {
         let preprocessing = preprocess(&view.source, view.tree.get_tokens());
-        let errors: Vec<cpp_parser::SourceRange> = view
+        let errors: Vec<SourceRange> = view
             .tree
             .get_errors()
             .iter()
-            .map(|error| cpp_parser::source_range(error.range))
+            .map(|error| source_range(error.range))
             .collect();
         build_facts(&view.scopes, &preprocessing, &view.root, &errors, true).0
     }
@@ -563,22 +570,17 @@ impl<F: FileProvider + Clone> Session<F> {
     /// `[](auto const& value)` answered the **enclosing function**, whose specifiers say nothing about `value`. A card
     /// built from that printed `auto& value` for `auto const& value`, and `std::string& left` for
     /// `std::string const& left`. The node is what has the specifiers; a caller that needs the declaration API casts.
-    pub fn the_declaration_node(
-        &self,
-        file: &Path,
-        offset: usize,
-    ) -> Option<cpp_parser::CppSyntaxNode> {
+    pub fn the_declaration_node(&self, file: &Path, offset: usize) -> Option<CppSyntaxNode> {
         let view = self.view_of_the_file(file)?;
-        let token = cpp_parser::token_at(&view.root, offset)?;
+        let token = token_at(&view.root, offset)?;
         use cpp_parser::CppAstNode as _;
         token.parent_ancestors().find(|node| {
-            let kind = cpp_parser::CppSyntaxKind::from(node.kind());
+            let kind = CppSyntaxKind::from(node.kind());
             // **`cast`, not `can_cast`.** `can_cast` is the narrow test a tree walk uses, and it deliberately
             // leaves `TypedefDecl` out; a *lookup* wants every spelling of a declaration, and `cast` is the accessor
             // that says so. Without this a typedef's name found no declaration at all, and its hover card had no
             // syntax to render from.
-            kind == cpp_parser::CppSyntaxKind::Parameter
-                || cpp_parser::CppDeclaration::cast(node.clone()).is_some()
+            kind == CppSyntaxKind::Parameter || CppDeclaration::cast(node.clone()).is_some()
         })
     }
 
@@ -598,10 +600,10 @@ impl<F: FileProvider + Clone> Session<F> {
         if template_parameters.is_empty() {
             return None;
         }
-        let token = cpp_parser::token_at(&view.root, offset.get())?;
-        let call = token.parent_ancestors().find(|node| {
-            cpp_parser::CppSyntaxKind::from(node.kind()) == cpp_parser::CppSyntaxKind::CallExpr
-        })?;
+        let token = token_at(&view.root, offset.get())?;
+        let call = token
+            .parent_ancestors()
+            .find(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::CallExpr)?;
         let arguments = sema::call_syntax::arguments_of(&call)?;
 
         let session: &Session<F> = self;
@@ -827,7 +829,7 @@ impl<F: FileProvider + Clone> Session<F> {
             // **MSVC's bitfield ABI is not the one the layout rules implement.** The card states the Itanium/GCC x64
             // rules, which MSVC agrees with for whole members and disagrees with for bitfields; until that ABI is
             // measured, a bitfield in an MSVC project is withheld rather than placed by the other compiler's rule.
-            if bit_width.is_some() && self.config.dialect() == cpp_parser::Dialect::Msvc {
+            if bit_width.is_some() && self.config.dialect() == Dialect::Msvc {
                 unknown.push(fact.name.to_string());
                 continue;
             }
@@ -1544,11 +1546,11 @@ impl<F: FileProvider + Clone> Session<F> {
     /// existed for is now the only case, and the panel never waits for a cook.
     pub fn outline(&self, view: &FileView) -> Vec<OutlineSymbol> {
         let preprocessing = preprocess(&view.source, view.tree.get_tokens());
-        let errors: Vec<cpp_parser::SourceRange> = view
+        let errors: Vec<SourceRange> = view
             .tree
             .get_errors()
             .iter()
-            .map(|error| cpp_parser::source_range(error.range))
+            .map(|error| source_range(error.range))
             .collect();
         let (facts, _guards) = build_facts(&view.scopes, &preprocessing, &view.root, &errors, true);
 

@@ -24,6 +24,9 @@
 //! headers inlined into the rendering: a cast in `<string>` is not this file's code to report on.
 
 use cpp_parser::CppAstNode;
+use cpp_parser::CppCastExpr;
+use cpp_parser::source_range;
+use cpp_parser::subtree_text_spaced;
 
 use super::{Check, CheckContext, DiagnosticCode};
 
@@ -37,7 +40,7 @@ impl Check for CStyleCast {
         // **Not a rule in C**, and the answer lives with the code rather than here: `DiagnosticCode::is_cpp_only` marks
         // this one, `run_check` skips it before it walks anything, and `CheckContext::push` would drop it anyway. A
         // second early return here would be a second place to forget when the next C++-only rule is added.
-        for cast in context.own::<cpp_parser::CppCastExpr>().collect::<Vec<_>>() {
+        for cast in context.own::<CppCastExpr>().collect::<Vec<_>>() {
             // **The `(` is what makes it the C style**: a named cast opens with its keyword, and a functional cast is a call.
             if !cast.is_a_c_style_cast() {
                 continue;
@@ -55,14 +58,14 @@ impl Check for CStyleCast {
                 continue;
             }
             // **The spelling, once**, for the range that is reported and for the two sentences.
-            let written = cpp_parser::subtree_text_spaced(type_id.syntax());
+            let written = subtree_text_spaced(type_id.syntax());
             let written = written.trim();
             if written.is_empty() {
                 continue;
             }
             context.add(
                 DiagnosticCode::CStyleCast,
-                cpp_parser::source_range(cast.syntax().text_range()),
+                source_range(cast.syntax().text_range()),
                 t!("(%{written})", written = written),
                 t!(
                     "this is a C-style cast to `%{written}` — the four named casts say which conversion is meant, and \

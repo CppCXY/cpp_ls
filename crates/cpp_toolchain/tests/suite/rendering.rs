@@ -7,12 +7,15 @@
 //! The failure this file was written for: `static` followed by a macro that expands to `constexpr` rendered as
 //! `staticconstexpr`, which no parser can read and no C++ compiler would accept.
 
+use cpp_parser::LexerConfig;
+use cpp_parser::lex;
+use cpp_parser::lex_first;
 use cpp_toolchain::macros::MacroTable;
 use cpp_toolchain::preprocess::cooked::{cook_with, cook_with_file};
 
 /// The rendered text of a source, through the same path a cook takes.
 fn rendered(source: &str) -> String {
-    let (tokens, _) = cpp_parser::lex(source, &cpp_parser::LexerConfig::default());
+    let (tokens, _) = lex(source, &LexerConfig::default());
     let nothing_defined = MacroTable::new();
     cook_with(source, &tokens, &nothing_defined).render().text
 }
@@ -79,8 +82,7 @@ fn a_qualified_name_does_not_acquire_spaces() {
 /// be written as one word — which is exactly the `staticconstexpr` this file exists for.
 #[test]
 fn an_identifier_that_starts_with_a_keyword_lexes_whole() {
-    let (kind, range) =
-        cpp_parser::lex_first("staticconstexpr", &cpp_parser::LexerConfig::default()).unwrap();
+    let (kind, range) = lex_first("staticconstexpr", &LexerConfig::default()).unwrap();
     assert_eq!(range.end_offset(), "staticconstexpr".len(), "{kind:?}");
 }
 
@@ -96,7 +98,7 @@ int b = __LINE__;
 const char *f = __FILE__;
 int c = __LINE__;
 ";
-    let (tokens, _) = cpp_parser::lex(source, &cpp_parser::LexerConfig::default());
+    let (tokens, _) = lex(source, &LexerConfig::default());
     let nothing_defined = MacroTable::new();
     let text = cook_with_file(
         source,
@@ -134,7 +136,7 @@ fn a_line_directives_number_is_expanded() {
 int a = __LINE__;
 const char *f = __FILE__;
 ";
-    let (tokens, _) = cpp_parser::lex(source, &cpp_parser::LexerConfig::default());
+    let (tokens, _) = lex(source, &LexerConfig::default());
     let nothing_defined = MacroTable::new();
     let text = cook_with_file(source, &tokens, &nothing_defined, None)
         .render()
@@ -160,7 +162,7 @@ int not_one = 1;
 int after = 1;
 #endif
 ";
-    let (tokens, _) = cpp_parser::lex(source, &cpp_parser::LexerConfig::default());
+    let (tokens, _) = lex(source, &LexerConfig::default());
     let nothing_defined = MacroTable::new();
     let text = cook_with_file(source, &tokens, &nothing_defined, None)
         .render()
@@ -184,7 +186,7 @@ int file_missing = 1;
 int file_defined = 1;
 #endif
 ";
-    let (tokens, _) = cpp_parser::lex(source, &cpp_parser::LexerConfig::default());
+    let (tokens, _) = lex(source, &LexerConfig::default());
     let nothing_defined = MacroTable::new();
     let text = cook_with_file(source, &tokens, &nothing_defined, None)
         .render()
@@ -203,7 +205,7 @@ fn a_condition_answers_the_line_after_a_line_directive() {
 int yes = 1;
 #endif
 ";
-    let (tokens, _) = cpp_parser::lex(source, &cpp_parser::LexerConfig::default());
+    let (tokens, _) = lex(source, &LexerConfig::default());
     let nothing_defined = MacroTable::new();
     let text = cook_with_file(source, &tokens, &nothing_defined, None)
         .render()
@@ -223,7 +225,7 @@ int yes = 1;
 int also_no = 1;
 #endif
 ";
-    let (tokens, _) = cpp_parser::lex(source, &cpp_parser::LexerConfig::default());
+    let (tokens, _) = lex(source, &LexerConfig::default());
     let nothing_defined = MacroTable::new();
     let text = cook_with_file(source, &tokens, &nothing_defined, None)
         .render()
@@ -246,7 +248,7 @@ fn a_condition_answers_the_line_through_a_macro() {
 int yes = 1;
 #endif
 ";
-    let (tokens, _) = cpp_parser::lex(source, &cpp_parser::LexerConfig::default());
+    let (tokens, _) = lex(source, &LexerConfig::default());
     let nothing_defined = MacroTable::new();
     let text = cook_with_file(source, &tokens, &nothing_defined, None)
         .render()
@@ -264,7 +266,7 @@ int a = __LINE__;
 int b = __LINE__;
 const char *f = __FILE__;
 ";
-    let (tokens, _) = cpp_parser::lex(source, &cpp_parser::LexerConfig::default());
+    let (tokens, _) = lex(source, &LexerConfig::default());
     let nothing_defined = MacroTable::new();
     let text = cook_with_file(source, &tokens, &nothing_defined, None)
         .render()
@@ -290,7 +292,7 @@ int a = 1;
 int b = A;
 const char *f = B;
 ";
-    let (tokens, _) = cpp_parser::lex(source, &cpp_parser::LexerConfig::default());
+    let (tokens, _) = lex(source, &LexerConfig::default());
     let nothing_defined = MacroTable::new();
     let text = cook_with_file(
         source,

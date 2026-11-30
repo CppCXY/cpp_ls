@@ -95,6 +95,24 @@ use crate::Known;
 use crate::ScopeTree;
 use crate::file;
 use crate::sema;
+use cpp_parser::CppAttributeList;
+use cpp_parser::CppDeclarator;
+use cpp_parser::CppLiteralExpr;
+use cpp_parser::CppParenExpr;
+use cpp_parser::CppParseError;
+use cpp_parser::CppReturnStat;
+use cpp_parser::CppSyntaxNode;
+use cpp_parser::CppSyntaxToken;
+use cpp_parser::CppTemplateParamList;
+use cpp_parser::CppTokenData;
+use cpp_parser::CppTranslationUnit;
+use cpp_parser::LexerConfig;
+use cpp_parser::features;
+use cpp_parser::is_trivia;
+use cpp_parser::lex;
+use cpp_parser::source_range;
+use cpp_parser::subtree_text_spaced;
+use cpp_parser::typed_descendants;
 use std::path::Path;
 
 use cpp_parser::SourceRange;
@@ -272,7 +290,7 @@ pub struct CheckContext<'a> {
     ///
     /// Passed in rather than asked for: the errors belong to the **tree**, and this context deliberately holds a
     /// *model* over it — a check that could reach the tree would be a check that could re-parse.
-    pub errors: &'a [cpp_parser::CppParseError],
+    pub errors: &'a [CppParseError],
     /// **The view this run is about**, which is what turns a range from the tree into a range in the file.
     ///
     /// Held for that one crossing and nothing else: a check that reached through it could parse, which is the
@@ -294,7 +312,7 @@ pub struct CheckContext<'a> {
     /// A rule is not always a rule in both languages: a C program has no `static_cast`, so a C-style cast is the only cast
     /// there is and [the rule that flags one](super::cstyle_cast) must not fire. `family()` answers `None` when the
     /// configuration enables both families, which is the honest answer for a parse nobody configured.
-    pub language: cpp_parser::features::LanguageConfig,
+    pub language: features::LanguageConfig,
     /// **Is this project Unreal Engine code?** — the switch that makes the two engine rules run, and the reason they
     /// are not on for an ordinary C++ project: `class Widget` would be reported as a missing `A`/`U`/`F` prefix.
     pub unreal: bool,
@@ -315,10 +333,10 @@ pub struct CheckContext<'a> {
     /// rule. It is a `OnceCell` rather than a field filled in `new` because many of the rules in one pass are
     /// skipped entirely (a C-only project, a code the reader turned off): the walk is paid by the first rule that
     /// needs it, and no rule pays twice.
-    nodes: std::cell::OnceCell<Vec<cpp_parser::CppSyntaxNode>>,
+    nodes: std::cell::OnceCell<Vec<CppSyntaxNode>>,
     /// **The file's own function definitions**, walked and classified once — three rules ask for them, each with its
     /// own walk over every declaration in the file. See `CheckContext::functions`.
-    functions: std::cell::OnceCell<Vec<cpp_parser::CppSyntaxNode>>,
+    functions: std::cell::OnceCell<Vec<CppSyntaxNode>>,
 }
 
 /// **Which reading a check is asking for.**
@@ -346,11 +364,11 @@ impl<'a> CheckContext<'a> {
         model: sema::model::SemanticModel<'a>,
         source: &'a str,
         written: &'a str,
-        errors: &'a [cpp_parser::CppParseError],
+        errors: &'a [CppParseError],
         view: &'a FileView,
         inactive: &'a [SourceRange],
         config: CheckConfig,
-        language: cpp_parser::features::LanguageConfig,
+        language: features::LanguageConfig,
         unreal: bool,
         ascend_c: bool,
         inside: &'a [std::path::PathBuf],
@@ -443,8 +461,8 @@ impl<'a> CheckContext<'a> {
     /// **No `trim`.** A *token* never carries surrounding whitespace, and a node from this tree carries only what the cook
     /// put between its tokens — which is the text a reader wrote, not padding a caller has to strip. The first version of
     /// these checks trimmed anyway, which was a habit from reading file text rather than a need.
-    pub fn node_text(&self, node: &cpp_parser::CppSyntaxNode) -> &'a str {
-        let range = cpp_parser::source_range(node.text_range());
+    pub fn node_text(&self, node: &CppSyntaxNode) -> &'a str {
+        let range = source_range(node.text_range());
         self.source
             .get(range.start_offset..range.end_offset())
             .unwrap_or_default()
@@ -462,8 +480,8 @@ impl<'a> CheckContext<'a> {
     ///
     /// `None` when the node's text is not written in this file (it came out of another file's macro body) — the
     /// caller then decides, and `node_text` is the honest fallback.
-    pub fn node_written_text(&self, node: &cpp_parser::CppSyntaxNode) -> Option<&'a str> {
-        let range = cpp_parser::source_range(node.text_range());
+    pub fn node_written_text(&self, node: &CppSyntaxNode) -> Option<&'a str> {
+        let range = source_range(node.text_range());
         let start = self
             .view
             .file_offset_of(file::coordinates::ReadingOffset::new(range.start_offset))?;
@@ -478,7 +496,7 @@ impl<'a> CheckContext<'a> {
     /// `None` (a configuration that enables both families) answers `false`: a rule is quiet when it *knows* the language is
     /// C, not when it cannot tell, so an unconfigured project keeps the findings it had.
     pub fn is_c(&self) -> bool {
-        self.language.family() == Some(cpp_parser::features::Family::C)
+        self.language.family() == Some(features::Family::C)
     }
 
     /// **Is this a string literal in a `char *` position, in C?** — the one conversion C answers differently.
@@ -497,7 +515,7 @@ impl<'a> CheckContext<'a> {
     /// §8).
     pub fn a_string_literal_in_a_char_pointer_position(
         &self,
-        expression: &cpp_parser::CppSyntaxNode,
+        expression: &CppSyntaxNode,
         written: &str,
     ) -> bool {
         self.is_c() && is_a_string_literal(expression) && is_a_char_pointer_spelling(written)
@@ -513,7 +531,7 @@ impl<'a> CheckContext<'a> {
     /// list. A lex is not a parse — it is the `skip_trivia` the parser already does — and two per file per run is not the
     /// cost this layer is written against.
     pub fn comments_and_literals(&self) -> Vec<SourceRange> {
-        let (tokens, _) = cpp_parser::lex(self.written, &cpp_parser::LexerConfig::default());
+        let (tokens, _) = lex(self.written, &LexerConfig::default());
         tokens
             .into_iter()
             .filter(|token| {
@@ -632,7 +650,7 @@ impl<'a> CheckContext<'a> {
     }
 
     /// **The file's tree** — through the model, which is the only place it lives.
-    pub fn tree(&self) -> &cpp_parser::CppSyntaxNode {
+    pub fn tree(&self) -> &CppSyntaxNode {
         self.model.tree()
     }
 
@@ -658,15 +676,15 @@ impl<'a> CheckContext<'a> {
     ///
     /// The cast is cheap - the rowan node is handed back, not rebuilt - and `None` only for a tree that is not a
     /// translation unit, which is a state this analysis cannot be handed.
-    pub fn root(&self) -> Option<cpp_parser::CppTranslationUnit> {
+    pub fn root(&self) -> Option<CppTranslationUnit> {
         // The trait has to be in scope for `cast`, which is where the typed layer puts it.
         use cpp_parser::CppAstNode;
-        cpp_parser::CppTranslationUnit::cast(self.tree().clone())
+        CppTranslationUnit::cast(self.tree().clone())
     }
     /// **The type of an expression** — the model's, remembered per node for as long as this request lasts.
     pub fn type_of(
         &self,
-        expression: &cpp_parser::CppSyntaxNode,
+        expression: &CppSyntaxNode,
     ) -> Known<(sema::types::Type, std::path::PathBuf)> {
         self.model.type_of(expression)
     }
@@ -700,11 +718,11 @@ impl<'a> CheckContext<'a> {
     /// Kept separate because a token walk has to start here and not from every node: taking
     /// `descendants_with_tokens()` of each node of a tree yields every token once per ancestor, which inflated
     /// `unused`'s spelling counts until the rule never fired — measured, two of its tests went red.
-    fn own_top_level_nodes(&self) -> Vec<cpp_parser::CppSyntaxNode> {
+    fn own_top_level_nodes(&self) -> Vec<CppSyntaxNode> {
         let root = self.tree().clone();
         let mut kept = Vec::new();
         for child in root.children() {
-            let range = cpp_parser::source_range(child.text_range());
+            let range = source_range(child.text_range());
             if self.view.was_written_here(range) {
                 kept.push(child);
             }
@@ -727,7 +745,7 @@ impl<'a> CheckContext<'a> {
     /// thing it asks for. The two that ask about *declarations themselves* reported every finding **twice**:
     /// measured, `missing-return` gave two identical findings for `int unfinished() { }`. A duplicate that only
     /// surfaces on the one node type nothing else looks at.
-    pub fn own_syntax_nodes(&self) -> impl Iterator<Item = cpp_parser::CppSyntaxNode> + '_ {
+    pub fn own_syntax_nodes(&self) -> impl Iterator<Item = CppSyntaxNode> + '_ {
         self.the_own_nodes().iter().cloned()
     }
 
@@ -737,7 +755,7 @@ impl<'a> CheckContext<'a> {
     /// declaration in the file for the shape itself. The predicate is not free: it casts a node and inspects a
     /// declarator, and on a 2 701-line file the three walks were most of what those rules cost before doing any work
     /// of their own.
-    pub fn functions(&self) -> &[cpp_parser::CppSyntaxNode] {
+    pub fn functions(&self) -> &[CppSyntaxNode] {
         self.functions.get_or_init(|| {
             use cpp_parser::CppAstNode;
             // **Declarations first, then the shape question.** Only a `Declaration` can define a function, and asking
@@ -751,7 +769,7 @@ impl<'a> CheckContext<'a> {
     }
 
     /// The walk behind [CheckContext::own_syntax_nodes], done once for the whole pass.
-    fn the_own_nodes(&self) -> &[cpp_parser::CppSyntaxNode] {
+    fn the_own_nodes(&self) -> &[CppSyntaxNode] {
         self.nodes.get_or_init(|| {
             self.own_top_level_nodes()
                 .into_iter()
@@ -793,7 +811,7 @@ impl<'a> CheckContext<'a> {
     /// The kinds are still used as a cheap filter before the shape is read, so the cost is one kind test per node
     /// rather than a child list per node — `CppIndexExpr`/`CppMemberExpr` would be two casts per node, and this is
     /// the hot path of four checks.
-    pub fn member_accesses(&self) -> Vec<(cpp_parser::CppSyntaxNode, sema::resolve::MemberAccess)> {
+    pub fn member_accesses(&self) -> Vec<(CppSyntaxNode, sema::resolve::MemberAccess)> {
         use cpp_parser::CppSyntaxKind;
         self.own_syntax_nodes()
             .filter(|node| {
@@ -820,18 +838,15 @@ impl<'a> CheckContext<'a> {
     /// used" although the file writes it three times — the first use being `checkvalres(res)`, a macro invocation
     /// whose argument the pruning had dropped with its declaration. A token-level question has a token-level answer:
     /// a token came from this file exactly when its `written` span exists.
-    pub fn own_tokens(&self) -> impl Iterator<Item = cpp_parser::CppTokenData> + '_ {
+    pub fn own_tokens(&self) -> impl Iterator<Item = CppTokenData> + '_ {
         let root = self.tree().clone();
         root.children()
             .flat_map(|child| child.descendants_with_tokens().collect::<Vec<_>>())
             .filter_map(|element| element.into_token())
-            .filter(|token| {
-                self.view
-                    .was_written_here(cpp_parser::source_range(token.text_range()))
-            })
-            .map(|token| cpp_parser::CppTokenData {
+            .filter(|token| self.view.was_written_here(source_range(token.text_range())))
+            .map(|token| CppTokenData {
                 kind: token.kind().into(),
-                range: cpp_parser::source_range(token.text_range()),
+                range: source_range(token.text_range()),
             })
     }
 
@@ -860,17 +875,17 @@ impl<'a> CheckContext<'a> {
 /// A node's child is what the parser decided the condition is. This was a text scan in two checks at once - the
 /// first `(` and its match - and counting parentheses through text means deciding what a `<` is, which is how a
 /// condition holding `i + 1 < argc` was read past its own `)` and into the body.
-pub fn condition_of(statement: &cpp_parser::CppSyntaxNode) -> Option<cpp_parser::CppSyntaxNode> {
+pub fn condition_of(statement: &CppSyntaxNode) -> Option<CppSyntaxNode> {
     // **The typed layer's node for a parenthesised condition**, rather than "the first child that is not the body":
     // `CppParenExpr` is the parser's own answer, and `a < b` inside it cannot be mistaken for a bracket.
     use cpp_parser::CppAstNode;
-    cpp_parser::CppParenExpr::cast(statement.clone())
+    CppParenExpr::cast(statement.clone())
         .is_some()
         .then(|| statement.clone())
         .or_else(|| {
             statement
                 .children()
-                .find_map(|child| cpp_parser::CppParenExpr::cast(child).map(|p| p.syntax().clone()))
+                .find_map(|child| CppParenExpr::cast(child).map(|p| p.syntax().clone()))
         })
 }
 
@@ -884,7 +899,7 @@ pub fn condition_of(statement: &cpp_parser::CppSyntaxNode) -> Option<cpp_parser:
 /// point: this crate's rowan kind is [`CppKind`], the wrapper around `Node(CppSyntaxKind)` and `Token(CppTokenKind)`,
 /// so a token's kind is only usable once unwrapped. `examples/token_kinds.rs` prints both halves for any source,
 /// which is how a round spent believing the wrong thing about this API was settled.
-pub fn literal_condition_of(condition: &cpp_parser::CppSyntaxNode) -> Option<String> {
+pub fn literal_condition_of(condition: &CppSyntaxNode) -> Option<String> {
     use cpp_parser::CppTokenKind;
 
     let mut words = Vec::new();
@@ -918,13 +933,13 @@ pub fn literal_condition_of(condition: &cpp_parser::CppSyntaxNode) -> Option<Str
 /// worked on every `class` and on **no `struct` at all** — and `struct` is what `std::string` and the user's own
 /// types are. Measured with `cpp_dump`: `struct MyString { … }` is a **`StructDef`**. The typed layer had known that
 /// all along; this layer was re-deriving a worse answer from a node kind.
-pub fn is_a_class_definition(node: &cpp_parser::CppSyntaxNode) -> bool {
+pub fn is_a_class_definition(node: &CppSyntaxNode) -> bool {
     use cpp_parser::CppAstNode;
     cpp_parser::CppClassDef::cast(node.clone()).is_some()
 }
 
 /// **Is this node a function definition?** See [`function_definitions`] for why the question is about shape.
-pub fn is_a_function_definition(node: &cpp_parser::CppSyntaxNode) -> bool {
+pub fn is_a_function_definition(node: &CppSyntaxNode) -> bool {
     use cpp_parser::{CppAstNode, CppCompoundStat, CppDeclaration};
 
     // **The body is a direct child and the parameters are not**, which is the asymmetry that made this predicate
@@ -969,7 +984,7 @@ pub fn is_a_function_definition(node: &cpp_parser::CppSyntaxNode) -> bool {
 /// lambda answered two parameters). The walk of the whole body was also the cost: three checks ask this per function.
 ///
 /// A node that is not a declaration keeps the typed descendant walk, which is what a caller handing in a lambda's body needs.
-fn function_parameters(function: &cpp_parser::CppSyntaxNode) -> Option<cpp_parser::CppParamList> {
+fn function_parameters(function: &CppSyntaxNode) -> Option<cpp_parser::CppParamList> {
     use cpp_parser::{CppAstNode, CppDeclaration, CppLambdaExpr, CppParamList};
     if let Some(declaration) = CppDeclaration::cast(function.clone()) {
         return declaration.get_param_list();
@@ -977,14 +992,14 @@ fn function_parameters(function: &cpp_parser::CppSyntaxNode) -> Option<cpp_parse
     if let Some(lambda) = CppLambdaExpr::cast(function.clone()) {
         return lambda.get_params();
     }
-    cpp_parser::typed_descendants::<CppParamList>(function).next()
+    typed_descendants::<CppParamList>(function).next()
 }
 
 /// **The `return`s a function's body holds**, without the ones a nested lambda owns.
 ///
 /// A closure's result type is deduced from its own `return`s, so a rule judging *this* function's return type must not read them —
 /// and `descendants()` has no way to skip a subtree. The walk stops at a `CppLambdaExpr`.
-pub fn the_returns_in(function: &cpp_parser::CppSyntaxNode) -> Vec<cpp_parser::CppReturnStat> {
+pub fn the_returns_in(function: &CppSyntaxNode) -> Vec<CppReturnStat> {
     use cpp_parser::CppAstNode;
     let mut found = Vec::new();
     let body = cpp_parser::CppDeclaration::cast(function.clone())
@@ -995,9 +1010,9 @@ pub fn the_returns_in(function: &cpp_parser::CppSyntaxNode) -> Vec<cpp_parser::C
     found
 }
 
-fn collect_returns(node: &cpp_parser::CppSyntaxNode, found: &mut Vec<cpp_parser::CppReturnStat>) {
+fn collect_returns(node: &CppSyntaxNode, found: &mut Vec<CppReturnStat>) {
     use cpp_parser::CppAstNode;
-    if let Some(returned) = cpp_parser::CppReturnStat::cast(node.clone()) {
+    if let Some(returned) = CppReturnStat::cast(node.clone()) {
         found.push(returned);
         return;
     }
@@ -1010,7 +1025,7 @@ fn collect_returns(node: &cpp_parser::CppSyntaxNode, found: &mut Vec<cpp_parser:
 }
 
 /// A node's span as `(start, end)` offsets — what the rest of this layer compares, and cheap to pass around.
-fn span_of(node: &cpp_parser::CppSyntaxNode) -> (usize, usize) {
+fn span_of(node: &CppSyntaxNode) -> (usize, usize) {
     let range = node.text_range();
     (usize::from(range.start()), usize::from(range.end()))
 }
@@ -1024,7 +1039,7 @@ fn contains(outer: (usize, usize), inner: (usize, usize)) -> bool {
 ///
 /// Asked of the typed layer: a body is a `CppCompoundStat`, and where the parser put it is the parser's business —
 /// which is the lesson of the two defects this layer has already had from hand-rolled shape tests.
-pub fn body_of(function: &cpp_parser::CppSyntaxNode) -> Option<cpp_parser::CppSyntaxNode> {
+pub fn body_of(function: &CppSyntaxNode) -> Option<CppSyntaxNode> {
     use cpp_parser::{CppAstNode, CppCompoundStat, CppDeclaration};
     CppDeclaration::cast(function.clone())?
         .children::<CppCompoundStat>()
@@ -1044,7 +1059,7 @@ pub fn body_of(function: &cpp_parser::CppSyntaxNode) -> Option<cpp_parser::CppSy
 /// the body to be direct children. That copy was the broken one, the predicate beside it had already been fixed, and
 /// the three checks that call this function therefore reported nothing on any file while looking correct — measured,
 /// and the reason their positive tests were still ignored.
-pub fn function_definitions(context: &CheckContext<'_>) -> Vec<cpp_parser::CppSyntaxNode> {
+pub fn function_definitions(context: &CheckContext<'_>) -> Vec<CppSyntaxNode> {
     context.functions().to_vec()
 }
 /// **The return type a function definition writes**, as the text before its name.
@@ -1143,12 +1158,12 @@ pub fn qualified_class_and_bases(fact: &DeclFact) -> (String, Vec<String>) {
     (class, bases)
 }
 
-pub fn return_type_written_by(function: &cpp_parser::CppSyntaxNode) -> Option<String> {
+pub fn return_type_written_by(function: &CppSyntaxNode) -> Option<String> {
     function_head(function)?.returns
 }
 
 /// Read a function's head — see [`FunctionHead`].
-pub fn function_head(function: &cpp_parser::CppSyntaxNode) -> Option<FunctionHead> {
+pub fn function_head(function: &CppSyntaxNode) -> Option<FunctionHead> {
     use cpp_parser::CppAstNode;
 
     // **Anchored on the parameter list**, found through the typed AST: a function's name is written immediately
@@ -1169,22 +1184,22 @@ pub fn function_head(function: &cpp_parser::CppSyntaxNode) -> Option<FunctionHea
     let excluded: Vec<(usize, usize)> = [
         function
             .descendants()
-            .find(|node| cpp_parser::CppTemplateParamList::can_cast(node.kind().into()))
+            .find(|node| CppTemplateParamList::can_cast(node.kind().into()))
             .map(|node| span_of(&node)),
         function
             .descendants()
-            .find(|node| cpp_parser::CppAttributeList::can_cast(node.kind().into()))
+            .find(|node| CppAttributeList::can_cast(node.kind().into()))
             .map(|node| span_of(&node)),
     ]
     .into_iter()
     .flatten()
     .collect();
     // Every non-trivia token of the head, in order: everything before the `(`.
-    let head: Vec<cpp_parser::CppSyntaxToken> = function
+    let head: Vec<CppSyntaxToken> = function
         .descendants_with_tokens()
         .filter_map(|element| element.into_token())
         .filter(|token| usize::from(token.text_range().end()) <= open)
-        .filter(|token| !cpp_parser::is_trivia(cpp_parser::CppTokenKind::from(token.kind())))
+        .filter(|token| !is_trivia(cpp_parser::CppTokenKind::from(token.kind())))
         .filter(|token| {
             let range = token.text_range();
             let (start, end) = (usize::from(range.start()), usize::from(range.end()));
@@ -1210,7 +1225,7 @@ pub fn function_head(function: &cpp_parser::CppSyntaxNode) -> Option<FunctionHea
                         .iter()
                         .map(|token| token.text().to_string())
                         .collect::<String>(),
-                    cpp_parser::source_range(head[at].text_range().cover(last.text_range())),
+                    source_range(head[at].text_range().cover(last.text_range())),
                     at,
                 )
             }
@@ -1230,7 +1245,7 @@ pub fn function_head(function: &cpp_parser::CppSyntaxNode) -> Option<FunctionHea
                         .iter()
                         .map(|token| token.text().to_string())
                         .collect::<String>(),
-                    cpp_parser::source_range(head[start].text_range().cover(head[at].text_range())),
+                    source_range(head[start].text_range().cover(head[at].text_range())),
                     start,
                 )
             }
@@ -1384,16 +1399,14 @@ fn source_between(function_text: &str, function_starts: usize, from: usize, to: 
 ///
 /// The wrapper node's own text starts at the `->`, so the text is read from the `TypeId` inside it — which is the
 /// type itself, and the reason `get_trailing_return_type` returns that node rather than the wrapper.
-fn trailing_return_type_written_by(function: &cpp_parser::CppSyntaxNode) -> Option<String> {
+fn trailing_return_type_written_by(function: &CppSyntaxNode) -> Option<String> {
     use cpp_parser::CppAstNode;
 
     let declarator = function
         .descendants()
-        .find(|node| cpp_parser::CppDeclarator::can_cast(node.kind().into()))?;
-    let written = cpp_parser::CppDeclarator::cast(declarator)?.get_trailing_return_type()?;
-    let text = cpp_parser::subtree_text_spaced(written.syntax())
-        .trim()
-        .to_string();
+        .find(|node| CppDeclarator::can_cast(node.kind().into()))?;
+    let written = CppDeclarator::cast(declarator)?.get_trailing_return_type()?;
+    let text = subtree_text_spaced(written.syntax()).trim().to_string();
     (!text.is_empty()).then_some(text)
 }
 
@@ -1429,7 +1442,7 @@ fn strip_trailing_scopes(head: &str) -> String {
 ///
 /// Here rather than in the caller because the head reader is what has the name and the node, and a second walk of
 /// the ancestors from outside would be a second answer to the same question.
-fn declares_the_enclosing_class_named(function: &cpp_parser::CppSyntaxNode, name: &str) -> bool {
+fn declares_the_enclosing_class_named(function: &CppSyntaxNode, name: &str) -> bool {
     use cpp_parser::{CppAstNode, CppClassDef, CppCompoundStat};
 
     // **The nearest class-like definition, by name**, and a body stops the walk: a class declared inside a function does not
@@ -1451,7 +1464,7 @@ fn declares_the_enclosing_class_named(function: &cpp_parser::CppSyntaxNode, name
 /// Shared by the two checks that pair a call with a declaration, because both need the same answer to "which name
 /// is this": the *last* one written, so that a return type (`int scale(…)`), a scope (`w.scale(…)`) and a template
 /// head (`vector<int>::push_back(…)`) all end at the name and not at something before it.
-pub fn spelling_of(node: &cpp_parser::CppSyntaxNode) -> Option<String> {
+pub fn spelling_of(node: &CppSyntaxNode) -> Option<String> {
     node.descendants_with_tokens()
         .filter_map(|element| element.into_token())
         .filter(|token| token.kind() == cpp_parser::CppTokenKind::Identifier.into())
@@ -1503,7 +1516,7 @@ pub fn callee_name_of(callee: &cpp_parser::CppExpr) -> Option<String> {
 ///
 /// The **token** is returned rather than its text, because the two callers want different halves of it and both are
 /// cheaper from here: [`name_declared_by`] takes the spelling, and a diagnostic takes the range.
-pub fn name_token_of(function: &cpp_parser::CppSyntaxNode) -> Option<cpp_parser::CppSyntaxToken> {
+pub fn name_token_of(function: &CppSyntaxNode) -> Option<CppSyntaxToken> {
     use cpp_parser::CppAstNode;
 
     let parameters = function_parameters(function)?;
@@ -1513,14 +1526,14 @@ pub fn name_token_of(function: &cpp_parser::CppSyntaxNode) -> Option<cpp_parser:
         .descendants_with_tokens()
         .filter_map(|element| element.into_token())
         .filter(|token| usize::from(token.text_range().end()) <= open)
-        .filter(|token| !cpp_parser::is_trivia(cpp_parser::CppTokenKind::from(token.kind())))
+        .filter(|token| !is_trivia(cpp_parser::CppTokenKind::from(token.kind())))
         .filter(|token| token.kind() == cpp_parser::CppTokenKind::Identifier.into())
         .last()
 }
 
 /// **The name a function declares** — see [`function_head`], which reads it together with the return type and
 /// therefore cannot disagree with it about which name it found.
-pub fn name_declared_by(function: &cpp_parser::CppSyntaxNode) -> Option<String> {
+pub fn name_declared_by(function: &CppSyntaxNode) -> Option<String> {
     Some(function_head(function)?.name)
 }
 
@@ -1529,7 +1542,7 @@ pub fn name_declared_by(function: &cpp_parser::CppSyntaxNode) -> Option<String> 
 /// Read from the **tree** and never from [`DeclFact::parameters`](crate::DeclFact::parameters), which is the
 /// template parameter list: the check this one replaces read that field and reported 119 findings on 200 MSVC
 /// headers, every one of them a function whose real parameters were in the tree all along.
-pub fn parameter_spellings_of(function: &cpp_parser::CppSyntaxNode) -> Vec<String> {
+pub fn parameter_spellings_of(function: &CppSyntaxNode) -> Vec<String> {
     use cpp_parser::{CppAstNode, CppDeclaration, CppParam};
     let Some(parameters) =
         CppDeclaration::cast(function.clone()).and_then(|declaration| declaration.get_param_list())
@@ -1574,7 +1587,7 @@ pub fn parameter_spellings_of(function: &cpp_parser::CppSyntaxNode) -> Vec<Strin
 ///
 /// Asked of the node rather than of its text: `"0"` is a string and `0` is a number, and a comment that contains
 /// either is neither.
-fn is_a_string_literal(expression: &cpp_parser::CppSyntaxNode) -> bool {
+fn is_a_string_literal(expression: &CppSyntaxNode) -> bool {
     expression
         .children_with_tokens()
         .filter_map(|element| element.into_token())
@@ -1651,7 +1664,7 @@ pub fn a_spelling_of(type_of: &sema::types::Type) -> Option<String> {
 
 /// **Is this expression a member reached through `->`?** — the question a borrow asks before it treats a member as a
 /// subobject of a *local*: `&p->member` is a pointer into the pointee, not into `p`, and the pointee outlives the call.
-pub fn an_arrow_access(expression: &cpp_parser::CppSyntaxNode) -> bool {
+pub fn an_arrow_access(expression: &CppSyntaxNode) -> bool {
     sema::resolve::member_access_of(expression).is_some_and(|access| access.arrow)
 }
 pub fn a_class_can_be_built_from(
@@ -2017,9 +2030,7 @@ pub fn run(context: CheckContext<'_>) -> Vec<Finding> {
 /// Measured on a production project, twice in one file: `init` was judged against `instance()`'s zero arguments
 /// ("needs 1 and this call passes fewer") and `count` against `make`'s one ("takes 0 and this call passes more"),
 /// for two calls that pass exactly what they should.
-pub fn member_access_above(
-    node: &cpp_parser::CppSyntaxNode,
-) -> Option<sema::resolve::MemberAccess> {
+pub fn member_access_above(node: &CppSyntaxNode) -> Option<sema::resolve::MemberAccess> {
     let mut current = Some(node.clone());
     for _ in 0..3 {
         let node = current?;
@@ -2043,9 +2054,9 @@ pub fn member_access_above(
 ///
 /// A **literal node**, not a trimmed string: the parser has a node for a literal, and its text is its token, so this
 /// cannot see a `0` inside a comment or a `"0"` string, which a text test could.
-pub fn a_literal_zero(expression: &cpp_parser::CppSyntaxNode) -> bool {
+pub fn a_literal_zero(expression: &CppSyntaxNode) -> bool {
     use cpp_parser::CppAstNode;
-    cpp_parser::CppLiteralExpr::cast(expression.clone()).is_some_and(|literal| {
+    CppLiteralExpr::cast(expression.clone()).is_some_and(|literal| {
         literal
             .get_literal_token()
             .is_some_and(|token| token.get_literal_text() == "0")

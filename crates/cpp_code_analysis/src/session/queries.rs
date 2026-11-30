@@ -18,6 +18,17 @@ use crate::paths;
 use crate::preprocess;
 use crate::preprocess::macros::MacroFile;
 use crate::sema;
+use cpp_formatter::Style;
+use cpp_formatter::reflow;
+use cpp_parser::CppDeclaration;
+use cpp_parser::CppParser;
+use cpp_parser::CppSyntaxKind;
+use cpp_parser::LexerConfig;
+use cpp_parser::ParserConfig;
+use cpp_parser::SourceRange;
+use cpp_parser::lex;
+use cpp_parser::source_range;
+use cpp_parser::token_at;
 
 /// **A specifier written before a declaration but kept outside its node** — see
 /// [`Session::the_attributes_before_a_declaration`].
@@ -582,11 +593,7 @@ impl<F: FileProvider + Clone> Session<F> {
     ///
     /// A list of names, not of declarations: nothing declares a module name, so the items carry the name as their
     /// label and the unit as their detail, and the client replaces the partial word the reader has typed.
-    pub(crate) fn module_completions(
-        &self,
-        written: &str,
-        range: cpp_parser::SourceRange,
-    ) -> CompletionSet {
+    pub(crate) fn module_completions(&self, written: &str, range: SourceRange) -> CompletionSet {
         let mut items: Vec<completion::CompletionItem> = Vec::new();
 
         for (name, unit) in self.module_names() {
@@ -656,7 +663,7 @@ impl<F: FileProvider + Clone> Session<F> {
     pub fn constant_value_of_a_declaration(
         &self,
         declared_in: &Path,
-        name_range: cpp_parser::SourceRange,
+        name_range: SourceRange,
         reader: &Path,
     ) -> Option<i64> {
         let view = self.view(declared_in)?;
@@ -899,7 +906,7 @@ impl<F: FileProvider + Clone> Session<F> {
         };
         let start_state = preprocess::cooked::Over::new(&configuration.table, &seed);
         let start_state = expansion_bindings(&start_state, &self.config, &view.path);
-        let (tokens, _) = cpp_parser::lex(&source, &cpp_parser::LexerConfig::default());
+        let (tokens, _) = lex(&source, &LexerConfig::default());
         let rendered = preprocess::cooked::cook_with_file(
             &source,
             &tokens,
@@ -920,10 +927,7 @@ impl<F: FileProvider + Clone> Session<F> {
         if text.is_empty() {
             return Some(String::new());
         }
-        Some(cpp_formatter::reflow(
-            &text,
-            &cpp_formatter::Style::fallback_style(),
-        ))
+        Some(reflow(&text, &Style::fallback_style()))
     }
 
     /// **The specifiers written before a declaration, which the grammar keeps as its siblings** — the attributes and
@@ -949,13 +953,10 @@ impl<F: FileProvider + Clone> Session<F> {
         let Some(view) = self.view_of_the_file(file) else {
             return Vec::new();
         };
-        let Some(token) = cpp_parser::token_at(&view.root, offset) else {
+        let Some(token) = token_at(&view.root, offset) else {
             return Vec::new();
         };
-        let Some(declaration) = token
-            .parent_ancestors()
-            .find_map(cpp_parser::CppDeclaration::cast)
-        else {
+        let Some(declaration) = token.parent_ancestors().find_map(CppDeclaration::cast) else {
             return Vec::new();
         };
         let mut found: Vec<WrittenAttribute> = Vec::new();
@@ -968,9 +969,9 @@ impl<F: FileProvider + Clone> Session<F> {
         let mut boundary = usize::from(declaration.syntax().text_range().start());
         let mut sibling = declaration.syntax().prev_sibling();
         while let Some(node) = sibling {
-            let kind = cpp_parser::CppSyntaxKind::from(node.kind());
-            let is_a_macro = kind == cpp_parser::CppSyntaxKind::MacroCall;
-            if !is_a_macro && kind != cpp_parser::CppSyntaxKind::AttributeList {
+            let kind = CppSyntaxKind::from(node.kind());
+            let is_a_macro = kind == CppSyntaxKind::MacroCall;
+            if !is_a_macro && kind != CppSyntaxKind::AttributeList {
                 break;
             }
             let start = usize::from(node.text_range().start());
@@ -1097,14 +1098,13 @@ impl<F: FileProvider + Clone> Session<F> {
         let written = view.written_text().unwrap_or(&view.source);
 
         for node in view.root.descendants() {
-            if cpp_parser::CppSyntaxKind::from(node.kind()) != cpp_parser::CppSyntaxKind::ImportDecl
-            {
+            if CppSyntaxKind::from(node.kind()) != CppSyntaxKind::ImportDecl {
                 continue;
             }
-            let Some(name_node) = node.descendants().find(|inner| {
-                cpp_parser::CppSyntaxKind::from(inner.kind())
-                    == cpp_parser::CppSyntaxKind::ModuleName
-            }) else {
+            let Some(name_node) = node
+                .descendants()
+                .find(|inner| CppSyntaxKind::from(inner.kind()) == CppSyntaxKind::ModuleName)
+            else {
                 continue;
             };
 
@@ -1112,7 +1112,7 @@ impl<F: FileProvider + Clone> Session<F> {
             if name.is_empty() {
                 continue;
             }
-            let range = cpp_parser::source_range(name_node.text_range());
+            let range = source_range(name_node.text_range());
             let name = match (
                 a_partition_is_written_before(written, range.start_offset),
                 &declared,
@@ -1171,7 +1171,7 @@ impl<F: FileProvider + Clone> Session<F> {
             // No rendering: this view *is* a parse of the file's own text, so its offsets are already the file's.
             return header_at(index, &view.root, &view.path, offset.get());
         };
-        let tree = cpp_parser::CppParser::parse(written, cpp_parser::ParserConfig::default());
+        let tree = CppParser::parse(written, ParserConfig::default());
         header_at(index, &tree.get_red_root(), &view.path, offset.get())
     }
 
@@ -1239,7 +1239,7 @@ fn a_partition_is_written_before(written: &str, at: usize) -> bool {
 fn presumed_position(written: &str, at: usize) -> (usize, Option<PathBuf>) {
     use crate::preprocess::directive::{Directive, scan_directives};
 
-    let (tokens, _) = cpp_parser::lex(written, &cpp_parser::LexerConfig::default());
+    let (tokens, _) = lex(written, &LexerConfig::default());
     let mut line_base = 0isize;
     let mut file = None;
     for spanned in scan_directives(written, &tokens) {

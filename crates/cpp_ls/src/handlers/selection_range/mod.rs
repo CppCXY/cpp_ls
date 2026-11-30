@@ -18,6 +18,8 @@
 //! than a chain of one empty range. A client asking "what can I select here" about somewhere there is no here is
 //! asking about a file that is not the one it thinks it is.
 
+use cpp_code_analysis::VfsFile;
+use cpp_parser::SourceRange;
 use lsp_types::{
     ClientCapabilities, SelectionRange, SelectionRangeParams, SelectionRangeProviderCapability,
     ServerCapabilities,
@@ -69,10 +71,7 @@ pub async fn on_selection_range(
 ///
 /// A function of its own so that the *shape* is testable without a client: the analysis promises a chain of offsets
 /// that strictly grow, and this is where it becomes a structure a client walks outward.
-pub fn chain_of(
-    file: &cpp_code_analysis::VfsFile,
-    chain: &[cpp_parser::SourceRange],
-) -> Option<SelectionRange> {
+pub fn chain_of(file: &VfsFile, chain: &[SourceRange]) -> Option<SelectionRange> {
     let mut outer: Option<SelectionRange> = None;
 
     // **From the outermost in**: the last rung has no parent, and each step inward becomes its child. Reversing here
@@ -102,9 +101,12 @@ impl RegisterCapabilities for SelectionRangeCapabilities {
 #[cfg(test)]
 mod tests {
     use super::chain_of;
+    use cpp_code_analysis::FileView;
+    use cpp_code_analysis::file;
     use cpp_code_analysis::{
         CompilerConfig, MemoryFiles, OpenDocuments, Session, SessionFiles, WatchFilter,
     };
+    use cpp_parser::MacroEnvironment;
     use lsp_types::SelectionRange;
 
     /// The rungs of an answer, from the client's point of view: the innermost range first, then each parent.
@@ -137,11 +139,10 @@ mod tests {
         // The file's own view, built from what the VFS holds — see the note in `handlers::references`: a rendering is
         // asked for and waits for the cook, and this fixture is a plain file with nothing to cook.
         let held = session.files().held("/p/a.cpp").expect("the file is held");
-        let view =
-            cpp_code_analysis::FileView::parse_with(held, &cpp_parser::MacroEnvironment::default());
+        let view = FileView::parse_with(held, &MacroEnvironment::default());
         let file = session.files().held("/p/a.cpp").expect("held");
 
-        let chain = view.selection_chain(cpp_code_analysis::file::coordinates::ReadingOffset::new(
+        let chain = view.selection_chain(file::coordinates::ReadingOffset::new(
             source.find('1').expect("the fixture has one"),
         ));
         assert!(chain.len() >= 3, "the fixture has several rungs: {chain:?}");

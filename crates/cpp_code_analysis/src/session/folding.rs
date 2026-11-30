@@ -23,6 +23,7 @@
 //! written yet, and a client that folded to the last line would hide everything the user is working on. So each
 //! rule pairs what it can and drops what it cannot — the same shape as the parser's own recovery, one layer down.
 
+use cpp_parser::is_trivia;
 use cpp_parser::{CppTokenData, CppTokenKind, SourceRange};
 
 use crate::preprocess::directive::{DirectiveKind, SpannedDirective, scan_directives};
@@ -127,7 +128,7 @@ fn comment_folds(source: &str, tokens: &[CppTokenData]) -> Vec<Fold> {
                     newlines = 0;
                 }
                 CppTokenKind::Newline => newlines += 1,
-                kind if cpp_parser::is_trivia(kind) => {}
+                kind if is_trivia(kind) => {}
                 _ => break,
             }
             at += 1;

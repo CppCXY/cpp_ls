@@ -2,6 +2,9 @@
 //!
 //! Moved here from `types.rs` without a change.
 
+use super::super::decls;
+use super::super::exprs;
+use super::super::stats;
 use super::*;
 
 /// Parse a class, struct, union or enum head: keyword, optional name, optional base clause, optional
@@ -52,8 +55,7 @@ pub(crate) fn parse_class_like_head(p: &mut CppParser) -> ParseResult {
     {
         let alignas = p.mark(CppSyntaxKind::AlignasSpec);
         p.bump(); // `alignas`
-        if super::super::decls::parse_balanced_token_group(p, CppSyntaxKind::ArgumentList).is_err()
-        {
+        if decls::parse_balanced_token_group(p, CppSyntaxKind::ArgumentList).is_err() {
             alignas.undo(p);
             break;
         }
@@ -82,7 +84,7 @@ pub(crate) fn parse_class_like_head(p: &mut CppParser) -> ParseResult {
         p.bump(); // the macro's name
 
         let group_is_read =
-            super::super::decls::parse_balanced_token_group(p, CppSyntaxKind::ArgumentList).is_ok();
+            decls::parse_balanced_token_group(p, CppSyntaxKind::ArgumentList).is_ok();
         let continues = matches!(
             p.current_token(),
             CppTokenKind::Identifier
@@ -229,7 +231,7 @@ pub(crate) fn parse_class_like_head(p: &mut CppParser) -> ParseResult {
         while p.current_token() == CppTokenKind::Hash {
             let checkpoint = p.checkpoint();
 
-            if super::super::stats::parse_preprocessor_directive(p).is_err() {
+            if stats::parse_preprocessor_directive(p).is_err() {
                 p.rollback(checkpoint);
                 break;
             }
@@ -260,7 +262,7 @@ pub(crate) fn parse_class_like_head(p: &mut CppParser) -> ParseResult {
         let body = if keyword == CppTokenKind::EnumKeyword {
             parse_enumerator_body(p)
         } else {
-            super::super::decls::parse_class_body(p)
+            decls::parse_class_body(p)
         };
         if let Err(err) = body {
             p.close_marks_above(base_marks);
@@ -554,7 +556,7 @@ pub(crate) fn parse_enumerator_body(p: &mut CppParser) -> ParseResult {
         // the question is asked again about the token that follows it. The seam is **before** the enumerator and
         // after the comma, so it also covers a directive that closes a branch in the middle of the list.
         while p.current_token() == CppTokenKind::Hash {
-            if let Err(err) = super::super::stats::parse_preprocessor_directive(p) {
+            if let Err(err) = stats::parse_preprocessor_directive(p) {
                 p.close_marks_above(base);
                 return Err(err);
             }
@@ -588,9 +590,7 @@ pub(crate) fn parse_enumerator_body(p: &mut CppParser) -> ParseResult {
         // leaves the `(` to the ordinary path (an unterminated group is not this shape).
         if p.current_token() == CppTokenKind::LeftParen {
             let checkpoint = p.checkpoint();
-            if super::super::decls::parse_balanced_token_group(p, CppSyntaxKind::ArgumentList)
-                .is_err()
-            {
+            if decls::parse_balanced_token_group(p, CppSyntaxKind::ArgumentList).is_err() {
                 p.rollback(checkpoint);
             } else {
                 took_an_argument_list = true;
@@ -620,7 +620,7 @@ pub(crate) fn parse_enumerator_body(p: &mut CppParser) -> ParseResult {
         // `,`, a directive and `}` — a name is none of them, so there is no other reading for it to compete with.
         // That is the same argument [`super::super::decls::eat_a_macro_suffix`] documents for the declarator's suffixes,
         // and it is the reader used here rather than a second copy of "a macro invocation".
-        while super::super::decls::eat_a_macro_suffix(p) {}
+        while decls::eat_a_macro_suffix(p) {}
 
         if p.current_token() == CppTokenKind::Assign {
             p.bump();
@@ -634,7 +634,7 @@ pub(crate) fn parse_enumerator_body(p: &mut CppParser) -> ParseResult {
             // comma itself has to opt out of the operator that spells commas. That one was fixed first and this
             // one was left behind, which is how the defect survived a green test suite — the enum examples in
             // `gaps.rs` all happen to have no initializer.
-            if let Err(err) = super::super::exprs::parse_assignment_expr(p) {
+            if let Err(err) = exprs::parse_assignment_expr(p) {
                 p.close_marks_above(base);
                 return Err(err);
             }
@@ -645,7 +645,7 @@ pub(crate) fn parse_enumerator_body(p: &mut CppParser) -> ParseResult {
         // before the comma: `b = 2` `#endif` `,` is written as often as the comma-first spelling, and the comma is
         // what the loop below is looking for.
         while p.current_token() == CppTokenKind::Hash {
-            if let Err(err) = super::super::stats::parse_preprocessor_directive(p) {
+            if let Err(err) = stats::parse_preprocessor_directive(p) {
                 p.close_marks_above(base);
                 return Err(err);
             }

@@ -28,6 +28,13 @@
 
 use crate::Known;
 use cpp_parser::CppAstNode;
+use cpp_parser::CppBinaryExpr;
+use cpp_parser::CppIfStat;
+use cpp_parser::CppParenExpr;
+use cpp_parser::CppSyntaxNode;
+use cpp_parser::CppUnaryExpr;
+use cpp_parser::CppWhileStat;
+use cpp_parser::SourceRange;
 
 use super::{Check, CheckContext, DiagnosticCode};
 
@@ -38,7 +45,7 @@ impl Check for ImplicitBoolConversion {
 
     fn check(context: &mut CheckContext<'_>) {
         let mut conditions: Vec<(usize, usize)> = Vec::new();
-        let mut note = |condition: &cpp_parser::CppParenExpr| {
+        let mut note = |condition: &CppParenExpr| {
             // The expression inside the parentheses is what has a type; the parentheses are not an expression.
             let Some(inner) = condition
                 .get_expr()
@@ -69,15 +76,12 @@ impl Check for ImplicitBoolConversion {
             ));
         };
 
-        for statement in context.own::<cpp_parser::CppIfStat>().collect::<Vec<_>>() {
+        for statement in context.own::<CppIfStat>().collect::<Vec<_>>() {
             if let Some(condition) = statement.get_condition() {
                 note(&condition);
             }
         }
-        for statement in context
-            .own::<cpp_parser::CppWhileStat>()
-            .collect::<Vec<_>>()
-        {
+        for statement in context.own::<CppWhileStat>().collect::<Vec<_>>() {
             if let Some(condition) = statement.get_condition() {
                 note(&condition);
             }
@@ -92,7 +96,7 @@ impl Check for ImplicitBoolConversion {
                 .to_string();
             context.add(
                 DiagnosticCode::ImplicitBoolConversion,
-                cpp_parser::SourceRange::new(offset, length),
+                SourceRange::new(offset, length),
                 written.clone(),
                 t!(
                     "`%{written}` is converted to `bool` here — write the comparison the reader is being asked to make: `%{written} != 0`", written = written
@@ -112,16 +116,16 @@ impl Check for ImplicitBoolConversion {
 /// it worth doing before an inference that resolves names through the index.
 ///
 /// Parentheses are unwrapped because a reader writes `if ((a == b))` and the condition node is the same one.
-fn the_question_answers_itself(expression: &cpp_parser::CppSyntaxNode) -> bool {
+fn the_question_answers_itself(expression: &CppSyntaxNode) -> bool {
     let mut node = expression.clone();
-    while let Some(paren) = cpp_parser::CppParenExpr::cast(node.clone()) {
+    while let Some(paren) = CppParenExpr::cast(node.clone()) {
         match paren.get_expr() {
             Some(inner) => node = inner.syntax().clone(),
             None => return false,
         }
     }
 
-    if let Some(binary) = cpp_parser::CppBinaryExpr::cast(node.clone()) {
+    if let Some(binary) = CppBinaryExpr::cast(node.clone()) {
         return matches!(
             binary.get_operator_text().as_deref(),
             Some("==" | "!=" | "<" | ">" | "<=" | ">=" | "&&" | "||")
@@ -129,7 +133,7 @@ fn the_question_answers_itself(expression: &cpp_parser::CppSyntaxNode) -> bool {
     }
 
     // **A logical `!` has the same answer**: the operand is a predicate, and the operator is the unary expression's own.
-    if let Some(unary) = cpp_parser::CppUnaryExpr::cast(node.clone()) {
+    if let Some(unary) = CppUnaryExpr::cast(node.clone()) {
         return unary.get_operator_text().as_deref() == Some("!");
     }
 

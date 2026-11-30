@@ -22,6 +22,7 @@
 //! uncertain about having failed.
 
 use super::{Check, CheckContext, DiagnosticCode};
+use cpp_parser::source_range;
 
 /// **`syntax-error`** — see the module documentation.
 pub struct SyntaxError;
@@ -33,7 +34,7 @@ impl Check for SyntaxError {
         for error in context.errors {
             context.add(
                 DiagnosticCode::SyntaxError,
-                cpp_parser::source_range(error.range),
+                source_range(error.range),
                 String::new(),
                 error.message.clone(),
             );

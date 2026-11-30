@@ -14,6 +14,14 @@ use crate::file;
 use crate::index;
 use crate::inlay;
 use crate::sema;
+use cpp_parser::CppDocComment;
+use cpp_parser::CppParam;
+use cpp_parser::CppParser;
+use cpp_parser::CppSyntaxKind;
+use cpp_parser::CppSyntaxNode;
+use cpp_parser::ParserConfig;
+use cpp_parser::SourceRange;
+use cpp_parser::source_range;
 
 impl<F: FileProvider + Clone> Session<F> {
     /// What to offer after a member access at `offset`: the object's type, its members, and the edit.
@@ -225,7 +233,7 @@ impl<F: FileProvider + Clone> Session<F> {
                 completion::Inclusion::Import(_) => after_imports,
             };
             item.additional_edits
-                .push((cpp_parser::SourceRange::new(at, 0), inclusion.line()));
+                .push((SourceRange::new(at, 0), inclusion.line()));
         }
     }
 
@@ -289,10 +297,7 @@ impl<F: FileProvider + Clone> Session<F> {
             //
             // Asked before `in_prose`, which is the line that would otherwise turn the whole of a comment away.
             let written_root = match written_text {
-                Some(written) => {
-                    cpp_parser::CppParser::parse(written, cpp_parser::ParserConfig::default())
-                        .get_red_root()
-                }
+                Some(written) => CppParser::parse(written, ParserConfig::default()).get_red_root(),
                 None => view.root.clone(),
             };
             if let Some(
@@ -478,7 +483,7 @@ impl<F: FileProvider + Clone> Session<F> {
         view: &FileView,
         file: &Path,
         offset: usize,
-    ) -> Option<cpp_parser::CppDocComment> {
+    ) -> Option<CppDocComment> {
         if file == view.path {
             // **The file's own text, for exactly the reason the branch below parses another file's.**
             //
@@ -499,7 +504,7 @@ impl<F: FileProvider + Clone> Session<F> {
             if !file::view::might_be_documented(written, offset) {
                 return None;
             }
-            let tree = cpp_parser::CppParser::parse(written, cpp_parser::ParserConfig::default());
+            let tree = CppParser::parse(written, ParserConfig::default());
             return file::view::documentation_at(&tree.get_red_root(), offset);
         }
 
@@ -508,8 +513,7 @@ impl<F: FileProvider + Clone> Session<F> {
             return None;
         }
 
-        let tree =
-            cpp_parser::CppParser::parse(&declared_in.text, cpp_parser::ParserConfig::default());
+        let tree = CppParser::parse(&declared_in.text, ParserConfig::default());
         file::view::documentation_at(&tree.get_red_root(), offset)
     }
 
@@ -541,7 +545,7 @@ impl<F: FileProvider + Clone> Session<F> {
     pub fn type_of_the_expression(
         &self,
         view: &FileView,
-        expression: &cpp_parser::CppSyntaxNode,
+        expression: &CppSyntaxNode,
     ) -> Known<ExpressionType> {
         let written = expression.text().to_string().trim().to_string();
         match index::project::type_of_expression(
@@ -573,7 +577,7 @@ impl<F: FileProvider + Clone> Session<F> {
     pub fn a_narrowed_generic_parameter(
         &self,
         view: &FileView,
-        object: &cpp_parser::CppSyntaxNode,
+        object: &CppSyntaxNode,
     ) -> Option<ExpressionType> {
         let (type_of, file) = index::project::a_narrowed_generic_parameter(
             self.store.index(),
@@ -608,7 +612,7 @@ impl<F: FileProvider + Clone> Session<F> {
     pub fn the_type_of_an_expression_in_the_rendering(
         &self,
         path: impl AsRef<Path>,
-        expression: &cpp_parser::CppSyntaxNode,
+        expression: &CppSyntaxNode,
     ) -> Option<ExpressionType> {
         let path = path.as_ref();
         let range = expression.text_range();
@@ -688,8 +692,8 @@ impl<F: FileProvider + Clone> Session<F> {
             // answer that (`int` for `ci_func`, the enclosing call's return type). The name's own card is the hover's
             // business (`the macro's definition`), not a type.
             let a_name_alone = matches!(
-                cpp_parser::CppSyntaxKind::from(expression.kind()),
-                cpp_parser::CppSyntaxKind::NameExpr | cpp_parser::CppSyntaxKind::IdentifierExpr
+                CppSyntaxKind::from(expression.kind()),
+                CppSyntaxKind::NameExpr | CppSyntaxKind::IdentifierExpr
             );
             if !a_name_alone
                 && let Some(found) =
@@ -744,11 +748,7 @@ impl<F: FileProvider + Clone> Session<F> {
     /// later the pump had rebuilt the rendering, the same call resolved to the same declaration with the same offset,
     /// and the parameter list could no longer be read. The refresh the pump sends then asks the client to ask again —
     /// and the second answer was the same broken one, which is why the hints did not come back.
-    pub fn inlay_hints(
-        &self,
-        view: &FileView,
-        range: cpp_parser::SourceRange,
-    ) -> Vec<ParameterHint> {
+    pub fn inlay_hints(&self, view: &FileView, range: SourceRange) -> Vec<ParameterHint> {
         let mut hints = inlay::parameter_hints(self.store.index(), view, range, |path| {
             self.view_of_the_file(path)
         });
@@ -784,11 +784,7 @@ impl<F: FileProvider + Clone> Session<F> {
     ///
     /// The offsets are moved back into the file's coordinates exactly as [`Session::inlay_hints`] does, and for the same
     /// reason — a hint is drawn in the reader's own buffer.
-    pub fn type_hints(
-        &self,
-        view: &FileView,
-        range: cpp_parser::SourceRange,
-    ) -> Vec<inlay::TypeHint> {
+    pub fn type_hints(&self, view: &FileView, range: SourceRange) -> Vec<inlay::TypeHint> {
         let mut hints = inlay::type_hints(
             view,
             range,
@@ -856,7 +852,7 @@ impl<F: FileProvider + Clone> Session<F> {
     pub fn a_generic_lambdas_parameter_type(
         &self,
         view: &FileView,
-        parameter: &cpp_parser::CppSyntaxNode,
+        parameter: &CppSyntaxNode,
     ) -> Option<String> {
         use cpp_parser::CppAstNode as _;
 
@@ -864,17 +860,17 @@ impl<F: FileProvider + Clone> Session<F> {
         // decays, `auto&` is a reference, `auto&&` keeps the argument's value category. The **type** and not the
         // parameter's text: `auto &&a` carries its name, and a spelling that has to be trimmed is one that will be
         // trimmed wrongly somewhere.
-        let declared = cpp_parser::CppParam::cast(parameter.clone())?;
+        let declared = CppParam::cast(parameter.clone())?;
         let binding = WrittenBinding::of(&declared.get_type_text())?;
 
         // **The call the lambda is an argument of.** Not the lambda's own body: the type comes from its caller.
-        let lambda = parameter.ancestors().find(|node| {
-            cpp_parser::CppSyntaxKind::from(node.kind()) == cpp_parser::CppSyntaxKind::LambdaExpr
-        });
+        let lambda = parameter
+            .ancestors()
+            .find(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::LambdaExpr);
         let lambda = lambda?;
-        let call = lambda.ancestors().find(|node| {
-            cpp_parser::CppSyntaxKind::from(node.kind()) == cpp_parser::CppSyntaxKind::CallExpr
-        })?;
+        let call = lambda
+            .ancestors()
+            .find(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::CallExpr)?;
         let arguments = sema::call_syntax::arguments_of(&call)?;
         let at = arguments
             .iter()
@@ -1040,12 +1036,13 @@ impl WrittenBinding {
 /// cannot spell, and a hint from the first call would be a guess about the second.
 fn the_argument_the_body_passes(
     declaring: &FileView,
-    declaration: &cpp_parser::CppSyntaxNode,
+    declaration: &CppSyntaxNode,
     name: &str,
-) -> Option<(cpp_parser::CppSyntaxNode, String)> {
-    for call in declaration.descendants().filter(|node| {
-        cpp_parser::CppSyntaxKind::from(node.kind()) == cpp_parser::CppSyntaxKind::CallExpr
-    }) {
+) -> Option<(CppSyntaxNode, String)> {
+    for call in declaration
+        .descendants()
+        .filter(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::CallExpr)
+    {
         let Some(callee) = call.children().next() else {
             continue;
         };
@@ -1059,7 +1056,7 @@ fn the_argument_the_body_passes(
             continue;
         };
         let spelled = declaring
-            .get_token_text(cpp_parser::source_range(argument.text_range()))
+            .get_token_text(source_range(argument.text_range()))
             .unwrap_or_default()
             .to_string();
         return Some((argument, spelled));
@@ -1071,9 +1068,9 @@ fn the_argument_the_body_passes(
 /// that bind to a reference; a literal, a call and a braced initialisation are prvalues.
 ///
 /// A *node* question rather than a text one, because `f() + 0` and `f()` share a text prefix and differ in category.
-fn is_a_name_expression(argument: &cpp_parser::CppSyntaxNode) -> bool {
+fn is_a_name_expression(argument: &CppSyntaxNode) -> bool {
     matches!(
-        cpp_parser::CppSyntaxKind::from(argument.kind()),
-        cpp_parser::CppSyntaxKind::NameExpr | cpp_parser::CppSyntaxKind::MemberExpr
+        CppSyntaxKind::from(argument.kind()),
+        CppSyntaxKind::NameExpr | CppSyntaxKind::MemberExpr
     )
 }

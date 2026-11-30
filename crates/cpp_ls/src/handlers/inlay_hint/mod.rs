@@ -36,7 +36,9 @@
 //! past the last line), so the ends are clamped rather than refused, and a start past the end simply selects no
 //! calls.
 
+use cpp_code_analysis::file;
 use cpp_code_analysis::{FileView, ParameterHint, VfsFile};
+use cpp_parser::SourceRange;
 use lsp_types::{
     ClientCapabilities, InlayHint, InlayHintKind, InlayHintLabel, InlayHintParams,
     InlayHintServerCapabilities, OneOf, ServerCapabilities,
@@ -119,16 +121,14 @@ pub async fn on_inlay_hint(
 /// about the end of a file is asking about whatever is there. An end that cannot be placed is the end of the file,
 /// and a start that cannot be placed is the end of the file too — so nothing is selected, which is the true answer
 /// for a range that begins past what the file holds.
-fn visible_range(view: &FileView, range: lsp_types::Range) -> Option<cpp_parser::SourceRange> {
+fn visible_range(view: &FileView, range: lsp_types::Range) -> Option<SourceRange> {
     let len = view.source.len();
-    let start = offset_at_position(view, range.start).unwrap_or(
-        cpp_code_analysis::file::coordinates::ReadingOffset::new(len),
-    );
-    let end = offset_at_position(view, range.end).unwrap_or(
-        cpp_code_analysis::file::coordinates::ReadingOffset::new(len),
-    );
+    let start =
+        offset_at_position(view, range.start).unwrap_or(file::coordinates::ReadingOffset::new(len));
+    let end =
+        offset_at_position(view, range.end).unwrap_or(file::coordinates::ReadingOffset::new(len));
 
-    (start <= end).then(|| cpp_parser::SourceRange::new(start.get(), end.get() - start.get()))
+    (start <= end).then(|| SourceRange::new(start.get(), end.get() - start.get()))
 }
 
 /// One hint, as the protocol's position and label — or `None` when the position cannot be placed.

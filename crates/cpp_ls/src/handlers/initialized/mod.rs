@@ -26,6 +26,11 @@
 use crate::context;
 use crate::context::LoadIndicator;
 use crate::handlers;
+use cpp_code_analysis::DEFAULT_FORMATTER;
+use cpp_code_analysis::DiskFiles;
+use cpp_code_analysis::StepOutcome;
+use cpp_code_analysis::session;
+use cpp_code_analysis::summary_codec;
 mod client_config;
 
 use std::path::PathBuf;
@@ -319,7 +324,7 @@ async fn open_session(context: &ServerContextSnapshot) -> Option<(PathBuf, i64, 
 
 async fn install_prepared_session(
     context: &ServerContextSnapshot,
-    mut session: cpp_code_analysis::Session<cpp_code_analysis::DiskFiles>,
+    mut session: cpp_code_analysis::Session<DiskFiles>,
     version: i64,
     generation: u64,
 ) -> bool {
@@ -369,7 +374,7 @@ fn report_a_missing_formatter(context: &ServerContextSnapshot) {
                 .formatter()
                 .to_string()
         })
-        .unwrap_or_else(|| cpp_code_analysis::DEFAULT_FORMATTER.to_string());
+        .unwrap_or_else(|| DEFAULT_FORMATTER.to_string());
 
     let Formatter::Program(program) = Formatter::of(&configured) else {
         return;
@@ -604,19 +609,19 @@ async fn index_in_background(context: ServerContextSnapshot, version: i64, load:
                     let taken = done.len();
                     let reused = done
                         .iter()
-                        .filter(|step| step.outcome == cpp_code_analysis::StepOutcome::Reused)
+                        .filter(|step| step.outcome == StepOutcome::Reused)
                         .count();
                     let built = done
                         .iter()
-                        .filter(|step| step.outcome == cpp_code_analysis::StepOutcome::Built)
+                        .filter(|step| step.outcome == StepOutcome::Built)
                         .count();
                     let unstored = done
                         .iter()
-                        .filter(|step| step.outcome == cpp_code_analysis::StepOutcome::Unstored)
+                        .filter(|step| step.outcome == StepOutcome::Unstored)
                         .count();
                     let missing = done
                         .iter()
-                        .filter(|step| step.outcome == cpp_code_analysis::StepOutcome::Missing)
+                        .filter(|step| step.outcome == StepOutcome::Missing)
                         .count();
                     let held = started.elapsed().as_millis();
 
@@ -704,7 +709,7 @@ async fn index_in_background(context: ServerContextSnapshot, version: i64, load:
                             let misses: Vec<String> = done
                                 .iter()
                                 .filter(|step| {
-                                    step.outcome == cpp_code_analysis::StepOutcome::Built
+                                    step.outcome == StepOutcome::Built
                                 })
                                 .take(5)
                                 .map(|step| step.path.display().to_string())
@@ -781,8 +786,7 @@ async fn index_in_background(context: ServerContextSnapshot, version: i64, load:
                     records
                         .into_iter()
                         .filter_map(|(path, bytes)| {
-                            match cpp_code_analysis::summary_codec::decode_the_cooked_record(&bytes)
-                            {
+                            match summary_codec::decode_the_cooked_record(&bytes) {
                                 Ok((cooked, Some(rendered))) => Some((path, cooked, rendered)),
                                 _ => None,
                             }
@@ -816,7 +820,7 @@ async fn index_in_background(context: ServerContextSnapshot, version: i64, load:
             let rendering = std::time::Instant::now();
             let rendered_cooks = context.analysis().render_cooks(cooks).await;
             let rendered_the_cooks = rendering.elapsed().as_millis();
-            let slice = cpp_code_analysis::session::AClaimedSlice {
+            let slice = session::AClaimedSlice {
                 stored: stored_cooks,
                 fresh: rendered_cooks,
             };
@@ -875,7 +879,7 @@ async fn index_in_background(context: ServerContextSnapshot, version: i64, load:
             while !stored.is_empty() || !fresh.is_empty() {
                 let stored_here = stored.len().min(COMMIT_A_SLICE);
                 let fresh_here = fresh.len().min(COMMIT_A_SLICE - stored_here);
-                let chunk = cpp_code_analysis::session::AClaimedSlice {
+                let chunk = session::AClaimedSlice {
                     stored: stored.drain(..stored_here).collect(),
                     fresh: fresh.drain(..fresh_here).collect(),
                 };
@@ -1363,6 +1367,7 @@ pub fn workspace_roots(params: &InitializeParams) -> Vec<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    use cpp_code_analysis::DiskFiles;
     use std::sync::Arc;
 
     use cpp_code_analysis::{CompilerConfig, Session, WatchFilter};
@@ -1373,10 +1378,7 @@ mod tests {
     use crate::context::{ClientId, ServerContext};
     use crate::util::path_to_uri;
 
-    fn prepared(
-        context: &ServerContextSnapshot,
-        root: &std::path::Path,
-    ) -> Session<cpp_code_analysis::DiskFiles> {
+    fn prepared(context: &ServerContextSnapshot, root: &std::path::Path) -> Session<DiskFiles> {
         Session::with_config(
             root,
             context.analysis().files().clone(),

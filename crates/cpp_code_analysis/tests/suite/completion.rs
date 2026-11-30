@@ -13,10 +13,19 @@
 //! The two are kept in one file because they are one feature, and a reader asking "what does a `.` offer" should
 //! find the query that lists the members and the layer that decides the list is wanted in the same place.
 
+use cpp_code_analysis::CompletionSet;
+use cpp_code_analysis::FileView;
+use cpp_code_analysis::completion;
+use cpp_code_analysis::file;
+use cpp_code_analysis::why_no_members;
 use cpp_code_analysis::{
     CompilerConfig, ItemKind, Known, MemoryFiles, OpenDocuments, Session, SessionFiles,
     UnknownReason, WatchFilter,
 };
+use cpp_parser::CppParser;
+use cpp_parser::MacroEnvironment;
+use cpp_parser::ParserConfig;
+use cpp_parser::SourceRange;
 
 const HEADER: &str = "int from_the_header(int value);\n";
 const SOURCE: &str = "\
@@ -74,7 +83,7 @@ fn session_with_the_project() -> Session<MemoryFiles> {
 /// answered from a rendering, a rendering is built because something asked, and `Session::view` answers `None` and
 /// queues when it has none. Every fixture in this file that builds its own session goes through here, so the
 /// arrangement is stated once.
-fn cooked_view(session: &mut Session<MemoryFiles>, path: &str) -> cpp_code_analysis::FileView {
+fn cooked_view(session: &mut Session<MemoryFiles>, path: &str) -> FileView {
     // **The three steps, and the first is not optional for a file nothing has read.**
     //
     // A completion is a question about **meaning**, so it is answered from a rendering, and a rendering is built
@@ -96,10 +105,7 @@ fn offered_at(offset: usize) -> Option<Vec<String>> {
     let mut session = session_with_the_project();
     let view = cooked_view(&mut session, "/p/a.cpp");
 
-    match session.name_completions(
-        &view,
-        cpp_code_analysis::file::coordinates::FileOffset::new(offset),
-    ) {
+    match session.name_completions(&view, file::coordinates::FileOffset::new(offset)) {
         Known::Yes(found) => Some(
             found
                 .names
@@ -149,10 +155,9 @@ fn a_local_is_offered_while_it_is_being_typed() {
     let mut session = session_with_the_project();
     let view = cooked_view(&mut session, "/p/a.cpp");
 
-    let Known::Yes(found) = session.name_completions(
-        &view,
-        cpp_code_analysis::file::coordinates::FileOffset::new(offset),
-    ) else {
+    let Known::Yes(found) =
+        session.name_completions(&view, file::coordinates::FileOffset::new(offset))
+    else {
         panic!("a half-written name is answerable");
     };
 
@@ -185,7 +190,7 @@ fn a_comment_and_a_literal_offer_nothing() {
         !matches!(
             session.name_completions(
                 &view,
-                cpp_code_analysis::file::coordinates::FileOffset::new(inside_the_comment)
+                file::coordinates::FileOffset::new(inside_the_comment)
             ),
             Known::Yes(_)
         ),
@@ -203,19 +208,15 @@ fn a_member_position_is_not_a_name_position() {
 
     assert!(
         !matches!(
-            session.name_completions(
-                &view,
-                cpp_code_analysis::file::coordinates::FileOffset::new(offset)
-            ),
+            session.name_completions(&view, file::coordinates::FileOffset::new(offset)),
             Known::Yes(_)
         ),
         "the member query owns this position"
     );
 
-    let Known::Yes(members) = session.member_completions(
-        &view,
-        cpp_code_analysis::file::coordinates::FileOffset::new(offset),
-    ) else {
+    let Known::Yes(members) =
+        session.member_completions(&view, file::coordinates::FileOffset::new(offset))
+    else {
         panic!("the member query answers it");
     };
     assert!(
@@ -291,18 +292,16 @@ void Widget::grow(int by) {
 
     let offset = source.find("this->").expect("the fixture") + "this->".len();
     let view = cooked_view(&mut session, "/p/widget.cpp");
-    let offered: Vec<String> = match session.member_completions(
-        &view,
-        cpp_code_analysis::file::coordinates::FileOffset::new(offset),
-    ) {
-        Known::Yes(members) => members
-            .members
-            .members
-            .iter()
-            .map(|member| member.fact.name.to_string())
-            .collect(),
-        other => panic!("the member query must answer here: {other:?}"),
-    };
+    let offered: Vec<String> =
+        match session.member_completions(&view, file::coordinates::FileOffset::new(offset)) {
+            Known::Yes(members) => members
+                .members
+                .members
+                .iter()
+                .map(|member| member.fact.name.to_string())
+                .collect(),
+            other => panic!("the member query must answer here: {other:?}"),
+        };
 
     assert!(
         offered.iter().any(|name| name == "size"),
@@ -353,10 +352,7 @@ fn a_header_s_macro_ranks_after_a_keyword_and_names_its_own_file() {
     );
 
     let view = cooked_view(&mut session, "/p/a.cpp");
-    let offered = match session.name_completions(
-        &view,
-        cpp_code_analysis::file::coordinates::FileOffset::new(at),
-    ) {
+    let offered = match session.name_completions(&view, file::coordinates::FileOffset::new(at)) {
         Known::Yes(found) => found,
         other => panic!("a blank cursor in a body is answerable: {other:?}"),
     };
@@ -480,9 +476,7 @@ int f() {
     // The **name** list, asked inside the body: the user's local is there, the reserved globals are not.
     let known = match session.name_completions(
         &view,
-        cpp_code_analysis::file::coordinates::FileOffset::new(
-            FIXTURE.find("w.").expect("the fixture"),
-        ),
+        file::coordinates::FileOffset::new(FIXTURE.find("w.").expect("the fixture")),
     ) {
         Known::Yes(found) => found
             .names
@@ -507,9 +501,7 @@ int f() {
     // rule still takes MSVC's `_Alty`/`_ALLOC_MASK` off a `std::string`.
     let Known::Yes(members) = session.member_completions(
         &view,
-        cpp_code_analysis::file::coordinates::FileOffset::new(
-            FIXTURE.find("w.").expect("the fixture") + 2,
-        ),
+        file::coordinates::FileOffset::new(FIXTURE.find("w.").expect("the fixture") + 2),
     ) else {
         panic!("a member access is answerable");
     };
@@ -581,10 +573,7 @@ fn labels_at(session: &mut Session<MemoryFiles>, path: &str, offset: usize) -> V
     let view = cooked_view(session, path);
 
     session
-        .completions(
-            &view,
-            cpp_code_analysis::file::coordinates::FileOffset::new(offset),
-        )
+        .completions(&view, file::coordinates::FileOffset::new(offset))
         .items
         .iter()
         .map(|item| item.label.clone())
@@ -621,18 +610,16 @@ fn the_nearest_declaration_comes_first() {
     // The provenance is quoted in the message rather than asserted on directly: it is *why* the order is what it
     // is, and a failure of the order is the thing worth reading.
     let view = cooked_view(&mut session, "/p/a.cpp");
-    let provenance: Vec<String> = match session.name_completions(
-        &view,
-        cpp_code_analysis::file::coordinates::FileOffset::new(cursor),
-    ) {
-        Known::Yes(found) => found
-            .names
-            .iter()
-            .filter(|name| name.fact.name.starts_with("from_"))
-            .map(|name| format!("{}: {:?}", name.fact.name, name.from))
-            .collect(),
-        other => panic!("{other:?}"),
-    };
+    let provenance: Vec<String> =
+        match session.name_completions(&view, file::coordinates::FileOffset::new(cursor)) {
+            Known::Yes(found) => found
+                .names
+                .iter()
+                .filter(|name| name.fact.name.starts_with("from_"))
+                .map(|name| format!("{}: {:?}", name.fact.name, name.from))
+                .collect(),
+            other => panic!("{other:?}"),
+        };
 
     assert!(
         body < file,
@@ -684,10 +671,7 @@ fn a_blank_line_in_a_body_offers_the_keywords_and_the_snippets() {
         ),
         other => println!("members_of(Source) → {other:?}"),
     }
-    let offered = session.completions(
-        &view,
-        cpp_code_analysis::file::coordinates::FileOffset::new(cursor),
-    );
+    let offered = session.completions(&view, file::coordinates::FileOffset::new(cursor));
 
     assert!(labels.contains(&"while".to_string()), "{labels:?}");
     assert!(labels.contains(&"if".to_string()), "{labels:?}");
@@ -805,10 +789,7 @@ fn after_a_hash_the_directives_are_offered() {
 
     let view = cooked_view(&mut session, "/p/a.cpp");
     let cursor = FIXTURE.find("inc").expect("the fixture") + "inc".len();
-    let found = session.completions(
-        &view,
-        cpp_code_analysis::file::coordinates::FileOffset::new(cursor),
-    );
+    let found = session.completions(&view, file::coordinates::FileOffset::new(cursor));
 
     let include = found
         .items
@@ -848,10 +829,7 @@ fn a_directive_that_takes_no_argument_offers_nothing() {
 
     assert!(
         session
-            .completions(
-                &view,
-                cpp_code_analysis::file::coordinates::FileOffset::new(cursor)
-            )
+            .completions(&view, file::coordinates::FileOffset::new(cursor))
             .items
             .is_empty(),
         "nothing may follow `#endif`"
@@ -879,10 +857,7 @@ fn a_defines_argument_offers_names_rather_than_keywords() {
 
     assert_eq!(
         session
-            .completions(
-                &view,
-                cpp_code_analysis::file::coordinates::FileOffset::new(cursor)
-            )
+            .completions(&view, file::coordinates::FileOffset::new(cursor))
             .prefix,
         "",
         "nothing is written after `#define ` yet"
@@ -917,10 +892,7 @@ fn an_include_offers_the_projects_headers() {
 
     let view = cooked_view(&mut session, "/p/a.cpp");
     let cursor = typed.find("near").expect("the fixture") + "near".len();
-    let found = session.completions(
-        &view,
-        cpp_code_analysis::file::coordinates::FileOffset::new(cursor),
-    );
+    let found = session.completions(&view, file::coordinates::FileOffset::new(cursor));
 
     let near = found
         .items
@@ -961,10 +933,7 @@ fn a_comment_is_not_code() {
 
     assert!(
         session
-            .completions(
-                &view,
-                cpp_code_analysis::file::coordinates::FileOffset::new(inside)
-            )
+            .completions(&view, file::coordinates::FileOffset::new(inside))
             .items
             .is_empty(),
         "a name in a comment is not code"
@@ -973,9 +942,7 @@ fn a_comment_is_not_code() {
         !session
             .completions(
                 &view,
-                cpp_code_analysis::file::coordinates::FileOffset::new(
-                    FIXTURE.find('x').expect("the fixture") + 1
-                )
+                file::coordinates::FileOffset::new(FIXTURE.find('x').expect("the fixture") + 1)
             )
             .items
             .is_empty(),
@@ -1008,10 +975,7 @@ int f() {
 
     let view = cooked_view(&mut session, "/p/a.cpp");
     let cursor = FIXTURE.find("w.").expect("the fixture") + 2;
-    let found = session.completions(
-        &view,
-        cpp_code_analysis::file::coordinates::FileOffset::new(cursor),
-    );
+    let found = session.completions(&view, file::coordinates::FileOffset::new(cursor));
 
     let labels: Vec<&str> = found.items.iter().map(|item| item.label.as_str()).collect();
     assert!(labels.contains(&"size"), "{labels:?}");
@@ -1076,10 +1040,7 @@ one::
 
     let view = cooked_view(&mut session, "/p/a.cpp");
     let cursor = FIXTURE.find("one::").expect("the fixture") + "one::".len();
-    let found = session.completions(
-        &view,
-        cpp_code_analysis::file::coordinates::FileOffset::new(cursor),
-    );
+    let found = session.completions(&view, file::coordinates::FileOffset::new(cursor));
 
     assert_eq!(found.scope, "one");
     let labels: Vec<&str> = found.items.iter().map(|item| item.label.as_str()).collect();
@@ -1115,10 +1076,7 @@ int f() { Widget w; w.size; }
     let view = cooked_view(&mut session, "/p/a.cpp");
     let at_the_member = FIXTURE.find("w.size").expect("the fixture");
     let cursor = at_the_member + 2 + "si".len();
-    let found = session.completions(
-        &view,
-        cpp_code_analysis::file::coordinates::FileOffset::new(cursor),
-    );
+    let found = session.completions(&view, file::coordinates::FileOffset::new(cursor));
 
     assert_eq!(
         found.prefix, "si",
@@ -1146,10 +1104,7 @@ fn a_short_list_is_not_marked_truncated() {
 
     assert!(
         !session
-            .completions(
-                &view,
-                cpp_code_analysis::file::coordinates::FileOffset::new(cursor)
-            )
+            .completions(&view, file::coordinates::FileOffset::new(cursor))
             .truncated,
         "three headers do not fill a budget of two hundred"
     );
@@ -1165,10 +1120,8 @@ fn an_include_points_at_the_header_it_names() {
 
     // Inside the spelling: `#include "near.h"` — character 12 is the `e` of `near`.
     let cursor = RANKED_CPP.find("near.h").expect("the fixture");
-    let Known::Yes(found) = session.header_at(
-        &view,
-        cpp_code_analysis::file::coordinates::FileOffset::new(cursor),
-    ) else {
+    let Known::Yes(found) = session.header_at(&view, file::coordinates::FileOffset::new(cursor))
+    else {
         panic!("the cursor is on a header name");
     };
 
@@ -1189,7 +1142,7 @@ fn an_include_points_at_the_header_it_names() {
         !matches!(
             session.header_at(
                 &view,
-                cpp_code_analysis::file::coordinates::FileOffset::new(
+                file::coordinates::FileOffset::new(
                     RANKED_CPP.find("#include").expect("the fixture")
                 )
             ),
@@ -1201,10 +1154,7 @@ fn an_include_points_at_the_header_it_names() {
     // A name that is not a header is **not** this query's business — and the answer says so rather than saying
     // "nothing found", which is what keeps it from swallowing a jump that has a real declaration behind it.
     let on_a_declaration = RANKED_CPP.find("at_file_scope").expect("the fixture");
-    match session.header_at(
-        &view,
-        cpp_code_analysis::file::coordinates::FileOffset::new(on_a_declaration),
-    ) {
+    match session.header_at(&view, file::coordinates::FileOffset::new(on_a_declaration)) {
         Known::Unknown(reason) => assert_eq!(
             reason.describe(),
             UnknownReason::UnparsableName.describe(),
@@ -1234,10 +1184,7 @@ fn an_include_that_resolves_to_nothing_says_so() {
     let view = cooked_view(&mut session, "/p/a.cpp");
     let cursor = FIXTURE.find("nowhere").expect("the fixture");
 
-    match session.header_at(
-        &view,
-        cpp_code_analysis::file::coordinates::FileOffset::new(cursor),
-    ) {
+    match session.header_at(&view, file::coordinates::FileOffset::new(cursor)) {
         Known::Unknown(reason) => assert!(
             reason.describe().contains("nowhere.h"),
             "the reason names the header nobody could find: {}",
@@ -1308,14 +1255,10 @@ fn a_completion_after_an_edit_is_about_the_file_the_edit_wrote() {
     // list. `FileView::parse_with` builds the file's own view from what the VFS holds and touches no queue, so the
     // window stays open until `catch_up` below closes it.
     let held = session.files().held("/p/a.cpp").expect("the file is held");
-    let view =
-        cpp_code_analysis::FileView::parse_with(held, &cpp_parser::MacroEnvironment::default());
+    let view = FileView::parse_with(held, &MacroEnvironment::default());
 
     // **Without the catch-up**: the header's summary is the old one, so `Widget` still has only `size`.
-    let stale = session.completions(
-        &view,
-        cpp_code_analysis::file::coordinates::FileOffset::new(cursor),
-    );
+    let stale = session.completions(&view, file::coordinates::FileOffset::new(cursor));
     let stale_labels: Vec<&str> = stale.items.iter().map(|item| item.label.as_str()).collect();
     assert!(
         !stale_labels.contains(&"extra"),
@@ -1324,10 +1267,7 @@ fn a_completion_after_an_edit_is_about_the_file_the_edit_wrote() {
 
     // **With it**: one parse of one file, and the answer is about the text the user is looking at.
     session.catch_up(std::path::Path::new("/p/widget.h"));
-    let fresh = session.completions(
-        &view,
-        cpp_code_analysis::file::coordinates::FileOffset::new(cursor),
-    );
+    let fresh = session.completions(&view, file::coordinates::FileOffset::new(cursor));
     let labels: Vec<&str> = fresh.items.iter().map(|item| item.label.as_str()).collect();
 
     assert!(
@@ -1433,10 +1373,7 @@ fn the_first_completion_of_a_session_finds_the_type_in_an_included_header() {
 
     let cursor = FRESHNESS_USES_HEADER.find("w.").expect("the fixture") + 2;
     let view = cooked_view(&mut session, "/p/main.cpp");
-    let found = session.completions(
-        &view,
-        cpp_code_analysis::file::coordinates::FileOffset::new(cursor),
-    );
+    let found = session.completions(&view, file::coordinates::FileOffset::new(cursor));
 
     let labels: Vec<&str> = found.items.iter().map(|item| item.label.as_str()).collect();
     assert!(
@@ -1524,10 +1461,7 @@ int main() {
     assert_eq!(&FIXTURE[dot..dot + 1], ".", "the fixture's operator");
 
     for offset in [dot, dot + 1] {
-        let found = session.completions(
-            &view,
-            cpp_code_analysis::file::coordinates::FileOffset::new(offset),
-        );
+        let found = session.completions(&view, file::coordinates::FileOffset::new(offset));
         let labels: Vec<&str> = found.items.iter().map(|item| item.label.as_str()).collect();
 
         assert!(
@@ -1544,11 +1478,9 @@ int main() {
         // the rendering's. Passing the fixture's own offset here was `Bad offset: range 0..27 offset 52` inside
         // `rowan`: the file is 52 bytes and its rendering (the header inlined, the directive gone) is 27.
         let in_the_reading = view
-            .reading_offset_of(cpp_code_analysis::file::coordinates::FileOffset::new(
-                offset,
-            ))
+            .reading_offset_of(file::coordinates::FileOffset::new(offset))
             .expect("the cursor is in the rendering");
-        let why = cpp_code_analysis::why_no_members(
+        let why = why_no_members(
             session.index(),
             &view.scopes,
             &view.root,
@@ -1629,10 +1561,7 @@ fn a_constructors_parameters_are_in_scope() {
         ("the body", "int here = "),
     ] {
         let at = source.find(needle).expect("the fixture writes it") + needle.len();
-        let names = match session.name_completions(
-            &view,
-            cpp_code_analysis::file::coordinates::FileOffset::new(at),
-        ) {
+        let names = match session.name_completions(&view, file::coordinates::FileOffset::new(at)) {
             Known::Yes(found) => found
                 .names
                 .iter()
@@ -1756,10 +1685,7 @@ fn a_macro_is_not_shown_with_a_signature() {
         ),
         other => println!("members_of(Source) → {other:?}"),
     }
-    let offered = session.completions(
-        &view,
-        cpp_code_analysis::file::coordinates::FileOffset::new(cursor),
-    );
+    let offered = session.completions(&view, file::coordinates::FileOffset::new(cursor));
     let item = offered
         .items
         .iter()
@@ -1854,10 +1780,7 @@ fn the_typed_prefix_is_the_word_being_replaced() {
             ),
             other => println!("members_of(Source) → {other:?}"),
         }
-        let offered = session.completions(
-            &view,
-            cpp_code_analysis::file::coordinates::FileOffset::new(at),
-        );
+        let offered = session.completions(&view, file::coordinates::FileOffset::new(at));
         let labels: Vec<&str> = offered
             .items
             .iter()
@@ -1915,10 +1838,7 @@ fn a_statement_position_prefix_is_read_too() {
             ),
             other => println!("members_of(Source) → {other:?}"),
         }
-        let offered = session.completions(
-            &view,
-            cpp_code_analysis::file::coordinates::FileOffset::new(at),
-        );
+        let offered = session.completions(&view, file::coordinates::FileOffset::new(at));
         let labels: Vec<&str> = offered
             .items
             .iter()
@@ -1979,10 +1899,7 @@ int main()
         ),
         other => println!("members_of(Source) → {other:?}"),
     }
-    let offered = session.completions(
-        &view,
-        cpp_code_analysis::file::coordinates::FileOffset::new(at),
-    );
+    let offered = session.completions(&view, file::coordinates::FileOffset::new(at));
     let labels: Vec<&str> = offered
         .items
         .iter()
@@ -2058,10 +1975,7 @@ struct Widget { int size; };
         ),
         other => println!("members_of(Source) → {other:?}"),
     }
-    let offered = session.completions(
-        &view,
-        cpp_code_analysis::file::coordinates::FileOffset::new(after_par),
-    );
+    let offered = session.completions(&view, file::coordinates::FileOffset::new(after_par));
     let labels: Vec<&str> = offered
         .items
         .iter()
@@ -2095,10 +2009,7 @@ struct Widget { int size; };
         ),
         other => println!("members_of(Source) → {other:?}"),
     }
-    let offered = session.completions(
-        &view,
-        cpp_code_analysis::file::coordinates::FileOffset::new(after_param),
-    );
+    let offered = session.completions(&view, file::coordinates::FileOffset::new(after_param));
     let labels: Vec<&str> = offered
         .items
         .iter()
@@ -2148,10 +2059,7 @@ fn a_macro_body_offers_its_own_parameters() {
         ),
         other => println!("members_of(Source) → {other:?}"),
     }
-    let offered = session.completions(
-        &view,
-        cpp_code_analysis::file::coordinates::FileOffset::new(at),
-    );
+    let offered = session.completions(&view, file::coordinates::FileOffset::new(at));
     let labels: Vec<&str> = offered
         .items
         .iter()
@@ -2228,10 +2136,7 @@ int neither;
         ),
         other => println!("members_of(Source) → {other:?}"),
     }
-    let offered = session.completions(
-        &view,
-        cpp_code_analysis::file::coordinates::FileOffset::new(at),
-    );
+    let offered = session.completions(&view, file::coordinates::FileOffset::new(at));
     let labels: Vec<&str> = offered
         .items
         .iter()
@@ -2253,10 +2158,7 @@ int neither;
         ),
         other => println!("members_of(Source) → {other:?}"),
     }
-    let offered = session.completions(
-        &view,
-        cpp_code_analysis::file::coordinates::FileOffset::new(blank),
-    );
+    let offered = session.completions(&view, file::coordinates::FileOffset::new(blank));
     let labels: Vec<&str> = offered
         .items
         .iter()
@@ -2307,11 +2209,11 @@ int f() {
 
     let at = source.find("it->\n").expect("the fixture") + "it->".len();
     let reading = view
-        .reading_offset_of(cpp_code_analysis::file::coordinates::FileOffset::new(at))
+        .reading_offset_of(file::coordinates::FileOffset::new(at))
         .expect("the cursor is in the rendering");
     println!(
         "context: {:?}",
-        cpp_code_analysis::completion::context_at(&view.root, reading.get())
+        completion::context_at(&view.root, reading.get())
     );
     match session.members_of(&view, "Source") {
         Known::Yes(list) => println!(
@@ -2323,10 +2225,7 @@ int f() {
         ),
         other => println!("members_of(Source) → {other:?}"),
     }
-    let offered = session.completions(
-        &view,
-        cpp_code_analysis::file::coordinates::FileOffset::new(at),
-    );
+    let offered = session.completions(&view, file::coordinates::FileOffset::new(at));
     let labels: Vec<&str> = offered
         .items
         .iter()
@@ -2334,7 +2233,7 @@ int f() {
         .collect();
     println!(
         "why: {}",
-        cpp_code_analysis::completion::why_no_members(
+        why_no_members(
             session.index(),
             &view.scopes,
             &view.root,
@@ -2385,7 +2284,7 @@ fn a_member_is_completed_in_a_separated_definition() {
     let view = cooked_view(&mut session, "/p/a.cpp");
     let at = source.find("return _").expect("the fixture") + "return _".len();
     let reading = view
-        .reading_offset_of(cpp_code_analysis::file::coordinates::FileOffset::new(at))
+        .reading_offset_of(file::coordinates::FileOffset::new(at))
         .expect("the cursor is in the rendering");
     if let Some(innermost) = view.scopes.scope_at(reading.get()) {
         for id in view.scopes.scope_chain(innermost) {
@@ -2409,10 +2308,7 @@ fn a_member_is_completed_in_a_separated_definition() {
         ),
         other => println!("members_of(Source) → {other:?}"),
     }
-    let offered = session.completions(
-        &view,
-        cpp_code_analysis::file::coordinates::FileOffset::new(at),
-    );
+    let offered = session.completions(&view, file::coordinates::FileOffset::new(at));
     let labels: Vec<&str> = offered
         .items
         .iter()
@@ -2687,17 +2583,12 @@ void f() {
     let dot = source.rfind("pointer.").expect("the fixture") + "pointer".len();
     let at_in_the_file = dot + 1;
     let view = cooked_view(&mut session, "/p/a.cpp");
-    let answered = session.completions(
-        &view,
-        cpp_code_analysis::file::coordinates::FileOffset::new(at_in_the_file),
-    );
+    let answered = session.completions(&view, file::coordinates::FileOffset::new(at_in_the_file));
     // **The answer's offsets are the rendering's**, and the rendering is not the file byte for byte (the cook drops
     // what the preprocessor consumed). The cursor therefore has to be read in the same numbering before the two are
     // compared — the mistake this test made first, and the reason both numbers are printed below.
     let at = view
-        .reading_offset_of(cpp_code_analysis::file::coordinates::FileOffset::new(
-            at_in_the_file,
-        ))
+        .reading_offset_of(file::coordinates::FileOffset::new(at_in_the_file))
         .expect("the offset is in the rendering")
         .get();
     println!(
@@ -2747,13 +2638,12 @@ void f() {
 #[test]
 fn an_arrow_is_read_as_an_arrow() {
     let text = "void f(Widget* p, Widget v) {\n    p->\n    v.member\n}\n";
-    let tree = cpp_parser::CppParser::parse(text, cpp_parser::ParserConfig::default());
+    let tree = CppParser::parse(text, ParserConfig::default());
     let root = tree.get_red_root();
 
-    let arrow =
-        cpp_code_analysis::completion::context_at(&root, text.find("p->").expect("fixture") + 3);
+    let arrow = completion::context_at(&root, text.find("p->").expect("fixture") + 3);
     match arrow {
-        cpp_code_analysis::completion::CompletionContext::Member(access) => {
+        completion::CompletionContext::Member(access) => {
             assert!(
                 access.arrow,
                 "the operator written is `->`, so this is an arrow access"
@@ -2767,12 +2657,9 @@ fn an_arrow_is_read_as_an_arrow() {
     }
 
     // And the other spelling: `v.member` is a dot, and the member is written.
-    let dot = cpp_code_analysis::completion::context_at(
-        &root,
-        text.find("v.member").expect("fixture") + 4,
-    );
+    let dot = completion::context_at(&root, text.find("v.member").expect("fixture") + 4);
     match dot {
-        cpp_code_analysis::completion::CompletionContext::Member(access) => {
+        completion::CompletionContext::Member(access) => {
             assert!(!access.arrow, "a `.` is not an arrow");
             assert_eq!(access.member, "member");
         }
@@ -2802,7 +2689,7 @@ int f() {
     let (session, view) = one_file_session(unknown);
     let offered = session.completions(
         &view,
-        cpp_code_analysis::file::coordinates::FileOffset::new(at_the_end_of(unknown, "p->")),
+        file::coordinates::FileOffset::new(at_the_end_of(unknown, "p->")),
     );
     assert!(offered.items.is_empty(), "{:?}", offered.items);
     assert!(
@@ -2822,7 +2709,7 @@ int f() {
     let (session, view) = one_file_session(known);
     let offered = session.completions(
         &view,
-        cpp_code_analysis::file::coordinates::FileOffset::new(at_the_end_of(known, "p->")),
+        file::coordinates::FileOffset::new(at_the_end_of(known, "p->")),
     );
     let labels: Vec<&str> = offered
         .items
@@ -2891,7 +2778,7 @@ int f() {
 
     let offered = session.completions(
         &view,
-        cpp_code_analysis::file::coordinates::FileOffset::new(at_the_end_of(source, "p->")),
+        file::coordinates::FileOffset::new(at_the_end_of(source, "p->")),
     );
     let labels: Vec<&str> = offered
         .items
@@ -3018,7 +2905,7 @@ int f() {
 
     let offered = session.completions(
         &view,
-        cpp_code_analysis::file::coordinates::FileOffset::new(at_the_end_of(source, "shared.")),
+        file::coordinates::FileOffset::new(at_the_end_of(source, "shared.")),
     );
     let labels: Vec<&str> = offered
         .items
@@ -3036,7 +2923,7 @@ int f() {
 }
 
 /// One file in one project, cooked, with a view of it — the shape the two tests above share.
-fn one_file_session(source: &str) -> (Session<MemoryFiles>, cpp_code_analysis::FileView) {
+fn one_file_session(source: &str) -> (Session<MemoryFiles>, FileView) {
     let files = MemoryFiles::new().with_file("/p/a.cpp", source);
     let providers = SessionFiles::new(OpenDocuments::new(), files);
     let mut session = Session::with_config(
@@ -3074,7 +2961,7 @@ int f() {
     let (session, view) = one_file_session(source);
     let offered = session.completions(
         &view,
-        cpp_code_analysis::file::coordinates::FileOffset::new(at_the_end_of(source, "p->")),
+        file::coordinates::FileOffset::new(at_the_end_of(source, "p->")),
     );
     assert!(offered.items.is_empty(), "{:?}", offered.items);
     assert!(
@@ -3091,7 +2978,7 @@ int f() {
 /// asked about the file the reader has **open**, whose rendering is its own text with its own line breaks — and line
 /// breaks are what a recovery rule can read. See the module documentation of `cpp_parser`'s `exprs.rs` on the member
 /// name that must be on the operator's line.
-fn a_pointer_fixture(text: &'static str) -> (Session<MemoryFiles>, cpp_code_analysis::FileView) {
+fn a_pointer_fixture(text: &'static str) -> (Session<MemoryFiles>, FileView) {
     let memory = MemoryFiles::new().with_file("/p/a.cpp", text);
     let providers = SessionFiles::new(OpenDocuments::new(), memory);
     let mut session = Session::with_config(
@@ -3125,10 +3012,7 @@ fn an_arrow_on_a_pointer_inserts_the_name_and_not_the_operator() {
     let text = "struct Widget { int size; int length; };\nvoid f()\n{\nWidget * p;\np->\n}\n";
     let (session, view) = a_pointer_fixture(text);
     let at = text.find("p->").expect("the fixture writes it") + 3;
-    let set = session.completions(
-        &view,
-        cpp_code_analysis::file::coordinates::FileOffset::new(at),
-    );
+    let set = session.completions(&view, file::coordinates::FileOffset::new(at));
 
     let mut labels: Vec<String> = set.items.iter().map(|item| item.label.clone()).collect();
     labels.sort_unstable();
@@ -3160,10 +3044,7 @@ fn a_dot_on_a_pointer_still_rewrites_the_operator() {
     let text = "struct Widget { int size; };\nvoid f()\n{\nWidget * p;\np.\n}\n";
     let (session, view) = a_pointer_fixture(text);
     let at = text.find("p.\n").expect("the fixture writes it") + 2;
-    let set = session.completions(
-        &view,
-        cpp_code_analysis::file::coordinates::FileOffset::new(at),
-    );
+    let set = session.completions(&view, file::coordinates::FileOffset::new(at));
 
     assert_eq!(set.items.len(), 1, "one member: {set:?}");
     assert_eq!(
@@ -3221,10 +3102,7 @@ task<int> use() {
 ";
     let (session, view) = a_pointer_fixture(text);
     let at = text.find("    s.\n").expect("the fixture writes it") + 6;
-    let set = session.completions(
-        &view,
-        cpp_code_analysis::file::coordinates::FileOffset::new(at),
-    );
+    let set = session.completions(&view, file::coordinates::FileOffset::new(at));
 
     let mut labels: Vec<String> = set.items.iter().map(|item| item.label.clone()).collect();
     labels.sort_unstable();
@@ -3378,10 +3256,7 @@ void f() { std::views:: }
     let view = cooked_view(&mut session, "/p/a.cpp");
     let at = source.find("std::views::").expect("the fixture writes it") + "std::views::".len();
     let labels: Vec<String> = session
-        .completions(
-            &view,
-            cpp_code_analysis::file::coordinates::FileOffset::new(at),
-        )
+        .completions(&view, file::coordinates::FileOffset::new(at))
         .items
         .into_iter()
         .map(|item| item.label)
@@ -3420,10 +3295,7 @@ void f() { std::views:: }
     let view = cooked_view(&mut session, "/p/a.cpp");
     let at = source.find("std::views::").expect("the fixture writes it") + "std::views::".len();
     let labels: Vec<String> = session
-        .completions(
-            &view,
-            cpp_code_analysis::file::coordinates::FileOffset::new(at),
-        )
+        .completions(&view, file::coordinates::FileOffset::new(at))
         .items
         .into_iter()
         .map(|item| item.label)
@@ -3438,10 +3310,7 @@ void f() { std::views:: }
 fn member_labels_at(source: &'static str, needle: &str) -> Vec<String> {
     let (session, view) = a_pointer_fixture(source);
     let at = source.find(needle).expect("the fixture writes it") + needle.len();
-    let set = session.completions(
-        &view,
-        cpp_code_analysis::file::coordinates::FileOffset::new(at),
-    );
+    let set = session.completions(&view, file::coordinates::FileOffset::new(at));
     let mut labels: Vec<String> = set.items.iter().map(|item| item.label.clone()).collect();
     labels.sort_unstable();
     labels
@@ -3468,10 +3337,7 @@ fn the_views_adaptors_complete_after_the_scope() {
     session.add_project_files([std::path::PathBuf::from("/p/a.cpp")]);
     let view = cooked_view(&mut session, "/p/a.cpp");
     let at = source.find("std::views::)").expect("the fixture") + "std::views::".len();
-    let offered = session.completions(
-        &view,
-        cpp_code_analysis::file::coordinates::FileOffset::new(at),
-    );
+    let offered = session.completions(&view, file::coordinates::FileOffset::new(at));
     let labels: Vec<&str> = offered
         .items
         .iter()
@@ -3586,10 +3452,7 @@ lis
     // **The caret after the typed letters**, which is where a reader's is.
     let cursor = source.find("\nlis\n").expect("the fixture") + "\nlis".len();
 
-    let set = session.completions(
-        &view,
-        cpp_code_analysis::file::coordinates::FileOffset::new(cursor),
-    );
+    let set = session.completions(&view, file::coordinates::FileOffset::new(cursor));
     let labels: Vec<&str> = set.items.iter().map(|item| item.label.as_str()).collect();
     assert!(
         set.items.iter().any(|item| item.label == "lislalpha"),
@@ -3638,10 +3501,7 @@ void f(void) {
     session.add_project_files([std::path::PathBuf::from("/p/a.c")]);
     let view = cooked_view(&mut session, "/p/a.c");
 
-    let found = session.completions(
-        &view,
-        cpp_code_analysis::file::coordinates::FileOffset::new(at),
-    );
+    let found = session.completions(&view, file::coordinates::FileOffset::new(at));
     let labels: Vec<String> = found.items.iter().map(|item| item.label.clone()).collect();
     for member in ["flags", "priority", "text", "hl_id"] {
         assert!(
@@ -3697,13 +3557,8 @@ struct Thing {
     session.add_project_files([std::path::PathBuf::from("/p/a.cpp")]);
     let view = cooked_view(&mut session, "/p/a.cpp");
 
-    let offered_at = |at: usize| {
-        session.completions(
-            &view,
-            cpp_code_analysis::file::coordinates::FileOffset::new(at),
-        )
-    };
-    let labels = |offered: &cpp_code_analysis::CompletionSet| {
+    let offered_at = |at: usize| session.completions(&view, file::coordinates::FileOffset::new(at));
+    let labels = |offered: &CompletionSet| {
         offered
             .items
             .iter()
@@ -3796,10 +3651,7 @@ fn completions_in(files: &[(&str, &str)], path: &str, offset: usize) -> Vec<Stri
         .view(path)
         .unwrap_or_else(|| panic!("{path} asked for a reading"));
     session
-        .completions(
-            &view,
-            cpp_code_analysis::file::coordinates::FileOffset::new(offset),
-        )
+        .completions(&view, file::coordinates::FileOffset::new(offset))
         .items
         .iter()
         .map(|item| item.label.clone())
@@ -3841,10 +3693,7 @@ fn a_doc_link_completes_the_word_it_is_typing() {
     );
     let view = cooked_view(&mut session, "/p/a.cpp");
     // The cursor is inside the word, after `Widge`, which is where a reader pressing Tab is.
-    let found = session.completions(
-        &view,
-        cpp_code_analysis::file::coordinates::FileOffset::new(22),
-    );
+    let found = session.completions(&view, file::coordinates::FileOffset::new(22));
 
     assert!(
         found.items.iter().any(|item| item.label == "Widget"),
@@ -3857,7 +3706,7 @@ fn a_doc_link_completes_the_word_it_is_typing() {
     );
     assert_eq!(
         found.replace,
-        cpp_parser::SourceRange::new(17, 5),
+        SourceRange::new(17, 5),
         "the word in the comment, in the file's own coordinates"
     );
     assert!(
@@ -3893,10 +3742,7 @@ void f() {
     let at = source.find("combined.").expect("the fixture") + "combined.".len();
     let view = cooked_view(&mut session, "/p/a.cpp");
     let items = session
-        .completions(
-            &view,
-            cpp_code_analysis::file::coordinates::FileOffset::new(at),
-        )
+        .completions(&view, file::coordinates::FileOffset::new(at))
         .items;
 
     let labels: Vec<&str> = items.iter().map(|item| item.label.as_str()).collect();
@@ -3963,10 +3809,7 @@ void f() {
     let at = source.find("combined.").expect("the fixture") + "combined.".len();
     let view = cooked_view(&mut session, "/p/a.cpp");
     let labels: Vec<String> = session
-        .completions(
-            &view,
-            cpp_code_analysis::file::coordinates::FileOffset::new(at),
-        )
+        .completions(&view, file::coordinates::FileOffset::new(at))
         .items
         .into_iter()
         .map(|item| item.label)
@@ -4011,10 +3854,7 @@ void f() {
     let at = after_qualifier + "First::".len();
     let view = cooked_view(&mut qualified, "/p/a.cpp");
     let labels: Vec<String> = qualified
-        .completions(
-            &view,
-            cpp_code_analysis::file::coordinates::FileOffset::new(at),
-        )
+        .completions(&view, file::coordinates::FileOffset::new(at))
         .items
         .into_iter()
         .map(|item| item.label)
@@ -4068,10 +3908,7 @@ void f() {
     let at = source.find("combined.").expect("the fixture") + "combined.".len();
     let view = cooked_view(&mut session, "/p/a.cpp");
     let labels: Vec<String> = session
-        .completions(
-            &view,
-            cpp_code_analysis::file::coordinates::FileOffset::new(at),
-        )
+        .completions(&view, file::coordinates::FileOffset::new(at))
         .items
         .into_iter()
         .map(|item| item.label)
@@ -4109,10 +3946,7 @@ void f() {
     ]);
     let view = cooked_view(&mut session, "/p/a.cpp");
     let labels: Vec<String> = session
-        .completions(
-            &view,
-            cpp_code_analysis::file::coordinates::FileOffset::new(at),
-        )
+        .completions(&view, file::coordinates::FileOffset::new(at))
         .items
         .into_iter()
         .map(|item| item.label)

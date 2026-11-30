@@ -22,6 +22,8 @@ use crate::MacroValues;
 use crate::Marked;
 use crate::preprocess;
 use cpp_parser::CppTokenData;
+use cpp_parser::MacroFacts;
+use cpp_parser::SourceRange;
 
 use crate::{
     directive::{Directive, DirectiveKind, SpannedDirective, scan_directives},
@@ -235,7 +237,7 @@ pub fn preprocess_with_a_seed(
 pub fn preprocess_with(
     source: &str,
     tokens: &[CppTokenData],
-    environment: Option<&dyn cpp_parser::MacroFacts>,
+    environment: Option<&dyn MacroFacts>,
 ) -> FilePreprocessing {
     preprocess_using(source, tokens, &mut |name, offset| {
         environment.is_some_and(|facts| facts.kind_of(name, offset).is_some())
@@ -357,7 +359,7 @@ fn preprocess_using(
 }
 
 /// The conditional branch a directive writes, if it writes one.
-fn branch_of(directive: &Directive, range: cpp_parser::SourceRange) -> Option<Branch> {
+fn branch_of(directive: &Directive, range: SourceRange) -> Option<Branch> {
     let kind = directive.kind();
     if !(kind.opens_a_condition() || kind.closes_a_condition()) {
         return None;

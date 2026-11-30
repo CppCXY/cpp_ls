@@ -46,6 +46,12 @@
 //! seeing a `*` in a template argument.
 
 use cpp_parser::CppAstNode;
+use cpp_parser::CppDeclaration;
+use cpp_parser::CppLambdaExpr;
+use cpp_parser::CppReturnStat;
+use cpp_parser::CppSyntaxNode;
+use cpp_parser::source_range;
+use cpp_parser::subtree_text_spaced;
 
 use super::borrowed::{Origin, origin_of, view_name_of};
 use super::{Check, CheckContext, DiagnosticCode};
@@ -58,8 +64,7 @@ impl Check for DanglingReturn {
     fn check(context: &mut CheckContext<'_>) {
         // **Every `return` of this file's own text**, and the function it belongs to. The walk outward is what turns a `return`
         // into a question about a *result type*, and it stops at a lambda, whose type is the lambda's.
-        let returns: Vec<cpp_parser::CppReturnStat> =
-            context.own::<cpp_parser::CppReturnStat>().collect();
+        let returns: Vec<CppReturnStat> = context.own::<CppReturnStat>().collect();
 
         for statement in returns {
             let Some(function) = enclosing_function(statement.syntax()) else {
@@ -83,11 +88,9 @@ impl Check for DanglingReturn {
             // so every one of the five shapes the module documents was silent when it was written after the arrow —
             // measured on the corpus, which writes `auto reference_to_a_local() -> int&`. Same shape as the note in
             // `function_head`.
-            let trailing = declarator.get_trailing_return_type().map(|written| {
-                cpp_parser::subtree_text_spaced(written.syntax())
-                    .trim()
-                    .to_string()
-            });
+            let trailing = declarator
+                .get_trailing_return_type()
+                .map(|written| subtree_text_spaced(written.syntax()).trim().to_string());
             let head = match &trailing {
                 Some(written) => written.clone(),
                 None => function
@@ -173,20 +176,20 @@ impl Check for DanglingReturn {
             let Some(message) = message else {
                 continue;
             };
-            let range = cpp_parser::source_range(expression.get_range());
+            let range = source_range(expression.get_range());
             context.add(DiagnosticCode::DanglingReturn, range, "", message);
         }
     }
 }
 
 /// The function declaration a `return` belongs to — `None` for a return inside a lambda, whose result type is the lambda's own.
-fn enclosing_function(statement: &cpp_parser::CppSyntaxNode) -> Option<cpp_parser::CppDeclaration> {
+fn enclosing_function(statement: &CppSyntaxNode) -> Option<CppDeclaration> {
     for ancestor in statement.ancestors().skip(1) {
         // **A lambda's `return` belongs to the lambda**: its type is the closure's own, and this rule has nothing to say.
-        if cpp_parser::CppLambdaExpr::can_cast(ancestor.kind().into()) {
+        if CppLambdaExpr::can_cast(ancestor.kind().into()) {
             return None;
         }
-        if let Some(declaration) = cpp_parser::CppDeclaration::cast(ancestor.clone())
+        if let Some(declaration) = CppDeclaration::cast(ancestor.clone())
             && declaration.get_body().is_some()
         {
             return Some(declaration);

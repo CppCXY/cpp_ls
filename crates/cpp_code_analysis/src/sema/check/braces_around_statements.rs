@@ -15,6 +15,8 @@
 //! and the same walk, and the first version covers the `if` because that is the one the dangling-`else` bug lives in.
 
 use cpp_parser::CppAstNode;
+use cpp_parser::CppIfStat;
+use cpp_parser::source_range;
 
 use super::{Check, CheckContext, DiagnosticCode};
 
@@ -24,7 +26,7 @@ impl Check for BracesAroundStatements {
     const CODES: &'static [DiagnosticCode] = &[DiagnosticCode::BracesAroundStatements];
 
     fn check(context: &mut CheckContext<'_>) {
-        for statement in context.own::<cpp_parser::CppIfStat>().collect::<Vec<_>>() {
+        for statement in context.own::<CppIfStat>().collect::<Vec<_>>() {
             let Some(then_branch) = statement.get_then_branch() else {
                 continue;
             };
@@ -38,7 +40,7 @@ impl Check for BracesAroundStatements {
             }
             context.add(
                 DiagnosticCode::BracesAroundStatements,
-                cpp_parser::source_range(then_branch.syntax().text_range()),
+                source_range(then_branch.syntax().text_range()),
                 written.to_string(),
                 "a body that is one statement should be a block — `if (…) { … }` — because `if (a) if (b) f(); else g();`  binds the `else` to the inner `if`"
                     .to_string(),

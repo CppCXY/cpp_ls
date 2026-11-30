@@ -10,6 +10,8 @@
 //! Before that can be true of a *rendering* reading, the rendering has to contain `namespace std {` — this prints
 //! whether it does, and what the facts built from it say.
 
+use cpp_code_analysis::FileIndexer;
+use cpp_code_analysis::SummaryKey;
 use std::path::PathBuf;
 
 use cpp_code_analysis::{
@@ -67,11 +69,11 @@ fn a_scope_opened_by_another_files_body_is_in_the_rendering() {
     // the commit if the summary built here already has no scope.
     let empty = MemoryFiles::new();
     let config = CompilerConfig::default();
-    let indexer = cpp_code_analysis::FileIndexer::new(&empty, &config);
+    let indexer = FileIndexer::new(&empty, &config);
     let read = indexer.index_rendering(
         std::path::Path::new("/p/widget.h"),
         &rendered,
-        cpp_code_analysis::SummaryKey::new(0, 0),
+        SummaryKey::new(0, 0),
     );
     let from_the_rendering = read
         .summary

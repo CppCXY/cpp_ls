@@ -16,10 +16,12 @@
 //! out of the report. `members_of` is the query that answers it, and it is why this rule needs the index rather than the
 //! file's own text.
 
+use super::qualified_class_and_bases;
 use super::{Check, CheckContext, DiagnosticCode};
 use crate::DeclKind;
 use crate::DeclModifiers;
 use crate::Known;
+use cpp_parser::SourceRange;
 
 pub struct UseOverride;
 
@@ -33,7 +35,7 @@ impl Check for UseOverride {
             .declarations
             .iter()
             .filter(|fact| fact.kind == DeclKind::Type && !fact.bases().is_empty())
-            .map(super::qualified_class_and_bases)
+            .map(qualified_class_and_bases)
             .collect();
 
         // **One `members_of` per base, not one per member.** The first version asked for a base's members inside the member
@@ -50,7 +52,7 @@ impl Check for UseOverride {
             // named one member and underlined another (four on `classes.cpp` of the C++ corpus), and then from the
             // file's text, which was right but did the same work at every check. The bits are recorded once, by the
             // summary, from the tokens — see [`crate::DeclModifiers`].
-            let members: Vec<(String, DeclModifiers, cpp_parser::SourceRange)> = context
+            let members: Vec<(String, DeclModifiers, SourceRange)> = context
                 .summary
                 .declarations
                 .iter()

@@ -21,6 +21,7 @@
 //! records the first too, for the same reason: a second entry is a second question, and what a unit-wide table is for
 //! is "where does this file come from" rather than "every path that reached it".
 
+use super::compose;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
@@ -104,12 +105,12 @@ pub fn compose_unit(
     recorder.files[0].at_exit = composed.final_env;
     recorder.files[0].unknown_guards = composed.unknown_guards;
     for (offset, what) in composed.unknown {
-        if recorder.unknown.len() < super::compose::UNKNOWN_EXAMPLES {
+        if recorder.unknown.len() < compose::UNKNOWN_EXAMPLES {
             recorder.unknown.push((root.to_path_buf(), offset, what));
         }
     }
     for (offset, what, visibility, condition) in composed.skipped_includes {
-        if recorder.skipped_includes.len() < super::compose::UNKNOWN_EXAMPLES {
+        if recorder.skipped_includes.len() < compose::UNKNOWN_EXAMPLES {
             recorder.skipped_includes.push((
                 root.to_path_buf(),
                 offset,
@@ -159,7 +160,7 @@ impl IncludeHandler for Recording<'_> {
             });
         }
         for (offset, what) in &composed.unknown {
-            if self.unknown.len() < super::compose::UNKNOWN_EXAMPLES {
+            if self.unknown.len() < compose::UNKNOWN_EXAMPLES {
                 self.unknown
                     .push((path.to_path_buf(), *offset, what.clone()));
             }

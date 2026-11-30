@@ -4,12 +4,14 @@
 //! answers moved to the fact: `override` and `final` are contextual identifiers, `[[maybe_unused]]` is an attribute,
 //! and `virtual`/`constexpr` are keywords in the specifier sequence. One read at index time, one bit per question.
 
+use cpp_code_analysis::DeclFact;
+use cpp_code_analysis::DeclKind;
 use cpp_code_analysis::{
     CompilerConfig, DeclModifiers, MemoryFiles, OpenDocuments, Session, SessionFiles, WatchFilter,
 };
 
 /// The summary's facts, for a fixture in one memory file.
-fn facts_of(source: &str) -> Vec<cpp_code_analysis::DeclFact> {
+fn facts_of(source: &str) -> Vec<DeclFact> {
     let path = std::path::Path::new("/p/a.cpp");
     let files = MemoryFiles::new().with_file("/p/a.cpp", source);
     let providers = SessionFiles::new(OpenDocuments::new(), files);
@@ -158,7 +160,7 @@ public:
     let facts = facts_of(source);
     let class = facts
         .iter()
-        .find(|fact| fact.name == "Derived" && fact.kind == cpp_code_analysis::DeclKind::Type)
+        .find(|fact| fact.name == "Derived" && fact.kind == DeclKind::Type)
         .expect("the class is a fact");
     assert!(
         class.modifiers.contains(DeclModifiers::FINAL),
@@ -167,7 +169,7 @@ public:
 
     for constructor in facts
         .iter()
-        .filter(|fact| fact.name == "Derived" && fact.kind == cpp_code_analysis::DeclKind::Function)
+        .filter(|fact| fact.name == "Derived" && fact.kind == DeclKind::Function)
     {
         assert!(
             !constructor.modifiers.contains(DeclModifiers::FINAL),

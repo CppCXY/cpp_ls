@@ -16,6 +16,7 @@
 //! byte of its text. Keeping comments as ordered items inside the gap lets the layout put each one on its own line
 //! (or after the previous token, when it was written that way) without ever looking inside the comment's text.
 
+use cpp_parser::lex;
 use cpp_parser::{CppTokenKind, LexerConfig};
 
 /// One significant token.
@@ -86,7 +87,7 @@ pub fn line_ending(source: &str) -> &'static str {
 
 /// Split `source` into tokens and gaps.
 pub fn stream(source: &str) -> Stream<'_> {
-    let (lexed, _errors) = cpp_parser::lex(source, &LexerConfig::default());
+    let (lexed, _errors) = lex(source, &LexerConfig::default());
 
     let mut tokens: Vec<Token<'_>> = Vec::new();
     let mut gaps: Vec<Gap<'_>> = Vec::new();

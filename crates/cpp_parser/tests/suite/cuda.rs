@@ -9,6 +9,7 @@
 //! What is deliberately *not* here: the CUDA built-in types and variables (`dim3`, `threadIdx`, `float4`, …). Those
 //! are declarations `nvcc`'s headers make, not syntax, and they are the analysis layer's to provide.
 
+use cpp_parser::CppSyntaxTree;
 use cpp_parser::{CppParser, ParserConfig, ProjectLanguage};
 
 /// Parse `source` as CUDA and fail with every error it reported.
@@ -173,7 +174,7 @@ fn a_launch_is_three_shifts_to_a_cpp_parser() {
         ParserConfig::default().with_language_family(ProjectLanguage::Cuda),
     );
     let as_cpp = CppParser::parse(source, ParserConfig::default());
-    let launches = |tree: &cpp_parser::CppSyntaxTree| {
+    let launches = |tree: &CppSyntaxTree| {
         tree.get_red_root()
             .descendants()
             .filter(|node| format!("{:?}", node.kind()).contains("CudaLaunchExpr"))

@@ -11,6 +11,8 @@ use crate::effect;
 use crate::index;
 use crate::project;
 use crate::{ascend_source_extensions, cuda_source_extensions};
+use cpp_parser::features;
+use cpp_toolchain::FeatureCache;
 
 impl<F: FileProvider + Clone> Session<F> {
     /// A session with the configuration the caller already has: no compile database is read and no compiler is run.
@@ -224,7 +226,7 @@ impl<F: FileProvider + Clone> Session<F> {
             effects: std::sync::Mutex::new(HashMap::new()),
             renderings: std::sync::Mutex::new(cache::cache_lru::Cache::renderings()),
             open_renderings: std::sync::Mutex::new(HashMap::new()),
-            feature_cache: cpp_toolchain::FeatureCache::default(),
+            feature_cache: FeatureCache::default(),
             views: std::sync::Mutex::new(cache::cache_lru::Cache::views()),
             rendering_views: std::sync::Mutex::new(cache::cache_lru::Cache::rendering_views()),
             rendering_summaries: std::sync::Mutex::new(cache::cache_lru::Cache::new(
@@ -370,13 +372,11 @@ impl<F: FileProvider + Clone> Session<F> {
             .filter(|_| !config.is_in_the_database(file));
         if let Some(family) = stated {
             language = match family {
-                cpp_parser::features::Family::C => cpp_parser::features::LanguageConfig::c(),
+                features::Family::C => features::LanguageConfig::c(),
                 // A file the configuration read as C, and the client says C++: the permissive reading accepts the
                 // C++ the reader is writing without refusing the C headers it includes.
-                cpp_parser::features::Family::Cpp
-                    if language.family() != Some(cpp_parser::features::Family::Cpp) =>
-                {
-                    cpp_parser::features::LanguageConfig::permissive()
+                features::Family::Cpp if language.family() != Some(features::Family::Cpp) => {
+                    features::LanguageConfig::permissive()
                 }
                 _ => language,
             };

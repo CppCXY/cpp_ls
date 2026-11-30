@@ -36,9 +36,11 @@
 //! Two declarations of a name are an **overload set** and are skipped: which overload's constraint applies is
 //! overload resolution, and a check that guessed would be reporting on a declaration the call may not use.
 
+use super::callee_name_of;
 use crate::DeclKind;
 use crate::Known;
 use crate::sema;
+use cpp_parser::source_range;
 use cpp_parser::{CppAstNode, CppCallExpr};
 
 use super::{Check, CheckContext, DeclarationSource, DiagnosticCode};
@@ -63,7 +65,7 @@ impl Check for ConceptNotSatisfied {
             let Some(callee) = call.get_callee() else {
                 continue;
             };
-            let Some(name) = super::callee_name_of(&callee) else {
+            let Some(name) = callee_name_of(&callee) else {
                 continue;
             };
             // Cloned because the finding below needs `&mut context`: the list is one short string per
@@ -97,7 +99,7 @@ impl Check for ConceptNotSatisfied {
 
                 context.add(
                     DiagnosticCode::ConceptNotSatisfied,
-                    cpp_parser::source_range(argument.syntax().text_range()),
+                    source_range(argument.syntax().text_range()),
                     name.clone(),
                     t!(
                         "`%{passed}` does not satisfy `%{concept}`, which constrains the parameter this argument is \

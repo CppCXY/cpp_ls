@@ -2,6 +2,8 @@
 //!
 //! Moved here from `types.rs` without a change.
 
+use super::super::decls;
+use super::super::stats;
 use super::*;
 
 /// Is an attribute written at the cursor — in any of the three spellings?
@@ -271,9 +273,7 @@ pub(crate) fn parse_word_attribute(p: &mut CppParser) -> ParseResult {
     p.bump();
     name.complete(p);
 
-    if let Err(err) =
-        super::super::decls::parse_balanced_token_group(p, CppSyntaxKind::ArgumentList)
-    {
+    if let Err(err) = decls::parse_balanced_token_group(p, CppSyntaxKind::ArgumentList) {
         p.close_marks_above(base);
         return Err(err);
     }
@@ -327,8 +327,7 @@ pub(crate) fn parse_an_implementation_keyword(p: &mut CppParser) -> CompleteMark
                 || spelling == "__based")
                 && p.current_token() == CppTokenKind::LeftParen
             {
-                let _ =
-                    super::super::decls::parse_balanced_token_group(p, CppSyntaxKind::ArgumentList);
+                let _ = decls::parse_balanced_token_group(p, CppSyntaxKind::ArgumentList);
             }
             CompleteMarker::empty()
         }
@@ -345,7 +344,7 @@ pub(crate) fn after_the_directive(p: &CppParser, index: usize) -> usize {
     let Some(range) = p.token_range_at(index) else {
         return index + 1;
     };
-    let end = super::super::stats::logical_line_end(p.origin_text(), range.start_offset);
+    let end = stats::logical_line_end(p.origin_text(), range.start_offset);
     let mut next = index + 1;
     while next < p.token_count() {
         let Some(token) = p.token_range_at(next) else {

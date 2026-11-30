@@ -23,6 +23,7 @@
 //! spelling rather than a place a reader used it.
 
 use super::{Check, CheckContext, DiagnosticCode};
+use cpp_parser::SourceRange;
 
 pub struct UseNullptr;
 
@@ -56,7 +57,7 @@ impl Check for UseNullptr {
             }
             context.add_in_the_file(
                 DiagnosticCode::UseNullptr,
-                cpp_parser::SourceRange::new(start, NULL.len()),
+                SourceRange::new(start, NULL.len()),
                 NULL.to_string(),
                 "`NULL` is `0` in every standard header, so this picks an `int` overload where one exists — write `nullptr`, which has the pointer type.".to_string(),
             );

@@ -21,6 +21,7 @@
 //! thing from the analysis side).
 
 use crate::handlers;
+use cpp_parser::features;
 use std::path::PathBuf;
 
 use lsp_types::{
@@ -223,10 +224,10 @@ pub async fn process_did_close_document(
 /// from the translation unit that includes it (`Session::config_for_file`), so a header a `.c` file includes is read
 /// as C — and a reader who opens it as a C++ header is telling the session something the include graph cannot see.
 /// Before the inference existed, "a client saying `cpp` changes nothing" was true.
-fn family_of(language_id: &str) -> Option<cpp_parser::features::Family> {
+fn family_of(language_id: &str) -> Option<features::Family> {
     match language_id.to_ascii_lowercase().as_str() {
-        "c" | "objective-c" => Some(cpp_parser::features::Family::C),
-        "cpp" | "c++" | "objective-cpp" | "cuda-cpp" => Some(cpp_parser::features::Family::Cpp),
+        "c" | "objective-c" => Some(features::Family::C),
+        "cpp" | "c++" | "objective-cpp" | "cuda-cpp" => Some(features::Family::Cpp),
         _ => None,
     }
 }
@@ -244,7 +245,7 @@ async fn apply_buffer_as(
     context: &ServerContextSnapshot,
     path: PathBuf,
     text: String,
-    family: Option<cpp_parser::features::Family>,
+    family: Option<features::Family>,
 ) {
     let analysis: &AnalysisState = context.analysis();
     let for_session = path.clone();

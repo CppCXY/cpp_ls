@@ -35,6 +35,12 @@ use crate::BindingKind;
 use crate::DeclKind;
 use crate::Known;
 use crate::ScopeKind;
+use cpp_parser::CppAstNode;
+use cpp_parser::CppDeclaration;
+use cpp_parser::CppTokenKind;
+use cpp_parser::SourceRange;
+use cpp_parser::is_trivia;
+use cpp_parser::token_at;
 use std::collections::HashMap;
 
 use super::{Check, CheckContext, DeclarationSource, DiagnosticCode};
@@ -48,7 +54,7 @@ impl Check for Redefinition {
     fn check(context: &mut CheckContext<'_>) {
         // **Collected before they are reported**, because a finding needs `&mut context` while the scan holds it
         // shared — the same split every check in this layer makes.
-        let mut repeated: Vec<(cpp_parser::SourceRange, String)> = Vec::new();
+        let mut repeated: Vec<(SourceRange, String)> = Vec::new();
         for scope in context.model.scopes().scopes() {
             // Only where a reader writes a declaration and a repeat is always an error — see the module notes on
             // the class body and the file scope.
@@ -60,7 +66,7 @@ impl Check for Redefinition {
             }
 
             // The first declaration of each name, so a third one is still one finding per repeat.
-            let mut declared: HashMap<&str, cpp_parser::SourceRange> = HashMap::new();
+            let mut declared: HashMap<&str, SourceRange> = HashMap::new();
             for binding in &scope.bindings {
                 let Some(name) = binding.name.identifier_text() else {
                     continue;
@@ -145,8 +151,8 @@ impl Check for Redefinition {
         // Measured on a C project of twenty-five files with one defect each: `int same(void); double same(void);`
         // was silent, and is an error in every compiler.
         if context.is_c() {
-            let mut returns: HashMap<&str, (&str, cpp_parser::SourceRange)> = HashMap::new();
-            let mut conflicts: Vec<(cpp_parser::SourceRange, String, String, String)> = Vec::new();
+            let mut returns: HashMap<&str, (&str, SourceRange)> = HashMap::new();
+            let mut conflicts: Vec<(SourceRange, String, String, String)> = Vec::new();
             for fact in context
                 .declarations(DeclarationSource::Cooked)
                 .unwrap_or_default()
@@ -208,16 +214,14 @@ fn a_kind_that_cannot_be_repeated(kind: BindingKind) -> bool {
 ///
 /// Asked only of a binding that repeats a name, so the cost is one index lookup per finding rather than per
 /// declaration.
-fn the_declaration_is_really_a_call(
-    context: &CheckContext<'_>,
-    range: cpp_parser::SourceRange,
-) -> bool {
-    let Some(token) = cpp_parser::token_at(context.model.tree(), range.start_offset) else {
+fn the_declaration_is_really_a_call(context: &CheckContext<'_>, range: SourceRange) -> bool {
+    let Some(token) = token_at(context.model.tree(), range.start_offset) else {
         return false;
     };
-    let Some(declaration) = token.parent_ancestors().find(|node| {
-        cpp_parser::CppSyntaxKind::from(node.kind()) == cpp_parser::CppSyntaxKind::Declaration
-    }) else {
+    let Some(declaration) = token
+        .parent_ancestors()
+        .find(|node| CppDeclaration::can_cast(node.kind().into()))
+    else {
         return false;
     };
     // **The statement's first name** — the spelling the call would use, and the one a declaration would treat as its
@@ -225,11 +229,11 @@ fn the_declaration_is_really_a_call(
     let Some(first) = declaration
         .descendants_with_tokens()
         .filter_map(|element| element.into_token())
-        .find(|token| !cpp_parser::is_trivia(cpp_parser::CppTokenKind::from(token.kind())))
+        .find(|token| !is_trivia(CppTokenKind::from(token.kind())))
     else {
         return false;
     };
-    if cpp_parser::CppTokenKind::from(first.kind()) != cpp_parser::CppTokenKind::Identifier {
+    if CppTokenKind::from(first.kind()) != CppTokenKind::Identifier {
         return false;
     }
     let name = first.text().to_string();

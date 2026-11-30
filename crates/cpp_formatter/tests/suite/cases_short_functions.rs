@@ -9,6 +9,7 @@
 //!   width from its `{` to the end of the line.
 
 use cpp_formatter::config::Style;
+use cpp_formatter::format_file;
 
 const INPUT: &str = "\
 void a() {
@@ -35,12 +36,12 @@ void e() {
 
 fn check(style: Style, expected: &str) {
     let path = std::path::Path::new("snippet.cpp");
-    let actual = cpp_formatter::format_file(path, INPUT, &style);
+    let actual = format_file(path, INPUT, &style);
     assert_eq!(
         actual, expected,
         "formatting drifted\nexpected:\n{expected}\nactual:\n{actual}"
     );
-    let again = cpp_formatter::format_file(path, expected, &style);
+    let again = format_file(path, expected, &style);
     assert_eq!(again, expected, "the expected text is not a fixed point");
 }
 

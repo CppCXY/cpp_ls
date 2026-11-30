@@ -1,3 +1,5 @@
+use super::BuildStatement;
+use super::Language;
 use super::{
     CachedCommands, Dialect, Environment, Output, a_cuda_toolchain, decode, encode,
     parse_search_list, parse_version, search_list_flags,
@@ -312,8 +314,8 @@ impl CommandRunner for Answers {
 }
 
 /// **A database the project wrote**, as the statement a toolchain is asked about.
-fn from_database(commands: &CompileCommands) -> super::BuildStatement<'_> {
-    super::BuildStatement {
+fn from_database(commands: &CompileCommands) -> BuildStatement<'_> {
+    BuildStatement {
         commands: Some(commands),
         standard: None,
     }
@@ -605,14 +607,8 @@ fn a_compiler_that_answers_gives_its_directories_its_version_and_its_macros() {
         output: GCC,
     };
 
-    let toolchain = search_paths(
-        &runner,
-        Path::new("/usr/bin/g++"),
-        None,
-        &[],
-        super::Language::Cpp,
-    )
-    .expect("the fixture answers");
+    let toolchain = search_paths(&runner, Path::new("/usr/bin/g++"), None, &[], Language::Cpp)
+        .expect("the fixture answers");
 
     assert_eq!(
         toolchain.compiler.as_deref(),
@@ -641,13 +637,7 @@ fn a_program_that_is_not_a_compiler_is_not_asked_twice() {
         output: "usage: g++ [options] file\n",
     };
     assert_eq!(
-        search_paths(
-            &runner,
-            Path::new("/usr/bin/g++"),
-            None,
-            &[],
-            super::Language::Cpp
-        ),
+        search_paths(&runner, Path::new("/usr/bin/g++"), None, &[], Language::Cpp),
         None
     );
 }
@@ -705,7 +695,7 @@ fn a_standard_the_caller_names_is_passed_to_the_compiler() {
         Path::new("/usr/bin/g++"),
         Some("c++20"),
         &[],
-        super::Language::Cpp,
+        Language::Cpp,
     )
     .expect("the fixture answers");
     assert_eq!(
@@ -725,7 +715,7 @@ fn discovery_walks_from_the_environment_to_the_answer() {
     let toolchain = discover(
         &files,
         &runner,
-        super::BuildStatement::default(),
+        BuildStatement::default(),
         Path::new("/p/main.cpp"),
         &environment(),
         &include::msvc::WindowsLayout::default(),
@@ -770,7 +760,7 @@ fn a_project_that_states_no_standard_is_asked_for_the_newest() {
     let toolchain = discover(
         &files,
         &runner,
-        super::BuildStatement::default(),
+        BuildStatement::default(),
         Path::new("/p/main.cpp"),
         &environment(),
         &include::msvc::WindowsLayout::default(),
@@ -885,7 +875,7 @@ fn a_machine_with_no_compiler_still_has_the_systems_headers_and_no_macros() {
     let found = discover(
         &files,
         &runner,
-        super::BuildStatement::default(),
+        BuildStatement::default(),
         Path::new("/p/main.cpp"),
         &environment,
         &include::msvc::WindowsLayout::default(),
@@ -1253,14 +1243,8 @@ End of search list.
         asked: RefCell::new(Vec::new()),
         output: C_SEARCH_LIST,
     };
-    let found = search_paths(
-        &runner,
-        Path::new("/usr/bin/cc"),
-        None,
-        &[],
-        super::Language::C,
-    )
-    .expect("the fixture answers");
+    let found = search_paths(&runner, Path::new("/usr/bin/cc"), None, &[], Language::C)
+        .expect("the fixture answers");
     let asked = runner.asked.borrow();
     let first = &asked[0];
     assert!(

@@ -5,6 +5,7 @@
 //! file declares itself, a name its own scopes bind, a header it already reaches, and a qualified spelling, which is a
 //! namespace question rather than an include. A finding needs a project file, because the header it names must exist.
 
+use super::session_with;
 use super::{assert_reported, assert_silent_about, codes_in, codes_of};
 use crate::DiagnosticCode;
 
@@ -278,7 +279,7 @@ fn a_macro_declared_type_is_read_from_the_cooked_reading() {
         ("/p/use.c", "#include \"defs.h\"\nArray ret;\n"),
     ];
     // **The production shape**: the file is open, so the session cooks its closure — the state a check runs in.
-    let mut session = super::session_with(&files, "/p/use.c");
+    let mut session = session_with(&files, "/p/use.c");
     session.did_open("/p/use.c", files[2].1);
     session.index_everything();
     let codes: Vec<DiagnosticCode> = session

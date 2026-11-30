@@ -16,6 +16,8 @@
 //! The project is still `ROOT`: the compile database, the toolchain's include search and `.cppls.toml` all come from
 //! there, so a named file is read the way the build reads it.
 
+use cpp_code_analysis::WatchFilter;
+use cpp_code_analysis::sema;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -108,7 +110,7 @@ impl Level {
         }
     }
 
-    pub fn of(severity: cpp_code_analysis::sema::check::RuleSeverity) -> Level {
+    pub fn of(severity: sema::check::RuleSeverity) -> Level {
         use cpp_code_analysis::sema::check::RuleSeverity;
         match severity {
             RuleSeverity::Error => Level::Error,
@@ -137,7 +139,7 @@ impl Level {
 pub fn files_to_check(
     root: &Path,
     args: &Args,
-    project: &cpp_code_analysis::WatchFilter,
+    project: &WatchFilter,
 ) -> Result<Vec<PathBuf>, String> {
     let named = args.files.iter().cloned().chain(
         args.files_from
@@ -201,6 +203,7 @@ impl Clock {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cpp_code_analysis::WatchFilter;
 
     fn args() -> Args {
         Args {
@@ -235,12 +238,8 @@ mod tests {
 
         let mut args = args();
         args.files_from = Some(list);
-        let files = files_to_check(
-            &directory,
-            &args,
-            &cpp_code_analysis::WatchFilter::new(&directory),
-        )
-        .expect("the list resolves");
+        let files = files_to_check(&directory, &args, &WatchFilter::new(&directory))
+            .expect("the list resolves");
         let names: Vec<String> = files
             .iter()
             .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
@@ -264,11 +263,7 @@ mod tests {
     fn a_missing_list_is_an_error() {
         let mut args = args();
         args.files_from = Some(PathBuf::from("no-such-list-anywhere.txt"));
-        let answer = files_to_check(
-            Path::new("."),
-            &args,
-            &cpp_code_analysis::WatchFilter::new("."),
-        );
+        let answer = files_to_check(Path::new("."), &args, &WatchFilter::new("."));
         assert!(
             answer.expect_err("a missing list").contains("cannot read"),
             "the message says which file could not be read"
@@ -289,23 +284,15 @@ mod tests {
         let mut args = args();
         args.root = directory.clone();
         args.files = vec![directory.join("b.c")];
-        let files = files_to_check(
-            &directory,
-            &args,
-            &cpp_code_analysis::WatchFilter::new(&directory),
-        )
-        .expect("the named file");
+        let files = files_to_check(&directory, &args, &WatchFilter::new(&directory))
+            .expect("the named file");
         assert_eq!(files.len(), 1, "the walk did not run: {files:?}");
         assert_eq!(files[0].file_name().unwrap(), "b.c");
 
         args.files.push(directory.join("a.c"));
         args.max_files = Some(1);
-        let files = files_to_check(
-            &directory,
-            &args,
-            &cpp_code_analysis::WatchFilter::new(&directory),
-        )
-        .expect("both named files");
+        let files = files_to_check(&directory, &args, &WatchFilter::new(&directory))
+            .expect("both named files");
         assert_eq!(files.len(), 1, "`--max-files` caps a named set too");
 
         let _ = std::fs::remove_dir_all(&directory);

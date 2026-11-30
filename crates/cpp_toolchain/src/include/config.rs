@@ -24,6 +24,7 @@
 
 use crate::paths;
 use crate::project;
+use cpp_parser::features;
 use std::path::{Path, PathBuf};
 
 pub use cpp_parser::ProjectLanguage;
@@ -151,7 +152,7 @@ pub struct CompilerConfig {
     /// it was C, and the syntax errors from the wrong reading were reported on correct code.
     ///
     /// `None` is "nobody has worked it out", and the lookup below answers.
-    pub stated_language: Option<cpp_parser::features::LanguageConfig>,
+    pub stated_language: Option<features::LanguageConfig>,
 
     /// `--target`, or `-m32`/`-m64`.
     ///
@@ -275,7 +276,7 @@ impl CompilerConfig {
             .map(|command| Path::new(&command.file_as_written))
     }
 
-    pub fn language_for(&self, file: &Path) -> cpp_parser::features::LanguageConfig {
+    pub fn language_for(&self, file: &Path) -> features::LanguageConfig {
         // **An answer already worked out wins**, and it is the only one that knows about the *program*: which
         // translation unit compiles a header, and what the client said the open document is. See
         // [`CompilerConfig::language`].
@@ -287,7 +288,7 @@ impl CompilerConfig {
             .as_ref()
             .and_then(|database| database.command_for(file))
             .and_then(|command| {
-                cpp_parser::features::LanguageConfig::from_command_line(command.arguments.iter())
+                features::LanguageConfig::from_command_line(command.arguments.iter())
             });
         // **A project-wide `-std=` for the *other* family is not this file's language.** `[compile] standard` is a
         // setting for the whole project, and the editor's default for it is `c++23` — so a `.c` file with no
@@ -299,7 +300,7 @@ impl CompilerConfig {
         // The rule is therefore the extension's, and only between the two *families*: `.c`/`.i` may not be given a
         // C++ standard, `.cpp`/`.cc`/`.cxx`/`.mpp` may not be given a C one, and a `.h` — included by whichever
         // language includes it — keeps whatever the project said.
-        let agrees_with_the_file = |language: &cpp_parser::features::LanguageConfig| {
+        let agrees_with_the_file = |language: &features::LanguageConfig| {
             use cpp_parser::features::Family;
             // **Only for a C file**, and the other direction is deliberately not filtered: a C++ file handed
             // `-std=c11` is a project stating something unusual rather than a default leaking into the wrong family, and
@@ -329,9 +330,7 @@ impl CompilerConfig {
                 .as_ref()
                 .and_then(|database| database.a_command_for_a_header(file))
                 .and_then(|command| {
-                    cpp_parser::features::LanguageConfig::from_command_line(
-                        command.arguments.iter(),
-                    )
+                    features::LanguageConfig::from_command_line(command.arguments.iter())
                 })
                 .filter(|language| language.family().is_some() && agrees_with_the_file(language))
         };
@@ -344,11 +343,11 @@ impl CompilerConfig {
             .or_else(|| {
                 self.standard
                     .as_deref()
-                    .and_then(cpp_parser::features::LanguageConfig::from_standard_spelling)
+                    .and_then(features::LanguageConfig::from_standard_spelling)
                     .filter(agrees_with_the_file)
             })
             .or_else(|| {
-                cpp_parser::features::LanguageConfig::from_command_line(self.extra_args.iter())
+                features::LanguageConfig::from_command_line(self.extra_args.iter())
                     .filter(agrees_with_the_file)
             })
             // **…and the source beside it only after the project has said nothing.** A configured project's standard
@@ -371,9 +370,9 @@ impl CompilerConfig {
                     file.extension().and_then(|extension| extension.to_str()),
                     Some("c") | Some("i")
                 )
-                .then(cpp_parser::features::LanguageConfig::c)
+                .then(features::LanguageConfig::c)
             })
-            .unwrap_or_else(cpp_parser::features::LanguageConfig::permissive)
+            .unwrap_or_else(features::LanguageConfig::permissive)
     }
 
     pub fn for_file(&self, file: &Path) -> CompilerConfig {
@@ -653,7 +652,7 @@ impl CompilerConfig {
 
     /// **State this file's language** — see [`CompilerConfig::language`], and `Session::config_for_file`, which is the
     /// one caller that can work it out.
-    pub fn with_language(mut self, language: cpp_parser::features::LanguageConfig) -> Self {
+    pub fn with_language(mut self, language: features::LanguageConfig) -> Self {
         self.stated_language = Some(language);
         self
     }

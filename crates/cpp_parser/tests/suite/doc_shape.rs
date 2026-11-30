@@ -28,6 +28,7 @@
 //!   `@` is not in it; a `DocCommandBody` starts at whatever the command's arguments did not take,
 //!   which for a description on the same line as its command is the whole description.
 
+use cpp_parser::CppSyntaxNode;
 use cpp_parser::{CppKind, CppParser, CppSyntaxKind, CppSyntaxTree, CppTokenKind, ParserConfig};
 
 fn parse(source: &str) -> CppSyntaxTree {
@@ -35,7 +36,7 @@ fn parse(source: &str) -> CppSyntaxTree {
 }
 
 /// The node kinds and token text of a subtree, as one line.
-fn render(node: &cpp_parser::CppSyntaxNode, out: &mut String) {
+fn render(node: &CppSyntaxNode, out: &mut String) {
     for child in node.children() {
         let kind = format!("{:?}", CppSyntaxKind::from(child.kind()));
         let tokens = direct_tokens(&child);
@@ -94,7 +95,7 @@ fn doc_shape(source: &str) -> String {
 /// so the text is flattened here: whitespace runs become one space, and the ends are trimmed. The shape
 /// is then about *structure*: a consumer reads the same tree from `/// @brief B` and
 /// `/** @brief B */`, and the rendering should say so.
-fn direct_tokens(node: &cpp_parser::CppSyntaxNode) -> String {
+fn direct_tokens(node: &CppSyntaxNode) -> String {
     let raw: String = node
         .children_with_tokens()
         .filter_map(|element| element.into_token())
@@ -649,6 +650,6 @@ fn a_description_never_includes_the_layout_around_it() {
     }
 }
 
-fn subtree_text_of(node: &cpp_parser::CppSyntaxNode) -> String {
+fn subtree_text_of(node: &CppSyntaxNode) -> String {
     node.text().to_string()
 }

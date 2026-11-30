@@ -11,6 +11,7 @@
 //! ```
 
 use cpp_formatter::config::Style;
+use cpp_formatter::format_file;
 
 /// The sink the cases of this name were recorded on.
 const SINK_MAIN: &str = r##"#include "local.h"
@@ -102,12 +103,12 @@ const SINK_SPACING: &str = r##"void f() {
 fn check_against_the_oracle(sink: &str, configuration: &str, expected: &str) {
     let style = style(configuration);
     let path = std::path::Path::new("sink.cpp");
-    let actual = cpp_formatter::format_file(path, sink, &style);
+    let actual = format_file(path, sink, &style);
     assert_eq!(
         actual, expected,
         "the option is not honoured the way clang-format honours it"
     );
-    let again = cpp_formatter::format_file(path, expected, &style);
+    let again = format_file(path, expected, &style);
     assert_eq!(again, expected, "the oracle's text is not a fixed point");
 }
 

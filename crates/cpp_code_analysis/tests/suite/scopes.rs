@@ -7,7 +7,12 @@
 //!
 //! Scope is what these tests are about, so the renderings show scopes and the names in them, and nothing else.
 
+use cpp_code_analysis::NoMacroBodies;
+use cpp_code_analysis::ScopeId;
 use cpp_code_analysis::{BindingKind, ScopeKind, ScopeTree, build_scopes};
+use cpp_parser::BodyShape;
+use cpp_parser::SourceRange;
+use cpp_parser::shape_of_a_body;
 use cpp_parser::{CppParser, CppSyntaxKind, ParserConfig};
 
 /// Parse, check the parse is sound, and build the scopes.
@@ -26,7 +31,7 @@ fn scopes(source: &str) -> ScopeTree {
         tree.get_errors()
     );
 
-    build_scopes(&tree.get_red_root(), &cpp_code_analysis::NoMacroBodies)
+    build_scopes(&tree.get_red_root(), &NoMacroBodies)
 }
 
 /// The scope tree as one line: `KIND{name, name}(children)`.
@@ -34,7 +39,7 @@ fn scopes(source: &str) -> ScopeTree {
 /// A scope with no bindings prints as `KIND` rather than `KIND{}`, so a rendering that lost its bindings is
 /// distinguishable from one that never had any.
 fn shape(table: &ScopeTree) -> String {
-    fn render(table: &ScopeTree, id: cpp_code_analysis::ScopeId, out: &mut String) {
+    fn render(table: &ScopeTree, id: ScopeId, out: &mut String) {
         let scope = table.scope(id).expect("a scope that exists");
 
         let kind = match scope.kind {
@@ -81,11 +86,7 @@ fn shape(table: &ScopeTree) -> String {
 }
 
 /// The kind of the binding a scope holds for `name`, or `None`.
-fn kind_of(
-    table: &ScopeTree,
-    scope: cpp_code_analysis::ScopeId,
-    name: &str,
-) -> Option<BindingKind> {
+fn kind_of(table: &ScopeTree, scope: ScopeId, name: &str) -> Option<BindingKind> {
     table
         .scope(scope)?
         .bindings
@@ -104,15 +105,11 @@ fn qualified_of(table: &ScopeTree, want: ScopeKind, name: Option<&str>) -> Optio
         .iter()
         .position(|scope| scope.kind == want && scope.name.as_deref() == name)?;
 
-    table.qualified_name_of(cpp_code_analysis::ScopeId(id))
+    table.qualified_name_of(ScopeId(id))
 }
 
 /// All bindings of a name in a scope, as `(kind, name_range)` pairs.
-fn bindings_of(
-    table: &ScopeTree,
-    scope: cpp_code_analysis::ScopeId,
-    name: &str,
-) -> Vec<(BindingKind, cpp_parser::SourceRange)> {
+fn bindings_of(table: &ScopeTree, scope: ScopeId, name: &str) -> Vec<(BindingKind, SourceRange)> {
     table
         .scope(scope)
         .map(|scope| {
@@ -1244,15 +1241,10 @@ int Outer<int>::count = 0;
     // first line, `grow` in `Outer` for the rest.
     let named = |wanted: &str| -> Vec<String> {
         (0..table.scopes().len())
-            .filter(|index| {
-                table
-                    .qualified_name_of(cpp_code_analysis::ScopeId(*index))
-                    .as_deref()
-                    == Some(wanted)
-            })
+            .filter(|index| table.qualified_name_of(ScopeId(*index)).as_deref() == Some(wanted))
             .flat_map(|index| {
                 table
-                    .scope(cpp_code_analysis::ScopeId(index))
+                    .scope(ScopeId(index))
                     .map(|scope| {
                         scope
                             .bindings
@@ -1898,8 +1890,8 @@ fn a_word_in_a_body_that_expands_to_nothing_does_not_stop_the_reading() {
         "the fixture's empty word must answer an empty body"
     );
     assert_eq!(
-        cpp_parser::shape_of_a_body(STD_BEGIN),
-        cpp_parser::BodyShape::Other,
+        shape_of_a_body(STD_BEGIN),
+        BodyShape::Other,
         "…and without the environment the shape is unreadable, which is the state the bug was found in"
     );
 
@@ -1929,7 +1921,7 @@ int at_file_scope;
 
     // …and the declarations are in the scope the body opened, which is what makes `std::format` a name.
     let scope_of = |wanted: &str| {
-        cpp_code_analysis::ScopeId(
+        ScopeId(
             scopes
                 .scopes()
                 .iter()
@@ -1971,7 +1963,7 @@ fn a_recovered_parse_still_declares_what_it_can() {
         "int before;\nstruct { ; \nint after;\n",
         ParserConfig::default(),
     );
-    let table = build_scopes(&tree.get_red_root(), &cpp_code_analysis::NoMacroBodies);
+    let table = build_scopes(&tree.get_red_root(), &NoMacroBodies);
 
     // The parse is recovered, not clean — and the point is that the table is still built.
     assert_eq!(
@@ -2069,7 +2061,7 @@ fn building_scopes_never_panics() {
             "losslessness must hold even here: {source:?}"
         );
 
-        let table = build_scopes(&tree.get_red_root(), &cpp_code_analysis::NoMacroBodies);
+        let table = build_scopes(&tree.get_red_root(), &NoMacroBodies);
 
         // Touch the queries, so the closure is part of what is tested rather than elided.
         if let Some(root) = table.root() {
@@ -2160,7 +2152,7 @@ fn a_bindings_name_range_covers_just_the_name() {
 
     let binding = &table.scope(file).unwrap().bindings[0];
 
-    let slice = |range: cpp_parser::SourceRange| &source[range.start_offset..range.end_offset()];
+    let slice = |range: SourceRange| &source[range.start_offset..range.end_offset()];
 
     assert_eq!(slice(binding.name_range), "counter");
     assert!(
@@ -2189,7 +2181,7 @@ fn a_bindings_range_is_its_declarator() {
 
     let binding = &table.scope(file).unwrap().bindings[0];
 
-    let slice = |range: cpp_parser::SourceRange| &source[range.start_offset..range.end_offset()];
+    let slice = |range: SourceRange| &source[range.start_offset..range.end_offset()];
 
     assert_eq!(slice(binding.name_range), "counter");
     assert_eq!(slice(binding.range), "counter = 42");
@@ -2209,7 +2201,7 @@ fn a_shared_declaration_is_not_attributed_to_one_name() {
     let table = scopes(source);
     let file = table.root().unwrap();
 
-    let slice = |range: cpp_parser::SourceRange| &source[range.start_offset..range.end_offset()];
+    let slice = |range: SourceRange| &source[range.start_offset..range.end_offset()];
 
     let named = |name: &str| {
         table
@@ -2281,7 +2273,7 @@ fn an_unnamed_scope_is_transparent() {
         .iter()
         .position(|scope| scope.kind == ScopeKind::Function)
         .expect("the function body has a scope");
-    let function = cpp_code_analysis::ScopeId(function);
+    let function = ScopeId(function);
 
     assert_eq!(
         table.qualified_name_of(function).as_deref(),
@@ -2318,7 +2310,7 @@ fn an_unnamed_class_takes_the_name_of_the_variable_it_declares() {
         .expect("the class body has a scope");
 
     assert_eq!(
-        table.qualified_name_of(cpp_code_analysis::ScopeId(class)),
+        table.qualified_name_of(ScopeId(class)),
         Some("ns::value".to_string()),
         "the declarator's name is the segment, under the namespace it was written in"
     );
@@ -2334,7 +2326,7 @@ fn a_member_is_found_under_its_class() {
         .iter()
         .position(|scope| scope.kind == ScopeKind::Class)
         .expect("the class body has a scope");
-    let class = cpp_code_analysis::ScopeId(class);
+    let class = ScopeId(class);
 
     let members: Vec<String> = table
         .scope(class)
@@ -2468,7 +2460,7 @@ fn a_local_whose_extent_is_a_macro_is_placed() {
     ] {
         let tree = CppParser::parse(source, ParserConfig::default());
         let root = tree.get_red_root();
-        let table = build_scopes(&root, &cpp_code_analysis::NoMacroBodies);
+        let table = build_scopes(&root, &NoMacroBodies);
         let locals = local_references_of(&table, &root);
         println!("{source:?} → {locals:?}");
         assert!(
@@ -2517,7 +2509,7 @@ fn a_nested_class_ends_where_its_brace_ends() {
         "class C {\n    struct Inner : Base // TODO check __is_final\n    {\n#if __cplusplus < 201103L\n\tInner(pointer __dat, const Alloc& __a = Alloc())\n\t: Base(__a), _M_p(__dat) { }\n#else\n\tCONSTEXPR\n\tInner(pointer __dat, const Alloc& __a)\n\t: Base(__a), _M_p(__dat) { }\n\n\tCONSTEXPR\n\tInner(pointer __dat, Alloc&& __a = Alloc())\n\t: Base(std::move(__a)), _M_p(__dat) { }\n#endif\n\n\tpointer _M_p; // The actual data.\n    };\n    int size() const;\n};\n",
     ] {
         let tree = CppParser::parse(source, ParserConfig::default());
-        let table = build_scopes(&tree.get_red_root(), &cpp_code_analysis::NoMacroBodies);
+        let table = build_scopes(&tree.get_red_root(), &NoMacroBodies);
         let shape = shape(&table);
         println!("{source}\n→ {shape}\n");
         let size_scope = table.scopes().iter().find(|scope| {
@@ -2559,7 +2551,7 @@ fn a_lambda_body_is_its_own_scope() {
         .position(|scope| scope.kind == ScopeKind::Lambda)
         .expect("a lambda scope");
     assert!(
-        kind_of(&table, cpp_code_analysis::ScopeId(lambda), "a").is_some(),
+        kind_of(&table, ScopeId(lambda), "a").is_some(),
         "the lambda's parameter is bound in its own scope: {shape}"
     );
     assert!(
@@ -2718,7 +2710,7 @@ fn a_member_whose_initializer_ends_in_a_pack_expansion_keeps_the_class_closed() 
     let source = "struct s {\n    using D = int (*)(int&&, int&&) noexcept(true);\n    static constexpr D a[] = { &_STD v<int, int>, &_STD w<0, int, int>... };\n};\ntemplate <class T> constexpr bool after() { return true; }\n";
     let tree = CppParser::parse(source, ParserConfig::default());
     assert_eq!(tree.to_source_text(), source, "the parse stays lossless");
-    let table = build_scopes(&tree.get_red_root(), &cpp_code_analysis::NoMacroBodies);
+    let table = build_scopes(&tree.get_red_root(), &NoMacroBodies);
 
     assert_eq!(shape(&table), "File{after,s}(Class{D,a} Params{T}(Fn))");
 }

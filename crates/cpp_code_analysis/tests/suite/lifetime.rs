@@ -4,6 +4,7 @@
 //! expression's **origin**, and neither needs a header. The project's own includes would be unresolved in a memory
 //! file, which refuses the summary, and then no check runs at all.
 
+use cpp_code_analysis::DiskFiles;
 use cpp_code_analysis::{
     CompilerConfig, DiagnosticCode, Finding, MemoryFiles, OpenDocuments, Session, SessionFiles,
     WatchFilter,
@@ -152,7 +153,7 @@ fn a_pointer_read_after_a_headers_helper_frees_it_is_reported() {
 
     let mut session = Session::open(
         root.clone(),
-        SessionFiles::new(OpenDocuments::new(), cpp_code_analysis::DiskFiles),
+        SessionFiles::new(OpenDocuments::new(), DiskFiles),
         WatchFilter::new(&root),
     );
     session.add_project_files([root.join("a.cpp"), root.join("release.h")]);

@@ -36,6 +36,7 @@ use crate::Known;
 use crate::ScopeKind;
 use crate::index;
 use cpp_parser::CppAstNode;
+use cpp_parser::CppRequiresExpr;
 
 /// **`undefined-field`** — see the module documentation.
 pub struct UndefinedField;
@@ -62,7 +63,7 @@ impl Check for UndefinedField {
             // because a requires-expression's parameter is not bound as a template parameter at that offset.
             if node
                 .ancestors()
-                .any(|node| cpp_parser::CppRequiresExpr::can_cast(node.kind().into()))
+                .any(|node| CppRequiresExpr::can_cast(node.kind().into()))
             {
                 continue;
             }

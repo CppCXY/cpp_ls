@@ -45,6 +45,9 @@
 //! default (`warning`) deliberately excludes hints, because a hint is a suggestion and a build that fails on a
 //! suggestion is a build somebody will turn the gate off for.
 
+use cpp_code_analysis::DiskFiles;
+use cpp_code_analysis::project;
+use cpp_code_analysis::session;
 mod cli;
 mod report;
 mod rules;
@@ -80,8 +83,7 @@ fn main() {
     // `[workspace] exclude` is what an editor already hides, and a check that walked past it reported a vendored
     // dependency's sources as this project's findings (measured on `cpp_modules`: `libuv/**` was 546 of them).
     let project_filter = {
-        let discovery =
-            cpp_code_analysis::project::discover(&cpp_code_analysis::DiskFiles, &root, None);
+        let discovery = project::discover(&DiskFiles, &root, None);
         walk::the_projects_filter(&root, &discovery.config.config)
     };
 
@@ -148,7 +150,7 @@ fn main() {
     let mut no_reading: Vec<PathBuf> = Vec::new();
     let mut tally = Tally::default();
     let mut stages = Stages::default();
-    let mut stats = cpp_code_analysis::session::UnitStats {
+    let mut stats = session::UnitStats {
         from_memory: 0,
         from_disk: 0,
         walked: 0,

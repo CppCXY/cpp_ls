@@ -65,6 +65,11 @@
 //! global wait**.
 
 use crate::util;
+use cpp_code_analysis::CompletionSet;
+use cpp_code_analysis::completion;
+use cpp_code_analysis::file;
+use cpp_code_analysis::session;
+use cpp_parser::SourceRange;
 /// **How many files one pull request may index** — the bound that was missing, and the 102 seconds it cost.
 ///
 /// [`Session::index_everything`] loops until the queue is **empty**, so a caller that asks for it asks for the whole
@@ -154,7 +159,7 @@ struct LastRenderedCompletion {
     /// How many files the index held. A caught-up include adds a file, which the text guard cannot see; this is the
     /// one index change the completion path can produce while the current file's text is otherwise unchanged.
     files: usize,
-    set: cpp_code_analysis::CompletionSet,
+    set: CompletionSet,
 }
 
 /// **How long an update may hold the analysis before it is a defect.**
@@ -315,7 +320,7 @@ impl AnalysisState {
         &self,
         path: &std::path::Path,
         position: lsp_types::Position,
-    ) -> Option<cpp_code_analysis::CompletionSet> {
+    ) -> Option<CompletionSet> {
         let path = path.to_path_buf();
         // The closure handed to `run_blocking` is `'static`; the cache is shared rather than borrowed.
         let last_rendered = Arc::clone(&self.last_rendered);
@@ -328,7 +333,7 @@ impl AnalysisState {
             // in the declaration below the comment. The written text is where the doc reader looks, and
             // `Session::completions` is the path that asks it (the handler falls back to that when this declines).
             if let Some(text) = session.text(&path)
-                && cpp_code_analysis::completion::doc_comment_in(&text, offset.get()).is_some()
+                && completion::doc_comment_in(&text, offset.get()).is_some()
             {
                 return None;
             }
@@ -372,12 +377,12 @@ impl AnalysisState {
                     set.items
                         .retain(|item| matches_the_word(&item.label.to_ascii_lowercase(), &lower));
                     set.prefix = typed.clone();
-                    set.replace = cpp_parser::SourceRange::new(prefix_start, typed.len());
+                    set.replace = SourceRange::new(prefix_start, typed.len());
                     return Some(set);
                 }
             }
 
-            let has_the_prefix = |set: &cpp_code_analysis::CompletionSet| {
+            let has_the_prefix = |set: &CompletionSet| {
                 !typed.is_empty() && set.items.iter().any(|item| item.label.starts_with(&typed))
             };
             let Some(rendered) = session
@@ -422,27 +427,21 @@ impl AnalysisState {
             // members were found, but every item's edit replaced line 1086 column 0 instead of line 1085 column 6,
             // and the client discarded the list. The editable offset is already the answer for an empty range.
             if found.replace.start_offset == found.replace.end_offset() {
-                found.replace = cpp_parser::SourceRange::new(offset.get(), 0);
+                found.replace = SourceRange::new(offset.get(), 0);
             } else {
-                let start = rendered.file_offset_of(
-                    cpp_code_analysis::file::coordinates::ReadingOffset::new(
-                        found.replace.start_offset,
-                    ),
-                );
+                let start = rendered.file_offset_of(file::coordinates::ReadingOffset::new(
+                    found.replace.start_offset,
+                ));
                 // **The end of a range maps with `file_offset_of_end`.** `file_offset_of` answers where an offset
                 // *starts*, so the end of a name that is the last token of a line came back as the first character
                 // of the next line — measured as a completion item whose edit replaced `HWND__` and the newline
                 // after it.
-                let end = rendered.file_offset_of_end(
-                    cpp_code_analysis::file::coordinates::ReadingOffset::new(
-                        found.replace.end_offset(),
-                    ),
-                );
+                let end = rendered.file_offset_of_end(file::coordinates::ReadingOffset::new(
+                    found.replace.end_offset(),
+                ));
                 if let (Some(start), Some(end)) = (start, end) {
-                    found.replace = cpp_parser::SourceRange::new(
-                        start.get(),
-                        end.get().saturating_sub(start.get()),
-                    );
+                    found.replace =
+                        SourceRange::new(start.get(), end.get().saturating_sub(start.get()));
                 }
             }
             // **Keep this answer for the next keystroke**, now that its replace range is in file offsets; see
@@ -671,8 +670,8 @@ impl AnalysisState {
 
     pub async fn render_cooks(
         &self,
-        cooks: Vec<cpp_code_analysis::session::DetachedCook<DiskFiles>>,
-    ) -> Vec<cpp_code_analysis::session::RenderedCook> {
+        cooks: Vec<session::DetachedCook<DiskFiles>>,
+    ) -> Vec<session::RenderedCook> {
         if cooks.is_empty() {
             return Vec::new();
         }

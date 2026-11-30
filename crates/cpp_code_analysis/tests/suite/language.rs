@@ -5,6 +5,7 @@
 //! C++20. This is the lookup that turns a file into a configuration, tested here because everything above it is
 //! plumbing.
 
+use cpp_parser::features;
 use std::path::Path;
 
 use cpp_code_analysis::include::config::CompilerConfig;
@@ -106,7 +107,7 @@ fn a_header_inherits_the_language_of_the_source_beside_it() {
     let header = config.language_for(Path::new("/p/a.h"));
     assert_eq!(
         header.family(),
-        Some(cpp_parser::features::Family::C),
+        Some(features::Family::C),
         "the source beside it is C: {header:?}"
     );
     assert!(header.support(Feature::CompoundLiterals));
@@ -115,7 +116,7 @@ fn a_header_inherits_the_language_of_the_source_beside_it() {
     let cpp_header = config.language_for(Path::new("/p/types.hpp"));
     assert_ne!(
         cpp_header.family(),
-        Some(cpp_parser::features::Family::C),
+        Some(features::Family::C),
         "a `.hpp` is C++ by its extension: {cpp_header:?}"
     );
 }
@@ -127,7 +128,7 @@ fn a_header_with_no_source_beside_it_takes_the_project_standard() {
     let config = CompilerConfig::default().with_standard("c17");
     assert_eq!(
         config.language_for(Path::new("/p/lonely.h")).family(),
-        Some(cpp_parser::features::Family::C)
+        Some(features::Family::C)
     );
 
     // …and with no configuration at all a header stays permissive rather than being guessed.

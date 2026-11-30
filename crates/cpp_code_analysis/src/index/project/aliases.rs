@@ -7,6 +7,7 @@ use super::*;
 use crate::DeclKind;
 use crate::ScopeTree;
 use crate::sema;
+use cpp_parser::CppSyntaxNode;
 
 /// **How many aliases one spelling may be followed through** — see [`a_spelling_through_the_aliases`].
 ///
@@ -84,7 +85,7 @@ pub(crate) const MAX_ALIAS_PASSES: usize = 4;
 pub(crate) fn a_spelling_through_the_aliases(
     index: &ProjectIndex,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
     class: &Type,
     visited: &[Type],
@@ -137,7 +138,7 @@ pub(crate) fn substituted_through(
 pub(crate) fn a_spelling_through_the_aliases_in(
     index: &ProjectIndex,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
     class: &Type,
     visited: &[Type],
@@ -461,7 +462,7 @@ pub(crate) fn a_spelling_through_the_aliases_in(
 pub(crate) fn a_member_the_class_declares(
     index: &ProjectIndex,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
     class: &str,
     name: &str,
@@ -672,7 +673,7 @@ pub(crate) fn split_the_operators_of(spelling: &str) -> (String, String, String)
 pub(crate) fn through_an_operator_arrow(
     index: &ProjectIndex,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
     class: &str,
     member: &str,
@@ -698,7 +699,7 @@ pub(crate) fn through_an_operator_arrow(
 pub(crate) fn the_class_an_arrow_points_at(
     index: &ProjectIndex,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
     class: &str,
     arguments: Option<&[String]>,
@@ -856,7 +857,7 @@ pub(crate) fn is_a_builtin_name(name: &str) -> bool {
 pub fn element_type_of(
     index: &ProjectIndex,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
     class: &str,
     bare: &str,
@@ -868,7 +869,7 @@ pub fn element_type_of(
 pub(crate) fn the_element_type_of(
     index: &ProjectIndex,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
     class: &str,
     bare: &str,

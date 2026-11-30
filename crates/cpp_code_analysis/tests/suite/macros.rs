@@ -3,6 +3,7 @@
 //! A macro is not a declaration in the tree — the preprocessor removed it — so both layers have to read the *macro facts*
 //! rather than the scope walk. These tests ask what the queries answer today, and fail with the list they got.
 
+use cpp_code_analysis::Known;
 use cpp_code_analysis::{
     CompilerConfig, MemoryFiles, OpenDocuments, Session, SessionFiles, WatchFilter,
     file::coordinates::FileOffset,
@@ -90,7 +91,7 @@ fn a_macros_use_has_a_hover() {
     let found = session.macro_at_a_file_offset(&view, FileOffset::new(at));
     println!("macro_at_a_file_offset at the use: {found:?}");
     assert!(
-        matches!(found, cpp_code_analysis::Known::Yes(_)),
+        matches!(found, Known::Yes(_)),
         "a macro's use has a definition to point at"
     );
 }

@@ -12,6 +12,7 @@ use super::*;
 use crate::MacroAt;
 use crate::file;
 use crate::preprocess;
+use cpp_parser::features;
 
 /// **What a reconcile found on disk** — the answer [`Session::prepare_a_reconcile`] hands to
 /// [`Session::commit_a_reconcile`], and the only thing that crosses between the two phases.
@@ -189,7 +190,7 @@ impl<F: FileProvider + Clone> Session<F> {
         &mut self,
         path: impl AsRef<Path>,
         text: &str,
-        family: Option<cpp_parser::features::Family>,
+        family: Option<features::Family>,
     ) {
         let path = path.as_ref();
         if let Some(family) = family

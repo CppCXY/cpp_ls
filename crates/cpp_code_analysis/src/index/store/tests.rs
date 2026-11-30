@@ -1,3 +1,5 @@
+use super::IncludeIndex;
+use super::NotIndexed;
 use super::SummaryStore;
 use crate::CommandLineMacro;
 use crate::FileIndexer;
@@ -933,7 +935,7 @@ fn chain() -> MemoryFiles {
 }
 
 /// The paths a walk indexed, as strings, so an assertion can read as the shape of the graph.
-fn indexed(index: &super::IncludeIndex) -> Vec<String> {
+fn indexed(index: &IncludeIndex) -> Vec<String> {
     index
         .indexed
         .iter()
@@ -1164,7 +1166,7 @@ fn a_file_that_cannot_be_read_is_reported_rather_than_being_an_error() {
     assert!(index.indexed.is_empty());
     assert_eq!(
         index.not_indexed,
-        [super::NotIndexed {
+        [NotIndexed {
             path: Path::new("/p/nope.cpp").to_path_buf(),
             reason: NotIndexedReason::Unreadable,
         }]

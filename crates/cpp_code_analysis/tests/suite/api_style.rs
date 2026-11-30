@@ -46,6 +46,9 @@ const NO_TYPED_NODE: &[&str] = &[
     // `CppThisExpr::can_cast` also accepts `IdentifierExpr` — by design, because `this` parses as an identifier when
     // it is not the whole expression — so the wrapper answers a broader question than this equality does.
     "ThisExpr",
+    // A contract's specifier sequence: the parser keeps the shape as a node kind and no typed wrapper names it, so
+    // the placement check's equality is the only way to ask.
+    "ContractSpecifierSeq",
 ];
 
 const SPELLING_FILES: &[&str] = &[

@@ -9,6 +9,7 @@
 //! with no terminator, a label's statement, and a statement that does not fit.
 
 use cpp_formatter::config::Style;
+use cpp_formatter::format_file;
 
 fn style() -> Style {
     let mut style = Style::preset("LLVM").expect("LLVM is a preset");
@@ -19,12 +20,12 @@ fn style() -> Style {
 
 fn check(input: &str, expected: &str) {
     let path = std::path::Path::new("snippet.cpp");
-    let actual = cpp_formatter::format_file(path, input, &style());
+    let actual = format_file(path, input, &style());
     assert_eq!(
         actual, expected,
         "formatting drifted\ninput:\n{input}\nexpected:\n{expected}\nactual:\n{actual}"
     );
-    let again = cpp_formatter::format_file(path, expected, &style());
+    let again = format_file(path, expected, &style());
     assert_eq!(again, expected, "the expected text is not a fixed point");
 }
 

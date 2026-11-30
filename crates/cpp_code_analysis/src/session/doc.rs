@@ -17,6 +17,8 @@
 //! two a cursor is in, and where a documentation comment begins and ends.
 
 use cpp_parser::SourceRange;
+use cpp_parser::doc_links;
+use cpp_parser::doc_references;
 
 /// A symbol a documentation comment names: the span it is written in, and the spelling as written.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,7 +50,7 @@ pub fn target_at(text: &str, offset: usize) -> Option<DocTarget> {
     let whole = SourceRange::new(0, text.len());
     let holds = |range: &SourceRange| range.start_offset <= offset && offset <= range.end_offset();
 
-    if let Some(link) = cpp_parser::doc_links(text, whole)
+    if let Some(link) = doc_links(text, whole)
         .into_iter()
         .find(|link| holds(&link.range))
     {
@@ -58,7 +60,7 @@ pub fn target_at(text: &str, offset: usize) -> Option<DocTarget> {
         });
     }
 
-    cpp_parser::doc_references(text, whole)
+    doc_references(text, whole)
         .into_iter()
         .find(|reference| holds(&reference.range))
         .map(|reference| DocTarget {
@@ -70,14 +72,14 @@ pub fn target_at(text: &str, offset: usize) -> Option<DocTarget> {
 /// Every reference in the text, links and command arguments together, in the order they are written.
 pub fn targets(text: &str) -> Vec<DocTarget> {
     let whole = SourceRange::new(0, text.len());
-    let mut found: Vec<DocTarget> = cpp_parser::doc_links(text, whole)
+    let mut found: Vec<DocTarget> = doc_links(text, whole)
         .into_iter()
         .map(|link| DocTarget {
             range: link.range,
             target: link.target,
         })
         .chain(
-            cpp_parser::doc_references(text, whole)
+            doc_references(text, whole)
                 .into_iter()
                 .map(|reference| DocTarget {
                     range: reference.range,

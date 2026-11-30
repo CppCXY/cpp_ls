@@ -2,8 +2,8 @@
 //!
 //! Moved here from `types.rs` without a change.
 
+use super::super::decls;
 use super::*;
-use crate::grammar;
 
 /// The two ways a name may still become a **word of the type**, computed by the specifier loop and asked about
 /// again inside it.
@@ -82,7 +82,7 @@ pub(crate) fn name_joins_the_type(
     //
     // Asked **before** the "no type yet" early return below, because that is the other half: `S::S(int)` has no type
     // before the name and would otherwise be taken for one.
-    if has_type_specifier && grammar::cpp::decls::starts_an_out_of_class_member(p) {
+    if has_type_specifier && decls::starts_an_out_of_class_member(p) {
         return false;
     }
     // A **class-like definition** is a complete type, body and all, and the name after it is the declarator:
@@ -256,7 +256,7 @@ fn after_an_attribute_group(p: &CppParser, open: usize) -> usize {
 }
 
 pub(crate) fn a_declarator_still_follows_the_name(p: &CppParser) -> bool {
-    let mut after = super::super::decls::next_significant_index(p, p.current_token_index());
+    let mut after = decls::next_significant_index(p, p.current_token_index());
     // **A directive between the name and its declarator is transparent to this question.** libstdc++ separates a
     // member's return type from its name with a conditional:
     //
@@ -276,14 +276,14 @@ pub(crate) fn a_declarator_still_follows_the_name(p: &CppParser) -> bool {
     // `\`-spliced directive is one line, and every token between here and there is the directive's own.
     while p.token_kind_at(after) == CppTokenKind::Hash {
         after = after_the_directive(p, after);
-        after = super::super::decls::next_significant_index(p, after);
+        after = decls::next_significant_index(p, after);
     }
     while p.token_kind_at(after) == CppTokenKind::Scope {
-        let segment = super::super::decls::next_significant_index(p, after);
+        let segment = decls::next_significant_index(p, after);
         if p.token_kind_at(segment) != CppTokenKind::Identifier {
             break;
         }
-        after = super::super::decls::next_significant_index(p, segment);
+        after = decls::next_significant_index(p, segment);
     }
 
     // A template argument list is part of the name, so step over it. `angle_depth_delta` is the same rule the
@@ -302,7 +302,7 @@ pub(crate) fn a_declarator_still_follows_the_name(p: &CppParser) -> bool {
                 break;
             }
         }
-        after = super::super::decls::next_significant_index(p, index.saturating_sub(1));
+        after = decls::next_significant_index(p, index.saturating_sub(1));
     }
 
     // An **identifier** after the name means the declaration has not reached its declarator yet — `unsigned

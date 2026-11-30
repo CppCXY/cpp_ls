@@ -4,6 +4,7 @@
 //! the states a half-typed call goes through are all different — nothing written, one argument written, a comma
 //! just typed. Each is pinned here, and so is the refusal: a cursor on the callee is not a call being typed.
 
+use cpp_code_analysis::file;
 use cpp_code_analysis::signature::CallSignature;
 use cpp_code_analysis::{
     CompilerConfig, MemoryFiles, OpenDocuments, Session, SessionFiles, WatchFilter,
@@ -59,9 +60,7 @@ fn signature_where_marked(source: &str) -> (String, Option<CallSignature>) {
         // which put the cursor in the middle of the *declaration* and made every signature answer `None`. Measured:
         // this one helper is the reason all five of this suite's failures were about a call that resolves.
         let in_the_reading = view
-            .reading_offset_of(cpp_code_analysis::file::coordinates::FileOffset::new(
-                offset,
-            ))
+            .reading_offset_of(file::coordinates::FileOffset::new(offset))
             .expect("the cursor is in the rendering");
         session
             .signatures_at(&view, in_the_reading)
@@ -310,9 +309,7 @@ struct Client {
     let session = session_with(&[("/p/server.h", header), ("/p/a.cpp", &without_marker)]);
     let view = session.view("/p/a.cpp").expect("the file is held");
     let in_the_reading = view
-        .reading_offset_of(cpp_code_analysis::file::coordinates::FileOffset::new(
-            offset,
-        ))
+        .reading_offset_of(file::coordinates::FileOffset::new(offset))
         .expect("the cursor is in the rendering");
     let signature = session
         .signatures_at(&view, in_the_reading)
@@ -417,10 +414,7 @@ fn a_declaration_in_an_uncooked_file_still_answers() {
         .expect("the fixture writes the call")
         + "math::add(".len();
 
-    let signatures = session.signatures_at(
-        &view,
-        cpp_code_analysis::file::coordinates::ReadingOffset::new(cursor),
-    );
+    let signatures = session.signatures_at(&view, file::coordinates::ReadingOffset::new(cursor));
     assert_eq!(
         signatures.len(),
         1,
@@ -488,9 +482,7 @@ fn a_callee_in_another_file_reports_its_signature() {
     let session = session_with(&[("/p/a.cpp", &without_marker), ("/p/b.h", header)]);
     let view = session.view("/p/a.cpp").expect("the file is held");
     let in_the_reading = view
-        .reading_offset_of(cpp_code_analysis::file::coordinates::FileOffset::new(
-            offset,
-        ))
+        .reading_offset_of(file::coordinates::FileOffset::new(offset))
         .expect("the cursor is in the rendering");
     let signature = session
         .signatures_at(&view, in_the_reading)
@@ -524,9 +516,7 @@ int f() { return scale(1, |); }
     // **The fixture's cursor is the file's; `signatures_at` reads the rendering** — see `signature_where_marked`:
     // a comment is removed before the parse, so the two offsets differ by everything the cook deleted.
     let in_the_reading = view
-        .reading_offset_of(cpp_code_analysis::file::coordinates::FileOffset::new(
-            offset,
-        ))
+        .reading_offset_of(file::coordinates::FileOffset::new(offset))
         .expect("the cursor is in the rendering");
     let signatures = session.signatures_at(&view, in_the_reading);
 
@@ -574,9 +564,7 @@ int f(Widget& w) { return w.scaled(|); }
     // **The fixture's cursor is the file's; `signatures_at` reads the rendering** — see `signature_where_marked`:
     // a comment is removed before the parse, so the two offsets differ by everything the cook deleted.
     let in_the_reading = view
-        .reading_offset_of(cpp_code_analysis::file::coordinates::FileOffset::new(
-            offset,
-        ))
+        .reading_offset_of(file::coordinates::FileOffset::new(offset))
         .expect("the cursor is in the rendering");
     let signatures = session.signatures_at(&view, in_the_reading);
 
@@ -607,9 +595,7 @@ int f(Widget& w) { return w.scaled(|); }
     // **The fixture's cursor is the file's; `signatures_at` reads the rendering** — see `signature_where_marked`:
     // a comment is removed before the parse, so the two offsets differ by everything the cook deleted.
     let in_the_reading = view
-        .reading_offset_of(cpp_code_analysis::file::coordinates::FileOffset::new(
-            offset,
-        ))
+        .reading_offset_of(file::coordinates::FileOffset::new(offset))
         .expect("the cursor is in the rendering");
     let signatures = session.signatures_at(&view, in_the_reading);
 
@@ -658,9 +644,7 @@ fn overloads_in_one_header_are_read_from_it_once() {
     // **The fixture's cursor is the file's; `signatures_at` reads the rendering** — see `signature_where_marked`:
     // a comment is removed before the parse, so the two offsets differ by everything the cook deleted.
     let in_the_reading = view
-        .reading_offset_of(cpp_code_analysis::file::coordinates::FileOffset::new(
-            offset,
-        ))
+        .reading_offset_of(file::coordinates::FileOffset::new(offset))
         .expect("the cursor is in the rendering");
     let signatures = session.signatures_at(&view, in_the_reading);
 
@@ -706,9 +690,7 @@ Widget f() { return Widget(|); }
     let session = session_with(&[("/p/a.cpp", &without_marker)]);
     let view = session.view("/p/a.cpp").expect("the file is held");
     let in_the_reading = view
-        .reading_offset_of(cpp_code_analysis::file::coordinates::FileOffset::new(
-            offset,
-        ))
+        .reading_offset_of(file::coordinates::FileOffset::new(offset))
         .expect("the cursor is in the rendering");
     let signatures = session.signatures_at(&view, in_the_reading);
 
@@ -791,10 +773,7 @@ fn macro_signature_where_marked(source: &str) -> Option<CallSignature> {
     let written = session
         .view_of_the_file(std::path::Path::new("/p/a.cpp"))
         .expect("the file is held");
-    session.macro_signature_at(
-        &written,
-        cpp_code_analysis::file::coordinates::FileOffset::new(offset),
-    )
+    session.macro_signature_at(&written, file::coordinates::FileOffset::new(offset))
 }
 
 /// **A function-like macro is a call, and its parameters are written by the `#define`.**
@@ -886,9 +865,7 @@ Widget make(Source& source, Tokens& tokens) { return Widget(source, |tokens); }
     let session = session_with(&[("/p/widget.h", header), ("/p/a.cpp", &without_marker)]);
     let view = session.view("/p/a.cpp").expect("the file is held");
     let in_the_reading = view
-        .reading_offset_of(cpp_code_analysis::file::coordinates::FileOffset::new(
-            offset,
-        ))
+        .reading_offset_of(file::coordinates::FileOffset::new(offset))
         .expect("the cursor is in the rendering");
     let signatures = session.signatures_at(&view, in_the_reading);
     assert!(

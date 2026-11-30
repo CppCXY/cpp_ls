@@ -13,6 +13,11 @@
 //! * **The event stream stays balanced.** The doc layer emits into the C++ stream, so an unpaired
 //!   marker in either layer re-parents a subtree.
 
+use cpp_parser::CppSyntaxNode;
+use cpp_parser::CppTokenKind;
+use cpp_parser::SourceRange;
+use cpp_parser::doc_links;
+use cpp_parser::doc_references;
 use cpp_parser::{
     CppParser, CppSyntaxKind, CppSyntaxTree, DocCommandKind, ParserConfig, command_kind,
 };
@@ -22,7 +27,7 @@ fn parse(source: &str) -> CppSyntaxTree {
 }
 
 /// Every `DocComment` node in the tree, outermost first.
-fn comments(tree: &CppSyntaxTree) -> Vec<cpp_parser::CppSyntaxNode> {
+fn comments(tree: &CppSyntaxTree) -> Vec<CppSyntaxNode> {
     tree.get_red_root()
         .descendants()
         .filter(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::DocComment)
@@ -34,19 +39,19 @@ fn comments(tree: &CppSyntaxTree) -> Vec<cpp_parser::CppSyntaxNode> {
 /// Deliberately the node's *range* rather than the concatenation of its tokens: concatenating would
 /// hide a comment's text being recorded outside the comment's own node, which is exactly the kind of
 /// mis-nesting these tests exist to catch.
-fn subtree_text(node: &cpp_parser::CppSyntaxNode) -> String {
+fn subtree_text(node: &CppSyntaxNode) -> String {
     node.text().to_string()
 }
 
 /// The command names in a comment, in order.
-fn command_names(node: &cpp_parser::CppSyntaxNode) -> Vec<String> {
+fn command_names(node: &CppSyntaxNode) -> Vec<String> {
     node.descendants()
         .filter(|child| CppSyntaxKind::from(child.kind()) == CppSyntaxKind::DocCommand)
         .filter_map(|command| {
             command
                 .children_with_tokens()
                 .filter_map(|element| element.into_token())
-                .find(|token| token.kind() == cpp_parser::CppTokenKind::DocCommandName.into())
+                .find(|token| token.kind() == CppTokenKind::DocCommandName.into())
                 .map(|token| token.text().to_string())
         })
         .collect()
@@ -56,7 +61,7 @@ fn command_names(node: &cpp_parser::CppSyntaxNode) -> Vec<String> {
 ///
 /// The last, not the first: `@param[in] x` has two argument nodes, the direction and the name, and
 /// the name is the one a cross-reference resolves.
-fn argument_of(node: &cpp_parser::CppSyntaxNode, command: &str) -> Option<String> {
+fn argument_of(node: &CppSyntaxNode, command: &str) -> Option<String> {
     node.descendants()
         .filter(|child| CppSyntaxKind::from(child.kind()) == CppSyntaxKind::DocCommand)
         .find(|child| {
@@ -222,7 +227,7 @@ fn a_banner_is_not_documentation() {
     let tree = parse(source);
 
     let found = comments(&tree);
-    let with_commands: Vec<&cpp_parser::CppSyntaxNode> = found
+    let with_commands: Vec<&CppSyntaxNode> = found
         .iter()
         .filter(|node| !command_names(node).is_empty())
         .collect();
@@ -584,7 +589,7 @@ fn a_realistic_module_unit_yields_its_documentation() {
             let name = command
                 .children_with_tokens()
                 .filter_map(|element| element.into_token())
-                .find(|token| token.kind() == cpp_parser::CppTokenKind::DocCommandName.into())
+                .find(|token| token.kind() == CppTokenKind::DocCommandName.into())
                 .map(|token| token.text().to_string())
                 .unwrap_or_default();
             let args: Vec<String> = command
@@ -669,7 +674,7 @@ fn a_doc_comment_names_the_symbols_it_refers_to() {
 /// A title [`a b`] is prose.
 void f() {}
 ";
-    let links = cpp_parser::doc_links(text, cpp_parser::SourceRange::new(0, text.len()));
+    let links = doc_links(text, SourceRange::new(0, text.len()));
 
     let targets: Vec<&str> = links.iter().map(|link| link.target.as_str()).collect();
     assert_eq!(targets, vec!["Widget::grow", "std::vector"], "{links:?}");
@@ -699,7 +704,7 @@ fn a_reference_command_names_the_symbol_after_it() {
 /// @param x is a parameter, not a reference.
 /// @ref widget.h for the header.
 ";
-    let references = cpp_parser::doc_references(text, cpp_parser::SourceRange::new(0, text.len()));
+    let references = doc_references(text, SourceRange::new(0, text.len()));
 
     let targets: Vec<&str> = references.iter().map(|one| one.target.as_str()).collect();
     assert_eq!(

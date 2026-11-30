@@ -43,6 +43,8 @@
 //! [`ModuleUnit::exports_to_importers`] is the predicate a resolver needs and `is_interface` is not enough
 //! on its own: a partition interface unit is an interface *and* not importable by name.
 
+use cpp_parser::SourceRange;
+use cpp_parser::source_range;
 use cpp_parser::{CppSyntaxKind, CppSyntaxNode, CppTokenKind};
 
 use crate::token::tokens_of;
@@ -168,7 +170,7 @@ pub struct ImportDeclaration {
     /// `export` is a token inside the same node as the `import`.
     pub is_reexport: bool,
     /// Where the declaration is, so a diagnostic can point at it.
-    pub range: cpp_parser::SourceRange,
+    pub range: SourceRange,
 }
 
 /// What a file declares about modules.
@@ -426,6 +428,6 @@ fn read_import(node: &CppSyntaxNode) -> Option<ImportDeclaration> {
     Some(ImportDeclaration {
         target: target?,
         is_reexport,
-        range: cpp_parser::source_range(node.text_range()),
+        range: source_range(node.text_range()),
     })
 }

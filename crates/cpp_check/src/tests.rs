@@ -3,16 +3,14 @@
 use crate::report::{position_of, relative};
 use crate::rules::codes;
 use crate::walk::{discover_with, the_projects_filter};
+use cpp_code_analysis::DiskFiles;
+use cpp_code_analysis::WatchFilter;
+use cpp_code_analysis::project;
 
 /// The walk with only the run's own words — the project's filter is the empty one, which is what a fixture with no
 /// configuration gets. The real run passes the filter from [`crate::walk::the_projects_filter`].
 fn discover(root: &std::path::Path, headers: bool, exclude: &[String]) -> Vec<std::path::PathBuf> {
-    discover_with(
-        root,
-        headers,
-        exclude,
-        &cpp_code_analysis::WatchFilter::new(root),
-    )
+    discover_with(root, headers, exclude, &WatchFilter::new(root))
 }
 
 /// **A byte offset as a line and column** — the arithmetic every finding's position comes from.
@@ -136,9 +134,7 @@ fn the_walk_skips_the_trees_the_project_excludes() {
     std::fs::write(root.join("src/a.cpp"), "int a;\n").expect("a fixture file");
     std::fs::write(root.join("vendored/b.cpp"), "int b;\n").expect("a fixture file");
 
-    let config = cpp_code_analysis::project::discover(&cpp_code_analysis::DiskFiles, &root, None)
-        .config
-        .config;
+    let config = project::discover(&DiskFiles, &root, None).config.config;
     let filter = the_projects_filter(&root, &config);
     let named: Vec<String> = discover_with(&root, false, &[], &filter)
         .iter()

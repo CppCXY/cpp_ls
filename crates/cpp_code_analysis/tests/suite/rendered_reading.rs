@@ -6,6 +6,7 @@
 //! which is what swallowed the rest of the class and left `basic_json::object` undeclared. The fixture here is that
 //! shape in miniature, with the ask and the pump that are supposed to fix it.
 
+use cpp_code_analysis::file;
 use std::path::{Path, PathBuf};
 
 use cpp_code_analysis::file::coordinates::ReadingOffset;
@@ -192,7 +193,7 @@ void f(void) {
         &view.source[mapped..(mapped + 20).min(view.source.len())]
     );
     let at = view
-        .reading_offset_of(cpp_code_analysis::file::coordinates::FileOffset::new(raw))
+        .reading_offset_of(file::coordinates::FileOffset::new(raw))
         .expect("reading");
     match session.type_at(&view, at) {
         Known::Yes(found) => assert_eq!(found.type_of, "ids"),

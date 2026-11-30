@@ -272,6 +272,7 @@ impl<F: FileProvider> SummaryStore<F> {
 
 #[cfg(test)]
 mod tests {
+    use super::Step;
     use super::{Priority, StepOutcome, Worklist};
     use crate::Known;
     use crate::file::paths::MemoryFiles;
@@ -293,7 +294,7 @@ mod tests {
     }
 
     /// Work a list to the end, keeping the steps in order.
-    fn run(list: &mut Worklist<'_, MemoryFiles>) -> Vec<super::Step> {
+    fn run(list: &mut Worklist<'_, MemoryFiles>) -> Vec<Step> {
         let mut steps = Vec::new();
         while let Some(step) = list.step() {
             steps.push(step);

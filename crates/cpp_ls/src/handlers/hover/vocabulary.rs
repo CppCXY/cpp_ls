@@ -1,3 +1,8 @@
+use cpp_code_analysis::ascend;
+use cpp_code_analysis::cuda;
+use cpp_parser::CppSyntaxToken;
+use cpp_parser::CppTokenKind;
+use cpp_parser::is_keyword;
 // The two vocabularies a reader hovers over and the analysis has no declaration for: the language's own keywords
 // and Doxygen's commands. Neither is a name, so neither reaches `Session::definition` — and the popup a reader most
 // obviously wants on `constexpr` is exactly the one that was empty.
@@ -11,9 +16,9 @@
 ///
 /// `None` for a token that is not a keyword, and for one whose key is absent from the table — the second is how a
 /// keyword can be added to the lexer without a popup having to be written for it in the same change.
-pub fn keyword_hover(token: &cpp_parser::CppSyntaxToken) -> Option<String> {
-    let kind = cpp_parser::CppTokenKind::from(token.kind());
-    if !cpp_parser::is_keyword(kind) {
+pub fn keyword_hover(token: &CppSyntaxToken) -> Option<String> {
+    let kind = CppTokenKind::from(token.kind());
+    if !is_keyword(kind) {
         return None;
     }
 
@@ -34,7 +39,7 @@ pub fn keyword_hover(token: &cpp_parser::CppSyntaxToken) -> Option<String> {
 /// have a variable called that in C89), and `typeof`/`typeof_unqual` are keywords only where the language allows
 /// them. So the kind-based table above cannot answer for them, and a reader hovering `_Static_assert(...)` was told
 /// nothing at all — the one place in C where the *construct* is the thing being read.
-pub fn construct_hover(token: &cpp_parser::CppSyntaxToken) -> Option<String> {
+pub fn construct_hover(token: &CppSyntaxToken) -> Option<String> {
     let word = token.text().to_ascii_lowercase();
     // An exact spelling, not a prefix: `typeof_unqual` is its own key, and a name that merely starts with
     // `_Static` is somebody's identifier.
@@ -69,12 +74,12 @@ pub fn attribute_hover(name: &str) -> Option<String> {
 ///
 /// The long text is the `cuda` section of the locale file; a word whose key is missing still gets the one-line
 /// description the completion list shows, so a key added late is a thin popup rather than none.
-pub fn cuda_hover(token: &cpp_parser::CppSyntaxToken, cuda: bool) -> Option<String> {
+pub fn cuda_hover(token: &CppSyntaxToken, cuda: bool) -> Option<String> {
     if !cuda {
         return None;
     }
 
-    let word = cpp_code_analysis::cuda::word(token.text())?;
+    let word = cuda::word(token.text())?;
     Some(known(word.hover_key).unwrap_or_else(|| word.detail.to_string()))
 }
 
@@ -83,12 +88,12 @@ pub fn cuda_hover(token: &cpp_parser::CppSyntaxToken, cuda: bool) -> Option<Stri
 /// The same rule as [`cuda_hover`]: the lexer leaves `__aicore__` and `__gm__` as identifiers, and the project family
 /// is what makes them reserved. The long text is the `ascend` section of the locale file; the table's one-line
 /// description is the fallback, so a key added late is a thin popup rather than none.
-pub fn ascend_hover(token: &cpp_parser::CppSyntaxToken, ascend_c: bool) -> Option<String> {
+pub fn ascend_hover(token: &CppSyntaxToken, ascend_c: bool) -> Option<String> {
     if !ascend_c {
         return None;
     }
 
-    let word = cpp_code_analysis::ascend::word(token.text())?;
+    let word = ascend::word(token.text())?;
     Some(known(word.hover_key).unwrap_or_else(|| word.detail.to_string()))
 }
 
@@ -103,19 +108,26 @@ fn known(key: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cpp_code_analysis::ascend;
+    use cpp_code_analysis::cuda;
+    use cpp_parser::CppParser;
+    use cpp_parser::CppSyntaxToken;
+    use cpp_parser::ParserConfig;
+    use cpp_parser::ProjectLanguage;
+    use cpp_parser::token_at;
 
     /// The token of the first occurrence of `needle` in a CUDA parse of `source`.
-    fn token_of(source: &str, needle: &str, cuda: bool) -> cpp_parser::CppSyntaxToken {
-        let tree = cpp_parser::CppParser::parse(
+    fn token_of(source: &str, needle: &str, cuda: bool) -> CppSyntaxToken {
+        let tree = CppParser::parse(
             source,
-            cpp_parser::ParserConfig::default().with_language_family(if cuda {
-                cpp_parser::ProjectLanguage::Cuda
+            ParserConfig::default().with_language_family(if cuda {
+                ProjectLanguage::Cuda
             } else {
-                cpp_parser::ProjectLanguage::Cpp
+                ProjectLanguage::Cpp
             }),
         );
         let at = source.find(needle).expect("the fixture names it") + needle.len() / 2;
-        cpp_parser::token_at(&tree.get_red_root(), at).expect("a token at the offset")
+        token_at(&tree.get_red_root(), at).expect("a token at the offset")
     }
 
     /// **The three coroutine keywords have a popup in every locale, and the table answers for them.**
@@ -161,7 +173,7 @@ mod tests {
         const EN: &str = include_str!("../../../locales/en.yml");
         const ZH: &str = include_str!("../../../locales/zh-CN.yml");
 
-        for word in cpp_code_analysis::cuda::words() {
+        for word in cuda::words() {
             let leaf = word
                 .hover_key
                 .strip_prefix("cuda.")
@@ -185,7 +197,7 @@ mod tests {
         const EN: &str = include_str!("../../../locales/en.yml");
         const ZH: &str = include_str!("../../../locales/zh-CN.yml");
 
-        for word in cpp_code_analysis::ascend::words() {
+        for word in ascend::words() {
             let leaf = word
                 .hover_key
                 .strip_prefix("ascend.")
@@ -203,13 +215,12 @@ mod tests {
         }
 
         let source = "__global__ __aicore__ void kernel(__gm__ float *out) { }\n";
-        let tree = cpp_parser::CppParser::parse(
+        let tree = CppParser::parse(
             source,
-            cpp_parser::ParserConfig::default()
-                .with_language_family(cpp_parser::ProjectLanguage::AscendC),
+            ParserConfig::default().with_language_family(ProjectLanguage::AscendC),
         );
         let at = source.find("__aicore__").expect("the fixture") + 2;
-        let token = cpp_parser::token_at(&tree.get_red_root(), at).expect("a token");
+        let token = token_at(&tree.get_red_root(), at).expect("a token");
         let text = ascend_hover(&token, true).expect("an Ascend C project has an answer");
         assert!(text.contains("__aicore__"), "the popup names it: {text}");
         assert!(text.contains("AI Core"), "and says what it is: {text}");

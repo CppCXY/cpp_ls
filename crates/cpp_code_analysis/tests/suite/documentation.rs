@@ -10,6 +10,8 @@ use cpp_code_analysis::file::view::{documentation_at, might_be_documented};
 use cpp_code_analysis::{
     CompilerConfig, MemoryFiles, OpenDocuments, Session, SessionFiles, WatchFilter,
 };
+use cpp_parser::CppParser;
+use cpp_parser::ParserConfig;
 
 fn session_with(files: &[(&str, &str)]) -> Session<MemoryFiles> {
     let mut memory = MemoryFiles::new();
@@ -225,7 +227,7 @@ fn the_check_never_rejects_a_comment_the_parser_finds() {
 
     for (source, declaration) in cases {
         let offset = source.find(declaration).expect("the fixture declares it");
-        let tree = cpp_parser::CppParser::parse(source, cpp_parser::ParserConfig::default());
+        let tree = CppParser::parse(source, ParserConfig::default());
         let found = documentation_at(&tree.get_red_root(), offset);
 
         assert!(
@@ -299,7 +301,7 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
     );
     assert_eq!(
         documentation_at(
-            &cpp_parser::CppParser::parse(text, cpp_parser::ParserConfig::default()).get_red_root(),
+            &CppParser::parse(text, ParserConfig::default()).get_red_root(),
             at
         )
         .map(|comment| comment.get_comment_text().to_string()),

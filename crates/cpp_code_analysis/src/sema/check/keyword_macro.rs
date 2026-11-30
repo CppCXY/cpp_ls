@@ -33,6 +33,7 @@
 
 use crate::index::environment::fact_in_force;
 use crate::summary::MacroFact;
+use cpp_parser::a_keyword_name;
 
 use super::{Check, CheckContext, DiagnosticCode};
 
@@ -54,7 +55,7 @@ impl Check for KeywordMacro {
             .macros
             .iter()
             .filter(|fact| fact.kind.is_definition())
-            .filter(|fact| cpp_parser::a_keyword_name(&fact.name))
+            .filter(|fact| a_keyword_name(&fact.name))
             .filter(|fact| fact_in_force(seed, context.summary, fact))
             .filter(|fact| !context.a_dead_branch_holds(fact.range.start_offset))
             .collect();

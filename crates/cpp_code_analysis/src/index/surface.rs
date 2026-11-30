@@ -27,6 +27,7 @@
 
 use crate::preprocess;
 use crate::token;
+use cpp_parser::lex;
 use std::path::{Path, PathBuf};
 
 use cpp_parser::{CppTokenData, CppTokenKind, LexerConfig, SourceRange};
@@ -217,7 +218,7 @@ fn spellings(tokens: &[Token]) -> String {
 
 /// **Scan one file's directives.** A lexer pass and one walk over its tokens — no tree, no expansion, no I/O.
 pub fn surface_of(path: &Path, text: &str) -> Surface {
-    let (tokens, _) = cpp_parser::lex(text, &LexerConfig::default());
+    let (tokens, _) = lex(text, &LexerConfig::default());
     let mut surface = Surface {
         path: path.to_path_buf(),
         events: Vec::new(),

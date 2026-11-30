@@ -31,6 +31,7 @@ use super::{Check, CheckContext, DiagnosticCode};
 use crate::DeclKind;
 use crate::DeclModifiers;
 use crate::Known;
+use cpp_parser::SourceRange;
 
 /// **`final-misplaced`** — see the module documentation.
 pub struct FinalMisplaced;
@@ -47,7 +48,7 @@ impl Check for FinalMisplaced {
             .map(|fact| (fact.name.to_string(), fact.bases().to_vec()))
             .collect();
 
-        let finals: Vec<(String, Option<String>, cpp_parser::SourceRange)> = context
+        let finals: Vec<(String, Option<String>, SourceRange)> = context
             .summary
             .declarations
             .iter()

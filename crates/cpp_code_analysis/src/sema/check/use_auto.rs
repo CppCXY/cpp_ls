@@ -16,6 +16,12 @@
 //! written twice) needs the type to be *known*, which the summary does not carry; this narrowed rule needs only the text.
 
 use super::{Check, CheckContext, DiagnosticCode};
+use cpp_parser::CppDeclSpecifierSeq;
+use cpp_parser::CppDeclaration;
+use cpp_parser::CppDeclarator;
+use cpp_parser::CppInitDeclarator;
+use cpp_parser::SourceRange;
+use cpp_parser::source_range;
 
 pub struct UseAuto;
 
@@ -28,11 +34,8 @@ impl Check for UseAuto {
         // that node's own text asks the question exactly — it cannot match a comment, a string, or a `::iterator` in a
         // template argument that declares nothing, all of which the previous text scan had to defend against by hand.
         use cpp_parser::CppAstNode;
-        for declaration in context
-            .own::<cpp_parser::CppDeclaration>()
-            .collect::<Vec<_>>()
-        {
-            let Some(specifiers) = declaration.child::<cpp_parser::CppDeclSpecifierSeq>() else {
+        for declaration in context.own::<CppDeclaration>().collect::<Vec<_>>() {
+            let Some(specifiers) = declaration.child::<CppDeclSpecifierSeq>() else {
                 continue;
             };
             let written = context.node_text(specifiers.syntax()).trim_end();
@@ -46,9 +49,9 @@ impl Check for UseAuto {
             // **A declaration, not a mention.** At least one declarator has to carry a plain name, which is what
             // `std::vector<int>::iterator it` does and what a parameter of that type (`void f(std::vector<int>::iterator)`)
             // does not — the parameter declares no iterator the author could rewrite as `auto`.
-            let mut named: Option<(String, cpp_parser::SourceRange)> = None;
-            for declarator in declaration.children::<cpp_parser::CppInitDeclarator>() {
-                let Some(name) = declarator.child::<cpp_parser::CppDeclarator>() else {
+            let mut named: Option<(String, SourceRange)> = None;
+            for declarator in declaration.children::<CppInitDeclarator>() {
+                let Some(name) = declarator.child::<CppDeclarator>() else {
                     continue;
                 };
                 // **A plain declarator** — `it`, not `it[4]` and not `(*it)`: its whole text is one identifier, which is the
@@ -59,10 +62,7 @@ impl Check for UseAuto {
                         .chars()
                         .all(|character| character.is_alphanumeric() || character == '_');
                 if is_one_name {
-                    named = Some((
-                        text.to_string(),
-                        cpp_parser::source_range(name.syntax().text_range()),
-                    ));
+                    named = Some((text.to_string(), source_range(name.syntax().text_range())));
                     break;
                 }
             }
@@ -71,7 +71,7 @@ impl Check for UseAuto {
             };
             context.add(
                 DiagnosticCode::UseAuto,
-                cpp_parser::source_range(specifiers.syntax().text_range()),
+                source_range(specifiers.syntax().text_range()),
                 t!("%{spelling} %{name}", spelling = spelling, name = name),
                 t!(
                     "`%{name}` is declared by its full iterator spelling — write `auto %{name}`, which is the same type and \

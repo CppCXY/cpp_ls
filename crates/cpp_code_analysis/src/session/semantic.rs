@@ -94,6 +94,10 @@ use crate::ascend;
 use crate::index;
 use crate::preprocess;
 use crate::sema;
+use cpp_parser::CppNameExpr;
+use cpp_parser::CppSyntaxKind;
+use cpp_parser::CppSyntaxNode;
+use cpp_parser::is_trivia;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
@@ -282,7 +286,7 @@ pub fn classified_names_in_family(
         let mut invoked = HashSet::new();
         let mut previous: Option<(usize, CppTokenKind)> = None;
         for token in view.tree.get_tokens() {
-            if cpp_parser::is_trivia(token.kind) {
+            if is_trivia(token.kind) {
                 continue;
             }
             if token.kind == CppTokenKind::LeftParen
@@ -382,7 +386,7 @@ pub fn classified_names_in_family(
     let qualified_heads: HashSet<usize> = view
         .root
         .descendants()
-        .filter_map(cpp_parser::CppNameExpr::cast)
+        .filter_map(CppNameExpr::cast)
         .flat_map(|name| {
             let tokens: Vec<_> = name
                 .syntax()
@@ -817,7 +821,7 @@ fn member_kinds(
     memo: &index::project::TypeMemo,
     shapes: &sema::declarations::ShapeTable,
 ) -> HashMap<usize, NameKind> {
-    fn writes_the_operator(node: &cpp_parser::CppSyntaxNode) -> bool {
+    fn writes_the_operator(node: &CppSyntaxNode) -> bool {
         node.children_with_tokens()
             .filter_map(|element| element.into_token())
             .any(|token| matches!(token.text(), "." | "->"))
@@ -827,10 +831,8 @@ fn member_kinds(
 
     for node in view.root.descendants().filter(|node| {
         matches!(
-            cpp_parser::CppSyntaxKind::from(node.kind()),
-            cpp_parser::CppSyntaxKind::MemberExpr
-                | cpp_parser::CppSyntaxKind::ArrowExpr
-                | cpp_parser::CppSyntaxKind::IndexExpr
+            CppSyntaxKind::from(node.kind()),
+            CppSyntaxKind::MemberExpr | CppSyntaxKind::ArrowExpr | CppSyntaxKind::IndexExpr
         )
     }) {
         if !writes_the_operator(&node) {
@@ -919,8 +921,7 @@ fn parameter_offsets(view: &FileView) -> HashSet<usize> {
     let mut offsets = HashSet::new();
 
     for list in view.root.descendants() {
-        if cpp_parser::CppSyntaxKind::from(list.kind()) != cpp_parser::CppSyntaxKind::ParameterList
-        {
+        if CppSyntaxKind::from(list.kind()) != CppSyntaxKind::ParameterList {
             continue;
         }
 
@@ -974,14 +975,14 @@ fn macro_names(view: &FileView) -> HashMap<String, SourceRange> {
 /// spelling from a bare one, and descends no further for the names that have none. A bare name needs no entry: its
 /// spelling *is* the token's own text, which is what the caller already has.
 fn qualified_names(view: &FileView) -> HashMap<usize, String> {
-    fn is_a_name_node(node: &cpp_parser::CppSyntaxNode) -> bool {
+    fn is_a_name_node(node: &CppSyntaxNode) -> bool {
         matches!(
-            cpp_parser::CppSyntaxKind::from(node.kind()),
-            cpp_parser::CppSyntaxKind::NameExpr | cpp_parser::CppSyntaxKind::IdentifierExpr
+            CppSyntaxKind::from(node.kind()),
+            CppSyntaxKind::NameExpr | CppSyntaxKind::IdentifierExpr
         )
     }
 
-    fn writes_a_qualifier(node: &cpp_parser::CppSyntaxNode) -> bool {
+    fn writes_a_qualifier(node: &CppSyntaxNode) -> bool {
         node.children_with_tokens()
             .filter_map(|element| element.into_token())
             .any(|token| token.text() == "::")

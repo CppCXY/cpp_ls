@@ -31,6 +31,7 @@
 //! this concrete: the analysis falls back to the compiler's own headers, which *works*, and the answer is worse
 //! than it needs to be for a reason the user can fix — so the fix is spelled out here.
 
+use super::Severity;
 use crate::ToolchainSource;
 use std::path::{Path, PathBuf};
 
@@ -64,14 +65,14 @@ pub struct ProjectDiscovery {
 /// the log) — and a caller that wants more than that is inventing a taxonomy nobody acts on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiscoveryProblem {
-    pub severity: super::Severity,
+    pub severity: Severity,
     pub message: String,
 }
 
 impl DiscoveryProblem {
     fn warning(message: impl Into<String>) -> Self {
         DiscoveryProblem {
-            severity: super::Severity::Warning,
+            severity: Severity::Warning,
             message: message.into(),
         }
     }
@@ -173,7 +174,7 @@ impl ProjectDiscovery {
             .chain(
                 self.problems
                     .iter()
-                    .filter(|problem| problem.severity == super::Severity::Error)
+                    .filter(|problem| problem.severity == Severity::Error)
                     .map(|problem| problem.message.as_str()),
             )
     }

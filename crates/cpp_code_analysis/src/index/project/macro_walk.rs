@@ -13,6 +13,7 @@ use crate::Visibility;
 use crate::cache;
 use crate::index;
 use crate::summary::DeclarationAccounting;
+use cpp_parser::CppSyntaxNode;
 
 /// **What one file contributes to a visibility walk**, as a number — see [`ProjectIndex::the_walks_fingerprint`].
 ///
@@ -637,7 +638,7 @@ impl ProjectIndex {
     pub(crate) fn a_remembered_type(
         &self,
         path: &Path,
-        expression: &cpp_parser::CppSyntaxNode,
+        expression: &CppSyntaxNode,
     ) -> Option<Known<(Type, PathBuf)>> {
         let key = the_type_key(path, expression);
         let remembered = self
@@ -668,7 +669,7 @@ impl ProjectIndex {
     pub(crate) fn remember_a_type(
         &self,
         path: &Path,
-        expression: &cpp_parser::CppSyntaxNode,
+        expression: &CppSyntaxNode,
         answer: &Known<(Type, PathBuf)>,
     ) {
         let key = the_type_key(path, expression);

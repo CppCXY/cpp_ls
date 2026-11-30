@@ -33,10 +33,23 @@
 //! constructor, a template, a type from a header nobody read all answer `Unknown`, and **`Unknown` reports
 //! nothing**. A conversion this layer cannot see is not a conversion the program does not have.
 
+use super::a_class_can_be_built_from;
+use super::a_literal_zero;
+use super::a_spelling_of;
+use super::callee_name_of;
+use super::is_a_function_definition;
+use super::member_access_above;
+use super::name_declared_by;
+use super::parameter_spellings_of;
 use crate::DeclKind;
 use crate::Known;
 use crate::sema;
 use cpp_parser::CppAstNode;
+use cpp_parser::CppCallExpr;
+use cpp_parser::CppNamespaceDecl;
+use cpp_parser::CppSyntaxNode;
+use cpp_parser::source_range;
+use cpp_parser::subtree_text_spaced;
 
 use super::{Check, CheckContext, DiagnosticCode};
 
@@ -60,17 +73,17 @@ impl Check for ParamTypeCheck {
         // **This file's own functions** - see CheckContext::own_syntax_nodes.
         for function in context
             .own_syntax_nodes()
-            .filter(super::is_a_function_definition)
+            .filter(is_a_function_definition)
             .collect::<Vec<_>>()
         {
-            let Some(name) = super::name_declared_by(&function) else {
+            let Some(name) = name_declared_by(&function) else {
                 continue;
             };
             // **The name is not part of the type**, and `parameter_spellings_of` answers the type itself:
             // `CppParam::get_type_text` composes it from the specifier sequence and the declarator's pointer, reference and
             // array parts, so there is no name to strip. (This used to strip one from a spelling, which reported the same
             // call when the parameter was unnamed and stayed silent when it was named.)
-            let parameters: Vec<String> = super::parameter_spellings_of(&function);
+            let parameters: Vec<String> = parameter_spellings_of(&function);
             let namespaces = enclosing_namespaces(&function);
             match by_name.entry(name) {
                 std::collections::hash_map::Entry::Occupied(mut e) => {
@@ -86,14 +99,14 @@ impl Check for ParamTypeCheck {
 
         // **This file's own calls**, typed, over this file's own text — see `CheckContext::own`. Collected before
         // the loop because a finding needs `&mut context` while the iterator holds `&context`.
-        for call in context.own::<cpp_parser::CppCallExpr>().collect::<Vec<_>>() {
+        for call in context.own::<CppCallExpr>().collect::<Vec<_>>() {
             let Some(callee) = call.get_callee() else {
                 continue;
             };
             let callee_expression = callee.clone();
             let callee = callee.syntax().clone();
             let call = call.syntax().clone();
-            let Some(name) = super::callee_name_of(&callee_expression) else {
+            let Some(name) = callee_name_of(&callee_expression) else {
                 continue;
             };
 
@@ -102,7 +115,7 @@ impl Check for ParamTypeCheck {
             // `parameters_in` strips the parameter name, so the comparison is the same one the free-function path
             // makes. Without this, a member call was skipped by the `by_name` lookup below: a member of a class is a
             // **declaration**, and that table is built from this file's function **definitions**.
-            if let Some(access) = super::member_access_above(&callee) {
+            if let Some(access) = member_access_above(&callee) {
                 let parameters = member_parameter_lists(context, &access);
                 if !parameters.is_empty() {
                     check_the_arguments(context, &call, &access.member, &parameters);
@@ -118,7 +131,7 @@ impl Check for ParamTypeCheck {
             // be compared against `techniques_app::describe(const Shape&)`, which is what a table keyed by the bare name
             // did — measured on the project this layer is measured on, two findings against a definition the call does not
             // name.
-            let written_callee = cpp_parser::subtree_text_spaced(&callee);
+            let written_callee = subtree_text_spaced(&callee);
             let qualifier = written_callee
                 .rfind("::")
                 .map(|at| written_callee[..at].trim().to_string());
@@ -145,7 +158,7 @@ impl Check for ParamTypeCheck {
                         if let Some(parameters) = a_function_pointer_signature(context, &callee)
                             && let Some(spellings) = parameters
                                 .iter()
-                                .map(super::a_spelling_of)
+                                .map(a_spelling_of)
                                 .collect::<Option<Vec<String>>>()
                         {
                             check_the_arguments(
@@ -205,14 +218,14 @@ fn member_parameter_lists(
 /// is what the declaration they are looking at says, not a list.
 fn check_the_arguments(
     context: &mut CheckContext<'_>,
-    call: &cpp_parser::CppSyntaxNode,
+    call: &CppSyntaxNode,
     name: &str,
     candidates: &[Vec<String>],
 ) {
     // **The typed accessor, not `children()`.** A simple argument is a **token** in this grammar — a string literal is
     // one — so a walk over the argument list's child *nodes* comes out empty and this comparison never ran. `get_args`
     // is what `argument-count` uses for the same reason.
-    let Some(call) = cpp_parser::CppCallExpr::cast(call.clone()) else {
+    let Some(call) = CppCallExpr::cast(call.clone()) else {
         return;
     };
 
@@ -224,7 +237,7 @@ fn check_the_arguments(
         // **`0` is the null pointer constant**, and it converts to every pointer type — the same exemption
         // `assign-type-check` keeps. Without it the argument met a `void *` parameter as a number against a
         // pointer (which the relation refuses) and a correct `takes_void_star(0)` was reported.
-        if super::a_literal_zero(argument.syntax()) {
+        if a_literal_zero(argument.syntax()) {
             continue;
         }
 
@@ -275,7 +288,7 @@ fn check_the_arguments(
                         &from,
                         parameter,
                         context.language.family(),
-                        |class| super::a_class_can_be_built_from(context, class, &from),
+                        |class| a_class_can_be_built_from(context, class, &from),
                     );
                     if !conversion.is_refused() {
                         every_candidate_disagrees = false;
@@ -294,7 +307,7 @@ fn check_the_arguments(
 
         context.add(
             DiagnosticCode::ParamTypeCheck,
-            cpp_parser::source_range(argument.syntax().text_range()),
+            source_range(argument.syntax().text_range()),
             name.to_string(),
             format!(
                 "this passes `{}` where `{parameter}` is declared for `{name}`",
@@ -312,12 +325,12 @@ fn check_the_arguments(
 }
 
 /// **The namespaces a declaration is written inside**, outermost first.
-fn enclosing_namespaces(node: &cpp_parser::CppSyntaxNode) -> Vec<String> {
+fn enclosing_namespaces(node: &CppSyntaxNode) -> Vec<String> {
     let mut namespaces: Vec<String> = node
         .ancestors()
-        .filter(|ancestor| cpp_parser::CppNamespaceDecl::can_cast(ancestor.kind().into()))
+        .filter(|ancestor| CppNamespaceDecl::can_cast(ancestor.kind().into()))
         .filter_map(|namespace| {
-            cpp_parser::CppNamespaceDecl::cast(namespace.clone())
+            CppNamespaceDecl::cast(namespace.clone())
                 .and_then(|namespace| namespace.get_name_text())
         })
         .collect();
@@ -382,7 +395,7 @@ fn the_index_declares_one(context: &CheckContext<'_>, name: &str) -> Option<Vec<
 /// `Unknown` all answer `None`, which leaves the call unchecked rather than guessed at.
 fn a_function_pointer_signature(
     context: &CheckContext<'_>,
-    callee: &cpp_parser::CppSyntaxNode,
+    callee: &CppSyntaxNode,
 ) -> Option<Vec<sema::types::Type>> {
     let Known::Yes((type_of, _)) = context.type_of(callee) else {
         return None;

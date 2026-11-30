@@ -8,6 +8,11 @@
 //! The type is always the **written** spelling — `const int&` is those three tokens — which is the same boundary
 //! every other query in this crate has; what is new here is that the spelling is *computed* rather than copied.
 
+use cpp_code_analysis::FileView;
+use cpp_code_analysis::Known;
+use cpp_code_analysis::file;
+use cpp_code_analysis::index;
+use cpp_code_analysis::sema;
 use cpp_code_analysis::{
     CompilerConfig, MemoryFiles, OpenDocuments, Session, SessionFiles, WatchFilter,
 };
@@ -52,7 +57,7 @@ fn type_of_use(source: &str, spelling: &str) -> Option<String> {
     let offset = last_word(source, spelling);
 
     match session.type_at(&view, as_reading(&view, offset)) {
-        cpp_code_analysis::Known::Yes(found) => Some(found.type_of),
+        Known::Yes(found) => Some(found.type_of),
         _ => None,
     }
 }
@@ -63,14 +68,9 @@ fn type_of_use(source: &str, spelling: &str) -> Option<String> {
 /// three call sites: a rendering has its **line breaks collapsed** and its comments removed, so a position computed
 /// against the fixture's own text is not a position in it. Measured: thirteen tests in this suite answered `None`
 /// where a type was expected, every one of them through this offset.
-fn as_reading(
-    view: &cpp_code_analysis::FileView,
-    offset: usize,
-) -> cpp_code_analysis::file::coordinates::ReadingOffset {
-    view.reading_offset_of(cpp_code_analysis::file::coordinates::FileOffset::new(
-        offset,
-    ))
-    .expect("the cursor is in the rendering")
+fn as_reading(view: &FileView, offset: usize) -> file::coordinates::ReadingOffset {
+    view.reading_offset_of(file::coordinates::FileOffset::new(offset))
+        .expect("the cursor is in the rendering")
 }
 /// The offset of the last **whole-word** occurrence of a spelling.
 fn last_word(source: &str, spelling: &str) -> usize {
@@ -356,11 +356,11 @@ fn an_auto_declaration_in_another_file_is_refused() {
     let offset = last_word(source, "measured");
 
     match session.type_at(&view, as_reading(&view, offset)) {
-        cpp_code_analysis::Known::Yes(found) => assert_ne!(
+        Known::Yes(found) => assert_ne!(
             found.type_of, "auto",
             "the placeholder is never reported as a type"
         ),
-        cpp_code_analysis::Known::Unknown(_) | cpp_code_analysis::Known::No => {}
+        Known::Unknown(_) | Known::No => {}
     }
 }
 
@@ -381,11 +381,8 @@ int f() {
     let view = session.view("/p/a.cpp").expect("the file is held");
     let offset = source.rfind("w.").expect("the fixture writes the access") + 2;
 
-    match session.member_completions(
-        &view,
-        cpp_code_analysis::file::coordinates::FileOffset::new(offset),
-    ) {
-        cpp_code_analysis::Known::Yes(found) => {
+    match session.member_completions(&view, file::coordinates::FileOffset::new(offset)) {
+        Known::Yes(found) => {
             let names: Vec<String> = found
                 .members
                 .members
@@ -534,7 +531,7 @@ fn type_of_use_in(
     let offset = last_word(source, spelling) + spelling.len() - 1;
 
     match session.type_at(&view, as_reading(&view, offset)) {
-        cpp_code_analysis::Known::Yes(found) => Some(found.type_of),
+        Known::Yes(found) => Some(found.type_of),
         _ => None,
     }
 }
@@ -1327,7 +1324,7 @@ void f() {
         .reading_offset_of(FileOffset::new(at))
         .expect("the offset is in the file");
     let answer = match session.type_at(&view, reading) {
-        cpp_code_analysis::Known::Yes(found) => Some(found.type_of),
+        Known::Yes(found) => Some(found.type_of),
         other => {
             println!("`v[0]` at file {at} → {other:?}");
             None
@@ -1376,7 +1373,7 @@ void f() {
         .expect("the offset is in the file");
 
     let answer = match session.type_at(&view, reading) {
-        cpp_code_analysis::Known::Yes(found) => Some(found.type_of),
+        Known::Yes(found) => Some(found.type_of),
         other => {
             println!("`s[0]` at file {at} → {other:?}");
             None
@@ -1646,9 +1643,9 @@ void f(MarkEvent &event) {
             .reading_offset_of(FileOffset::new(at))
             .expect("the offset is in the file");
         match session.type_at(&view, reading) {
-            cpp_code_analysis::Known::Yes(found) => Some(found.type_of),
-            cpp_code_analysis::Known::No => None,
-            cpp_code_analysis::Known::Unknown(reason) => {
+            Known::Yes(found) => Some(found.type_of),
+            Known::No => None,
+            Known::Unknown(reason) => {
                 println!("`{needle}` → unknown({reason:?})");
                 None
             }
@@ -1756,9 +1753,9 @@ void f() {
             .reading_offset_of(FileOffset::new(at))
             .expect("the offset is in the file");
         match session.type_at(&view, reading) {
-            cpp_code_analysis::Known::Yes(found) => Some(found.type_of),
-            cpp_code_analysis::Known::No => None,
-            cpp_code_analysis::Known::Unknown(reason) => {
+            Known::Yes(found) => Some(found.type_of),
+            Known::No => None,
+            Known::Unknown(reason) => {
                 println!("`{needle}` → unknown({reason:?})");
                 None
             }
@@ -1820,10 +1817,10 @@ int f() {
                 .len()
                 .saturating_sub(needle.trim_start_matches(['=', ' ', '(', ')']).len());
         let reading = view
-            .reading_offset_of(cpp_code_analysis::file::coordinates::FileOffset::new(at))
+            .reading_offset_of(file::coordinates::FileOffset::new(at))
             .expect("the cursor is in the rendering");
         match session.type_at(&view, reading) {
-            cpp_code_analysis::Known::Yes(found) => found.type_of,
+            Known::Yes(found) => found.type_of,
             other => panic!("`{needle}` has a type: {other:?}"),
         }
     };
@@ -1886,10 +1883,10 @@ int f() {
     let type_of = |needle: &str| {
         let at = source.find(needle).expect("the fixture writes it") + needle.len();
         let reading = view
-            .reading_offset_of(cpp_code_analysis::file::coordinates::FileOffset::new(at))
+            .reading_offset_of(file::coordinates::FileOffset::new(at))
             .expect("the cursor is in the rendering");
         match session.type_at(&view, reading) {
-            cpp_code_analysis::Known::Yes(found) => found.type_of,
+            Known::Yes(found) => found.type_of,
             other => panic!("`{needle}` has a type: {other:?}"),
         }
     };
@@ -1937,10 +1934,10 @@ int f() {
     let view = session.view("/p/a.cpp").expect("a view");
     let at = source.find("k = it").expect("the fixture") + "k = ".len();
     let reading = view
-        .reading_offset_of(cpp_code_analysis::file::coordinates::FileOffset::new(at))
+        .reading_offset_of(file::coordinates::FileOffset::new(at))
         .expect("the cursor is in the rendering");
     match session.type_at(&view, reading) {
-        cpp_code_analysis::Known::Yes(found) => {
+        Known::Yes(found) => {
             println!("it: {}", found.type_of);
             assert!(
                 found.type_of.contains("pair<const int, std::string>"),
@@ -1991,10 +1988,10 @@ int f() {
     let view = session.view("/p/a.cpp").expect("a view");
     let at = source.find("k = element").expect("the fixture") + "k = ".len();
     let reading = view
-        .reading_offset_of(cpp_code_analysis::file::coordinates::FileOffset::new(at))
+        .reading_offset_of(file::coordinates::FileOffset::new(at))
         .expect("the cursor is in the rendering");
     match session.type_at(&view, reading) {
-        cpp_code_analysis::Known::Yes(found) => {
+        Known::Yes(found) => {
             println!("element: {}", found.type_of);
             assert!(
                 found.type_of.contains("pair<const int, std::string>"),
@@ -2048,16 +2045,16 @@ int f() {
     let type_of = |needle: &str| {
         let at = source.find(needle).expect("the fixture writes it") + needle.len();
         let reading = view
-            .reading_offset_of(cpp_code_analysis::file::coordinates::FileOffset::new(at))
+            .reading_offset_of(file::coordinates::FileOffset::new(at))
             .expect("the cursor is in the rendering");
         match session.type_at(&view, reading) {
-            cpp_code_analysis::Known::Yes(found) => found.type_of,
+            Known::Yes(found) => found.type_of,
             other => panic!("`{needle}` has a type: {other:?}"),
         }
     };
 
     match session.members_of(&view, "Money") {
-        cpp_code_analysis::Known::Yes(list) => println!(
+        Known::Yes(list) => println!(
             "members of Money: {:?}",
             list.members
                 .iter()
@@ -2110,7 +2107,7 @@ int g(void) { return plain.d; }
     let view = session.view("/p/a.cpp").expect("the file is held");
 
     let members = |class: &str| match session.members_of(&view, class) {
-        cpp_code_analysis::Known::Yes(list) => {
+        Known::Yes(list) => {
             assert!(
                 list.unlisted.is_empty(),
                 "`{class}` is fully declared here: {:?}",
@@ -2187,7 +2184,7 @@ int f(void) { exarg_T eap; return eap.addr_count; }
     let view = session.view("/p/a.cpp").expect("the file is held");
 
     let members = |class: &str| match session.members_of(&view, class) {
-        cpp_code_analysis::Known::Yes(list) => list
+        Known::Yes(list) => list
             .members
             .iter()
             .map(|member| member.fact.name.to_string())
@@ -2239,7 +2236,7 @@ struct line {
     let view = session.view("/p/a.c").expect("the file is held");
 
     let members = match session.members_of(&view, "line") {
-        cpp_code_analysis::Known::Yes(list) => list
+        Known::Yes(list) => list
             .members
             .iter()
             .map(|member| member.fact.name.to_string())
@@ -2277,7 +2274,7 @@ fn an_unnamed_struct_type_is_keyed_by_the_variable_it_declares() {
         "the query path keys the type by the variable's own name"
     );
     let members = match session.members_of(&view, "bits") {
-        cpp_code_analysis::Known::Yes(list) => list
+        Known::Yes(list) => list
             .members
             .iter()
             .map(|member| member.fact.name.to_string())
@@ -2348,12 +2345,10 @@ int f(void) { binary_op operation = add; comparer *compare = 0; return operation
     let type_at = |needle: &str| {
         let offset = source.find(needle).expect("the needle is written") + 1;
         let reading = view
-            .reading_offset_of(cpp_code_analysis::file::coordinates::FileOffset::new(
-                offset,
-            ))
+            .reading_offset_of(file::coordinates::FileOffset::new(offset))
             .expect("the cursor is in the rendering");
         match session.type_at(&view, reading) {
-            cpp_code_analysis::Known::Yes(found) => Some(found.type_of),
+            Known::Yes(found) => Some(found.type_of),
             _ => None,
         }
     };
@@ -2453,7 +2448,7 @@ int f() {
     let view = session.view("/p/a.cpp").expect("the file is held");
 
     let names = |class: &str| match session.members_of(&view, class) {
-        cpp_code_analysis::Known::Yes(list) => list
+        Known::Yes(list) => list
             .members
             .iter()
             .map(|member| member.fact.name.to_string())
@@ -2502,7 +2497,7 @@ int f() {
     let view = session.view("/p/a.cpp").expect("the file is held");
     let offset = last_word(source, "box") + 2;
     let found = match session.type_at(&view, as_reading(&view, offset)) {
-        cpp_code_analysis::Known::Yes(found) => found.type_of,
+        Known::Yes(found) => found.type_of,
         other => panic!("`box` has a type: {other:?}"),
     };
     assert!(
@@ -2512,7 +2507,7 @@ int f() {
 
     // **And the members follow the deduced type**, which is the question a reader actually asks of the name.
     let names = match session.members_of(&view, "Box<int>") {
-        cpp_code_analysis::Known::Yes(list) => list
+        Known::Yes(list) => list
             .members
             .iter()
             .map(|member| member.fact.name.to_string())
@@ -2549,7 +2544,7 @@ int f() {
     let view = session.view("/p/a.cpp").expect("the file is held");
     let offset = last_word(source, "box") + 2;
     let found = match session.type_at(&view, as_reading(&view, offset)) {
-        cpp_code_analysis::Known::Yes(found) => found.type_of,
+        Known::Yes(found) => found.type_of,
         other => panic!("`box` has a type: {other:?}"),
     };
     assert!(
@@ -2598,7 +2593,7 @@ int f() {
     let view = session.view("/p/a.cpp").expect("the file is held");
     let offset = last_word(source, "box") + 2;
     let found = match session.type_at(&view, as_reading(&view, offset)) {
-        cpp_code_analysis::Known::Yes(found) => found.type_of,
+        Known::Yes(found) => found.type_of,
         other => panic!("`box` has a type: {other:?}"),
     };
     assert!(
@@ -2641,7 +2636,7 @@ int f() {
     let view = session.view("/p/a.cpp").expect("the file is held");
     let offset = last_word(source, "wrapped") + 2;
     let found = match session.type_at(&view, as_reading(&view, offset)) {
-        cpp_code_analysis::Known::Yes(found) => found.type_of,
+        Known::Yes(found) => found.type_of,
         other => panic!("`w` has a type: {other:?}"),
     };
     assert!(found.contains("Wrap<int>"), "the guide deduces it: {found}");
@@ -2703,9 +2698,9 @@ std::string f() {
         .expect("the call is written");
     let one = match session.definition(
         &view,
-        cpp_code_analysis::file::coordinates::ReadingOffset::new(floating_call + 3),
+        file::coordinates::ReadingOffset::new(floating_call + 3),
     ) {
-        cpp_code_analysis::Known::Yes(found) => found,
+        Known::Yes(found) => found,
         other => panic!("`describe(1.5)` resolves: {other:?}"),
     };
     assert_eq!(
@@ -2719,9 +2714,9 @@ std::string f() {
     let integral_call = rendering.find("describe(41)").expect("the call is written");
     let integral = match session.definition(
         &view,
-        cpp_code_analysis::file::coordinates::ReadingOffset::new(integral_call + 3),
+        file::coordinates::ReadingOffset::new(integral_call + 3),
     ) {
-        cpp_code_analysis::Known::Yes(found) => found,
+        Known::Yes(found) => found,
         other => panic!("`describe(41)` resolves: {other:?}"),
     };
     assert_eq!(
@@ -2898,7 +2893,7 @@ fn dump_the_call_shape() {
     let view = session.view("/p/a.cpp").expect("the file is held");
     let at = source.find("describe(1.5)").expect("the call") + 3;
     let reading = as_reading(&view, at);
-    let node = cpp_code_analysis::sema::resolve::expression_at(&view.root, reading.get());
+    let node = sema::resolve::expression_at(&view.root, reading.get());
     eprintln!("[call] expression={:?}", node.as_ref().map(|n| n.kind()));
     let mut chain = Vec::new();
     if let Some(node) = node {
@@ -2907,12 +2902,10 @@ fn dump_the_call_shape() {
         }
     }
     eprintln!("[call] ancestors={chain:?}");
-    let call = cpp_code_analysis::sema::resolve::expression_at(&view.root, reading.get()).and_then(
-        |node| {
-            node.ancestors()
-                .find(|n| format!("{:?}", n.kind()).contains("Call"))
-        },
-    );
+    let call = sema::resolve::expression_at(&view.root, reading.get()).and_then(|node| {
+        node.ancestors()
+            .find(|n| format!("{:?}", n.kind()).contains("Call"))
+    });
     if let Some(call) = call {
         eprintln!(
             "[call] children={:?}",
@@ -2969,9 +2962,9 @@ std::string f() {
         .expect("the call is written");
     let one = match session.definition(
         &view,
-        cpp_code_analysis::file::coordinates::ReadingOffset::new(floating_call + 3),
+        file::coordinates::ReadingOffset::new(floating_call + 3),
     ) {
-        cpp_code_analysis::Known::Yes(found) => found,
+        Known::Yes(found) => found,
         other => panic!("`describe(1.5)` resolves: {other:?}"),
     };
     assert_eq!(
@@ -3025,9 +3018,9 @@ std::string f() {
         .expect("the call is written");
     let one = match session.definition(
         &view,
-        cpp_code_analysis::file::coordinates::ReadingOffset::new(floating_call + 3),
+        file::coordinates::ReadingOffset::new(floating_call + 3),
     ) {
-        cpp_code_analysis::Known::Yes(found) => found,
+        Known::Yes(found) => found,
         other => panic!("`describe(1.5)` resolves: {other:?}"),
     };
     assert_eq!(
@@ -3041,9 +3034,9 @@ std::string f() {
     let integral_call = rendering.find("describe(41)").expect("the call is written");
     let integral = match session.definition(
         &view,
-        cpp_code_analysis::file::coordinates::ReadingOffset::new(integral_call + 3),
+        file::coordinates::ReadingOffset::new(integral_call + 3),
     ) {
-        cpp_code_analysis::Known::Yes(found) => found,
+        Known::Yes(found) => found,
         other => panic!("`describe(41)` resolves: {other:?}"),
     };
     assert_eq!(
@@ -3105,9 +3098,9 @@ std::string f() {
         .expect("the call is written");
     let one = match session.definition(
         &view,
-        cpp_code_analysis::file::coordinates::ReadingOffset::new(floating_call + 3),
+        file::coordinates::ReadingOffset::new(floating_call + 3),
     ) {
-        cpp_code_analysis::Known::Yes(found) => found,
+        Known::Yes(found) => found,
         other => panic!("`describe(1.5)` resolves: {other:?}"),
     };
     assert_eq!(
@@ -3166,9 +3159,9 @@ std::string f() {
         .expect("the call is written");
     let floating = match session.definition(
         &view,
-        cpp_code_analysis::file::coordinates::ReadingOffset::new(floating_call + 3),
+        file::coordinates::ReadingOffset::new(floating_call + 3),
     ) {
-        cpp_code_analysis::Known::Yes(found) => found,
+        Known::Yes(found) => found,
         other => panic!("`describe(1.5)` resolves: {other:?}"),
     };
     assert_eq!(
@@ -3181,9 +3174,9 @@ std::string f() {
     let signed_call = rendering.find("describe(-3)").expect("the call is written");
     let signed = match session.definition(
         &view,
-        cpp_code_analysis::file::coordinates::ReadingOffset::new(signed_call + 3),
+        file::coordinates::ReadingOffset::new(signed_call + 3),
     ) {
-        cpp_code_analysis::Known::Yes(found) => found,
+        Known::Yes(found) => found,
         other => panic!("`describe(-3)` resolves: {other:?}"),
     };
     assert_eq!(
@@ -3259,14 +3252,14 @@ int f() {
     let view = session.view("/p/a.cpp").expect("the file is held");
     let offset = last_word(source, "copied");
     match session.type_at(&view, as_reading(&view, offset)) {
-        cpp_code_analysis::Known::Yes(found) => {
+        Known::Yes(found) => {
             assert_eq!(found.type_of, "int", "`copy_of` returns the field's type");
         }
         other => panic!("`copied` is typed: {other:?}"),
     }
     let offset = last_word(source, "doubled");
     match session.type_at(&view, as_reading(&view, offset)) {
-        cpp_code_analysis::Known::Yes(found) => {
+        Known::Yes(found) => {
             assert_eq!(found.type_of, "int", "`value_ + value_` is an `int`");
         }
         other => panic!("`doubled` is typed: {other:?}"),
@@ -3298,7 +3291,7 @@ int f() {
     for (name, expected) in [("total", "int"), ("mixed", "double")] {
         let offset = last_word(source, name);
         match session.type_at(&view, as_reading(&view, offset)) {
-            cpp_code_analysis::Known::Yes(found) => {
+            Known::Yes(found) => {
                 assert_eq!(found.type_of, expected, "{name}");
             }
             other => panic!("`{name}` is typed: {other:?}"),
@@ -3321,13 +3314,13 @@ int f() {
     for (name, _) in [("doubler", "closure"), ("result", "int")] {
         let offset = last_word(source, name);
         match session.type_at(&view, as_reading(&view, offset)) {
-            cpp_code_analysis::Known::Yes(found) => println!("{name} → {}", found.type_of),
+            Known::Yes(found) => println!("{name} → {}", found.type_of),
             other => println!("{name} → {other:?}"),
         }
     }
     let offset = last_word(source, "result");
     match session.type_at(&view, as_reading(&view, offset)) {
-        cpp_code_analysis::Known::Yes(found) => assert_eq!(found.type_of, "int"),
+        Known::Yes(found) => assert_eq!(found.type_of, "int"),
         other => panic!("`result` is typed: {other:?}"),
     }
 }
@@ -3353,7 +3346,7 @@ int f() {
     for (name, expected) in [("number", "int"), ("fraction", "double")] {
         let offset = last_word(source, name);
         match session.type_at(&view, as_reading(&view, offset)) {
-            cpp_code_analysis::Known::Yes(found) => {
+            Known::Yes(found) => {
                 assert_eq!(found.type_of, expected, "{name}");
             }
             other => panic!("`{name}` is typed: {other:?}"),
@@ -3500,7 +3493,7 @@ int f() {
     let view = session.view("/p/a.cpp").expect("the file is held");
     let offset = last_word(source, "result");
     match session.type_at(&view, as_reading(&view, offset)) {
-        cpp_code_analysis::Known::Yes(found) => assert_eq!(
+        Known::Yes(found) => assert_eq!(
             found.type_of, "int&",
             "the class's member alias is in the rendering, even though the index has no `vector`"
         ),
@@ -3552,7 +3545,7 @@ int f() {
         let offset = last_word(source, spelling);
         let found = session.type_at(&view, as_reading(&view, offset));
         assert!(
-            matches!(&found, cpp_code_analysis::Known::Yes(known) if known.type_of == expected),
+            matches!(&found, Known::Yes(known) if known.type_of == expected),
             "`{spelling}` should be `{expected}`, got {found:?}"
         );
     }
@@ -3609,7 +3602,7 @@ int f() {
     let offset = last_word(source, "result");
     let found = session.type_at(&view, as_reading(&view, offset));
     assert!(
-        matches!(&found, cpp_code_analysis::Known::Yes(known) if known.type_of == "int&"),
+        matches!(&found, Known::Yes(known) if known.type_of == "int&"),
         "the standard library's idiom should answer `int&`, got {found:?}"
     );
 }
@@ -3670,7 +3663,7 @@ int f() {
     let offset = last_word(source, "result");
     let found = session.type_at(&view, as_reading(&view, offset));
     assert!(
-        matches!(&found, cpp_code_analysis::Known::Yes(known) if known.type_of == "int&"),
+        matches!(&found, Known::Yes(known) if known.type_of == "int&"),
         "two includes away, through a guard, is still `int&`, got {found:?}"
     );
 }
@@ -3795,14 +3788,14 @@ struct User : traits<int> { };
 ";
     let session = session_with(&[("/p/a.cpp", source)]);
     let view = session.view("/p/a.cpp").expect("the file is held");
-    let list = cpp_code_analysis::index::project::members_of(
+    let list = index::project::members_of(
         session.index(),
         &view.scopes,
         &view.root,
         std::path::Path::new("/p/a.cpp"),
         "User",
     );
-    let cpp_code_analysis::Known::Yes(list) = list else {
+    let Known::Yes(list) = list else {
         panic!("`User` is a class: {list:?}");
     };
     let names: Vec<&str> = list
@@ -3839,14 +3832,14 @@ struct User : traits<int> { };
 ";
     let session = session_with(&[("/p/a.cpp", source)]);
     let view = session.view("/p/a.cpp").expect("the file is held");
-    let list = cpp_code_analysis::index::project::members_of(
+    let list = index::project::members_of(
         session.index(),
         &view.scopes,
         &view.root,
         std::path::Path::new("/p/a.cpp"),
         "User",
     );
-    let cpp_code_analysis::Known::Yes(list) = list else {
+    let Known::Yes(list) = list else {
         panic!("`User` is a class: {list:?}");
     };
     let names: Vec<&str> = list
@@ -3911,7 +3904,7 @@ void f() {
     let offset = last_word(source, "pos");
     let found = session.type_at(&view, as_reading(&view, offset));
     assert!(
-        matches!(&found, cpp_code_analysis::Known::Yes(known) if known.type_of == "unsigned long long"),
+        matches!(&found, Known::Yes(known) if known.type_of == "unsigned long long"),
         "the chain ends at the size type, not at an alias of the allocator's: {found:?}"
     );
 }
@@ -3977,7 +3970,7 @@ int f(const std::vector<int> &values) {
     let offset = last_word(source, "k");
     let found = session.type_at(&view, as_reading(&view, offset));
     assert!(
-        matches!(&found, cpp_code_analysis::Known::Yes(known) if known.type_of == "int"),
+        matches!(&found, Known::Yes(known) if known.type_of == "int"),
         "the element of a `const std::vector<int>&` is `int`, got {found:?}"
     );
 }
@@ -4007,7 +4000,7 @@ void f(const std::vector<Other> &diagnostics) {
 
     let view = session.view("/p/a.cpp").expect("the file is held");
     let type_of = |offset: usize| match session.type_at(&view, as_reading(&view, offset)) {
-        cpp_code_analysis::Known::Yes(known) => known.type_of,
+        Known::Yes(known) => known.type_of,
         other => panic!("a type is expected at {offset}: {other:?}"),
     };
 
@@ -4242,7 +4235,7 @@ void f() {
         .expect("the file is held");
 
     let bare = session.members_of(&view, "lib::tuple");
-    let cpp_code_analysis::Known::Yes(bare) = bare else {
+    let Known::Yes(bare) = bare else {
         panic!("a class this file declares answers a member list: {bare:?}");
     };
     assert!(
@@ -4269,7 +4262,7 @@ void f() {
     // (`impl<N + 1, Tail...>`) cannot — the same gap, one level down. Before the rule this walk did not terminate
     // either, so a test that returned at all is the measurement.
     let instantiated = session.members_of(&view, "lib::tuple<int, double>");
-    let cpp_code_analysis::Known::Yes(instantiated) = instantiated else {
+    let Known::Yes(instantiated) = instantiated else {
         panic!("an instantiated class this file declares answers a member list: {instantiated:?}");
     };
     assert!(
@@ -4312,7 +4305,7 @@ fn a_partial_specializations_members_are_not_the_primary_templates() {
         .expect("the file is held");
 
     let members = session.members_of(&view, "vector<int>");
-    let cpp_code_analysis::Known::Yes(members) = members else {
+    let Known::Yes(members) = members else {
         panic!("a class these headers declare answers a member list: {members:?}");
     };
     let begins: Vec<(String, usize)> = members
@@ -4360,7 +4353,7 @@ struct Hashed {
         .view_of_the_file(std::path::Path::new("/p/a.cpp"))
         .expect("the file is held");
     let members = session.members_of(&view, "Hashed");
-    let cpp_code_analysis::Known::Yes(members) = members else {
+    let Known::Yes(members) = members else {
         panic!("a class this file declares answers a member list: {members:?}");
     };
     let names: Vec<String> = members

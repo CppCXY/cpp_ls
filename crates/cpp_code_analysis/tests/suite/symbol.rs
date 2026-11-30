@@ -13,6 +13,7 @@ use cpp_code_analysis::{
     Binding, BindingKind, BindingOrigin, DeclName, FileId, HeaderName, Known, Name, NameKind,
     PathInterner, QualifiedName, ScopeId, ScopeKind, ScopeTree, UnknownReason,
 };
+use cpp_parser::SourceRange;
 use cpp_parser::{CppParser, ParserConfig, source_range};
 use std::path::Path;
 
@@ -21,14 +22,14 @@ use std::path::Path;
 /// `SourceRange`'s fields are public but its offsets are documented as offsets into a *source*, so one is
 /// built here the way the crate builds its own: from a parse. It keeps this test honest about what a range
 /// means — an offset into a file — and keeps it from depending on a parser type it should not name.
-fn range(start: usize, length: usize) -> cpp_parser::SourceRange {
+fn range(start: usize, length: usize) -> SourceRange {
     let whole = source_range(
         CppParser::parse(&" ".repeat(start + length), ParserConfig::default())
             .get_red_root()
             .text_range(),
     );
 
-    cpp_parser::SourceRange {
+    SourceRange {
         start_offset: whole.start_offset + start,
         length,
     }

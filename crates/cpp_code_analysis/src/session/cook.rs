@@ -12,6 +12,13 @@ use crate::expansion_bindings;
 use crate::index;
 use crate::preprocess;
 use crate::summarize;
+use cpp_parser::LexerConfig;
+use cpp_parser::features;
+use cpp_parser::lex;
+use cpp_toolchain::CompilerFeatureProbe;
+use cpp_toolchain::DiskCommands;
+use cpp_toolchain::FeatureProbe;
+use cpp_toolchain::ProbeLanguage;
 
 /// **One file a cooking slice claimed**, and where its reading will come from.
 ///
@@ -138,10 +145,7 @@ impl<F: FileProvider + Clone> Session<F> {
     ///
     /// `None` is not a failure: a project with no compiler, or a compiler whose flags this probe does not know
     /// (MSVC's `/E`), leaves the operators `Unknown`, which is where they were before the probe existed.
-    pub(crate) fn feature_probe(
-        &self,
-        path: &Path,
-    ) -> Option<Arc<dyn cpp_toolchain::FeatureProbe>> {
+    pub(crate) fn feature_probe(&self, path: &Path) -> Option<Arc<dyn FeatureProbe>> {
         let compiler = self
             .toolchain
             .as_ref()
@@ -154,21 +158,16 @@ impl<F: FileProvider + Clone> Session<F> {
         }
         let language = self.config_for_file(path).language;
         let probe_language = match language.family() {
-            Some(cpp_parser::features::Family::C) => cpp_toolchain::ProbeLanguage::C,
-            _ => cpp_toolchain::ProbeLanguage::Cpp,
+            Some(features::Family::C) => ProbeLanguage::C,
+            _ => ProbeLanguage::Cpp,
         };
         // **A permissive configuration states no standard**, and asking with one guessed from another family is
         // worse than asking the compiler's default: `-x c -std=c++23` is a command line no compiler accepts.
         let standard = language.family().map(|_| language.describe());
         Some(Arc::new(
-            cpp_toolchain::CompilerFeatureProbe::new(
-                compiler,
-                Arc::new(cpp_toolchain::DiskCommands),
-                probe_language,
-                standard,
-            )
-            .with_cache(self.feature_cache.clone()),
-        ) as Arc<dyn cpp_toolchain::FeatureProbe>)
+            CompilerFeatureProbe::new(compiler, Arc::new(DiskCommands), probe_language, standard)
+                .with_cache(self.feature_cache.clone()),
+        ) as Arc<dyn FeatureProbe>)
     }
 
     /// **The `Configuration` a composed cook renders in** — the environment materialised, cached by its fingerprint.
@@ -427,7 +426,7 @@ impl<F: FileProvider + Clone> Session<F> {
             revision,
         } = materials;
 
-        let (tokens, _) = { cpp_parser::lex(text, &cpp_parser::LexerConfig::default()) };
+        let (tokens, _) = { lex(text, &LexerConfig::default()) };
         // **Two ways to start a rendering, and the walk's is the accurate one.**
         //
         // A `MacroView` is a *position* in a walk, so it answers a `#define` that arrives mid-file and a directive that
@@ -859,7 +858,7 @@ impl<F: FileProvider + Clone> Session<F> {
         let unit = self.translation_unit_of(&path)?;
         let text = self.files.read(&path)?;
         let seed = the_seed_for(&self.config, self.store.index().macros(), &path);
-        let (tokens, _) = cpp_parser::lex(&text, &cpp_parser::LexerConfig::default());
+        let (tokens, _) = lex(&text, &LexerConfig::default());
         let unit_definitions = unit.definitions();
         let view = unit.environment_of(&path)?;
         let macros =

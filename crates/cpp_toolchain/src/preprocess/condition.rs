@@ -32,6 +32,9 @@
 
 use crate::expand;
 use crate::macros;
+use cpp_parser::LexerConfig;
+use cpp_parser::is_keyword;
+use cpp_parser::lex;
 use cpp_parser::{CppTokenKind, SourceRange};
 
 use crate::token::is_trivia;
@@ -67,7 +70,7 @@ pub fn is_a_builtin_operator(name: &str) -> bool {
 /// `#define int …` is ill-formed, and MSVC`s `xkeycheck.h` writes exactly that inside `#if defined(int)` to diagnose
 /// the mistake; the name arrives as text there, so the answer has to exist without a token.
 pub fn a_keyword_name(name: &str) -> bool {
-    let (tokens, errors) = cpp_parser::lex(name, &cpp_parser::LexerConfig::default());
+    let (tokens, errors) = lex(name, &LexerConfig::default());
     if !errors.is_empty() {
         return false;
     }
@@ -81,7 +84,7 @@ pub fn a_keyword_name(name: &str) -> bool {
         )
     });
     match (significant.next(), significant.next()) {
-        (Some(token), None) => cpp_parser::is_keyword(token.kind),
+        (Some(token), None) => is_keyword(token.kind),
         _ => false,
     }
 }
@@ -1128,7 +1131,7 @@ impl<'a> Parser<'a> {
         let Some(token) = self.peek() else {
             return Err(EvalError::ExpectedDefinedName);
         };
-        if !token.is_identifier() && !cpp_parser::is_keyword(token.kind) {
+        if !token.is_identifier() && !is_keyword(token.kind) {
             return Err(EvalError::ExpectedDefinedName);
         }
         let name = self.bump().expect("checked").text.clone();

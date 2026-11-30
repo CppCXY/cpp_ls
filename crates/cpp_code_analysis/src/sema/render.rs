@@ -34,6 +34,8 @@
 //! written, because that is the model's honest answer and not a copy of the line.
 
 use cpp_parser::CppAstNode;
+use cpp_parser::CppDeclSpecifierSeq;
+use cpp_parser::CppTemplateParam;
 use cpp_parser::{CppDeclaration, CppSyntaxNode, CppTemplateDecl};
 
 use crate::sema::types::parse_type_spelling;
@@ -319,7 +321,7 @@ fn a_template_parameter_said(parameter: &TemplateParameter) -> String {
 }
 
 /// One template parameter, read from the syntax — the only place its **kind** is written.
-fn a_template_parameter(parameter: &cpp_parser::CppTemplateParam) -> TemplateParameter {
+fn a_template_parameter(parameter: &CppTemplateParam) -> TemplateParameter {
     let written = parameter.syntax().text().to_string();
     let name = parameter
         .get_name()
@@ -547,11 +549,8 @@ fn the_qualifiers_in(syntax: Option<&CppSyntaxNode>) -> &'static str {
     let specifiers = syntax.and_then(|syntax| {
         syntax
             .children()
-            .find(|child| {
-                cpp_parser::CppSyntaxKind::from(child.kind())
-                    == cpp_parser::CppSyntaxKind::DeclSpecifierSeq
-            })
-            .and_then(cpp_parser::CppDeclSpecifierSeq::cast)
+            .find(|child| CppDeclSpecifierSeq::can_cast(child.kind().into()))
+            .and_then(CppDeclSpecifierSeq::cast)
     });
     let Some(specifiers) = specifiers else {
         return "";
@@ -1018,6 +1017,7 @@ mod tests {
     use crate::NoMacroBodies;
     use crate::preprocess;
     use crate::sema;
+    use cpp_parser::token_at;
     use cpp_parser::{CppParser, ParserConfig};
 
     /// **The fact and the node of one declaration in `source`** — what a hover has when the declaring file is at hand.
@@ -1039,7 +1039,7 @@ mod tests {
             .unwrap_or_else(|| panic!("{name} must be a fact: {facts:?}"));
         // **The node at the name**, which is how the session finds it — a template's declaration starts at
         // `template`, and a class's fact starts at `class`, so a range match on the fact's start finds neither.
-        let declaration = cpp_parser::token_at(&root, fact.name_range.start_offset)
+        let declaration = token_at(&root, fact.name_range.start_offset)
             .and_then(|token| token.parent_ancestors().find_map(CppDeclaration::cast));
         an_item(fact, declaration.as_ref(), None)
     }

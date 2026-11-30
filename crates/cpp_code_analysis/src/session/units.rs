@@ -20,6 +20,8 @@ use crate::index;
 use crate::paths;
 use crate::preprocess;
 use crate::sema;
+#[cfg(test)]
+use cpp_parser::MacroFacts;
 
 /// **Why a program is being read** — the schedule's priority, and the log line's explanation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -692,7 +694,7 @@ impl<F: FileProvider + Clone> Session<F> {
             // has (an `_STD_BEGIN`-shaped `#define` inside a conditional region). A consumer reading the environment
             // reads both, so Gate 0 compares both.
             let mut bindings: Vec<(String, Option<bool>, String)> = Vec::new();
-            cpp_parser::MacroFacts::for_each_definition(&view, &mut |facts| {
+            MacroFacts::for_each_definition(&view, &mut |facts| {
                 bindings.push((
                     facts.name.to_string(),
                     Some(facts.function_like),
@@ -703,7 +705,7 @@ impl<F: FileProvider + Clone> Session<F> {
                 ));
             });
             let definitions = bindings.len();
-            cpp_parser::MacroFacts::for_each_body_in_force(&view, &mut |facts| {
+            MacroFacts::for_each_body_in_force(&view, &mut |facts| {
                 let name = facts.name.to_string();
                 if bindings[..definitions].iter().any(|known| known.0 == name) {
                     return;

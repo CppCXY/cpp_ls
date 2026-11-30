@@ -21,6 +21,7 @@ use crate::config;
 use crate::roles::{BraceKind, Roles};
 use crate::space;
 use crate::tokens::Stream;
+use cpp_parser::CppTokenKind;
 
 /// One function (or lambda) body, with the span of its definition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -127,8 +128,7 @@ fn has_a_nested_block(stream: &Stream<'_>, roles: &Roles, open: usize, close: us
     // (`std::shared_ptr<Config> p() { return {}; }` stayed three lines while clang-format writes one — measured). The
     // roles know which braces are blocks and which are lists.
     stream.tokens[open + 1..close].iter().any(|token| {
-        token.kind == cpp_parser::CppTokenKind::LeftBrace
-            && roles.brace_kind.contains_key(&token.start)
+        token.kind == CppTokenKind::LeftBrace && roles.brace_kind.contains_key(&token.start)
     })
 }
 

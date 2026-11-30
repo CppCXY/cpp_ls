@@ -38,6 +38,9 @@
 
 use crate::directive;
 use crate::paths;
+use cpp_parser::CppParser;
+use cpp_parser::ParserConfig;
+use cpp_parser::SourceRange;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -212,7 +215,7 @@ pub struct ImportEdge {
     pub target: ImportTarget,
     pub is_reexport: bool,
     pub outcome: ImportOutcome,
-    pub range: cpp_parser::SourceRange,
+    pub range: SourceRange,
 }
 
 /// Every module unit reached, and every import between them.
@@ -434,7 +437,7 @@ impl<'a, F: FileProvider> ModuleScanner<'a, F> {
                 continue;
             };
 
-            let tree = cpp_parser::CppParser::parse(&source, cpp_parser::ParserConfig::default());
+            let tree = CppParser::parse(&source, ParserConfig::default());
             let info = ModuleInfo::from_tree(&tree.get_red_root());
 
             if info.module_name.as_deref() != Some(name) {
@@ -493,7 +496,7 @@ impl<'a, F: FileProvider> ModuleScanner<'a, F> {
                 continue;
             };
 
-            let tree = cpp_parser::CppParser::parse(&source, cpp_parser::ParserConfig::default());
+            let tree = CppParser::parse(&source, ParserConfig::default());
             let info = ModuleInfo::from_tree(&tree.get_red_root());
 
             let matches = info.module_name.as_deref() == Some(module)
@@ -976,8 +979,7 @@ fn follow_imports<F: FileProvider>(
             continue;
         };
 
-        let target_tree =
-            cpp_parser::CppParser::parse(&target_source, cpp_parser::ParserConfig::default());
+        let target_tree = CppParser::parse(&target_source, ParserConfig::default());
         let target_info = scanner.add_file(target, &target_path, &target_tree);
 
         if !graph.analysed.contains(&target) {

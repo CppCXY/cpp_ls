@@ -5,6 +5,7 @@
 //! does nothing, and a chain with a range that does not contain the cursor is the client being asked to select
 //! something other than what the user is looking at.
 
+use cpp_code_analysis::file;
 use cpp_code_analysis::{
     CompilerConfig, MemoryFiles, OpenDocuments, Session, SessionFiles, WatchFilter,
 };
@@ -32,10 +33,7 @@ fn chain_at(source: &str, offset: usize) -> Vec<(usize, String)> {
     // started after the cursor it was built for. Measured, the cursor at offset 9 in `namespace ns` produced a chain
     // whose innermost rung began at 10.
     session
-        .selection_chain(
-            &view,
-            cpp_code_analysis::file::coordinates::FileOffset::new(offset),
-        )
+        .selection_chain(&view, file::coordinates::FileOffset::new(offset))
         .into_iter()
         .map(|range| {
             (

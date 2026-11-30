@@ -31,7 +31,9 @@
 //! function before the `else` is redundant.
 
 use cpp_parser::CppAstNode;
+use cpp_parser::CppIfStat;
 use cpp_parser::CppStat;
+use cpp_parser::source_range;
 
 use super::{Check, CheckContext, DiagnosticCode};
 
@@ -67,7 +69,7 @@ impl Check for ElseAfterReturn {
     const CODES: &'static [DiagnosticCode] = &[DiagnosticCode::ElseAfterReturn];
 
     fn check(context: &mut CheckContext<'_>) {
-        for statement in context.own::<cpp_parser::CppIfStat>().collect::<Vec<_>>() {
+        for statement in context.own::<CppIfStat>().collect::<Vec<_>>() {
             let Some(else_branch) = statement.get_else_branch() else {
                 continue;
             };
@@ -100,7 +102,7 @@ impl Check for ElseAfterReturn {
             }
             context.add(
                 DiagnosticCode::ElseAfterReturn,
-                cpp_parser::source_range(else_branch.syntax().text_range()),
+                source_range(else_branch.syntax().text_range()),
                 "else".to_string(),
                 "this branch returns, so the `else` nests what does not need nesting — drop it and unindent".to_string(),
             );

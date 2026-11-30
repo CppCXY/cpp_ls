@@ -6,6 +6,7 @@
 //! expected card is the one a compiler's diagnostics print: the attributes above, the specifiers in front of the type.
 
 use crate::common;
+use cpp_ls::handlers;
 use std::path::PathBuf;
 
 use cpp_code_analysis::file::coordinates::{FileOffset, ReadingOffset};
@@ -33,13 +34,9 @@ fn the_card(source: &str, needle: &str) -> String {
     // declaration it decorates.
     let start = source.find(needle).expect("the fixture writes the needle");
     let at = start + needle.rfind(' ').map_or(0, |space| space + 1);
-    let hover = cpp_ls::handlers::hover::hover(
-        &session,
-        &view,
-        ReadingOffset::new(at),
-        FileOffset::new(at),
-    )
-    .expect("the declaration has a card");
+    let hover =
+        handlers::hover::hover(&session, &view, ReadingOffset::new(at), FileOffset::new(at))
+            .expect("the declaration has a card");
     let text = match hover.contents {
         lsp_types::HoverContents::Markup(markup) => markup.value,
         other => format!("{other:?}"),

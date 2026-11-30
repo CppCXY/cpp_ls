@@ -86,6 +86,13 @@ use crate::include;
 use crate::index;
 use crate::preprocess;
 use crate::sema;
+use cpp_parser::MacroEnvironment;
+use cpp_parser::ProjectLanguage;
+use cpp_parser::SourceRange;
+use cpp_parser::features;
+use cpp_parser::set_locale;
+use cpp_toolchain::FeatureCache;
+use cpp_toolchain::FeatureProbe;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
@@ -136,7 +143,7 @@ use crate::{PathInterner, cache};
 /// stay: every header gates them on `__cplusplus` first, which is now false.
 pub(crate) fn the_seed_for(config: &CompilerConfig, macros: &Marked, file: &Path) -> MacroTable {
     let mut seed = MacroTable::from_marked(macros);
-    if config.language_for(file).family() == Some(cpp_parser::features::Family::C) {
+    if config.language_for(file).family() == Some(features::Family::C) {
         // **An `#undef` at offset 0, inserted after the definition** — the table's lookup reads the last binding at
         // or before the offset, so this is what makes the name not a macro for the whole file.
         seed.undefine("__cplusplus", 0);
@@ -153,7 +160,7 @@ pub(crate) fn the_seed_for(config: &CompilerConfig, macros: &Marked, file: &Path
 /// reading, none in the file's own cook.
 pub(crate) fn the_marked_seed_for(config: &CompilerConfig, macros: &Marked, root: &Path) -> Marked {
     let mut seed = macros.clone();
-    if config.language_for(root).family() == Some(cpp_parser::features::Family::C) {
+    if config.language_for(root).family() == Some(features::Family::C) {
         seed.undefine("__cplusplus");
         seed.undefine("_MSVC_LANG");
     }
@@ -558,8 +565,8 @@ pub(crate) enum Which {
 #[derive(Debug)]
 pub(crate) struct PerFileConfig {
     config: Arc<CompilerConfig>,
-    language: cpp_parser::features::LanguageConfig,
-    family: cpp_parser::ProjectLanguage,
+    language: features::LanguageConfig,
+    family: ProjectLanguage,
 }
 
 /// **What a cached view was parsed from**, and the whole reason a stale one cannot be served.
@@ -592,8 +599,8 @@ pub(crate) struct ViewKey {
     /// The file's own text, by hash — what a **buffer view** was parsed from.
     text: u64,
     id: file::paths::FileId,
-    family: cpp_parser::ProjectLanguage,
-    language: Option<cpp_parser::features::LanguageConfig>,
+    family: ProjectLanguage,
+    language: Option<features::LanguageConfig>,
     open: bool,
     /// **The macro environment a buffer view was parsed with**, when there was one. `None` is the empty environment,
     /// which is one value however often it is made.
@@ -614,8 +621,8 @@ fn a_rendering_key(path: &Path, text_hash: u64) -> (PathBuf, u64) {
 
 fn buffer_view_key(
     file: &VfsFile,
-    family: cpp_parser::ProjectLanguage,
-    environment: Option<Arc<cpp_parser::MacroEnvironment>>,
+    family: ProjectLanguage,
+    environment: Option<Arc<MacroEnvironment>>,
 ) -> ViewKey {
     ViewKey {
         path: file.path.clone(),
@@ -649,7 +656,7 @@ impl std::hash::Hash for RenderingId {
 
 /// The identity of a macro environment — **by object, held**, see [`ViewKey::environment`].
 #[derive(Debug, Clone)]
-struct EnvironmentId(Arc<cpp_parser::MacroEnvironment>);
+struct EnvironmentId(Arc<MacroEnvironment>);
 
 impl PartialEq for EnvironmentId {
     fn eq(&self, other: &Self) -> bool {
@@ -1014,9 +1021,8 @@ pub struct Session<F: FileProvider = DiskFiles> {
     ///
     /// Behind a lock because the queries that want it hold a read on the session, and an environment is only ever
     /// added (§[`Session::view_with_macros`] takes `&self`).
-    macro_environments: std::sync::Mutex<
-        cache::cache_lru::Cache<(PathBuf, u64), Arc<cpp_parser::MacroEnvironment>>,
-    >,
+    macro_environments:
+        std::sync::Mutex<cache::cache_lru::Cache<(PathBuf, u64), Arc<MacroEnvironment>>>,
     /// **Files whose macros something has asked for and not yet got.**
     ///
     /// The other half of the arrangement [`Session::macro_environments`] describes: a query cannot pay 103.7 ms,
@@ -1125,7 +1131,7 @@ pub struct Session<F: FileProvider = DiskFiles> {
     /// **What the compiler has already been asked about `__has_*`**, shared by every file's probe — see
     /// [`crate::session::cook::Session::feature_probe`]. A header can write the same question twenty times, and a
     /// process per question would make the second file pay what the first did.
-    feature_cache: cpp_toolchain::FeatureCache,
+    feature_cache: FeatureCache,
     ///
     /// `cooking_materials` answers `None` for a file whose unit is provisional, whose summary is not in the index, or
     /// whose render declines — and the caller that wanted it (`want_the_closure_cooked`, once per drain) wants it
@@ -1185,7 +1191,7 @@ pub struct Session<F: FileProvider = DiskFiles> {
     /// index says compiles it (`Session::config_for_file`), and a header a `.c` file includes would be read as C
     /// **even when the reader opened it as C++**. The client's mode for the document in front of them is a
     /// statement about that document, and it outranks an inference from the program.
-    client_language: std::sync::Mutex<HashMap<String, cpp_parser::features::Family>>,
+    client_language: std::sync::Mutex<HashMap<String, features::Family>>,
     /// **How many cooks the disk answered** --- a cook that rendered, parsed and indexed nothing, because the file's
     /// record was already on the disk with its rendering. The number the per-file cache is judged by.
     stored_cooks: std::sync::atomic::AtomicUsize,
@@ -1211,7 +1217,7 @@ pub struct ModuleImport {
     /// The module's name as written: `math`, `std.compat`.
     pub name: String,
     /// The **name's** own span in the file — what a document link covers, not the whole declaration.
-    pub range: cpp_parser::SourceRange,
+    pub range: SourceRange,
     /// The interface unit the name reaches, when the analysis can point at one.
     pub resolved: Option<PathBuf>,
 }
@@ -1286,10 +1292,7 @@ fn the_directive_defining(name: &str, text: &str, offset: usize) -> Option<Strin
     }
     settled
 }
-fn the_standards_own_macro(
-    name: &str,
-    language: &cpp_parser::features::LanguageConfig,
-) -> Option<String> {
+fn the_standards_own_macro(name: &str, language: &features::LanguageConfig) -> Option<String> {
     use cpp_parser::features::{Family, Standard};
     let family = language.family();
     let c_standard = language
@@ -1405,7 +1408,7 @@ impl Session<DiskFiles> {
         // server is what keeps the two in one order: whoever opens a project gets that project's messages, including
         // the messages produced while it is being indexed.
         if let Some(locale) = project_config.config.locale.as_deref() {
-            cpp_parser::set_locale(locale);
+            set_locale(locale);
         }
 
         let filter = apply_project_config(filter, &project_config);
@@ -1617,7 +1620,7 @@ pub struct CookingMaterials {
     /// Carried with the materials rather than looked up in `render_cook`, because that function runs without the
     /// session — see [`DetachedCook`] — and because the probe is per file: its language and standard are the ones
     /// the file is built as.
-    pub features: Option<Arc<dyn cpp_toolchain::FeatureProbe>>,
+    pub features: Option<Arc<dyn FeatureProbe>>,
     revision: SessionRevision,
 }
 
@@ -1673,10 +1676,10 @@ pub struct PreparedFile {
 #[derive(Clone)]
 struct BufferViewMaterials {
     file: VfsFile,
-    family: cpp_parser::ProjectLanguage,
+    family: ProjectLanguage,
     /// The language the file is compiled as — see [`FileView::parse_with_family`].
-    language: Option<cpp_parser::features::LanguageConfig>,
-    environment: Option<Arc<cpp_parser::MacroEnvironment>>,
+    language: Option<features::LanguageConfig>,
+    environment: Option<Arc<MacroEnvironment>>,
 }
 
 struct PreparedBufferView {

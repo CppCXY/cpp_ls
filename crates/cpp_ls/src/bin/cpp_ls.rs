@@ -1,5 +1,6 @@
 use clap::Parser;
 use cpp_ls::cmd_args::CmdArgs;
+use cpp_ls::run_ls;
 use mimalloc_safe::MiMalloc;
 use std::error::Error;
 
@@ -24,7 +25,7 @@ fn main() -> Result<(), Box<dyn Error + Sync + Send>> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
-    let result = runtime.block_on(cpp_ls::run_ls(cmd_args));
+    let result = runtime.block_on(run_ls(cmd_args));
     runtime.shutdown_timeout(std::time::Duration::from_millis(250));
     result
 }

@@ -48,8 +48,12 @@
 //! request a client sends anyway when it does not know the answer.
 
 use crate::handlers;
+use cpp_code_analysis::DeclFact;
+use cpp_code_analysis::FileView;
 use cpp_code_analysis::file::coordinates::ReadingOffset;
+use cpp_code_analysis::why_no_members;
 use cpp_code_analysis::{CompletionItem as AnalysisItem, DiskFiles, ItemKind, Session, detail_of};
+use cpp_parser::SourceRange;
 use lsp_types::{
     ClientCapabilities, CompletionItem, CompletionItemKind, CompletionItemLabelDetails,
     CompletionOptions, CompletionParams, CompletionResponse, CompletionTextEdit, Documentation,
@@ -230,7 +234,7 @@ pub async fn on_completion(
 /// the byte.
 fn log_a_member_that_produced_no_members(
     session: &Session<DiskFiles>,
-    view: &cpp_code_analysis::FileView,
+    view: &FileView,
     offset: usize,
     asked: (u32, u32),
     items: &[AnalysisItem],
@@ -274,7 +278,7 @@ fn log_a_member_that_produced_no_members(
         asked.1,
         session.index().len(),
         session.pending(),
-        cpp_code_analysis::why_no_members(
+        why_no_members(
             session.index(),
             &view.scopes,
             &view.root,
@@ -329,8 +333,8 @@ fn snippets_of(supported: bool) -> Snippets {
 fn item_for(
     item: &AnalysisItem,
     rank: usize,
-    view: &cpp_code_analysis::FileView,
-    replace: cpp_parser::SourceRange,
+    view: &FileView,
+    replace: SourceRange,
     replace_in_the_file: bool,
     snippets: Snippets,
 ) -> CompletionItem {
@@ -384,8 +388,8 @@ fn item_for(
 /// text's line index — which leaves the client to insert the label at the cursor. A handler that assumed the
 /// mapping would be handing a client an offset into text nobody is looking at.
 fn text_edit(
-    view: &cpp_code_analysis::FileView,
-    replace: cpp_parser::SourceRange,
+    view: &FileView,
+    replace: SourceRange,
     item: &AnalysisItem,
     replace_in_the_file: bool,
     insert_as_a_snippet: bool,
@@ -552,7 +556,7 @@ fn declaration_in(
     file: &std::path::Path,
     offset: usize,
     label: &str,
-) -> Option<cpp_code_analysis::DeclFact> {
+) -> Option<DeclFact> {
     let summary = session.index().summary(file)?;
     if let Some(exact) = summary
         .declarations

@@ -9,15 +9,15 @@
 //! `*lua_newstate (lua_Alloc f, void *ud, unsigned seed)` — the range covers the declarator, not the body. Every C
 //! implementation was therefore skipped. The fact carries the flag; these fixtures pin that it is what is read.
 
+use cpp_code_analysis::CompilerConfig;
+use cpp_code_analysis::FileView;
 use cpp_code_analysis::file::coordinates::ReadingOffset;
 use cpp_code_analysis::{Known, MemoryFiles, OpenDocuments, Session, SessionFiles, WatchFilter};
 use cpp_ls::handlers::implementation::definitions_of;
+use cpp_parser::MacroEnvironment;
 
 /// A session over the given files, everything indexed, and the view of `asked`.
-fn session_over(
-    files: &[(&str, &str)],
-    asked: &str,
-) -> (Session<MemoryFiles>, cpp_code_analysis::FileView) {
+fn session_over(files: &[(&str, &str)], asked: &str) -> (Session<MemoryFiles>, FileView) {
     let mut memory = MemoryFiles::new();
     for (path, text) in files {
         memory = memory.with_file(*path, *text);
@@ -27,7 +27,7 @@ fn session_over(
         "/p",
         providers,
         WatchFilter::new("/p"),
-        cpp_code_analysis::CompilerConfig::default(),
+        CompilerConfig::default(),
     );
     session.add_project_files(files.iter().map(|(path, _)| std::path::PathBuf::from(path)));
     session.index_everything();
@@ -37,8 +37,7 @@ fn session_over(
         .held(std::path::Path::new(asked))
         .expect("the asked file is readable")
         .clone();
-    let view =
-        cpp_code_analysis::FileView::parse_with(&held, &cpp_parser::MacroEnvironment::default());
+    let view = FileView::parse_with(&held, &MacroEnvironment::default());
     (session, view)
 }
 

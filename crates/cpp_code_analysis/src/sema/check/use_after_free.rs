@@ -46,10 +46,18 @@
 //! member (`this->p` — the identity is the object, not the field), double frees, and container invalidation. Each is a
 //! rule of its own, and the last one belongs to a check that is off by default.
 
+use super::callee_name_of;
 use crate::DeclKind;
 use crate::Known;
 use crate::ScopeKind;
 use crate::sema;
+use cpp_parser::CppDeclaration;
+use cpp_parser::CppExpr;
+use cpp_parser::CppParenExpr;
+use cpp_parser::CppStat;
+use cpp_parser::CppSyntaxNode;
+use cpp_parser::CppTokenKind;
+use cpp_parser::source_range;
 use std::collections::BTreeSet;
 
 use cpp_parser::CppAstNode;
@@ -64,8 +72,8 @@ impl Check for UseAfterFree {
     fn check(context: &mut CheckContext<'_>) {
         // **One walk per function body.** A `return`, a closure's body and the bodies of the class's members are
         // separate regions, and a freed variable is not visible outside the one it was declared in.
-        let bodies: Vec<cpp_parser::CppSyntaxNode> = context
-            .own::<cpp_parser::CppDeclaration>()
+        let bodies: Vec<CppSyntaxNode> = context
+            .own::<CppDeclaration>()
             .filter_map(|declaration| declaration.get_body())
             .map(|body| body.syntax().clone())
             .collect();
@@ -82,18 +90,18 @@ impl Check for UseAfterFree {
 type Freed = BTreeSet<usize>;
 
 /// Walk one statement, carrying the state of every variable freed so far.
-fn walk(statement: &cpp_parser::CppSyntaxNode, freed: &mut Freed, context: &mut CheckContext<'_>) {
+fn walk(statement: &CppSyntaxNode, freed: &mut Freed, context: &mut CheckContext<'_>) {
     use cpp_parser::CppAstNode;
 
     // **The statement sum type**, not a kind: a node that is not a statement keeps the old behaviour (its uses count, its effects
     // are not a statement's).
-    let Some(statement_node) = cpp_parser::CppStat::cast(statement.clone()) else {
+    let Some(statement_node) = CppStat::cast(statement.clone()) else {
         check_uses(statement, freed, context);
         return;
     };
     match &statement_node {
         // A block and an `else` are containers of statements rather than statements themselves.
-        cpp_parser::CppStat::CompoundStat(_) | cpp_parser::CppStat::ElseStat(_) => {
+        CppStat::CompoundStat(_) | CppStat::ElseStat(_) => {
             for child in statement.children() {
                 walk(&child, freed, context);
             }
@@ -101,20 +109,18 @@ fn walk(statement: &cpp_parser::CppSyntaxNode, freed: &mut Freed, context: &mut 
         // **What happens inside a branch does not decide what happens after it.** The condition and the branches are
         // walked with a copy, so a use inside them is reported against the state they see, and a free they perform
         // does not escape — a free under an `if` may not run.
-        cpp_parser::CppStat::IfStat(_)
-        | cpp_parser::CppStat::ForStat(_)
-        | cpp_parser::CppStat::WhileStat(_)
-        | cpp_parser::CppStat::DoWhileStat(_)
-        | cpp_parser::CppStat::SwitchStat(_)
-        | cpp_parser::CppStat::TryStat(_) => {
+        CppStat::IfStat(_)
+        | CppStat::ForStat(_)
+        | CppStat::WhileStat(_)
+        | CppStat::DoWhileStat(_)
+        | CppStat::SwitchStat(_)
+        | CppStat::TryStat(_) => {
             let mut inside = freed.clone();
             for child in statement.children() {
                 walk(&child, &mut inside, context);
             }
         }
-        cpp_parser::CppStat::ExpressionStat(_)
-        | cpp_parser::CppStat::ReturnStat(_)
-        | cpp_parser::CppStat::Declaration(_) => {
+        CppStat::ExpressionStat(_) | CppStat::ReturnStat(_) | CppStat::Declaration(_) => {
             check_uses(statement, freed, context);
             apply_effects(statement, freed, context);
         }
@@ -125,23 +131,19 @@ fn walk(statement: &cpp_parser::CppSyntaxNode, freed: &mut Freed, context: &mut 
 }
 
 /// **Reads of a freed pointee.** Only the three spellings that read through the pointer count: `p->x`, `*p`, `p[i]`.
-fn check_uses(
-    statement: &cpp_parser::CppSyntaxNode,
-    freed: &Freed,
-    context: &mut CheckContext<'_>,
-) {
+fn check_uses(statement: &CppSyntaxNode, freed: &Freed, context: &mut CheckContext<'_>) {
     for candidate in statement.descendants() {
         // **The three spellings that read through the pointer**, asked of the expression rather than of its tokens: `p->x` is
         // an arrow member access, `p[i]` a subscript, and `*p` a unary `*`. (`p.x` is not a read *through* the pointer, and the
         // arrow test is what keeps it out.)
-        let (base, reads_through_it) = match cpp_parser::CppExpr::cast(candidate.clone()) {
-            Some(cpp_parser::CppExpr::MemberExpr(member)) => {
+        let (base, reads_through_it) = match CppExpr::cast(candidate.clone()) {
+            Some(CppExpr::MemberExpr(member)) => {
                 let Some(base) = member.get_object() else {
                     continue;
                 };
                 (base.syntax().clone(), member.is_arrow())
             }
-            Some(cpp_parser::CppExpr::IndexExpr(index)) => {
+            Some(CppExpr::IndexExpr(index)) => {
                 let Some(base) = index.get_object() else {
                     continue;
                 };
@@ -154,14 +156,11 @@ fn check_uses(
                         .syntax()
                         .children_with_tokens()
                         .filter_map(|element| element.into_token())
-                        .any(|token| {
-                            cpp_parser::CppTokenKind::from(token.kind())
-                                == cpp_parser::CppTokenKind::Arrow
-                        })
+                        .any(|token| CppTokenKind::from(token.kind()) == CppTokenKind::Arrow)
                 };
                 (base.syntax().clone(), reads)
             }
-            Some(cpp_parser::CppExpr::UnaryExpr(unary)) => {
+            Some(CppExpr::UnaryExpr(unary)) => {
                 let Some(base) = unary.get_operand() else {
                     continue;
                 };
@@ -181,7 +180,7 @@ fn check_uses(
         if !freed.contains(&offset) {
             continue;
         }
-        let range = cpp_parser::source_range(base.text_range());
+        let range = source_range(base.text_range());
         context.add(
             DiagnosticCode::UseAfterFree,
             range,
@@ -192,31 +191,27 @@ fn check_uses(
 }
 
 /// **Updates the state from one statement's own effects**, in document order.
-fn apply_effects(
-    statement: &cpp_parser::CppSyntaxNode,
-    freed: &mut Freed,
-    context: &mut CheckContext<'_>,
-) {
+fn apply_effects(statement: &CppSyntaxNode, freed: &mut Freed, context: &mut CheckContext<'_>) {
     for candidate in statement.descendants() {
         // **The three effects, asked of the expression**: a `delete`, a call that frees, and an assignment.
-        let Some(expression) = cpp_parser::CppExpr::cast(candidate.clone()) else {
+        let Some(expression) = CppExpr::cast(candidate.clone()) else {
             continue;
         };
         match expression {
             // `delete p;` and `delete[] p;` — the operator is the expression's own.
-            cpp_parser::CppExpr::UnaryExpr(unary) if unary.is_delete() => {
+            CppExpr::UnaryExpr(unary) if unary.is_delete() => {
                 if let Some(operand) = unary.get_operand()
                     && let Some((offset, _)) = the_variable(operand.syntax(), context)
                 {
                     freed.insert(offset);
                 }
             }
-            cpp_parser::CppExpr::CallExpr(call) => {
+            CppExpr::CallExpr(call) => {
                 let Some(callee) = call.get_callee() else {
                     continue;
                 };
-                let arguments: Vec<cpp_parser::CppExpr> = call.get_args();
-                let name = super::callee_name_of(&callee);
+                let arguments: Vec<CppExpr> = call.get_args();
+                let name = callee_name_of(&callee);
                 let receiver = a_member_access_object(&callee);
                 match name.as_deref() {
                     // `free(p)` — C, and C++ through `<cstdlib>`.
@@ -265,9 +260,7 @@ fn apply_effects(
             }
             // `p = …` — a variable that is assigned a value is no longer the one that was freed, unless the value is another
             // freed variable.
-            cpp_parser::CppExpr::BinaryExpr(binary)
-                if binary.get_operator_text().as_deref() == Some("=") =>
-            {
+            CppExpr::BinaryExpr(binary) if binary.get_operator_text().as_deref() == Some("=") => {
                 let Some(target) = binary.get_lhs() else {
                     continue;
                 };
@@ -300,7 +293,7 @@ fn apply_effects(
 /// Two ways in, because the name does not always resolve: a helper declared in a header is answered by the **index's**
 /// include-visibility rule from the spelling alone, which is the same question `definition_at` asks of a reading that
 /// has the header inlined.
-fn the_frees_of(context: &CheckContext<'_>, callee: &cpp_parser::CppSyntaxNode) -> Option<u64> {
+fn the_frees_of(context: &CheckContext<'_>, callee: &CppSyntaxNode) -> Option<u64> {
     if let Some(offset) = the_last_identifier_offset(callee)
         && let Known::Yes(binding) =
             sema::resolve::definition_at(context.scopes(), context.tree(), offset)
@@ -333,7 +326,7 @@ fn the_frees_of(context: &CheckContext<'_>, callee: &cpp_parser::CppSyntaxNode) 
     if is_a_member_access(callee) {
         return None;
     }
-    let name = super::callee_name_of(&cpp_parser::CppExpr::cast(callee.clone())?)?;
+    let name = callee_name_of(&CppExpr::cast(callee.clone())?)?;
     match context.index().definition(&name, context.path) {
         Known::Yes(found) => Some(u64::from(found.fact.frees)),
         _ => None,
@@ -343,17 +336,12 @@ fn the_frees_of(context: &CheckContext<'_>, callee: &cpp_parser::CppSyntaxNode) 
 ///
 /// `None` for anything else — a member (`this->p`), a global, a parameter of another function, a temporary. Only a
 /// local or a parameter is a thing this analysis can say was freed: the state is per *declaration in this body*.
-fn the_variable(
-    expression: &cpp_parser::CppSyntaxNode,
-    context: &CheckContext<'_>,
-) -> Option<(usize, String)> {
+fn the_variable(expression: &CppSyntaxNode, context: &CheckContext<'_>) -> Option<(usize, String)> {
     let expression = skip_parentheses(expression);
-    match cpp_parser::CppExpr::cast(expression.clone()) {
+    match CppExpr::cast(expression.clone()) {
         // `&x` names `x`: `destroy_at(&x)` destroys the object `x` is.
-        Some(cpp_parser::CppExpr::UnaryExpr(unary)) => {
-            the_variable(unary.get_operand()?.syntax(), context)
-        }
-        Some(cpp_parser::CppExpr::NameExpr(_)) => {
+        Some(CppExpr::UnaryExpr(unary)) => the_variable(unary.get_operand()?.syntax(), context),
+        Some(CppExpr::NameExpr(_)) => {
             let offset = the_last_identifier_offset(&expression)?;
             let Known::Yes(binding) =
                 sema::resolve::definition_at(context.scopes(), context.tree(), offset)
@@ -373,8 +361,8 @@ fn the_variable(
     }
 }
 
-fn skip_parentheses(expression: &cpp_parser::CppSyntaxNode) -> cpp_parser::CppSyntaxNode {
-    if !cpp_parser::CppParenExpr::can_cast(expression.kind().into()) {
+fn skip_parentheses(expression: &CppSyntaxNode) -> CppSyntaxNode {
+    if !CppParenExpr::can_cast(expression.kind().into()) {
         return expression.clone();
     }
     expression
@@ -384,35 +372,33 @@ fn skip_parentheses(expression: &cpp_parser::CppSyntaxNode) -> cpp_parser::CppSy
         .unwrap_or_else(|| expression.clone())
 }
 
-fn is_a_member_access(expression: &cpp_parser::CppSyntaxNode) -> bool {
+fn is_a_member_access(expression: &CppSyntaxNode) -> bool {
     expression
         .children_with_tokens()
         .filter_map(|element| element.into_token())
         .any(|token| {
             matches!(
-                cpp_parser::CppTokenKind::from(token.kind()),
-                cpp_parser::CppTokenKind::Dot | cpp_parser::CppTokenKind::Arrow
+                CppTokenKind::from(token.kind()),
+                CppTokenKind::Dot | CppTokenKind::Arrow
             )
         })
 }
 
-fn the_last_identifier_offset(expression: &cpp_parser::CppSyntaxNode) -> Option<usize> {
+fn the_last_identifier_offset(expression: &CppSyntaxNode) -> Option<usize> {
     expression
         .descendants_with_tokens()
         .filter_map(|element| element.into_token())
-        .filter(|token| {
-            cpp_parser::CppTokenKind::from(token.kind()) == cpp_parser::CppTokenKind::Identifier
-        })
+        .filter(|token| CppTokenKind::from(token.kind()) == CppTokenKind::Identifier)
         .last()
         .map(|token| usize::from(token.text_range().start()))
 }
 
 /// **The object of a member access** — `u` for `u.reset()`: an `a.b` is an `IndexExpr` (measured) and an `a->b` may be a
 /// `MemberExpr`; both answer their object.
-fn a_member_access_object(expression: &cpp_parser::CppExpr) -> Option<cpp_parser::CppExpr> {
+fn a_member_access_object(expression: &CppExpr) -> Option<CppExpr> {
     match expression {
-        cpp_parser::CppExpr::MemberExpr(member) => member.get_object(),
-        cpp_parser::CppExpr::IndexExpr(index) if index.is_a_member_access() => index.get_object(),
+        CppExpr::MemberExpr(member) => member.get_object(),
+        CppExpr::IndexExpr(index) if index.is_a_member_access() => index.get_object(),
         _ => None,
     }
 }

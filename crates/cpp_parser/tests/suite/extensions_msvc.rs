@@ -1,6 +1,7 @@
 //! **MSVC extensions** — what `cl.exe` accepts and a Windows project's headers are written with.
 
 use crate::common::assert_all_parse;
+use cpp_parser::CppDeclaration;
 
 const CONSTRUCTS: &[(&str, &str)] = &[
     ("__declspec", "__declspec(dllexport) void f();"),
@@ -116,7 +117,7 @@ fn a_definition_whose_head_is_globally_qualified_keeps_its_parameter_list() {
     let declarations: Vec<String> = tree
         .get_red_root()
         .descendants()
-        .filter_map(cpp_parser::CppDeclaration::cast)
+        .filter_map(CppDeclaration::cast)
         .map(|declaration| declaration.syntax().text().to_string())
         .collect();
     assert!(

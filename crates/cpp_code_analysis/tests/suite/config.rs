@@ -5,7 +5,9 @@
 //! that is confidently wrong rather than loudly incomplete. Each flag is therefore pinned separately,
 //! including the two spellings of every option and the ones that are deliberately ignored.
 
+use cpp_code_analysis::CompileCommand;
 use cpp_code_analysis::include::config::predefined_macros_of;
+use cpp_code_analysis::normalize_path;
 use cpp_code_analysis::{
     CommandLineMacro, CompilerConfig, IncludePath, parse_compile_commands, split_command_line,
 };
@@ -13,7 +15,7 @@ use std::path::{Path, PathBuf};
 
 /// A configuration read from a command line, which is how every one of these arrives in practice.
 fn from_arguments(arguments: &[&str]) -> CompilerConfig {
-    let command = cpp_code_analysis::CompileCommand {
+    let command = CompileCommand {
         file: PathBuf::from("src/main.cpp"),
         file_as_written: "src/main.cpp".to_string(),
         directory: Some(PathBuf::from("/project")),
@@ -434,7 +436,7 @@ fn escaped_separators_in_a_path_are_unescaped() {
         .to_config();
     let directory = config.working_directory.expect("the database names one");
     assert_eq!(
-        cpp_code_analysis::normalize_path(&directory, false),
+        normalize_path(&directory, false),
         "C:/proj",
         "the doubled separators are folded into the one spelling comparisons are made in"
     );

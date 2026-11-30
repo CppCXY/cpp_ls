@@ -11,6 +11,7 @@
 //!   formatter kept the programmer's two lines everywhere, which was the first difference on almost every file.
 
 use cpp_formatter::config::Style;
+use cpp_formatter::format_file;
 
 /// Format `input` with this project's style and compare against the oracle's answer, then re-format the answer.
 #[track_caller]
@@ -22,14 +23,14 @@ fn check(input: &str, expected: &str) {
 #[track_caller]
 fn check_with(style: Style, input: &str, expected: &str) {
     let path = std::path::Path::new("snippet.cpp");
-    let actual = cpp_formatter::format_file(path, input, &style);
+    let actual = format_file(path, input, &style);
     let actual = actual.trim_end_matches('\n');
     let expected = expected.trim_end_matches('\n');
     assert_eq!(
         actual, expected,
         "formatting drifted\ninput:\n{input}\nexpected:\n{expected}\nactual:\n{actual}"
     );
-    let again = cpp_formatter::format_file(path, expected, &style);
+    let again = format_file(path, expected, &style);
     assert_eq!(again, expected, "the expected text is not a fixed point");
 }
 
@@ -82,8 +83,7 @@ fn an_empty_record_is_one_pair_of_braces() {
 #[test]
 fn a_block_holding_a_comment_keeps_its_lines() {
     let input = "void f() {\n  /* nothing */\n}\n";
-    let formatted =
-        cpp_formatter::format_file(std::path::Path::new("snippet.cpp"), input, &style());
+    let formatted = format_file(std::path::Path::new("snippet.cpp"), input, &style());
     assert!(
         formatted.contains("{\n  /* nothing */\n}"),
         "a comment is not an empty block: {formatted:?}"
@@ -158,7 +158,7 @@ fn blocks_24_a_nested_namespace_comment() {
     let input = "namespace multi {\nint a;\nnamespace inner {\nint b;\n}\n}\n";
     let expected =
         "namespace multi {\nint a;\nnamespace inner {\nint b;\n}\n} // namespace multi\n";
-    assert_eq!(cpp_formatter::format_file(path, input, &llvm), expected);
+    assert_eq!(format_file(path, input, &llvm), expected);
 }
 
 /// **`FixNamespaceComments` also fixes a wrong comment**: `} // wrong name` becomes `} // namespace existing`, and it
@@ -170,10 +170,10 @@ fn blocks_25_a_wrong_namespace_comment_is_fixed() {
     let path = std::path::Path::new("snippet.cpp");
     let input = "namespace existing {\nint w;\n} // wrong name\n";
     let expected = "namespace existing {\nint w;\n} // namespace existing\n";
-    assert_eq!(cpp_formatter::format_file(path, input, &llvm), expected);
+    assert_eq!(format_file(path, input, &llvm), expected);
     // A one-statement body gets no new comment: `} ` stays `}`.
     let short = "namespace detail {\nvoid f();\n}\n";
-    assert_eq!(cpp_formatter::format_file(path, short, &llvm), short);
+    assert_eq!(format_file(path, short, &llvm), short);
 }
 
 /// **A record's body is never on one line**: `struct T { int z; };` written on one line comes back as three lines —
@@ -185,9 +185,9 @@ fn blocks_26_a_record_body_is_never_one_line() {
     let path = std::path::Path::new("snippet.cpp");
     let input = "struct T { int z; };\n";
     let expected = "struct T {\n  int z;\n};\n";
-    assert_eq!(cpp_formatter::format_file(path, input, &llvm), expected);
+    assert_eq!(format_file(path, input, &llvm), expected);
     let empty = "struct E {};\n";
-    assert_eq!(cpp_formatter::format_file(path, empty, &llvm), empty);
+    assert_eq!(format_file(path, empty, &llvm), empty);
 }
 
 /// **`AllowShortEnumsOnASingleLine`**: an enumeration whose text fits is one line under `LLVM`/`Google` (the option is
@@ -200,16 +200,16 @@ fn blocks_27_a_short_enum_is_one_line() {
     let path = std::path::Path::new("snippet.cpp");
     let input = "enum class E\n{\n    A,\n    B\n};\n";
     let expected = "enum class E { A, B };\n";
-    assert_eq!(cpp_formatter::format_file(path, input, &llvm), expected);
+    assert_eq!(format_file(path, input, &llvm), expected);
     // A trailing comma keeps the body broken.
     let trailing = "enum class I\n{\n    A,\n    B,\n} i = I::A;\n";
     let broken = "enum class I {\n  A,\n  B,\n} i = I::A;\n";
-    assert_eq!(cpp_formatter::format_file(path, trailing, &llvm), broken);
+    assert_eq!(format_file(path, trailing, &llvm), broken);
     // Microsoft writes `BeforeEnum: true` (Allman) and keeps `AllowShortEnumsOnASingleLine` off, so the brace and the
     // body keep their own lines — the oracle's text.
     let microsoft = Style::preset("Microsoft").expect("Microsoft is a preset");
     assert_eq!(
-        cpp_formatter::format_file(path, input, &microsoft),
+        format_file(path, input, &microsoft),
         "enum class E\n{\n    A,\n    B\n};\n"
     );
 }
@@ -226,20 +226,13 @@ fn blocks_28_a_control_block_is_never_one_line() {
     // its own cases.
     for preset in ["LLVM", "Google"] {
         let style = Style::preset(preset).expect("a preset");
-        assert_eq!(
-            cpp_formatter::format_file(path, input, &style),
-            expected,
-            "{preset}"
-        );
+        assert_eq!(format_file(path, input, &style), expected, "{preset}");
     }
     // **An empty control body is split too** (`{` newline `}`), which is the oracle's answer under `LLVM`.
     let empty = "void f(int a) {\n  if (a) {}\n}\n";
     let empty_expected = "void f(int a) {\n  if (a) {\n  }\n}\n";
     let llvm = Style::preset("LLVM").expect("LLVM is a preset");
-    assert_eq!(
-        cpp_formatter::format_file(path, empty, &llvm),
-        empty_expected
-    );
+    assert_eq!(format_file(path, empty, &llvm), empty_expected);
 }
 
 /// **Short control bodies follow the style's option**: `AllowShortIfStatementsOnASingleLine` is `Never` in `LLVM`/`Microsoft`
@@ -252,13 +245,13 @@ fn blocks_29_a_short_control_body_follows_the_option() {
     let input = "void f(int a) {\n  if (a) g();\n  while (a) g();\n  for (;;) g();\n  do g(); while (a);\n}\n";
     let llvm = Style::preset("LLVM").expect("LLVM is a preset");
     assert_eq!(
-        cpp_formatter::format_file(path, input, &llvm),
+        format_file(path, input, &llvm),
         "void f(int a) {\n  if (a)\n    g();\n  while (a)\n    g();\n  for (;;)\n    g();\n  do\n    g();\n  while (a);\n}\n"
     );
     // Google joins the bodies but still splits `do`'s tail onto its own line.
     let google = Style::preset("Google").expect("Google is a preset");
     assert_eq!(
-        cpp_formatter::format_file(path, input, &google),
+        format_file(path, input, &google),
         "void f(int a) {\n  if (a) g();\n  while (a) g();\n  for (;;) g();\n  do g();\n  while (a);\n}\n"
     );
 }
@@ -281,16 +274,12 @@ fn blocks_30_a_two_statement_body_is_split() {
         ),
     ] {
         let style = Style::preset(preset).expect("a preset");
-        assert_eq!(
-            cpp_formatter::format_file(path, input, &style),
-            expected,
-            "{preset}"
-        );
+        assert_eq!(format_file(path, input, &style), expected, "{preset}");
     }
     // One statement still joins.
     let one = "auto a = []() { return 1; };\n";
     let llvm = Style::preset("LLVM").expect("LLVM is a preset");
-    assert_eq!(cpp_formatter::format_file(path, one, &llvm), one);
+    assert_eq!(format_file(path, one, &llvm), one);
 }
 
 /// **A case label's statement starts its own line**: `AllowShortCaseLabelsOnASingleLine` is `false` in `LLVM`, `Google`
@@ -304,11 +293,11 @@ fn blocks_31_a_case_label_statement_starts_a_line() {
         "void f(int x) {\n  switch (x) {\n    case 1: g(); break;\n    default: break;\n  }\n}\n";
     let expected = "void f(int x) {\n  switch (x) {\n  case 1:\n    g();\n    break;\n  default:\n    break;\n  }\n}\n";
     let llvm = Style::preset("LLVM").expect("LLVM is a preset");
-    assert_eq!(cpp_formatter::format_file(path, input, &llvm), expected);
+    assert_eq!(format_file(path, input, &llvm), expected);
     // A braced case body keeps the oracle's shape: the brace at the label's column, its statements one level in.
     let braced =
         "void f(int x) {\n  switch (x) {\n  case 1: {\n    g();\n    break;\n  }\n  }\n}\n";
-    assert_eq!(cpp_formatter::format_file(path, braced, &llvm), braced);
+    assert_eq!(format_file(path, braced, &llvm), braced);
 }
 
 /// **A declaration after a directive keeps its empty body split**: clang-format writes `template <typename T>` then
@@ -319,8 +308,8 @@ fn blocks_32_an_empty_body_after_a_directive_stays_split() {
     let llvm = Style::preset("LLVM").expect("LLVM is a preset");
     let path = std::path::Path::new("snippet.cpp");
     let input = "template <typename T>\n#if defined(__cpp_char8_t)\nstruct X : std::is_same<T, char8_t> {\n};\n#else\nstruct X : std::false_type {\n};\n#endif\n";
-    assert_eq!(cpp_formatter::format_file(path, input, &llvm), input);
+    assert_eq!(format_file(path, input, &llvm), input);
     // Without the directive the body joins: the oracle writes `template <typename T> struct Y … {};`.
     let joined = "template <typename T> struct Y : std::is_same<T, char8_t> {};\n";
-    assert_eq!(cpp_formatter::format_file(path, joined, &llvm), joined);
+    assert_eq!(format_file(path, joined, &llvm), joined);
 }

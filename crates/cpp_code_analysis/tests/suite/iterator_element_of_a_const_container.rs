@@ -30,9 +30,11 @@
 //! (`map`, `vector`, …) — the rule is the standard's, and a type this analysis cannot see into must be recognised by
 //! the name the standard gave it.
 
+use cpp_code_analysis::FileView;
 use cpp_code_analysis::{
     CompilerConfig, Known, MemoryFiles, OpenDocuments, Session, SessionFiles, WatchFilter,
 };
+use cpp_parser::CppSyntaxNode;
 
 const SOURCE: &str = "\
 namespace std {
@@ -92,7 +94,7 @@ std::string GetOption(const std::map<std::string, std::string, int> &configMap) 
 /// `MemberExpr` rather than the statement around it. `descendants()` is pre-order, so the *first* match is the
 /// outermost node with that text, which is the wrong one to ask a type question about; an `Initializer` and its
 /// expression have the same text and the same span, so the depth is what tells them apart.
-fn the_node(view: &cpp_code_analysis::FileView, text: &str) -> cpp_parser::CppSyntaxNode {
+fn the_node(view: &FileView, text: &str) -> CppSyntaxNode {
     view.root
         .descendants()
         .filter(|node| node.text() == text)

@@ -14,6 +14,10 @@
 //! walks the CST once per kernel and asks the node kinds; a substring search would match comments, strings and an
 //! entirely different host function.
 
+use cpp_parser::CppDeclSpecifierSeq;
+use cpp_parser::CppSyntaxNode;
+use cpp_parser::SourceRange;
+use cpp_parser::source_range;
 use cpp_parser::{CppAstNode, CppDeclaration, CppSyntaxKind, CppTokenKind};
 
 use super::{Check, CheckContext, DiagnosticCode};
@@ -43,7 +47,7 @@ impl Check for AscendKernel {
                 let kind = CppSyntaxKind::from(node.kind());
                 match kind {
                     CppSyntaxKind::NewExpr | CppSyntaxKind::DeleteExpr => {
-                        let range = cpp_parser::source_range(node.text_range());
+                        let range = source_range(node.text_range());
                         let text = context
                             .source
                             .get(range.start_offset..range.end_offset())
@@ -60,7 +64,7 @@ impl Check for AscendKernel {
                     | CppSyntaxKind::CatchStat
                     | CppSyntaxKind::ThrowStat
                     | CppSyntaxKind::ThrowExpr => {
-                        let range = cpp_parser::source_range(node.text_range());
+                        let range = source_range(node.text_range());
                         let text = context
                             .source
                             .get(range.start_offset..range.end_offset())
@@ -86,7 +90,7 @@ impl Check for AscendKernel {
 /// **A `std::` name in a declaration's specifier sequence.** The tokens are the CST's, and the spelling is exact:
 /// `std`, `:`, `:`, and the type name. Only the type list below is a device restriction; the rest may be a host
 /// declaration in the same translation unit, which is not this kernel's body.
-fn report_a_std_type(context: &mut CheckContext<'_>, specifiers: &cpp_parser::CppSyntaxNode) {
+fn report_a_std_type(context: &mut CheckContext<'_>, specifiers: &CppSyntaxNode) {
     let tokens: Vec<_> = specifiers
         .descendants_with_tokens()
         .filter_map(|element| element.into_token())
@@ -111,7 +115,7 @@ fn report_a_std_type(context: &mut CheckContext<'_>, specifiers: &cpp_parser::Cp
         let end = usize::from(tokens[name_index].text_range().end());
         context.add(
             DiagnosticCode::AscendStdType,
-            cpp_parser::SourceRange::new(start, end.saturating_sub(start)),
+            SourceRange::new(start, end.saturating_sub(start)),
             format!("std::{name}"),
             format!(
                 "`std::{name}` is a host-side standard-library type; Ascend C kernels use `GlobalTensor`/`LocalTensor` \
@@ -123,11 +127,11 @@ fn report_a_std_type(context: &mut CheckContext<'_>, specifiers: &cpp_parser::Cp
 
 /// **Is this declaration the AI Core kernel?** The qualifiers are in the declaration's specifier sequence, and the
 /// tokens are the evidence; a host function beside the kernel has no such sequence.
-fn a_kernel_declaration(specifiers: &cpp_parser::CppDeclSpecifierSeq) -> bool {
+fn a_kernel_declaration(specifiers: &CppDeclSpecifierSeq) -> bool {
     has_an_aicore_qualifier(specifiers.syntax())
 }
 
-fn has_an_aicore_qualifier(node: &cpp_parser::CppSyntaxNode) -> bool {
+fn has_an_aicore_qualifier(node: &CppSyntaxNode) -> bool {
     node.descendants_with_tokens()
         .filter_map(|element| element.into_token())
         .any(|token| {

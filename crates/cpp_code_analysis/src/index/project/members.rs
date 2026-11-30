@@ -14,6 +14,7 @@ use crate::ScopeTree;
 use crate::Visibility;
 use crate::index;
 use crate::sema;
+use cpp_parser::CppSyntaxNode;
 
 /// Which member a `obj.member` or `ptr->member` at `offset` names.
 ///
@@ -45,7 +46,7 @@ pub fn member_across_files(
     index: &ProjectIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
     offset: usize,
 ) -> Known<ProjectDefinition> {
@@ -74,7 +75,7 @@ pub(crate) fn member_across_files_with(
     index: &ProjectIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
     offset: usize,
 ) -> Known<ProjectDefinition> {
@@ -166,9 +167,9 @@ pub(crate) fn member_across_files_with(
 /// initialisation puts its list beside the declarator instead, so it needs its own reader. `None` for every declaration
 /// that is not initialised with braces, and for one in another file (this layer holds one tree).
 pub(crate) fn the_braced_initialiser_of(
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     named: &NamedDeclaration,
-) -> Option<cpp_parser::CppSyntaxNode> {
+) -> Option<CppSyntaxNode> {
     let NamedDeclaration::Here(binding) = named else {
         return None;
     };
@@ -193,9 +194,9 @@ pub(crate) fn the_braced_initialiser_of(
 pub(crate) fn a_member_of_the_enclosing_class(
     index: &ProjectIndex,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
-    callee: &cpp_parser::CppSyntaxNode,
+    callee: &CppSyntaxNode,
     // **What the caller does with it.** The card wants the declaration and can show a type the header wrote with the
     // base's parameter in it; the type engine cannot use one, and a wrong type is worse than a refusal.
     a_finished_type_only: bool,
@@ -260,10 +261,8 @@ pub(crate) fn a_member_of_the_enclosing_class(
 /// A **construction** writes the type's name as the list's first child and the values as *another* list:
 /// `InitListExpr > [IdentifierExpr "std::pair", InitListExpr "{1, 2.5}"]`. A declaration's initialiser is the flat list.
 /// The deduction wants the values, so the nested list is opened once.
-pub(crate) fn the_elements_of_a_braced_list(
-    expression: &cpp_parser::CppSyntaxNode,
-) -> Vec<cpp_parser::CppSyntaxNode> {
-    let mut elements: Vec<cpp_parser::CppSyntaxNode> = Vec::new();
+pub(crate) fn the_elements_of_a_braced_list(expression: &CppSyntaxNode) -> Vec<CppSyntaxNode> {
+    let mut elements: Vec<CppSyntaxNode> = Vec::new();
     for child in expression.children().skip(1) {
         match CppSyntaxKind::from(child.kind()) == CppSyntaxKind::InitListExpr {
             true => elements.extend(child.children()),
@@ -281,7 +280,7 @@ pub(crate) fn the_elements_of_a_braced_list(
 pub(crate) fn a_type_the_expression_names(
     index: &ProjectIndex,
     path: &Path,
-    expression: &cpp_parser::CppSyntaxNode,
+    expression: &CppSyntaxNode,
 ) -> Option<String> {
     let spelled = expression.text().to_string();
     let spelled = spelled.trim();
@@ -429,9 +428,9 @@ pub(crate) fn the_arguments_a_braced_initialisation_deduces(
     index: &ProjectIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
-    elements: &[cpp_parser::CppSyntaxNode],
+    elements: &[CppSyntaxNode],
     spelled: &str,
     depth: usize,
 ) -> Option<Type> {
@@ -583,7 +582,7 @@ pub(crate) fn the_arguments_a_braced_initialisation_deduces(
 pub(crate) fn the_pointee_of_a_handle(
     index: &ProjectIndex,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
     class: &str,
     arguments: &[Type],
@@ -685,7 +684,7 @@ pub(crate) fn member_access_class_and_arguments(
     shapes: &sema::declarations::ShapeTable,
     index: &ProjectIndex,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
     class: &str,
     written: &Type,
@@ -727,7 +726,7 @@ pub(crate) fn member_access_class_and_arguments(
 pub(crate) fn offerable_members(
     index: &ProjectIndex,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
     offset: usize,
     members: &mut MemberList,
@@ -783,7 +782,7 @@ pub(crate) fn offerable_members(
 pub(crate) fn classes_the_cursor_is_in(
     index: &ProjectIndex,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
     offset: usize,
 ) -> Vec<String> {
@@ -895,7 +894,7 @@ pub(crate) fn classes_the_cursor_is_in(
 pub fn own_members_of(
     index: &ProjectIndex,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
     class: &str,
 ) -> Known<Vec<(PathBuf, DeclFact)>> {
@@ -914,7 +913,7 @@ pub fn own_members_of_with(
     shapes: &sema::declarations::ShapeTable,
     index: &ProjectIndex,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
     class: &str,
 ) -> Known<Vec<(PathBuf, DeclFact)>> {
@@ -926,7 +925,7 @@ pub fn own_members_of_with(
 pub fn members_of(
     index: &ProjectIndex,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
     class: &str,
 ) -> Known<MemberList> {
@@ -952,7 +951,7 @@ pub fn members_of_with(
     shapes: &sema::declarations::ShapeTable,
     index: &ProjectIndex,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
     class: &str,
 ) -> Known<MemberList> {
@@ -1242,7 +1241,7 @@ pub(crate) fn members_of_inner(
     shapes: &sema::declarations::ShapeTable,
     index: &ProjectIndex,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
     class: &str,
 ) -> Known<MemberList> {
@@ -1628,7 +1627,7 @@ pub(crate) fn the_base_clauses_of(
     shapes: &sema::declarations::ShapeTable,
     index: &ProjectIndex,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
     class: &str,
 ) -> Known<Vec<String>> {
@@ -1986,7 +1985,7 @@ pub(crate) fn direct_members(
     shapes: &sema::declarations::ShapeTable,
     index: &ProjectIndex,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
     class: &str,
 ) -> Known<Vec<(PathBuf, DeclFact)>> {

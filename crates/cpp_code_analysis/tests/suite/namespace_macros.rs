@@ -14,6 +14,11 @@
 //! **ten** nested `std` namespaces, `vector<bool>` inside eight, and every one of the 6 732 intrinsics is filed under
 //! `std`. The tests here are the floor under that: a macro body is whatever follows the name, `}` included.
 
+use cpp_code_analysis::include;
+use cpp_code_analysis::macros;
+use cpp_code_analysis::preprocess;
+use cpp_parser::LexerConfig;
+use cpp_parser::lex;
 use std::path::PathBuf;
 
 use cpp_code_analysis::{
@@ -33,7 +38,7 @@ fn session_with(definitions: &str, body: &str) -> (Session<MemoryFiles>, String)
         "/p",
         SessionFiles::new(OpenDocuments::new(), files),
         WatchFilter::new("/p"),
-        cpp_code_analysis::include::config::CompilerConfig::default(),
+        include::config::CompilerConfig::default(),
     );
     session.add_project_files([PathBuf::from("/p/std_like.h")]);
     session.index_everything();
@@ -81,14 +86,10 @@ fn a_namespace_pair_macro_keeps_both_bodies() {
 #[test]
 fn cooking_a_namespace_pair_leaves_balanced_braces() {
     let source = format!("{DEFINITIONS}_STD_BEGIN\nint a;\n_STD_END\n");
-    let (tokens, _) = cpp_parser::lex(&source, &cpp_parser::LexerConfig::default());
-    let rendered = cpp_code_analysis::preprocess::cooked::cook_with(
-        &source,
-        &tokens,
-        &cpp_code_analysis::macros::MacroTable::new(),
-    )
-    .render()
-    .text;
+    let (tokens, _) = lex(&source, &LexerConfig::default());
+    let rendered = preprocess::cooked::cook_with(&source, &tokens, &macros::MacroTable::new())
+        .render()
+        .text;
     println!("rendered: {rendered:?}");
     let opens = rendered.matches('{').count();
     let closes = rendered.matches('}').count();

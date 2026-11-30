@@ -23,6 +23,7 @@ use crate::space;
 use crate::tables;
 use crate::tokens;
 use crate::wrapping;
+use cpp_parser::CppTokenKind;
 
 /// Format `source`, keeping its line structure and deciding the indentation.
 pub fn format(source: &str, stem: Option<&str>, style: &Style) -> String {
@@ -223,7 +224,7 @@ pub fn format(source: &str, stem: Option<&str>, style: &Style) -> String {
             // **A trailing comma refuses the join**: the one-line form would be `{ A, B, }`, which clang-format never
             // writes — measured on a member enumeration written `{\n  A,\n  B,\n} i = I::A;`, which the oracle keeps
             // broken while the same body without the last comma is one line.
-            if stream.tokens[close_index - 1].kind == cpp_parser::CppTokenKind::Comma {
+            if stream.tokens[close_index - 1].kind == CppTokenKind::Comma {
                 continue;
             }
             if (open_index..=close_index).any(|at| !stream.gaps[at].comments.is_empty()) {
@@ -232,12 +233,12 @@ pub fn format(source: &str, stem: Option<&str>, style: &Style) -> String {
             // The construct starts at its `enum` keyword and ends at the `;` after the closer.
             let Some(start) = (0..open_index)
                 .rev()
-                .find(|at| stream.tokens[*at].kind == cpp_parser::CppTokenKind::EnumKeyword)
+                .find(|at| stream.tokens[*at].kind == CppTokenKind::EnumKeyword)
             else {
                 continue;
             };
             let end = (close_index..stream.tokens.len())
-                .find(|at| stream.tokens[*at].kind == cpp_parser::CppTokenKind::Semicolon)
+                .find(|at| stream.tokens[*at].kind == CppTokenKind::Semicolon)
                 .unwrap_or(close_index);
             let mut width = blocks[start].unwrap_or(0);
             for at in start..=end {
@@ -259,7 +260,7 @@ pub fn format(source: &str, stem: Option<&str>, style: &Style) -> String {
     // **What kind each bracket on `stack` is**: a break inside a parenthesis or a subscript indents from the line it
     // continues, and a break inside a braced initializer indents from the statement — measured on a nested call
     // (content at the bracket line + four) and on a table after a struct body (rows at the statement + eight).
-    let mut stack_kinds: Vec<cpp_parser::CppTokenKind> = Vec::new();
+    let mut stack_kinds: Vec<CppTokenKind> = Vec::new();
     // **The indent of the line each open bracket was written on**: a break that follows a bracket which ended its
     // line indents one `ContinuationIndentWidth` past *that* line — measured on `AddIndenter(` / `IndentData(`
     // (32 = the `IndentData` line`s 28 plus four) and on a braced table after a struct body (8 = the
@@ -284,7 +285,7 @@ pub fn format(source: &str, stem: Option<&str>, style: &Style) -> String {
                 continue;
             }
             let first = line.start;
-            if stream.tokens[first].kind == cpp_parser::CppTokenKind::Hash {
+            if stream.tokens[first].kind == CppTokenKind::Hash {
                 continue;
             }
             // **A short control body this pass moves to its own line is not joined back**: the join half runs after the
@@ -307,7 +308,7 @@ pub fn format(source: &str, stem: Option<&str>, style: &Style) -> String {
             for (offset, token) in stream.tokens[first..line.end].iter().enumerate() {
                 let index = first + offset;
                 match token.kind {
-                    cpp_parser::CppTokenKind::LeftBrace if depth == 0 => {
+                    CppTokenKind::LeftBrace if depth == 0 => {
                         if !roles.init_brace.contains(&token.start) {
                             // A **block** brace: the statement never joins.
                             a_table = true;
@@ -350,10 +351,8 @@ pub fn format(source: &str, stem: Option<&str>, style: &Style) -> String {
                             }
                         }
                     }
-                    cpp_parser::CppTokenKind::RightBrace if depth > 0 => depth -= 1,
-                    cpp_parser::CppTokenKind::LeftBrace | cpp_parser::CppTokenKind::RightBrace
-                        if depth == 0 =>
-                    {
+                    CppTokenKind::RightBrace if depth > 0 => depth -= 1,
+                    CppTokenKind::LeftBrace | CppTokenKind::RightBrace if depth == 0 => {
                         a_table = true;
                         break;
                     }
@@ -366,7 +365,7 @@ pub fn format(source: &str, stem: Option<&str>, style: &Style) -> String {
             // **A template head is a line of its own**: `template <typename T>` then `class lexer_base {` is what
             // clang-format writes, and joining them (`template <typename T> class lexer_base {`) is a line clang-format
             // never produces (measured on nlohmann json).
-            if stream.tokens[first].kind == cpp_parser::CppTokenKind::TemplateKeyword {
+            if stream.tokens[first].kind == CppTokenKind::TemplateKeyword {
                 continue;
             }
             // **A statement that is already on one line is left alone unless it overflows**: the fit test below
@@ -378,14 +377,10 @@ pub fn format(source: &str, stem: Option<&str>, style: &Style) -> String {
             // `LuaStyle.cpp`). A statement ends with `;`, or with the **signature** that a block brace follows — and a
             // signature has one parenthesised group; a run of macro invocations has several.
             let next = stream.tokens.get(line.end);
-            let ends_with_a_semicolon =
-                stream.tokens[line.end - 1].kind == cpp_parser::CppTokenKind::Semicolon;
-            let is_a_signature = next
-                .is_some_and(|token| token.kind == cpp_parser::CppTokenKind::LeftBrace)
+            let ends_with_a_semicolon = stream.tokens[line.end - 1].kind == CppTokenKind::Semicolon;
+            let is_a_signature = next.is_some_and(|token| token.kind == CppTokenKind::LeftBrace)
                 && (first..line.end)
-                    .filter(|index| {
-                        stream.tokens[*index].kind == cpp_parser::CppTokenKind::RightParen
-                    })
+                    .filter(|index| stream.tokens[*index].kind == CppTokenKind::RightParen)
                     .count()
                     <= 1;
             if !ends_with_a_semicolon && !is_a_signature {
@@ -395,7 +390,7 @@ pub fn format(source: &str, stem: Option<&str>, style: &Style) -> String {
             // they fit on one (measured: joining them made `endLoop: return words;`). A `Colon` at depth 0 in the
             // range is the evidence — a ternary`s is inside parentheses or after a `?`.
             if (first..line.end).any(|index| {
-                stream.tokens[index].kind == cpp_parser::CppTokenKind::Colon
+                stream.tokens[index].kind == CppTokenKind::Colon
                     && stream
                         .gaps
                         .get(index + 1)
@@ -408,9 +403,7 @@ pub fn format(source: &str, stem: Option<&str>, style: &Style) -> String {
             // 80). The `else`/`catch`/`while` itself is placed by the brace rules, not by this pass.
             if matches!(
                 stream.tokens[first].kind,
-                cpp_parser::CppTokenKind::ElseKeyword
-                    | cpp_parser::CppTokenKind::CatchKeyword
-                    | cpp_parser::CppTokenKind::WhileKeyword
+                CppTokenKind::ElseKeyword | CppTokenKind::CatchKeyword | CppTokenKind::WhileKeyword
             ) {
                 continue;
             }
@@ -426,7 +419,7 @@ pub fn format(source: &str, stem: Option<&str>, style: &Style) -> String {
             // count: a signature of exactly 80 that would be 82 with `{` is broken by clang-format (measured on
             // `void FormatState::AddRelativeIndent(…, std::size_t indent) {`).
             if line.end < stream.tokens.len()
-                && stream.tokens[line.end].kind == cpp_parser::CppTokenKind::LeftBrace
+                && stream.tokens[line.end].kind == CppTokenKind::LeftBrace
                 && roles
                     .brace_kind
                     .get(&stream.tokens[line.end].start)
@@ -442,7 +435,7 @@ pub fn format(source: &str, stem: Option<&str>, style: &Style) -> String {
             let mut trailing = 0usize;
             for at in [line.end, line.end + 1] {
                 if at == line.end + 1
-                    && !next.is_some_and(|token| token.kind == cpp_parser::CppTokenKind::LeftBrace)
+                    && !next.is_some_and(|token| token.kind == CppTokenKind::LeftBrace)
                 {
                     continue;
                 }
@@ -546,8 +539,8 @@ pub fn format(source: &str, stem: Option<&str>, style: &Style) -> String {
             // **Only a reflow joins an author's `{` newline `}` into `{}`**: with `ColumnLimit: 0` clang-format leaves
             // the break (the corpus, formatted with that setting, keeps every empty body split).
             && style.count(StyleOption::ColumnLimit) > 0
-            && stream.tokens[index].kind == cpp_parser::CppTokenKind::RightBrace
-            && stream.tokens[index - 1].kind == cpp_parser::CppTokenKind::LeftBrace;
+            && stream.tokens[index].kind == CppTokenKind::RightBrace
+            && stream.tokens[index - 1].kind == CppTokenKind::LeftBrace;
         // **Inside a `// clang-format off` span the gap is the source's**, byte for byte: no re-spacing, no re-indenting.
         // The tokens are still seen (a brace in the span still opens a block), so the indentation after `on` is right.
         if disabled.get(index).copied().unwrap_or(false) {
@@ -621,7 +614,7 @@ pub fn format(source: &str, stem: Option<&str>, style: &Style) -> String {
                 // `#include <string>` — the trailing comment left the gap to the verbatim copy, which kept the
                 // source's indentation of the next directive (four spaces inside a namespace, measured on nlohmann
                 // json's `json_pointer.hpp`).
-                || stream.tokens[index].kind == cpp_parser::CppTokenKind::Hash)
+                || stream.tokens[index].kind == CppTokenKind::Hash)
             && (gap.newlines > 0 || wrap)
             && index > 0
             && let Some((indent, is_block_line)) = {
@@ -660,7 +653,7 @@ pub fn format(source: &str, stem: Option<&str>, style: &Style) -> String {
                         // **`= default;` / `= delete;` are continuations, not operand-aligned operators**: aligning the `=`
                         // under a `==` in the `requires` clause above it produced a line indented 38 columns (measured on
                         // a real file). Only the arithmetic and logical operators align.
-                        (stream.tokens[index].kind != cpp_parser::CppTokenKind::Assign)
+                        (stream.tokens[index].kind != CppTokenKind::Assign)
                             && style.text(StyleOption::AlignOperands) == "Align"
                             && layout::is_a_binary_operator(stream.tokens[index].kind)
                             && !roles.is_template_angle(stream.tokens[index].start)
@@ -672,7 +665,7 @@ pub fn format(source: &str, stem: Option<&str>, style: &Style) -> String {
                     // already-formatted file come back unchanged (the stability invariant I3).
                     let conditional = matches!(
                         stream.tokens[index].kind,
-                        cpp_parser::CppTokenKind::Question | cpp_parser::CppTokenKind::Colon
+                        CppTokenKind::Question | CppTokenKind::Colon
                     )
                     .then(|| source_indent(source, gap))
                     .flatten();
@@ -697,7 +690,7 @@ pub fn format(source: &str, stem: Option<&str>, style: &Style) -> String {
                         // **A directive is never a continuation of the line above**: `#include <cstdlib>` ends with
                         // a `>` that reads as a binary operator, and the `#define` after it aligned to a column of 23
                         // (measured on nlohmann json's `macro_scope.hpp`; `IndentPPDirectives: None` wants column 0).
-                        && stream.tokens[index].kind != cpp_parser::CppTokenKind::Hash
+                        && stream.tokens[index].kind != CppTokenKind::Hash
                         && a_continuing_operator(index - 1))
                     .then_some(operand_column)
                     .flatten();
@@ -706,7 +699,7 @@ pub fn format(source: &str, stem: Option<&str>, style: &Style) -> String {
                     // 5.5`s `lua_ident`), which is the assignment`s right-hand-side column — the same anchor the
                     // operand continuation uses.
                     let string_continuation = (stream.tokens[index - 1].kind
-                        == cpp_parser::CppTokenKind::StringLiteral)
+                        == CppTokenKind::StringLiteral)
                         .then_some(first_string)
                         .flatten();
                     conditional
@@ -727,10 +720,9 @@ pub fn format(source: &str, stem: Option<&str>, style: &Style) -> String {
                                 // content at 32 (the `IndentData` line's 28 plus four); inside a braced initializer it
                                 // is the statement, so a table after a struct body keeps its rows at 8.
                                 match stack_kinds.last() {
-                                    Some(
-                                        cpp_parser::CppTokenKind::LeftParen
-                                        | cpp_parser::CppTokenKind::LeftBracket,
-                                    ) => line_column,
+                                    Some(CppTokenKind::LeftParen | CppTokenKind::LeftBracket) => {
+                                        line_column
+                                    }
                                     // **A braced list indents from the line that opened it**: the table after a struct
                                     // body keeps its rows at the `} priority[] = {` line`s column plus a continuation,
                                     // where the *statement*`s first line is four columns off (measured).
@@ -763,13 +755,12 @@ pub fn format(source: &str, stem: Option<&str>, style: &Style) -> String {
                                     .filter(|column| *column != usize::MAX),
                             )
                             .map(|(indent, is_block_line)| {
-                                let closing = stream.tokens[index].kind
-                                    == cpp_parser::CppTokenKind::RightBrace;
+                                let closing = stream.tokens[index].kind == CppTokenKind::RightBrace;
                                 // **A directive is never `inside` a bracket**, though the `#include <…>` line that
                                 // precedes it leaves a `<` on the bracket stack: the extra `indent_width` put
                                 // `#define JSON_THROW(…) std::abort()` 23 columns in (measured on nlohmann json`s
                                 // `macro_scope.hpp`, where only the `#define` after an `#include` was affected).
-                                if stream.tokens[index].kind == cpp_parser::CppTokenKind::Hash {
+                                if stream.tokens[index].kind == CppTokenKind::Hash {
                                     return (indent, true);
                                 }
                                 match inside {
@@ -798,7 +789,7 @@ pub fn format(source: &str, stem: Option<&str>, style: &Style) -> String {
             // against the brace, and keeping the programmer's blank there is a whole-file difference on its own.
             if keep > 1
                 && index > 0
-                && stream.tokens[index - 1].kind == cpp_parser::CppTokenKind::LeftBrace
+                && stream.tokens[index - 1].kind == CppTokenKind::LeftBrace
                 && !style.flag(StyleOption::KeepEmptyLinesAtStartOfBlock)
             {
                 keep = 1;
@@ -810,10 +801,9 @@ pub fn format(source: &str, stem: Option<&str>, style: &Style) -> String {
                 let policy = style.text(StyleOption::EmptyLineBeforeAccessModifier);
                 let after_declarations = matches!(
                     stream.tokens[index - 1].kind,
-                    cpp_parser::CppTokenKind::Semicolon | cpp_parser::CppTokenKind::RightBrace
+                    CppTokenKind::Semicolon | CppTokenKind::RightBrace
                 );
-                let at_block_start =
-                    stream.tokens[index - 1].kind == cpp_parser::CppTokenKind::LeftBrace;
+                let at_block_start = stream.tokens[index - 1].kind == CppTokenKind::LeftBrace;
                 if !at_block_start
                     && (policy == "Always" || (policy == "LogicalBlock" && after_declarations))
                 {
@@ -822,7 +812,7 @@ pub fn format(source: &str, stem: Option<&str>, style: &Style) -> String {
             }
             // **`EmptyLineAfterAccessModifier: Never`**: nothing blank between the modifier and the next line.
             if style.text(StyleOption::EmptyLineAfterAccessModifier) == "Never"
-                && stream.tokens[index - 1].kind == cpp_parser::CppTokenKind::Colon
+                && stream.tokens[index - 1].kind == CppTokenKind::Colon
             {
                 keep = 1;
             }
@@ -861,7 +851,7 @@ pub fn format(source: &str, stem: Option<&str>, style: &Style) -> String {
                 // found from the comment's own line start.
                 let an_include_line = {
                     let line_begin = line_start(&stream, index.saturating_sub(1));
-                    stream.tokens[line_begin].kind == cpp_parser::CppTokenKind::Hash
+                    stream.tokens[line_begin].kind == CppTokenKind::Hash
                         && source
                             .get(stream.tokens[line_begin].start..comment.start)
                             .is_some_and(|text| text.contains("include"))
@@ -889,11 +879,11 @@ pub fn format(source: &str, stem: Option<&str>, style: &Style) -> String {
             let in_list = init_depths[index] > 0;
             // **A label keeps the source's column**: `no_save:` is placed by `IndentLabel` rules this pass does not
             // implement, and overriding it with the block column moved it a level out (measured on `LuaLexer.cpp`).
-            let is_a_label = stream.tokens[index].kind == cpp_parser::CppTokenKind::Identifier
+            let is_a_label = stream.tokens[index].kind == CppTokenKind::Identifier
                 && stream
                     .tokens
                     .get(index + 1)
-                    .is_some_and(|token| token.kind == cpp_parser::CppTokenKind::Colon);
+                    .is_some_and(|token| token.kind == CppTokenKind::Colon);
             if let Some(comment) = own_line_comment {
                 if in_list {
                     // The prefix keeps its breaks but not its trailing indentation, which the computed column
@@ -967,12 +957,12 @@ pub fn format(source: &str, stem: Option<&str>, style: &Style) -> String {
                     // can never have code after it on the same line.
                     let separates = !matches!(
                         stream.tokens[index].kind,
-                        cpp_parser::CppTokenKind::Semicolon
-                            | cpp_parser::CppTokenKind::Comma
-                            | cpp_parser::CppTokenKind::RightParen
-                            | cpp_parser::CppTokenKind::RightBracket
-                            | cpp_parser::CppTokenKind::RightBrace
-                    ) && comment.kind != cpp_parser::CppTokenKind::LineComment;
+                        CppTokenKind::Semicolon
+                            | CppTokenKind::Comma
+                            | CppTokenKind::RightParen
+                            | CppTokenKind::RightBracket
+                            | CppTokenKind::RightBrace
+                    ) && comment.kind != CppTokenKind::LineComment;
                     if separates {
                         out.push(' ');
                     }
@@ -982,7 +972,7 @@ pub fn format(source: &str, stem: Option<&str>, style: &Style) -> String {
             if is_block_line {
                 statement_indent = indent;
                 ctor_column = None;
-            } else if stream.tokens[index].kind == cpp_parser::CppTokenKind::Colon {
+            } else if stream.tokens[index].kind == CppTokenKind::Colon {
                 // **A constructor initializer's colon follows the parameter list's `)`**: `S(int a) : a_(a), …`. A base
                 // clause's colon (`struct X` then `: disjunction<…>`) does not, and treating it as one packed the base
                 // arguments at the colon + 2 (6) instead of under the first argument (18) — measured on nlohmann json's
@@ -990,8 +980,7 @@ pub fn format(source: &str, stem: Option<&str>, style: &Style) -> String {
                 let follows_a_parameter_list = index > 0
                     && matches!(
                         stream.tokens[index - 1].kind,
-                        cpp_parser::CppTokenKind::RightParen
-                            | cpp_parser::CppTokenKind::NoexceptKeyword
+                        CppTokenKind::RightParen | CppTokenKind::NoexceptKeyword
                     );
                 if follows_a_parameter_list {
                     ctor_column = Some(indent + 2);
@@ -1004,18 +993,18 @@ pub fn format(source: &str, stem: Option<&str>, style: &Style) -> String {
             // is the trailing kind, and that one is placed by `trailing::align` instead.
             !comment.own_line
                 && !comment.ends_line
-                && matches!(comment.kind, cpp_parser::CppTokenKind::BlockComment)
+                && matches!(comment.kind, CppTokenKind::BlockComment)
         }) {
             let before = !matches!(
                 stream.tokens[index - 1].kind,
-                cpp_parser::CppTokenKind::LeftParen | cpp_parser::CppTokenKind::LeftBracket
+                CppTokenKind::LeftParen | CppTokenKind::LeftBracket
             );
             let after = !matches!(
                 stream.tokens[index].kind,
-                cpp_parser::CppTokenKind::Semicolon
-                    | cpp_parser::CppTokenKind::RightParen
-                    | cpp_parser::CppTokenKind::RightBracket
-                    | cpp_parser::CppTokenKind::Comma
+                CppTokenKind::Semicolon
+                    | CppTokenKind::RightParen
+                    | CppTokenKind::RightBracket
+                    | CppTokenKind::Comma
             );
             let comment_text = comments::normalized(comment.text, style);
             out.push_str(&" ".repeat(usize::from(before)));
@@ -1029,7 +1018,7 @@ pub fn format(source: &str, stem: Option<&str>, style: &Style) -> String {
             // on an `#include` line, whose trailing comment clang-format leaves byte for byte.
             let an_include_line = {
                 let line_begin = line_start(&stream, index.saturating_sub(1));
-                stream.tokens[line_begin].kind == cpp_parser::CppTokenKind::Hash
+                stream.tokens[line_begin].kind == CppTokenKind::Hash
                     && gap.comments.first().is_some_and(|comment| {
                         source
                             .get(stream.tokens[line_begin].start..comment.start)
@@ -1061,9 +1050,7 @@ pub fn format(source: &str, stem: Option<&str>, style: &Style) -> String {
         if operand_column.is_none() && !stream.gaps[index].at_end && index > 0 {
             let a_statement_start = matches!(
                 stream.tokens[index - 1].kind,
-                cpp_parser::CppTokenKind::Semicolon
-                    | cpp_parser::CppTokenKind::LeftBrace
-                    | cpp_parser::CppTokenKind::RightBrace
+                CppTokenKind::Semicolon | CppTokenKind::LeftBrace | CppTokenKind::RightBrace
             );
             if a_statement_start {
                 operand_column = Some(column);
@@ -1072,17 +1059,15 @@ pub fn format(source: &str, stem: Option<&str>, style: &Style) -> String {
         if is_an_assignment(stream.tokens[index].kind) {
             awaiting_first_string = true;
         }
-        if stream.tokens[index].kind == cpp_parser::CppTokenKind::StringLiteral
-            && awaiting_first_string
-        {
+        if stream.tokens[index].kind == CppTokenKind::StringLiteral && awaiting_first_string {
             first_string = Some(column);
             awaiting_first_string = false;
         }
         if matches!(
             stream.tokens[index].kind,
-            cpp_parser::CppTokenKind::ReturnKeyword
-                | cpp_parser::CppTokenKind::ThrowKeyword
-                | cpp_parser::CppTokenKind::CoReturnKeyword
+            CppTokenKind::ReturnKeyword
+                | CppTokenKind::ThrowKeyword
+                | CppTokenKind::CoReturnKeyword
         ) {
             operand_column = Some(column + stream.tokens[index].text.chars().count() + 1);
         }
@@ -1098,9 +1083,7 @@ pub fn format(source: &str, stem: Option<&str>, style: &Style) -> String {
         }
         if matches!(
             stream.tokens[index].kind,
-            cpp_parser::CppTokenKind::Semicolon
-                | cpp_parser::CppTokenKind::LeftBrace
-                | cpp_parser::CppTokenKind::RightBrace
+            CppTokenKind::Semicolon | CppTokenKind::LeftBrace | CppTokenKind::RightBrace
         ) {
             operand_operator = None;
             operand_column = None;
@@ -1112,7 +1095,7 @@ pub fn format(source: &str, stem: Option<&str>, style: &Style) -> String {
         // after — with its column filled in by the next token, if that token is on the same line.
         if matches!(
             stream.tokens[index].kind,
-            cpp_parser::CppTokenKind::RightParen | cpp_parser::CppTokenKind::RightBracket
+            CppTokenKind::RightParen | CppTokenKind::RightBracket
         ) {
             stack.pop();
             stack_kinds.pop();
@@ -1121,7 +1104,7 @@ pub fn format(source: &str, stem: Option<&str>, style: &Style) -> String {
         // **A braced initializer is a bracket for the layout too** (`AlignAfterOpenBracket`): its elements align after
         // the `{` when one was written on that line, and fall back to a continuation indent when the `{` ended the
         // line. Only an *initializer* brace is pushed — a block`s brace is placed by the block rules.
-        if stream.tokens[index].kind == cpp_parser::CppTokenKind::RightBrace
+        if stream.tokens[index].kind == CppTokenKind::RightBrace
             && init_braces.pop().unwrap_or(false)
         {
             stack.pop();
@@ -1129,25 +1112,24 @@ pub fn format(source: &str, stem: Option<&str>, style: &Style) -> String {
             bracket_lines.pop();
         }
         // The template closer pops its own stack, so a line after the list is not pulled to its column.
-        if template_angles[index] && stream.tokens[index].kind == cpp_parser::CppTokenKind::Greater
-        {
+        if template_angles[index] && stream.tokens[index].kind == CppTokenKind::Greater {
             angles.pop();
             angle_anchors.pop();
         }
-        if stream.tokens[index].kind == cpp_parser::CppTokenKind::RightBrace
+        if stream.tokens[index].kind == CppTokenKind::RightBrace
             && enums.last().is_some_and(|(depth, _)| *depth == brace_depth)
         {
             enums.pop();
         }
         match stream.tokens[index].kind {
-            cpp_parser::CppTokenKind::LeftBrace => {
+            CppTokenKind::LeftBrace => {
                 brace_depth += 1;
                 if line_was_bracket_placed && !stack.is_empty() {
                     bracket_body = Some((brace_depth, line_column));
                 }
                 line_was_bracket_placed = false;
             }
-            cpp_parser::CppTokenKind::RightBrace => {
+            CppTokenKind::RightBrace => {
                 if let Some((depth, _)) = bracket_body
                     && depth >= brace_depth
                 {
@@ -1162,7 +1144,7 @@ pub fn format(source: &str, stem: Option<&str>, style: &Style) -> String {
             && *top == usize::MAX
             && !matches!(
                 stream.tokens[index].kind,
-                cpp_parser::CppTokenKind::LeftParen | cpp_parser::CppTokenKind::LeftBracket
+                CppTokenKind::LeftParen | CppTokenKind::LeftBracket
             )
         {
             *top = column;
@@ -1181,7 +1163,7 @@ pub fn format(source: &str, stem: Option<&str>, style: &Style) -> String {
         column = columns.advance(column, text);
         // **A flat initializer list becomes a table** when it does not fit: the rows, their widths and the padding
         // before each cell are computed here, where the column after the `{` is known.
-        if stream.tokens[index].kind == cpp_parser::CppTokenKind::LeftBrace
+        if stream.tokens[index].kind == CppTokenKind::LeftBrace
             && let Some(close) = pairs[index]
             // **A braced list that is an argument of a call is wrapped by the argument rules, not laid out as a
             // table**: `frames.push_back(frame{nullptr, nullptr, slot, elements.size(), ordered_state(…)})` is a plain
@@ -1301,26 +1283,26 @@ pub fn format(source: &str, stem: Option<&str>, style: &Style) -> String {
         }
         if matches!(
             stream.tokens[index].kind,
-            cpp_parser::CppTokenKind::LeftParen | cpp_parser::CppTokenKind::LeftBracket
+            CppTokenKind::LeftParen | CppTokenKind::LeftBracket
         ) {
             // `usize::MAX` = "the token after this bracket has not been written yet".
             stack.push(usize::MAX);
             stack_kinds.push(stream.tokens[index].kind);
             bracket_lines.push(line_column);
         }
-        if stream.tokens[index].kind == cpp_parser::CppTokenKind::LeftBrace {
+        if stream.tokens[index].kind == CppTokenKind::LeftBrace {
             let an_initializer = roles.init_brace.contains(&stream.tokens[index].start)
                 && !roles.brace_kind.contains_key(&stream.tokens[index].start);
             init_braces.push(an_initializer);
             if an_initializer {
                 stack.push(usize::MAX);
-                stack_kinds.push(cpp_parser::CppTokenKind::LeftBrace);
+                stack_kinds.push(CppTokenKind::LeftBrace);
                 bracket_lines.push(line_column);
             }
         }
         // The template opener pushes its own "column not yet known" marker, so a continuation line inside the list
         // can align after the `<` (the parentheses`s stack would otherwise be the only one consulted).
-        if template_angles[index] && stream.tokens[index].kind == cpp_parser::CppTokenKind::Less {
+        if template_angles[index] && stream.tokens[index].kind == CppTokenKind::Less {
             angles.push(usize::MAX);
             // **The line this `<` was written on**: a list whose `<` ends its line indents from that line.
             angle_anchors.push(line_column);
@@ -1334,16 +1316,14 @@ pub fn format(source: &str, stem: Option<&str>, style: &Style) -> String {
         // came out at 2 instead of 0).
         if matches!(
             stream.tokens[index].kind,
-            cpp_parser::CppTokenKind::LeftBrace | cpp_parser::CppTokenKind::Semicolon
+            CppTokenKind::LeftBrace | CppTokenKind::Semicolon
         ) {
             in_ctor_init = false;
             ctor_column = None;
         }
 
         // A `#` that starts a line opens a directive; the first newline after it closes the directive.
-        if stream.tokens[index].kind == cpp_parser::CppTokenKind::Hash
-            && (index == 0 || gap.newlines > 0)
-        {
+        if stream.tokens[index].kind == CppTokenKind::Hash && (index == 0 || gap.newlines > 0) {
             in_directive = true;
         }
         if in_directive
@@ -1365,7 +1345,7 @@ pub fn format(source: &str, stem: Option<&str>, style: &Style) -> String {
             .last()
             .filter(|comment| !comment.own_line && comment.ends_line);
         let last_line_begin = line_start(&stream, stream.tokens.len().saturating_sub(1));
-        let an_include_line = stream.tokens[last_line_begin].kind == cpp_parser::CppTokenKind::Hash
+        let an_include_line = stream.tokens[last_line_begin].kind == CppTokenKind::Hash
             && last_comment.is_some_and(|comment| {
                 source
                     .get(stream.tokens[last_line_begin].start..comment.start)
@@ -1460,19 +1440,16 @@ fn planned_indent(
     let first = stream.tokens[index].kind;
     // **A preprocessor directive starts at column 0** (`IndentPPDirectives: None`, which is clang-format`s
     // default): `#if` inside a function body belongs against the margin, and the source`s own column is not kept.
-    if first == cpp_parser::CppTokenKind::Hash {
+    if first == CppTokenKind::Hash {
         return Some((0, true));
     }
-    let is_a_brace = matches!(
-        first,
-        cpp_parser::CppTokenKind::LeftBrace | cpp_parser::CppTokenKind::RightBrace
-    );
+    let is_a_brace = matches!(first, CppTokenKind::LeftBrace | CppTokenKind::RightBrace);
     if in_ctor_init && !is_a_brace {
         return Some((ctor_column.unwrap_or(statement_indent), false));
     }
     // **Inside a braced initializer the block rules do not apply**: the element is a continuation, indented by
     // `ContinuationIndentWidth` from the declaration (measured: clang-format writes 8 for a table declared at 0).
-    if in_initializer && first != cpp_parser::CppTokenKind::RightBrace {
+    if in_initializer && first != CppTokenKind::RightBrace {
         // **The anchor is the line that opened the list**, carried by the bracket stack: a struct body`s members
         // leave `statement_indent` at their level (4), while the table that follows belongs at the opening line`s
         // column plus the continuation width (measured on LuaDefine.h: clang-format writes those rows at 8).
@@ -1488,15 +1465,11 @@ fn planned_indent(
     // `std::cout` split over two lines: 8 in a function body, 12 inside a loop at 4).
     // **A statement may start with a unary operator**: `*q = a + b;` after `int *q = p;` is a new statement,
     // not a continuation of the line above — the previous token is a `;`, and the block rules own the column.
-    if matches!(
-        first,
-        cpp_parser::CppTokenKind::Star | cpp_parser::CppTokenKind::Ampersand
-    ) && index > 0
+    if matches!(first, CppTokenKind::Star | CppTokenKind::Ampersand)
+        && index > 0
         && matches!(
             stream.tokens[index - 1].kind,
-            cpp_parser::CppTokenKind::Semicolon
-                | cpp_parser::CppTokenKind::LeftBrace
-                | cpp_parser::CppTokenKind::RightBrace
+            CppTokenKind::Semicolon | CppTokenKind::LeftBrace | CppTokenKind::RightBrace
         )
         && let Some(indent) = blocks[index - 1]
     {
@@ -1504,7 +1477,7 @@ fn planned_indent(
     }
     if matches!(
         stream.tokens[index].kind,
-        cpp_parser::CppTokenKind::LeftShift | cpp_parser::CppTokenKind::RightShift
+        CppTokenKind::LeftShift | CppTokenKind::RightShift
     ) {
         let base = blocks[index].unwrap_or(statement_indent);
         return Some((
@@ -1519,13 +1492,13 @@ fn planned_indent(
         && stream.gaps[index].newlines > 0
         // **A `{` is the brace rules` business**, not the declaration`s: `static const struct` then `{` sits at the
         // block`s column.
-        && stream.tokens[index].kind != cpp_parser::CppTokenKind::LeftBrace
+        && stream.tokens[index].kind != CppTokenKind::LeftBrace
         && matches!(
             stream.tokens[index - 1].kind,
-            cpp_parser::CppTokenKind::ClassKeyword
-                | cpp_parser::CppTokenKind::StructKeyword
-                | cpp_parser::CppTokenKind::UnionKeyword
-                | cpp_parser::CppTokenKind::EnumKeyword
+            CppTokenKind::ClassKeyword
+                | CppTokenKind::StructKeyword
+                | CppTokenKind::UnionKeyword
+                | CppTokenKind::EnumKeyword
         )
     {
         return Some((
@@ -1545,7 +1518,7 @@ fn planned_indent(
     if let Some(column) = enum_column
         && blocks[index].is_some()
         // The `}` that closes the body goes back to the declaration's own column, not the items'.
-        && stream.tokens[index].kind != cpp_parser::CppTokenKind::RightBrace
+        && stream.tokens[index].kind != CppTokenKind::RightBrace
         // **An enumerator's value on the next line is a continuation, not the next item**: `syntax_error =` then
         // `101,` belongs one `ContinuationIndentWidth` in (measured on nlohmann json's `exceptions.hpp`).
         && !(index > 0 && is_an_assignment(stream.tokens[index - 1].kind))
@@ -1571,7 +1544,7 @@ fn planned_indent(
     if index > 0
         && matches!(
             stream.tokens[index - 1].kind,
-            cpp_parser::CppTokenKind::Greater | cpp_parser::CppTokenKind::RightShift
+            CppTokenKind::Greater | CppTokenKind::RightShift
         )
         && stream.gaps[index].newlines > 0
         && !line_starts_with_template(stream, index - 1)
@@ -1589,18 +1562,18 @@ fn planned_indent(
         // in (`std::vector<std::pair<…>>` then `name_styles = …` at 4, measured). The `(` before any `=` is the
         // difference.
         let mut declarator_with_parameters = false;
-        if stream.tokens[index].kind == cpp_parser::CppTokenKind::Identifier {
+        if stream.tokens[index].kind == CppTokenKind::Identifier {
             for token in &stream.tokens[index..] {
                 match token.kind {
-                    cpp_parser::CppTokenKind::LeftParen => {
+                    CppTokenKind::LeftParen => {
                         declarator_with_parameters = true;
                         break;
                     }
-                    cpp_parser::CppTokenKind::Assign
-                    | cpp_parser::CppTokenKind::Semicolon
-                    | cpp_parser::CppTokenKind::LeftBrace
-                    | cpp_parser::CppTokenKind::RightBrace
-                    | cpp_parser::CppTokenKind::Comma => break,
+                    CppTokenKind::Assign
+                    | CppTokenKind::Semicolon
+                    | CppTokenKind::LeftBrace
+                    | CppTokenKind::RightBrace
+                    | CppTokenKind::Comma => break,
                     _ => {}
                 }
             }
@@ -1631,7 +1604,7 @@ fn planned_indent(
     if stack.is_empty() && !layout::starts_a_continuation(stream, index) {
         return None;
     }
-    if first == cpp_parser::CppTokenKind::Comma
+    if first == CppTokenKind::Comma
         && let Some(column) = ctor_column
     {
         return Some((column, false));
@@ -1653,28 +1626,28 @@ fn line_starts_with_template(stream: &tokens::Stream<'_>, index: usize) -> bool 
         let previous_start = line_start(stream, previous_end);
         let first = stream.tokens[previous_start].kind;
         let last = stream.tokens[previous_end].kind;
-        if first == cpp_parser::CppTokenKind::Hash
+        if first == CppTokenKind::Hash
             || matches!(
                 first,
-                cpp_parser::CppTokenKind::LineComment
-                    | cpp_parser::CppTokenKind::BlockComment
-                    | cpp_parser::CppTokenKind::DocText
-                    | cpp_parser::CppTokenKind::DocCommandName
-                    | cpp_parser::CppTokenKind::DocTrivia
+                CppTokenKind::LineComment
+                    | CppTokenKind::BlockComment
+                    | CppTokenKind::DocText
+                    | CppTokenKind::DocCommandName
+                    | CppTokenKind::DocTrivia
             )
             || matches!(
                 last,
-                cpp_parser::CppTokenKind::Semicolon
-                    | cpp_parser::CppTokenKind::LeftBrace
-                    | cpp_parser::CppTokenKind::RightBrace
-                    | cpp_parser::CppTokenKind::Colon
+                CppTokenKind::Semicolon
+                    | CppTokenKind::LeftBrace
+                    | CppTokenKind::RightBrace
+                    | CppTokenKind::Colon
             )
         {
             break;
         }
         start = previous_start;
     }
-    stream.tokens[start].kind == cpp_parser::CppTokenKind::TemplateKeyword
+    stream.tokens[start].kind == CppTokenKind::TemplateKeyword
 }
 
 /// **The column of the `case`/`default` label a braced body belongs to**, when `index` is that body`s `{`.
@@ -1690,8 +1663,8 @@ fn case_label_indent(
     // block layout's level (one in), and returning the label's column for it put `case 1: g();` at the label's own
     // indent when the statement was moved to its own line (measured on the case-label fixture).
     if index == 0
-        || stream.tokens[index].kind != cpp_parser::CppTokenKind::LeftBrace
-        || stream.tokens[index - 1].kind != cpp_parser::CppTokenKind::Colon
+        || stream.tokens[index].kind != CppTokenKind::LeftBrace
+        || stream.tokens[index - 1].kind != CppTokenKind::Colon
     {
         return None;
     }
@@ -1699,14 +1672,14 @@ fn case_label_indent(
     while earlier > 0 {
         earlier -= 1;
         match stream.tokens[earlier].kind {
-            cpp_parser::CppTokenKind::CaseKeyword | cpp_parser::CppTokenKind::DefaultKeyword => {
+            CppTokenKind::CaseKeyword | CppTokenKind::DefaultKeyword => {
                 return blocks[earlier];
             }
-            cpp_parser::CppTokenKind::Semicolon
-            | cpp_parser::CppTokenKind::LeftBrace
-            | cpp_parser::CppTokenKind::RightBrace => return None,
+            CppTokenKind::Semicolon | CppTokenKind::LeftBrace | CppTokenKind::RightBrace => {
+                return None;
+            }
             // **The label`s own `:` is on the way**: `case X:` then `{` — the walk continues through it.
-            cpp_parser::CppTokenKind::Colon => {}
+            CppTokenKind::Colon => {}
             _ => {}
         }
     }
@@ -1724,13 +1697,13 @@ fn previous_line_is_a_directive(stream: &tokens::Stream<'_>, index: usize) -> bo
         return false;
     }
     let previous = line_start(stream, line - 1);
-    stream.tokens[previous].kind == cpp_parser::CppTokenKind::Hash
+    stream.tokens[previous].kind == CppTokenKind::Hash
 }
 
 /// **Does the line that ends at `index` start with a `#`?** — an include's `>` is not a template continuation.
 fn the_line_starts_with_a_directive(stream: &tokens::Stream<'_>, index: usize) -> bool {
     let start = line_start(stream, index);
-    stream.tokens[start].kind == cpp_parser::CppTokenKind::Hash
+    stream.tokens[start].kind == CppTokenKind::Hash
 }
 
 /// The index of the first token of the line that holds `index`.
@@ -1744,20 +1717,20 @@ fn line_start(stream: &tokens::Stream<'_>, index: usize) -> usize {
 
 /// **An assignment operator** — the break-after context of `PenaltyBreakAssignment`, whose continuation is a
 /// `ContinuationIndentWidth` indent rather than an operand alignment.
-fn is_an_assignment(kind: cpp_parser::CppTokenKind) -> bool {
+fn is_an_assignment(kind: CppTokenKind) -> bool {
     matches!(
         kind,
-        cpp_parser::CppTokenKind::Assign
-            | cpp_parser::CppTokenKind::PlusAssign
-            | cpp_parser::CppTokenKind::MinusAssign
-            | cpp_parser::CppTokenKind::StarAssign
-            | cpp_parser::CppTokenKind::SlashAssign
-            | cpp_parser::CppTokenKind::PercentAssign
-            | cpp_parser::CppTokenKind::AmpersandAssign
-            | cpp_parser::CppTokenKind::PipeAssign
-            | cpp_parser::CppTokenKind::CaretAssign
-            | cpp_parser::CppTokenKind::LeftShiftAssign
-            | cpp_parser::CppTokenKind::RightShiftAssign
+        CppTokenKind::Assign
+            | CppTokenKind::PlusAssign
+            | CppTokenKind::MinusAssign
+            | CppTokenKind::StarAssign
+            | CppTokenKind::SlashAssign
+            | CppTokenKind::PercentAssign
+            | CppTokenKind::AmpersandAssign
+            | CppTokenKind::PipeAssign
+            | CppTokenKind::CaretAssign
+            | CppTokenKind::LeftShiftAssign
+            | CppTokenKind::RightShiftAssign
     )
 }
 

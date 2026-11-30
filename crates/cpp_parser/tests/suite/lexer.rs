@@ -5,6 +5,11 @@
 //! does not merely produce one wrong token — it re-lexes the tail of the raw string as C++, which
 //! corrupts everything downstream. So each case asserts the exact token text, not just the kind.
 
+use cpp_parser::CppParser;
+use cpp_parser::ParserConfig;
+use cpp_parser::SourceRange;
+use cpp_parser::features;
+use cpp_parser::is_trivia;
 use cpp_parser::{CppLanguageLevel, CppLexer, CppTokenKind, LexerConfig};
 
 /// `(kind, text)` for every token, trivia included. Keeping trivia in makes the expectations
@@ -581,12 +586,12 @@ fn a_fixed_width_float_suffix_is_part_of_the_literal() {
         ("1.0bf16", "bf16"),
         ("1.0BF16", "BF16"),
     ] {
-        let tree = cpp_parser::CppParser::parse(text, cpp_parser::ParserConfig::default());
+        let tree = CppParser::parse(text, ParserConfig::default());
         let root = tree.get_red_root();
         let tokens: Vec<_> = root
             .descendants_with_tokens()
             .filter_map(|element| element.into_token())
-            .filter(|token| !cpp_parser::is_trivia(CppTokenKind::from(token.kind())))
+            .filter(|token| !is_trivia(CppTokenKind::from(token.kind())))
             .collect();
         assert_eq!(
             tokens.len(),
@@ -607,7 +612,7 @@ fn a_fixed_width_float_suffix_is_part_of_the_literal() {
 fn a_float16_constant_parses_as_a_return_statement() {
     let text =
         "struct limits { static constexpr _Float16 min() noexcept { return 6.1e-05F16; } };\n";
-    let tree = cpp_parser::CppParser::parse(text, cpp_parser::ParserConfig::default());
+    let tree = CppParser::parse(text, ParserConfig::default());
     let errors = tree.get_errors();
 
     assert!(errors.is_empty(), "{errors:?}");
@@ -620,11 +625,10 @@ fn a_float16_constant_parses_as_a_return_statement() {
 /// The keyword table is one table for both languages, so the gate is the language: `LexerConfig::with_language`.
 #[test]
 fn a_word_cpp_reserves_is_a_name_in_c() {
-    fn source_of(text: &str, range: cpp_parser::SourceRange) -> &str {
+    fn source_of(text: &str, range: SourceRange) -> &str {
         &text[range.start_offset..range.end_offset()]
     }
-    let c = cpp_parser::features::LanguageConfig::new()
-        .with_standard(cpp_parser::features::Standard::C11);
+    let c = features::LanguageConfig::new().with_standard(features::Standard::C11);
     let words = [
         "new", "delete", "compl", "this", "operator", "template", "class",
     ];

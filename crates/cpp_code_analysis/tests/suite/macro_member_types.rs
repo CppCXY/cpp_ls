@@ -12,6 +12,7 @@
 //!   expansion is a `(`, and what contains it is the whole `->p`, which is the *member*'s type rather than the
 //!   object's.
 
+use cpp_code_analysis::ExpressionType;
 use cpp_code_analysis::file::coordinates::FileOffset;
 use cpp_code_analysis::{
     CompilerConfig, Known, MemoryFiles, OpenDocuments, Session, SessionFiles, WatchFilter,
@@ -52,10 +53,7 @@ fn session_with(source: &str) -> Session<MemoryFiles> {
 
 /// The type `type_at` answers for the innermost expression at the **last** byte of `needle` — the step's own result,
 /// rather than the first thing at its first byte.
-fn the_type_at_the_end_of(
-    session: &Session<MemoryFiles>,
-    needle: &str,
-) -> Known<cpp_code_analysis::ExpressionType> {
+fn the_type_at_the_end_of(session: &Session<MemoryFiles>, needle: &str) -> Known<ExpressionType> {
     let view = session.view("/p/a.c").expect("the file has a rendering");
     let at = SOURCE
         .rfind(needle)

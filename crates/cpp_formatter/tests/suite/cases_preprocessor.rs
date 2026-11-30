@@ -5,6 +5,7 @@
 //! oracle's answer rather than whatever this implementation happened to print.
 
 use cpp_formatter::config::Style;
+use cpp_formatter::format_file;
 
 /// Format `input` with this project's style and compare against the oracle's answer, then re-format the answer.
 ///
@@ -13,7 +14,7 @@ use cpp_formatter::config::Style;
 fn check(input: &str, expected: &str) {
     let style = style();
     let path = std::path::Path::new("snippet.cpp");
-    let actual = cpp_formatter::format_file(path, input, &style);
+    let actual = format_file(path, input, &style);
     // The trailing newline is the *source's* (the formatter preserves its absence), so the cases compare the
     // content and leave the file's final byte to `trim_end_matches` on both sides.
     let actual = actual.trim_end_matches('\n');
@@ -22,7 +23,7 @@ fn check(input: &str, expected: &str) {
         actual, expected,
         "formatting drifted\ninput:\n{input}\nexpected:\n{expected}\nactual:\n{actual}"
     );
-    let again = cpp_formatter::format_file(path, expected, &style);
+    let again = format_file(path, expected, &style);
     assert_eq!(again, expected, "the expected text is not a fixed point");
 }
 
@@ -105,9 +106,9 @@ fn preprocessor_07_define_alignment() {
     let input = "#define BOOL_OPTION(op) \\\n  if (auto n = root.GetValue(#op); n.IsBool()) \\\n  { \\\n    op = n.AsBool(); \\\n  }\n";
     let expected = "#define BOOL_OPTION(op)                                                        \\\n  if (auto n = root.GetValue(#op); n.IsBool())                                 \\\n  {                                                                            \\\n    op = n.AsBool();                                                           \\\n  }\n";
     let path = std::path::Path::new("snippet.cpp");
-    let actual = cpp_formatter::format_file(path, input, &styled);
+    let actual = format_file(path, input, &styled);
     assert_eq!(actual, expected, "the backslashes end at column 80");
-    let again = cpp_formatter::format_file(path, expected, &styled);
+    let again = format_file(path, expected, &styled);
     assert_eq!(again, expected, "the expected text is not a fixed point");
 }
 
@@ -153,7 +154,7 @@ fn preprocessor_11_a_directive_after_a_trailing_comment() {
     let llvm = Style::preset("LLVM").expect("LLVM is a preset");
     let path = std::path::Path::new("snippet.cpp");
     let input = "int x; // note\n#include <iosfwd>\n#include <string>\n";
-    assert_eq!(cpp_formatter::format_file(path, input, &llvm), input);
+    assert_eq!(format_file(path, input, &llvm), input);
 }
 
 /// **A comment that cannot fit even on a line of its own does not split the trailing-comment run**: the 90-column
@@ -171,7 +172,7 @@ fn preprocessor_12_an_unsplittable_comment_keeps_the_run() {
     );
     let long: String = std::iter::repeat_n('x', 90).collect();
     let input = format!("{input}{long}\n#include <utility>     // move\n");
-    assert_eq!(cpp_formatter::format_file(path, &input, &llvm), input);
+    assert_eq!(format_file(path, &input, &llvm), input);
 }
 
 /// **An `#include` line keeps its trailing comment byte for byte**, while a `#define` line's and a statement's comment
@@ -183,9 +184,9 @@ fn preprocessor_13_an_include_comment_keeps_its_bytes() {
     let llvm = Style::preset("LLVM").expect("LLVM is a preset");
     let path = std::path::Path::new("snippet.cpp");
     let input = "#define X      // no space\n#include <bit> //byteswap\nint y;         // also\n";
-    assert_eq!(cpp_formatter::format_file(path, input, &llvm), input);
+    assert_eq!(format_file(path, input, &llvm), input);
     // The same file with the comments unnormalised formats to that same text — the rule is about `#include`, not about
     // keeping the source — and the trailing comments are aligned by the post-pass (`int y;` joins the `#define` column).
     let ragged = "#define X //no space\n#include <bit> //byteswap\nint y; //also\n";
-    assert_eq!(cpp_formatter::format_file(path, ragged, &llvm), input);
+    assert_eq!(format_file(path, ragged, &llvm), input);
 }

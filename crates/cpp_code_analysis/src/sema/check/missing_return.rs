@@ -32,9 +32,25 @@
 //!
 //! A function's body is in the file being checked, so this is a question about one file by construction.
 
+use super::function_definitions;
+use super::name_declared_by;
+use super::name_token_of;
+use super::return_type_written_by;
 use crate::DeclKind;
 use crate::Known;
 use crate::sema;
+use cpp_parser::CppCompoundStat;
+use cpp_parser::CppDeclaration;
+use cpp_parser::CppDeclarator;
+use cpp_parser::CppExpr;
+use cpp_parser::CppParenExpr;
+use cpp_parser::CppSwitchStat;
+use cpp_parser::CppSyntaxNode;
+use cpp_parser::CppTokenKind;
+use cpp_parser::CppTryStat;
+use cpp_parser::SourceRange;
+use cpp_parser::source_range;
+use cpp_parser::subtree_text_spaced;
 use cpp_parser::{CppAstNode, CppStat};
 
 use super::{Check, CheckContext, DiagnosticCode};
@@ -47,10 +63,8 @@ use super::{Check, CheckContext, DiagnosticCode};
 ///
 /// A `None` here is not a lost finding: the caller keeps the whole definition as the range, which is worse to read
 /// than a name and far better than nothing.
-fn range_of_the_name(function: &cpp_parser::CppSyntaxNode) -> Option<cpp_parser::SourceRange> {
-    Some(cpp_parser::source_range(
-        super::name_token_of(function)?.text_range(),
-    ))
+fn range_of_the_name(function: &CppSyntaxNode) -> Option<SourceRange> {
+    Some(source_range(name_token_of(function)?.text_range()))
 }
 
 /// **`missing-return`** — see the module documentation.
@@ -84,7 +98,7 @@ enum Promise {
 /// it as "not void" and reported *"this function is declared to return `l_noret` and its body has no `return`"* on a
 /// function whose whole purpose is not to return. A name the reading cannot resolve is not evidence of a value, and a
 /// rule that has to be sure does not speak.
-fn the_promise_of(context: &CheckContext<'_>, declaration: &cpp_parser::CppDeclaration) -> Promise {
+fn the_promise_of(context: &CheckContext<'_>, declaration: &CppDeclaration) -> Promise {
     use cpp_parser::CppAstNode;
     // **A trailing return type is the type that was promised.** `auto f() -> int` is not a deduced return type: the
     // `auto` is a placeholder the arrow fills in, and the specifier sequence holds only `auto` — so
@@ -99,7 +113,7 @@ fn the_promise_of(context: &CheckContext<'_>, declaration: &cpp_parser::CppDecla
         .and_then(|init| init.get_declarator())
         .and_then(|declarator| declarator.get_trailing_return_type())
     {
-        let written = cpp_parser::subtree_text_spaced(trailing.syntax());
+        let written = subtree_text_spaced(trailing.syntax());
         let written = written.trim();
         return match written {
             // The arrow can name a placeholder too, and then nothing is promised this rule can read.
@@ -119,7 +133,7 @@ fn the_promise_of(context: &CheckContext<'_>, declaration: &cpp_parser::CppDecla
     // `*` is: `void *p` writes the `void` keyword too, and the keyword alone cannot tell the two apart.
     let pointer_or_reference = declaration
         .get_init_declarator()
-        .and_then(|declarator| declarator.child::<cpp_parser::CppDeclarator>())
+        .and_then(|declarator| declarator.child::<CppDeclarator>())
         .is_some_and(|declarator| declarator.is_a_pointer() || declarator.is_a_reference());
     if pointer_or_reference {
         return Promise::AValue;
@@ -180,8 +194,8 @@ impl Check for MissingReturn {
     fn check(context: &mut CheckContext<'_>) {
         // **This file's own functions**, typed - see `CheckContext::own_syntax_nodes`, which prunes the inlined
         // headers a rendering splices in. Collected before the loop because a finding needs `&mut context`.
-        for function in super::function_definitions(context) {
-            let Some(declaration) = cpp_parser::CppDeclaration::cast(function.clone()) else {
+        for function in function_definitions(context) {
+            let Some(declaration) = CppDeclaration::cast(function.clone()) else {
                 continue;
             };
             let Some(body) = declaration.get_body() else {
@@ -243,11 +257,11 @@ impl Check for MissingReturn {
             // helper the message already uses. A function the helper cannot name keeps the whole range rather than
             // losing the finding: a squiggle that is too wide is a worse answer than none, but a finding that
             // disappears because this layer could not locate one word is worse than both.
-            let name = super::name_declared_by(&function).unwrap_or_default();
-            let at = range_of_the_name(&function)
-                .unwrap_or_else(|| cpp_parser::source_range(function.text_range()));
+            let name = name_declared_by(&function).unwrap_or_default();
+            let at =
+                range_of_the_name(&function).unwrap_or_else(|| source_range(function.text_range()));
             // The sentence names the type as the reader wrote it, which is the one place a spelling is wanted.
-            let declared = super::return_type_written_by(&function).unwrap_or_default();
+            let declared = return_type_written_by(&function).unwrap_or_default();
 
             context.add(
                 DiagnosticCode::MissingReturn,
@@ -314,18 +328,18 @@ impl Flow {
 ///
 /// Asked of the whole body rather than of a loop, because both are properties of the body: a `goto` anywhere in it can
 /// leave any loop in it, and a coroutine keyword anywhere in it makes the whole body a coroutine.
-fn token_facts(body: &cpp_parser::CppCompoundStat) -> (bool, bool) {
+fn token_facts(body: &CppCompoundStat) -> (bool, bool) {
     let mut is_a_coroutine = false;
     let mut has_a_goto = false;
     for element in body.syntax().descendants_with_tokens() {
         let Some(token) = element.into_token() else {
             continue;
         };
-        match cpp_parser::CppTokenKind::from(token.kind()) {
-            cpp_parser::CppTokenKind::CoAwaitKeyword
-            | cpp_parser::CppTokenKind::CoYieldKeyword
-            | cpp_parser::CppTokenKind::CoReturnKeyword => is_a_coroutine = true,
-            cpp_parser::CppTokenKind::GotoKeyword => has_a_goto = true,
+        match CppTokenKind::from(token.kind()) {
+            CppTokenKind::CoAwaitKeyword
+            | CppTokenKind::CoYieldKeyword
+            | CppTokenKind::CoReturnKeyword => is_a_coroutine = true,
+            CppTokenKind::GotoKeyword => has_a_goto = true,
             _ => {}
         }
         if is_a_coroutine && has_a_goto {
@@ -336,7 +350,7 @@ fn token_facts(body: &cpp_parser::CppCompoundStat) -> (bool, bool) {
 }
 
 /// **Can any path reach the end of this body?** — the rule's whole control-flow question, asked once.
-fn the_body_falls_off_its_end(body: &cpp_parser::CppCompoundStat, has_a_goto: bool) -> bool {
+fn the_body_falls_off_its_end(body: &CppCompoundStat, has_a_goto: bool) -> bool {
     sequence(body.get_stats(), has_a_goto).reaches
 }
 
@@ -423,8 +437,8 @@ fn flow_of(statement: &CppStat, has_a_goto: bool) -> Flow {
 /// Measured: `corpus/clean/exceptions.cpp` writes three bodies that are one `try` each, with a `return` in the block
 /// and in every handler — every path out of them returns — and the walk reported "its body has no `return`" once the
 /// rule could see their trailing return type. That is why the trailing type and this are one change.
-fn try_flow(try_: &cpp_parser::CppTryStat, has_a_goto: bool) -> Flow {
-    let body_of = |body: Option<cpp_parser::CppCompoundStat>| {
+fn try_flow(try_: &CppTryStat, has_a_goto: bool) -> Flow {
+    let body_of = |body: Option<CppCompoundStat>| {
         body.map_or(Flow::FALLS_THROUGH, |body| {
             flow_of(&CppStat::CompoundStat(body), has_a_goto)
         })
@@ -461,7 +475,7 @@ fn endless_loop(body: Flow, endless: bool, has_a_goto: bool) -> Flow {
 ///
 /// Measured on `EmmyLuaCodeStyle`'s `LuaParser::BlockFollow`: four `return`s, a `default`, and the rule called the body
 /// one that "has no `return`".
-fn switch_flow(switch: &cpp_parser::CppSwitchStat, has_a_goto: bool) -> Flow {
+fn switch_flow(switch: &CppSwitchStat, has_a_goto: bool) -> Flow {
     // **The switch's own children are its body**: the condition, then the labels and statements interleaved
     // (`ParenExpr, CaseStat, ReturnStat, CaseStat, ReturnStat, DefaultStat, ReturnStat`) — this grammar does not put
     // them in a compound block, and looking for one made the whole analysis unreachable.
@@ -516,10 +530,10 @@ fn sequence(statements: impl IntoIterator<Item = CppStat>, has_a_goto: bool) -> 
 
 /// **Is the condition a literal whose truth is known?** — `true`/`false`, and the integer spellings C writes them with. `None`
 /// when the condition says nothing (`x`, `i < n`), which is the answer that keeps the caller conservative.
-fn condition_is_true(condition: Option<cpp_parser::CppParenExpr>) -> Option<bool> {
+fn condition_is_true(condition: Option<CppParenExpr>) -> Option<bool> {
     let condition = condition?;
     let expression = condition.get_expr()?;
-    let cpp_parser::CppExpr::LiteralExpr(literal) = expression else {
+    let CppExpr::LiteralExpr(literal) = expression else {
         return None;
     };
     match literal.get_literal_text()?.trim() {

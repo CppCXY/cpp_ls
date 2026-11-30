@@ -9,7 +9,11 @@
 //!   difference that only shows up in a file that defines the same macro twice, which is exactly the
 //!   kind of file a test has to construct on purpose.
 
+use cpp_code_analysis::Expansion;
+use cpp_code_analysis::macros;
+use cpp_code_analysis::token;
 use cpp_code_analysis::{FileAnalysis, FileTokens, Origin};
+use cpp_parser::CppSyntaxKind;
 use cpp_parser::{CppParser, ParserConfig, SourceRange};
 
 /// Analyse a source string.
@@ -24,7 +28,7 @@ fn analyse(source: &str) -> FileAnalysis {
 }
 
 /// The significant spelling of an expansion, separators rendered.
-fn rendered(expansion: &cpp_code_analysis::Expansion) -> String {
+fn rendered(expansion: &Expansion) -> String {
     let mut out = String::new();
     for token in &expansion.tokens {
         if token.space_before && !out.is_empty() {
@@ -36,11 +40,11 @@ fn rendered(expansion: &cpp_code_analysis::Expansion) -> String {
 }
 
 /// The significant tokens only, joined.
-fn joined(expansion: &cpp_code_analysis::Expansion) -> String {
+fn joined(expansion: &Expansion) -> String {
     expansion
         .tokens
         .iter()
-        .filter(|token| !cpp_code_analysis::token::is_trivia(token.kind()))
+        .filter(|token| !token::is_trivia(token.kind()))
         .map(|token| token.text())
         .collect()
 }
@@ -242,7 +246,7 @@ fn an_expanded_token_keeps_its_origin_through_the_file_api() {
 
     // Navigation reaches the macro's *name*, so that a second jump starts from it.
     let (name_file, name_range) = expanded.navigation_at().expect("a definition in a file");
-    assert_eq!(name_file, cpp_code_analysis::macros::MacroFile::Here);
+    assert_eq!(name_file, macros::MacroFile::Here);
     assert_eq!(
         &source[name_range.start_offset..name_range.end_offset()],
         "VERSION"
@@ -266,9 +270,7 @@ fn a_node_can_be_expanded() {
     let declaration = tree
         .get_red_root()
         .descendants()
-        .find(|node| {
-            cpp_parser::CppSyntaxKind::from(node.kind()) == cpp_parser::CppSyntaxKind::Declaration
-        })
+        .find(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::Declaration)
         .expect("a declaration");
 
     assert_eq!(joined(&analysis.expand_node(&declaration)), "intx=1;");

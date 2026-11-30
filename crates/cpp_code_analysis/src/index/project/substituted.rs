@@ -9,6 +9,10 @@ use crate::FileView;
 use crate::ScopeTree;
 use crate::index;
 use crate::sema;
+use cpp_parser::CppDeclaration;
+use cpp_parser::CppReturnStat;
+use cpp_parser::CppSyntaxNode;
+use cpp_parser::token_at;
 
 /// **What a template-id's own arguments do to the type its declaration wrote.**
 ///
@@ -27,9 +31,9 @@ use crate::sema;
 pub(crate) fn substituted_at_the_use(
     index: &ProjectIndex,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
-    expression: &cpp_parser::CppSyntaxNode,
+    expression: &CppSyntaxNode,
     named: &NamedDeclaration,
     type_of: Type,
 ) -> Type {
@@ -382,7 +386,7 @@ pub(crate) fn split_template_arguments(spelling: &str) -> Option<(String, Vec<St
 /// `None` for anything else — a cursor outside a declaration, an ordinary declarator, or a qualifier with more than
 /// one level (which would need the nested class's own file, and is left to the scope chain).
 pub(crate) fn the_class_a_definition_belongs_to(
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     offset: usize,
 ) -> Option<String> {
     use cpp_parser::CppAstNode;
@@ -392,7 +396,7 @@ pub(crate) fn the_class_a_definition_belongs_to(
         if usize::from(range.start()) > offset || offset >= usize::from(range.end()) {
             continue;
         }
-        let Some(declaration) = cpp_parser::CppDeclaration::cast(declaration.clone()) else {
+        let Some(declaration) = CppDeclaration::cast(declaration.clone()) else {
             continue;
         };
         // **One reader for "what is this declaration's own name"**, the same one the scope tree uses — see
@@ -492,7 +496,7 @@ pub(crate) fn lists_usable_parameter_names(names: &[String]) -> bool {
 pub(crate) fn an_element_type_through_the_members(
     index: &ProjectIndex,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
     class: &str,
     parameters: &[String],
@@ -655,7 +659,7 @@ impl TableCost {
 /// `define_static_array(x)` may be a project`s own function, and treating it as the standard`s would be a guess about a
 /// name this layer can see declared elsewhere. The standard`s spelling is `std::define_static_array`, and that is what a
 /// file writes.
-pub(crate) fn names_define_static_array(callee: &cpp_parser::CppSyntaxNode) -> bool {
+pub(crate) fn names_define_static_array(callee: &CppSyntaxNode) -> bool {
     let spelled = callee.text().to_string();
     let spelled = spelled.trim();
     let bare = match spelled.find('<') {
@@ -693,7 +697,7 @@ pub(crate) fn the_return_the_body_gives_back(
     index: &ProjectIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
     depth: usize,
     candidate: &ProjectDefinition,
@@ -718,19 +722,15 @@ pub(crate) fn the_return_the_body_gives_back(
     let the_path = path;
     let in_the_reading = candidate.fact.name_range.start_offset;
 
-    let token = cpp_parser::token_at(the_root, in_the_reading)?;
+    let token = token_at(the_root, in_the_reading)?;
     let declaration = token
         .parent_ancestors()
         .find(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::Declaration)?;
     use cpp_parser::CppAstNode;
-    let body = cpp_parser::CppDeclaration::cast(declaration)?.get_body()?;
+    let body = CppDeclaration::cast(declaration)?.get_body()?;
 
     let mut agreed: Option<String> = None;
-    for statement in body
-        .syntax()
-        .descendants()
-        .filter_map(cpp_parser::CppReturnStat::cast)
-    {
+    for statement in body.syntax().descendants().filter_map(CppReturnStat::cast) {
         // **A `return` in a lambda inside the body is the lambda's**, not this function's — the same distinction
         // [`crate::sema::declarations`]'s `the_returns_of` makes. The lambda's own returns would otherwise be read as
         // this function's, and `auto f() { return [](int x) { return x; }; }` would claim to return `int`.

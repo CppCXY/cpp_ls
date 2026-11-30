@@ -48,6 +48,14 @@ use crate::preprocess;
 use crate::sema;
 use crate::summary;
 use crate::summary_codec;
+use cpp_parser::CppSyntaxNode;
+use cpp_parser::CppTokenData;
+use cpp_parser::LexerConfig;
+use cpp_parser::MacroBodies;
+use cpp_parser::MacroFacts;
+use cpp_parser::SourceRange;
+use cpp_parser::lex;
+use cpp_parser::source_range;
 // Until the splice is in, the type and its fields are read by nothing but their own tests, and an
 // allow here is the honest way to say so rather than a green build bought by deleting the tests.
 #[allow(dead_code)]
@@ -118,7 +126,7 @@ pub struct FileIndexer<'a, F: FileProvider> {
     /// rule take `_STD addressof(*p)` as one qualified name when `_STD` is `::std::`), and the *scope walk*
     /// reads it through [`crate::sema::scopes::MacroBodies`] (which is what opens `std` from `_STD_BEGIN`'s
     /// `namespace std {`). A second value for either would be a second answer to the same question.
-    bodies: Option<&'a dyn cpp_parser::MacroBodies>,
+    bodies: Option<&'a dyn MacroBodies>,
     /// The **same evidence**, for the reader that wants the parser's questions rather than the scope walk's one:
     /// `ParserConfig::with_macros_from_includes` takes a [`cpp_parser::MacroFacts`], and a `dyn MacroBodies` is not
     /// one. Both point at the single value the caller handed to [`FileIndexer::with_macro_bodies`], so the parse and
@@ -127,7 +135,7 @@ pub struct FileIndexer<'a, F: FileProvider> {
     ///
     /// A **unit's timeline** ([`crate::MacroView`]) is such a value: it answers the parser's questions positionally
     /// out of one walk, where the alternative was materialising a map per file.
-    macro_facts: Option<&'a dyn cpp_parser::MacroFacts>,
+    macro_facts: Option<&'a dyn MacroFacts>,
     /// Macro facts whose directive sits at one of these offsets are left out of the summary — the unit walk's own
     /// decision about which `#define`s a compiler would have read. See [`FileIndexer::without_these_macros`].
     dead_macros: Vec<usize>,
@@ -226,7 +234,7 @@ impl<'a, F: FileProvider> FileIndexer<'a, F> {
     /// unrelated as *trait objects* (`MacroFacts` implies `MacroBodies` through a blanket impl, which the compiler
     /// cannot see through `dyn`): the call site passes a concrete reader — a materialised `MacroEnvironment`, or a
     /// [`crate::MacroView`] into a unit's timeline — and both coercions happen here.
-    pub fn with_macro_bodies<T: cpp_parser::MacroFacts>(mut self, bodies: &'a T) -> Self {
+    pub fn with_macro_bodies<T: MacroFacts>(mut self, bodies: &'a T) -> Self {
         self.bodies = Some(bodies);
         self.macro_facts = Some(bodies);
         self
@@ -350,7 +358,7 @@ impl<'a, F: FileProvider> FileIndexer<'a, F> {
     /// [`FileIndexer::includes_of`], keeping the resolutions so that [`FileIndexer::with_scanned_includes`] can hand
     /// them to the parse that follows — a search of the include path is paid for once, not once per pass.
     pub fn scan_includes(&self, path: &Path, source: &str) -> ScannedIncludes {
-        let (mut tokens, _) = cpp_parser::lex(source, &cpp_parser::LexerConfig::default());
+        let (mut tokens, _) = lex(source, &LexerConfig::default());
         fold_quoted_header_names(source, &mut tokens);
 
         let mut interner = PathInterner::new(cfg!(windows));
@@ -447,7 +455,7 @@ impl<'a, F: FileProvider> FileIndexer<'a, F> {
         let mut diagnostics = Vec::new();
         let mut unplaced = 0usize;
         for error in tree.get_errors() {
-            let range = cpp_parser::source_range(error.range);
+            let range = source_range(error.range);
             let placed = rendered
                 .reported_span(range)
                 .or_else(|| rendered.reported_at(range.start_offset));
@@ -803,7 +811,7 @@ impl<'a, F: FileProvider> FileIndexer<'a, F> {
         };
         // The same evidence object for both readers — see the field's note. The cast is the point: the scope walk
         // asks the trait, the parse asked the concrete type, and there is one value behind both.
-        let evidence: &dyn cpp_parser::MacroBodies = match self.bodies {
+        let evidence: &dyn MacroBodies = match self.bodies {
             Some(bodies) => bodies,
             None => &sema::scopes::NoMacroBodies,
         };
@@ -811,10 +819,10 @@ impl<'a, F: FileProvider> FileIndexer<'a, F> {
         // The diagnostics, as ranges, for the one field a fact takes from them rather than from the tree — see
         // [`DeclFact::clean`]. Collected once for the whole file: the parser reports a handful per file, and
         // asking per declaration would be a scan of the list per fact.
-        let errors: Vec<cpp_parser::SourceRange> = tree
+        let errors: Vec<SourceRange> = tree
             .get_errors()
             .iter()
-            .map(|error| cpp_parser::source_range(error.range))
+            .map(|error| source_range(error.range))
             .collect();
 
         let (mut declarations, mut guards) =
@@ -992,7 +1000,7 @@ impl<'a, F: FileProvider> FileIndexer<'a, F> {
     /// are none. `examples/directive_oracle.rs` compares the three fields the walk uses against the real summary for
     /// every file of a project — that comparison is what says the two readings agree.
     pub fn directive_summary(&self, path: &Path, source: &str) -> FileSummary {
-        let (mut tokens, _) = cpp_parser::lex(source, &cpp_parser::LexerConfig::default());
+        let (mut tokens, _) = lex(source, &LexerConfig::default());
         // **The one thing the parser does to a token stream that a bare lex does not.** A quoted header name is a
         // string literal to the lexer and a header name to a directive, so `scan_directives` never sees
         // `#include "x.h"` unless the name is folded first — found by `examples/directive_oracle.rs`, which reported
@@ -1108,7 +1116,7 @@ impl<'a, F: FileProvider> FileIndexer<'a, F> {
 /// `export`: an `export import` re-exports and a plain `import` does not, and this model records neither — the
 /// direction of that omission is stated on [`crate::ModuleReading`].
 fn modules_of<F: FileProvider>(
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     including: &Path,
     resolver: &IncludeResolver<'_, F>,
     interner: &mut PathInterner,
@@ -1337,7 +1345,7 @@ fn macro_alias(definition: &preprocess::macros::MacroDef) -> Option<Box<str>> {
 /// [own_guard_region] for a caller with **no tree** — see [FileIndexer::directive_summary].
 fn own_guard_region_from_tokens(
     preprocessing: &FilePreprocessing,
-    tokens: &[cpp_parser::CppTokenData],
+    tokens: &[CppTokenData],
 ) -> Option<usize> {
     match guards::detect_guard_from_tokens(&preprocessing.directives, tokens) {
         guards::Guard::Macro(_) => Some(0),
@@ -1430,17 +1438,14 @@ fn deguard_the_files_own_guard(facts: &mut [&mut FactGuard], region: usize) {
 /// expander hands *its* token slice to the paste operator, whose positions were recorded against the body as written —
 /// so changing the start would move every `##` in the project by one token, which is the X-macro paste this interacts
 /// with.
-fn body_range_of(definition: &preprocess::macros::MacroDef) -> Option<cpp_parser::SourceRange> {
+fn body_range_of(definition: &preprocess::macros::MacroDef) -> Option<SourceRange> {
     let first = definition.body.tokens.first()?;
     let start = first.range.start_offset;
     let end = match definition.body.significant().last() {
         Some(last) => last.range.start_offset + last.range.length,
         None => start,
     };
-    Some(cpp_parser::SourceRange::new(
-        start,
-        end.saturating_sub(start),
-    ))
+    Some(SourceRange::new(start, end.saturating_sub(start)))
 }
 fn macro_body_shape(definition: &preprocess::macros::MacroDef) -> cpp_parser::MacroBody {
     use cpp_parser::CppTokenKind;
@@ -1702,7 +1707,7 @@ use crate::preprocess::directive::fold_quoted_header_names;
 /// [`SpannedDirective::line`] is the same directive without that trivia, and it is what a fact's range should be.
 fn include_fact<F: FileProvider>(
     directive: &Directive,
-    range: cpp_parser::SourceRange,
+    range: SourceRange,
     including: &Path,
     resolver: &IncludeResolver<'_, F>,
     interner: &mut PathInterner,
@@ -1797,6 +1802,7 @@ impl std::error::Error for SummaryReadError {}
 
 #[cfg(test)]
 mod tests {
+    use super::read_summary;
     use super::{FileIndexer, include_fact, macro_body_shape, summarize, write_summary};
     use crate::cache::SummaryKey;
     use crate::file::paths::{FileProvider, MemoryFiles, PathInterner};
@@ -1808,6 +1814,7 @@ mod tests {
     use crate::preprocess::macros::MacroTable;
     use crate::summary;
     use crate::summary::{DeclKind, FactGuard, MacroKind};
+    use cpp_parser::Dialect;
     use cpp_parser::{CppParser, MacroBody, ParserConfig};
     use std::path::{Path, PathBuf};
 
@@ -1833,7 +1840,7 @@ mod tests {
         // is the better reading of both. What the dialect decides is whether the token **can** be a declarator, and
         // that is what this spelling asks.
         let files = MemoryFiles::new();
-        let names = |dialect: cpp_parser::Dialect| {
+        let names = |dialect: Dialect| {
             let config = CompilerConfig::default().with_dialect(dialect);
             let summary = FileIndexer::new(&files, &config).index(
                 Path::new("/p/a.cpp"),
@@ -1848,12 +1855,12 @@ mod tests {
         };
 
         assert_eq!(
-            names(cpp_parser::Dialect::Gnu),
+            names(Dialect::Gnu),
             Vec::<String>::new(),
             "under GNU `__int128` is a type, so `int __int128;` has no declarator"
         );
         assert_eq!(
-            names(cpp_parser::Dialect::Msvc),
+            names(Dialect::Msvc),
             vec!["__int128".to_string()],
             "and under MSVC the same text declares a variable called `__int128`"
         );
@@ -2407,7 +2414,7 @@ mod tests {
             "the summary lands under the project root: {written:?}"
         );
 
-        let read = super::read_summary(&written).expect("what was written must be readable");
+        let read = read_summary(&written).expect("what was written must be readable");
         assert_eq!(read, summary);
 
         let _ = std::fs::remove_dir_all(&directory);

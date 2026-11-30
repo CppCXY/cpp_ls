@@ -15,6 +15,12 @@
 //! These are checked against a corpus that deliberately includes broken, truncated and
 //! macro-heavy C++ — the inputs an editor actually sees.
 
+use cpp_parser::CppTokenData;
+use cpp_parser::LexerConfig;
+use cpp_parser::LineIndex;
+use cpp_parser::MarkEvent;
+use cpp_parser::lex;
+use cpp_parser::token_at;
 use cpp_parser::{
     CppParser, CppSyntaxKind, CppSyntaxNode, CppSyntaxTree, CppTokenKind, ParserConfig, is_trivia,
 };
@@ -703,8 +709,8 @@ fn trivia_tokens_tile_the_source_exactly() {
 /// The lexer is the only place the file's trivia is enumerated independently of the tree, which is what
 /// makes it usable as the reference in a comparison: a check that reads trivia out of the tree and
 /// compares it with itself would agree no matter what was thrown away.
-fn lex_source(source: &str) -> Vec<cpp_parser::CppTokenData> {
-    cpp_parser::lex(source, &cpp_parser::LexerConfig::default()).0
+fn lex_source(source: &str) -> Vec<CppTokenData> {
+    lex(source, &LexerConfig::default()).0
 }
 
 /// **The token stream is one stream.**
@@ -718,7 +724,7 @@ fn lex_source(source: &str) -> Vec<cpp_parser::CppTokenData> {
 #[test]
 fn the_parser_reads_the_stream_the_lexer_produces() {
     for (name, source) in CORPUS {
-        let (lexed, lexical_errors) = cpp_parser::lex(source, &cpp_parser::LexerConfig::default());
+        let (lexed, lexical_errors) = lex(source, &LexerConfig::default());
         let tree = CppParser::parse(source, ParserConfig::default());
 
         // Losslessness is a property of the stream as much as of the tree, and this is the half a
@@ -750,8 +756,8 @@ fn the_parser_reads_the_stream_the_lexer_produces() {
 /// standing where the lexed stream has the run of tokens it covers.
 #[track_caller]
 fn assert_only_header_names_were_folded(
-    lexed: &[cpp_parser::CppTokenData],
-    parsed: &[cpp_parser::CppTokenData],
+    lexed: &[CppTokenData],
+    parsed: &[CppTokenData],
     source: &str,
     name: &str,
 ) {
@@ -829,12 +835,12 @@ fn recovery_leaves_the_event_stream_balanced() {
         let mut ends = 0isize;
         for event in &events {
             match event {
-                cpp_parser::MarkEvent::NodeStart {
+                MarkEvent::NodeStart {
                     kind: CppSyntaxKind::None,
                     ..
                 } => {}
-                cpp_parser::MarkEvent::NodeStart { .. } => starts += 1,
-                cpp_parser::MarkEvent::NodeEnd => ends += 1,
+                MarkEvent::NodeStart { .. } => starts += 1,
+                MarkEvent::NodeEnd => ends += 1,
                 _ => {}
             }
         }
@@ -1068,12 +1074,12 @@ fn a_query_past_the_end_of_the_tree_has_no_token() {
     let tree = CppParser::parse(text, ParserConfig::default());
     let root = tree.get_red_root();
 
-    assert!(cpp_parser::token_at(&root, 0).is_some());
+    assert!(token_at(&root, 0).is_some());
     assert!(
-        cpp_parser::token_at(&root, text.len() + 358).is_none(),
+        token_at(&root, text.len() + 358).is_none(),
         "an offset from another text's coordinates is not a token here"
     );
-    assert!(cpp_parser::token_at(&root, usize::MAX).is_none());
+    assert!(token_at(&root, usize::MAX).is_none());
 }
 
 /// **I6 — a column read at an offset inside a character does not panic.**
@@ -1084,7 +1090,7 @@ fn a_query_past_the_end_of_the_tree_has_no_token() {
 #[test]
 fn a_column_read_inside_a_multibyte_character_is_the_character_before_it() {
     let text = "// 汉字译 the word\nint x;\n";
-    let index = cpp_parser::LineIndex::parse(text);
+    let index = LineIndex::parse(text);
     let inside = text.find('译').expect("the fixture") + 1;
 
     assert!(

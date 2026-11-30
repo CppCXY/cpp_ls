@@ -34,6 +34,24 @@ use crate::scopes;
 use crate::sema;
 use crate::summary;
 use crate::token;
+use cpp_parser::CppBinaryExpr;
+use cpp_parser::CppInitializer;
+use cpp_parser::CppParam;
+use cpp_parser::CppParamList;
+use cpp_parser::CppPreprocessorDirective;
+use cpp_parser::CppRequiresClause;
+use cpp_parser::CppTemplateDecl;
+use cpp_parser::CppTemplateParamList;
+use cpp_parser::first_significant_token;
+use cpp_parser::is_trivia;
+use cpp_parser::source_range;
+use cpp_parser::subtree_text_spaced;
+use cpp_parser::token_at;
+use cpp_parser::typed_ancestors;
+use cpp_parser::typed_ancestors_until;
+use cpp_parser::typed_children;
+use cpp_parser::typed_descendants;
+use cpp_parser::typed_previous_sibling;
 use smol_str::SmolStr;
 use std::collections::{HashMap, HashSet};
 
@@ -389,7 +407,7 @@ pub(crate) fn declared_type_of_with(
             let base = sema::types::read_specifiers_named(
                 &specifiers,
                 spelled.as_deref(),
-                cpp_parser::source_range(specifiers.text_range()),
+                source_range(specifiers.text_range()),
             )
             .to_string();
             format!("{base} {operators}")
@@ -494,7 +512,7 @@ pub(crate) fn declared_modifiers_with(
             if is_a_function_declarator(declarator)
                 && declarator
                     .parent()
-                    .and_then(|init| init.children().find_map(cpp_parser::CppInitializer::cast))
+                    .and_then(|init| init.children().find_map(CppInitializer::cast))
                     .is_some_and(is_zero)
             {
                 found = found.union(DeclModifiers::PURE);
@@ -613,13 +631,8 @@ pub(crate) fn the_requires_clause_with(
     // so the clause is a child of the `TemplateDecl` and the init-declarator has none. The card printed the head with
     // no constraint at all: reported from `test_cpp/src/concepts.cpp:67` as "copyable_v 缺少 requires 相关的渲染".
     let declaration = parent.parent()?;
-    let head = declaration
-        .children()
-        .find_map(cpp_parser::CppTemplateDecl::cast)?;
-    let clause = head
-        .syntax()
-        .children()
-        .find_map(cpp_parser::CppRequiresClause::cast)?;
+    let head = declaration.children().find_map(CppTemplateDecl::cast)?;
+    let clause = head.syntax().children().find_map(CppRequiresClause::cast)?;
     let text = clause.get_clause_text();
     (!text.is_empty()).then_some(text)
 }
@@ -648,12 +661,12 @@ fn is_marked_maybe_unused(
     }) else {
         return false;
     };
-    let mut before = cpp_parser::typed_previous_sibling::<CppAttributeList>(&declaration);
+    let mut before = typed_previous_sibling::<CppAttributeList>(&declaration);
     while let Some(list) = before {
         if list.has_a_name("maybe_unused") {
             return true;
         }
-        before = cpp_parser::typed_previous_sibling::<CppAttributeList>(list.syntax());
+        before = typed_previous_sibling::<CppAttributeList>(list.syntax());
     }
     false
 }
@@ -729,7 +742,7 @@ fn modifiers_in(node: &CppSyntaxNode) -> DeclModifiers {
             {
                 continue;
             }
-            let child_is_a_parameter_list = cpp_parser::CppParamList::can_cast(child.kind().into());
+            let child_is_a_parameter_list = CppParamList::can_cast(child.kind().into());
             stack.push((child, in_a_parameter_list || child_is_a_parameter_list));
         }
     }
@@ -940,13 +953,13 @@ impl DeclarationShapes {
 
         let mut parameter_lists: Vec<SourceRange> = Vec::new();
         for node in root.descendants() {
-            let at = cpp_parser::source_range(node.text_range());
+            let at = source_range(node.text_range());
             // Recorded before any skip: a `ParameterList` is not a shape, and this is the only place that sees it.
             //
             // **Nested lists are folded into the outer one**, which makes the table disjoint and therefore a plain
             // binary search at query time. A pre-order walk sees a list before the lists nested inside it, so the last
             // entry is the only one a new list can be inside of.
-            if cpp_parser::CppParamList::can_cast(node.kind().into()) {
+            if CppParamList::can_cast(node.kind().into()) {
                 match parameter_lists.last_mut() {
                     Some(last)
                         if last.start_offset <= at.start_offset
@@ -1019,8 +1032,7 @@ impl DeclarationShapes {
             // the specifier sequence covers. Recorded *before* the shape test below, because a `TemplateDecl` is
             // not a shape — nothing in this module is answered at one.
             if kind == CppSyntaxKind::TemplateDecl
-                && let Some(list) =
-                    cpp_parser::typed_children::<cpp_parser::CppTemplateParamList>(&node).next()
+                && let Some(list) = typed_children::<CppTemplateParamList>(&node).next()
                 && let Some(owner) = node.parent()
             {
                 // **The range is the declaration the template heads, not just its specifier sequence.**
@@ -1037,7 +1049,7 @@ impl DeclarationShapes {
                 // the inner name as well — the "last entry in document order wins" rule that
                 // `declared_template_parameters_with` already applies is what makes the innermost one the answer.
                 templates.push((
-                    cpp_parser::source_range(owner.text_range()),
+                    source_range(owner.text_range()),
                     list.syntax().clone(),
                     std::sync::OnceLock::new(),
                 ));
@@ -1272,19 +1284,19 @@ fn children_a_question_reads(node: &CppSyntaxNode) -> ShapeChildren {
     // **Five questions, five typed children.** The first of each kind is the one the shape keeps, and a base's *name* rather
     // than the specifier's text is what a fact's `bases` carries (`public B` is `B`).
     ShapeChildren {
-        specifiers: cpp_parser::typed_children::<CppDeclSpecifierSeq>(node)
+        specifiers: typed_children::<CppDeclSpecifierSeq>(node)
             .next()
             .map(|child| child.syntax().clone()),
-        trailing: cpp_parser::typed_children::<CppTrailingReturnType>(node)
+        trailing: typed_children::<CppTrailingReturnType>(node)
             .next()
             .map(|child| child.syntax().clone()),
-        declarator: cpp_parser::typed_children::<CppDeclarator>(node)
+        declarator: typed_children::<CppDeclarator>(node)
             .next()
             .map(|child| child.syntax().clone()),
-        type_id: cpp_parser::typed_children::<CppTypeId>(node)
+        type_id: typed_children::<CppTypeId>(node)
             .next()
             .map(|child| child.syntax().clone()),
-        bases: cpp_parser::typed_children::<CppBaseSpecifier>(node)
+        bases: typed_children::<CppBaseSpecifier>(node)
             .filter_map(|base| base.get_name())
             .map(|name| name.syntax().clone())
             .collect(),
@@ -1332,8 +1344,8 @@ fn declared_namespace_alias_target_with(root: &CppSyntaxNode, binding: &Binding)
     // the scan this replaced was measured at **16.7 s of a 17 s summary** on a 1.5 MB header — which is why a guard on
     // the text after the name existed, and the guard compared a rendering's bytes with a binding's range.
     use cpp_parser::CppNamespaceDecl;
-    let token = cpp_parser::token_at(root, binding.name_range.start_offset)?;
-    let namespace = cpp_parser::typed_ancestors::<CppNamespaceDecl>(&token.parent()?).next()?;
+    let token = token_at(root, binding.name_range.start_offset)?;
+    let namespace = typed_ancestors::<CppNamespaceDecl>(&token.parent()?).next()?;
     // A declaration with a body is an ordinary namespace; an alias writes `= target` and no braces, and a forward
     // declaration `namespace std;` has neither — so the absence of a body is what tells the two apart.
     if namespace.get_body().is_some() {
@@ -1470,9 +1482,9 @@ fn the_class_a_typedef_body_names(
             || matches!(kind, CppSyntaxKind::EnumDef | CppSyntaxKind::EnumClassDef)
     })?;
 
-    let tag = cpp_parser::typed_children::<cpp_parser::CppNameExpr>(&body)
+    let tag = typed_children::<cpp_parser::CppNameExpr>(&body)
         .next()
-        .map(|name| cpp_parser::subtree_text_spaced(name.syntax()))
+        .map(|name| subtree_text_spaced(name.syntax()))
         .filter(|written| !written.is_empty());
 
     Some(tag.unwrap_or_else(|| typedef_name.trim().to_string()))
@@ -1509,12 +1521,11 @@ fn the_operators_around_the_name(declarator: &CppSyntaxNode, name: SourceRange) 
     }
     // An initialiser, which the grammar keeps inside the declarator.
     use cpp_parser::CppAstNode;
-    let names_the_binding =
-        cpp_parser::typed_children::<cpp_parser::CppNameExpr>(declarator).any(|child| {
-            let range = child.get_range();
-            usize::from(range.start()) <= name.start_offset
-                && name.start_offset + name.length <= usize::from(range.end())
-        });
+    let names_the_binding = typed_children::<cpp_parser::CppNameExpr>(declarator).any(|child| {
+        let range = child.get_range();
+        usize::from(range.start()) <= name.start_offset
+            && name.start_offset + name.length <= usize::from(range.end())
+    });
     // **What is not part of the type**: an initialiser, a parameter list that is a constructor call, and a type's
     // parameter *names* — `int (*)(int left, int right)` is the spelling of the type, and writing the names into it
     // makes `int (*)(int left, int right)` a different answer for consumers that compare spellings.
@@ -1689,7 +1700,7 @@ fn a_branch_that_is_taken(
     // The walk stops at the body that owns the expression: an `if` above it belongs to another function (a lambda's body inside
     // an `if`, for instance), and the old containment filter is what kept it out.
     let body_range = body.get_range();
-    for condition in cpp_parser::typed_ancestors::<CppIfStat>(expression.syntax()) {
+    for condition in typed_ancestors::<CppIfStat>(expression.syntax()) {
         if !body_range.contains_range(condition.get_range()) {
             break;
         }
@@ -1726,7 +1737,7 @@ fn constexpr_condition_of(statement: &cpp_parser::CppIfStat) -> Option<String> {
         return None;
     }
     let inner = statement.get_condition()?.get_expr()?;
-    Some(cpp_parser::subtree_text_spaced(inner.syntax()))
+    Some(subtree_text_spaced(inner.syntax()))
 }
 
 /// **What a type trait says about a spelling** — `None` for a condition this layer cannot decide.
@@ -1887,7 +1898,7 @@ pub(crate) fn freed_parameters_of(root: &CppSyntaxNode, binding: &Binding) -> u6
     use cpp_parser::CppAstNode;
     let name_start = binding.name_range.start_offset;
     // **The innermost declaration that reaches the name and has a body**: a free is written in a body or nowhere.
-    let declaration = cpp_parser::typed_descendants::<cpp_parser::CppDeclaration>(root)
+    let declaration = typed_descendants::<cpp_parser::CppDeclaration>(root)
         .filter(|declaration| {
             let range = declaration.get_range();
             usize::from(range.start()) <= name_start
@@ -1945,7 +1956,7 @@ fn fill_the_frees(root: &CppSyntaxNode, facts: &mut [DeclFact]) {
     // **The name and the body of every declaration that has one**, asked of the typed node: `get_name` covers the class, the
     // namespace, the declarator and the constructor's bare declarator, which is the chain four kind comparisons used to spell
     // out.
-    for node in cpp_parser::typed_descendants::<cpp_parser::CppDeclaration>(root) {
+    for node in typed_descendants::<cpp_parser::CppDeclaration>(root) {
         let Some(body) = node.get_body() else {
             continue;
         };
@@ -2006,7 +2017,7 @@ fn fill_the_reflection(root: &CppSyntaxNode, written: &str, facts: &mut [DeclFac
     // happens only where a fact actually matches, below.
     let mut annotations: HashMap<usize, (&str, &str)> = HashMap::new();
     use cpp_parser::CppAstNode;
-    for node in cpp_parser::typed_descendants::<cpp_parser::CppDeclaration>(root) {
+    for node in typed_descendants::<cpp_parser::CppDeclaration>(root) {
         let Some(name_start) = the_declaration_name_start(node.syntax()) else {
             continue;
         };
@@ -2159,7 +2170,7 @@ fn the_specifiers(arguments: &str) -> Vec<String> {
 ///
 /// One helper rather than a cast in each caller, because the two scopes are different node types and the question is the same.
 /// A scope that is neither (a class body, say) has no parameters of its own and answers an empty list.
-fn the_parameters_of(scope: &CppSyntaxNode) -> Vec<cpp_parser::CppParam> {
+fn the_parameters_of(scope: &CppSyntaxNode) -> Vec<CppParam> {
     use cpp_parser::{CppAstNode, CppDeclaration, CppLambdaExpr};
     // **The scope's own parameter list**, not a walk of its subtree: a function's body belongs to its declaration, so
     // `descendants()` reached every lambda in it and answered their parameters too (measured: `auto f(int a) { auto g =
@@ -2196,7 +2207,7 @@ fn the_declarations_in(scope: &CppSyntaxNode) -> Vec<cpp_parser::CppDeclaration>
     body.descendants::<CppDeclaration>()
         .filter(|candidate| {
             // **Not one written inside a nested lambda**: that lambda's body is another function's scope.
-            cpp_parser::typed_ancestors_until::<CppLambdaExpr>(candidate.syntax(), body.syntax())
+            typed_ancestors_until::<CppLambdaExpr>(candidate.syntax(), body.syntax())
                 .next()
                 .is_none()
         })
@@ -2371,7 +2382,7 @@ fn body_of(declaration: &CppSyntaxNode) -> Option<cpp_parser::CppCompoundStat> {
 /// is innermost-first, which is the "last containing node in document order" the old walk was after.
 fn declaration_of(root: &CppSyntaxNode, binding: &Binding) -> Option<CppSyntaxNode> {
     use cpp_parser::CppAstNode;
-    let token = cpp_parser::token_at(root, binding.name_range.start_offset)?;
+    let token = token_at(root, binding.name_range.start_offset)?;
     // `CppDeclaration::can_cast` is the declaration node; `FunctionDef` stays as a fallback for the shapes the recovery parser
     // can build, although a function definition is measured to be a `Declaration` here.
     token.parent_ancestors().find(|node| {
@@ -2400,7 +2411,7 @@ pub fn a_lambdas_return_type(
     let lambda = CppLambdaExpr::cast(lambda.clone())?;
     let body = lambda.get_body()?;
     let parameters = the_parameters_of(lambda.syntax());
-    let receives_a_placeholder = parameters.iter().any(cpp_parser::CppParam::is_auto);
+    let receives_a_placeholder = parameters.iter().any(CppParam::is_auto);
     // **A generic parameter takes the call's argument.** `[](auto v) { return v; }` called as `f(3)` returns an `int`, and
     // the arguments are what say so — the parameters written `auto` are paired with them by position. When the call wrote no
     // arguments (the inlay asks about the lambda itself), there is nothing to pair and the answer is refused.
@@ -2444,7 +2455,7 @@ pub fn a_lambdas_return_type(
 /// `auto const&`/`auto&&` still receives the argument's type here — the reference and the `const` are the parameter's shape, and
 /// what a `return` of the name then means is the value's type.
 fn the_auto_parameters_with_their_arguments(
-    parameters: &[cpp_parser::CppParam],
+    parameters: &[CppParam],
     argument_types: &[sema::types::Type],
 ) -> Vec<(String, sema::types::Type)> {
     parameters
@@ -2466,7 +2477,7 @@ fn the_auto_parameters_with_their_arguments(
 ///
 /// The operator's **spelling** is what decides, and it is the token's own (`CppBinaryExpr::get_operator_text`), not a search of
 /// the expression's text for a character class.
-fn is_a_comparison(binary: &cpp_parser::CppBinaryExpr) -> bool {
+fn is_a_comparison(binary: &CppBinaryExpr) -> bool {
     matches!(
         binary.get_operator_text().as_deref(),
         Some("==" | "!=" | "<" | ">" | "<=" | ">=" | "&&" | "||")
@@ -2512,7 +2523,7 @@ fn type_with_the_auto_parameters(
         }
         CppExpr::InitListExpr(list) => {
             let head = list.get_constructed_type()?;
-            Some(cpp_parser::subtree_text_spaced(head.syntax()))
+            Some(subtree_text_spaced(head.syntax()))
         }
         CppExpr::BinaryExpr(binary) => {
             if is_a_comparison(binary) {
@@ -2554,10 +2565,10 @@ fn the_returns_of(
         .filter(|statement| {
             // **A lambda or a local class's method is another function**: its returns are its own, and counting one here made a
             // function's type depend on a body it does not own.
-            cpp_parser::typed_ancestors_until::<CppLambdaExpr>(statement.syntax(), owner)
+            typed_ancestors_until::<CppLambdaExpr>(statement.syntax(), owner)
                 .next()
                 .is_none()
-                && cpp_parser::typed_ancestors_until::<CppDeclaration>(statement.syntax(), owner)
+                && typed_ancestors_until::<CppDeclaration>(statement.syntax(), owner)
                     .all(|declaration| declaration.get_body().is_none())
         })
         .collect()
@@ -2655,7 +2666,7 @@ fn a_data_member_type(expression: &CppSyntaxNode, declaration: &CppSyntaxNode) -
     let name = CppNameExpr::cast(expression.clone())?.get_name_text()?;
     // **The class body the function is written in**, and its members one level down: a member declaration's own typed accessor
     // answers the type it writes for the declarator named `name`, which is the field's type.
-    let body = cpp_parser::typed_ancestors::<CppClassBody>(declaration).next()?;
+    let body = typed_ancestors::<CppClassBody>(declaration).next()?;
     for (seen, member) in body.children::<CppDeclaration>().enumerate() {
         if seen >= MOST_MEMBERS_AN_ACCESSOR_CLASS_HAS {
             return None;
@@ -2766,7 +2777,7 @@ fn type_a_return_states(
         }
         CppExpr::InitListExpr(list) => {
             let head = list.get_constructed_type()?;
-            let written = cpp_parser::subtree_text_spaced(head.syntax());
+            let written = subtree_text_spaced(head.syntax());
             (!written.is_empty()).then_some(written)
         }
         // **A parenthesised construction is deliberately not here.** The tree cannot tell a constructor from a function call —
@@ -2855,7 +2866,7 @@ fn a_captures_type(expression: &CppSyntaxNode) -> Option<String> {
     let written = CppNameExpr::cast(expression.clone())?.get_name_text()?;
     // **The lambda the name is written in**, and the declaration around it that the initializer is read in: the innermost
     // lambda owns the capture list, while the initializer names what the *enclosing* function declares.
-    let lambda = cpp_parser::typed_ancestors::<CppLambdaExpr>(expression).next()?;
+    let lambda = typed_ancestors::<CppLambdaExpr>(expression).next()?;
     let capture = lambda
         .get_captures()?
         .get_captures()
@@ -2863,7 +2874,7 @@ fn a_captures_type(expression: &CppSyntaxNode) -> Option<String> {
     let initializer = capture.get_initializer()?;
     // **The outermost declaration around the lambda** — the initializer is written in the function's scope, not in the
     // variable the lambda is stored in (`auto initialised = [value = …]` is the nearest declaration and holds no `counter`).
-    let enclosing = cpp_parser::typed_ancestors::<CppDeclaration>(lambda.syntax()).last()?;
+    let enclosing = typed_ancestors::<CppDeclaration>(lambda.syntax()).last()?;
     type_a_return_states_with(
         &initializer,
         enclosing.syntax(),
@@ -2914,7 +2925,7 @@ fn a_local_variables_type(
 /// has no block to be inside and is left to the caller's other questions.
 fn a_block_statement_encloses(declaration: &CppSyntaxNode, expression: &CppSyntaxNode) -> bool {
     use cpp_parser::{CppAstNode, CppCompoundStat};
-    let Some(block) = cpp_parser::typed_ancestors::<CppCompoundStat>(declaration).next() else {
+    let Some(block) = typed_ancestors::<CppCompoundStat>(declaration).next() else {
         return true;
     };
     block.get_range().contains_range(expression.text_range())
@@ -3011,8 +3022,7 @@ fn the_enclosing_body_declares(root: &CppSyntaxNode, binding: &Binding, name: &s
     let Some(declaration) = declaration_of(root, binding) else {
         return false;
     };
-    let Some(body) = cpp_parser::typed_ancestors::<cpp_parser::CppClassBody>(&declaration).next()
-    else {
+    let Some(body) = typed_ancestors::<cpp_parser::CppClassBody>(&declaration).next() else {
         return false;
     };
     // **An alias, and the name it introduces** — that is the case this gate exists for, and it is the only one read.
@@ -3102,7 +3112,7 @@ pub(crate) fn declared_returns_of_with(
             specifiers = Some(node.clone());
         }
         if let Some(node) = &shape.trailing
-            && let Some(type_id) = cpp_parser::typed_children::<cpp_parser::CppTypeId>(node).next()
+            && let Some(type_id) = typed_children::<cpp_parser::CppTypeId>(node).next()
         {
             let spelling = type_id.get_type_text().trim().to_string();
             if !spelling.is_empty() {
@@ -3256,7 +3266,7 @@ pub(crate) fn declared_returns_of_with(
         sema::types::read_specifiers_named(
             &specifiers,
             Some(declared.as_ref()),
-            cpp_parser::source_range(specifiers.text_range()),
+            source_range(specifiers.text_range()),
         )
         .to_string()
     };
@@ -3298,7 +3308,7 @@ fn a_parenthesised_return_type(declarator: &CppSyntaxNode, name: SourceRange) ->
     // The declarator that names the binding: the innermost one holding the name as a direct child.
     let mut naming = declarator.clone();
     loop {
-        if cpp_parser::typed_children::<cpp_parser::CppNameExpr>(&naming).any(|child| {
+        if typed_children::<cpp_parser::CppNameExpr>(&naming).any(|child| {
             let range = child.get_range();
             usize::from(range.start()) <= name.start_offset
                 && name.start_offset + name.length <= usize::from(range.end())
@@ -3380,12 +3390,12 @@ fn before(text: &str, node: &CppSyntaxNode, name: SourceRange) -> String {
 /// the **last** access label before the name — the level in force. The class key decides the default before any
 /// label: `struct` and `union` are public, `class` is private.
 pub fn declared_access_at(root: &CppSyntaxNode, offset: usize) -> Option<Access> {
-    let token = cpp_parser::token_at(root, offset)?;
+    let token = token_at(root, offset)?;
 
     use cpp_parser::{
         CppAccessSpecifier, CppAstNode, CppClassBody, CppClassDef, CppKind, CppTokenKind,
     };
-    let body = cpp_parser::typed_ancestors::<CppClassBody>(&token.parent()?).next()?;
+    let body = typed_ancestors::<CppClassBody>(&token.parent()?).next()?;
 
     // **The class key decides the default before any label**: `struct` and `union` are public, `class` is private.
     let default =
@@ -3432,7 +3442,7 @@ pub fn declared_access_at(root: &CppSyntaxNode, offset: usize) -> Option<Access>
 /// The rule is [`begins_an_exported_region`], asked of every node the declaration is written inside: `export`
 /// itself, an `export { … }` block, or an exported namespace all govern what is written within them.
 pub fn declared_exported_at(root: &CppSyntaxNode, offset: usize) -> bool {
-    let Some(token) = cpp_parser::token_at(root, offset) else {
+    let Some(token) = token_at(root, offset) else {
         return false;
     };
 
@@ -3476,7 +3486,7 @@ fn begins_an_exported_region(node: &CppSyntaxNode) -> bool {
 
     // **The first significant token**, because `export` may follow a comment or a newline: the parser's own helper is the
     // one that skips trivia, so the question is a token kind and not a search.
-    let starts_with_export = cpp_parser::first_significant_token(node).is_some_and(|token| {
+    let starts_with_export = first_significant_token(node).is_some_and(|token| {
         cpp_parser::CppTokenKind::from(token.kind()) == cpp_parser::CppTokenKind::ExportKeyword
     });
 
@@ -3487,7 +3497,7 @@ fn begins_an_exported_region(node: &CppSyntaxNode) -> bool {
     let mut previous = node.prev_sibling_or_token();
     while let Some(element) = previous {
         if let Some(token) = element.as_token() {
-            if cpp_parser::is_trivia(cpp_parser::CppTokenKind::from(token.kind())) {
+            if is_trivia(cpp_parser::CppTokenKind::from(token.kind())) {
                 previous = token.prev_sibling_or_token();
                 continue;
             }
@@ -3513,12 +3523,11 @@ fn begins_an_exported_region(node: &CppSyntaxNode) -> bool {
 /// `None` for a declaration that has no such list (every variable, class and alias) and for a name the tree does not
 /// hold a token for.
 pub fn parameter_list_at(root: &CppSyntaxNode, offset: usize) -> Option<String> {
-    let token = cpp_parser::token_at(root, offset)?;
+    let token = token_at(root, offset)?;
 
     use cpp_parser::CppAstNode;
     // **The innermost `Declarator` ancestor** of the name, whose `ParameterList` child says what the name's parameters are.
-    let declarator =
-        cpp_parser::typed_ancestors::<cpp_parser::CppDeclarator>(&token.parent()?).next()?;
+    let declarator = typed_ancestors::<cpp_parser::CppDeclarator>(&token.parent()?).next()?;
 
     sema::call_syntax::parameter_list_text(declarator.syntax())
 }
@@ -3575,7 +3584,7 @@ pub(crate) fn declared_parameters_with(
 fn names_the_binding(declarator: &CppSyntaxNode, offset: usize) -> bool {
     use cpp_parser::CppAstNode;
     let at = u32::try_from(offset).unwrap_or(u32::MAX);
-    cpp_parser::typed_children::<cpp_parser::CppNameExpr>(declarator).any(|name| {
+    typed_children::<cpp_parser::CppNameExpr>(declarator).any(|name| {
         let range = name.get_range();
         u32::from(range.start()) <= at && at < u32::from(range.end())
     })
@@ -3792,7 +3801,7 @@ pub(crate) fn declared_bases_of_with(shapes: &DeclarationShapes, binding: &Bindi
         .iter()
         // **As written**: a base clause is a spelling a reader sees, and `conditional_t<true, Other<_Alloc>, Base>` keeps its
         // spacing — `get_qualified_name` drops the spaces after commas, which is a *name* spelling rather than a clause's.
-        .map(cpp_parser::subtree_text_spaced)
+        .map(subtree_text_spaced)
         .filter(|name| !name.is_empty())
         .collect()
 }
@@ -4017,7 +4026,7 @@ fn fact_for(
             return None;
         }
         use cpp_parser::CppAstNode;
-        let token = cpp_parser::token_at(root, binding.range.start_offset)?;
+        let token = token_at(root, binding.range.start_offset)?;
         let parent = token.parent()?;
         let declaration = std::iter::once(parent.clone())
             .chain(parent.ancestors())
@@ -4589,7 +4598,7 @@ impl<'a> Declarations<'a> {
         for node in root.descendants() {
             let kind = CppSyntaxKind::from(node.kind());
             if matches!(kind, CppSyntaxKind::ClassBody | CppSyntaxKind::CompoundStat) {
-                let range = cpp_parser::source_range(node.text_range());
+                let range = source_range(node.text_range());
                 bodies.push((range.start_offset, range.end_offset()));
             }
         }
@@ -4605,7 +4614,7 @@ impl<'a> Declarations<'a> {
                     continue;
                 }
 
-                let range = cpp_parser::source_range(node.text_range());
+                let range = source_range(node.text_range());
                 // A body written **inside** this declaration, not one that merely overlaps it.
                 let start = bodies.partition_point(|(body, _)| *body < range.start_offset);
                 let has_body = bodies[start..]
@@ -4980,7 +4989,7 @@ fn qualified_declarations(root: &CppSyntaxNode) -> Vec<(Binding, String, Option<
     };
     let mut found = Vec::new();
 
-    for declaration in cpp_parser::typed_descendants::<CppDeclaration>(root) {
+    for declaration in typed_descendants::<CppDeclaration>(root) {
         // **Only a declaration outside every body.** A statement is not a declaration, and `ns::f(1);` inside a function body
         // parses as the *most vexing* declaration of a variable whose type is `ns::f` — without this guard the pass filed a
         // `Variable` named `f` in a file that only calls it.
@@ -4998,7 +5007,7 @@ fn qualified_declarations(root: &CppSyntaxNode) -> Vec<(Binding, String, Option<
         // `joined`, so Go to Implementation from `report.cppm` had nothing to find. What makes a body a body is the
         // *parent* of the compound: a function's hangs off the declaration, a branch's off the `if`, a namespace's off
         // the `NamespaceDecl` — a scope, not a body, so it is allowed through.
-        if cpp_parser::typed_ancestors::<CppCompoundStat>(declaration.syntax()).any(|compound| {
+        if typed_ancestors::<CppCompoundStat>(declaration.syntax()).any(|compound| {
             compound
                 .syntax()
                 .parent()
@@ -5068,8 +5077,8 @@ fn qualified_declarations(root: &CppSyntaxNode) -> Vec<(Binding, String, Option<
         // `name_range` covers nothing is a member row with no label.
         let name_range = name_node
             .get_identifier_token(name)
-            .map(|token| cpp_parser::source_range(token.get_range()))
-            .unwrap_or_else(|| cpp_parser::source_range(name_node.get_range()));
+            .map(|token| source_range(token.get_range()))
+            .unwrap_or_else(|| source_range(name_node.get_range()));
 
         let has_parameters = declaration.get_param_list().is_some();
         let class = qualifier.rsplit("::").next().unwrap_or(qualifier).trim();
@@ -5106,12 +5115,11 @@ fn qualified_declarations(root: &CppSyntaxNode) -> Vec<(Binding, String, Option<
             // asks) sees two different classes. Measured on the reader's project: `report.cpp` carried `Report` and
             // `report.cppm` carried `report::Report`, so the definition was still unreachable.
             {
-                let mut namespaces: Vec<String> = cpp_parser::typed_ancestors::<
-                    cpp_parser::CppNamespaceDecl,
-                >(declaration.syntax())
-                .filter_map(|namespace| namespace.get_name())
-                .map(|token| token.get_name_text().unwrap_or_default())
-                .collect();
+                let mut namespaces: Vec<String> =
+                    typed_ancestors::<cpp_parser::CppNamespaceDecl>(declaration.syntax())
+                        .filter_map(|namespace| namespace.get_name())
+                        .map(|token| token.get_name_text().unwrap_or_default())
+                        .collect();
                 namespaces.reverse();
                 if !qualifier.is_empty() {
                     namespaces.push(qualifier.to_string());
@@ -5803,7 +5811,7 @@ pub fn split_by_a_directive_with(shapes: &DeclarationShapes, binding: &Binding) 
     use cpp_parser::CppAstNode;
     specifiers
         .descendants()
-        .filter_map(cpp_parser::CppPreprocessorDirective::cast)
+        .filter_map(CppPreprocessorDirective::cast)
         .any(|directive| {
             let word = directive
                 .syntax()
@@ -5826,6 +5834,7 @@ pub fn split_by_a_directive_with(shapes: &DeclarationShapes, binding: &Binding) 
 
 #[cfg(test)]
 mod tests {
+    use super::tests;
     use super::{build_facts, by_name, template_parameters_for};
     use crate::NoMacroBodies;
     use crate::preprocess::preprocess;
@@ -5833,6 +5842,8 @@ mod tests {
     use crate::summary;
     use crate::summary::DeclFact;
     use crate::summary::{DeclKind, FactGuard};
+    use cpp_parser::SourceRange;
+    use cpp_parser::source_range;
     use cpp_parser::{CppParser, ParserConfig};
 
     /// **`export` governs two spellings, and the namespace one is the case that hid a whole library.**
@@ -6428,7 +6439,7 @@ public:
         assert!(plain.reflection().is_none());
     }
     /// The facts of a file that **does not** parse cleanly, with the diagnostics that say so.
-    fn facts_of_a_broken_file(source: &str) -> (Vec<DeclFact>, Vec<cpp_parser::SourceRange>) {
+    fn facts_of_a_broken_file(source: &str) -> (Vec<DeclFact>, Vec<SourceRange>) {
         let tree = CppParser::parse(source, ParserConfig::default());
         assert_ne!(
             tree.get_errors(),
@@ -6437,10 +6448,10 @@ public:
         );
 
         let root = tree.get_red_root();
-        let errors: Vec<cpp_parser::SourceRange> = tree
+        let errors: Vec<SourceRange> = tree
             .get_errors()
             .iter()
-            .map(|error| cpp_parser::source_range(error.range))
+            .map(|error| source_range(error.range))
             .collect();
 
         (
@@ -6824,7 +6835,7 @@ void f(int value);
         // declarator's own spelling says so (see `a_parenthesised_return_type`). Measured before: `returns int`.
         let (returning, _) = {
             let source = "int (*maker(int a))(int b);\nvoid (*signal(int, void (*)(int)))(int);\n";
-            super::tests::facts(source)
+            tests::facts(source)
         };
         for (name, expected) in [("maker", "int (*)(int b)"), ("signal", "void (*)(int)")] {
             let fact = returning
@@ -6923,7 +6934,7 @@ fn an_annotation_after_a_multi_byte_character_is_read() {
 ///
 /// A `= 0` initializer is a `0` literal and nothing else; `= 0.0`, `= {}` and `= f()` are not, and the token walk is
 /// what tells them apart without reading text.
-fn is_zero(initializer: cpp_parser::CppInitializer) -> bool {
+fn is_zero(initializer: CppInitializer) -> bool {
     use cpp_parser::CppAstNode;
     let tokens: Vec<String> = initializer
         .syntax()

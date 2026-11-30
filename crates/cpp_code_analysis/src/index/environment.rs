@@ -30,6 +30,8 @@
 
 use crate::include;
 use crate::predefined_macros_of;
+use cpp_parser::CppTokenKind;
+use cpp_parser::MacroFacts;
 use std::path::Path;
 
 use crate::ProjectIndex;
@@ -209,11 +211,7 @@ pub fn observe_a_macro_fact(state: &mut Marked, fact: &MacroFact) {
                 name: fact.name.as_str().into(),
                 params: None,
                 body: MacroBody {
-                    tokens: vec![Token::new(
-                        cpp_parser::CppTokenKind::IntegerLiteral,
-                        value,
-                        fact.range,
-                    )],
+                    tokens: vec![Token::new(CppTokenKind::IntegerLiteral, value, fact.range)],
                     stringize: Vec::new(),
                     paste: Vec::new(),
                 },
@@ -242,11 +240,7 @@ pub fn observe_a_macro_fact(state: &mut Marked, fact: &MacroFact) {
                     name: fact.name.as_str().into(),
                     params: None,
                     body: MacroBody {
-                        tokens: vec![Token::new(
-                            cpp_parser::CppTokenKind::Identifier,
-                            alias,
-                            fact.range,
-                        )],
+                        tokens: vec![Token::new(CppTokenKind::Identifier, alias, fact.range)],
                         stringize: Vec::new(),
                         paste: Vec::new(),
                     },
@@ -394,12 +388,12 @@ pub fn a_guard_is_in_force<M: MacroValues>(
 /// including when an `#undef` took it away. A body would be needed to evaluate an *expression* (`#if __cplusplus >=
 /// 201703L`), and it is deliberately not synthesised here: that question is answered where the file has been read.
 pub struct KnownMacros<'a> {
-    facts: &'a dyn cpp_parser::MacroFacts,
+    facts: &'a dyn MacroFacts,
     offset: usize,
 }
 
 impl<'a> KnownMacros<'a> {
-    pub fn new(facts: &'a dyn cpp_parser::MacroFacts, offset: usize) -> Self {
+    pub fn new(facts: &'a dyn MacroFacts, offset: usize) -> Self {
         KnownMacros { facts, offset }
     }
 }
@@ -515,6 +509,7 @@ pub fn visibility_at(
 
 #[cfg(test)]
 mod tests {
+    use super::fact_in_force;
     use super::visibility_at;
     use crate::Marked;
     use crate::cache::SummaryKey;
@@ -610,11 +605,11 @@ mod tests {
         seed.define_on_the_command_line("FOO", Some("1"));
 
         assert!(
-            super::fact_in_force(&seed, &summary, fact("X")),
+            fact_in_force(&seed, &summary, fact("X")),
             "`FOO` is defined, so that branch was taken"
         );
         assert!(
-            !super::fact_in_force(&seed, &summary, fact("Y")),
+            !fact_in_force(&seed, &summary, fact("Y")),
             "nothing defines `BAR`, so that branch was not taken"
         );
 
@@ -623,7 +618,7 @@ mod tests {
         let source = "#define Z 3\n";
         let summary = index::summarize(path, source, SummaryKey::new(0, 0));
         assert!(
-            super::fact_in_force(&Marked::default(), &summary, &summary.macros[0]),
+            fact_in_force(&Marked::default(), &summary, &summary.macros[0]),
             "a `#define` outside every conditional is a fact about the file"
         );
     }

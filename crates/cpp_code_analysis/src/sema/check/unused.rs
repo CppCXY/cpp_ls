@@ -23,6 +23,9 @@
 //! check stay quiet. That is the direction to be wrong in. Measured on MSVC's headers, the narrower rule reported
 //! `__pragma`-heavy declarations whose uses are written inside macros, and the file-wide question does not.
 
+use super::body_of;
+use super::function_definitions;
+use super::undefined_name;
 use crate::DeclFact;
 use crate::DeclKind;
 use crate::DeclModifiers;
@@ -74,7 +77,7 @@ fn is_deliberately_unused(name: &str) -> bool {
 fn its_type_cannot_have_a_destructor(fact: &DeclFact) -> bool {
     fact.type_of
         .as_deref()
-        .is_some_and(super::undefined_name::is_a_builtin_spelling)
+        .is_some_and(undefined_name::is_a_builtin_spelling)
 }
 /// A name that is not worth asking about: a keyword-shaped spelling, or nothing at all.
 fn is_a_candidate(name: &str) -> bool {
@@ -136,9 +139,9 @@ impl Check for Unused {
         // bodies are a few hundred and the declarations are thousands, so the crossing is paid per body instead of
         // per fact — measured, the per-fact direction was 1 500 linear scans of the reading map, and the whole of
         // this rule time.
-        let mut bodies: Vec<std::ops::Range<usize>> = super::function_definitions(context)
+        let mut bodies: Vec<std::ops::Range<usize>> = function_definitions(context)
             .into_iter()
-            .filter_map(|function| super::body_of(&function))
+            .filter_map(|function| body_of(&function))
             .filter_map(|body| {
                 let start = context
                     .view

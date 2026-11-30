@@ -11,6 +11,9 @@ use crate::ScopeKind;
 use crate::ScopeTree;
 use crate::completion;
 use crate::sema;
+use cpp_parser::CppSyntaxNode;
+use cpp_parser::SourceRange;
+use cpp_parser::source_range;
 
 /// What a completion at a member access should offer: the type, its members, and where to put the chosen one.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,7 +31,7 @@ pub struct MemberCompletions {
     /// Empty and just past the operator for `w.`, which is the state this query exists for. One field for both
     /// states on purpose: an insert-at-a-point and a replace-a-prefix are the same edit, and a consumer that had
     /// to branch on which one it is would get it wrong exactly once — on the keystroke right after the dot.
-    pub member_range: cpp_parser::SourceRange,
+    pub member_range: SourceRange,
     /// What of the name is already written **before the cursor**: `si` for `w.si|`, and empty for `w.|`.
     ///
     /// Not the whole written member, which is why it is computed here rather than taken from the shape: a cursor
@@ -77,7 +80,7 @@ pub fn member_completions_at(
     index: &ProjectIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
     offset: usize,
 ) -> Known<MemberCompletions> {
@@ -274,7 +277,7 @@ pub struct NameCompletions {
     pub prefix: String,
     /// The range a client **replaces** with the chosen name: the written segment, or an empty range at the cursor
     /// when the segment has only just begun.
-    pub name_range: cpp_parser::SourceRange,
+    pub name_range: SourceRange,
 }
 
 /// The names a completion at `offset` should offer: `ns::`, `Widget::`, `::`, and a bare name.
@@ -339,7 +342,7 @@ pub fn names_for_a_doc_comment(
     path: &Path,
     scope: &str,
     written: &str,
-    range: cpp_parser::SourceRange,
+    range: SourceRange,
 ) -> NameCompletions {
     let names = if scope.is_empty() {
         declarations_in_scope(index, path, None, written, true)
@@ -365,7 +368,7 @@ pub fn names_for_a_doc_comment(
 pub fn name_completions_at(
     index: &ProjectIndex,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
     offset: usize,
 ) -> Known<NameCompletions> {
@@ -438,7 +441,7 @@ pub fn name_completions_at(
         // with the reader's own locals and rank **above `nullptr` and every other keyword**: measured at an argument
         // of a file including `<atomic>`, `<bitset>`, `<chrono>` and `<complex>`, the list opened with
         // `ATOMIC_BOOL_LOCK_FREE` and `nullptr` was past the twentieth item. See `NameProvenance` for the tiers.
-        let mut offered_macros: Vec<(&str, bool, cpp_parser::SourceRange, &Path)> = Vec::new();
+        let mut offered_macros: Vec<(&str, bool, SourceRange, &Path)> = Vec::new();
         for fact in &summary.macros {
             offered_macros.push((
                 fact.name.as_str(),
@@ -534,7 +537,7 @@ pub fn name_completions_at(
 pub fn name_completions_traced(
     index: &ProjectIndex,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
     offset: usize,
 ) -> Known<NameCompletions> {
@@ -550,7 +553,7 @@ pub fn name_completions_traced(
 pub(crate) fn visible_names(
     index: &ProjectIndex,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
     offset: usize,
     written: &str,
@@ -667,7 +670,7 @@ pub(crate) fn visible_names(
 pub(crate) fn global_offers(
     index: &ProjectIndex,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
     depth: usize,
     written: &str,
@@ -724,7 +727,7 @@ pub(crate) fn a_spelling_names_a_type(index: &ProjectIndex, spelling: &str, path
 pub(crate) fn names_in_a_scope(
     index: &ProjectIndex,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
     scope: &str,
     written: &str,
@@ -738,7 +741,7 @@ pub(crate) fn names_in_a_scope(
 pub(crate) fn names_in_a_scope_at(
     index: &ProjectIndex,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
     scope: &str,
     written: &str,
@@ -913,7 +916,7 @@ pub(crate) fn names_in_a_scope_at(
 /// without spelling rules: a namespace declaration with a body is an ordinary one, with a target and no body is an
 /// alias.
 pub(crate) fn the_target_of_a_namespace_alias(
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     scopes: &ScopeTree,
     id: sema::symbol::ScopeId,
 ) -> Option<String> {
@@ -924,7 +927,7 @@ pub(crate) fn the_target_of_a_namespace_alias(
     let range = scope.range?;
     let node = root.descendants().find(|node| {
         CppSyntaxKind::from(node.kind()) == CppSyntaxKind::NamespaceDecl
-            && cpp_parser::source_range(node.text_range()) == range
+            && source_range(node.text_range()) == range
     })?;
     if node
         .children()
@@ -1066,7 +1069,7 @@ pub(crate) const POPULAR_NAME: usize = 4096;
 /// and is offered. Filling this in wrong is not visible anywhere else: the fact's `local` field is only read by
 /// [`is_reserved_to_the_implementation`] on this path, and a local marked global silently disappears from the list.
 pub(crate) fn bindings_of(
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
     bindings: &[Binding],
     scope: Option<&str>,
@@ -1088,7 +1091,7 @@ pub(crate) fn bindings_of(
 pub(crate) fn global_names(
     index: &ProjectIndex,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
     written: &str,
     in_completion: bool,
@@ -1292,7 +1295,7 @@ pub(crate) fn provenance_of(
 pub(crate) fn names_of_a_class(
     index: &ProjectIndex,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
     class: &str,
 ) -> Known<Vec<Candidate>> {

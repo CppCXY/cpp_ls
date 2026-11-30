@@ -15,6 +15,7 @@
 //! * **The grammar sees end-of-input after the last token.** A cut in the middle of a construct is a truncated
 //!   construct, which is a legitimate tree and a broken answer — the caller's job is to cut where it can answer for.
 
+use cpp_parser::CppTokenData;
 use cpp_parser::{
     CppParser, CppSyntaxElement, CppSyntaxKind, CppSyntaxNode, CppTokenKind, ParserConfig,
     is_trivia,
@@ -83,7 +84,7 @@ fn write_shape(out: &mut String, node: &CppSyntaxNode) {
 }
 
 /// The byte span a run of tokens spells.
-fn span_of(tokens: &[cpp_parser::CppTokenData]) -> std::ops::Range<usize> {
+fn span_of(tokens: &[CppTokenData]) -> std::ops::Range<usize> {
     tokens
         .first()
         .expect("a run is not empty")

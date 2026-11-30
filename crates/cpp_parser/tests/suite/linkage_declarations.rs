@@ -11,19 +11,21 @@
 //! a declaration. Both spellings are tested here, with and without `export`, because a language-linkage declaration with
 //! no block is a *declaration*, not a statement.
 
+use cpp_parser::CppSyntaxTree;
+use cpp_parser::source_range;
 use cpp_parser::{CppAstNode, CppNamespaceDecl, CppParser, ParserConfig};
 
-fn parse(text: &str) -> cpp_parser::CppSyntaxTree {
+fn parse(text: &str) -> CppSyntaxTree {
     CppParser::parse(text, ParserConfig::default())
 }
 
 /// Is `name` written at file scope — no namespace above it?
-fn at_file_scope(tree: &cpp_parser::CppSyntaxTree, text: &str, name: &str) -> bool {
+fn at_file_scope(tree: &CppSyntaxTree, text: &str, name: &str) -> bool {
     let root = tree.get_red_root();
     let at = text.find(name).expect("the fixture names it");
     let mut found = None;
     for node in root.descendants() {
-        let range = cpp_parser::source_range(node.text_range());
+        let range = source_range(node.text_range());
         if range.start_offset <= at && at <= range.end_offset() {
             found = Some(node);
         }
@@ -48,7 +50,7 @@ fn extern_cxx_before_a_class_is_a_declaration() {
         "no error: {:?}",
         tree.get_errors()
             .iter()
-            .map(|error| cpp_parser::source_range(error.range).start_offset)
+            .map(|error| source_range(error.range).start_offset)
             .collect::<Vec<_>>()
     );
     assert!(
@@ -67,7 +69,7 @@ fn export_before_a_language_linkage_declaration_is_a_declaration() {
         "no error: {:?}",
         tree.get_errors()
             .iter()
-            .map(|error| cpp_parser::source_range(error.range).start_offset)
+            .map(|error| source_range(error.range).start_offset)
             .collect::<Vec<_>>()
     );
     assert!(
@@ -90,7 +92,7 @@ fn a_run_of_exported_language_linkage_declarations_keeps_the_namespace_closed() 
         "no error: {:?}",
         tree.get_errors()
             .iter()
-            .map(|error| cpp_parser::source_range(error.range).start_offset)
+            .map(|error| source_range(error.range).start_offset)
             .collect::<Vec<_>>()
     );
     assert!(
@@ -120,7 +122,7 @@ fn an_attribute_after_the_class_key_is_an_attribute() {
         "no error: {:?}",
         tree.get_errors()
             .iter()
-            .map(|error| cpp_parser::source_range(error.range).start_offset)
+            .map(|error| source_range(error.range).start_offset)
             .collect::<Vec<_>>()
     );
     assert!(
@@ -141,7 +143,7 @@ fn an_exported_template_class_with_an_attribute_keeps_the_namespace_closed() {
         "no error: {:?}",
         tree.get_errors()
             .iter()
-            .map(|error| cpp_parser::source_range(error.range).start_offset)
+            .map(|error| source_range(error.range).start_offset)
             .collect::<Vec<_>>()
     );
     assert!(
@@ -167,7 +169,7 @@ fn a_pragma_operator_at_declaration_position_is_a_declaration() {
         "no error: {:?}",
         tree.get_errors()
             .iter()
-            .map(|error| cpp_parser::source_range(error.range).start_offset)
+            .map(|error| source_range(error.range).start_offset)
             .collect::<Vec<_>>()
     );
     assert!(
@@ -197,7 +199,7 @@ fn a_pragma_operator_between_statements_is_a_statement() {
         "no error: {:?}",
         tree.get_errors()
             .iter()
-            .map(|error| cpp_parser::source_range(error.range).start_offset)
+            .map(|error| source_range(error.range).start_offset)
             .collect::<Vec<_>>()
     );
     assert!(at_file_scope(&tree, text, "after_this"), "the body closed");
@@ -217,7 +219,7 @@ fn the_deprecated_template_class_of_the_standard_library_keeps_the_namespace_clo
         "no error: {:?}",
         tree.get_errors()
             .iter()
-            .map(|error| cpp_parser::source_range(error.range).start_offset)
+            .map(|error| source_range(error.range).start_offset)
             .collect::<Vec<_>>()
     );
     assert!(
@@ -265,7 +267,7 @@ fn which_piece_of_the_deprecated_line_breaks_it() {
                 name,
                 tree.get_errors()
                     .iter()
-                    .map(|error| cpp_parser::source_range(error.range).start_offset)
+                    .map(|error| source_range(error.range).start_offset)
                     .collect::<Vec<_>>(),
             ));
         }
@@ -292,7 +294,7 @@ fn an_unexpanded_macro_invocation_at_declaration_position_is_not_an_error() {
         "no error: {:?}",
         tree.get_errors()
             .iter()
-            .map(|error| cpp_parser::source_range(error.range).start_offset)
+            .map(|error| source_range(error.range).start_offset)
             .collect::<Vec<_>>()
     );
     assert!(
@@ -311,7 +313,7 @@ fn an_unexpanded_macro_invocation_in_a_namespace_keeps_it_closed() {
         "no error: {:?}",
         tree.get_errors()
             .iter()
-            .map(|error| cpp_parser::source_range(error.range).start_offset)
+            .map(|error| source_range(error.range).start_offset)
             .collect::<Vec<_>>()
     );
     assert!(

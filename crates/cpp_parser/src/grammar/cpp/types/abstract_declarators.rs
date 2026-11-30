@@ -2,6 +2,8 @@
 //!
 //! Moved here from `types.rs` without a change.
 
+use super::super::decls;
+use super::super::stats;
 use super::*;
 use crate::features;
 
@@ -273,7 +275,7 @@ pub fn parse_abstract_declarator_with(
             // this rule's, and taking it here would take it away from the loop that owns the declaration's
             // specifiers — the rule that has to see it to keep its own sequence going.
             CppTokenKind::Hash if container.is_some() => {
-                super::super::stats::parse_preprocessor_directive(p)?;
+                stats::parse_preprocessor_directive(p)?;
             }
             _ => break,
         }
@@ -353,7 +355,7 @@ pub fn parse_abstract_declarator_with(
             parse_declarator_suffixes(p)?;
         } else if !name_possible && a_parameter_list_is_the_type(p) {
             let function_type = p.mark(CppSyntaxKind::FunctionType);
-            super::super::decls::parse_parameter_list(p)?;
+            decls::parse_parameter_list(p)?;
             eat_function_qualifiers(p);
             // The `noexcept` of `void () noexcept` and a trailing return type both belong to the type.
             parse_declarator_suffixes(p)?;

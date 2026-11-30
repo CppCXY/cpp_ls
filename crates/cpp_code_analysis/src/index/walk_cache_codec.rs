@@ -32,6 +32,7 @@
 
 use crate::index::walk_cache::{ConditionalBody, Contribution};
 use crate::summary::TuEvent;
+use cpp_parser::SourceRange;
 
 /// A magic number, so that reading the wrong file is a loud refusal rather than a plausible cache.
 const MAGIC: &[u8; 8] = b"CPPLSWS1";
@@ -169,7 +170,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<Vec<(u64, Contribution)>> {
                     let length =
                         u64::from_le_bytes(bytes.get(at + 9..at + 17)?.try_into().ok()?) as usize;
                     at += 17;
-                    Some(cpp_parser::SourceRange {
+                    Some(SourceRange {
                         start_offset: start,
                         length,
                     })
@@ -285,6 +286,7 @@ fn take_optional(bytes: &[u8], at: usize) -> Option<(Option<&[u8]>, usize)> {
 mod tests {
     use super::*;
     use crate::index::walk_cache::StateChange;
+    use cpp_parser::SourceRange;
 
     fn a_contribution() -> Contribution {
         Contribution {
@@ -297,7 +299,7 @@ mod tests {
                     body: None,
                     body_text: Some(std::sync::Arc::from("struct n##__ { int unused; };")),
                     parameters: Some(std::sync::Arc::from("n")),
-                    body_range: Some(cpp_parser::SourceRange {
+                    body_range: Some(SourceRange {
                         start_offset: 3,
                         length: 4,
                     }),

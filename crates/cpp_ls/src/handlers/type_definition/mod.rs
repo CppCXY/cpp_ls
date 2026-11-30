@@ -41,7 +41,12 @@
 //! declaration is answerable only once its header is in the index; the alternative — answering the *variable's* own
 //! declaration — would be Go to Definition wearing another name.
 
+use cpp_code_analysis::DeclKind;
+use cpp_code_analysis::FileView;
+use cpp_code_analysis::file;
+use cpp_code_analysis::sema;
 use cpp_code_analysis::{FileProvider, Known, Session};
+use cpp_parser::SourceRange;
 use lsp_types::{
     ClientCapabilities, Location, ServerCapabilities, TypeDefinitionProviderCapability,
     request::{GotoTypeDefinitionParams, GotoTypeDefinitionResponse},
@@ -95,7 +100,7 @@ pub async fn on_goto_type_definition(
 /// resolved instead — see the second half of the function.
 pub fn type_definitions_of<F: FileProvider + Clone>(
     session: &Session<F>,
-    view: &cpp_code_analysis::FileView,
+    view: &FileView,
     offset: usize,
 ) -> Vec<Location> {
     // **The two ends of the name under the cursor, and both are asked.** They answer different questions, and the
@@ -112,7 +117,7 @@ pub fn type_definitions_of<F: FileProvider + Clone>(
     // **Only the member's type answers here.** Falling through to the object's type would send the reader to the class
     // of the thing the member is called on: `w.size` returning `int` has no type definition, and the answer that
     // matters is "none", not `Widget`.
-    if let Some(access) = cpp_code_analysis::sema::resolve::member_access_at(&view.root, offset) {
+    if let Some(access) = sema::resolve::member_access_at(&view.root, offset) {
         return the_members_type(session, view, &access)
             .and_then(|spelling| declarations_of_a_type(session, view, &spelling))
             .unwrap_or_default();
@@ -121,10 +126,8 @@ pub fn type_definitions_of<F: FileProvider + Clone>(
     // (1b) The type of the value at the cursor. **The end first**: it is where a member access resolves (`a.b` asks about
     // `b`), and the start is where a *declaration* resolves.
     for at in [end, start] {
-        let Known::Yes(found) = session.type_at(
-            view,
-            cpp_code_analysis::file::coordinates::ReadingOffset::new(at),
-        ) else {
+        let Known::Yes(found) = session.type_at(view, file::coordinates::ReadingOffset::new(at))
+        else {
             continue;
         };
         let spelling = found.type_of.to_string();
@@ -143,10 +146,9 @@ pub fn type_definitions_of<F: FileProvider + Clone>(
     if let Some(rendered) = session.rendering_of(&view.path)
         && let Some(held) = session.files().held(&view.path)
     {
-        let rendering = cpp_code_analysis::FileView::parse_rendering(held, &rendered);
+        let rendering = FileView::parse_rendering(held, &rendered);
         for at in [end, start] {
-            let Some(at) = rendering
-                .reading_offset_of(cpp_code_analysis::file::coordinates::FileOffset::new(at))
+            let Some(at) = rendering.reading_offset_of(file::coordinates::FileOffset::new(at))
             else {
                 continue;
             };
@@ -162,13 +164,13 @@ pub fn type_definitions_of<F: FileProvider + Clone>(
 
     // (2) The name at the cursor, when it *is* a type — `std::string` in `std::string s;`, or a class a reader is
     // already standing on.
-    let at = cpp_code_analysis::file::coordinates::ReadingOffset::new(end);
+    let at = file::coordinates::ReadingOffset::new(end);
     let Known::Yes(defined) = session.definitions(view, at) else {
         return Vec::new();
     };
     let mut found = Vec::new();
     for definition in &defined.found {
-        if !matches!(definition.fact.kind, cpp_code_analysis::DeclKind::Type) {
+        if !matches!(definition.fact.kind, DeclKind::Type) {
             continue;
         }
         if let Some(location) = location_of(session, &definition.file, definition.fact.name_range) {
@@ -186,7 +188,7 @@ pub fn type_definitions_of<F: FileProvider + Clone>(
 /// name from answering.
 fn declarations_of_a_type<F: FileProvider + Clone>(
     session: &Session<F>,
-    view: &cpp_code_analysis::FileView,
+    view: &FileView,
     spelling: &str,
 ) -> Option<Vec<Location>> {
     let name = the_name_of_a_type(spelling)?;
@@ -197,7 +199,7 @@ fn declarations_of_a_type<F: FileProvider + Clone>(
         return None;
     };
     for definition in &defined.found {
-        if !matches!(definition.fact.kind, cpp_code_analysis::DeclKind::Type) {
+        if !matches!(definition.fact.kind, DeclKind::Type) {
             continue;
         }
         if let Some(location) = location_of(session, &definition.file, definition.fact.name_range) {
@@ -235,7 +237,7 @@ fn the_name_of_a_type(spelling: &str) -> Option<String> {
 fn location_of<F: FileProvider + Clone>(
     session: &Session<F>,
     file: &std::path::Path,
-    range: cpp_parser::SourceRange,
+    range: SourceRange,
 ) -> Option<Location> {
     let uri = path_to_uri(file)?;
     let held = session.files().held(file)?;
@@ -284,14 +286,12 @@ fn the_name_around(source: &str, offset: usize) -> (usize, usize) {
 /// for a member **function** it is the return type (a client asking on `v.size()` wants `size_type`, not the class).
 fn the_members_type<F: FileProvider + Clone>(
     session: &Session<F>,
-    view: &cpp_code_analysis::FileView,
-    access: &cpp_code_analysis::sema::resolve::MemberAccess,
+    view: &FileView,
+    access: &sema::resolve::MemberAccess,
 ) -> Option<String> {
     let object = session.type_at(
         view,
-        cpp_code_analysis::file::coordinates::ReadingOffset::new(usize::from(
-            access.object.text_range().start(),
-        )),
+        file::coordinates::ReadingOffset::new(usize::from(access.object.text_range().start())),
     );
     let Known::Yes(object) = object else {
         return None;

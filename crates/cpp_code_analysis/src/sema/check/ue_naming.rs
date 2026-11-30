@@ -31,6 +31,14 @@
 //! every finding already uses — see [`super::unreal`].
 
 use cpp_parser::CppAstNode;
+use cpp_parser::CppClassBody;
+use cpp_parser::CppDeclaration;
+use cpp_parser::CppDeclarator;
+use cpp_parser::CppInitDeclarator;
+use cpp_parser::CppNameExpr;
+use cpp_parser::CppParamList;
+use cpp_parser::CppSyntaxNode;
+use cpp_parser::source_range;
 
 use super::unreal::{annotated_declarations, the_type_written_before};
 use super::{Check, CheckContext, DiagnosticCode};
@@ -71,13 +79,13 @@ impl Check for UeNaming {
         // **A boolean member starts with `b`.** Asked of the class bodies rather than of the macro pair, because the
         // rule is about the member's type: `UPROPERTY() bool IsReady;` is the case a reader hits, and `bool bIsReady;`
         // is the one that passes.
-        let bodies: Vec<cpp_parser::CppSyntaxNode> = context
-            .own::<cpp_parser::CppClassBody>()
+        let bodies: Vec<CppSyntaxNode> = context
+            .own::<CppClassBody>()
             .map(|body| body.syntax().clone())
             .collect();
         for body in bodies {
             for declaration in body.children() {
-                if !cpp_parser::CppDeclaration::can_cast(declaration.kind().into()) {
+                if !CppDeclaration::can_cast(declaration.kind().into()) {
                     continue;
                 }
                 let Some((name, spelled)) = bool_member(context, &declaration) else {
@@ -88,7 +96,7 @@ impl Check for UeNaming {
                 {
                     continue;
                 }
-                let in_the_file = context.in_the_file(cpp_parser::source_range(name.text_range()));
+                let in_the_file = context.in_the_file(source_range(name.text_range()));
                 let suggested = spelled
                     .chars()
                     .next()
@@ -114,29 +122,29 @@ impl Check for UeNaming {
 /// anything that is not a member.
 fn bool_member(
     context: &CheckContext<'_>,
-    declaration: &cpp_parser::CppSyntaxNode,
-) -> Option<(cpp_parser::CppSyntaxNode, String)> {
+    declaration: &CppSyntaxNode,
+) -> Option<(CppSyntaxNode, String)> {
     let declarator = declaration
         .children()
-        .find(|child| cpp_parser::CppInitDeclarator::can_cast(child.kind().into()))
+        .find(|child| CppInitDeclarator::can_cast(child.kind().into()))
         .and_then(|init| {
             init.children()
-                .find(|child| cpp_parser::CppDeclarator::can_cast(child.kind().into()))
+                .find(|child| CppDeclarator::can_cast(child.kind().into()))
         })?;
     if declarator
         .children()
-        .any(|child| cpp_parser::CppParamList::can_cast(child.kind().into()))
+        .any(|child| CppParamList::can_cast(child.kind().into()))
     {
         return None;
     }
     let name = declarator
         .children()
-        .find(|child| cpp_parser::CppNameExpr::can_cast(child.kind().into()))?;
+        .find(|child| CppNameExpr::can_cast(child.kind().into()))?;
     let start = context
-        .in_the_file(cpp_parser::source_range(declaration.text_range()))
+        .in_the_file(source_range(declaration.text_range()))
         .start_offset;
     let name_start = context
-        .in_the_file(cpp_parser::source_range(name.text_range()))
+        .in_the_file(source_range(name.text_range()))
         .start_offset;
     let written = the_type_written_before(context.written, start, name_start)?;
     let head = written.split('<').next().unwrap_or_default().trim();

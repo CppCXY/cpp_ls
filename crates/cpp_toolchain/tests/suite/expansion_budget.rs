@@ -10,6 +10,8 @@
 //! is that shape without the file: 60 000 program tokens whose separation is 60 000 more trivia tokens, so the old
 //! accounting spent the budget at 100 000 pushes and stopped inside the list.
 
+use cpp_parser::LexerConfig;
+use cpp_parser::lex;
 use cpp_toolchain::macros::MacroTable;
 use cpp_toolchain::preprocess::cooked::cook_with;
 
@@ -21,7 +23,7 @@ fn a_files_layout_does_not_spend_the_expansion_budget() {
         source.push_str("A ");
     }
 
-    let (tokens, _) = cpp_parser::lex(&source, &cpp_parser::LexerConfig::default());
+    let (tokens, _) = lex(&source, &LexerConfig::default());
     let cooked = cook_with(&source, &tokens, &MacroTable::new());
 
     assert!(
@@ -52,7 +54,7 @@ fn a_macro_in_an_argument_is_charged_once() {
     }
     source.push_str(")\n");
 
-    let (tokens, _) = cpp_parser::lex(&source, &cpp_parser::LexerConfig::default());
+    let (tokens, _) = lex(&source, &LexerConfig::default());
     let cooked = cook_with(&source, &tokens, &MacroTable::new());
 
     assert!(

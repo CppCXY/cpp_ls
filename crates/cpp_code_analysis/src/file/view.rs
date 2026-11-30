@@ -36,6 +36,21 @@ use crate::MacroInvocation;
 use crate::Origin;
 use crate::preprocess;
 use crate::sema;
+use cpp_parser::CppParser;
+use cpp_parser::CppTokenData;
+use cpp_parser::CppTokenKind;
+use cpp_parser::Dialect;
+use cpp_parser::LexerConfig;
+use cpp_parser::MacroEnvironment;
+use cpp_parser::ParserConfig;
+use cpp_parser::ProjectLanguage;
+use cpp_parser::SourceRange;
+use cpp_parser::documentation_of;
+use cpp_parser::features;
+use cpp_parser::is_trivia;
+use cpp_parser::lex;
+use cpp_parser::source_range;
+use cpp_parser::token_at;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -76,13 +91,13 @@ pub struct TokensOf {
     pub open: bool,
     /// Every token of the text, in order. They cover the file byte for byte, so concatenating their text reproduces
     /// `source` — which is what makes a range built from two of them a range in this file.
-    pub tokens: Vec<cpp_parser::CppTokenData>,
+    pub tokens: Vec<CppTokenData>,
 }
 
 impl TokensOf {
     /// The token containing an offset, if one does. Whitespace and newlines are tokens too, so this answers for any
     /// offset inside the file.
-    pub fn token_at(&self, offset: ReadingOffset) -> Option<&cpp_parser::CppTokenData> {
+    pub fn token_at(&self, offset: ReadingOffset) -> Option<&CppTokenData> {
         let offset = offset.get();
         self.tokens
             .iter()
@@ -93,7 +108,7 @@ impl TokensOf {
     ///
     /// A convenience over indexing `source`, because that is what every lexical caller does with a range and the
     /// bounds check is the part that gets forgotten.
-    pub fn text_of(&self, range: cpp_parser::SourceRange) -> Option<&str> {
+    pub fn text_of(&self, range: SourceRange) -> Option<&str> {
         self.source.get(range.start_offset..range.end_offset())
     }
 
@@ -389,10 +404,7 @@ impl FileView {
     ///
     /// `None` when no span covers the range — the spans tile the rendering, so a gap is text the cook produced
     /// rather than text anyone wrote. See [`FileView::was_written_here`], which relies on the same tiling.
-    pub fn file_range_of(
-        &self,
-        in_the_reading: cpp_parser::SourceRange,
-    ) -> Option<cpp_parser::SourceRange> {
+    pub fn file_range_of(&self, in_the_reading: SourceRange) -> Option<SourceRange> {
         if self.written.is_none() {
             return Some(in_the_reading);
         }
@@ -415,10 +427,7 @@ impl FileView {
         }
 
         let (start, end) = bounds?;
-        Some(cpp_parser::SourceRange::new(
-            start,
-            end.saturating_sub(start),
-        ))
+        Some(SourceRange::new(start, end.saturating_sub(start)))
     }
 
     /// **Was this range of the reading written in this file?**
@@ -430,7 +439,7 @@ impl FileView {
     ///
     /// A range that no span covers answers `false`: the spans tile the rendering, so a range between them is text
     /// the cook produced rather than text the file wrote, and "not this file's" is the honest answer for it.
-    pub fn was_written_here(&self, in_the_reading: cpp_parser::SourceRange) -> bool {
+    pub fn was_written_here(&self, in_the_reading: SourceRange) -> bool {
         if self.written.is_none() {
             return true;
         }
@@ -664,7 +673,7 @@ impl FileView {
 /// The comment is returned as the parser's own node rather than as text: delimiters, line markers and `@param` are
 /// the documentation layer's reading, and a rendering here would be a second implementation of it.
 pub fn documentation_at(root: &CppSyntaxNode, offset: usize) -> Option<CppDocComment> {
-    let ancestors = match cpp_parser::token_at(root, offset) {
+    let ancestors = match token_at(root, offset) {
         Some(token) => token.parent_ancestors().collect::<Vec<_>>(),
         // No token at that offset (past the end of the file): the node walk still answers, and the root always has
         // a range.
@@ -673,7 +682,7 @@ pub fn documentation_at(root: &CppSyntaxNode, offset: usize) -> Option<CppDocCom
 
     ancestors
         .into_iter()
-        .find_map(|node| cpp_parser::documentation_of(&node))
+        .find_map(|node| documentation_of(&node))
 }
 
 /// Could a comment be attached to the construct at `offset` in `text`?
@@ -693,7 +702,7 @@ pub fn documentation_at(root: &CppSyntaxNode, offset: usize) -> Option<CppDocCom
 /// A lexer pass rather than a parse: the answer is a token kind, and the tokens of the written text are the only
 /// thing needed to say what a cursor is sitting in.
 pub fn in_prose(text: &str, offset: usize) -> bool {
-    let (tokens, _) = cpp_parser::lex(text, &cpp_parser::LexerConfig::default());
+    let (tokens, _) = lex(text, &LexerConfig::default());
     // **The token the cursor is in, or the one it sits just after.** A client's cursor is *between* two bytes, so a
     // cursor at the end of `// a note` — exactly where it lands after typing one — is not inside the comment by
     // `start <= at < end`; that test finds the token *after* it, which is the newline, and the answer was "not prose".
@@ -709,10 +718,10 @@ pub fn in_prose(text: &str, offset: usize) -> bool {
     at.is_some_and(|token| {
         matches!(
             token.kind,
-            cpp_parser::CppTokenKind::LineComment
-                | cpp_parser::CppTokenKind::BlockComment
-                | cpp_parser::CppTokenKind::StringLiteral
-                | cpp_parser::CppTokenKind::CharLiteral
+            CppTokenKind::LineComment
+                | CppTokenKind::BlockComment
+                | CppTokenKind::StringLiteral
+                | CppTokenKind::CharLiteral
         )
     })
 }
@@ -960,12 +969,12 @@ impl FileView {
     /// be two answers to every question asked about it, and the session's is the one the editor shows.
     pub fn parse_with_family(
         file: &VfsFile,
-        macros: &cpp_parser::MacroEnvironment,
-        family: cpp_parser::ProjectLanguage,
-        language: Option<cpp_parser::features::LanguageConfig>,
+        macros: &MacroEnvironment,
+        family: ProjectLanguage,
+        language: Option<features::LanguageConfig>,
     ) -> FileView {
         let source = file.text.clone();
-        let mut config = cpp_parser::ParserConfig::default()
+        let mut config = ParserConfig::default()
             .with_language_family(family)
             .with_macros_from_includes(macros);
         // **The language the file is compiled as**, when the session knows it: a `.c` file read with C++'s keyword
@@ -973,7 +982,7 @@ impl FileView {
         if let Some(language) = language {
             config = config.with_language(language);
         }
-        let tree = cpp_parser::CppParser::parse(&source, config);
+        let tree = CppParser::parse(&source, config);
         let root = tree.get_red_root();
         let scopes = sema::scopes::build_scopes(&root, macros);
 
@@ -991,8 +1000,8 @@ impl FileView {
             reading: Arc::from(Vec::new()),
         }
     }
-    pub fn parse_with(file: &VfsFile, macros: &cpp_parser::MacroEnvironment) -> FileView {
-        Self::parse_with_family(file, macros, cpp_parser::ProjectLanguage::Cpp, None)
+    pub fn parse_with(file: &VfsFile, macros: &MacroEnvironment) -> FileView {
+        Self::parse_with_family(file, macros, ProjectLanguage::Cpp, None)
     }
 
     /// **A view of what the preprocessor produced**, rather than of the file's own tokens.
@@ -1016,7 +1025,7 @@ impl FileView {
         file: &VfsFile,
         rendered: &preprocess::cooked::RenderedCooked,
     ) -> FileView {
-        Self::parse_rendering_with_family(file, rendered, cpp_parser::ProjectLanguage::Cpp)
+        Self::parse_rendering_with_family(file, rendered, ProjectLanguage::Cpp)
     }
 
     /// [`FileView::parse_rendering`] for a **CUDA** unit — the session's configuration decides, and the reason is the
@@ -1025,7 +1034,7 @@ impl FileView {
     pub fn parse_rendering_with_family(
         file: &VfsFile,
         rendered: &preprocess::cooked::RenderedCooked,
-        family: cpp_parser::ProjectLanguage,
+        family: ProjectLanguage,
     ) -> FileView {
         Self::parse_rendering_with_the_files_own_language(file, rendered, family, None, None)
     }
@@ -1056,13 +1065,13 @@ impl FileView {
     fn parse_rendering_with_the_files_own_language(
         file: &VfsFile,
         rendered: &preprocess::cooked::RenderedCooked,
-        family: cpp_parser::ProjectLanguage,
-        language: Option<cpp_parser::features::LanguageConfig>,
-        dialect: Option<cpp_parser::Dialect>,
+        family: ProjectLanguage,
+        language: Option<features::LanguageConfig>,
+        dialect: Option<Dialect>,
     ) -> FileView {
         let source: Arc<str> = Arc::from(rendered.text.as_str());
         let line_index = Arc::new(LineIndex::parse(&source));
-        let mut parser_config = cpp_parser::ParserConfig::default().with_language_family(family);
+        let mut parser_config = ParserConfig::default().with_language_family(family);
         if let Some(dialect) = dialect {
             // **The compiler's reserved spellings are part of the reading.** The index's parse passes the dialect
             // explicitly; this view — the one a diagnostics pass and a hover read — did not, so a MinGW header read
@@ -1072,7 +1081,7 @@ impl FileView {
         if let Some(language) = language {
             parser_config = parser_config.with_language(language);
         }
-        let tree = cpp_parser::CppParser::parse(&source, parser_config);
+        let tree = CppParser::parse(&source, parser_config);
         let root = tree.get_red_root();
         // **No macro bodies**, and the answer is the point rather than a simplification: the text being parsed has
         // no invocations in it, so a body reader would be consulted for names that were already replaced.
@@ -1138,7 +1147,7 @@ impl FileView {
     /// is what [`FileView::reading_offset_of`] documents), so the walk begins at a token that starts *after* the
     /// cursor, and the first rung does not contain the position it was built for. On the fixture that found this, the
     /// cursor at file offset 9 — the space in `namespace ns` — produced a chain whose innermost rung began at 10.
-    pub fn selection_chain(&self, offset: ReadingOffset) -> Vec<cpp_parser::SourceRange> {
+    pub fn selection_chain(&self, offset: ReadingOffset) -> Vec<SourceRange> {
         selection_chain_of(&self.root, offset.get())
     }
 }
@@ -1148,12 +1157,9 @@ impl FileView {
 /// Free rather than a method because two callers need it and they hold different trees: a view walks the tree it
 /// parsed, and [`Session::selection_chain`](crate::Session::selection_chain) walks a parse of the file's **own** text
 /// — which is a tree no `FileView` in this crate holds, because every view is of a rendering. One walk, two trees.
-pub(crate) fn selection_chain_of(
-    root: &CppSyntaxNode,
-    offset: usize,
-) -> Vec<cpp_parser::SourceRange> {
-    let mut chain: Vec<cpp_parser::SourceRange> = Vec::new();
-    let add = |range: cpp_parser::SourceRange, chain: &mut Vec<cpp_parser::SourceRange>| {
+pub(crate) fn selection_chain_of(root: &CppSyntaxNode, offset: usize) -> Vec<SourceRange> {
+    let mut chain: Vec<SourceRange> = Vec::new();
+    let add = |range: SourceRange, chain: &mut Vec<SourceRange>| {
         if range.length == 0 {
             return;
         }
@@ -1172,23 +1178,23 @@ pub(crate) fn selection_chain_of(
         }
     };
 
-    let token = cpp_parser::token_at(root, offset);
+    let token = token_at(root, offset);
 
     let ancestors = match &token {
         Some(token) => {
-            if !cpp_parser::is_trivia(token.kind().into()) {
-                add(cpp_parser::source_range(token.text_range()), &mut chain);
+            if !is_trivia(token.kind().into()) {
+                add(source_range(token.text_range()), &mut chain);
             }
             token
                 .parent_ancestors()
-                .map(|node| cpp_parser::source_range(node.text_range()))
+                .map(|node| source_range(node.text_range()))
                 .collect::<Vec<_>>()
         }
         // No token at that offset (past the end of the file): the node walk still answers, and the root is always a
         // range.
         None => root
             .ancestors()
-            .map(|node| cpp_parser::source_range(node.text_range()))
+            .map(|node| source_range(node.text_range()))
             .collect(),
     };
 
@@ -1242,7 +1248,7 @@ impl FileView {
     /// **Ask the kind first.** A caller deciding "is this token interesting" should decide it from the token's
     /// kind and fetch the text only for the ones that pass — the semantic token layer did the opposite, and paid a
     /// slice per token to colour the keywords among them (`crates/cpp_ls/src/handlers/semantic_token`).
-    pub fn get_token_text(&self, range: cpp_parser::SourceRange) -> Option<&str> {
+    pub fn get_token_text(&self, range: SourceRange) -> Option<&str> {
         self.source.get(range.start_offset..range.end_offset())
     }
 }
@@ -1273,6 +1279,8 @@ mod tests {
     use super::*;
     use crate::file::paths::MemoryFiles;
     use crate::file::vfs::Vfs;
+    use cpp_parser::LexerConfig;
+    use cpp_parser::lex;
 
     /// **The lexical reading, built where a view used to be.** These two tests used `FileView::parse`, which is gone
     /// because a parse of unexpanded text is not a reading of anything. What they were actually about is a position
@@ -1286,7 +1294,7 @@ mod tests {
             source: file.text.clone(),
             line_index: file.line_index.clone(),
             open: file.open,
-            tokens: cpp_parser::lex(&file.text, &cpp_parser::LexerConfig::default()).0,
+            tokens: lex(&file.text, &LexerConfig::default()).0,
         };
         (tokens, file)
     }

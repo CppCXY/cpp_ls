@@ -36,7 +36,12 @@
 //! runs — while `if (true) { … }` is a claim about the **condition**, which is a decision already made. The two
 //! messages say which one the reader is looking at.
 
+use super::literal_condition_of;
+use super::spelling_of;
 use cpp_parser::CppAstNode;
+use cpp_parser::CppIfStat;
+use cpp_parser::CppParenExpr;
+use cpp_parser::source_range;
 
 use super::{Check, CheckContext, DiagnosticCode};
 
@@ -51,27 +56,27 @@ impl Check for UnnecessaryBranch {
         // inlined headers a rendering splices in and asks the typed layer what a node is. The walk is collected
         // before the loop because a finding needs `&mut context` while the iterator holds `&context`; a `Vec` of node
         // handles is a few words each, not a copy of the tree.
-        for statement in context.own::<cpp_parser::CppIfStat>().collect::<Vec<_>>() {
+        for statement in context.own::<CppIfStat>().collect::<Vec<_>>() {
             // The condition from the **typed** layer: the parser decides what a condition is, and this asks for it.
             let Some(condition) = statement
-                .children::<cpp_parser::CppParenExpr>()
+                .children::<CppParenExpr>()
                 .next()
                 .map(|parenthesised| parenthesised.syntax().clone())
             else {
                 continue;
             };
-            let Some(decided) = super::literal_condition_of(&condition) else {
+            let Some(decided) = literal_condition_of(&condition) else {
                 continue;
             };
             let decided = decided == "true";
-            let condition = super::spelling_of(&condition).unwrap_or_default();
+            let condition = spelling_of(&condition).unwrap_or_default();
             let condition = condition.trim();
 
             // **The whole statement when the branch cannot run, the condition when it always does** — see the module
             // documentation for why the message is about a different place in each of the two cases.
             let (range, message) = if decided {
                 (
-                    cpp_parser::source_range(statement.get_range()),
+                    source_range(statement.get_range()),
                     t!(
                         "this branch always runs: the condition `%{condition}` is a literal true, so the `if` decides nothing",
                         condition = condition
@@ -80,7 +85,7 @@ impl Check for UnnecessaryBranch {
                 )
             } else {
                 (
-                    cpp_parser::source_range(statement.get_range()),
+                    source_range(statement.get_range()),
                     t!(
                         "this branch cannot run: the condition `%{condition}` is a literal false",
                         condition = condition

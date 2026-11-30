@@ -12,6 +12,8 @@
 //! is here, in the parse, and the test is a two-file rendering rather than a program read because a program read takes
 //! minutes and this takes microseconds.
 
+use cpp_parser::CppNamespaceDecl;
+use cpp_parser::source_range;
 use cpp_parser::{CppAstNode, ParserConfig};
 use cpp_parser::{CppParser, CppSyntaxNode};
 
@@ -20,7 +22,7 @@ fn scopes_around(root: &CppSyntaxNode, name_offset: usize) -> Vec<String> {
     let mut scopes = Vec::new();
     let mut found = None;
     for node in root.descendants() {
-        let range = cpp_parser::source_range(node.text_range());
+        let range = source_range(node.text_range());
         if range.start_offset <= name_offset && name_offset <= range.end_offset() {
             found = Some(node);
         }
@@ -29,7 +31,7 @@ fn scopes_around(root: &CppSyntaxNode, name_offset: usize) -> Vec<String> {
         return scopes;
     };
     loop {
-        if let Some(namespace) = cpp_parser::CppNamespaceDecl::cast(node.clone())
+        if let Some(namespace) = CppNamespaceDecl::cast(node.clone())
             && let Some(name) = namespace.get_name_text()
         {
             scopes.push(name);

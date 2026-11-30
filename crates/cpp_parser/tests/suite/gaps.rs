@@ -20,6 +20,9 @@
 //! When one of these starts working, the test that pins it fails, and the fix is to move the line from the
 //! second list to the first. That is the whole mechanism, and it is deliberately the cheapest one available.
 
+use cpp_parser::CppKind;
+use cpp_parser::CppSyntaxNode;
+use cpp_parser::set_locale;
 use cpp_parser::{
     CppLexer, CppParser, CppSyntaxKind, CppSyntaxTree, CppTokenKind, Dialect, LexerConfig,
     ParserConfig,
@@ -451,8 +454,7 @@ fn contains_a_class_named(source: &str, name: &str) -> bool {
             .descendants_with_tokens()
             .filter_map(|element| element.into_token())
             .any(|token| {
-                token.kind() == cpp_parser::CppKind::Token(CppTokenKind::Identifier)
-                    && token.text() == name
+                token.kind() == CppKind::Token(CppTokenKind::Identifier) && token.text() == name
             })
     })
 }
@@ -3453,7 +3455,7 @@ fn has_a_member_containing(source: &str, needle: &str) -> bool {
 }
 
 /// The first `ClassBody` of a parsed fragment, if it has one.
-fn class_body(source: &str) -> Option<cpp_parser::CppSyntaxNode> {
+fn class_body(source: &str) -> Option<CppSyntaxNode> {
     CppParser::parse(source, ParserConfig::default())
         .get_red_root()
         .descendants()
@@ -7563,7 +7565,7 @@ fn a_comparison_inside_parentheses_is_not_an_angle_bracket() {
 fn a_parse_error_follows_the_locale() {
     let source = "int f() { return 1 }\n";
     let errors = |locale: &str| {
-        cpp_parser::set_locale(locale);
+        set_locale(locale);
         let tree = CppParser::parse(source, ParserConfig::default());
         tree.get_errors()
             .iter()
@@ -7573,7 +7575,7 @@ fn a_parse_error_follows_the_locale() {
 
     let english = errors("en");
     let chinese = errors("zh-CN");
-    cpp_parser::set_locale("en");
+    set_locale("en");
 
     println!("en: {english:?}\nzh: {chinese:?}");
     assert!(!english.is_empty(), "the fixture is a syntax error");

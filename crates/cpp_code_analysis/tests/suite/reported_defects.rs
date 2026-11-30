@@ -8,9 +8,16 @@
 //! `a_hover_names_the_instantiation_and_never_invents_a_void` for the two hover reports, and
 //! `the_two_reported_hovers_answer_on_the_project_they_came_from` for the project they came from).
 
+use cpp_code_analysis::DeclFact;
+use cpp_code_analysis::DeclKind;
+use cpp_code_analysis::DeclModifiers;
+use cpp_code_analysis::FileSummary;
+use cpp_code_analysis::Known;
+use cpp_code_analysis::file;
 use cpp_code_analysis::{
     CompilerConfig, MemoryFiles, OpenDocuments, Session, SessionFiles, WatchFilter,
 };
+use cpp_parser::CppSyntaxNode;
 use smol_str::SmolStr;
 
 fn session_with(files: &[(&str, &str)]) -> Session<MemoryFiles> {
@@ -37,10 +44,7 @@ fn session_with(files: &[(&str, &str)]) -> Session<MemoryFiles> {
     session
 }
 
-fn parameters_of<'a>(
-    summary: &'a cpp_code_analysis::FileSummary,
-    name: &str,
-) -> Option<&'a [String]> {
+fn parameters_of<'a>(summary: &'a FileSummary, name: &str) -> Option<&'a [String]> {
     summary
         .declarations
         .iter()
@@ -236,9 +240,9 @@ fn a_braced_initialisation_of_a_class_template_keeps_its_arguments() {
     let path = std::path::Path::new("/p/a.cpp");
     let view = session.view_of_the_file(path).expect("the written text");
     let source = view.source.clone();
-    let nodes: Vec<cpp_parser::CppSyntaxNode> = view.root.descendants().collect();
+    let nodes: Vec<CppSyntaxNode> = view.root.descendants().collect();
 
-    let node_at = |at: usize| -> cpp_parser::CppSyntaxNode {
+    let node_at = |at: usize| -> CppSyntaxNode {
         let found = nodes
             .iter()
             .find(|node| usize::from(node.text_range().start()) == at)
@@ -249,13 +253,10 @@ fn a_braced_initialisation_of_a_class_template_keeps_its_arguments() {
     // The member of an instantiation is the substituted one: `T` for `Pair<int, int>` is `int`.
     let used_at = source.find("Pair<int, int>{1, 2}.sum").expect("the use");
     let member = used_at + "Pair<int, int>{1, 2}.".len();
-    let known = session.type_at(
-        &view,
-        cpp_code_analysis::file::coordinates::ReadingOffset::new(member),
-    );
+    let known = session.type_at(&view, file::coordinates::ReadingOffset::new(member));
     assert_eq!(
         known.map(|found| found.type_of.clone()),
-        cpp_code_analysis::Known::Yes("int".to_string()),
+        Known::Yes("int".to_string()),
         "the member of an instantiation is read with its arguments substituted"
     );
 
@@ -268,7 +269,7 @@ fn a_braced_initialisation_of_a_class_template_keeps_its_arguments() {
     let object_type = session.type_of_the_expression(&view, &object);
     assert_eq!(
         object_type.map(|found| found.type_of.clone()),
-        cpp_code_analysis::Known::Yes("Pair<int, int>".to_string()),
+        Known::Yes("Pair<int, int>".to_string()),
         "the object is the instantiation"
     );
 
@@ -277,7 +278,7 @@ fn a_braced_initialisation_of_a_class_template_keeps_its_arguments() {
     let bare = node_at(list);
     let bare_known = session.type_of_the_expression(&view, &bare);
     assert!(
-        matches!(bare_known, cpp_code_analysis::Known::Unknown(_)),
+        matches!(bare_known, Known::Unknown(_)),
         "a braced list of values has no type this layer can name: {bare_known:?}"
     );
 }
@@ -323,13 +324,11 @@ fn a_member_function_records_its_qualifiers_and_its_requires_clause() {
     let path = std::path::Path::new("/p/a.cpp");
     let view = session.view_of_the_file(path).expect("the written text");
 
-    let is_const = |fact: &cpp_code_analysis::DeclFact| {
-        fact.modifiers.bits() & cpp_code_analysis::DeclModifiers::CONST.bits() != 0
-    };
+    let is_const = |fact: &DeclFact| fact.modifiers.bits() & DeclModifiers::CONST.bits() != 0;
 
     // The summary: two `call`s per class, one of each constness.
     let summary = session.index().summary(path).expect("a summary");
-    let calls: Vec<&cpp_code_analysis::DeclFact> = summary
+    let calls: Vec<&DeclFact> = summary
         .declarations
         .iter()
         .filter(|fact| fact.name == "call")
@@ -348,7 +347,7 @@ fn a_member_function_records_its_qualifiers_and_its_requires_clause() {
     }
 
     // And the member list, which is a *different* builder: a member's card comes from here.
-    let cpp_code_analysis::Known::Yes(foo) = session.members_of(&view, "Foo") else {
+    let Known::Yes(foo) = session.members_of(&view, "Foo") else {
         panic!("members of Foo");
     };
     assert_eq!(
@@ -360,7 +359,7 @@ fn a_member_function_records_its_qualifiers_and_its_requires_clause() {
         1,
         "one const `call` in Foo's member list"
     );
-    let cpp_code_analysis::Known::Yes(bar) = session.members_of(&view, "Bar") else {
+    let Known::Yes(bar) = session.members_of(&view, "Bar") else {
         panic!("members of Bar");
     };
     for member in bar
@@ -423,10 +422,7 @@ fn a_call_of_a_type_and_an_arrow_through_a_handle() {
 
     let type_of_member = |needle: &str| {
         let at = source.find(needle).expect("the use") + needle.len() - 1;
-        session.type_at(
-            &view,
-            cpp_code_analysis::file::coordinates::ReadingOffset::new(at),
-        )
+        session.type_at(&view, file::coordinates::ReadingOffset::new(at))
     };
 
     for needle in [
@@ -438,7 +434,7 @@ fn a_call_of_a_type_and_an_arrow_through_a_handle() {
         let known = type_of_member(needle);
         assert_eq!(
             known.clone().map(|found| found.type_of.clone()),
-            cpp_code_analysis::Known::Yes("int".to_string()),
+            Known::Yes("int".to_string()),
             "{needle:?} must be an `int`: {known:?}"
         );
     }
@@ -478,17 +474,14 @@ fn a_type_whose_last_segment_is_the_declared_name_is_not_dropped() {
         let at = source.find(declaration).expect("the declaration")
             + declaration.rfind(' ').unwrap()
             + 1;
-        let known = session.type_at(
-            &view,
-            cpp_code_analysis::file::coordinates::ReadingOffset::new(at),
-        );
+        let known = session.type_at(&view, file::coordinates::ReadingOffset::new(at));
         // **The written type is the floor, not the answer.** `std::pair pair{1, 2}` is a class template whose
         // arguments the braces deduce, so the right answer is `std::pair<int, int>` — the test's subject is that the
         // specifier is not dropped (which read as `void`), and demanding the *written* spelling would pin the engine to
         // the less useful answer. A prefix is what both answers share.
         let answered = known.map(|found| found.type_of.clone());
         let spelling = match &answered {
-            cpp_code_analysis::Known::Yes(spelling) => spelling.clone(),
+            Known::Yes(spelling) => spelling.clone(),
             other => panic!("`{declaration}` must be a `{type_of}`, not `void`: {other:?}"),
         };
         assert!(
@@ -538,29 +531,25 @@ fn a_braced_initialisation_of_a_class_template_deduces_its_arguments() {
         let at = source.find(needle).expect("the use");
         at + needle.len() - 1
     };
-    let known_at = |needle: &str| {
-        session.type_at(
-            &view,
-            cpp_code_analysis::file::coordinates::ReadingOffset::new(at_of(needle)),
-        )
-    };
+    let known_at =
+        |needle: &str| session.type_at(&view, file::coordinates::ReadingOffset::new(at_of(needle)));
 
     // The declaration itself: the arguments come from `{1, 2.5}`.
     assert_eq!(
         known_at("Pair pair").map(|found| found.type_of.clone()),
-        cpp_code_analysis::Known::Yes("Pair<int, double>".to_string()),
+        Known::Yes("Pair<int, double>".to_string()),
         "the braced initialisation deduces `A = int, B = double`"
     );
 
     // And the members are substituted, which is the report's second half.
     assert_eq!(
         known_at("pair.first").map(|found| found.type_of.clone()),
-        cpp_code_analysis::Known::Yes("int".to_string()),
+        Known::Yes("int".to_string()),
         "`first` is `A`, and `A` is `int` here"
     );
     assert_eq!(
         known_at("pair.second").map(|found| found.type_of.clone()),
-        cpp_code_analysis::Known::Yes("double".to_string()),
+        Known::Yes("double".to_string()),
         "`second` is `B`, and `B` is `double` here"
     );
 }
@@ -597,7 +586,7 @@ fn a_member_of_a_template_base_is_substituted_with_the_base_arguments() {
     let path = std::path::Path::new("/p/a.cpp");
     let view = session.view_of_the_file(path).expect("the written text");
 
-    let cpp_code_analysis::Known::Yes(listed) = session.members_of(&view, "Node") else {
+    let Known::Yes(listed) = session.members_of(&view, "Node") else {
         panic!("`Node` is declared in this file");
     };
     let member = listed
@@ -618,13 +607,10 @@ fn a_member_of_a_template_base_is_substituted_with_the_base_arguments() {
     // And the deduction that needed it: `auto p = shared_from_this();` is a `Node *`, not `T *`.
     let source = view.source.clone();
     let at = source.find("auto p").expect("the fixture") + "auto p".len() - 1;
-    let known = session.type_at(
-        &view,
-        cpp_code_analysis::file::coordinates::ReadingOffset::new(at),
-    );
+    let known = session.type_at(&view, file::coordinates::ReadingOffset::new(at));
     assert_eq!(
         known.map(|found| found.type_of.clone()),
-        cpp_code_analysis::Known::Yes("Node*".to_string()),
+        Known::Yes("Node*".to_string()),
         "the call's type is the substituted return type"
     );
 }
@@ -665,12 +651,9 @@ fn a_braced_construction_in_an_expression_deduces_its_arguments() {
 
     assert_eq!(
         session
-            .type_at(
-                &view,
-                cpp_code_analysis::file::coordinates::ReadingOffset::new(at)
-            )
+            .type_at(&view, file::coordinates::ReadingOffset::new(at))
             .map(|found| found.type_of.clone()),
-        cpp_code_analysis::Known::Yes("std::pair<int, double>".to_string()),
+        Known::Yes("std::pair<int, double>".to_string()),
         "the construction's arguments come from its elements"
     );
 }
@@ -706,10 +689,10 @@ fn a_structured_binding_over_a_project_class_takes_its_members_types() {
             session
                 .type_at(
                     &view,
-                    cpp_code_analysis::file::coordinates::ReadingOffset::new(at(needle) + skip)
+                    file::coordinates::ReadingOffset::new(at(needle) + skip)
                 )
                 .map(|found| found.type_of.clone()),
-            cpp_code_analysis::Known::Yes(expected.to_string()),
+            Known::Yes(expected.to_string()),
             "`{needle}` is the member's type with the container's arguments substituted"
         );
     }
@@ -752,12 +735,9 @@ fn a_braced_construction_of_a_template_id_is_typed() {
     let at = source.find("x = ").expect("the fixture");
     assert_eq!(
         session
-            .type_at(
-                &view,
-                cpp_code_analysis::file::coordinates::ReadingOffset::new(at)
-            )
+            .type_at(&view, file::coordinates::ReadingOffset::new(at))
             .map(|found| found.type_of.clone()),
-        cpp_code_analysis::Known::Yes("B<int>".to_string()),
+        Known::Yes("B<int>".to_string()),
         "a braced construction of a template-id is its class with the arguments it wrote"
     );
 }
@@ -779,12 +759,9 @@ fn a_pointer_subscript_is_its_pointee() {
     let at = source.find("auto x").expect("the fixture") + "auto x".len() - 1;
     assert_eq!(
         session
-            .type_at(
-                &view,
-                cpp_code_analysis::file::coordinates::ReadingOffset::new(at)
-            )
+            .type_at(&view, file::coordinates::ReadingOffset::new(at))
             .map(|found| found.type_of.clone()),
-        cpp_code_analysis::Known::Yes("int".to_string())
+        Known::Yes("int".to_string())
     );
 }
 
@@ -853,11 +830,8 @@ fn a_qualified_name_is_resolved_through_a_namespace_alias() {
     let source = view.source.clone();
     let at = source.find("std::views::filter").expect("the fixture") + "std::views::".len();
 
-    let known = session.definition(
-        &view,
-        cpp_code_analysis::file::coordinates::ReadingOffset::new(at),
-    );
-    let cpp_code_analysis::Known::Yes(found) = known else {
+    let known = session.definition(&view, file::coordinates::ReadingOffset::new(at));
+    let Known::Yes(found) = known else {
         panic!("the alias names a declaration: {known:?}");
     };
     assert_eq!(
@@ -886,7 +860,7 @@ fn a_qualified_name_is_resolved_through_a_namespace_alias() {
     ]);
     let view = session.view_of_the_file(path).expect("the written text");
     let known = session.members_of(&view, "std::views::_Filter");
-    let cpp_code_analysis::Known::Yes(listed) = known else {
+    let Known::Yes(listed) = known else {
         panic!("the alias names the class `std::ranges::views::_Filter`: {known:?}");
     };
     assert_eq!(
@@ -928,12 +902,9 @@ fn a_type_name_through_an_inline_namespace_names_the_type() {
 
     assert_eq!(
         session
-            .type_at(
-                &view,
-                cpp_code_analysis::file::coordinates::ReadingOffset::new(at)
-            )
+            .type_at(&view, file::coordinates::ReadingOffset::new(at))
             .map(|found| found.type_of.clone()),
-        cpp_code_analysis::Known::Yes("std::string".to_string()),
+        Known::Yes("std::string".to_string()),
         "the alias's name is what the file wrote, even though the index stores it under `__cxx11`"
     );
 }
@@ -956,12 +927,9 @@ fn a_generic_lambda_called_with_an_int_returns_an_int() {
 
     assert_eq!(
         session
-            .type_at(
-                &view,
-                cpp_code_analysis::file::coordinates::ReadingOffset::new(at)
-            )
+            .type_at(&view, file::coordinates::ReadingOffset::new(at))
             .map(|found| found.type_of.clone()),
-        cpp_code_analysis::Known::Yes("double".to_string()),
+        Known::Yes("double".to_string()),
         "`v * 2` with `v` a `double` is a `double`"
     );
 }
@@ -987,16 +955,13 @@ fn a_declaration_two_includes_away_is_visible() {
     let from = std::path::Path::new("/p/c.cpp");
     // The first hop, which has always worked — the control.
     assert!(
-        matches!(
-            session.index().definition("in_b", from),
-            cpp_code_analysis::Known::Yes(_)
-        ),
+        matches!(session.index().definition("in_b", from), Known::Yes(_)),
         "the direct include's own declaration is visible"
     );
 
     let found = session.index().definition("std::endl", from);
     assert!(
-        matches!(found, cpp_code_analysis::Known::Yes(_)),
+        matches!(found, Known::Yes(_)),
         "the declaration one hop past the direct include is visible too: {found:?}"
     );
 }
@@ -1026,7 +991,7 @@ fn an_out_of_line_definition_declares_its_member_and_not_its_class() {
     let functions: Vec<(SmolStr, Option<SmolStr>)> = summary
         .declarations
         .iter()
-        .filter(|fact| fact.kind == cpp_code_analysis::DeclKind::Function)
+        .filter(|fact| fact.kind == DeclKind::Function)
         .map(|fact| (fact.name.clone(), fact.scope.clone()))
         .collect();
 
@@ -1082,10 +1047,10 @@ struct Hashed {
         .parsed_summary(std::path::Path::new("/p/a.cpp"))
         .expect("the file is a summary");
 
-    let functions: Vec<&cpp_code_analysis::DeclFact> = summary
+    let functions: Vec<&DeclFact> = summary
         .declarations
         .iter()
-        .filter(|fact| fact.kind == cpp_code_analysis::DeclKind::Function)
+        .filter(|fact| fact.kind == DeclKind::Function)
         .collect();
     assert_eq!(
         functions.len(),

@@ -221,6 +221,7 @@ fn macos_sdk(runner: &impl CommandRunner) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::toolchain;
     use super::*;
 
     #[test]
@@ -278,7 +279,7 @@ mod tests {
             _: &Path,
             _: &[&str],
             _: &[(std::ffi::OsString, std::ffi::OsString)],
-        ) -> Option<super::super::toolchain::Output> {
+        ) -> Option<toolchain::Output> {
             None
         }
     }

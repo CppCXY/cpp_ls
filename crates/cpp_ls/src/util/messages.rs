@@ -13,6 +13,7 @@
 //! is the point of putting the call here rather than in each crate: a language is a property of the session, not of a
 //! module.
 
+use cpp_parser::normalise_locale;
 /// **Use `locale` for every message from now on**, normalised to the tag the translation files are named with.
 ///
 /// The tag is normalised because clients spell it three ways — `zh-cn` (the protocol's own example), `zh_CN`, and
@@ -21,14 +22,12 @@ pub fn set_locale(locale: &str) {
     // The tag is normalised by `cpp_parser::set_locale`, which is also the function that applies it to the
     // process-wide locale — one rule, one place, and this crate does not need a second copy of it.
     cpp_parser::set_locale(locale);
-    log::info!(
-        "messages will be written in `{}`",
-        cpp_parser::normalise_locale(locale)
-    );
+    log::info!("messages will be written in `{}`", normalise_locale(locale));
 }
 
 #[cfg(test)]
 mod tests {
+    use cpp_parser::normalise_locale;
     /// **The three spellings a client sends are one tag**, which is what makes a file per language enough.
     #[test]
     fn a_locale_tag_is_normalised_to_the_name_of_its_file() {
@@ -46,11 +45,7 @@ mod tests {
             ("", "en"),
             ("  ", "en"),
         ] {
-            assert_eq!(
-                cpp_parser::normalise_locale(written),
-                expected,
-                "{written:?}"
-            );
+            assert_eq!(normalise_locale(written), expected, "{written:?}");
         }
     }
 }

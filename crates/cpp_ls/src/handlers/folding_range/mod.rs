@@ -20,6 +20,8 @@
 //! the brace pairs are. `Comment`, `Imports` and `Region` are named, and they are the three a C++ reader uses most:
 //! hide the licence header, hide the includes, hide the branch that is not their platform's.
 
+use cpp_code_analysis::VfsFile;
+use cpp_code_analysis::folding;
 use cpp_code_analysis::folding::FoldKind;
 use lsp_types::{
     ClientCapabilities, FoldingRange, FoldingRangeKind, FoldingRangeParams,
@@ -70,10 +72,7 @@ pub async fn on_folding_range(
 ///
 /// A function of its own, rather than a closure inside the handler, because the two things it decides are the two
 /// worth testing directly: which **line** each end is on, and whether the range is worth sending at all.
-pub fn folding_range_of(
-    file: &cpp_code_analysis::VfsFile,
-    fold: cpp_code_analysis::folding::Fold,
-) -> Option<FoldingRange> {
+pub fn folding_range_of(file: &VfsFile, fold: folding::Fold) -> Option<FoldingRange> {
     let start = position_in_file(file, fold.range.start_offset)?;
     // **The end is the last character of the region, not the first of the next line**: a client folds the lines
     // from `start_line` to `end_line` inclusive, so an end taken one past the region would hide the line after it.
@@ -124,6 +123,7 @@ mod tests {
     use cpp_code_analysis::{
         CompilerConfig, MemoryFiles, OpenDocuments, Session, SessionFiles, WatchFilter,
     };
+    use cpp_parser::SourceRange;
     use std::path::PathBuf;
 
     /// A file held by a session, so that its line index is the one the VFS built — the same one every position in
@@ -155,7 +155,7 @@ mod tests {
         // Lines 1..3 — `two` through `four`: the end offset is just past `four`, and the last character of the
         // region is on line 3.
         let fold = Fold {
-            range: cpp_parser::SourceRange::new(4, text.len() - 5),
+            range: SourceRange::new(4, text.len() - 5),
             kind: FoldKind::Code,
         };
         let converted = folding_range_of(file, fold).expect("three lines are worth folding");
@@ -168,14 +168,14 @@ mod tests {
         // One line is not a fold: the protocol says a client may ignore such a range, and a server that sent one
         // would be asking it to decide.
         let one_line = Fold {
-            range: cpp_parser::SourceRange::new(0, 3),
+            range: SourceRange::new(0, 3),
             kind: FoldKind::Code,
         };
         assert_eq!(folding_range_of(file, one_line), None);
 
         // And an empty range — a fold whose end is at its start — is not one either.
         let empty = Fold {
-            range: cpp_parser::SourceRange::new(4, 0),
+            range: SourceRange::new(4, 0),
             kind: FoldKind::Code,
         };
         assert_eq!(folding_range_of(file, empty), None);

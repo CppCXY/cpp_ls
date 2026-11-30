@@ -3,6 +3,7 @@
 //! The point of these tests is the one the enum could not express: a project is a **combination** of a standard and the
 //! vendor whose compiler built it, and a parser that models the standard alone refuses the project's own headers.
 
+use cpp_parser::CppDeclaration;
 use cpp_parser::features::{Feature, LanguageConfig, STANDARDS, Standard, Vendor};
 
 /// **`-std=gnu++23`: the standard and the extensions at once.** The case the single enum could not state.
@@ -1072,7 +1073,7 @@ fn gnu_restrict_is_a_qualifier_when_the_dialect_is_named() {
         .descendants()
         .filter_map(|node| {
             use cpp_parser::CppAstNode as _;
-            cpp_parser::CppDeclaration::cast(node)
+            CppDeclaration::cast(node)
         })
         .filter_map(|declaration| declaration.get_name_text())
         .collect();
@@ -1105,7 +1106,7 @@ fn an_unnamed_gnu_restrict_parameter_is_a_qualifier() {
         .descendants()
         .filter_map(|node| {
             use cpp_parser::CppAstNode as _;
-            cpp_parser::CppDeclaration::cast(node)
+            CppDeclaration::cast(node)
         })
         .filter_map(|declaration| declaration.get_name_text())
         .collect();

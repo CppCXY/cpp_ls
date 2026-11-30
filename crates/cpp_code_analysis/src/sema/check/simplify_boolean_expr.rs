@@ -17,6 +17,9 @@
 //! text with whitespace collapsed by `trim` only at the ends, and reports the whole condition.
 
 use cpp_parser::CppAstNode;
+use cpp_parser::CppIfStat;
+use cpp_parser::CppTernaryExpr;
+use cpp_parser::source_range;
 
 use super::{Check, CheckContext, DiagnosticCode};
 
@@ -30,10 +33,7 @@ impl Check for SimplifyBooleanExpr {
         // true : false;` says `return ready;` — and the module note lists it beside the `if (ready == true)` forms. The
         // loop below only walks `if` statements, so that shape could never be reported; the corpus asked for it and
         // went silent (`corpus/findings/flow.cpp`).
-        for ternary in context
-            .own::<cpp_parser::CppTernaryExpr>()
-            .collect::<Vec<_>>()
-        {
+        for ternary in context.own::<CppTernaryExpr>().collect::<Vec<_>>() {
             let written = context
                 .node_written_text(ternary.syntax())
                 .unwrap_or_else(|| context.node_text(ternary.syntax()));
@@ -59,13 +59,13 @@ impl Check for SimplifyBooleanExpr {
             };
             context.add(
                 DiagnosticCode::SimplifyBooleanExpr,
-                cpp_parser::source_range(ternary.syntax().text_range()),
+                source_range(ternary.syntax().text_range()),
                 collapsed.clone(),
                 format!("`{collapsed}` picks a literal from a condition — write `{simplified}`"),
             );
         }
 
-        for statement in context.own::<cpp_parser::CppIfStat>().collect::<Vec<_>>() {
+        for statement in context.own::<CppIfStat>().collect::<Vec<_>>() {
             let Some(condition) = statement.get_condition() else {
                 continue;
             };
@@ -86,7 +86,7 @@ impl Check for SimplifyBooleanExpr {
             }
             context.add(
                 DiagnosticCode::SimplifyBooleanExpr,
-                cpp_parser::source_range(condition.syntax().text_range()),
+                source_range(condition.syntax().text_range()),
                 collapsed.clone(),
                 format!(
                     "`{collapsed}` compares against a literal that is already the value — write the expression, or its negation: `if ({})` or `if (!({}))`",

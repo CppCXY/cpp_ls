@@ -36,6 +36,21 @@ use crate::macros;
 use crate::paths;
 use crate::preprocess;
 use crate::token;
+use cpp_parser::BodyFacts;
+use cpp_parser::CppLexer;
+use cpp_parser::CppSyntaxNode;
+use cpp_parser::CppTokenData;
+use cpp_parser::CppTokenKind;
+use cpp_parser::DefinitionFacts;
+use cpp_parser::IncludedMacro;
+use cpp_parser::LexerConfig;
+use cpp_parser::MacroBody;
+use cpp_parser::MacroFacts;
+use cpp_parser::SourceRange;
+use cpp_parser::SymbolKind;
+use cpp_parser::is_trivia;
+use cpp_parser::lex;
+use cpp_toolchain::FeatureProbe;
 use smol_str::SmolStr;
 use std::path::Path;
 
@@ -255,10 +270,10 @@ pub struct DeclFact {
     /// return type before this flag existed, every one of them this shape.
     pub split_by_a_directive: bool,
     /// The whole declaration, for a "go to definition" highlight.
-    pub range: cpp_parser::SourceRange,
+    pub range: SourceRange,
     /// Just the name, which is what a reference search matches. Separate from `range` for the reason
     /// [`crate::Binding`] documents: collapsing them renames whole declarations.
-    pub name_range: cpp_parser::SourceRange,
+    pub name_range: SourceRange,
     /// Was this declaration read **without a diagnostic touching it**?
     ///
     /// `false` when a parse error fell inside the declaration this fact was written in. The tokens are all there
@@ -646,7 +661,7 @@ pub struct ModuleReading {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MacroScopeReading {
     /// Where the invocation is written in this file.
-    pub range: cpp_parser::SourceRange,
+    pub range: SourceRange,
     /// The macro's name, as this file spells it.
     pub name: SmolStr,
     /// The replacement list it was read as, verbatim — the evidence itself.
@@ -963,12 +978,8 @@ pub type ConditionalBody = (Box<str>, bool, Option<Box<str>>, Box<str>);
 /// `None` when the replacement list does not read as a definition, which is the `unreadable` count.
 fn definition_written_at(event: &TuEvent, body: &str) -> Option<MacroDef> {
     let mut tokens: Vec<Token> = Vec::new();
-    let name_at = cpp_parser::SourceRange::new(event.at, event.name.len());
-    tokens.push(Token::new(
-        cpp_parser::CppTokenKind::Identifier,
-        &*event.name,
-        name_at,
-    ));
+    let name_at = SourceRange::new(event.at, event.name.len());
+    tokens.push(Token::new(CppTokenKind::Identifier, &*event.name, name_at));
 
     if let Some(parameters) = event.parameters.as_deref() {
         // Where the file has it: right after the name. See the note on why that is exact.
@@ -978,16 +989,15 @@ fn definition_written_at(event: &TuEvent, body: &str) -> Option<MacroDef> {
 
     let body_range = event.body_range?;
     tokens.push(Token::new(
-        cpp_parser::CppTokenKind::Whitespace,
+        CppTokenKind::Whitespace,
         " ",
-        cpp_parser::SourceRange::new(body_range.start_offset, 0),
+        SourceRange::new(body_range.start_offset, 0),
     ));
     tokens.extend(lex_in_place(body, body_range.start_offset));
 
     // The macro's own text in that file: its name and its replacement list. Not the whole directive — the
     // `#define` head is not part of what a fact records — which is what "reveal this macro" wants anyway.
-    let range =
-        cpp_parser::SourceRange::new(event.at, body_range.end_offset().saturating_sub(event.at));
+    let range = SourceRange::new(event.at, body_range.end_offset().saturating_sub(event.at));
 
     let mut definition = macros::parse_define(&tokens, range)?;
     definition.written_in = Some(macros::MacroFile::Frame(event.frame));
@@ -999,14 +1009,14 @@ fn definition_written_at(event: &TuEvent, body: &str) -> Option<MacroDef> {
 /// The piece is a substring the walk copied, so the shift is exact rather than a guess — see
 /// [`definition_written_at`], which is the only caller.
 fn lex_in_place(text: &str, at: usize) -> Vec<Token> {
-    let (tokens, _) = cpp_parser::lex(text, &cpp_parser::LexerConfig::default());
+    let (tokens, _) = lex(text, &LexerConfig::default());
     tokens
         .iter()
         .map(|token| {
             Token::new(
                 token.kind,
                 &text[token.range.start_offset..token.range.end_offset()],
-                cpp_parser::SourceRange::new(at + token.range.start_offset, token.range.length),
+                SourceRange::new(at + token.range.start_offset, token.range.length),
             )
         })
         .collect()
@@ -1027,7 +1037,7 @@ pub struct MacroFact {
     /// Whether this is the name becoming a macro or ceasing to be one.
     pub kind: MacroKind,
     pub function_like: bool,
-    pub body: cpp_parser::MacroBody,
+    pub body: MacroBody,
     /// Where the macro's **replacement list** is, in the file that defines it — the one piece of a body expansion
     /// needs and the fact did not carry.
     ///
@@ -1038,7 +1048,7 @@ pub struct MacroFact {
     /// disagree with the one that assigned the name").
     ///
     /// `None` for an `#undef` (there is no body) and for a `#define` with an empty replacement list.
-    pub body_range: Option<cpp_parser::SourceRange>,
+    pub body_range: Option<SourceRange>,
     /// The macro's value, when its body is **one integer literal**: `#define _GLIBCXX_USE_CXX11_ABI 1`.
     ///
     /// The one piece of a body a condition can read. `#if NAME` on a macro expands it and re-reads the result, and
@@ -1062,7 +1072,7 @@ pub struct MacroFact {
     /// and neither is anything gated on it, including the `#include <atomic>` in `<memory>`.
     pub alias: Option<Box<str>>,
     /// Where the fact is, for "go to macro definition".
-    pub range: cpp_parser::SourceRange,
+    pub range: SourceRange,
     pub guard: FactGuard,
     /// Does this fact settle the name's macro state **whatever branch of its `#if` is taken**?
     ///
@@ -1146,7 +1156,7 @@ pub struct IncludeFact {
     /// that says where an include resolved can only be trusted while re-running the search gives the same answer,
     /// and a search that skipped candidates differently is a different search. See [`IncludeFact::as_include`].
     pub is_next: bool,
-    pub range: cpp_parser::SourceRange,
+    pub range: SourceRange,
     pub guard: FactGuard,
 }
 
@@ -1194,7 +1204,7 @@ impl IncludeFact {
 pub fn macros_from_direct_includes_with_bodies<'a>(
     summary: &FileSummary,
     mut look_up: impl FnMut(&Path) -> Option<(&'a FileSummary, &'a str)>,
-) -> Vec<cpp_parser::IncludedMacro> {
+) -> Vec<IncludedMacro> {
     let mut entries = Vec::new();
 
     for include in &summary.includes {
@@ -1218,7 +1228,7 @@ pub fn macros_from_direct_includes_with_bodies<'a>(
             });
 
             entries.push(if fact.kind.is_definition() {
-                cpp_parser::IncludedMacro::defined_with_body_and_parameters(
+                IncludedMacro::defined_with_body_and_parameters(
                     from_offset,
                     &fact.name,
                     fact.function_like,
@@ -1228,7 +1238,7 @@ pub fn macros_from_direct_includes_with_bodies<'a>(
                         .and_then(|range| parameters_before(source, range.start_offset)),
                 )
             } else {
-                cpp_parser::IncludedMacro::undefined_at(from_offset, &fact.name)
+                IncludedMacro::undefined_at(from_offset, &fact.name)
             });
         }
     }
@@ -1267,7 +1277,7 @@ pub fn macros_from_direct_includes_with_bodies<'a>(
 /// the name, and an entry with an unreadable body switches exactly those rules off. Evidence is not monotone. A
 /// body, on the other hand, can only ever *enable* a reading: no rule asks "is there a body" to refuse something.
 pub struct ClosureEvidence {
-    pub macros: Vec<cpp_parser::IncludedMacro>,
+    pub macros: Vec<IncludedMacro>,
     /// `(name, replacement list)` — last definition in translation order wins, like everything else here.
     pub conditional_bodies: Vec<ConditionalBody>,
     /// Conditional facts the walk met, and how many of them the conditions put **in force**. Two numbers rather
@@ -1442,7 +1452,7 @@ impl FileSummary {
                 .iter()
                 .map(IncludeFact::heap_bytes)
                 .sum::<usize>()
-            + self.guards.regions.len() * size_of::<cpp_parser::SourceRange>()
+            + self.guards.regions.len() * size_of::<SourceRange>()
             + self
                 .macro_readings
                 .iter()
@@ -1616,8 +1626,7 @@ fn read_back_a_define(source: &str, fact: &MacroFact) -> Option<MacroDef> {
 
     let line = format!("#define {logical}");
     let mut errors = Vec::new();
-    let mut lexer =
-        cpp_parser::CppLexer::new(&line, cpp_parser::LexerConfig::default(), &mut errors);
+    let mut lexer = CppLexer::new(&line, LexerConfig::default(), &mut errors);
     let tokens: Vec<Token> = lexer
         .tokenize()
         .into_iter()
@@ -1964,7 +1973,7 @@ pub(crate) struct TuEvent {
     /// `None` for an `#undef`.
     pub(crate) function_like: Option<bool>,
     /// The shape of the replacement list, as the parser reads it.
-    pub(crate) body: Option<cpp_parser::MacroBody>,
+    pub(crate) body: Option<MacroBody>,
     /// The replacement list as text — **shared**, see [`cpp_parser::IncludedMacro::body_text`].
     pub(crate) body_text: Option<std::sync::Arc<str>>,
     pub(crate) parameters: Option<std::sync::Arc<str>>,
@@ -1974,7 +1983,7 @@ pub(crate) struct TuEvent {
     /// already here, and with its range the tokens lexed from it land where they were written instead of inside a
     /// line this crate reconstructed ([`crate::macros::MacroDef::written_in`]). `None` for an `#undef` and for a
     /// `#define` whose replacement list is empty — there is nothing to place.
-    pub(crate) body_range: Option<cpp_parser::SourceRange>,
+    pub(crate) body_range: Option<SourceRange>,
     pub(crate) frame: u32,
     /// The offset **inside the file that wrote it**.
     pub(crate) at: usize,
@@ -2492,7 +2501,7 @@ impl TranslationUnit {
         seed: Option<&macros::MacroTable>,
         use_in_force_bodies: bool,
         search: Option<&dyn preprocess::cooked::HeaderSearch>,
-        features: Option<&dyn cpp_toolchain::FeatureProbe>,
+        features: Option<&dyn FeatureProbe>,
     ) -> RenderedUnit {
         let mut out = RenderedUnit {
             files: self.frames.iter().map(|frame| frame.file.clone()).collect(),
@@ -2557,7 +2566,7 @@ struct UnitCook<'unit> {
     search: Option<&'unit dyn preprocess::cooked::HeaderSearch>,
     /// **What `__has_builtin` and its siblings are answered from**, when the session has a compiler. `None` leaves
     /// them `Unknown`, which is the state every cook without a toolchain is in.
-    features: Option<&'unit dyn cpp_toolchain::FeatureProbe>,
+    features: Option<&'unit dyn FeatureProbe>,
     /// For each frame, the frames it includes, in include order.
     children: Vec<Vec<u32>>,
     /// **The macros the cook has executed so far** — one table for the whole program, in the order the text wrote
@@ -2594,7 +2603,7 @@ impl UnitCook<'_> {
             return;
         };
 
-        let (tokens, _) = cpp_parser::lex(text, &cpp_parser::LexerConfig::default());
+        let (tokens, _) = lex(text, &LexerConfig::default());
         // **The frame's own environment is the floor.** What the program's cook has already executed sits on top of it
         // in `self.state`: a name the rendering has passed is answered by the table, one it has not reached by the view
         // — a change of state, not of policy. The view is a local because the renderer borrows it: it is two words,
@@ -2674,7 +2683,7 @@ impl UnitCook<'_> {
         // of them. It is emitted after the segments because whether the file produced a token is only known once they
         // have been cooked; for a file with no token at all, "after" and "before" are the same place.
         if unit.frames[frame as usize].visit_once && produced == 0 {
-            let here = cpp_parser::SourceRange::new(0, 0);
+            let here = SourceRange::new(0, 0);
             out.break_line_before_next();
             for spelling in ["#", "pragma", "once"] {
                 out.push(spelling, frame, here, None);
@@ -2869,7 +2878,7 @@ pub struct MacroAt {
     /// whether the name expands to a type, a statement, an expression or nothing. The text is in
     /// [`MacroAt::body_text`], which is what a *reader* wants. `None` with [`MacroAt::defined`] true is a name the
     /// walk saw defined but whose shape it could not read — an honest gap rather than a claim that the body is empty.
-    pub body: Option<cpp_parser::MacroBody>,
+    pub body: Option<MacroBody>,
     /// **The replacement list as written** — what answers "so what does this name expand to?".
     pub body_text: Option<String>,
     /// Whether the definition takes arguments.
@@ -3217,14 +3226,10 @@ impl<'unit> MacroView<'unit> {
     /// The **seed** (`-D`, the compiler's predefines): it is a property of the compilation, and the compilation is
     /// already the key's other half ([`SummaryKey::context_hash`]). A name the environment does not define
     /// contributes nothing — "not defined here" is the same fact however the absence came about.
-    pub fn environment_fingerprint(
-        &self,
-        source: &str,
-        tokens: &[cpp_parser::CppTokenData],
-    ) -> u64 {
+    pub fn environment_fingerprint(&self, source: &str, tokens: &[CppTokenData]) -> u64 {
         let mut pending: Vec<&str> = tokens
             .iter()
-            .filter(|token| token.kind == cpp_parser::CppTokenKind::Identifier)
+            .filter(|token| token.kind == CppTokenKind::Identifier)
             .map(|token| &source[token.range.start_offset..token.range.end_offset()])
             .collect();
         let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
@@ -3250,8 +3255,8 @@ impl<'unit> MacroView<'unit> {
                 continue;
             };
             let parameters = event.parameters.as_deref();
-            for token in cpp_parser::lex(body, &cpp_parser::LexerConfig::default()).0 {
-                if token.kind != cpp_parser::CppTokenKind::Identifier {
+            for token in lex(body, &LexerConfig::default()).0 {
+                if token.kind != CppTokenKind::Identifier {
                     continue;
                 }
                 let word = &body[token.range.start_offset..token.range.end_offset()];
@@ -3294,15 +3299,15 @@ fn mentions_a_word(parameter_list: &str, word: &str) -> bool {
         .any(|candidate| candidate == word)
 }
 
-impl cpp_parser::MacroFacts for MacroView<'_> {
-    fn kind_of(&self, name: &str, offset: usize) -> Option<cpp_parser::SymbolKind> {
+impl MacroFacts for MacroView<'_> {
+    fn kind_of(&self, name: &str, offset: usize) -> Option<SymbolKind> {
         let (at, event) = self.the_binding(name)?;
         if at > offset {
             // Defined, but later than the offset being asked about: not a macro *here*.
             return None;
         }
         match (event.function_like, event.body) {
-            (Some(function_like), Some(body)) => Some(cpp_parser::SymbolKind::Macro {
+            (Some(function_like), Some(body)) => Some(SymbolKind::Macro {
                 function_like,
                 body,
             }),
@@ -3382,7 +3387,7 @@ impl cpp_parser::MacroFacts for MacroView<'_> {
     /// One per name because that is what the map it replaced held: a name's earlier facts are shadowed, and a
     /// consumer building a table out of these wants the definition, not the history. Emitted in no particular
     /// order (the unit's name index is a hash map), which is what the previous implementation did too.
-    fn for_each_definition<'s>(&'s self, visit: &mut dyn FnMut(cpp_parser::DefinitionFacts<'s>)) {
+    fn for_each_definition<'s>(&'s self, visit: &mut dyn FnMut(DefinitionFacts<'s>)) {
         for (name, indices) in &self.unit.by_name {
             let Some((at, index)) = self.last_visible(indices, |event| event.unconditional) else {
                 continue;
@@ -3391,7 +3396,7 @@ impl cpp_parser::MacroFacts for MacroView<'_> {
             let (Some(function_like), Some(_)) = (event.function_like, event.body) else {
                 continue;
             };
-            visit(cpp_parser::DefinitionFacts {
+            visit(DefinitionFacts {
                 name,
                 at,
                 function_like,
@@ -3401,7 +3406,7 @@ impl cpp_parser::MacroFacts for MacroView<'_> {
         }
     }
 
-    fn for_each_body_in_force<'s>(&'s self, visit: &mut dyn FnMut(cpp_parser::BodyFacts<'s>)) {
+    fn for_each_body_in_force<'s>(&'s self, visit: &mut dyn FnMut(BodyFacts<'s>)) {
         for (name, indices) in &self.unit.by_name {
             let Some((_, index)) = self.last_visible(indices, |event| {
                 !event.unconditional && event.body_text.is_some()
@@ -3412,7 +3417,7 @@ impl cpp_parser::MacroFacts for MacroView<'_> {
             let Some(body) = event.body_text.as_ref() else {
                 continue;
             };
-            visit(cpp_parser::BodyFacts {
+            visit(BodyFacts {
                 name,
                 function_like: event.function_like,
                 parameters: event.parameters.as_ref(),
@@ -3560,7 +3565,7 @@ pub struct RenderedUnit {
     /// The **file and file-range of the token appended last**, for the separator rule in
     /// [`RenderedUnit::push`]: two tokens that touch in the same file were one spelling there, and rendering them
     /// apart is what would make `a >> b` unreadable as a shift.
-    pub(crate) previous: Option<(u32, cpp_parser::SourceRange)>,
+    pub(crate) previous: Option<(u32, SourceRange)>,
     /// **The spelling appended last**, kept because the separator rule asks the lexer about it: an expansion's first
     /// token may only be joined to this one when the join does not change the first token. See
     /// [RenderedUnit::push].
@@ -3586,7 +3591,7 @@ pub struct UnitMessage {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnitSpan {
     /// Where the spelling is in [`RenderedUnit::text`].
-    pub cooked: cpp_parser::SourceRange,
+    pub cooked: SourceRange,
     /// Which file of [`RenderedUnit::files`] the token **stands in**.
     pub file: u32,
     /// The place in that file a consumer should act on.
@@ -3594,7 +3599,7 @@ pub struct UnitSpan {
     /// The token's own range for a token the file wrote, and the **outermost call site** for one that came out of
     /// a macro body — the text the reader can see, rather than a line inside a `#define` three headers up. See
     /// `ExpandedToken::diagnostic_range`, which is where that choice is documented.
-    pub written: cpp_parser::SourceRange,
+    pub written: SourceRange,
 }
 
 impl RenderedUnit {
@@ -3647,7 +3652,7 @@ impl RenderedUnit {
     }
 
     /// Where a token of the rendering was written, by its offset in the rendering: the file, and the range in it.
-    pub fn written_at(&self, cooked_offset: usize) -> Option<(u32, cpp_parser::SourceRange)> {
+    pub fn written_at(&self, cooked_offset: usize) -> Option<(u32, SourceRange)> {
         let index = self
             .spans
             .partition_point(|span| span.cooked.end_offset() <= cooked_offset);
@@ -3705,10 +3710,7 @@ impl RenderedUnit {
     /// than the `#define` — so a hint is a range in the file the token stands in and the two fields agree.
     /// `a_declaration_starts_in_the_file_it_stands_in` is the shape that separates them, and it is asserted rather
     /// than argued because nothing else enforces it.
-    pub fn written_span(
-        &self,
-        range: cpp_parser::SourceRange,
-    ) -> Option<(u32, cpp_parser::SourceRange)> {
+    pub fn written_span(&self, range: SourceRange) -> Option<(u32, SourceRange)> {
         let (file, first) = self.written_at(range.start_offset)?;
         let (last_file, last) = self.written_at(range.end_offset().saturating_sub(1))?;
 
@@ -3718,7 +3720,7 @@ impl RenderedUnit {
 
         Some((
             file,
-            cpp_parser::SourceRange {
+            SourceRange {
                 start_offset: first.start_offset,
                 length: last.end_offset() - first.start_offset,
             },
@@ -3731,7 +3733,7 @@ impl RenderedUnit {
     /// names a file it does not fit in is a wrong answer of a kind measured on this project — a 93 971-byte class
     /// body filed under a 1.2 KB header, with the name, the scope and the range all correct for the file it named.
     /// [`crate::file_what_was_found`] counts what fails this rather than filing it.
-    pub fn span_lands_in(&self, file: u32, written: cpp_parser::SourceRange) -> bool {
+    pub fn span_lands_in(&self, file: u32, written: SourceRange) -> bool {
         match self.file_lengths.get(file as usize) {
             Some(&length) => written.end_offset() <= length,
             None => false,
@@ -3802,7 +3804,7 @@ impl RenderedUnit {
         &mut self,
         text: &str,
         file: u32,
-        written: cpp_parser::SourceRange,
+        written: SourceRange,
         space_before: Option<bool>,
     ) {
         if !self.text.is_empty() {
@@ -3843,7 +3845,7 @@ impl RenderedUnit {
         let start = self.text.len();
         self.text.push_str(text);
         self.spans.push(UnitSpan {
-            cooked: cpp_parser::SourceRange::new(start, self.text.len() - start),
+            cooked: SourceRange::new(start, self.text.len() - start),
             file,
             written,
         });
@@ -4028,7 +4030,7 @@ impl<'a> Walked<'a> {
                 });
 
                 if fact.kind.is_definition() {
-                    cpp_parser::IncludedMacro::defined_with_body_and_parameters(
+                    IncludedMacro::defined_with_body_and_parameters(
                         from_offset,
                         &fact.name,
                         fact.function_like,
@@ -4038,7 +4040,7 @@ impl<'a> Walked<'a> {
                             .and_then(|range| parameters_before(source, range.start_offset)),
                     )
                 } else {
-                    cpp_parser::IncludedMacro::undefined_at(from_offset, &fact.name)
+                    IncludedMacro::undefined_at(from_offset, &fact.name)
                 }
             })
             .collect();
@@ -4840,7 +4842,7 @@ fn splice_a_contribution<'a>(
 pub fn macros_from_direct_includes<'a>(
     summary: &FileSummary,
     mut look_up: impl FnMut(&Path) -> Option<&'a FileSummary>,
-) -> Vec<cpp_parser::IncludedMacro> {
+) -> Vec<IncludedMacro> {
     let mut entries = Vec::new();
 
     for include in &summary.includes {
@@ -4857,14 +4859,9 @@ pub fn macros_from_direct_includes<'a>(
             }
 
             entries.push(if fact.kind.is_definition() {
-                cpp_parser::IncludedMacro::defined_at(
-                    from_offset,
-                    &fact.name,
-                    fact.function_like,
-                    fact.body,
-                )
+                IncludedMacro::defined_at(from_offset, &fact.name, fact.function_like, fact.body)
             } else {
-                cpp_parser::IncludedMacro::undefined_at(from_offset, &fact.name)
+                IncludedMacro::undefined_at(from_offset, &fact.name)
             });
         }
     }
@@ -4902,7 +4899,7 @@ pub enum FactGuard {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SummaryGuards {
     /// One entry per region: the span of its conditions, which is its identity in [`FactGuard::Region`].
-    pub regions: Vec<cpp_parser::SourceRange>,
+    pub regions: Vec<SourceRange>,
     /// One entry per region, in the same order: the branches written for it, and what encloses it.
     pub conditionals: Vec<ConditionalRegion>,
     /// The region the file's **own include guard** opens, when it has one.
@@ -4981,10 +4978,10 @@ pub struct GuardBranch {
     ///
     /// Zero-length for an empty branch, which is what `#if A\n#else\n...` writes and what a consumer has to
     /// read as "no code here" rather than as "a body I could not find".
-    pub body: cpp_parser::SourceRange,
+    pub body: SourceRange,
     /// Where the directive is, so that a consumer explaining "this is not compiled" can point at the condition
     /// that decided it.
-    pub range: cpp_parser::SourceRange,
+    pub range: SourceRange,
 }
 
 /// One conditional that contains a position, and where its own condition is.
@@ -5136,7 +5133,7 @@ impl SummaryGuards {
         decoded.first()?.holds(macros)
     }
     /// The span of a region's condition, when the index names one.
-    pub fn span_of(&self, region: u32) -> Option<cpp_parser::SourceRange> {
+    pub fn span_of(&self, region: u32) -> Option<SourceRange> {
         self.regions.get(region as usize).copied()
     }
 
@@ -5265,23 +5262,19 @@ impl GuardBranch {
         };
 
         let mut errors = Vec::new();
-        let mut lexer =
-            cpp_parser::CppLexer::new(text, cpp_parser::LexerConfig::default(), &mut errors);
+        let mut lexer = CppLexer::new(text, LexerConfig::default(), &mut errors);
 
         let base = self.range.start_offset;
         lexer
             .tokenize()
             .into_iter()
-            .filter(|token| !cpp_parser::is_trivia(token.kind))
+            .filter(|token| !is_trivia(token.kind))
             .map(|token| {
                 Token::new(
                     token.kind,
                     text.get(token.range.start_offset..token.range.end_offset())
                         .unwrap_or_default(),
-                    cpp_parser::SourceRange::new(
-                        base + token.range.start_offset,
-                        token.range.length,
-                    ),
+                    SourceRange::new(base + token.range.start_offset, token.range.length),
                 )
             })
             .collect()
@@ -5367,7 +5360,7 @@ const USE_FILTER_MAX_BYTES: usize = 32 * 1024;
 /// The names come from the **tree** and not from the text: a word inside a comment or a string literal is not a use
 /// of it, and the lexer has already made that distinction — which is also why this is not a scan for word-shaped
 /// substrings.
-pub fn use_filter_of(root: &cpp_parser::CppSyntaxNode) -> Vec<u8> {
+pub fn use_filter_of(root: &CppSyntaxNode) -> Vec<u8> {
     use std::collections::HashSet;
 
     // **Owned, because a token's text borrows the token.** The names are the distinct identifiers of one file — a
@@ -5378,7 +5371,7 @@ pub fn use_filter_of(root: &cpp_parser::CppSyntaxNode) -> Vec<u8> {
         let Some(token) = element.as_token() else {
             continue;
         };
-        if cpp_parser::CppTokenKind::from(token.kind()) != cpp_parser::CppTokenKind::Identifier {
+        if CppTokenKind::from(token.kind()) != CppTokenKind::Identifier {
             continue;
         }
         let name = token.text();
@@ -5398,12 +5391,12 @@ pub fn use_filter_of(root: &cpp_parser::CppSyntaxNode) -> Vec<u8> {
 /// from belongs to that rendering, whose dead branches are deleted — so a name used only inside an `#if` nobody takes
 /// is a name the tree does not have while the file's text does, and [`use_filter_might_contain`]'s one guarantee is
 /// that a `false` is *certain*. Asking the tokens keeps it: the token stream is the file's text, every branch of it.
-pub fn use_filter_of_tokens(source: &str, tokens: &[cpp_parser::CppTokenData]) -> Vec<u8> {
+pub fn use_filter_of_tokens(source: &str, tokens: &[CppTokenData]) -> Vec<u8> {
     use std::collections::HashSet;
 
     let mut names: HashSet<&str> = HashSet::new();
     for token in tokens {
-        if token.kind != cpp_parser::CppTokenKind::Identifier {
+        if token.kind != CppTokenKind::Identifier {
             continue;
         }
         let from = token.range.start_offset;
@@ -5512,7 +5505,7 @@ impl FileSummary {
     ///
     /// The single entry point for guarding a fact, so that the "many facts, one region" sharing cannot be forgotten
     /// at one call site out of five — the same reason the parser's rules share their predicates.
-    pub fn intern_region(&mut self, region: Option<cpp_parser::SourceRange>) -> FactGuard {
+    pub fn intern_region(&mut self, region: Option<SourceRange>) -> FactGuard {
         let Some(range) = region else {
             return FactGuard::Unconditional;
         };
@@ -5622,8 +5615,7 @@ impl FileSummary {
         rendered: &preprocess::cooked::RenderedCooked,
     ) -> MapReport {
         let mut report = MapReport::default();
-        let place = |range: cpp_parser::SourceRange, report: &mut MapReport| match rendered
-            .reported_span(range)
+        let place = |range: SourceRange, report: &mut MapReport| match rendered.reported_span(range)
         {
             Some(mapped) => {
                 report.placed += 1;
@@ -5814,7 +5806,7 @@ pub struct UnitReading {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CookedDiagnostic {
     /// Where to point the reader, **in the file** the rendering was cooked from.
-    pub range: cpp_parser::SourceRange,
+    pub range: SourceRange,
     pub message: String,
 }
 
@@ -5907,18 +5899,20 @@ impl preprocess::cooked::UnitDefinitionsView for UnitDefinitions<'_> {
 
 #[cfg(test)]
 mod tests {
+    use super::is_a_destructor_name;
+    use super::is_an_operator_name;
 
     /// **A destructor is recognised by the tilde**, which is the only spelling it has.
     #[test]
     fn a_destructor_is_a_name_that_starts_with_a_tilde() {
-        assert!(super::is_a_destructor_name("~Widget"));
+        assert!(is_a_destructor_name("~Widget"));
         assert!(
-            super::is_a_destructor_name("~"),
+            is_a_destructor_name("~"),
             "the spelling is the test, not the identifier"
         );
-        assert!(!super::is_a_destructor_name("Widget"));
+        assert!(!is_a_destructor_name("Widget"));
         assert!(
-            !super::is_a_destructor_name("operator~"),
+            !is_a_destructor_name("operator~"),
             "a bitwise-not overload is not a destructor"
         );
     }
@@ -5936,14 +5930,11 @@ mod tests {
             "operator new",
             "operator Widget",
         ] {
-            assert!(
-                super::is_an_operator_name(operator),
-                "`{operator}` is an operator"
-            );
+            assert!(is_an_operator_name(operator), "`{operator}` is an operator");
         }
         for plain in ["grow", "operate", "operator_helper", "operators", "Widget"] {
             assert!(
-                !super::is_an_operator_name(plain),
+                !is_an_operator_name(plain),
                 "`{plain}` is an ordinary function, not an operator"
             );
         }

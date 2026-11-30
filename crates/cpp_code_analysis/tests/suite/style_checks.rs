@@ -5,6 +5,7 @@
 //! reported" would be asserting the gap. When a walk lands, its test loses the attribute and turns green — which is what
 //! these attributes are for in this project.
 
+use cpp_code_analysis::Finding;
 use cpp_code_analysis::sema::check::diagnostic_code::DiagnosticCode;
 
 /// **Every style code exists, has a name, and round-trips.**
@@ -108,7 +109,7 @@ struct Derived : Base {
 };
 ";
     let findings = findings_of(source);
-    let override_findings: Vec<&cpp_code_analysis::Finding> = findings
+    let override_findings: Vec<&Finding> = findings
         .iter()
         .filter(|finding| finding.code == DiagnosticCode::UseOverride)
         .collect();
@@ -199,7 +200,7 @@ fn codes_of(source: &str) -> Vec<DiagnosticCode> {
 }
 
 /// Run the checks over one file and keep the findings themselves, for a test that asserts on a message or a range.
-fn findings_of(source: &str) -> Vec<cpp_code_analysis::Finding> {
+fn findings_of(source: &str) -> Vec<Finding> {
     use cpp_code_analysis::{
         CompilerConfig, MemoryFiles, OpenDocuments, Session, SessionFiles, WatchFilter,
     };

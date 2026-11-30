@@ -10,17 +10,19 @@
 //! `SplitEmpty*` asks for the split.
 
 use cpp_formatter::config::Style;
+use cpp_formatter::format_file;
+use cpp_formatter::format_named;
 
 fn check(style: Style, input: &str, expected: &str) {
     let path = std::path::Path::new("snippet.cpp");
-    let actual = cpp_formatter::format_file(path, input, &style);
+    let actual = format_file(path, input, &style);
     let actual = actual.trim_end_matches('\n');
     let expected = expected.trim_end_matches('\n');
     assert_eq!(
         actual, expected,
         "formatting drifted\ninput:\n{input}\nexpected:\n{expected}\nactual:\n{actual}"
     );
-    let again = cpp_formatter::format_file(path, expected, &style);
+    let again = format_file(path, expected, &style);
     assert_eq!(again, expected, "the expected text is not a fixed point");
 }
 
@@ -208,10 +210,10 @@ void f()
 fn the_files_own_header_sorts_first() {
     let input = "#include \"b.h\"\n#include \"a.h\"\n";
     let style = Style::preset("LLVM").expect("LLVM is a preset");
-    let named = cpp_formatter::format_named(input, Some("b"), &style);
+    let named = format_named(input, Some("b"), &style);
     assert_eq!(named, "#include \"b.h\"\n#include \"a.h\"\n");
     // Without the name there is no own header, and the block is sorted as text.
-    let unnamed = cpp_formatter::format_named(input, None, &style);
+    let unnamed = format_named(input, None, &style);
     assert_eq!(unnamed, "#include \"a.h\"\n#include \"b.h\"\n");
 }
 
@@ -275,7 +277,7 @@ fn wrapping_20_a_control_brace_inside_a_case_body() {
     microsoft.set_from_text("ColumnLimit", "80");
     let path = std::path::Path::new("snippet.cpp");
     let input = "void f(int x)\n{\n    switch (x)\n    {\n    default:\n        if (JSON_HEDLEY_UNLIKELY(!scalar(p)))\n        {\n            return false;\n        }\n        goto done;\n    }\n}\n";
-    assert_eq!(cpp_formatter::format_file(path, input, &microsoft), input);
+    assert_eq!(format_file(path, input, &microsoft), input);
 }
 
 /// **A documentation comment between the label's `:` and the brace is trivia**: `default: // end` then `{` is a braced
@@ -287,7 +289,7 @@ fn wrapping_21_a_braced_case_body_after_a_comment() {
     microsoft.set_from_text("ColumnLimit", "80");
     let path = std::path::Path::new("snippet.cpp");
     let input = "void f(int x)\n{\n    switch (x)\n    {\n    case 1:\n        break;\n    default: // end\n    {\n        goto endLoop;\n    }\n    }\n}\n";
-    assert_eq!(cpp_formatter::format_file(path, input, &microsoft), input);
+    assert_eq!(format_file(path, input, &microsoft), input);
 }
 
 /// **No break inside an empty pair of brackets**: `std::unique_ptr<frame[]>` is one type, and the over-long member line
@@ -299,7 +301,7 @@ fn wrapping_22_no_break_inside_empty_brackets() {
     let path = std::path::Path::new("snippet.cpp");
     let long = "x".repeat(70);
     let input = format!("void f() {{\n    std::unique_ptr<frame[]> heap{{}}; // {long}\n}}\n");
-    let actual = cpp_formatter::format_file(path, &input, &llvm);
+    let actual = format_file(path, &input, &llvm);
     assert!(
         !actual.contains("frame[\n"),
         "a break inside the empty brackets: {actual}"

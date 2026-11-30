@@ -34,6 +34,7 @@
 
 use crate::CookedDiagnostic;
 use crate::IndexedRendering;
+use cpp_parser::SourceRange;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -80,7 +81,7 @@ pub struct HeaderTarget {
     /// The whole `#include <vector>` rather than the name inside it, and that is the honest range: a jump to a
     /// header lands at the top of a file whose contents have nothing to do with this one, and highlighting the
     /// directive that asked for it is what tells the reader *why* they are looking at it.
-    pub range: cpp_parser::SourceRange,
+    pub range: SourceRange,
     /// The file it resolved to, as a path a client can open.
     pub resolved: PathBuf,
 }

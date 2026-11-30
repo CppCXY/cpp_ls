@@ -8,10 +8,16 @@
 //! what is asserted is what a client is shown: the run, the codes, and the two filters a finding passes on its way
 //! out (the config, and the model's three-valued answers).
 
+use cpp_code_analysis::DiskFiles;
+use cpp_code_analysis::Known;
 use cpp_code_analysis::sema::check::{RuleSeverity, RuleTag};
 use cpp_code_analysis::{
     CompilerConfig, DiagnosticCode, MemoryFiles, OpenDocuments, Session, SessionFiles, WatchFilter,
 };
+use cpp_parser::CppParser;
+use cpp_parser::ParserConfig;
+use cpp_parser::SourceRange;
+use cpp_parser::set_locale;
 
 /// **The codes a file produces** — through the whole session, exactly as a diagnostics request does.
 ///
@@ -390,9 +396,9 @@ fn a_finding_after_a_comment_lands_on_the_line_the_reader_wrote() {
     // `rendering_at` and read against the file as **line 0**. The two numbers are asserted to differ, so this test
     // fails if the crossing is ever removed.
     let file_at = source.find("never_used").expect("the fixture writes it");
-    let rendering = cpp_parser::CppParser::parse(
+    let rendering = CppParser::parse(
         "int main() { int never_used = 1; return 0; }\n",
-        cpp_parser::ParserConfig::default(),
+        ParserConfig::default(),
     );
     let rendering_at = rendering
         .get_red_root()
@@ -923,11 +929,7 @@ void use() {
 }
 
 /// The first finding of one code in a two-file fixture, with its range in the **file's** coordinates.
-fn first_finding_of(
-    source: &str,
-    header: &str,
-    code: DiagnosticCode,
-) -> (usize, cpp_parser::SourceRange) {
+fn first_finding_of(source: &str, header: &str, code: DiagnosticCode) -> (usize, SourceRange) {
     let files = MemoryFiles::new()
         .with_file("/p/a.cpp", source)
         .with_file("/p/mystring.h", header);
@@ -2220,7 +2222,7 @@ int main()
         session.index_everything();
         let view = session.view("/p/a.cpp").expect("held");
         match session.members_of(&view, "std::vector<int>") {
-            cpp_code_analysis::Known::Yes(list) => {
+            Known::Yes(list) => {
                 for member in &list.members {
                     eprintln!(
                         "PROBE {:?} kind {:?} params {:?} type_of {:?}",
@@ -2356,7 +2358,7 @@ fn a_diagnostic_follows_the_locale() {
     let source = "int f() { int unused_local = 1; return 0; }\n";
 
     let messages = |locale: &str| {
-        cpp_parser::set_locale(locale);
+        set_locale(locale);
         let files = MemoryFiles::new().with_file("/p/a.cpp", source);
         let providers = SessionFiles::new(OpenDocuments::new(), files);
         let mut session = Session::with_config(
@@ -2382,7 +2384,7 @@ fn a_diagnostic_follows_the_locale() {
 
     let english = messages("en");
     let chinese = messages("zh-CN");
-    cpp_parser::set_locale("en");
+    set_locale("en");
 
     println!("en: {english:?}\nzh: {chinese:?}");
     let unused = |list: &[String]| {
@@ -4039,7 +4041,7 @@ fn the_include_directory_beside_src_resolves_a_quoted_include() {
 
     let mut session = Session::open(
         root.clone(),
-        SessionFiles::new(OpenDocuments::new(), cpp_code_analysis::DiskFiles),
+        SessionFiles::new(OpenDocuments::new(), DiskFiles),
         WatchFilter::new(&root),
     );
     session.add_project_files([

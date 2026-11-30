@@ -48,6 +48,7 @@
 
 use crate::preprocess;
 use crate::token;
+use cpp_parser::CppTokenKind;
 use cpp_parser::SourceRange;
 
 use crate::{
@@ -242,12 +243,12 @@ fn a_replacement_can_change_the_parse(tokens: &[Token]) -> bool {
         .collect();
 
     for (index, token) in significant.iter().enumerate() {
-        if token.kind != cpp_parser::CppTokenKind::Identifier {
+        if token.kind != CppTokenKind::Identifier {
             continue;
         }
         let is_a_call_shape = significant
             .get(index + 1)
-            .is_some_and(|next| next.kind == cpp_parser::CppTokenKind::LeftParen);
+            .is_some_and(|next| next.kind == CppTokenKind::LeftParen);
         if !is_a_call_shape {
             continue;
         }

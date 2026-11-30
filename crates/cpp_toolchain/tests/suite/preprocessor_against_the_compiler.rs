@@ -17,6 +17,10 @@
 //!
 //! `CPPLS_TEST_CXX` names the compiler to use; otherwise `g++`, `clang++` and `gcc` are looked for on `PATH`.
 
+use cpp_parser::CppTokenKind;
+use cpp_parser::LexerConfig;
+use cpp_parser::SourceRange;
+use cpp_parser::lex;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -88,7 +92,7 @@ fn the_compilers_answer(compiler: &Path, file: &Path) -> String {
 
 /// What this crate makes of the same text, through the same entry point a cook uses.
 fn our_answer(source: &str) -> String {
-    let (tokens, _) = cpp_parser::lex(source, &cpp_parser::LexerConfig::default());
+    let (tokens, _) = lex(source, &LexerConfig::default());
     let nothing_defined = MacroTable::new();
     cook_with(source, &tokens, &nothing_defined).render().text
 }
@@ -98,20 +102,20 @@ fn our_answer(source: &str) -> String {
 /// Whitespace is the one thing a preprocessor is allowed to arrange differently: `-E` puts a line per directive's
 /// residue, and a rendering keeps the file's own layout. A token sequence is what both actually agree on.
 fn the_tokens_of(text: &str) -> Vec<String> {
-    let (tokens, _) = cpp_parser::lex(text, &cpp_parser::LexerConfig::default());
+    let (tokens, _) = lex(text, &LexerConfig::default());
     tokens
         .iter()
         .filter(|token| {
             !matches!(
                 token.kind,
-                cpp_parser::CppTokenKind::None
-                    | cpp_parser::CppTokenKind::Whitespace
-                    | cpp_parser::CppTokenKind::Newline
-                    | cpp_parser::CppTokenKind::LineComment
-                    | cpp_parser::CppTokenKind::BlockComment
-                    | cpp_parser::CppTokenKind::LineContinuation
-                    | cpp_parser::CppTokenKind::DocTrivia
-                    | cpp_parser::CppTokenKind::Eof
+                CppTokenKind::None
+                    | CppTokenKind::Whitespace
+                    | CppTokenKind::Newline
+                    | CppTokenKind::LineComment
+                    | CppTokenKind::BlockComment
+                    | CppTokenKind::LineContinuation
+                    | CppTokenKind::DocTrivia
+                    | CppTokenKind::Eof
             )
         })
         .map(|token| text[token.range.start_offset..token.range.end_offset()].to_string())
@@ -370,18 +374,18 @@ int f(struct S *s, int a) {
 // ---------------------------------------------------------------------------------------------------------------
 
 /// The spans this crate greys out: the regions the walk decided not to compile.
-fn our_inactive(source: &str) -> Vec<cpp_parser::SourceRange> {
-    let (tokens, _) = cpp_parser::lex(source, &cpp_parser::LexerConfig::default());
+fn our_inactive(source: &str) -> Vec<SourceRange> {
+    let (tokens, _) = lex(source, &LexerConfig::default());
     let nothing_defined = MacroTable::new();
     cook_with(source, &tokens, &nothing_defined).inactive
 }
 
 /// Every `MARK_*` identifier and the offset it starts at.
 fn marker_offsets(source: &str) -> Vec<(String, usize)> {
-    let (tokens, _) = cpp_parser::lex(source, &cpp_parser::LexerConfig::default());
+    let (tokens, _) = lex(source, &LexerConfig::default());
     tokens
         .iter()
-        .filter(|token| token.kind == cpp_parser::CppTokenKind::Identifier)
+        .filter(|token| token.kind == CppTokenKind::Identifier)
         .map(|token| {
             (
                 source[token.range.start_offset..token.range.end_offset()].to_string(),
@@ -393,7 +397,7 @@ fn marker_offsets(source: &str) -> Vec<(String, usize)> {
 }
 
 /// The markers **outside** every inactive span — the code a reader sees compiled.
-fn markers_outside(spans: &[cpp_parser::SourceRange], markers: &[(String, usize)]) -> Vec<String> {
+fn markers_outside(spans: &[SourceRange], markers: &[(String, usize)]) -> Vec<String> {
     markers
         .iter()
         .filter(|(_, at)| {
@@ -405,7 +409,7 @@ fn markers_outside(spans: &[cpp_parser::SourceRange], markers: &[(String, usize)
         .collect()
 }
 
-fn covers(source: &str, span: &cpp_parser::SourceRange, needle: &str) -> bool {
+fn covers(source: &str, span: &SourceRange, needle: &str) -> bool {
     let at = source
         .find(needle)
         .unwrap_or_else(|| panic!("`{needle}` is in the fixture"));

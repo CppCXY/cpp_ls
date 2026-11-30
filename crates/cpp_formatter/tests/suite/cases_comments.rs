@@ -5,6 +5,7 @@
 //! oracle's answer rather than whatever this implementation happened to print.
 
 use cpp_formatter::config::Style;
+use cpp_formatter::format_file;
 
 /// Format `input` with this project's style and compare against the oracle's answer, then re-format the answer.
 ///
@@ -13,7 +14,7 @@ use cpp_formatter::config::Style;
 fn check(input: &str, expected: &str) {
     let style = style();
     let path = std::path::Path::new("snippet.cpp");
-    let actual = cpp_formatter::format_file(path, input, &style);
+    let actual = format_file(path, input, &style);
     // The trailing newline is the *source's* (the formatter preserves its absence), so the cases compare the
     // content and leave the file's final byte to `trim_end_matches` on both sides.
     let actual = actual.trim_end_matches('\n');
@@ -22,7 +23,7 @@ fn check(input: &str, expected: &str) {
         actual, expected,
         "formatting drifted\ninput:\n{input}\nexpected:\n{expected}\nactual:\n{actual}"
     );
-    let again = cpp_formatter::format_file(path, expected, &style);
+    let again = format_file(path, expected, &style);
     assert_eq!(again, expected, "the expected text is not a fixed point");
 }
 

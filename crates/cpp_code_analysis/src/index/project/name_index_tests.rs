@@ -9,6 +9,8 @@ use crate::MemoryFiles;
 use crate::cache::SummaryKey;
 use crate::index::summarize;
 use crate::preprocess;
+use cpp_parser::LexerConfig;
+use cpp_parser::lex;
 
 const WORDS: [&str; 6] = ["Widget", "size", "run", "Gadget", "count", "widest"];
 
@@ -63,7 +65,7 @@ fn file(index: &mut ProjectIndex, number: usize, source: &str) {
 
 fn cook(index: &mut ProjectIndex, number: usize, source: &str) {
     let path = format!("/p/f{number}.h");
-    let (tokens, _) = cpp_parser::lex(source, &cpp_parser::LexerConfig::default());
+    let (tokens, _) = lex(source, &LexerConfig::default());
     let rendered = preprocess::cooked::cook(source, &tokens).render();
     let provider = MemoryFiles::new();
     let config = CompilerConfig::default();

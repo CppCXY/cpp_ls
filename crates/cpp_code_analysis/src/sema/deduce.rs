@@ -34,6 +34,9 @@
 //! consumer that invented a type would be showing something the file does not.
 
 use crate::index;
+use cpp_parser::CppInitializer;
+use cpp_parser::SourceRange;
+use cpp_parser::source_range;
 use std::path::Path;
 
 use cpp_parser::{CppAstNode, CppSyntaxNode};
@@ -108,14 +111,11 @@ pub fn deduced_type_of(
 /// the declaration's own subtree rather than a scan for an `=` token: the `=` of a default template argument, of
 /// a `requires` clause or of an operator name is not this declaration's initializer, and a node cannot be
 /// confused with one.
-fn initializer_of(
-    root: &CppSyntaxNode,
-    declaration: cpp_parser::SourceRange,
-) -> Option<CppSyntaxNode> {
+fn initializer_of(root: &CppSyntaxNode, declaration: SourceRange) -> Option<CppSyntaxNode> {
     root.descendants()
-        .filter(|node| cpp_parser::CppInitializer::can_cast(node.kind().into()))
+        .filter(|node| CppInitializer::can_cast(node.kind().into()))
         .find(|node| {
-            let range = cpp_parser::source_range(node.text_range());
+            let range = source_range(node.text_range());
             range.start_offset >= declaration.start_offset
                 && range.end_offset() <= declaration.end_offset()
         })

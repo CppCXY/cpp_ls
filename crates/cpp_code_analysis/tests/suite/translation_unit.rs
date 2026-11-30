@@ -19,6 +19,23 @@
 //! agreement on a file whose closure says everything the prefix would, so the approximation is not in play; the
 //! census is where the difference is measured.
 
+use cpp_code_analysis::FileMacros;
+use cpp_code_analysis::ParsedDefinitions;
+use cpp_code_analysis::WalkCache;
+use cpp_code_analysis::configuration_from_environment_and;
+use cpp_code_analysis::cook_with;
+use cpp_code_analysis::macros;
+use cpp_code_analysis::macros_from_the_closure_with_bodies;
+use cpp_code_analysis::preprocess;
+use cpp_parser::CppParser;
+use cpp_parser::CppSyntaxKind;
+use cpp_parser::CppTokenKind;
+use cpp_parser::LexerConfig;
+use cpp_parser::MacroEnvironment;
+use cpp_parser::ParserConfig;
+use cpp_parser::SourceRange;
+use cpp_parser::lex;
+use cpp_parser::source_range;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -36,20 +53,20 @@ use cpp_parser::MacroFacts;
 /// `RenderedUnit::push`). Asserting `"= 4"` therefore went red the day the separator rule improved — twice. The tokens
 /// are the part that a change of spacing cannot move.
 fn the_spellings_of(text: &str) -> Vec<String> {
-    let (tokens, _) = cpp_parser::lex(text, &cpp_parser::LexerConfig::default());
+    let (tokens, _) = lex(text, &LexerConfig::default());
     tokens
         .iter()
         .filter(|token| {
             !matches!(
                 token.kind,
-                cpp_parser::CppTokenKind::None
-                    | cpp_parser::CppTokenKind::Whitespace
-                    | cpp_parser::CppTokenKind::Newline
-                    | cpp_parser::CppTokenKind::LineComment
-                    | cpp_parser::CppTokenKind::BlockComment
-                    | cpp_parser::CppTokenKind::LineContinuation
-                    | cpp_parser::CppTokenKind::DocTrivia
-                    | cpp_parser::CppTokenKind::Eof
+                CppTokenKind::None
+                    | CppTokenKind::Whitespace
+                    | CppTokenKind::Newline
+                    | CppTokenKind::LineComment
+                    | CppTokenKind::BlockComment
+                    | CppTokenKind::LineContinuation
+                    | CppTokenKind::DocTrivia
+                    | CppTokenKind::Eof
             )
         })
         .map(|token| text[token.range.start_offset..token.range.end_offset()].to_string())
@@ -124,21 +141,17 @@ impl Unit {
     }
 
     /// The per-file reading: walk this file's own include closure.
-    fn per_file(
-        &self,
-        path: &str,
-        definitions: &mut MacroDefinitions,
-    ) -> cpp_parser::MacroEnvironment {
+    fn per_file(&self, path: &str, definitions: &mut MacroDefinitions) -> MacroEnvironment {
         let path = PathBuf::from(path);
         let summary = self.summaries.get(&path).expect("indexed");
-        let evidence = cpp_code_analysis::macros_from_the_closure_with_bodies(
+        let evidence = macros_from_the_closure_with_bodies(
             summary,
             |wanted| self.look_up(wanted),
             &self.seed,
             definitions,
         );
 
-        cpp_parser::MacroEnvironment::from_included_macros(evidence.macros)
+        MacroEnvironment::from_included_macros(evidence.macros)
             .with_bodies_in_force(evidence.conditional_bodies)
     }
 
@@ -151,7 +164,7 @@ impl Unit {
             &self.seed,
             definitions,
             false,
-            &cpp_code_analysis::WalkCache::new(),
+            &WalkCache::new(),
         )
     }
 }
@@ -547,7 +560,7 @@ fn the_unit_walks_its_files_once() {
         &seed,
         &mut definitions,
         false,
-        &cpp_code_analysis::WalkCache::new(),
+        &WalkCache::new(),
     );
 
     // **Every file is read at most once**, which is the walk's promise about *reading*: a summary is what a file is
@@ -637,7 +650,7 @@ fn an_unguarded_header_is_read_again_and_defines_what_its_second_reader_asked_fo
         &seed,
         &mut definitions,
         false,
-        &cpp_code_analysis::WalkCache::new(),
+        &WalkCache::new(),
     );
 
     // **`version.h` was entered twice**, once from each reader's chain, and the second entry — the one `print.h`
@@ -768,7 +781,7 @@ fn the_unit_cooks_as_one_stream_in_include_order() {
 
     // **It is a program**: `Cfg` is a type the stream declared one file earlier, `API` came from a header and
     // expanded to a value `config.h` defines, and the whole thing parses.
-    let tree = cpp_parser::CppParser::parse(&stitched.text, cpp_parser::ParserConfig::default());
+    let tree = CppParser::parse(&stitched.text, ParserConfig::default());
     assert!(
         tree.get_errors().is_empty(),
         "the stitched unit has errors: {:?} in {}",
@@ -885,15 +898,13 @@ fn a_declaration_starts_in_the_file_it_stands_in() {
         stream.text
     );
 
-    let tree = cpp_parser::CppParser::parse(&stream.text, cpp_parser::ParserConfig::default());
+    let tree = CppParser::parse(&stream.text, ParserConfig::default());
     let widget = tree
         .get_red_root()
         .descendants()
-        .find(|node| {
-            cpp_parser::CppSyntaxKind::from(node.kind()) == cpp_parser::CppSyntaxKind::StructDef
-        })
+        .find(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::StructDef)
         .expect("the struct is in the stream");
-    let range = cpp_parser::source_range(widget.text_range());
+    let range = source_range(widget.text_range());
 
     let (file, written) = stream.written_span(range).expect("it maps");
     assert_eq!(
@@ -991,7 +1002,7 @@ fn taking_a_file_out_of_the_stream_keeps_the_offsets() {
     // **The mapping still answers about the text that is there**, which is the property the index depends on.
     let third = without.text.find("Third").expect("still in the stream");
     let (file, written) = without
-        .written_span(cpp_parser::SourceRange::new(third, 5))
+        .written_span(SourceRange::new(third, 5))
         .expect("mapped");
     assert_eq!(
         without.file_of(file),
@@ -1007,7 +1018,7 @@ fn taking_a_file_out_of_the_stream_keeps_the_offsets() {
     );
 
     // …and the program without it still parses.
-    let tree = cpp_parser::CppParser::parse(&without.text, cpp_parser::ParserConfig::default());
+    let tree = CppParser::parse(&without.text, ParserConfig::default());
     assert!(tree.get_errors().is_empty(), "{:?}", tree.get_errors());
 }
 
@@ -1090,7 +1101,7 @@ fn a_file_that_does_not_balance_still_contributes_its_tokens() {
         .find("Second")
         .expect("the file after the unbalanced one is in the stream");
     let (file, written) = stitched
-        .written_span(cpp_parser::SourceRange::new(second, "Second".len()))
+        .written_span(SourceRange::new(second, "Second".len()))
         .expect("mapped");
     assert_eq!(
         stitched.file_of(file),
@@ -1183,12 +1194,12 @@ fn a_macro_that_declares_a_type_declares_it_in_the_cooked_reading() {
     );
 
     // **The cooked reading**: the program a compiler sees, indexed and mapped back into the file.
-    let (tokens, _) = cpp_parser::lex(source, &cpp_parser::LexerConfig::default());
+    let (tokens, _) = lex(source, &LexerConfig::default());
     let view = timeline
         .environment_of(api)
         .expect("the unit reaches api.h");
-    let macros = cpp_code_analysis::FileMacros::new(&view, &shared, None, true);
-    let cooked = cpp_code_analysis::cook_with(source, &tokens, &macros);
+    let macros = FileMacros::new(&view, &shared, None, true);
+    let cooked = cook_with(source, &tokens, &macros);
     let rendered = cooked.render();
     assert!(
         rendered.text.contains("HWND__"),
@@ -1254,12 +1265,12 @@ fn a_definition_says_which_file_it_was_written_in() {
 
     let main = Path::new("/p/main.cpp");
     let text = unit.sources.get(main).expect("read");
-    let (tokens, _) = cpp_parser::lex(text, &cpp_parser::LexerConfig::default());
+    let (tokens, _) = lex(text, &LexerConfig::default());
     let view = timeline
         .environment_of(main)
         .expect("the unit reaches main.cpp");
-    let macros = cpp_code_analysis::FileMacros::new(&view, &shared, None, true);
-    let cooked = cpp_code_analysis::cook_with(text, &tokens, &macros);
+    let macros = FileMacros::new(&view, &shared, None, true);
+    let cooked = cook_with(text, &tokens, &macros);
     let rendered = cooked.render();
 
     // The `4`: written in `config.h`'s `#define WIDTH 4`, pasted by `api.h`'s `#define API WIDTH`, invoked in
@@ -1298,7 +1309,7 @@ fn a_definition_says_which_file_it_was_written_in() {
     // is in `config.h` — a consumer turns the frame into a path and opens it.
     let (file, name_at) = four.navigation_at().expect("a definition in a file");
     let config = Path::new("/p/config.h");
-    let cpp_code_analysis::macros::MacroFile::Frame(frame) = file else {
+    let macros::MacroFile::Frame(frame) = file else {
         panic!("`WIDTH` was not written in the file being cooked: {file:?}");
     };
     assert_eq!(
@@ -1322,10 +1333,10 @@ fn a_definition_says_which_file_it_was_written_in() {
     let shared = timeline.definitions();
     let path = Path::new("/p/local.cpp");
     let text = unit.sources.get(path).expect("read");
-    let (tokens, _) = cpp_parser::lex(text, &cpp_parser::LexerConfig::default());
+    let (tokens, _) = lex(text, &LexerConfig::default());
     let view = timeline.environment_of(path).expect("reached");
-    let macros = cpp_code_analysis::FileMacros::new(&view, &shared, None, true);
-    let cooked = cpp_code_analysis::cook_with(text, &tokens, &macros);
+    let macros = FileMacros::new(&view, &shared, None, true);
+    let cooked = cook_with(text, &tokens, &macros);
     let rendered = cooked.render();
     let seven = cooked
         .tokens
@@ -1341,7 +1352,7 @@ fn a_definition_says_which_file_it_was_written_in() {
     );
     assert_eq!(
         seven.navigation_at().expect("a definition in a file").0,
-        cpp_code_analysis::macros::MacroFile::Here
+        macros::MacroFile::Here
     );
 }
 
@@ -1406,19 +1417,16 @@ fn a_file_cooks_the_same_through_the_unit_as_through_a_table_of_its_own() {
             .unwrap_or_else(|| panic!("the unit reaches {}", path.display()));
 
         // The reading that builds a table for this file…
-        let mut per_file_definitions = cpp_code_analysis::ParsedDefinitions::new();
-        let configuration = cpp_code_analysis::configuration_from_environment_and(
-            &view,
-            true,
-            &mut per_file_definitions,
-        );
+        let mut per_file_definitions = ParsedDefinitions::new();
+        let configuration =
+            configuration_from_environment_and(&view, true, &mut per_file_definitions);
 
         // …and the reading that reads the unit once and answers positionally.
-        let file_macros = cpp_code_analysis::FileMacros::new(&view, &shared, None, true);
+        let file_macros = FileMacros::new(&view, &shared, None, true);
 
-        let (tokens, _) = cpp_parser::lex(text, &cpp_parser::LexerConfig::default());
-        let from_the_table = cpp_code_analysis::cook_with(text, &tokens, &configuration.table);
-        let from_the_unit = cpp_code_analysis::cook_with(text, &tokens, &file_macros);
+        let (tokens, _) = lex(text, &LexerConfig::default());
+        let from_the_table = cook_with(text, &tokens, &configuration.table);
+        let from_the_unit = cook_with(text, &tokens, &file_macros);
 
         // The precondition of the comparison, asserted rather than assumed: this file really does expand
         // something from outside itself, so "they agree" is not "both rendered an empty stream". (A header of
@@ -1449,10 +1457,10 @@ fn a_file_cooks_the_same_through_the_unit_as_through_a_table_of_its_own() {
     // `TranslationUnit::environment_at` documents and the parser relies on (it reads the file's own `#define`s out
     // of the text). `main.cpp` includes `api.h`, so for *it* those facts are the unit's.
     let builtins = "#define LATE 99\n#define OBJECT 99\n#define _FROM_THE_SEED_ 1\n";
-    let (tokens, _) = cpp_parser::lex(builtins, &cpp_parser::LexerConfig::default());
-    let seed = cpp_code_analysis::preprocess::preprocess(builtins, &tokens).macros;
+    let (tokens, _) = lex(builtins, &LexerConfig::default());
+    let seed = preprocess(builtins, &tokens).macros;
 
-    let body_of = |definition: &cpp_code_analysis::macros::MacroDef| -> String {
+    let body_of = |definition: &macros::MacroDef| -> String {
         definition
             .body
             .significant()
@@ -1460,7 +1468,7 @@ fn a_file_cooks_the_same_through_the_unit_as_through_a_table_of_its_own() {
             .collect()
     };
     let root = timeline.root_environment();
-    let with_seed = cpp_code_analysis::FileMacros::new(&root, &shared, Some(&seed), true);
+    let with_seed = FileMacros::new(&root, &shared, Some(&seed), true);
 
     assert_eq!(
         with_seed.definition("LATE").map(body_of),
@@ -1554,7 +1562,7 @@ fn a_header_the_stream_holds_twice_declares_its_member_once() {
 fn fingerprint_of(unit: &Unit, timeline: &TranslationUnit, path: &str) -> u64 {
     let path = Path::new(path);
     let text = unit.sources.get(path).expect("the file has text");
-    let (tokens, _) = cpp_parser::lex(text, &cpp_parser::LexerConfig::default());
+    let (tokens, _) = lex(text, &LexerConfig::default());
     let view = timeline.environment_of(path).expect("the unit reaches it");
     view.environment_fingerprint(text, &tokens)
 }

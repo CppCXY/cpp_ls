@@ -16,6 +16,7 @@
 //!   gone (`vscode-clangd#600`).
 
 use cpp_parser::LineIndex;
+use cpp_parser::SourceRange;
 use lsp_types::{Position, Range, Uri};
 use serde_json::json;
 
@@ -130,7 +131,7 @@ fn send(context: &ServerContextSnapshot, uri: Uri, version: Option<i32>, regions
 /// A span the file cannot place is dropped rather than clamped to byte zero: the spans come from the same text the
 /// line index is built from, so an unplaceable one is a defect, and pointing it at the top of the file would put a
 /// grey band over the first line of every file that ever hit it.
-fn ranges_of(text: &str, spans: &[cpp_parser::SourceRange]) -> Vec<Range> {
+fn ranges_of(text: &str, spans: &[SourceRange]) -> Vec<Range> {
     let index = LineIndex::parse(text);
     spans
         .iter()

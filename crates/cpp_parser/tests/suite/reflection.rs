@@ -21,9 +21,10 @@
 //!   `&`, `=` or `this`), and it cannot follow a `.` or an `->` as a subscript, which is what makes the member form
 //!   unambiguous without a lookup.
 
+use cpp_parser::CppSyntaxNode;
 use cpp_parser::{CppParser, CppSyntaxKind, ParserConfig};
 
-fn tree(source: &str) -> cpp_parser::CppSyntaxNode {
+fn tree(source: &str) -> CppSyntaxNode {
     CppParser::parse(source, ParserConfig::default()).get_red_root()
 }
 

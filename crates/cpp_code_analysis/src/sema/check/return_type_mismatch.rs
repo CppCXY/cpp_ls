@@ -26,10 +26,17 @@
 //!
 //! The body being checked is in this file, and so is its return type. Nothing here looks at another file.
 
+use super::a_class_can_be_built_from;
+use super::a_literal_zero;
+use super::is_a_function_definition;
+use super::return_type_written_by;
+use super::the_returns_in;
 use super::{Check, CheckContext, DiagnosticCode};
 use crate::Known;
 use crate::sema;
 use cpp_parser::CppAstNode;
+use cpp_parser::source_range;
+use cpp_parser::subtree_text_spaced;
 
 /// **`return-type-mismatch`** — see the module documentation.
 pub struct ReturnTypeMismatch;
@@ -41,10 +48,10 @@ impl Check for ReturnTypeMismatch {
         // **This file's own functions** - see CheckContext::own_syntax_nodes.
         for function in context
             .own_syntax_nodes()
-            .filter(super::is_a_function_definition)
+            .filter(is_a_function_definition)
             .collect::<Vec<_>>()
         {
-            let Some(declared) = super::return_type_written_by(&function) else {
+            let Some(declared) = return_type_written_by(&function) else {
                 continue;
             };
             // A placeholder is a deduction question, not a conversion one.
@@ -52,7 +59,7 @@ impl Check for ReturnTypeMismatch {
                 continue;
             }
 
-            for returned in super::the_returns_in(&function) {
+            for returned in the_returns_in(&function) {
                 // **A `co_return` is the coroutine promise`s business, not a conversion.** The parser files
                 // `co_return` as a return statement, so this rule read `auto produce(int v) -> Task { co_return v; }`
                 // as `return v;` from a function declared to return `Task` — and a function that returns a `Task`
@@ -67,7 +74,7 @@ impl Check for ReturnTypeMismatch {
                 let expression = returned.get_expr();
                 let returned_text = expression
                     .as_ref()
-                    .map(|expression| cpp_parser::subtree_text_spaced(expression.syntax()))
+                    .map(|expression| subtree_text_spaced(expression.syntax()))
                     .unwrap_or_default();
 
                 match expression {
@@ -81,7 +88,7 @@ impl Check for ReturnTypeMismatch {
                         if !sema::types::parse_type_spelling(&declared).is_void() {
                             context.add(
                                 DiagnosticCode::ReturnTypeMismatch,
-                                cpp_parser::source_range(returned.get_range()),
+                                source_range(returned.get_range()),
                                 String::new(),
                                 t!(
                                     "`return;` in a function declared to return `%{declared}`",
@@ -101,7 +108,7 @@ impl Check for ReturnTypeMismatch {
                         // value to look at. Measured on neovim's `indent.c:585`, where a macro's `0` was reported as
                         // "``0`` returns a value that does not convert to `int *`", and pinned by
                         // `the_null_pointer_constant_returns_from_a_pointer_function`.
-                        if super::a_literal_zero(expression.syntax()) {
+                        if a_literal_zero(expression.syntax()) {
                             continue;
                         }
                         let Known::Yes((from, _)) = context.type_of(expression.syntax()) else {
@@ -127,14 +134,14 @@ impl Check for ReturnTypeMismatch {
                             &from,
                             &declared,
                             context.language.family(),
-                            |class| super::a_class_can_be_built_from(context, class, &from),
+                            |class| a_class_can_be_built_from(context, class, &from),
                         );
                         if !conversion.is_refused() {
                             continue;
                         }
                         context.add(
                             DiagnosticCode::ReturnTypeMismatch,
-                            cpp_parser::source_range(expression.get_range()),
+                            source_range(expression.get_range()),
                             String::new(),
                             t!(
                                 "`%{returned_text}` returns a value that does not convert to `%{declared}`, the type this function is declared to return", returned_text = returned_text, declared = declared

@@ -40,6 +40,14 @@ use crate::include;
 use crate::macros;
 use crate::preprocess;
 use crate::token;
+use cpp_parser::DefinitionFacts;
+use cpp_parser::LexerConfig;
+use cpp_parser::MacroBodies;
+use cpp_parser::MacroFacts;
+use cpp_parser::a_keyword_name;
+use cpp_parser::features;
+use cpp_parser::lex;
+use cpp_parser::lex_first;
 use std::path::{Path, PathBuf};
 
 use cpp_parser::{CppTokenData, CppTokenKind, SourceRange};
@@ -386,7 +394,7 @@ pub fn joining_would_merge(join: &mut String, left: &str, right: &str) -> bool {
     join.clear();
     join.push_str(left);
     join.push_str(right);
-    match cpp_parser::lex_first(join, &cpp_parser::LexerConfig::default()) {
+    match lex_first(join, &LexerConfig::default()) {
         // **By range, not by text**: a lexer token carries where it is rather than what it says, and "the first token
         // is exactly the left spelling" is the same claim as "the first token ends where the left one does".
         Some((_, first)) => first.end_offset() != left.len(),
@@ -820,7 +828,7 @@ impl ParsedDefinitions {
 /// offset in no file. `parse_define` answers [`MacroFile::Here`] because the tokens a *file* wrote are positions
 /// in that file; a caller that reconstructs has to say so itself, and this is the one caller that reconstructs.
 fn parse_a_definition(text: &str) -> Option<MacroDef> {
-    let (tokens, _) = cpp_parser::lex(text, &cpp_parser::LexerConfig::default());
+    let (tokens, _) = lex(text, &LexerConfig::default());
     let range = SourceRange::new(0, text.len());
     let tokens: Vec<token::Token> = tokens
         .iter()
@@ -848,7 +856,7 @@ fn parse_a_definition(text: &str) -> Option<MacroDef> {
 /// **Bodies that only the in-force channel has are used only when the caller classified them as object-like**
 /// — see [`Configuration::in_force_without_a_parameter_list`] for the measurement that decided it, and
 /// [`cpp_parser::InForceBody`] for why the flag is an `Option`.
-pub fn configuration_from_environment(environment: &dyn cpp_parser::MacroFacts) -> Configuration {
+pub fn configuration_from_environment(environment: &dyn MacroFacts) -> Configuration {
     configuration_from_environment_with(environment, true)
 }
 
@@ -876,7 +884,7 @@ pub fn configuration_from_environment(environment: &dyn cpp_parser::MacroFacts) 
 /// wins on both primary numbers, so it is the default and [`configuration_from_environment_with`] is how a caller
 /// asks for the conservative reading instead.
 pub fn configuration_from_environment_with(
-    environment: &dyn cpp_parser::MacroFacts,
+    environment: &dyn MacroFacts,
     use_in_force_bodies: bool,
 ) -> Configuration {
     // A cache of one file's definitions: what a caller that has no run to share gets, and the honest default for
@@ -895,7 +903,7 @@ pub fn configuration_from_environment_with(
 /// copies the result into its own table. A caller that cooks more than one file (a census, an editor's session,
 /// an index build) passes the same cache each time.
 pub fn configuration_from_environment_and(
-    environment: &dyn cpp_parser::MacroFacts,
+    environment: &dyn MacroFacts,
     use_in_force_bodies: bool,
     parsed: &mut ParsedDefinitions,
 ) -> Configuration {
@@ -919,7 +927,7 @@ pub fn configuration_from_environment_and(
 /// placed at offset 0. `#undef`s are the same question the other way round — one written after the use must not take
 /// the name away before it.
 pub fn configuration_from_environment_as_of(
-    environment: &dyn cpp_parser::MacroFacts,
+    environment: &dyn MacroFacts,
     at: usize,
     use_in_force_bodies: bool,
     parsed: &mut ParsedDefinitions,
@@ -932,7 +940,7 @@ pub fn configuration_from_environment_as_of(
 /// `as_of` is `None` for "every binding, at the offset it is in force from" — the reading a file's own cook wants —
 /// and `Some(at)` for "the bindings in force at `at`, all of them at offset 0", the reading a synthetic source wants.
 fn the_configuration(
-    environment: &dyn cpp_parser::MacroFacts,
+    environment: &dyn MacroFacts,
     as_of: Option<usize>,
     use_in_force_bodies: bool,
     parsed: &mut ParsedDefinitions,
@@ -992,7 +1000,7 @@ fn the_configuration(
     // between two bindings of one name: inserting every definition first and every `#undef` after would make an
     // early `#undef` win over a later `#define`, and a name an include took away could never come back.
     enum BindingAt<'s> {
-        Defined(cpp_parser::DefinitionFacts<'s>),
+        Defined(DefinitionFacts<'s>),
         Undefined(&'s str),
     }
     let mut in_order: Vec<(usize, BindingAt<'_>)> = Vec::new();
@@ -1216,7 +1224,7 @@ impl FileMacros<'_> {
 /// and asks about **kinds** (`namespace`, `::`, `{`, `}`) rather than about spelling, and the one place whitespace
 /// is load-bearing in a body — `#define F(x) +x` versus `+ x`, which differ when the argument is empty — is not a
 /// shape any reading uses.
-impl cpp_parser::MacroBodies for FileMacros<'_> {
+impl MacroBodies for FileMacros<'_> {
     fn body_at(&self, name: &str, at: usize) -> Option<std::borrow::Cow<'_, str>> {
         let definition = MacroBindings::definition_at(self, name, at)?;
 
@@ -1393,27 +1401,24 @@ impl<'a> KeywordsAreNotMacros<'a> {
     }
 
     /// The wrapper a cook picks for its file's language: **C is exempt** (`<stdbool.h>`), everything else is not.
-    pub fn for_language(
-        inner: &'a dyn MacroBindings,
-        family: Option<cpp_parser::features::Family>,
-    ) -> Self {
+    pub fn for_language(inner: &'a dyn MacroBindings, family: Option<features::Family>) -> Self {
         Self {
             inner,
-            bans: family != Some(cpp_parser::features::Family::C),
+            bans: family != Some(features::Family::C),
         }
     }
 }
 
 impl MacroBindings for KeywordsAreNotMacros<'_> {
     fn definition_at(&self, name: &str, offset: usize) -> Option<&MacroDef> {
-        if self.bans && cpp_parser::a_keyword_name(name) {
+        if self.bans && a_keyword_name(name) {
             return None;
         }
         self.inner.definition_at(name, offset)
     }
 
     fn definition(&self, name: &str) -> Option<&MacroDef> {
-        if self.bans && cpp_parser::a_keyword_name(name) {
+        if self.bans && a_keyword_name(name) {
             return None;
         }
         self.inner.definition(name)
@@ -2680,6 +2685,8 @@ fn expand_run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cpp_parser::LexerConfig;
+    use cpp_parser::lex;
 
     /// A configuration that defines nothing: every `#ifdef` is false, which is what the standard says.
     struct Nothing;
@@ -2695,7 +2702,7 @@ mod tests {
     }
 
     fn cook(source: &str) -> CookedStream {
-        let (tokens, _) = cpp_parser::lex(source, &cpp_parser::LexerConfig::default());
+        let (tokens, _) = lex(source, &LexerConfig::default());
         cook_with(source, &tokens, &Nothing)
     }
 

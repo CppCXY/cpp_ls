@@ -1,12 +1,13 @@
 //! **What a class costs in memory**, as the hover card shows it: the size, the alignment, and the offset of every data
 //! member — the question rust-analyzer answers on a struct and C++ readers ask constantly.
 
+use cpp_code_analysis::sema;
 use cpp_code_analysis::{
     CompilerConfig, Known, MemoryFiles, OpenDocuments, Session, SessionFiles, WatchFilter,
 };
 
 /// The layout of `name` in a one-file fixture.
-fn layout(source: &str, name: &str) -> cpp_code_analysis::sema::layout::ClassLayout {
+fn layout(source: &str, name: &str) -> sema::layout::ClassLayout {
     let memory = MemoryFiles::new().with_file("/p/a.cpp", source);
     let providers = SessionFiles::new(OpenDocuments::new(), memory);
     let mut session = Session::with_config(

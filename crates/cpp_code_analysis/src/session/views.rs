@@ -8,6 +8,11 @@ use super::*;
 use crate::cache;
 use crate::preprocess;
 use crate::summary;
+use cpp_parser::LexerConfig;
+use cpp_parser::MacroEnvironment;
+use cpp_parser::MacroFacts;
+use cpp_parser::SourceRange;
+use cpp_parser::lex;
 
 /// **The regions of a file this configuration does not compile**, with the one fact a caller that paints them must
 /// respect — the answer to "may I paint these?" in one value.
@@ -20,12 +25,12 @@ use crate::summary;
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct InactiveRegions {
     /// The dead regions, in source order, in the file's own coordinates.
-    pub spans: Vec<cpp_parser::SourceRange>,
+    pub spans: Vec<SourceRange>,
     /// The subset of [`InactiveRegions::spans`] whose branch decisions were exact — what a client may paint.
     ///
     /// A file can mix both: nine branches decided by definitions and one by an assumption. The one guess must not
     /// suppress the nine, which is why this is a list rather than only the count below.
-    pub exact_spans: Vec<cpp_parser::SourceRange>,
+    pub exact_spans: Vec<SourceRange>,
     /// Branches decided by C's "an undefined identifier is `0`" rule rather than by a definition the walk held.
     ///
     /// Zero means every span was decided from a definition the cook had. Non-zero means the project's
@@ -60,7 +65,7 @@ impl<F: FileProvider + Clone> Session<F> {
             source: file.text.clone(),
             line_index: file.line_index.clone(),
             open: file.open,
-            tokens: cpp_parser::lex(&file.text, &cpp_parser::LexerConfig::default()).0,
+            tokens: lex(&file.text, &LexerConfig::default()).0,
         })
     }
 
@@ -591,11 +596,7 @@ impl<F: FileProvider + Clone> Session<F> {
     /// Deleted rather than kept as a fourth `None`. A caller that wants meaning has [`Session::view`] and waits; a
     /// caller that wants a spelling has [`Session::tokens_of`] and does not need a tree at all.
     /// The environment for `text`, **if it is already read** — a hash and a lookup, and nothing else.
-    pub(crate) fn known_macros_of(
-        &self,
-        path: &Path,
-        text: &str,
-    ) -> Option<Arc<cpp_parser::MacroEnvironment>> {
+    pub(crate) fn known_macros_of(&self, path: &Path, text: &str) -> Option<Arc<MacroEnvironment>> {
         let key = (path.to_path_buf(), cache::content_hash(text));
         self.macro_environments.lock().ok()?.get(&key).cloned()
     }
@@ -606,11 +607,7 @@ impl<F: FileProvider + Clone> Session<F> {
     /// [`crate::SummaryStore`] uses when it has no unit timeline — fed from this session's own closure and
     /// overlay, so an unsaved buffer is what the macros come from. The result is remembered against `text`, and a
     /// second call with the same text is a lookup.
-    pub(crate) fn the_macros_of(
-        &self,
-        path: &Path,
-        text: &str,
-    ) -> Option<Arc<cpp_parser::MacroEnvironment>> {
+    pub(crate) fn the_macros_of(&self, path: &Path, text: &str) -> Option<Arc<MacroEnvironment>> {
         if let Some(known) = self.known_macros_of(path, text) {
             return Some(known);
         }
@@ -631,13 +628,13 @@ impl<F: FileProvider + Clone> Session<F> {
         );
 
         let made = Arc::new(
-            cpp_parser::MacroEnvironment::from_included_macros(evidence.macros)
+            MacroEnvironment::from_included_macros(evidence.macros)
                 .with_bodies_in_force(evidence.conditional_bodies),
         );
 
         // **Bounded**: typing in one file changes its content hash on every keystroke, so an unbounded map here is
         // one environment per keystroke — and an environment of a header-heavy closure is thousands of names.
-        let weight = cpp_parser::MacroFacts::len(made.as_ref());
+        let weight = MacroFacts::len(made.as_ref());
         if let Ok(mut known) = self.macro_environments.lock() {
             known.insert(
                 (path.to_path_buf(), cache::content_hash(text)),

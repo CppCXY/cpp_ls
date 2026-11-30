@@ -34,6 +34,7 @@
 
 use crate::ProjectLanguage;
 use crate::include;
+use cpp_parser::Dialect;
 use std::path::PathBuf;
 
 use serde::Deserialize;
@@ -113,14 +114,14 @@ impl CudaSection {
                 .unwrap_or(host)
                 .trim_end_matches(".exe");
             let dialect = if name == "cl" {
-                cpp_parser::Dialect::Msvc
+                Dialect::Msvc
             } else if name.contains("g++")
                 || name.contains("gcc")
                 || name.contains("clang")
                 || name == "cc"
                 || name == "c++"
             {
-                cpp_parser::Dialect::Gnu
+                Dialect::Gnu
             } else {
                 config.dialect()
             };

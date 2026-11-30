@@ -26,6 +26,11 @@
 //! the C standard's minimums.
 
 use crate::sema;
+use cpp_parser::CppDeclaration;
+use cpp_parser::CppExpr;
+use cpp_parser::CppInitializer;
+use cpp_parser::source_range;
+use cpp_parser::subtree_text_spaced;
 use cpp_parser::{CppAstNode, CppTokenKind};
 
 use super::{Check, CheckContext, DiagnosticCode};
@@ -37,10 +42,7 @@ impl Check for BitfieldWidth {
     const CODES: &'static [DiagnosticCode] = &[DiagnosticCode::BitfieldWidth];
 
     fn check(context: &mut CheckContext<'_>) {
-        for initializer in context
-            .own::<cpp_parser::CppInitializer>()
-            .collect::<Vec<_>>()
-        {
+        for initializer in context.own::<CppInitializer>().collect::<Vec<_>>() {
             // **The colon is what makes this a bitfield.** A field's `Initializer` also holds `= expr` and `{…}`,
             // and neither is this question.
             let starts_with_a_colon = initializer
@@ -66,7 +68,7 @@ impl Check for BitfieldWidth {
             let Some(width) = initializer
                 .syntax()
                 .children()
-                .find_map(cpp_parser::CppExpr::cast)
+                .find_map(CppExpr::cast)
                 .map(|expression| expression.syntax().clone())
                 .and_then(|expression| context.node_text(&expression).trim().parse::<usize>().ok())
             else {
@@ -91,7 +93,7 @@ impl Check for BitfieldWidth {
 
             context.add(
                 DiagnosticCode::BitfieldWidth,
-                cpp_parser::source_range(initializer.syntax().text_range()),
+                source_range(initializer.syntax().text_range()),
                 declared.clone(),
                 t!(
                     "`%{declared}` is %{bits} bits, and this bitfield declares %{width}",
@@ -109,10 +111,10 @@ impl Check for BitfieldWidth {
 /// `unsigned int wide : 40` parses as `Declaration(DeclSpecifierSeq(unsigned int), InitDeclarator(name, Initializer(:
 /// 40)))`, and `CppDeclaration::get_decl_specifiers` is the typed question for the first of those. Empty when the
 /// shape is not that, which is the direction a rule about a *spelling* has to fail in.
-fn the_type_of_the_field(initializer: &cpp_parser::CppInitializer) -> Option<String> {
-    let declaration = cpp_parser::CppDeclaration::cast(initializer.syntax().parent()?.parent()?)?;
+fn the_type_of_the_field(initializer: &CppInitializer) -> Option<String> {
+    let declaration = CppDeclaration::cast(initializer.syntax().parent()?.parent()?)?;
     let specifiers = declaration.get_decl_specifiers()?;
-    let written = cpp_parser::subtree_text_spaced(specifiers.syntax());
+    let written = subtree_text_spaced(specifiers.syntax());
     let written = written.trim().to_string();
     (!written.is_empty()).then_some(written)
 }

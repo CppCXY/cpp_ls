@@ -11,13 +11,14 @@ use crate::ScopeKind;
 use crate::ScopeTree;
 use crate::sema;
 use crate::summary;
+use cpp_parser::CppSyntaxNode;
 use smol_str::SmolStr;
 
 pub(crate) fn direct_member(
     shapes: &sema::declarations::ShapeTable,
     index: &ProjectIndex,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
     class: &str,
     member: &str,
@@ -262,11 +263,7 @@ pub(crate) fn arguments_in_a_spelling(written: &str) -> Option<Vec<String>> {
 /// and a consumer showing a member list has nothing to gain from either, which is why neither was worth
 /// threading the tree through every query for. The same applies to the facts [`member_across_files`] returns
 /// from this path.
-pub(crate) fn fact_from_binding(
-    root: &cpp_parser::CppSyntaxNode,
-    class: &str,
-    binding: &Binding,
-) -> DeclFact {
+pub(crate) fn fact_from_binding(root: &CppSyntaxNode, class: &str, binding: &Binding) -> DeclFact {
     fact_from_binding_with(
         &sema::declarations::DeclarationShapes::of(root),
         root,
@@ -286,7 +283,7 @@ pub(crate) fn fact_from_binding(
 /// builder.
 pub(crate) fn fact_from_binding_with(
     shapes: &sema::declarations::DeclarationShapes,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     class: &str,
     binding: &Binding,
 ) -> DeclFact {
@@ -461,7 +458,7 @@ pub(crate) fn names_a_template_parameter(spelling: &str, parameters: &[String]) 
 pub(crate) fn bases_of(
     index: &ProjectIndex,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
     class: &str,
 ) -> Known<Vec<String>> {
@@ -480,7 +477,7 @@ pub(crate) fn bases_of_with(
     shapes: &sema::declarations::ShapeTable,
     index: &ProjectIndex,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
     class: &str,
 ) -> Known<Vec<String>> {
@@ -491,7 +488,7 @@ pub(crate) fn bases_of_inner(
     shapes: &sema::declarations::ShapeTable,
     index: &ProjectIndex,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
     class: &str,
 ) -> Known<Vec<String>> {

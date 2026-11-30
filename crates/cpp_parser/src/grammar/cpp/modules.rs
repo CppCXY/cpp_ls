@@ -36,6 +36,9 @@
 //! while it is being written, and a half-typed import in the wrong place is not worth an error. The
 //! ordering is the semantic layer's business.
 
+use super::decls;
+use super::is_contextual_keyword;
+use super::types;
 use crate::{
     grammar::ParseResult,
     kind::{CppSyntaxKind, CppTokenKind},
@@ -77,7 +80,7 @@ pub fn starts_import_declaration(p: &CppParser) -> bool {
 /// of a family that also holds `final`, `override`, `requires` and `concept`, and two copies of "an identifier
 /// with this spelling" is one copy more than the family can afford.
 fn is_contextual(p: &CppParser, text: &str) -> bool {
-    super::is_contextual_keyword(p, text)
+    is_contextual_keyword(p, text)
 }
 
 /// `module` is a module declaration only when followed by a name, `:`, `;`, or `.`.
@@ -124,7 +127,7 @@ pub fn parse_exported_declaration(p: &mut CppParser) -> ParseResult {
     // `export <declaration>`: the keyword belongs to the declaration, so consume it and parse the
     // rest with the ordinary rules.
     p.bump();
-    super::decls::parse_declaration(p)
+    decls::parse_declaration(p)
 }
 
 /// Is the significant token at relative offset `offset` an identifier spelled `text`?
@@ -343,7 +346,7 @@ fn eat_attributes(p: &mut CppParser) {
     while p.current_token() == CppTokenKind::LeftBracket
         && p.peek_next_token() == CppTokenKind::LeftBracket
     {
-        if super::types::parse_attribute_specifier(p).is_err() {
+        if types::parse_attribute_specifier(p).is_err() {
             return;
         }
     }

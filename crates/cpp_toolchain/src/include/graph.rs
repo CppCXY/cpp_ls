@@ -45,6 +45,12 @@ use crate::condition;
 use crate::macros;
 use crate::preprocess;
 use crate::token;
+use cpp_parser::CppParser;
+use cpp_parser::CppTokenData;
+use cpp_parser::LexerConfig;
+use cpp_parser::ParserConfig;
+use cpp_parser::SourceRange;
+use cpp_parser::lex;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
@@ -104,7 +110,7 @@ pub struct Edge {
     pub found_in: FoundIn,
     pub visit: Visit,
     /// Where the directive is.
-    pub range: cpp_parser::SourceRange,
+    pub range: SourceRange,
 }
 
 /// An `#include` that did not resolve, and where it was written.
@@ -116,7 +122,7 @@ pub struct UnresolvedInclude {
     /// Every candidate that was tried, in order — so a "cannot find header" message can say where it
     /// looked, which is the difference between an actionable message and a useless one.
     pub searched: Vec<PathBuf>,
-    pub range: cpp_parser::SourceRange,
+    pub range: SourceRange,
 }
 
 /// A file the walk reached.
@@ -525,7 +531,7 @@ impl Directives {
     /// whose tokens are the same stream. The quoted-header folding is the one thing that has to happen before the
     /// directive pass — see [`crate::preprocess::directive::fold_quoted_header_names`] — and it is done here rather
     /// than by the caller so that no caller can forget it.
-    pub(crate) fn of(source: &str, tokens: &mut [cpp_parser::CppTokenData]) -> Self {
+    pub(crate) fn of(source: &str, tokens: &mut [CppTokenData]) -> Self {
         preprocess::directive::fold_quoted_header_names(source, tokens);
         let preprocessing = preprocess::preprocess(source, tokens);
         let guard = detect_guard_from_tokens(&preprocessing.directives, tokens);
@@ -1011,7 +1017,7 @@ fn follow<F: FileProvider>(
     // includes was parsed here, and only its directives were read out of the tree. The tokens carry those, and the
     // guard is recognised from them (`detect_guard_from_tokens`), so the tree is not built at all — measured, this is
     // 3.3% of a file's full summary (`tests/filefacts_probe.rs`).
-    let (mut tokens, _errors) = cpp_parser::lex(&source, &cpp_parser::LexerConfig::default());
+    let (mut tokens, _errors) = lex(&source, &LexerConfig::default());
     let directives = Directives::of(&source, &mut tokens);
 
     Some(visit(
@@ -1385,18 +1391,21 @@ impl Marked {
 
 /// Read one `#define` from a source string, the way a directive's tokens are read.
 fn parse_define_source(source: &str) -> Option<macros::MacroDef> {
-    let tree = cpp_parser::CppParser::parse(source, cpp_parser::ParserConfig::default());
+    let tree = CppParser::parse(source, ParserConfig::default());
     let preprocessing = preprocess::preprocess(source, tree.get_tokens());
     preprocessing.macros.iter().next().cloned()
 }
 
 #[cfg(test)]
 mod tests {
+    use super::walk;
     use super::{
         CompilerConfig, FileGraph, Marked, Path, PathInterner, SkipReason, Visit,
         is_probably_a_header,
     };
     use crate::paths::MemoryFiles;
+    use cpp_parser::CppParser;
+    use cpp_parser::ParserConfig;
 
     /// A name bound twice is in force according to its **last** binding, and `defined_names` has to resolve
     /// that before it dedupes.
@@ -1551,10 +1560,10 @@ mod tests {
 
     /// **Walk a translation unit over a `MemoryFiles` fixture** — the three guard tests below share this.
     fn walk_a_fixture(files: &MemoryFiles, source: &str, path: &str) -> FileGraph {
-        let tree = cpp_parser::CppParser::parse(source, cpp_parser::ParserConfig::default());
+        let tree = CppParser::parse(source, ParserConfig::default());
         let config = CompilerConfig::new();
         let mut interner = PathInterner::new(false);
-        let mut graph = super::walk(
+        let mut graph = walk(
             source,
             &tree,
             Path::new(path),

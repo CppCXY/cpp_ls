@@ -43,6 +43,7 @@
 //! one fired — see [`Diagnostic`].
 
 use crate::macros;
+use cpp_parser::CppLexer;
 use std::path::Path;
 
 use cpp_parser::{CppTokenKind, LexerConfig, SourceRange, is_keyword};
@@ -1667,7 +1668,7 @@ fn paste(left: &Token, right: &Token) -> Vec<Marked> {
 /// file — the range handed in is the left token's, which is a lie the call site corrects.
 fn lex_fragment(text: &str, _range: SourceRange) -> Option<Vec<Token>> {
     let mut errors = Vec::new();
-    let mut lexer = cpp_parser::CppLexer::new(text, LexerConfig::default(), &mut errors);
+    let mut lexer = CppLexer::new(text, LexerConfig::default(), &mut errors);
     let data = lexer.tokenize();
 
     if data.is_empty() {

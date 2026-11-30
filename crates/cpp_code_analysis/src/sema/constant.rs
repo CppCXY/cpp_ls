@@ -17,6 +17,11 @@
 use crate::FileView;
 use crate::preprocess;
 use cpp_parser::CppAstNode;
+use cpp_parser::CppEnumerator;
+use cpp_parser::CppParser;
+use cpp_parser::ParserConfig;
+use cpp_parser::is_trivia;
+use cpp_parser::token_at;
 use cpp_parser::{CppSyntaxKind, CppSyntaxNode, CppTokenKind};
 
 /// **How many names one value may be followed through** — `A = B + 1`, `B = C << 2`, … A cycle (`const int a = b;
@@ -33,14 +38,14 @@ pub fn value_at(
     offset: usize,
     macro_body: &dyn Fn(&str) -> Option<String>,
 ) -> Option<i64> {
-    let token = cpp_parser::token_at(&view.root, offset)?;
+    let token = token_at(&view.root, offset)?;
     let declaration = token.parent_ancestors().find(|node| {
         matches!(
             CppSyntaxKind::from(node.kind()),
             CppSyntaxKind::EnumeratorDecl | CppSyntaxKind::InitDeclarator
         )
     })?;
-    if cpp_parser::CppEnumerator::can_cast(declaration.kind().into()) {
+    if CppEnumerator::can_cast(declaration.kind().into()) {
         an_enumerators_value(view, &declaration, macro_body, 0)
     } else if is_a_constant_declaration(&declaration) {
         a_declarators_value(view, &declaration, macro_body, 0)
@@ -108,7 +113,7 @@ fn an_enumerators_value(
     let body = enumerator.parent()?;
     let mut value: i64 = -1;
     for each in body.children() {
-        if !cpp_parser::CppEnumerator::can_cast(each.kind().into()) {
+        if !CppEnumerator::can_cast(each.kind().into()) {
             continue;
         }
         let after_the_name = tokens_after_the_name(&each)?;
@@ -170,14 +175,14 @@ fn a_names_value(
         .flat_map(|scope| scope.bindings.iter())
         .find(|binding| binding.name.identifier_text() == Some(name))
         .map(|binding| binding.name_range.start_offset)?;
-    let token = cpp_parser::token_at(&view.root, offset)?;
+    let token = token_at(&view.root, offset)?;
     let declaration = token.parent_ancestors().find(|node| {
         matches!(
             CppSyntaxKind::from(node.kind()),
             CppSyntaxKind::EnumeratorDecl | CppSyntaxKind::InitDeclarator
         )
     })?;
-    if cpp_parser::CppEnumerator::can_cast(declaration.kind().into()) {
+    if CppEnumerator::can_cast(declaration.kind().into()) {
         an_enumerators_value(view, &declaration, macro_body, depth + 1)
     } else {
         a_declarators_value(view, &declaration, macro_body, depth + 1)
@@ -245,7 +250,7 @@ fn tokens_of_the_node(node: &CppSyntaxNode) -> Vec<(CppTokenKind, String)> {
     node.descendants_with_tokens()
         .filter_map(|element| element.into_token())
         .map(|token| (CppTokenKind::from(token.kind()), token.text().to_string()))
-        .filter(|(kind, text)| !cpp_parser::is_trivia(*kind) && !text.trim().is_empty())
+        .filter(|(kind, text)| !is_trivia(*kind) && !text.trim().is_empty())
         .collect()
 }
 
@@ -260,13 +265,13 @@ fn join(tokens: &[(CppTokenKind, String)]) -> String {
 /// A constant expression's tokens, read by the crate's own lexer rather than split by hand: `0xff` and `'a'` are one
 /// token each, and `<<` is one operator.
 fn tokens_of(written: &str) -> Vec<(CppTokenKind, String)> {
-    let tree = cpp_parser::CppParser::parse(written, cpp_parser::ParserConfig::default());
+    let tree = CppParser::parse(written, ParserConfig::default());
     let source = written.to_string();
     tree.get_tokens()
         .iter()
         .filter(|token| {
             let kind = token.kind;
-            !cpp_parser::is_trivia(kind)
+            !is_trivia(kind)
         })
         .map(|token| {
             let start = token.range.start_offset.min(source.len());

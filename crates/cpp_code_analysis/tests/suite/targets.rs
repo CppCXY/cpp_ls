@@ -8,13 +8,14 @@
 //!
 //! So each target states its own directories, and a file gets **its target's**, in front.
 
+use cpp_code_analysis::project;
 use std::path::{Path, PathBuf};
 
 use cpp_code_analysis::project::{TargetSection, parse_config, targets_for};
 use cpp_code_analysis::{CompilerConfig, IncludePath};
 
 /// The section a configuration file's `[compile]` holds, read the way the server reads it.
-fn compile_section(text: &str) -> cpp_code_analysis::project::CompileSection {
+fn compile_section(text: &str) -> project::CompileSection {
     let report = parse_config(text, Path::new("/p/.cppls.toml"));
     assert!(
         report.problems.is_empty(),
@@ -26,7 +27,7 @@ fn compile_section(text: &str) -> cpp_code_analysis::project::CompileSection {
 }
 
 /// The configuration one file is analysed with — what the session builds and the resolver asks for.
-fn config_for(section: &cpp_code_analysis::project::CompileSection, file: &str) -> CompilerConfig {
+fn config_for(section: &project::CompileSection, file: &str) -> CompilerConfig {
     let mut config = CompilerConfig {
         root: Some(PathBuf::from("/p")),
         targets: targets_for(section),

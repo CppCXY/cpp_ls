@@ -2,6 +2,8 @@
 //!
 //! Moved here from `types.rs` without a change.
 
+use super::super::decls;
+use super::super::exprs;
 use super::*;
 
 pub fn is_type_specifier_keyword(kind: CppTokenKind) -> bool {
@@ -71,7 +73,7 @@ pub(crate) fn parse_a_typename_splice(p: &mut CppParser) -> ParseResult {
     let base = p.open_marks();
     let m = p.mark(CppSyntaxKind::TypenameType);
     expect_token(p, CppTokenKind::TypenameKeyword)?;
-    if let Err(err) = super::super::exprs::parse_splice_expression(p) {
+    if let Err(err) = exprs::parse_splice_expression(p) {
         p.close_marks_above(base);
         return Err(err);
     }
@@ -100,7 +102,7 @@ pub(crate) fn parse_a_typename_splice(p: &mut CppParser) -> ParseResult {
 /// documents — it is a spelling, not a grammar rule — and it is used here only to choose between two readings
 /// that both occur in real code, never to decide that something *is* a macro.
 pub(crate) fn written_like_a_macro(name: &str) -> bool {
-    name.starts_with('_') || super::super::decls::looks_like_a_macro_name(name)
+    name.starts_with('_') || decls::looks_like_a_macro_name(name)
 }
 
 /// Is this name one the **implementation reserved** — a leading underscore, which the standard gives to the
@@ -161,7 +163,7 @@ pub(crate) fn a_macro_call_begins_the_declaration(p: &CppParser) -> bool {
 
     // The `(` is the next significant token, and the scan counts parentheses from there. An unbalanced group, or a
     // `;` before it closes, means this is not the shape.
-    let mut index = super::super::decls::next_significant_index(p, p.current_token_index());
+    let mut index = decls::next_significant_index(p, p.current_token_index());
     let mut depth = 0isize;
     while index < p.token_count() {
         match p.token_kind_at(index) {
@@ -169,7 +171,7 @@ pub(crate) fn a_macro_call_begins_the_declaration(p: &CppParser) -> bool {
             CppTokenKind::RightParen => {
                 depth -= 1;
                 if depth == 0 {
-                    let after = super::super::decls::next_significant_index(p, index);
+                    let after = decls::next_significant_index(p, index);
                     // `V() requires C<T>`: the name after the group is the keyword that begins a constraint, so
                     // what stands before it is a constructor's declarator and not a macro used as a type.
                     return p.token_kind_at(after) == CppTokenKind::Identifier
@@ -193,7 +195,7 @@ pub(crate) fn has_a_clause_after_a_parameter_list(p: &mut CppParser) -> bool {
     p.current_token() == CppTokenKind::Identifier
         && p.current_token_text() == "requires"
         && p.last_consumed_token_kind() == Some(CppTokenKind::RightParen)
-        && super::super::decls::starts_a_requires_clause(p)
+        && decls::starts_a_requires_clause(p)
 }
 
 /// Does this token *end* a decl-specifier-seq / type-id beyond doubt?
@@ -376,7 +378,7 @@ pub(crate) fn parse_type_id_inner(
         specifiers.complete(p);
 
         let function_type = p.mark(CppSyntaxKind::FunctionType);
-        super::super::decls::parse_parameter_list(p)?;
+        decls::parse_parameter_list(p)?;
         eat_function_qualifiers(p);
         // A trailing `(int)` — as in `void (*(int))(int)` — is the rest of the type. It is only read when it
         // really is a parameter list, so the `(1)` of `new (Widget)(1)` stops here rather than being taken for
@@ -425,7 +427,7 @@ pub(crate) fn parse_type_id_inner(
     // It is read here rather than in the abstract declarator because that rule is shared with the *declarator*
     // path, where a `[` after the specifiers is a **structured binding** (`auto [a, b] = pair`) rather than a
     // bound. A type-id has no such reading: `int[4]` is a type and nothing else can be meant by it.
-    if read_array_suffixes && !super::super::decls::the_declaration_is_a_placeholder(p) {
+    if read_array_suffixes && !decls::the_declaration_is_a_placeholder(p) {
         read_array_suffixes_of_a_type_id(p, the_type_is_known)?;
     }
 
@@ -503,7 +505,7 @@ pub(crate) fn read_array_suffixes_of_a_type_id(
         p.bump(); // `[`
 
         if p.current_token() != CppTokenKind::RightBracket && !p.is_eof() {
-            super::super::exprs::parse_expr(p)?;
+            exprs::parse_expr(p)?;
         }
         expect_token(p, CppTokenKind::RightBracket)?;
 

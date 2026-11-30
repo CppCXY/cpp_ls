@@ -2,6 +2,8 @@
 //!
 //! Moved here from `types.rs` without a change.
 
+use super::super::exprs;
+use super::super::stats;
 use super::*;
 
 /// Parse a name: `foo`, `ns::foo`, `::foo`, `Foo<int>`, `ns::Foo<int>::type`.
@@ -39,7 +41,7 @@ pub fn parse_name(p: &mut CppParser) -> ParseResult {
         // does. (In `bits/vector.tcc` the branch's parameter list follows the name, and the `#else` after it is
         // read by the declarator's own suffix reader — the same alternation, one position later.)
         while p.current_token() == CppTokenKind::Hash {
-            if let Err(err) = super::super::stats::parse_preprocessor_directive(p) {
+            if let Err(err) = stats::parse_preprocessor_directive(p) {
                 p.close_marks_above(base);
                 return Err(err);
             }
@@ -91,7 +93,7 @@ pub fn parse_name(p: &mut CppParser) -> ParseResult {
                 let payload = if p.current_token() == CppTokenKind::AutoKeyword {
                     parse_type_id(p).map(|_| ())
                 } else {
-                    super::super::exprs::parse_expr(p).map(|_| ())
+                    exprs::parse_expr(p).map(|_| ())
                 };
                 if let Err(err) = payload.and_then(|()| expect_token(p, CppTokenKind::RightParen)) {
                     p.close_marks_above(base);

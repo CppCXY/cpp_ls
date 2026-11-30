@@ -13,13 +13,14 @@ use crate::FileView;
 use crate::ScopeTree;
 use crate::completion;
 use crate::sema;
+use cpp_parser::CppSyntaxNode;
 
 pub(crate) fn declaration_of_expression(
     index: &ProjectIndex,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
-    expression: &cpp_parser::CppSyntaxNode,
+    expression: &CppSyntaxNode,
 ) -> Known<NamedDeclaration> {
     let offset = end_of_the_written_name(expression);
     let written = expression.text().to_string();
@@ -194,9 +195,9 @@ pub(crate) fn a_function_pointer_returns(a_type: &Type) -> Option<Type> {
 /// measured, `auto doubler = […];` gives `kind=Function` with the variable's own name range — and the question here is not what
 /// kind it is, but whether a lambda is what it was initialised with.
 pub(crate) fn a_lambdas_body_the_callee_names(
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     scopes: &ScopeTree,
-    callee: &cpp_parser::CppSyntaxNode,
+    callee: &CppSyntaxNode,
     argument_types: &[Type],
 ) -> Option<String> {
     let inside = callee.text_range();
@@ -225,9 +226,9 @@ pub(crate) fn type_of_a_call(
     index: &ProjectIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
-    call: &cpp_parser::CppSyntaxNode,
+    call: &CppSyntaxNode,
     // **The recursion bound, carried through this call** — the return type of a function whose body returns a *call*
     // is typed by typing that call (see [`the_return_the_body_gives_back`]), which is one more question of the same
     // kind. Without the bound, `auto f() { return g(); } auto g() { return f(); }` is an infinite walk.
@@ -531,9 +532,7 @@ pub(crate) fn type_of_a_call(
 /// Asked of the **last** segment of the callee`s spelling, because the standard library's are written `std::make_shared`
 /// and a project may write `using std::make_shared;` and then call it bare. A name that is only *similar* is not in the
 /// table, and the ordinary arms answer for it.
-pub(crate) fn the_factory_the_call_names(
-    callee: &cpp_parser::CppSyntaxNode,
-) -> Option<&'static str> {
+pub(crate) fn the_factory_the_call_names(callee: &CppSyntaxNode) -> Option<&'static str> {
     let spelled = callee.text().to_string();
     let spelled = spelled.trim();
     // The template arguments are the type the factory makes, not part of its name.
@@ -554,7 +553,7 @@ pub(crate) fn the_factory_the_call_names(
 /// Asked of the **qualified** spelling only. An unqualified `move(x)` may be a project's own function with a meaning of
 /// its own, and treating it as the standard's would be a guess about a name this layer can see declared elsewhere; the
 /// standard's spelling is `std::move`, and that is what a file writes unless it has said `using std::move;` first.
-pub(crate) fn names_the_identity_function(callee: &cpp_parser::CppSyntaxNode) -> bool {
+pub(crate) fn names_the_identity_function(callee: &CppSyntaxNode) -> bool {
     let spelled = callee.text().to_string();
     let spelled = spelled.trim();
     // The template arguments are not part of the name, and `std::move<int>` is not a spelling anyone writes.
@@ -578,9 +577,7 @@ pub(crate) fn names_the_identity_function(callee: &cpp_parser::CppSyntaxNode) ->
 ///
 /// The rule is C++'s own spelling and nothing more: a name-like prefix, a `<`, and a `>` that ends the text. A member
 /// access and an operator are not touched — the caller asks this only of a callee whose ordinary lookup answered nothing.
-pub(crate) fn the_name_before_its_template_arguments(
-    callee: &cpp_parser::CppSyntaxNode,
-) -> Option<String> {
+pub(crate) fn the_name_before_its_template_arguments(callee: &CppSyntaxNode) -> Option<String> {
     let kind = CppSyntaxKind::from(callee.kind());
     if !matches!(
         kind,
@@ -605,9 +602,7 @@ pub(crate) fn the_name_before_its_template_arguments(
 ///
 /// The name is read from the spelling the call wrote, and only the `std::ranges` family is recognised: a project's own
 /// `find` is a function whose declaration the ordinary path reads, and answering it from a table would be a guess.
-pub(crate) fn a_ranges_algorithm_the_call_names(
-    callee: &cpp_parser::CppSyntaxNode,
-) -> Option<String> {
+pub(crate) fn a_ranges_algorithm_the_call_names(callee: &CppSyntaxNode) -> Option<String> {
     let written = callee.text().to_string();
     let written = written.trim();
     let last = written.rsplit("::").next()?;
@@ -640,7 +635,7 @@ pub(crate) fn a_ranges_algorithm_the_call_names(
 pub(crate) fn a_callee_that_names_a_type(
     index: &ProjectIndex,
     path: &Path,
-    callee: &cpp_parser::CppSyntaxNode,
+    callee: &CppSyntaxNode,
 ) -> Option<String> {
     let spelled = callee.text().to_string();
     let spelled = spelled.trim();
@@ -669,7 +664,7 @@ pub(crate) fn a_callee_that_names_a_type(
 
 /// **The spellings a call's callee may be declared under** — its own text without the template arguments, and its last
 /// `::` segment. `std::to_string(count)`'s callee is `std::to_string` and `to_string`, two names the index may hold.
-pub(crate) fn the_names_the_call_may_use(callee: &cpp_parser::CppSyntaxNode) -> Vec<String> {
+pub(crate) fn the_names_the_call_may_use(callee: &CppSyntaxNode) -> Vec<String> {
     let spelled = callee.text().to_string();
     let spelled = spelled.trim();
     // **The template arguments are not part of the name**: `get<int>` is `get`, and `<int>` is what the call *wrote*.
@@ -713,7 +708,7 @@ pub(crate) fn the_return_the_overloads_agree_on(
     memo: &TypeMemo,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     depth: usize,
 ) -> Option<String> {
     for name in names {
@@ -861,9 +856,9 @@ pub(crate) fn iterator_element_type(
     index: &ProjectIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
-    callee: &cpp_parser::CppSyntaxNode,
+    callee: &CppSyntaxNode,
 ) -> Option<Known<(Type, PathBuf)>> {
     let member = sema::resolve::member_access_at(root, end_of_the_written_name(callee))?;
     if !matches!(
@@ -899,7 +894,7 @@ pub(crate) fn iterator_element_type(
     Some(Known::Yes((parse_type_spelling(&element), file)))
 }
 
-pub(crate) fn written_template_arguments(callee: &cpp_parser::CppSyntaxNode) -> Vec<Type> {
+pub(crate) fn written_template_arguments(callee: &CppSyntaxNode) -> Vec<Type> {
     let Some(list) = callee
         .descendants()
         .find(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::TemplateArgumentList)
@@ -960,9 +955,9 @@ pub(crate) fn declaration_of_a_callee(
     index: &ProjectIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
-    callee: &cpp_parser::CppSyntaxNode,
+    callee: &CppSyntaxNode,
     written: &str,
 ) -> Known<NamedDeclaration> {
     // A member call: the object's type, then the member's declaration.
@@ -1245,9 +1240,9 @@ pub(crate) fn callees_of_a_call(
     index: &ProjectIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
-    call: &cpp_parser::CppSyntaxNode,
+    call: &CppSyntaxNode,
 ) -> Known<Vec<Callee>> {
     let memo = TypeMemo::default();
     let shapes = sema::declarations::ShapeTable::new();
@@ -1325,9 +1320,7 @@ pub(crate) fn callees_of_a_call(
 }
 
 /// **The `CallExpr` a callee belongs to**, looking up the parents a few levels — see its first caller.
-pub(crate) fn the_call_around(
-    callee: &cpp_parser::CppSyntaxNode,
-) -> Option<cpp_parser::CppSyntaxNode> {
+pub(crate) fn the_call_around(callee: &CppSyntaxNode) -> Option<CppSyntaxNode> {
     let mut node = callee.parent();
     for _ in 0..4 {
         let inner = node?;
@@ -1354,9 +1347,9 @@ pub(crate) fn the_declaration_the_arguments_pick(
     index: &ProjectIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
-    call: &cpp_parser::CppSyntaxNode,
+    call: &CppSyntaxNode,
     name: &str,
 ) -> Option<(DeclFact, PathBuf)> {
     // **The spelling a call writes is not the spelling the index stores.** `std::make_unique<Resource>(1)` carries its
@@ -1423,9 +1416,9 @@ pub(crate) fn the_types_of_the_arguments(
     index: &ProjectIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
-    call: &cpp_parser::CppSyntaxNode,
+    call: &CppSyntaxNode,
 ) -> Option<Vec<Known<String>>> {
     let arguments = sema::call_syntax::arguments_of(call)?;
     Some(
@@ -1585,7 +1578,7 @@ pub(crate) fn member_callees(
     index: &ProjectIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
     access: &sema::resolve::MemberAccess,
 ) -> Known<Vec<Callee>> {
@@ -1660,9 +1653,9 @@ pub(crate) fn callee_of_a_call(
     index: &ProjectIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
-    call: &cpp_parser::CppSyntaxNode,
+    call: &CppSyntaxNode,
 ) -> Known<Callee> {
     let written = call.text().to_string();
     let written = written.trim();
@@ -1710,7 +1703,7 @@ pub(crate) fn callee_of_a_call(
 pub(crate) fn a_members_answer_as_a_type(
     index: &ProjectIndex,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
     class_type: &Type,
     returns: &str,
@@ -1878,7 +1871,7 @@ pub(crate) fn a_members_answer_as_a_type(
 fn a_reference_resolved_through_its_value_type(
     index: &ProjectIndex,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
     class_type: &Type,
     member: &str,

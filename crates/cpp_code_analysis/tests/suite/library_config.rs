@@ -19,6 +19,7 @@
 //! 3. a type it uses without including the header is reported by `missing-include`, naming the library's header;
 //! 4. after the include is added, the finding is gone.
 
+use cpp_code_analysis::sema;
 use std::path::{Path, PathBuf};
 
 use cpp_code_analysis::{DiskFiles, OpenDocuments, Session, SessionFiles, WatchFilter};
@@ -154,9 +155,7 @@ fn a_library_is_read_through_its_headers_and_named_by_the_diagnostic() {
     let finding = diagnostics
         .checks
         .iter()
-        .find(|finding| {
-            finding.code == cpp_code_analysis::sema::check::DiagnosticCode::MissingInclude
-        })
+        .find(|finding| finding.code == sema::check::DiagnosticCode::MissingInclude)
         .unwrap_or_else(|| panic!("a missing include is reported: {:?}", diagnostics.checks));
     assert_eq!(finding.name, "WidgetsWidget");
     assert!(
@@ -172,8 +171,10 @@ fn a_library_is_read_through_its_headers_and_named_by_the_diagnostic() {
     session.index_everything();
     let after = session.diagnostics(&source).expect("the edited file reads");
     assert!(
-        !after.checks.iter().any(|finding| finding.code
-            == cpp_code_analysis::sema::check::DiagnosticCode::MissingInclude),
+        !after
+            .checks
+            .iter()
+            .any(|finding| finding.code == sema::check::DiagnosticCode::MissingInclude),
         "the include the fix would add is enough: {:?}",
         after.checks
     );

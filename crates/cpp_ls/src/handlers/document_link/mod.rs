@@ -28,6 +28,9 @@
 //! Because everything a link needs is known when the line is read: the range from the fact and the target from the
 //! resolution. A `resolve` round trip would be a second request to learn what the first answer already held.
 
+use cpp_code_analysis::ModuleImport;
+use cpp_code_analysis::VfsFile;
+use cpp_parser::SourceRange;
 use lsp_types::{
     ClientCapabilities, DocumentLink, DocumentLinkOptions, DocumentLinkParams, ServerCapabilities,
 };
@@ -83,9 +86,9 @@ pub async fn on_document_link(
 /// fallback, because a link over too much text is still a link to the right file while no link at all is a line the
 /// reader can no longer click.
 pub fn document_link_of(
-    file: &cpp_code_analysis::VfsFile,
+    file: &VfsFile,
     include: &cpp_code_analysis::IncludeFact,
-    name: Option<cpp_parser::SourceRange>,
+    name: Option<SourceRange>,
 ) -> Option<DocumentLink> {
     let resolved = include.resolved.as_ref()?;
     let covered = name.unwrap_or(include.range);
@@ -105,10 +108,7 @@ pub fn document_link_of(
 /// A module name is a reference to a file exactly as a header name is, and the analysis has already resolved it
 /// ([`cpp_code_analysis::Session::module_imports_of`]). Two decisions, the same two: the span is the **name** the
 /// reader wrote, and an import that reached no file gets no link.
-pub fn module_link_of(
-    file: &cpp_code_analysis::VfsFile,
-    import: &cpp_code_analysis::ModuleImport,
-) -> Option<DocumentLink> {
+pub fn module_link_of(file: &VfsFile, import: &ModuleImport) -> Option<DocumentLink> {
     let resolved = import.resolved.as_ref()?;
     let start = position_in_file(file, import.range.start_offset)?;
     let end = position_in_file(file, import.range.end_offset())?;
@@ -134,6 +134,8 @@ impl RegisterCapabilities for DocumentLinkCapabilities {
 
 #[cfg(test)]
 mod tests {
+    use cpp_code_analysis::FactGuard;
+    use cpp_parser::SourceRange;
     use std::path::PathBuf;
 
     use cpp_code_analysis::{
@@ -165,18 +167,14 @@ mod tests {
         (session, PathBuf::from("/p/a.cpp"), text.to_string())
     }
 
-    fn an_include(
-        spelling: &str,
-        resolved: Option<PathBuf>,
-        range: cpp_parser::SourceRange,
-    ) -> IncludeFact {
+    fn an_include(spelling: &str, resolved: Option<PathBuf>, range: SourceRange) -> IncludeFact {
         IncludeFact {
             form: IncludeForm::Quote,
             spelling: spelling.into(),
             resolved,
             is_next: false,
             range,
-            guard: cpp_code_analysis::FactGuard::Unconditional,
+            guard: FactGuard::Unconditional,
         }
     }
 
@@ -368,7 +366,7 @@ mod tests {
     fn a_directive_with_no_name_in_it_falls_back_to_its_own_range() {
         let (session, path, _) = a_held_file();
         let file = session.files().held(&path).expect("the file is held");
-        let directive = cpp_parser::SourceRange::new(0, "#include \"widget.h\"".len());
+        let directive = SourceRange::new(0, "#include \"widget.h\"".len());
 
         let link = document_link_of(
             file,

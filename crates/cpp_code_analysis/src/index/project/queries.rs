@@ -10,6 +10,8 @@ use crate::Binding;
 use crate::FileView;
 use crate::ScopeTree;
 use crate::sema;
+use cpp_parser::CppSyntaxNode;
+use cpp_parser::token_at;
 
 /// The `#include` whose **directive** covers `offset`, if there is one and it resolved.
 ///
@@ -30,7 +32,7 @@ use crate::sema;
 /// `vector`, and the tree has no node for the second half of the line when the lexer never folded it.
 pub fn header_at(
     index: &ProjectIndex,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
     offset: usize,
 ) -> Known<HeaderTarget> {
@@ -123,7 +125,7 @@ pub fn definition_across_files(
     index: &ProjectIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
     offset: usize,
 ) -> Known<ProjectDefinition> {
@@ -245,7 +247,7 @@ pub fn member_definitions_across_files(
     index: &ProjectIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
     offset: usize,
 ) -> Known<ProjectDefinitions> {
@@ -353,7 +355,7 @@ pub fn member_definitions_across_files(
 /// a code lens all key on.
 fn the_scope_of_the_answer(
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     offset: usize,
     binding: &Binding,
 ) -> Option<String> {
@@ -372,7 +374,7 @@ pub fn definitions_across_files(
     index: &ProjectIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
     offset: usize,
 ) -> Known<ProjectDefinitions> {
@@ -541,10 +543,7 @@ pub fn definitions_across_files(
 ///
 /// A concept's body is written in terms of its parameter, so expanding `integral<double>` means substituting `double` for
 /// that name. Read from the concept's own declaration rather than guessed from the use site.
-pub(crate) fn the_concept_parameters(
-    root: &cpp_parser::CppSyntaxNode,
-    name: &str,
-) -> Option<String> {
+pub(crate) fn the_concept_parameters(root: &CppSyntaxNode, name: &str) -> Option<String> {
     for declaration in root.descendants() {
         if CppSyntaxKind::from(declaration.kind()) != CppSyntaxKind::ConceptDecl {
             continue;
@@ -578,10 +577,7 @@ pub(crate) fn the_concept_parameters(
 /// declared in, which is the same walk the condition itself takes. Only the *definition* is read: a concept that composes
 /// other concepts (`concept signed_integral = integral<T> && is_signed_v<T>`) answers a name this layer cannot expand, so
 /// the verdict is `None` and the candidate stays.
-pub(crate) fn the_concept_definition(
-    root: &cpp_parser::CppSyntaxNode,
-    name: &str,
-) -> Option<String> {
+pub(crate) fn the_concept_definition(root: &CppSyntaxNode, name: &str) -> Option<String> {
     for declaration in root.descendants() {
         if CppSyntaxKind::from(declaration.kind()) != CppSyntaxKind::ConceptDecl {
             continue;
@@ -629,7 +625,7 @@ pub(crate) fn the_overload_a_call_names(
     index: &ProjectIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
     offset: usize,
     candidates: &[Binding],
@@ -643,7 +639,7 @@ pub(crate) fn the_overload_a_call_names(
     // **The arguments are the call's children after the callee**, and not always wrapped in an `ArgumentList`: measured,
     // `describe(1.5)` is `CallExpr > [IdentifierExpr, LiteralExpr]`. Asking only for the wrapper found none and answered
     // "this name is not called", which is why the narrowing never ran.
-    let arguments: Vec<cpp_parser::CppSyntaxNode> = match call
+    let arguments: Vec<CppSyntaxNode> = match call
         .children()
         .find(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::ArgumentList)
     {
@@ -787,10 +783,10 @@ pub(crate) fn template_parameters_in(declaration: &str) -> Vec<String> {
 ///
 /// `None` for a free function, for a definition written without a qualifier, and for an offset outside every body.
 pub(crate) fn the_class_a_definition_is_written_for(
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     offset: usize,
 ) -> Option<String> {
-    let mut node = cpp_parser::token_at(root, offset).and_then(|token| token.parent());
+    let mut node = token_at(root, offset).and_then(|token| token.parent());
 
     while let Some(current) = node {
         let is_a_definition = CppSyntaxKind::from(current.kind()) == CppSyntaxKind::Declaration
@@ -823,7 +819,7 @@ pub(crate) fn the_class_a_definition_is_written_for(
 /// member writes that member's class nowhere else. The singular query narrows further and asks the class itself; see
 /// [`the_class_a_definition_is_written_for`].
 pub(crate) fn inside_a_definition_written_with_a_qualifier(
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     offset: usize,
 ) -> bool {
     the_class_a_definition_is_written_for(root, offset).is_some()
@@ -847,7 +843,7 @@ pub struct ProjectMacro {
 /// most cursor positions.
 pub fn macro_across_files(
     index: &ProjectIndex,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
     offset: usize,
 ) -> Known<ProjectMacro> {

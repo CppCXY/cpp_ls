@@ -40,9 +40,14 @@
 //! grammar recovered around, and because the question — "which of the three labels is above this line" — is a
 //! question about lines.
 
+use super::is_a_class_definition;
 use crate::Known;
 use crate::ScopeKind;
 use cpp_parser::CppSyntaxNode;
+use cpp_parser::CppTokenKind;
+use cpp_parser::source_range;
+use cpp_parser::token_at;
+use cpp_parser::typed_descendants;
 
 use super::{Check, CheckContext, DiagnosticCode};
 
@@ -150,7 +155,7 @@ impl Check for AccessInvisible {
             };
             if !context
                 .view
-                .was_written_here(cpp_parser::source_range(declaration.text_range()))
+                .was_written_here(source_range(declaration.text_range()))
             {
                 continue;
             }
@@ -255,7 +260,7 @@ fn the_class_in_scope(context: &CheckContext<'_>, at: usize, spelling: &str) -> 
 /// `ClassDef` ancestor — while the scope tree can: the definition opens a function scope named `_bstr_t::operator=`,
 /// whose parent is the class scope. `None` when the node is in no class at all, which is the ordinary free function.
 fn the_class_the_reader_is_in(context: &CheckContext<'_>, node: &CppSyntaxNode) -> Option<String> {
-    let at = cpp_parser::source_range(node.text_range()).start_offset;
+    let at = source_range(node.text_range()).start_offset;
     let mut scope = context.view.scopes.scope_at(at);
     while let Some(id) = scope {
         let data = context.view.scopes.scope(id)?;
@@ -280,7 +285,7 @@ fn declares_the_friend(declaring: &CppSyntaxNode, accessing: &CppSyntaxNode) -> 
     };
     // **The friend's own name**, not the declaration's text: `friend class AB;` does not grant `A` anything, which a
     // `contains` test said it did.
-    cpp_parser::typed_descendants::<CppFriendDecl>(declaring)
+    typed_descendants::<CppFriendDecl>(declaring)
         .any(|friend| friend.get_name_text().as_deref() == Some(name.as_str()))
 }
 
@@ -293,7 +298,7 @@ fn first_word_after_the_keyword(definition: &CppSyntaxNode) -> Option<String> {
 fn enclosing_definition(node: &CppSyntaxNode) -> Option<CppSyntaxNode> {
     let mut current = node.parent();
     while let Some(ancestor) = current {
-        if super::is_a_class_definition(&ancestor) {
+        if is_a_class_definition(&ancestor) {
             return Some(ancestor);
         }
         current = ancestor.parent();
@@ -307,7 +312,7 @@ fn enclosing_definition(node: &CppSyntaxNode) -> Option<CppSyntaxNode> {
 /// [`super::CheckContext::own_syntax_nodes`] is O(the file). Ancestors come innermost first, and the old walk
 /// answered with the first node in *pre-order* — the outermost — so the last match is the one to keep.
 fn declaration_starting_at(context: &CheckContext<'_>, offset: usize) -> Option<CppSyntaxNode> {
-    let token = cpp_parser::token_at(context.tree(), offset)?;
+    let token = token_at(context.tree(), offset)?;
     token
         .parent_ancestors()
         .filter(|node| usize::from(node.text_range().start()) == offset)
@@ -355,11 +360,11 @@ fn visibility_of(class: &CppSyntaxNode, offset: usize) -> Access {
         };
         in_force = match specifier
             .get_keyword()
-            .map(|keyword| cpp_parser::CppTokenKind::from(keyword.syntax().kind()))
+            .map(|keyword| CppTokenKind::from(keyword.syntax().kind()))
         {
-            Some(cpp_parser::CppTokenKind::PublicKeyword) => Access::Public,
-            Some(cpp_parser::CppTokenKind::ProtectedKeyword) => Access::Protected,
-            Some(cpp_parser::CppTokenKind::PrivateKeyword) => Access::Private,
+            Some(CppTokenKind::PublicKeyword) => Access::Public,
+            Some(CppTokenKind::ProtectedKeyword) => Access::Protected,
+            Some(CppTokenKind::PrivateKeyword) => Access::Private,
             _ => in_force,
         };
     }

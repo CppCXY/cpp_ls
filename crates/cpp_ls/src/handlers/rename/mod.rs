@@ -32,6 +32,15 @@
 
 use crate::handlers;
 use crate::util;
+use cpp_code_analysis::FileProvider;
+use cpp_code_analysis::FileView;
+use cpp_code_analysis::file;
+use cpp_code_analysis::sema;
+use cpp_parser::CppTokenKind;
+use cpp_parser::LexerConfig;
+use cpp_parser::SourceRange;
+use cpp_parser::is_trivia;
+use cpp_parser::lex;
 use std::collections::HashMap;
 
 use cpp_code_analysis::{Known, Session};
@@ -127,16 +136,15 @@ pub async fn on_rename(
 /// The range comes from the file's own text (`name_at_including_directives`), because that is the text the client's
 /// box is drawn over; `definitions` is asked only *whether* the name is a symbol, and its answer may well be a
 /// declaration in a header — which is not where the cursor is.
-pub fn symbol_at<F: cpp_code_analysis::FileProvider + Clone>(
+pub fn symbol_at<F: FileProvider + Clone>(
     session: &Session<F>,
-    view: &cpp_code_analysis::FileView,
-    offset: cpp_code_analysis::file::coordinates::ReadingOffset,
-) -> Option<(String, cpp_parser::SourceRange)> {
+    view: &FileView,
+    offset: file::coordinates::ReadingOffset,
+) -> Option<(String, SourceRange)> {
     let Known::Yes(_) = session.definitions(view, offset) else {
         return None;
     };
-    let (name, range) =
-        cpp_code_analysis::sema::resolve::name_at_including_directives(&view.root, offset.get())?;
+    let (name, range) = sema::resolve::name_at_including_directives(&view.root, offset.get())?;
 
     // A name that is written in a `#define` is a macro's, and the macro path answers it first; refusing it here keeps
     // the two paths from disagreeing about what the cursor is.
@@ -154,10 +162,10 @@ pub fn symbol_at<F: cpp_code_analysis::FileProvider + Clone>(
 /// index has work         the search would be partial, and half a rename is a broken build
 /// outside the project    a header the toolchain owns is not the user's to edit
 /// ```
-pub fn workspace_edit_of_renaming_a_symbol<F: cpp_code_analysis::FileProvider + Clone>(
+pub fn workspace_edit_of_renaming_a_symbol<F: FileProvider + Clone>(
     session: &Session<F>,
-    view: &cpp_code_analysis::FileView,
-    offset: cpp_code_analysis::file::coordinates::ReadingOffset,
+    view: &FileView,
+    offset: file::coordinates::ReadingOffset,
     new_name: &str,
 ) -> Option<WorkspaceEdit> {
     // **A file-scope name is answered now, so nothing is refused here.** It used to be: the reference list skipped any
@@ -193,16 +201,13 @@ pub fn workspace_edit_of_renaming_a_symbol<F: cpp_code_analysis::FileProvider + 
         _ => return None,
     };
     if defined.found.iter().any(|definition| definition.fact.local) {
-        let locals =
-            cpp_code_analysis::sema::declarations::local_references_of(&view.scopes, &view.root);
+        let locals = sema::declarations::local_references_of(&view.scopes, &view.root);
         // **The cursor's own name starts where the entry says**, not where the client's column does: a cursor lands
         // *inside* an identifier (`more` at column 9 is its second letter), while `local_references_of` records the
         // first byte of the name. Comparing the two raw offsets answers "no such local" for every cursor that is not
         // exactly on the first letter.
-        let (_, at_the_cursor) = cpp_code_analysis::sema::resolve::name_at_including_directives(
-            &view.root,
-            offset.get(),
-        )?;
+        let (_, at_the_cursor) =
+            sema::resolve::name_at_including_directives(&view.root, offset.get())?;
 
         let uses: Vec<u32> = locals
             .iter()
@@ -224,10 +229,9 @@ pub fn workspace_edit_of_renaming_a_symbol<F: cpp_code_analysis::FileProvider + 
         for at in ranges {
             // The name's own extent at that offset — a local's use is an identifier, and the declaration's range is
             // the identifier in its declarator.
-            let Some((_, range)) = cpp_code_analysis::sema::resolve::name_at_including_directives(
-                &view.root,
-                at as usize,
-            ) else {
+            let Some((_, range)) =
+                sema::resolve::name_at_including_directives(&view.root, at as usize)
+            else {
                 continue;
             };
             let (Some(start), Some(end)) = (
@@ -304,10 +308,10 @@ pub fn workspace_edit_of_renaming_a_symbol<F: cpp_code_analysis::FileProvider + 
 ///
 /// Generic over the file provider for the same reason [`crate::handlers::references::locations`] is: a test can
 /// build the refused state exactly — a session with work queued — rather than hoping to catch one.
-pub fn workspace_edit_of_renaming_a_macro<F: cpp_code_analysis::FileProvider + Clone>(
+pub fn workspace_edit_of_renaming_a_macro<F: FileProvider + Clone>(
     session: &Session<F>,
-    view: &cpp_code_analysis::FileView,
-    offset: cpp_code_analysis::file::coordinates::ReadingOffset,
+    view: &FileView,
+    offset: file::coordinates::ReadingOffset,
     new_name: &str,
 ) -> Option<WorkspaceEdit> {
     // (1) A macro's name, or nothing.
@@ -415,14 +419,14 @@ pub fn workspace_edit_of_renaming_a_macro<F: cpp_code_analysis::FileProvider + C
 /// — including the dialect's own rules (`$` in an identifier, where the product accepts it). Trivia is allowed
 /// around it and nothing else is: `Widget ` is a name, `Widget x` is not, and `""` is not.
 fn is_one_identifier(name: &str) -> bool {
-    let (tokens, _) = cpp_parser::lex(name, &cpp_parser::LexerConfig::default());
+    let (tokens, _) = lex(name, &LexerConfig::default());
 
-    let mut significant = tokens.iter().filter(|token| {
-        !cpp_parser::is_trivia(token.kind) && token.kind != cpp_parser::CppTokenKind::Eof
-    });
+    let mut significant = tokens
+        .iter()
+        .filter(|token| !is_trivia(token.kind) && token.kind != CppTokenKind::Eof);
 
     let first = significant.next();
-    matches!(first, Some(token) if token.kind == cpp_parser::CppTokenKind::Identifier)
+    matches!(first, Some(token) if token.kind == CppTokenKind::Identifier)
         && significant.next().is_none()
 }
 
@@ -442,9 +446,12 @@ impl RegisterCapabilities for RenameCapabilities {
 #[cfg(test)]
 mod tests {
     use super::{is_one_identifier, workspace_edit_of_renaming_a_macro};
+    use cpp_code_analysis::FileView;
+    use cpp_code_analysis::file;
     use cpp_code_analysis::{
         CompilerConfig, MemoryFiles, OpenDocuments, Session, SessionFiles, WatchFilter,
     };
+    use cpp_parser::MacroEnvironment;
     use std::path::PathBuf;
 
     const LIMITS_H: &str = "#define MAX_ITEMS 64\n";
@@ -513,8 +520,7 @@ mod tests {
             .files()
             .held("/p/items.cpp")
             .expect("the file is held");
-        let view =
-            cpp_code_analysis::FileView::parse_with(held, &cpp_parser::MacroEnvironment::default());
+        let view = FileView::parse_with(held, &MacroEnvironment::default());
         let on_the_use = ITEMS_CPP
             .find("MAX_ITEMS")
             .expect("the fixture uses the macro");
@@ -524,7 +530,7 @@ mod tests {
             workspace_edit_of_renaming_a_macro(
                 &session,
                 &view,
-                cpp_code_analysis::file::coordinates::ReadingOffset::new(on_the_use),
+                file::coordinates::ReadingOffset::new(on_the_use),
                 "MAX_ENTRIES"
             )
             .is_none(),
@@ -541,12 +547,11 @@ mod tests {
             .files()
             .held("/p/items.cpp")
             .expect("the file is held");
-        let view =
-            cpp_code_analysis::FileView::parse_with(held, &cpp_parser::MacroEnvironment::default());
+        let view = FileView::parse_with(held, &MacroEnvironment::default());
         let edit = workspace_edit_of_renaming_a_macro(
             &session,
             &view,
-            cpp_code_analysis::file::coordinates::ReadingOffset::new(on_the_use),
+            file::coordinates::ReadingOffset::new(on_the_use),
             "MAX_ENTRIES",
         )
         .expect("the index is complete now");
@@ -599,6 +604,9 @@ mod inside {
 }
 #[cfg(test)]
 mod a_symbol {
+    use cpp_code_analysis::FileView;
+    use cpp_code_analysis::file;
+    use cpp_parser::MacroEnvironment;
     use std::path::PathBuf;
 
     use cpp_code_analysis::{
@@ -651,25 +659,20 @@ void Second::update() { _value = 2; }
     fn is_renamed_in_its_own_class_and_the_declaration_follows() {
         let (session, path) = session();
         let held = session.files().held(&path).expect("the file is held");
-        let view =
-            cpp_code_analysis::FileView::parse_with(held, &cpp_parser::MacroEnvironment::default());
+        let view = FileView::parse_with(held, &MacroEnvironment::default());
         let at = USE_CPP
             .find("_value = 1")
             .expect("the fixture writes the member in First::update");
 
-        let (name, range) = symbol_at(
-            &session,
-            &view,
-            cpp_code_analysis::file::coordinates::ReadingOffset::new(at),
-        )
-        .expect("a member is a symbol");
+        let (name, range) = symbol_at(&session, &view, file::coordinates::ReadingOffset::new(at))
+            .expect("a member is a symbol");
         assert_eq!(name, "_value");
         assert_eq!(&USE_CPP[range.start_offset..range.end_offset()], "_value");
 
         let edit = workspace_edit_of_renaming_a_symbol(
             &session,
             &view,
-            cpp_code_analysis::file::coordinates::ReadingOffset::new(at),
+            file::coordinates::ReadingOffset::new(at),
             "_renamed",
         )
         .expect("an indexed project can rename a member");

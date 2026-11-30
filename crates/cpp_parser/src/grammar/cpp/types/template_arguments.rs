@@ -2,6 +2,9 @@
 //!
 //! Moved here from `types.rs` without a change.
 
+use super::super::decls;
+use super::super::exprs;
+use super::super::stats;
 use super::*;
 use crate::parser;
 
@@ -94,8 +97,7 @@ pub(crate) fn parse_template_argument_list_inner(p: &mut CppParser) -> ParseResu
             // text read as more arguments.
             let mut read_a_branch_of_the_tail = false;
             while p.open_conditionals() > conditionals_when_the_list_began
-                && let Some(writes_the_terminator) =
-                    super::super::decls::a_branch_continues_the_tail(p)
+                && let Some(writes_the_terminator) = decls::a_branch_continues_the_tail(p)
             {
                 if writes_the_terminator {
                     p.bump(); // this branch's `;`
@@ -104,7 +106,7 @@ pub(crate) fn parse_template_argument_list_inner(p: &mut CppParser) -> ParseResu
                 }
 
                 while p.current_token() == CppTokenKind::Hash {
-                    super::super::stats::parse_preprocessor_directive(p)?;
+                    stats::parse_preprocessor_directive(p)?;
                 }
 
                 // …and the branch's own tail: its arguments, and the `>` that closes the list there. Each one is
@@ -157,7 +159,7 @@ pub(crate) fn parse_template_argument_list_inner(p: &mut CppParser) -> ParseResu
         // braced initialiser and between the members of a class: a `#` here cannot be anything else, because an
         // argument begins with a type, an expression — or a directive.
         if p.current_token() == CppTokenKind::Hash {
-            if let Err(err) = super::super::stats::parse_preprocessor_directive(p) {
+            if let Err(err) = stats::parse_preprocessor_directive(p) {
                 p.close_marks_above(base);
                 return Err(err);
             }
@@ -203,7 +205,7 @@ pub(crate) fn parse_template_argument_list_inner(p: &mut CppParser) -> ParseResu
         // (the one above) never sees it: the loop came back around to a comma check, not to an argument. Both
         // sides of the comma need the seam, exactly as in the enumerator list.
         while p.current_token() == CppTokenKind::Hash {
-            if let Err(err) = super::super::stats::parse_preprocessor_directive(p) {
+            if let Err(err) = stats::parse_preprocessor_directive(p) {
                 p.close_marks_above(base);
                 return Err(err);
             }
@@ -394,7 +396,7 @@ pub(crate) fn parse_template_argument(p: &mut CppParser) -> ParseResult {
     // markers left open that way came out as an unpaired forward reference, and `bits/tuple` panicked the tree
     // builder with "forward parent must point at a NodeStart, found Trivia". One reading, one rewind.
     p.rollback(checkpoint);
-    super::super::exprs::parse_assignment_expr(p)
+    exprs::parse_assignment_expr(p)
 }
 
 /// Can this token continue an **expression** where a type has just ended?

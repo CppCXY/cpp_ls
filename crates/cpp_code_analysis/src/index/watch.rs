@@ -760,6 +760,8 @@ fn normalize(path: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::OVERWHELMING_BATCH;
+    use super::normalize;
     use super::{ChangeBatch, EventKind, FileEvent, PathPattern, WatchFilter};
     use crate::Known;
     use crate::file::paths::{DiskFiles, MemoryFiles};
@@ -1013,7 +1015,7 @@ mod tests {
 
     /// How a test spells a path, normalized the way a response spells one.
     fn shown(path: &Path) -> String {
-        super::normalize(path)
+        normalize(path)
     }
 
     fn names(paths: &[PathBuf]) -> Vec<String> {
@@ -1379,7 +1381,7 @@ mod tests {
         let (mut store, root) = memory_store("overwhelming", &files);
 
         let mut events = batch("/p");
-        for index in 0..super::OVERWHELMING_BATCH + 1 {
+        for index in 0..OVERWHELMING_BATCH + 1 {
             events.push(FileEvent::modified(format!("/p/file{index}.cpp")));
         }
         let response = store.respond(&events);

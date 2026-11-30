@@ -12,6 +12,9 @@
 //! test here asserts a *difference* between the two mechanisms on the same pair of files, rather than
 //! asserting the module graph's behaviour alone: the contrast is the fact being pinned.
 
+use cpp_code_analysis::FileGraph;
+use cpp_code_analysis::ImportEdge;
+use cpp_code_analysis::ModuleGraph;
 use cpp_code_analysis::{
     CompilerConfig, FileProvider, MemoryFiles, ModuleInfo, PathInterner, scan_imports, walk,
 };
@@ -25,7 +28,7 @@ fn info(source: &str) -> ModuleInfo {
 }
 
 /// Walk `#include`s from a root, returning the graph and interner.
-fn include_walk(files: &MemoryFiles, root: &str) -> (cpp_code_analysis::FileGraph, PathInterner) {
+fn include_walk(files: &MemoryFiles, root: &str) -> (FileGraph, PathInterner) {
     let source = files.read(Path::new(root)).expect("the root");
     let tree = CppParser::parse(&source, ParserConfig::default());
 
@@ -43,7 +46,7 @@ fn include_walk(files: &MemoryFiles, root: &str) -> (cpp_code_analysis::FileGrap
 }
 
 /// Scan `import`s from a root, returning the graph and interner.
-fn import_scan(files: &MemoryFiles, root: &str) -> (cpp_code_analysis::ModuleGraph, PathInterner) {
+fn import_scan(files: &MemoryFiles, root: &str) -> (ModuleGraph, PathInterner) {
     let source = files.read(Path::new(root)).expect("the root");
     let tree = CppParser::parse(&source, ParserConfig::default());
 
@@ -60,11 +63,7 @@ fn import_scan(files: &MemoryFiles, root: &str) -> (cpp_code_analysis::ModuleGra
 }
 
 /// The macros a file was entered with, as sorted names.
-fn macros_at(
-    graph: &cpp_code_analysis::FileGraph,
-    interner: &PathInterner,
-    file: &str,
-) -> Vec<String> {
+fn macros_at(graph: &FileGraph, interner: &PathInterner, file: &str) -> Vec<String> {
     let id = interner
         .get(Path::new(file))
         .unwrap_or_else(|| panic!("{file} was not reached"));
@@ -207,7 +206,7 @@ fn an_import_does_not_carry_the_importers_macros() {
 
     // The structural half, and the reason this cannot regress quietly: an edge has nowhere to put a macro
     // environment. Adding one would mean changing this destructuring.
-    let cpp_code_analysis::ImportEdge {
+    let ImportEdge {
         from: _,
         from_module: _,
         target: _,

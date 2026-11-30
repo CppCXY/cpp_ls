@@ -12,9 +12,11 @@
 //!
 //! The deduction is `Session::a_generic_lambdas_parameter_type`; this file is the four rules it documents, measured.
 
+use cpp_code_analysis::TypeHintKind;
 use cpp_code_analysis::{
     CompilerConfig, MemoryFiles, OpenDocuments, Session, SessionFiles, WatchFilter,
 };
+use cpp_parser::SourceRange;
 
 const SOURCE: &str = "\
 struct Foo {
@@ -94,11 +96,11 @@ fn a_generic_lambdas_parameter_gets_the_type_the_call_site_gives_it() {
     let view = session
         .view_of_the_file("/p/a.cpp")
         .expect("the file is readable");
-    let range = cpp_parser::SourceRange::new(0, SOURCE.len());
+    let range = SourceRange::new(0, SOURCE.len());
     let found: std::collections::HashMap<String, String> = session
         .type_hints(&view, range)
         .into_iter()
-        .filter(|hint| hint.kind == cpp_code_analysis::TypeHintKind::LambdaParameter)
+        .filter(|hint| hint.kind == TypeHintKind::LambdaParameter)
         .map(|hint| (parameter_of(SOURCE, hint.offset), hint.label))
         .collect();
 

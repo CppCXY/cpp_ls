@@ -3,6 +3,19 @@
 //! Moved out of `project/mod.rs` without a change. `use super::*` is how a test reaches the module's private
 //! machinery, which is the point of testing it from here.
 
+use super::MAX_COLLECTED_NAMES;
+use super::MemberCompletions;
+use super::MemberList;
+use super::NameCompletions;
+use super::ProjectDefinition;
+use super::ProjectMember;
+use super::ProjectSymbol;
+use super::definition_across_files;
+use super::macro_across_files;
+use super::member_across_files;
+use super::member_completions_at;
+use super::members_of;
+use super::name_completions_at;
 use super::{IncludeVisibility, ProjectIndex};
 use crate::CompilerConfig;
 use crate::CookedFile;
@@ -19,6 +32,11 @@ use crate::cache::SummaryKey;
 use crate::index::summarize;
 use crate::preprocess;
 use crate::symbol::{Known, UnknownReason};
+use cpp_parser::CppParser;
+use cpp_parser::CppSyntaxTree;
+use cpp_parser::LexerConfig;
+use cpp_parser::ParserConfig;
+use cpp_parser::lex;
 use std::path::Path;
 
 /// **A member named like its class does not hide the class** — the reader's report "`LSPHandle` was read as the
@@ -148,7 +166,7 @@ fn a_declaration_a_macro_makes_is_found_once_the_file_is_cooked() {
         false,
         &WalkCache::new(),
     );
-    let (tokens, _) = cpp_parser::lex(source, &cpp_parser::LexerConfig::default());
+    let (tokens, _) = lex(source, &LexerConfig::default());
     let unit_definitions = unit.definitions();
     let view = unit.environment_of(api).expect("the unit reaches api.h");
     let macros = preprocess::cooked::FileMacros::new(&view, &unit_definitions, None, true);
@@ -186,7 +204,7 @@ fn a_declaration_both_readings_found_is_one_candidate() {
     let source = "struct Plain { int size; };\n";
     let mut index = index(&[("/p/a.h", source)]);
 
-    let (tokens, _) = cpp_parser::lex(source, &cpp_parser::LexerConfig::default());
+    let (tokens, _) = lex(source, &LexerConfig::default());
     let rendered = preprocess::cooked::cook(source, &tokens).render();
     let provider = MemoryFiles::new();
     let config = CompilerConfig::default();
@@ -201,7 +219,7 @@ fn a_declaration_both_readings_found_is_one_candidate() {
 
 /// A cooked reading of `source`, as [`crate::Session::cook`] builds one: the rendering indexed and mapped back.
 fn cooked_reading_of(path: &str, source: &str) -> CookedFile {
-    let (tokens, _) = cpp_parser::lex(source, &cpp_parser::LexerConfig::default());
+    let (tokens, _) = lex(source, &LexerConfig::default());
     let rendered = preprocess::cooked::cook(source, &tokens).render();
     let provider = MemoryFiles::new();
     let config = CompilerConfig::default();
@@ -233,7 +251,7 @@ fn a_workspace_search_finds_symbols_across_the_project() {
         ),
     ]);
 
-    let names = |found: &[super::ProjectSymbol]| -> Vec<String> {
+    let names = |found: &[ProjectSymbol]| -> Vec<String> {
         found
             .iter()
             .map(|symbol| symbol.fact.name.to_string())
@@ -824,11 +842,7 @@ fn at(source: &str, needle: &str) -> usize {
 /// An index over the fixtures **plus** the analysed querying file, which is what
 /// [`super::definition_across_files`] needs: the index holds the other files, and the scope tree holds this
 /// one.
-fn analysed(
-    files: &[(&str, &str)],
-    from: &str,
-    source: &str,
-) -> (ProjectIndex, cpp_parser::CppSyntaxTree) {
+fn analysed(files: &[(&str, &str)], from: &str, source: &str) -> (ProjectIndex, CppSyntaxTree) {
     let (index, tree) = analysed_while_typing(files, from, source);
 
     assert!(
@@ -850,10 +864,10 @@ fn analysed_while_typing(
     files: &[(&str, &str)],
     from: &str,
     source: &str,
-) -> (ProjectIndex, cpp_parser::CppSyntaxTree) {
+) -> (ProjectIndex, CppSyntaxTree) {
     let mut index = index(files);
 
-    let tree = cpp_parser::CppParser::parse(source, cpp_parser::ParserConfig::default());
+    let tree = CppParser::parse(source, ParserConfig::default());
 
     let mut summary = summarize(Path::new(from), source, SummaryKey::new(0, 0));
     for include in &mut summary.includes {
@@ -873,7 +887,7 @@ fn a_local_declaration_is_answered_without_looking_in_the_index() {
 
     let root = tree.get_red_root();
     let scopes = build_scopes(&root, &NoMacroBodies);
-    let found = super::definition_across_files(
+    let found = definition_across_files(
         &index,
         &mut |_: &Path| None,
         &scopes,
@@ -920,7 +934,7 @@ fn another_files_local_is_never_the_answer() {
 
     let root = tree.get_red_root();
     let scopes = build_scopes(&root, &NoMacroBodies);
-    let found = super::definition_across_files(
+    let found = definition_across_files(
         &index,
         &mut |_: &Path| None,
         &scopes,
@@ -951,7 +965,7 @@ fn another_files_local_is_never_the_answer() {
 
     let root = tree.get_red_root();
     let scopes = build_scopes(&root, &NoMacroBodies);
-    let found = super::definition_across_files(
+    let found = definition_across_files(
         &index,
         &mut |_: &Path| None,
         &scopes,
@@ -984,7 +998,7 @@ fn a_call_resolves_through_the_return_type_of_a_header() {
 
     let root = tree.get_red_root();
     let scopes = build_scopes(&root, &NoMacroBodies);
-    let found = super::member_across_files(
+    let found = member_across_files(
         &index,
         &mut |_: &Path| None,
         &scopes,
@@ -1015,7 +1029,7 @@ fn a_name_only_a_header_declares_is_found_through_the_index() {
 
     let root = tree.get_red_root();
     let scopes = build_scopes(&root, &NoMacroBodies);
-    let found = super::definition_across_files(
+    let found = definition_across_files(
         &index,
         &mut |_: &Path| None,
         &scopes,
@@ -1045,7 +1059,7 @@ fn a_qualified_name_resolves_into_an_included_header() {
 
     let root = tree.get_red_root();
     let scopes = build_scopes(&root, &NoMacroBodies);
-    let found = super::definition_across_files(
+    let found = definition_across_files(
         &index,
         &mut |_: &Path| None,
         &scopes,
@@ -1075,7 +1089,7 @@ fn a_qualified_name_is_not_answered_by_a_same_named_declaration_elsewhere() {
 
     let root = tree.get_red_root();
     let scopes = build_scopes(&root, &NoMacroBodies);
-    let found = super::definition_across_files(
+    let found = definition_across_files(
         &index,
         &mut |_: &Path| None,
         &scopes,
@@ -1106,7 +1120,7 @@ fn a_global_spelling_does_not_match_a_namespaced_declaration() {
 
     let root = tree.get_red_root();
     let scopes = build_scopes(&root, &NoMacroBodies);
-    let found = super::definition_across_files(
+    let found = definition_across_files(
         &index,
         &mut |_: &Path| None,
         &scopes,
@@ -1137,12 +1151,12 @@ fn member_of(
     from: &str,
     source: &str,
     needle: &str,
-) -> Known<super::ProjectDefinition> {
+) -> Known<ProjectDefinition> {
     let (index, tree) = analysed(files, from, source);
     let root = tree.get_red_root();
     let scopes = build_scopes(&root, &NoMacroBodies);
 
-    super::member_across_files(
+    member_across_files(
         &index,
         &mut |_: &Path| None,
         &scopes,
@@ -1433,7 +1447,7 @@ fn a_member_access_reaches_a_class_in_an_included_header() {
 
     let root = tree.get_red_root();
     let scopes = build_scopes(&root, &NoMacroBodies);
-    let found = super::member_across_files(
+    let found = member_across_files(
         &index,
         &mut |_: &Path| None,
         &scopes,
@@ -1839,7 +1853,7 @@ fn a_member_inherited_across_a_header_resolves() {
 
     let root = tree.get_red_root();
     let scopes = build_scopes(&root, &NoMacroBodies);
-    let found = super::member_across_files(
+    let found = member_across_files(
         &index,
         &mut |_: &Path| None,
         &scopes,
@@ -1909,7 +1923,7 @@ fn a_local_declaration_still_wins_when_the_header_also_has_the_name() {
 
     let root = tree.get_red_root();
     let scopes = build_scopes(&root, &NoMacroBodies);
-    let found = super::definition_across_files(
+    let found = definition_across_files(
         &index,
         &mut |_: &Path| None,
         &scopes,
@@ -1938,16 +1952,16 @@ fn members_of_class(
     from: &str,
     source: &str,
     class: &str,
-) -> Known<super::MemberList> {
+) -> Known<MemberList> {
     let (index, tree) = analysed(files, from, source);
     let root = tree.get_red_root();
     let scopes = build_scopes(&root, &NoMacroBodies);
 
-    super::members_of(&index, &scopes, &root, Path::new(from), class)
+    members_of(&index, &scopes, &root, Path::new(from), class)
 }
 
 /// The member names, in the order the query produced them.
-fn names(list: &super::MemberList) -> Vec<&str> {
+fn names(list: &MemberList) -> Vec<&str> {
     list.members
         .iter()
         .map(|member| member.fact.name.as_str())
@@ -2024,7 +2038,7 @@ fn an_elaborated_type_specifier_does_not_declare_the_tag() {
 
     let root = tree.get_red_root();
     let scopes = build_scopes(&root, &NoMacroBodies);
-    let found = super::definition_across_files(
+    let found = definition_across_files(
         &index,
         &mut |_: &Path| None,
         &scopes,
@@ -2054,7 +2068,7 @@ fn an_elaborated_enum_specifier_does_not_declare_the_tag() {
 
     let root = tree.get_red_root();
     let scopes = build_scopes(&root, &NoMacroBodies);
-    let found = super::definition_across_files(
+    let found = definition_across_files(
         &index,
         &mut |_: &Path| None,
         &scopes,
@@ -2219,7 +2233,7 @@ fn a_name_two_bases_declare_is_listed_twice_and_marked_ambiguous() {
 
     assert_eq!(names(&list), ["own", "value", "value"]);
 
-    let values: Vec<&super::ProjectMember> = list
+    let values: Vec<&ProjectMember> = list
         .members
         .iter()
         .filter(|member| member.fact.name == "value")
@@ -2260,7 +2274,7 @@ fn a_destructor_hides_nothing_in_a_base_because_its_spelling_is_its_own() {
         panic!("`Derived` is declared in this file: {found:?}");
     };
 
-    let destructors: Vec<&super::ProjectMember> = list
+    let destructors: Vec<&ProjectMember> = list
         .members
         .iter()
         .filter(|member| member.fact.name.starts_with('~'))
@@ -2452,7 +2466,7 @@ fn a_member_list_crosses_a_header_and_keeps_the_base_tagged() {
     let root = tree.get_red_root();
     let scopes = build_scopes(&root, &NoMacroBodies);
 
-    let found = super::members_of(&index, &scopes, &root, Path::new("/p/main.cpp"), "Derived");
+    let found = members_of(&index, &scopes, &root, Path::new("/p/main.cpp"), "Derived");
     let Known::Yes(list) = found else {
         panic!("`Derived` is declared in the buffer: {found:?}");
     };
@@ -2594,11 +2608,11 @@ fn a_member_added_to_a_base_appears_without_reindexing_the_derived_class() {
         ("/p/b.h", before),
     ]);
 
-    let tree = cpp_parser::CppParser::parse(main, cpp_parser::ParserConfig::default());
+    let tree = CppParser::parse(main, ParserConfig::default());
     let root = tree.get_red_root();
     let scopes = build_scopes(&root, &NoMacroBodies);
 
-    let listed = |index: &ProjectIndex| match super::members_of(
+    let listed = |index: &ProjectIndex| match members_of(
         index,
         &scopes,
         &root,
@@ -2669,12 +2683,12 @@ fn completions_at(
     from: &str,
     source: &str,
     needle: &str,
-) -> Known<super::MemberCompletions> {
+) -> Known<MemberCompletions> {
     let (index, tree) = analysed_while_typing(files, from, source);
     let root = tree.get_red_root();
     let scopes = build_scopes(&root, &NoMacroBodies);
 
-    super::member_completions_at(
+    member_completions_at(
         &index,
         &mut |_: &Path| None,
         &scopes,
@@ -2990,7 +3004,7 @@ fn the_members_offered_cross_a_header() {
     let root = tree.get_red_root();
     let scopes = build_scopes(&root, &NoMacroBodies);
 
-    let found = super::member_completions_at(
+    let found = member_completions_at(
         &index,
         &mut |_: &Path| None,
         &scopes,
@@ -3108,7 +3122,7 @@ fn a_cursor_on_the_object_asks_about_the_object() {
     let root = tree.get_red_root();
     let scopes = build_scopes(&root, &NoMacroBodies);
 
-    let found = super::member_completions_at(
+    let found = member_completions_at(
         &index,
         &mut |_: &Path| None,
         &scopes,
@@ -3136,7 +3150,7 @@ fn a_cursor_inside_a_name_filters_by_the_part_before_it() {
     // Two characters into `size`.
     let cursor = at(source, "w.size") + 2 + 2;
 
-    let found = super::member_completions_at(
+    let found = member_completions_at(
         &index,
         &mut |_: &Path| None,
         &scopes,
@@ -3185,7 +3199,7 @@ fn a_jump_on_a_member_that_is_not_written_yet_has_nothing_to_jump_to() {
     let root = tree.get_red_root();
     let scopes = build_scopes(&root, &NoMacroBodies);
 
-    let found = super::member_across_files(
+    let found = member_across_files(
         &index,
         &mut |_: &Path| None,
         &scopes,
@@ -3215,12 +3229,12 @@ fn names_at(
     from: &str,
     source: &str,
     needle: &str,
-) -> Known<super::NameCompletions> {
+) -> Known<NameCompletions> {
     let (index, tree) = analysed_while_typing(files, from, source);
     let root = tree.get_red_root();
     let scopes = build_scopes(&root, &NoMacroBodies);
 
-    super::name_completions_at(
+    name_completions_at(
         &index,
         &scopes,
         &root,
@@ -3233,11 +3247,7 @@ fn names_at(
 ///
 /// The position with no prefix, which is a different question from [`names_at`]'s and cannot be spelled as one:
 /// a needle is what a test looks for, and "the cursor is at the start of a line" is not a spelling.
-fn names_at_blank(
-    files: &[(&str, &str)],
-    from: &str,
-    source: &str,
-) -> Known<super::NameCompletions> {
+fn names_at_blank(files: &[(&str, &str)], from: &str, source: &str) -> Known<NameCompletions> {
     let (index, tree) = analysed_while_typing(files, from, source);
     let root = tree.get_red_root();
     let scopes = build_scopes(&root, &NoMacroBodies);
@@ -3247,12 +3257,12 @@ fn names_at_blank(
         .and_then(|body| source[body..].find('{').map(|brace| body + brace + 1))
         .expect("the fixture has a body");
 
-    super::name_completions_at(&index, &scopes, &root, Path::new(from), at)
+    name_completions_at(&index, &scopes, &root, Path::new(from), at)
 }
 
 /// The names in an answer, in the order the query put them.
 #[track_caller]
-fn offered(found: &Known<super::NameCompletions>) -> Vec<String> {
+fn offered(found: &Known<NameCompletions>) -> Vec<String> {
     match found {
         Known::Yes(completions) => completions
             .names
@@ -3275,7 +3285,7 @@ fn offered(found: &Known<super::NameCompletions>) -> Vec<String> {
 fn a_name_in_a_late_file_of_a_namespace_is_still_offered() {
     // More than the old budget, so that the file after this one is never read under it.
     let mut big = String::from("namespace ns {\n");
-    for index in 0..(super::MAX_COLLECTED_NAMES + 20) {
+    for index in 0..(MAX_COLLECTED_NAMES + 20) {
         big.push_str(&format!("  int filler{index};\n"));
     }
     big.push_str("}\n");
@@ -3583,7 +3593,7 @@ fn a_macro_defined_above_its_use_resolves_to_the_define() {
     let (index, tree) = analysed(&[], "/p/a.cpp", source);
     let root = tree.get_red_root();
 
-    let found = super::macro_across_files(&index, &root, Path::new("/p/a.cpp"), at(source, "MAX;"));
+    let found = macro_across_files(&index, &root, Path::new("/p/a.cpp"), at(source, "MAX;"));
 
     let Known::Yes(found) = found else {
         panic!("the define above the use is the answer: {found:?}");
@@ -3606,7 +3616,7 @@ fn a_macro_defined_below_its_use_is_not_in_force_yet() {
     let (index, tree) = analysed(&[], "/p/a.cpp", source);
     let root = tree.get_red_root();
 
-    let found = super::macro_across_files(&index, &root, Path::new("/p/a.cpp"), at(source, "MAX;"));
+    let found = macro_across_files(&index, &root, Path::new("/p/a.cpp"), at(source, "MAX;"));
     assert!(
         matches!(found, Known::Unknown(UnknownReason::NotDeclaredHere(_))),
         "nothing above the use defines it: {found:?}"
@@ -3620,7 +3630,7 @@ fn a_macro_in_an_included_header_resolves_into_that_header() {
     let (index, tree) = analysed(&[("/p/config.h", header)], "/p/main.cpp", source);
     let root = tree.get_red_root();
 
-    let found = super::macro_across_files(
+    let found = macro_across_files(
         &index,
         &root,
         Path::new("/p/main.cpp"),
@@ -3644,7 +3654,7 @@ fn a_header_included_after_the_use_does_not_define_it_yet() {
     );
     let root = tree.get_red_root();
 
-    let found = super::macro_across_files(
+    let found = macro_across_files(
         &index,
         &root,
         Path::new("/p/main.cpp"),
@@ -3670,8 +3680,7 @@ fn the_later_of_two_headers_that_define_it_wins() {
     );
     let root = tree.get_red_root();
 
-    let found =
-        super::macro_across_files(&index, &root, Path::new("/p/main.cpp"), at(source, "FLAG;"));
+    let found = macro_across_files(&index, &root, Path::new("/p/main.cpp"), at(source, "FLAG;"));
 
     let Known::Yes(found) = found else {
         panic!("the last define gone past is the answer: {found:?}");
@@ -3691,8 +3700,7 @@ fn swapping_the_two_includes_swaps_the_answer() {
     );
     let root = tree.get_red_root();
 
-    let found =
-        super::macro_across_files(&index, &root, Path::new("/p/main.cpp"), at(source, "FLAG;"));
+    let found = macro_across_files(&index, &root, Path::new("/p/main.cpp"), at(source, "FLAG;"));
 
     let Known::Yes(found) = found else {
         panic!("order is the whole answer: {found:?}");
@@ -3710,7 +3718,7 @@ fn a_local_define_after_an_include_wins_over_the_header() {
     );
     let root = tree.get_red_root();
 
-    let found = super::macro_across_files(
+    let found = macro_across_files(
         &index,
         &root,
         Path::new("/p/main.cpp"),
@@ -3734,7 +3742,7 @@ fn a_local_define_before_an_include_loses_to_the_header() {
     );
     let root = tree.get_red_root();
 
-    let found = super::macro_across_files(
+    let found = macro_across_files(
         &index,
         &root,
         Path::new("/p/main.cpp"),
@@ -3759,8 +3767,7 @@ fn a_nested_include_is_reached() {
     );
     let root = tree.get_red_root();
 
-    let found =
-        super::macro_across_files(&index, &root, Path::new("/p/main.cpp"), at(source, "DEEP;"));
+    let found = macro_across_files(&index, &root, Path::new("/p/main.cpp"), at(source, "DEEP;"));
 
     let Known::Yes(found) = found else {
         panic!("a define two includes down is still in force: {found:?}");
@@ -3776,7 +3783,7 @@ fn an_undef_of_a_local_define_leaves_an_ordinary_identifier() {
     let (index, tree) = analysed(&[], "/p/a.cpp", source);
     let root = tree.get_red_root();
 
-    let found = super::macro_across_files(&index, &root, Path::new("/p/a.cpp"), at(source, "MAX;"));
+    let found = macro_across_files(&index, &root, Path::new("/p/a.cpp"), at(source, "MAX;"));
 
     assert!(
         matches!(found, Known::Unknown(UnknownReason::UndefinedHere(_))),
@@ -3796,7 +3803,7 @@ fn an_undef_of_a_headers_define_also_counts() {
     );
     let root = tree.get_red_root();
 
-    let found = super::macro_across_files(
+    let found = macro_across_files(
         &index,
         &root,
         Path::new("/p/main.cpp"),
@@ -3814,7 +3821,7 @@ fn a_define_after_an_undef_is_in_force_again() {
     let (index, tree) = analysed(&[], "/p/a.cpp", source);
     let root = tree.get_red_root();
 
-    let found = super::macro_across_files(&index, &root, Path::new("/p/a.cpp"), at(source, "MAX;"));
+    let found = macro_across_files(&index, &root, Path::new("/p/a.cpp"), at(source, "MAX;"));
     let Known::Yes(found) = found else {
         panic!("the last fact is a define: {found:?}");
     };
@@ -3831,7 +3838,7 @@ fn an_undef_before_a_conditional_define_is_not_absence() {
     let (index, tree) = analysed(&[], "/p/a.cpp", source);
     let root = tree.get_red_root();
 
-    let found = super::macro_across_files(&index, &root, Path::new("/p/a.cpp"), at(source, "MAX;"));
+    let found = macro_across_files(&index, &root, Path::new("/p/a.cpp"), at(source, "MAX;"));
     assert!(
         matches!(found, Known::Unknown(UnknownReason::ConditionalCompilation)),
         "the conditional definitions overturn the undef: {found:?}"
@@ -3844,7 +3851,7 @@ fn a_define_inside_a_conditional_is_unknown_rather_than_guessed() {
     let (index, tree) = analysed(&[], "/p/a.cpp", source);
     let root = tree.get_red_root();
 
-    let found = super::macro_across_files(&index, &root, Path::new("/p/a.cpp"), at(source, "MAX;"));
+    let found = macro_across_files(&index, &root, Path::new("/p/a.cpp"), at(source, "MAX;"));
     assert!(
         matches!(found, Known::Unknown(UnknownReason::ConditionalCompilation)),
         "whether that branch was taken is not knowable here: {found:?}"
@@ -3860,7 +3867,7 @@ fn an_unconditional_define_beats_a_guarded_one_after_it() {
     let (index, tree) = analysed(&[], "/p/a.cpp", source);
     let root = tree.get_red_root();
 
-    let found = super::macro_across_files(&index, &root, Path::new("/p/a.cpp"), at(source, "MAX;"));
+    let found = macro_across_files(&index, &root, Path::new("/p/a.cpp"), at(source, "MAX;"));
     let Known::Yes(found) = found else {
         panic!("the unconditional define is what is certain: {found:?}");
     };
@@ -3877,7 +3884,7 @@ fn a_guarded_include_makes_the_answer_conditional() {
     );
     let root = tree.get_red_root();
 
-    let found = super::macro_across_files(
+    let found = macro_across_files(
         &index,
         &root,
         Path::new("/p/main.cpp"),
@@ -3895,7 +3902,7 @@ fn a_name_no_one_defines_is_not_declared_here() {
     let (index, tree) = analysed(&[], "/p/a.cpp", source);
     let root = tree.get_red_root();
 
-    let found = super::macro_across_files(
+    let found = macro_across_files(
         &index,
         &root,
         Path::new("/p/a.cpp"),
@@ -3913,7 +3920,7 @@ fn a_cursor_that_is_not_on_a_name_has_nothing_to_look_up() {
     let (index, tree) = analysed(&[], "/p/a.cpp", source);
     let root = tree.get_red_root();
 
-    let found = super::macro_across_files(&index, &root, Path::new("/p/a.cpp"), at(source, "+ 1;"));
+    let found = macro_across_files(&index, &root, Path::new("/p/a.cpp"), at(source, "+ 1;"));
     assert!(
         matches!(found, Known::Unknown(UnknownReason::UnparsableName)),
         "the cursor is on an operator: {found:?}"
@@ -3935,7 +3942,7 @@ fn a_cycle_of_includes_terminates() {
     );
     let root = tree.get_red_root();
 
-    let found = super::macro_across_files(
+    let found = macro_across_files(
         &index,
         &root,
         Path::new("/p/main.cpp"),
@@ -3962,7 +3969,7 @@ fn an_undef_in_a_header_is_reached_like_a_define() {
     );
     let root = tree.get_red_root();
 
-    let found = super::macro_across_files(
+    let found = macro_across_files(
         &index,
         &root,
         Path::new("/p/main.cpp"),

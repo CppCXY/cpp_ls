@@ -65,6 +65,12 @@
 
 use crate::RenderedUnit;
 use crate::file;
+use cpp_parser::CppTokenData;
+use cpp_parser::CppTokenKind;
+use cpp_parser::LexerConfig;
+use cpp_parser::LineIndex;
+use cpp_parser::is_trivia;
+use cpp_parser::lex;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -979,7 +985,7 @@ pub fn without_pragmas(tokens: &[StreamToken]) -> Vec<StreamToken> {
 /// between tokens and no comments at all. Comparing them would make every run differ on layout and say nothing about
 /// preprocessor behaviour —which is the comparison being made.
 pub fn tokenize_preprocessed(text: &str) -> Vec<StreamToken> {
-    let (tokens, _) = cpp_parser::lex(text, &cpp_parser::LexerConfig::default());
+    let (tokens, _) = lex(text, &LexerConfig::default());
     let mut out: Vec<StreamToken> = Vec::with_capacity(tokens.len());
 
     // What the last marker announced, and how many **newlines** have gone by since. `None` until a marker is seen,
@@ -999,7 +1005,7 @@ pub fn tokenize_preprocessed(text: &str) -> Vec<StreamToken> {
         let token = &tokens[index];
         let start = token.range.start_offset;
 
-        if token.kind == cpp_parser::CppTokenKind::Newline {
+        if token.kind == CppTokenKind::Newline {
             newlines_since += 1;
             index += 1;
             continue;
@@ -1012,7 +1018,7 @@ pub fn tokenize_preprocessed(text: &str) -> Vec<StreamToken> {
         let line_begin = text[..start].rfind('\n').map_or(0, |at| at + 1);
         let is_first_on_its_line = text[line_begin..start].trim().is_empty();
         if is_first_on_its_line
-            && token.kind == cpp_parser::CppTokenKind::Hash
+            && token.kind == CppTokenKind::Hash
             && let Some(marker) = read_a_line_marker(text, &tokens, index)
         {
             if let Some(named) = marker.file {
@@ -1030,7 +1036,7 @@ pub fn tokenize_preprocessed(text: &str) -> Vec<StreamToken> {
             continue;
         }
 
-        if !cpp_parser::is_trivia(token.kind) {
+        if !is_trivia(token.kind) {
             out.push(StreamToken {
                 spelling: text[start..token.range.end_offset()].into(),
                 file: file.clone(),
@@ -1056,23 +1062,15 @@ struct LineMarker {
 ///
 /// The three shapes GCC and MSVC print are all accepted, and the answer's `file` is `None` for `# 12` —a marker that
 /// names no path —which leaves the current file in place rather than clearing it.
-fn read_a_line_marker(
-    text: &str,
-    tokens: &[cpp_parser::CppTokenData],
-    index: usize,
-) -> Option<LineMarker> {
+fn read_a_line_marker(text: &str, tokens: &[CppTokenData], index: usize) -> Option<LineMarker> {
     /// The next token that is not whitespace or a comment, at or after `from`.
     ///
     /// **The lexer keeps whitespace**, so this is not optional: `spelling_at(index + 1)` reads the *space* after the
     /// `#`, not the number, and a reader that took the token at a fixed offset would answer "not a marker" for every
     /// well-formed marker there is. That was the bug —a marker one token wide is a marker this never found.
-    fn next_significant(
-        text: &str,
-        tokens: &[cpp_parser::CppTokenData],
-        from: usize,
-    ) -> Option<usize> {
+    fn next_significant(text: &str, tokens: &[CppTokenData], from: usize) -> Option<usize> {
         (from..tokens.len())
-            .find(|at| !cpp_parser::is_trivia(tokens[*at].kind))
+            .find(|at| !is_trivia(tokens[*at].kind))
             .filter(|at| !text.is_empty() && *at < tokens.len())
     }
 
@@ -1353,7 +1351,7 @@ pub trait UnitTexts {
     /// Both together because they must agree: a line index is an index *of one text*, and building it here is what
     /// makes it impossible for a caller to hand over an index of the previous revision. [`DiskTexts`] reads and
     /// indexes in one step for exactly that reason.
-    fn text_of(&self, path: &Path) -> Option<(String, cpp_parser::LineIndex)>;
+    fn text_of(&self, path: &Path) -> Option<(String, LineIndex)>;
 }
 
 /// [`UnitTexts`] over the filesystem, which is what the command-line tool uses.
@@ -1364,17 +1362,17 @@ pub trait UnitTexts {
 pub struct DiskTexts;
 
 impl UnitTexts for DiskTexts {
-    fn text_of(&self, path: &Path) -> Option<(String, cpp_parser::LineIndex)> {
+    fn text_of(&self, path: &Path) -> Option<(String, LineIndex)> {
         let text = std::fs::read_to_string(path).ok()?;
-        let lines = cpp_parser::LineIndex::parse(&text);
+        let lines = LineIndex::parse(&text);
         Some((text, lines))
     }
 }
 
 impl UnitTexts for std::collections::HashMap<PathBuf, String> {
-    fn text_of(&self, path: &Path) -> Option<(String, cpp_parser::LineIndex)> {
+    fn text_of(&self, path: &Path) -> Option<(String, LineIndex)> {
         let text = self.get(path)?;
-        Some((text.clone(), cpp_parser::LineIndex::parse(text)))
+        Some((text.clone(), LineIndex::parse(text)))
     }
 }
 
@@ -1433,7 +1431,7 @@ pub fn unit_tokens(unit: &RenderedUnit, texts: &dyn UnitTexts) -> Vec<StreamToke
 
 /// One file of a rendering, read: the text, its line index, and the path its tokens share.
 struct HeldFile {
-    lines: cpp_parser::LineIndex,
+    lines: LineIndex,
     text: String,
     path: Arc<Path>,
 }

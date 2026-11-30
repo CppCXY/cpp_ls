@@ -38,6 +38,12 @@
 use super::unreal::{the_annotation_before, the_declared_name};
 use super::{Check, CheckContext, DiagnosticCode};
 use cpp_parser::CppAstNode;
+use cpp_parser::CppClassBody;
+use cpp_parser::CppCompoundStat;
+use cpp_parser::CppDeclaration;
+use cpp_parser::CppParamList;
+use cpp_parser::CppSyntaxNode;
+use cpp_parser::source_range;
 
 /// The annotations the build tool reflects — `UPROPERTY` and `UFUNCTION` are the two that name a declaration's role.
 const ANNOTATIONS: &[&str] = &["UPROPERTY", "UFUNCTION"];
@@ -52,7 +58,7 @@ impl Check for UeMacroScope {
         // tokens is not wholly written here, and the annotation is what proves ownership — the same rule
         // [`super::unreal`] documents.
         for node in context.tree().children() {
-            if !cpp_parser::CppDeclaration::can_cast(node.kind().into()) {
+            if !CppDeclaration::can_cast(node.kind().into()) {
                 continue;
             }
             let Some(first) = node.first_token() else {
@@ -60,7 +66,7 @@ impl Check for UeMacroScope {
             };
             if !context
                 .view
-                .was_written_here(cpp_parser::source_range(first.text_range()))
+                .was_written_here(source_range(first.text_range()))
             {
                 continue;
             }
@@ -70,15 +76,15 @@ impl Check for UeMacroScope {
 }
 
 /// One top-level declaration: its nested declarations, and whether each annotated one is a member.
-fn check_declaration(context: &mut CheckContext<'_>, declaration: &cpp_parser::CppSyntaxNode) {
+fn check_declaration(context: &mut CheckContext<'_>, declaration: &CppSyntaxNode) {
     for node in declaration.descendants() {
-        if !cpp_parser::CppDeclaration::can_cast(node.kind().into()) {
+        if !CppDeclaration::can_cast(node.kind().into()) {
             continue;
         }
         let Some(name) = the_declared_name(&node) else {
             continue;
         };
-        let in_the_file = context.in_the_file(cpp_parser::source_range(node.text_range()));
+        let in_the_file = context.in_the_file(source_range(node.text_range()));
         let Some(annotation) = the_annotation_before(context.written, in_the_file.start_offset)
         else {
             continue;
@@ -91,12 +97,12 @@ fn check_declaration(context: &mut CheckContext<'_>, declaration: &cpp_parser::C
         // "not a member" — a function body or a parameter list — before it reaches the class.
         let mut is_a_member = false;
         for parent in node.ancestors() {
-            if cpp_parser::CppClassBody::can_cast(parent.kind().into()) {
+            if CppClassBody::can_cast(parent.kind().into()) {
                 is_a_member = true;
                 break;
             }
-            if cpp_parser::CppCompoundStat::can_cast(parent.kind().into())
-                || cpp_parser::CppParamList::can_cast(parent.kind().into())
+            if CppCompoundStat::can_cast(parent.kind().into())
+                || CppParamList::can_cast(parent.kind().into())
             {
                 break;
             }

@@ -35,6 +35,7 @@
 //!   （`Uncertain` 带 `UnknownReason`）。
 
 use crate::summary;
+use cpp_parser::lex;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 
@@ -1588,7 +1589,7 @@ pub fn name_references(
             continue;
         }
         found.looked_at += 1;
-        let (tokens, _) = cpp_parser::lex(&text, &LexerConfig::default());
+        let (tokens, _) = lex(&text, &LexerConfig::default());
         let at: Vec<SourceRange> = tokens
             .iter()
             .filter(|token| {

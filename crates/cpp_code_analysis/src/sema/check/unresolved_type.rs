@@ -50,6 +50,7 @@ use crate::DeclFact;
 use crate::DeclKind;
 use crate::Known;
 use crate::UnknownReason;
+use cpp_parser::a_keyword_name;
 
 use cpp_parser::SourceRange;
 
@@ -152,7 +153,7 @@ impl Check for UnresolvedType {
                 // `std::map<int, Widget>` with both missing is one mistake, not two.
                 for name in names {
                     if !reported.insert(name.clone())
-                        || cpp_parser::a_keyword_name(&name)
+                        || a_keyword_name(&name)
                         || name.starts_with(|character: char| character.is_ascii_digit())
                         || bound.contains(name.as_str())
                         || template_parameters.contains(name.as_str())
@@ -260,7 +261,7 @@ fn strip_the_declarator(spelling: &str) -> String {
         && !before.ends_with("::")
         && !before.ends_with('<')
         && !matches!(last_word.as_str(), "const" | "volatile")
-        && !cpp_parser::a_keyword_name(&last_word)
+        && !a_keyword_name(&last_word)
     {
         return before;
     }

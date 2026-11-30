@@ -4,6 +4,7 @@
 //! read and none of which declares the name. A base that could not be read, and a base that *does* declare the name
 //! (whose signature is not compared — see the module), are both silence.
 
+use super::codes_in;
 use super::{assert_reported, assert_silent_about, codes_of};
 use crate::DiagnosticCode;
 
@@ -70,7 +71,7 @@ fn an_unreadable_base_is_not_judged() {
 /// them, and the `.cpp` must not be told it has no base class.
 #[test]
 fn a_member_defined_in_a_cpp_is_not_judged_by_the_cpp() {
-    let codes = super::codes_in(
+    let codes = codes_in(
         &[
             ("/p/base.h", "struct Base { virtual void run(); };\n"),
             (

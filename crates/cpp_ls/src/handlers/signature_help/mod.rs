@@ -29,6 +29,9 @@
 //! declared, and a signature for the wrong declaration would be confidently wrong rather than missing.
 
 use crate::util;
+use cpp_code_analysis::file;
+use cpp_code_analysis::signature;
+use cpp_parser::command_kind;
 use lsp_types::{
     ClientCapabilities, Documentation, MarkupContent, MarkupKind, ParameterInformation,
     ParameterLabel, ServerCapabilities, SignatureHelp, SignatureHelpOptions, SignatureHelpParams,
@@ -67,7 +70,7 @@ pub async fn on_signature_help(
 
         let view = session.view(&path)?;
         let offset = view.reading_offset_of(
-            cpp_code_analysis::file::coordinates::FileOffset::new(in_the_file.get()),
+            file::coordinates::FileOffset::new(in_the_file.get()),
         )?;
 
         if !session.is_locally_ready(&path) {
@@ -93,9 +96,7 @@ pub async fn on_signature_help(
 /// A function of its own rather than a closure in the handler, because the four decisions worth testing directly
 /// are here: which span each parameter occupies **inside the label** (a client bolds it), which one is active, which
 /// signature is active, and that the documentation is rendered the same way the hover renders it.
-pub fn signature_help_of(
-    signatures: &[cpp_code_analysis::signature::CallSignature],
-) -> SignatureHelp {
+pub fn signature_help_of(signatures: &[signature::CallSignature]) -> SignatureHelp {
     let rendered: Vec<SignatureInformation> = signatures
         .iter()
         .map(|signature| SignatureInformation {
@@ -188,7 +189,7 @@ fn brief_of(comment: &CppDocComment) -> Option<String> {
                 .collect::<String>()
         });
         let is_a_parameter_line =
-            name.as_deref().and_then(cpp_parser::command_kind) == Some(DocCommandKind::Parameter);
+            name.as_deref().and_then(command_kind) == Some(DocCommandKind::Parameter);
 
         if !is_a_parameter_line {
             kept.push_str(line);
@@ -237,6 +238,9 @@ impl RegisterCapabilities for SignatureHelpCapabilities {
 mod tests {
     use super::*;
     use cpp_code_analysis::signature::CallSignature;
+    use cpp_parser::CppParser;
+    use cpp_parser::CppSyntaxKind;
+    use cpp_parser::ParserConfig;
     use std::path::PathBuf;
 
     fn a_signature() -> CallSignature {
@@ -280,14 +284,11 @@ mod tests {
 /// @return the scaled value
 double scale(int count, double factor);
 ";
-        let tree = cpp_parser::CppParser::parse(text, cpp_parser::ParserConfig::default());
+        let tree = CppParser::parse(text, ParserConfig::default());
         let root = tree.get_red_root();
         let comment = root
             .descendants()
-            .find(|node| {
-                cpp_parser::CppSyntaxKind::from(node.kind())
-                    == cpp_parser::CppSyntaxKind::DocComment
-            })
+            .find(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::DocComment)
             .and_then(CppDocComment::cast)
             .expect("the fixture writes a doc comment");
 

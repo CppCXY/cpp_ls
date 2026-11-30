@@ -17,12 +17,15 @@
 //! `__has_builtin(never_a_builtin)` is the unknown side here: the cook has no table of builtins, so it answers
 //! `Unknown`, which is the truth — and it is the same answer the compiler's own builtins get.
 
+use cpp_parser::LexerConfig;
+use cpp_parser::lex;
+use cpp_toolchain::directive;
 use cpp_toolchain::macros::MacroTable;
 use cpp_toolchain::preprocess::cooked::cook_with;
 
 /// The significant tokens of a cooked text — what a reader would call "what survived".
 fn cooked(source: &str) -> String {
-    let (tokens, _) = cpp_parser::lex(source, &cpp_parser::LexerConfig::default());
+    let (tokens, _) = lex(source, &LexerConfig::default());
     let nothing_defined = MacroTable::new();
     cook_with(source, &tokens, &nothing_defined).render().text
 }
@@ -77,7 +80,7 @@ int b;
 int c;
 #endif
 ";
-    let (tokens, _) = cpp_parser::lex(source, &cpp_parser::LexerConfig::default());
+    let (tokens, _) = lex(source, &LexerConfig::default());
     let stream = cook_with(source, &tokens, &MacroTable::new());
     assert_eq!(
         stream.assumed_undefined, 1,
@@ -103,7 +106,7 @@ int dead;
 // a comment after the endif
 void live() {}
 ";
-    let (tokens, _) = cpp_parser::lex(source, &cpp_parser::LexerConfig::default());
+    let (tokens, _) = lex(source, &LexerConfig::default());
     let stream = cook_with(source, &tokens, &MacroTable::new());
     assert_eq!(stream.inactive.len(), 1, "{:?}", stream.inactive);
     let span = &stream.inactive[0];
@@ -152,7 +155,7 @@ fn a_probe_answer_decides_the_branch() {
     }
 
     let source = "#if __has_builtin(__builtin_expect)\nint taken;\n#else\nint skipped;\n#endif\n";
-    let (tokens, _) = cpp_parser::lex(source, &cpp_parser::LexerConfig::default());
+    let (tokens, _) = lex(source, &LexerConfig::default());
     let nothing_defined = MacroTable::new();
     let text = cook_with_file_and_features(source, &tokens, &nothing_defined, None, Some(&Answers))
         .render()
@@ -170,8 +173,8 @@ fn a_probe_answer_decides_the_branch() {
 fn defined_of_a_keyword_parses_and_is_false() {
     use cpp_toolchain::condition::{ConditionExpr, NoMacros, Value, eval, parse_condition};
 
-    let (tokens, _) = cpp_parser::lex("defined(int)", &cpp_parser::LexerConfig::default());
-    let tokens = cpp_toolchain::directive::to_tokens("defined(int)", &tokens);
+    let (tokens, _) = lex("defined(int)", &LexerConfig::default());
+    let tokens = directive::to_tokens("defined(int)", &tokens);
     let expression = parse_condition(&tokens).expect("a keyword is a name for `defined`");
     assert!(
         matches!(&expression, ConditionExpr::Defined(name) if name.as_ref() == "int"),
@@ -185,7 +188,7 @@ fn defined_of_a_keyword_parses_and_is_false() {
 fn ifdef_accepts_a_keyword_name() {
     use cpp_toolchain::directive::{Directive, scan_directives};
 
-    let (tokens, _) = cpp_parser::lex("#ifdef int\n#endif\n", &cpp_parser::LexerConfig::default());
+    let (tokens, _) = lex("#ifdef int\n#endif\n", &LexerConfig::default());
     let directives = scan_directives("#ifdef int\n#endif\n", &tokens);
     assert!(
         directives.iter().any(|spanned| matches!(

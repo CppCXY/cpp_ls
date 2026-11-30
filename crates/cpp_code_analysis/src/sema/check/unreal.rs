@@ -18,6 +18,12 @@
 
 use super::CheckContext;
 use cpp_parser::CppAstNode;
+use cpp_parser::CppClassBody;
+use cpp_parser::CppCompoundStat;
+use cpp_parser::CppSyntaxNode;
+use cpp_parser::SourceRange;
+use cpp_parser::source_range;
+use cpp_parser::typed_descendants;
 
 /// **One declaration an engine macro annotates**, in both coordinate systems.
 pub(crate) struct Annotated {
@@ -26,7 +32,7 @@ pub(crate) struct Annotated {
     /// The name's spelling, for a message.
     pub name: String,
     /// The name as the file has it — where a finding is placed.
-    pub name_in_the_file: cpp_parser::SourceRange,
+    pub name_in_the_file: SourceRange,
     /// The body's file range, when the declaration has one.
     pub body_in_the_file: Option<(usize, usize)>,
     /// Whether that body is a **class** body — a `USTRUCT`/`UCLASS` has one, a `UENUM` does not.
@@ -58,26 +64,26 @@ pub(crate) fn annotated_declarations(
         };
         if !context
             .view
-            .was_written_here(cpp_parser::source_range(first.text_range()))
+            .was_written_here(source_range(first.text_range()))
         {
             continue;
         }
         // **A class body or an enumeration body** — the two annotations that name a type. `CppEnumDef::get_body` is the
         // enumeration's own body node (`enum class State : uint8 { Idle }` puts it inside the specifier's builtin type), and
         // a class's is a `CppClassBody`.
-        let enumeration = cpp_parser::typed_descendants::<cpp_parser::CppEnumDef>(&node)
+        let enumeration = typed_descendants::<cpp_parser::CppEnumDef>(&node)
             .find(|definition| definition.get_body().is_some());
         let body = enumeration
             .as_ref()
             .map(|definition| definition.syntax().clone())
             .or_else(|| {
-                cpp_parser::typed_descendants::<cpp_parser::CppClassBody>(&node)
+                typed_descendants::<CppClassBody>(&node)
                     .next()
                     .map(|class_body| class_body.syntax().clone())
             })
             .or_else(|| {
                 enumeration.as_ref()?;
-                cpp_parser::typed_descendants::<cpp_parser::CppCompoundStat>(&node)
+                typed_descendants::<CppCompoundStat>(&node)
                     .next()
                     .map(|statement| statement.syntax().clone())
             });
@@ -87,8 +93,7 @@ pub(crate) fn annotated_declarations(
         let Some((name, name_range)) = declared_name(&node) else {
             continue;
         };
-        let declaration_in_the_file =
-            context.in_the_file(cpp_parser::source_range(node.text_range()));
+        let declaration_in_the_file = context.in_the_file(source_range(node.text_range()));
         let Some(macro_name) =
             the_annotation_before(context.written, declaration_in_the_file.start_offset)
         else {
@@ -98,13 +103,13 @@ pub(crate) fn annotated_declarations(
             continue;
         }
         let name_in_the_file = context.in_the_file(name_range);
-        let body_in_the_file = context.in_the_file(cpp_parser::source_range(body.text_range()));
+        let body_in_the_file = context.in_the_file(source_range(body.text_range()));
         found.push(Annotated {
             macro_name,
             name: name.clone(),
             name_in_the_file,
             body_in_the_file: Some((body_in_the_file.start_offset, body_in_the_file.end_offset())),
-            has_a_class_body: cpp_parser::CppClassBody::can_cast(body.kind().into()),
+            has_a_class_body: CppClassBody::can_cast(body.kind().into()),
         });
     }
     found
@@ -163,47 +168,43 @@ pub(crate) fn the_annotation_before(written: &str, at: usize) -> Option<String> 
 ///
 /// A base (`class A : public B`) and a named type in the specifier are names too, which is why the first `NameExpr` was the
 /// wrong answer: the definition's own name is a token the typed layer keeps.
-pub(crate) fn declared_name(
-    declaration: &cpp_parser::CppSyntaxNode,
-) -> Option<(String, cpp_parser::SourceRange)> {
+pub(crate) fn declared_name(declaration: &CppSyntaxNode) -> Option<(String, SourceRange)> {
     use cpp_parser::{CppAstNode, CppAstToken, CppClassDef, CppDeclaration, CppEnumDef};
-    if let Some(class) = cpp_parser::typed_descendants::<CppClassDef>(declaration)
-        .find(|class| class.get_name().is_some())
+    if let Some(class) =
+        typed_descendants::<CppClassDef>(declaration).find(|class| class.get_name().is_some())
     {
         let name = class.get_name()?;
         return Some((
             name.get_name_text().to_string(),
-            cpp_parser::source_range(name.get_range()),
+            source_range(name.get_range()),
         ));
     }
-    if let Some(enumeration) = cpp_parser::typed_descendants::<CppEnumDef>(declaration)
+    if let Some(enumeration) = typed_descendants::<CppEnumDef>(declaration)
         .find(|enumeration| enumeration.get_body().is_some())
     {
         let name = enumeration.get_name()?;
         return Some((
             name.get_name_text().to_string(),
-            cpp_parser::source_range(name.get_range()),
+            source_range(name.get_range()),
         ));
     }
     let declaration = CppDeclaration::cast(declaration.clone())?;
     let name = declaration.get_name()?;
     Some((
         name.get_name_text().to_string(),
-        cpp_parser::source_range(name.get_range()),
+        source_range(name.get_range()),
     ))
 }
 
 /// **The name a declaration declares**, not the first name in its type: `int32 Global = 0;` declares `Global`, and the
 /// first `NameExpr` in the declaration is `int32` — a named type is a name too.
-pub(crate) fn the_declared_name(
-    declaration: &cpp_parser::CppSyntaxNode,
-) -> Option<(String, cpp_parser::SourceRange)> {
+pub(crate) fn the_declared_name(declaration: &CppSyntaxNode) -> Option<(String, SourceRange)> {
     use cpp_parser::{CppAstNode, CppAstToken, CppDeclaration};
     let declaration = CppDeclaration::cast(declaration.clone())?;
     let name = declaration.get_name()?;
     Some((
         name.get_name_text().to_string(),
-        cpp_parser::source_range(name.get_range()),
+        source_range(name.get_range()),
     ))
 }
 

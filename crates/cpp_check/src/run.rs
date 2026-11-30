@@ -16,6 +16,7 @@
 //! the same files. A batch therefore `load`s its files — the attribution is honest and the unit is not built twice —
 //! but the render is what it is.
 
+use cpp_code_analysis::session;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -236,7 +237,7 @@ pub struct Run {
     pub no_reading: Vec<PathBuf>,
     pub tally: Tally,
     pub stages: Stages,
-    pub stats: cpp_code_analysis::session::UnitStats,
+    pub stats: session::UnitStats,
 }
 
 /// Where the run's time went — the tool's own instrument, because a batch check's cost is a *policy* question

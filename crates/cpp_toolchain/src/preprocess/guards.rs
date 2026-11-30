@@ -22,6 +22,7 @@
 //! projects copy each other's headers.
 
 use crate::token;
+use cpp_parser::CppTokenData;
 use cpp_parser::{CppSyntaxKind, CppSyntaxNode, CppSyntaxTree};
 
 use crate::{
@@ -123,10 +124,7 @@ pub fn detect_guard(directives: &[SpannedDirective], root: &CppSyntaxNode) -> Gu
 /// token that is not trivia and does not sit inside a directive is code. The token-based answer is *stricter* where
 /// the two differ at all — a stray `;` before a guard is code to both — which is the safe direction (a file wrongly
 /// judged guarded would be treated as unconditional; one wrongly judged unguarded simply keeps its condition).
-pub fn detect_guard_from_tokens(
-    directives: &[SpannedDirective],
-    tokens: &[cpp_parser::CppTokenData],
-) -> Guard {
+pub fn detect_guard_from_tokens(directives: &[SpannedDirective], tokens: &[CppTokenData]) -> Guard {
     if has_pragma_once(directives) {
         return Guard::PragmaOnce;
     }
@@ -140,7 +138,7 @@ pub fn detect_guard_from_tokens(
 /// `has_a_macro_guard` for a caller with no tree — see [detect_guard_from_tokens].
 pub fn has_a_macro_guard_from_tokens(
     directives: &[SpannedDirective],
-    tokens: &[cpp_parser::CppTokenData],
+    tokens: &[CppTokenData],
 ) -> bool {
     detect_macro_guard_if(directives, |offset| {
         declares_something_before_tokens(tokens, directives, offset)
@@ -154,7 +152,7 @@ pub fn has_a_macro_guard_from_tokens(
 /// directive (a `#include` above the guard is legal and does not make the guard conditional). A token is in a
 /// directive when it sits inside one of the directive ranges, which begin at the `#`.
 pub fn declares_something_before_tokens(
-    tokens: &[cpp_parser::CppTokenData],
+    tokens: &[CppTokenData],
     directives: &[SpannedDirective],
     offset: usize,
 ) -> bool {

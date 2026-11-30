@@ -1383,6 +1383,7 @@ mod tests {
     use super::*;
     use crate::MemoryFiles;
     use crate::include;
+    use cpp_parser::Dialect;
 
     fn parse(text: &str) -> ConfigReport {
         parse_config(text, Path::new("/p/.cppls.toml"))
@@ -1706,7 +1707,7 @@ mod tests {
         // MSVC, whose `__int64` and `__cdecl` are the host compiler's half of a CUDA unit.
         let config = cuda.applied_to(include::config::CompilerConfig::new(), Path::new("/p"));
         assert!(config.cuda(), "`enable` is the parser's CUDA switch");
-        assert_eq!(config.dialect(), cpp_parser::Dialect::Msvc);
+        assert_eq!(config.dialect(), Dialect::Msvc);
         assert!(
             config
                 .include_paths

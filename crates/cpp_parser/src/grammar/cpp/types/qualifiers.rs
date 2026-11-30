@@ -2,6 +2,8 @@
 //!
 //! Moved here from `types.rs` without a change.
 
+use super::super::decls;
+use super::super::exprs;
 use super::*;
 use crate::features;
 
@@ -65,7 +67,7 @@ pub fn eat_function_qualifiers(p: &mut CppParser) {
                 if p.current_token() == CppTokenKind::LeftParen {
                     p.bump();
                     let checkpoint = p.checkpoint();
-                    if super::super::exprs::parse_expr(p).is_err() {
+                    if exprs::parse_expr(p).is_err() {
                         p.rollback(checkpoint);
                     }
                     if expect_token(p, CppTokenKind::RightParen).is_err() {
@@ -81,12 +83,12 @@ pub fn eat_function_qualifiers(p: &mut CppParser) {
             // list, which is exactly where this arm would take `pre(...)` for an invocation of a macro named `pre`.
             // C++26 (P2900) makes that position a contract, so the arm stands aside and the declarator's own rule
             // reads it — see [`super::super::decls::parse_contract_specifiers`].
-            CppTokenKind::Identifier if super::super::decls::at_a_contract_specifier(p) => return,
+            CppTokenKind::Identifier if decls::at_a_contract_specifier(p) => return,
             // A **macro** among the suffixes, which is where libstdc++ puts one: `void f() _GLIBCXX_NOEXCEPT`,
             // `T* addressof(T&) _GLIBCXX_NOEXCEPT`, `… const _GLIBCXX_NOEXCEPT`. A name here has no other
             // reading — the two contextual keywords are the arm above, and `requires` is refused inside — so the
             // shape is decisive: see [`super::super::decls::eat_a_macro_suffix`].
-            CppTokenKind::Identifier if super::super::decls::eat_a_macro_suffix(p) => {}
+            CppTokenKind::Identifier if decls::eat_a_macro_suffix(p) => {}
             CppTokenKind::Arrow => {
                 // The `->` goes in a `TrailingReturnType` wrapper rather than inside the `TypeId`,
                 // so the type node's text is the type the user wrote (`int*`) and not the arrow that

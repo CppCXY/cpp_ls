@@ -9,6 +9,10 @@
 //! test suite that fails for a reason unrelated to the change — and the discovery returning `None` is itself the
 //! designed answer for "no compiler here", which the unit tests already pin.
 
+use cpp_code_analysis::BuildStatement;
+use cpp_code_analysis::Toolchain;
+use cpp_code_analysis::condition;
+use cpp_code_analysis::include;
 use std::path::Path;
 
 use cpp_code_analysis::{
@@ -18,15 +22,15 @@ use cpp_code_analysis::{
 };
 
 /// The discovery on this machine, or a printed reason and `None`.
-fn toolchain_here() -> Option<cpp_code_analysis::Toolchain> {
+fn toolchain_here() -> Option<Toolchain> {
     let files = DiskFiles;
     let found = discover(
         &files,
         &DiskCommands,
-        cpp_code_analysis::BuildStatement::default(),
+        BuildStatement::default(),
         Path::new("probe.cpp"),
         &Environment::current(),
-        &cpp_code_analysis::include::msvc::WindowsLayout::current(),
+        &include::msvc::WindowsLayout::current(),
     );
 
     if let Some(toolchain) = &found {
@@ -156,7 +160,7 @@ fn a_real_compiler_answers_with_the_macros_it_predefines() {
     assert!(
         standard
             .flatten()
-            .and_then(cpp_code_analysis::condition::parse_integer)
+            .and_then(condition::parse_integer)
             .is_some_and(|value| value >= 201103),
         "`__cplusplus` must come back with a number as its value, got {standard:?}"
     );

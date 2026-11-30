@@ -4,6 +4,8 @@
 //! statement of what does, and the gaps are a statement of what does not.
 
 use crate::common::assert_all_parse;
+use cpp_parser::CppDeclaration;
+use cpp_parser::CppSyntaxNode;
 
 const CONSTRUCTS: &[(&str, &str)] = &[
     ("__attribute__", "__attribute__((always_inline)) void f();"),
@@ -243,7 +245,7 @@ struct bits {
 fn dump_a_function_pointer_declaration() {
     let source = "void f() {\n    int (*fp)(int) = negate;\n}\n";
     let tree = cpp_parser::CppParser::parse(source, cpp_parser::ParserConfig::default());
-    fn walk(node: &cpp_parser::CppSyntaxNode, depth: usize) {
+    fn walk(node: &CppSyntaxNode, depth: usize) {
         eprintln!(
             "{}{:?} {:?}",
             "  ".repeat(depth),
@@ -286,7 +288,7 @@ fn the_complex_operators_do_not_swallow_the_rest_of_the_class() {
     let names: Vec<String> = tree
         .get_red_root()
         .descendants()
-        .filter_map(cpp_parser::CppDeclaration::cast)
+        .filter_map(CppDeclaration::cast)
         .filter_map(|declaration| declaration.get_name_text())
         .collect();
     assert!(

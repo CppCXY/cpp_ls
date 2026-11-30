@@ -2,6 +2,9 @@
 //!
 //! Moved here from `types.rs` without a change.
 
+use super::super::at_requires;
+use super::super::decls;
+use super::super::exprs;
 use super::*;
 use crate::features;
 use crate::parser;
@@ -580,7 +583,7 @@ pub fn parse_declarator_suffixes(p: &mut CppParser) -> ParseResult {
     loop {
         match p.current_token() {
             CppTokenKind::LeftParen => {
-                let _ = super::super::decls::parse_parameter_list(p)?;
+                let _ = decls::parse_parameter_list(p)?;
                 eat_function_qualifiers(p);
             }
             CppTokenKind::LeftBracket => {
@@ -591,7 +594,7 @@ pub fn parse_declarator_suffixes(p: &mut CppParser) -> ParseResult {
                 eat_array_declarator_qualifiers(p);
                 if p.current_token() != CppTokenKind::RightBracket
                     && !p.is_eof()
-                    && let Err(err) = super::super::exprs::parse_expr(p)
+                    && let Err(err) = exprs::parse_expr(p)
                 {
                     array.undo(p);
                     return Err(err);
@@ -676,9 +679,9 @@ pub fn parse_declarator_with(p: &mut CppParser, allow_structured_binding: bool) 
     // A structured binding, in the position the name would occupy.
     if allow_structured_binding
         && p.current_token() == CppTokenKind::LeftBracket
-        && super::super::decls::the_declaration_is_a_placeholder(p)
+        && decls::the_declaration_is_a_placeholder(p)
     {
-        if let Err(err) = super::super::decls::parse_structured_binding(p) {
+        if let Err(err) = decls::parse_structured_binding(p) {
             p.close_marks_above(base);
             return Err(err);
         }
@@ -699,10 +702,10 @@ pub fn parse_declarator_with(p: &mut CppParser, allow_structured_binding: bool) 
     // relies on. See `a_bare_template_id_is_here`.
     let clause_ahead = p.current_token() == CppTokenKind::Identifier
         && !named_inside_parentheses
-        && super::super::at_requires(p)
+        && at_requires(p)
         && (p.last_declarator_is_function()
             || p.last_consumed_token_kind() == Some(CppTokenKind::RightParen))
-        && super::super::decls::starts_a_requires_clause(p);
+        && decls::starts_a_requires_clause(p);
     if !clause_ahead && a_bare_template_id_is_here(p) {
         p.close_marks_above(base);
         return Err(CppParseError::syntax_error_from(
@@ -718,10 +721,10 @@ pub fn parse_declarator_with(p: &mut CppParser, allow_structured_binding: bool) 
     // variable called `requires` is still one: its tokens do not read as a clause.
     let begins_a_clause = p.current_token() == CppTokenKind::Identifier
         && !named_inside_parentheses
-        && super::super::at_requires(p)
+        && at_requires(p)
         && (p.last_declarator_is_function()
             || p.last_consumed_token_kind() == Some(CppTokenKind::RightParen))
-        && super::super::decls::starts_a_requires_clause(p);
+        && decls::starts_a_requires_clause(p);
     let named = named_inside_parentheses
         || (!begins_a_clause
             && matches!(
@@ -757,13 +760,13 @@ pub fn parse_declarator_with(p: &mut CppParser, allow_structured_binding: bool) 
     // `int(void)`, and that is reached through `parse_type_id`, not here.
     if named
         || a_qualified_name_is_the_type(p)
-        || super::super::decls::the_head_of_the_declaration_is_qualified(p)
-        || super::super::decls::a_declaration_is_the_better_reading(p, declarator_from)
+        || decls::the_head_of_the_declaration_is_qualified(p)
+        || decls::a_declaration_is_the_better_reading(p, declarator_from)
         // …or a **macro invocation used as a definition**, which is the one shape with no answer to the
         // declaration/expression question at all: `TEST(FormatPerformance, 1k_row) { … }`. Its arguments are the
         // macro's tokens, so `the_arguments_look_like_declarators` says no and the loop would never open — which
         // is exactly how `TEST(A, B) { }` came to work while `TEST(A, 1) { }` did not.
-        || super::super::decls::a_macro_definition_follows(p, declarator_from)
+        || decls::a_macro_definition_follows(p, declarator_from)
     {
         // **How many parameter lists the suffixes have read.** See the `(` arm: a second group after one is another
         // suffix, while a group straight after the name is a call the expression grammar should have read.
@@ -771,10 +774,9 @@ pub fn parse_declarator_with(p: &mut CppParser, allow_structured_binding: bool) 
         loop {
             match p.current_token() {
                 CppTokenKind::LeftParen => {
-                    if let Err(err) = super::super::decls::parse_function_suffix_or_initializer(
-                        p,
-                        declarator_from,
-                    ) {
+                    if let Err(err) =
+                        decls::parse_function_suffix_or_initializer(p, declarator_from)
+                    {
                         p.close_marks_above(base);
                         return Err(err);
                     }
@@ -852,7 +854,7 @@ pub fn parse_declarator_with(p: &mut CppParser, allow_structured_binding: bool) 
                     eat_array_declarator_qualifiers(p);
                     if p.current_token() != CppTokenKind::RightBracket
                         && !p.is_eof()
-                        && let Err(err) = super::super::exprs::parse_expr(p)
+                        && let Err(err) = exprs::parse_expr(p)
                     {
                         array.undo(p);
                         p.close_marks_above(base);
@@ -1074,7 +1076,7 @@ pub fn parse_declarator_function_suffixes(
     loop {
         match p.current_token() {
             CppTokenKind::LeftParen => {
-                super::super::decls::parse_function_suffix_or_initializer(p, declarator_from)?;
+                decls::parse_function_suffix_or_initializer(p, declarator_from)?;
                 // **And a *second* parameter list is another suffix**, not the end of this declarator. The grammar
                 // of a function returning a function is not legal C++ — but the text this parser reads is
                 // **unpreprocessed**, and a macro standing in for a type makes `X(a)(b)` out of a perfectly legal
@@ -1095,7 +1097,7 @@ pub fn parse_declarator_function_suffixes(
                 eat_array_declarator_qualifiers(p);
                 if p.current_token() != CppTokenKind::RightBracket
                     && !p.is_eof()
-                    && let Err(err) = super::super::exprs::parse_expr(p)
+                    && let Err(err) = exprs::parse_expr(p)
                 {
                     array.undo(p);
                     return Err(err);

@@ -4,6 +4,7 @@
 //! The silences are the ones that make the rule worth having: an interface that declares `= 0` and overrides nothing
 //! is a deliberate abstract class, a fully implemented class is the goal, and a base nobody read cannot be judged.
 
+use super::named_findings_in;
 use super::{assert_reported, assert_silent_about, codes_in, codes_of};
 use crate::DiagnosticCode;
 
@@ -84,7 +85,7 @@ fn the_incomplete_middle_class_is_reported_and_the_leaf_is_not() {
         "`Middle` still has `area`",
     );
     // The finding names the class, so a leaf that implements everything contributes none.
-    let named: Vec<(DiagnosticCode, String)> = super::named_findings_in(
+    let named: Vec<(DiagnosticCode, String)> = named_findings_in(
         &[(
             "/p/shapes.h",
             "struct Shape {\n    virtual void draw() = 0;\n    virtual double area() = 0;\n};\nstruct Middle : Shape {\n    void draw() override;\n};\nstruct Circle : Middle {\n    double area() override;\n};\n",

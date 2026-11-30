@@ -53,12 +53,24 @@
 //!   and a declaration in *this* file is already the scope tree's business, so it is not counted twice (the two
 //!   coordinate systems, the rendering's and the file's, are not comparable offset by offset).
 
+use super::member_access_above;
 use crate::Known;
 use crate::ScopeKind;
 use crate::UnknownReason;
 use crate::file::coordinates::ReadingOffset;
 use crate::index;
 use crate::sema;
+use cpp_parser::CppCallExpr;
+use cpp_parser::CppDeclSpecifierSeq;
+use cpp_parser::CppDeclaration;
+use cpp_parser::CppDeclarator;
+use cpp_parser::CppDesignatedInitExpr;
+use cpp_parser::CppNameExpr;
+use cpp_parser::CppParam;
+use cpp_parser::CppSyntaxNode;
+use cpp_parser::CppSyntaxToken;
+use cpp_parser::CppTypeId;
+use cpp_parser::source_range;
 use cpp_parser::{CppAstNode, CppSyntaxKind, CppTokenKind};
 
 use super::{Check, CheckContext, DiagnosticCode};
@@ -105,7 +117,7 @@ impl Check for UndefinedName {
 
             context.add(
                 DiagnosticCode::UndefinedName,
-                cpp_parser::source_range(token.text_range()),
+                source_range(token.text_range()),
                 name.clone(),
                 t!(
                     "`%{name}` is not declared: nothing this file can see names it",
@@ -122,7 +134,7 @@ impl Check for UndefinedName {
         // namespaces of its arguments' types, so nothing may be said unless every argument's type is one the
         // language knows (a builtin has no associated namespace). An argument whose type this layer cannot work out
         // is "may be a class", and that is silence.
-        for call in context.own::<cpp_parser::CppCallExpr>().collect::<Vec<_>>() {
+        for call in context.own::<CppCallExpr>().collect::<Vec<_>>() {
             let Some(callee) = call.get_callee() else {
                 continue;
             };
@@ -133,7 +145,7 @@ impl Check for UndefinedName {
             let Some(token) = a_bare_name(&callee) else {
                 continue;
             };
-            if super::member_access_above(&callee).is_some() {
+            if member_access_above(&callee).is_some() {
                 continue;
             }
             // **A literal with a user-defined suffix is not a name.** `"numbers"sv` is the call
@@ -174,7 +186,7 @@ impl Check for UndefinedName {
                 {
                     context.add(
                         DiagnosticCode::UndefinedName,
-                        cpp_parser::source_range(token.text_range()),
+                        source_range(token.text_range()),
                         name.clone(),
                         t!(
                             "`%{name}` is not a function: this file declares it as a value",
@@ -190,7 +202,7 @@ impl Check for UndefinedName {
 
             context.add(
                 DiagnosticCode::UndefinedName,
-                cpp_parser::source_range(token.text_range()),
+                source_range(token.text_range()),
                 name.clone(),
                 t!(
                     "`%{name}` is not declared: nothing this file can see names it",
@@ -204,7 +216,7 @@ impl Check for UndefinedName {
         // names is a name nothing declares; in C++ a dependent context or a `using` this layer has not read can make
         // the same words correct, and the guards below are narrower than that.
         if context.is_c() {
-            for name_node in context.own::<cpp_parser::CppNameExpr>().collect::<Vec<_>>() {
+            for name_node in context.own::<CppNameExpr>().collect::<Vec<_>>() {
                 let node = name_node.syntax().clone();
                 let Some(token) = a_bare_name(&node) else {
                     continue;
@@ -241,7 +253,7 @@ impl Check for UndefinedName {
                 }
                 context.add(
                     DiagnosticCode::UndefinedName,
-                    cpp_parser::source_range(token.text_range()),
+                    source_range(token.text_range()),
                     name.clone(),
                     t!(
                         "`%{name}` is not declared: nothing this file can see names it",
@@ -262,10 +274,10 @@ impl Check for UndefinedName {
 ///
 /// A callee and a member access's object are *reads*, but they are the two positions this check already answers
 /// from its own loops — with an ADL guard and a receiver rule the walk does not have — so they are left to those.
-fn a_read_and_not_a_declaration(node: &cpp_parser::CppSyntaxNode) -> bool {
+fn a_read_and_not_a_declaration(node: &CppSyntaxNode) -> bool {
     if let Some(parent) = node.parent() {
         // The callee of a call, and the object of a member access, are those loops' questions.
-        if cpp_parser::CppCallExpr::cast(parent.clone()).is_some() {
+        if CppCallExpr::cast(parent.clone()).is_some() {
             return false;
         }
     }
@@ -288,15 +300,15 @@ fn a_read_and_not_a_declaration(node: &cpp_parser::CppSyntaxNode) -> bool {
         {
             return false;
         }
-        if cpp_parser::CppDeclarator::cast(current.clone()).is_some()
-            || cpp_parser::CppParam::cast(current.clone()).is_some()
-            || cpp_parser::CppDesignatedInitExpr::cast(current.clone()).is_some()
-            || cpp_parser::CppTypeId::cast(current.clone()).is_some()
+        if CppDeclarator::cast(current.clone()).is_some()
+            || CppParam::cast(current.clone()).is_some()
+            || CppDesignatedInitExpr::cast(current.clone()).is_some()
+            || CppTypeId::cast(current.clone()).is_some()
         {
             return false;
         }
         // A specifier sequence is a type, and the name inside it is not read.
-        if cpp_parser::CppDeclSpecifierSeq::can_cast(current.kind().into()) {
+        if CppDeclSpecifierSeq::can_cast(current.kind().into()) {
             return false;
         }
         above = current.parent();
@@ -388,11 +400,8 @@ fn whether_it_can_be_called(type_of: &sema::types::Type) -> Option<bool> {
 /// ADL considers the namespaces of the **class and enum types among the arguments**, so a call whose every argument
 /// is a builtin cannot be found that way — and only then may a missing declaration be called missing. An argument
 /// whose type this layer cannot work out might be anything, which is the same as "yes".
-fn an_argument_may_take_part_in_adl(
-    context: &CheckContext<'_>,
-    call: &cpp_parser::CppSyntaxNode,
-) -> bool {
-    let Some(call_expression) = cpp_parser::CppCallExpr::cast(call.clone()) else {
+fn an_argument_may_take_part_in_adl(context: &CheckContext<'_>, call: &CppSyntaxNode) -> bool {
+    let Some(call_expression) = CppCallExpr::cast(call.clone()) else {
         return true;
     };
     call_expression.get_args().iter().any(|argument| {
@@ -467,7 +476,7 @@ pub(super) fn is_a_builtin_spelling(written: &str) -> bool {
 }
 
 /// **The single identifier an expression is written as**, or `None` — see the call site.
-fn a_bare_name(object: &cpp_parser::CppSyntaxNode) -> Option<cpp_parser::CppSyntaxToken> {
+fn a_bare_name(object: &CppSyntaxNode) -> Option<CppSyntaxToken> {
     let mut tokens = object
         .descendants_with_tokens()
         .filter_map(|element| element.into_token())
@@ -497,7 +506,7 @@ fn a_bare_name(object: &cpp_parser::CppSyntaxNode) -> Option<cpp_parser::CppSynt
 ///
 /// so a walk up the parents finds the body's ancestors and never passes through the head. The question is therefore
 /// asked of each ancestor's **declaration**: does the declaration that owns this node also carry a `TemplateDecl`?
-fn in_a_template(node: &cpp_parser::CppSyntaxNode) -> bool {
+fn in_a_template(node: &CppSyntaxNode) -> bool {
     for ancestor in node.ancestors() {
         if CppSyntaxKind::from(ancestor.kind()) == CppSyntaxKind::TemplateDecl {
             return true;
@@ -505,7 +514,7 @@ fn in_a_template(node: &cpp_parser::CppSyntaxNode) -> bool {
         let Some(parent) = ancestor.parent() else {
             continue;
         };
-        if cpp_parser::CppDeclaration::can_cast(parent.kind().into())
+        if CppDeclaration::can_cast(parent.kind().into())
             && parent
                 .children()
                 .any(|child| CppSyntaxKind::from(child.kind()) == CppSyntaxKind::TemplateDecl)

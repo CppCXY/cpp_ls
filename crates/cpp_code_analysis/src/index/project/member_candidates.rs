@@ -29,6 +29,7 @@
 use super::*;
 use crate::ScopeTree;
 use crate::sema;
+use cpp_parser::CppSyntaxNode;
 
 /// **Every declaration of `member` in `class`**, in declaration order — the set a call's arguments choose from.
 ///
@@ -38,7 +39,7 @@ pub(crate) fn member_candidates(
     shapes: &sema::declarations::ShapeTable,
     index: &ProjectIndex,
     scopes: &ScopeTree,
-    root: &cpp_parser::CppSyntaxNode,
+    root: &CppSyntaxNode,
     path: &Path,
     class: &str,
     member: &str,

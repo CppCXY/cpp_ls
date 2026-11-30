@@ -5,20 +5,29 @@
 //! in the C++ tree at all). Each of them is pinned here, and so is the refusal: a name this analysis cannot place
 //! gets **no** classification rather than a plausible one.
 
+use cpp_code_analysis::DeclFact;
+use cpp_code_analysis::FileView;
+use cpp_code_analysis::ProjectLanguage;
+use cpp_code_analysis::ScopeId;
+use cpp_code_analysis::ScopeTree;
+use cpp_code_analysis::SummaryKey;
+use cpp_code_analysis::file;
+use cpp_code_analysis::sema;
 use cpp_code_analysis::semantic::{Name, NameKind, Provenance};
+use cpp_code_analysis::summarize;
 use cpp_code_analysis::{
     CompilerConfig, MemoryFiles, OpenDocuments, Session, SessionFiles, WatchFilter,
 };
 use cpp_code_analysis::{DeclKind, DeclModifiers, Known};
+use cpp_parser::CppParser;
+use cpp_parser::CppSyntaxKind;
+use cpp_parser::ParserConfig;
 
 fn session_with(files: &[(&str, &str)]) -> Session<MemoryFiles> {
-    session_with_family(files, cpp_code_analysis::ProjectLanguage::Cpp)
+    session_with_family(files, ProjectLanguage::Cpp)
 }
 
-fn session_with_family(
-    files: &[(&str, &str)],
-    family: cpp_code_analysis::ProjectLanguage,
-) -> Session<MemoryFiles> {
+fn session_with_family(files: &[(&str, &str)], family: ProjectLanguage) -> Session<MemoryFiles> {
     let mut memory = MemoryFiles::new();
     for (path, source) in files {
         memory = memory.with_file(*path, *source);
@@ -637,12 +646,9 @@ fn a_stray_identifier_in_a_template_argument_drops_the_declarations_after_it() {
     // `After` or whether it is the fact builder that drops it. Bindings are what facts are made from —
     // `DeclarationFacts::build` walks the scopes and their bindings, not the tree — so a binding that is missing
     // moves the answer one layer down again.
-    let parsed = cpp_parser::CppParser::parse(source, cpp_parser::ParserConfig::default());
+    let parsed = CppParser::parse(source, ParserConfig::default());
     let root = parsed.get_red_root();
-    let scopes = cpp_code_analysis::sema::scopes::build_scopes(
-        &root,
-        &cpp_code_analysis::sema::scopes::NoMacroBodies,
-    );
+    let scopes = sema::scopes::build_scopes(&root, &sema::scopes::NoMacroBodies);
     let bound: Vec<&str> = scopes
         .scopes()
         .iter()
@@ -663,7 +669,7 @@ fn a_stray_identifier_in_a_template_argument_drops_the_declarations_after_it() {
             let text: String = child.text().to_string();
             format!(
                 "{:?} len={} {:?}",
-                cpp_parser::CppSyntaxKind::from(child.kind()),
+                CppSyntaxKind::from(child.kind()),
                 text.len(),
                 text
             )
@@ -677,13 +683,12 @@ fn a_stray_identifier_in_a_template_argument_drops_the_declarations_after_it() {
     // rather than that one is missing. Traced, for the two lines above: `UsingDecl`'s `NodeEnd` is emitted at
     // event 20, right after `decltype` fails at token 10, and yet the node the tree builds from that stream
     // covers all 53 bytes of the file.
-    let events: Vec<String> =
-        cpp_parser::CppParser::parse_with_events(source, cpp_parser::ParserConfig::default())
-            .1
-            .iter()
-            .enumerate()
-            .map(|(at, event)| format!("{at}: {event:?}"))
-            .collect();
+    let events: Vec<String> = CppParser::parse_with_events(source, ParserConfig::default())
+        .1
+        .iter()
+        .enumerate()
+        .map(|(at, event)| format!("{at}: {event:?}"))
+        .collect();
     eprintln!("EVENTS {events:#?}");
 
     assert!(
@@ -691,10 +696,10 @@ fn a_stray_identifier_in_a_template_argument_drops_the_declarations_after_it() {
         "…and if the binding is missing too, the loss is in `build_scopes`: got {bound:?}"
     );
 
-    let summary = cpp_code_analysis::summarize(
+    let summary = summarize(
         std::path::Path::new("/p/a.cpp"),
         source,
-        cpp_code_analysis::SummaryKey::new(0, 0),
+        SummaryKey::new(0, 0),
     );
     let names: Vec<&str> = summary
         .declarations
@@ -734,10 +739,10 @@ fn a_decltype_whose_body_is_not_an_expression_still_ends_at_its_own_paren() {
         // …and inside a class, where a wrong nesting shows up as a wrong **qualified name**.
         "struct S { using d = decltype(_STD x); };\nstruct After { int c; };\n",
     ] {
-        let summary = cpp_code_analysis::summarize(
+        let summary = summarize(
             std::path::Path::new("/p/a.cpp"),
             source,
-            cpp_code_analysis::SummaryKey::new(0, 0),
+            SummaryKey::new(0, 0),
         );
         let found = summary
             .declarations
@@ -790,10 +795,10 @@ fn a_std_shaped_call_in_a_condition_keeps_what_follows_it() {
         "struct S { void f() { while (_STD g()) { } } };\nstruct After { int c; };\n",
         "struct S { void f() { if (_STD g()) { } else { } } };\nstruct After { int c; };\n",
     ] {
-        let summary = cpp_code_analysis::summarize(
+        let summary = summarize(
             std::path::Path::new("/p/a.cpp"),
             source,
-            cpp_code_analysis::SummaryKey::new(0, 0),
+            SummaryKey::new(0, 0),
         );
         let found = summary
             .declarations
@@ -858,10 +863,10 @@ fn a_name_after_an_unseen_macro_is_still_a_name() {
         // …and under a conditional, which is where `<vector>` stopped.
         "struct S { void f() { if (!_STD g()) { } } };\nstruct After { int c; };\n",
     ] {
-        let summary = cpp_code_analysis::summarize(
+        let summary = summarize(
             std::path::Path::new("/p/a.cpp"),
             source,
-            cpp_code_analysis::SummaryKey::new(0, 0),
+            SummaryKey::new(0, 0),
         );
         let found = summary
             .declarations
@@ -912,10 +917,10 @@ fn an_alias_target_after_an_unseen_macro_is_one_name() {
         // …and the shape `<array>` writes: the member declared after it has to be a fact too.
         "struct S { using a = _STD rt<i>; int member; };\nstruct After { int c; };\n",
     ] {
-        let summary = cpp_code_analysis::summarize(
+        let summary = summarize(
             std::path::Path::new("/p/a.cpp"),
             source,
-            cpp_code_analysis::SummaryKey::new(0, 0),
+            SummaryKey::new(0, 0),
         );
         let qualified: Vec<String> = summary
             .declarations
@@ -983,7 +988,7 @@ fn a_template_parameter_takes_the_type_of_the_argument() {
     )]);
     let view = session.view("/p/a.cpp").expect("the file is held");
 
-    let facts: Vec<cpp_code_analysis::DeclFact> = session
+    let facts: Vec<DeclFact> = session
         .index()
         .summaries()
         .flat_map(|summary| summary.declarations.iter().cloned())
@@ -995,10 +1000,7 @@ fn a_template_parameter_takes_the_type_of_the_argument() {
             .find(|fact| fact.name == name && fact.type_of.as_deref() == Some("auto"))
             .unwrap_or_else(|| panic!("`{name}` is an `auto` the file writes"));
         let offset = fact.name_range.start_offset;
-        match session.type_at(
-            &view,
-            cpp_code_analysis::file::coordinates::ReadingOffset::new(offset),
-        ) {
+        match session.type_at(&view, file::coordinates::ReadingOffset::new(offset)) {
             Known::Yes(type_of) => type_of.type_of.clone(),
             other => panic!("`{name}` has a type the file gives: {other:?}"),
         }
@@ -1038,7 +1040,7 @@ fn an_auto_is_deduced_from_its_initializer() {
     )]);
     let view = session.view("/p/a.cpp").expect("the file is held");
 
-    let facts: Vec<cpp_code_analysis::DeclFact> = session
+    let facts: Vec<DeclFact> = session
         .index()
         .summaries()
         .flat_map(|summary| summary.declarations.iter().cloned())
@@ -1058,7 +1060,7 @@ fn an_auto_is_deduced_from_its_initializer() {
                 )
             });
 
-        match cpp_code_analysis::sema::deduce::deduced_type_of(
+        match sema::deduce::deduced_type_of(
             session.index(),
             &view.scopes,
             &view.root,
@@ -1099,7 +1101,7 @@ fn an_auto_is_deduced_from_its_initializer() {
 
         assert!(
             matches!(
-                cpp_code_analysis::sema::deduce::deduced_type_of(
+                sema::deduce::deduced_type_of(
                     session.index(),
                     &view.scopes,
                     &view.root,
@@ -1149,13 +1151,8 @@ fn a_view_knows_the_macros_its_includes_define() {
         .expect("the file is held and the pump has read it");
 
     // Every binding the view's scopes hold, qualified the way the scope tree nests them.
-    fn names_in(table: &cpp_code_analysis::ScopeTree) -> Vec<String> {
-        fn walk(
-            table: &cpp_code_analysis::ScopeTree,
-            id: cpp_code_analysis::ScopeId,
-            prefix: &str,
-            out: &mut Vec<String>,
-        ) {
+    fn names_in(table: &ScopeTree) -> Vec<String> {
+        fn walk(table: &ScopeTree, id: ScopeId, prefix: &str, out: &mut Vec<String>) {
             let Some(scope) = table.scope(id) else {
                 return;
             };
@@ -1209,13 +1206,8 @@ fn a_view_gets_its_macros_one_query_later() {
     session.index_everything();
 
     /// Every binding a view's scopes hold, nested the way the tree nests them.
-    fn names_in(table: &cpp_code_analysis::ScopeTree) -> Vec<String> {
-        fn walk(
-            table: &cpp_code_analysis::ScopeTree,
-            id: cpp_code_analysis::ScopeId,
-            prefix: &str,
-            out: &mut Vec<String>,
-        ) {
+    fn names_in(table: &ScopeTree) -> Vec<String> {
+        fn walk(table: &ScopeTree, id: ScopeId, prefix: &str, out: &mut Vec<String>) {
             let Some(scope) = table.scope(id) else {
                 return;
             };
@@ -1292,7 +1284,7 @@ fn an_auto_written_through_a_macro_is_still_deduced() {
     )]);
     let view = session.view("/p/a.cpp").expect("the file is held");
 
-    let facts: Vec<cpp_code_analysis::DeclFact> = session
+    let facts: Vec<DeclFact> = session
         .index()
         .summaries()
         .flat_map(|summary| summary.declarations.iter().cloned())
@@ -1320,7 +1312,7 @@ fn an_auto_written_through_a_macro_is_still_deduced() {
                 )
             });
 
-        match cpp_code_analysis::sema::deduce::deduced_type_of(
+        match sema::deduce::deduced_type_of(
             session.index(),
             &view.scopes,
             &view.root,
@@ -1399,12 +1391,12 @@ fn a_view_of_the_rendering_has_no_macros_left_to_guess_about() {
         rendered.text
     );
 
-    let view = cpp_code_analysis::FileView::parse_rendering(&file, &rendered);
+    let view = FileView::parse_rendering(&file, &rendered);
 
     let mut macro_calls = 0;
     let mut stack = vec![view.root.clone()];
     while let Some(node) = stack.pop() {
-        if cpp_parser::CppSyntaxKind::from(node.kind()) == cpp_parser::CppSyntaxKind::MacroCall {
+        if CppSyntaxKind::from(node.kind()) == CppSyntaxKind::MacroCall {
             macro_calls += 1;
         }
         stack.extend(node.children());
@@ -1425,9 +1417,7 @@ fn a_view_of_the_rendering_has_no_macros_left_to_guess_about() {
         .find("struct thing")
         .expect("the rendering has the declaration");
     let in_the_file = view
-        .file_offset_of(cpp_code_analysis::file::coordinates::ReadingOffset::new(
-            at_struct,
-        ))
+        .file_offset_of(file::coordinates::ReadingOffset::new(at_struct))
         .expect("a position in the rendering is a position in the file");
 
     let written = view
@@ -1551,7 +1541,7 @@ fn a_conditional_has_the_type_its_arms_agree_on() {
     )]);
     let view = session.view("/p/a.cpp").expect("the file is held");
 
-    let facts: Vec<cpp_code_analysis::DeclFact> = session
+    let facts: Vec<DeclFact> = session
         .index()
         .summaries()
         .flat_map(|summary| summary.declarations.iter().cloned())
@@ -1564,7 +1554,7 @@ fn a_conditional_has_the_type_its_arms_agree_on() {
             .unwrap_or_else(|| panic!("`{name}` is an `auto` the file writes"));
         match session.type_at(
             &view,
-            cpp_code_analysis::file::coordinates::ReadingOffset::new(fact.name_range.start_offset),
+            file::coordinates::ReadingOffset::new(fact.name_range.start_offset),
         ) {
             Known::Yes(type_of) => type_of.type_of.clone(),
             other => panic!("`{name}` has a type the file gives: {other:?}"),
@@ -1582,9 +1572,7 @@ fn a_conditional_has_the_type_its_arms_agree_on() {
         !matches!(
             session.type_at(
                 &view,
-                cpp_code_analysis::file::coordinates::ReadingOffset::new(
-                    mixed.name_range.start_offset
-                )
+                file::coordinates::ReadingOffset::new(mixed.name_range.start_offset)
             ),
             Known::Yes(_)
         ),
@@ -2690,7 +2678,7 @@ fn a_literal_has_a_type_at_the_cursor() {
     // the two texts differ by a line break's worth of bytes, and asking about the written offset asks about the wrong
     // token. With the mapping, a literal is an expression at its own position.
     let reading = view
-        .reading_offset_of(cpp_code_analysis::file::coordinates::FileOffset::new(at))
+        .reading_offset_of(file::coordinates::FileOffset::new(at))
         .expect("the written offset maps into the rendering");
     let known = session.type_at(&view, reading);
     assert!(
@@ -2804,10 +2792,7 @@ fn a_use_before_the_declaration_finds_nothing() {
 #[test]
 fn ascend_qualifiers_are_keywords_in_the_ascend_family() {
     let source = "__global__ __aicore__ void kernel(__gm__ float *out) { }\n";
-    let session = session_with_family(
-        &[("/p/a.cpp", source)],
-        cpp_code_analysis::ProjectLanguage::AscendC,
-    );
+    let session = session_with_family(&[("/p/a.cpp", source)], ProjectLanguage::AscendC);
     let view = session.view("/p/a.cpp").expect("the file is held");
     let kinds: Vec<(String, NameKind)> = session
         .classified_names(&view)

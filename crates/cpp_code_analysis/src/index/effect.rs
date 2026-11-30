@@ -27,6 +27,7 @@
 
 use crate::cache;
 use crate::surface;
+use cpp_parser::CppTokenKind;
 use std::collections::HashMap;
 
 use crate::macros::MacroDef;
@@ -261,7 +262,7 @@ fn decide(flavour: ConditionFlavour, tokens: &[Token], environment: &Macros) -> 
             // The name is the first identifier of the line, and a condition the line does not spell is undecidable.
             let Some(name) = tokens
                 .iter()
-                .find(|token| token.kind == cpp_parser::CppTokenKind::Identifier)
+                .find(|token| token.kind == CppTokenKind::Identifier)
             else {
                 return Value::Unknown;
             };
@@ -622,6 +623,8 @@ mod tests {
     use crate::include;
     use crate::preprocess;
     use crate::surface;
+    use cpp_parser::CppTokenKind;
+    use cpp_parser::SourceRange;
     use std::path::Path;
 
     fn surface(text: &str) -> Surface {
@@ -633,23 +636,11 @@ mod tests {
         for (name, body) in defines {
             let definition = preprocess::macros::parse_define(
                 &[
-                    Token::new(
-                        cpp_parser::CppTokenKind::Identifier,
-                        *name,
-                        cpp_parser::SourceRange::new(0, 0),
-                    ),
-                    Token::new(
-                        cpp_parser::CppTokenKind::Whitespace,
-                        " ",
-                        cpp_parser::SourceRange::new(0, 0),
-                    ),
-                    Token::new(
-                        cpp_parser::CppTokenKind::Identifier,
-                        *body,
-                        cpp_parser::SourceRange::new(0, 0),
-                    ),
+                    Token::new(CppTokenKind::Identifier, *name, SourceRange::new(0, 0)),
+                    Token::new(CppTokenKind::Whitespace, " ", SourceRange::new(0, 0)),
+                    Token::new(CppTokenKind::Identifier, *body, SourceRange::new(0, 0)),
                 ],
-                cpp_parser::SourceRange::new(0, 0),
+                SourceRange::new(0, 0),
             );
             if let Some(definition) = definition {
                 macros.define(definition);

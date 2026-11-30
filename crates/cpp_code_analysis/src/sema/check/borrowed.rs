@@ -26,10 +26,14 @@
 //! `CppInitListExpr::{get_constructed_type, get_elements}`. A parameter's `&` is its declarator's (`is_a_reference`), and a
 //! local's `static` is its specifier sequence's (`has_keyword`) — neither is a slice of the source.
 
+use super::an_arrow_access;
 use crate::Binding;
 use crate::Known;
 use crate::ScopeKind;
 use crate::sema;
+use cpp_parser::CppDeclaration;
+use cpp_parser::CppParam;
+use cpp_parser::CppSyntaxNode;
 use cpp_parser::{CppAstNode, CppAstToken, CppExpr, CppTokenKind};
 
 use super::CheckContext;
@@ -139,11 +143,11 @@ fn is_an_owner(spelling: &str) -> bool {
 /// `p`, not into `p`, and the member-or-element in between does not change that: the base is still somebody else's
 /// object. The walk answers for the shapes a borrow can be taken of — a member, an element, and the object inside
 /// them.
-fn reaches_through_an_arrow(node: &cpp_parser::CppSyntaxNode) -> bool {
+fn reaches_through_an_arrow(node: &CppSyntaxNode) -> bool {
     use cpp_parser::CppAstNode;
     let mut current = node.clone();
     loop {
-        if super::an_arrow_access(&current) {
+        if an_arrow_access(&current) {
             return true;
         }
         let Some(expression) = CppExpr::cast(current.clone()) else {
@@ -164,8 +168,8 @@ fn reaches_through_an_arrow(node: &cpp_parser::CppSyntaxNode) -> bool {
 }
 pub(crate) fn origin_of(
     context: &CheckContext<'_>,
-    expression: &cpp_parser::CppSyntaxNode,
-    function_body: &cpp_parser::CppSyntaxNode,
+    expression: &CppSyntaxNode,
+    function_body: &CppSyntaxNode,
 ) -> Option<Borrowed> {
     let Some(expression_node) = CppExpr::cast(expression.clone()) else {
         return Some(unknown(expression.text().to_string()));
@@ -366,7 +370,7 @@ fn a_parameter_is_a_reference(context: &CheckContext<'_>, binding: &Binding) -> 
     let start = binding.range.start_offset;
     let end = binding.range.end_offset();
     let parameter = context
-        .own::<cpp_parser::CppParam>()
+        .own::<CppParam>()
         .filter(|parameter| {
             let range = parameter.syntax().text_range();
             usize::from(range.start()) <= start && end <= usize::from(range.end())
@@ -393,7 +397,7 @@ fn a_parameter_is_a_reference(context: &CheckContext<'_>, binding: &Binding) -> 
 fn the_binding_owns_nothing(context: &CheckContext<'_>, binding: &Binding) -> bool {
     let name_start = binding.name_range.start_offset;
     let declaration = context
-        .own::<cpp_parser::CppDeclaration>()
+        .own::<CppDeclaration>()
         .filter(|declaration| {
             let range = declaration.syntax().text_range();
             usize::from(range.start()) <= name_start && name_start < usize::from(range.end())
@@ -423,7 +427,7 @@ fn a_parameter_owns_nothing(context: &CheckContext<'_>, binding: &Binding) -> bo
     let start = binding.range.start_offset;
     let end = binding.range.end_offset();
     let parameter = context
-        .own::<cpp_parser::CppParam>()
+        .own::<CppParam>()
         .filter(|parameter| {
             let range = parameter.syntax().text_range();
             usize::from(range.start()) <= start && end <= usize::from(range.end())
@@ -447,7 +451,7 @@ fn unknown(description: String) -> Borrowed {
     }
 }
 
-fn temporary(expression: &cpp_parser::CppSyntaxNode) -> Borrowed {
+fn temporary(expression: &CppSyntaxNode) -> Borrowed {
     Borrowed {
         kind: Origin::Temporary,
         description: expression.text().to_string(),
@@ -463,7 +467,7 @@ fn declared_static(context: &CheckContext<'_>, binding: &Binding) -> bool {
     let name_start = binding.name_range.start_offset;
     // **The innermost declaration that contains the name** — the local's own statement, not the function around it.
     let declaration = context
-        .own::<cpp_parser::CppDeclaration>()
+        .own::<CppDeclaration>()
         .filter(|declaration| {
             let range = declaration.syntax().text_range();
             usize::from(range.start()) <= name_start && name_start < usize::from(range.end())
@@ -488,7 +492,7 @@ fn a_member_access_object(expression: &CppExpr) -> Option<CppExpr> {
 }
 
 /// **The last name a callee writes** — `ns::free` is `free`, and `p->release` is `release`.
-fn the_last_name_of(expression: &cpp_parser::CppSyntaxNode) -> Option<String> {
+fn the_last_name_of(expression: &CppSyntaxNode) -> Option<String> {
     match CppExpr::cast(expression.clone())? {
         CppExpr::NameExpr(name) => name
             .get_last_name_token()

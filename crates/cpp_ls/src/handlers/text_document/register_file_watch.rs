@@ -11,6 +11,10 @@
 //!
 //! Clients with dynamic registration provide the events; otherwise the server uses a native watcher.
 
+use cpp_code_analysis::CONFIGURATION_FILE_NAMES;
+use cpp_code_analysis::ascend_source_extensions;
+use cpp_code_analysis::cuda_source_extensions;
+use cpp_code_analysis::source_extensions;
 use log::{info, warn};
 use lsp_types::{
     DidChangeWatchedFilesRegistrationOptions, FileSystemWatcher, GlobPattern, Registration,
@@ -36,16 +40,16 @@ const WATCH_FILES_REGISTRATION_ID: &str = "cpp_ls_watched_files";
 /// `cpp_code_analysis::CONFIGURATION_FILE_NAMES`, so "a file the client tells us about" and "a file that means
 /// reconfigure" are one list.
 fn watched_globs() -> Vec<String> {
-    let extensions: Vec<&str> = cpp_code_analysis::source_extensions()
+    let extensions: Vec<&str> = source_extensions()
         .iter()
-        .chain(cpp_code_analysis::cuda_source_extensions())
-        .chain(cpp_code_analysis::ascend_source_extensions())
+        .chain(cuda_source_extensions())
+        .chain(ascend_source_extensions())
         .copied()
         .collect();
 
     let mut globs = vec![format!("**/*.{{{}}}", extensions.join(","))];
     globs.extend(
-        cpp_code_analysis::CONFIGURATION_FILE_NAMES
+        CONFIGURATION_FILE_NAMES
             .iter()
             .map(|name| format!("**/{name}")),
     );
@@ -131,6 +135,10 @@ fn unregister(client: &ClientProxy) {
 #[cfg(test)]
 mod tests {
     use super::watched_globs;
+    use cpp_code_analysis::CONFIGURATION_FILE_NAMES;
+    use cpp_code_analysis::ascend_source_extensions;
+    use cpp_code_analysis::cuda_source_extensions;
+    use cpp_code_analysis::source_extensions;
 
     /// **The client is asked to watch what the analysis reads.**
     ///
@@ -141,10 +149,10 @@ mod tests {
     #[test]
     fn the_watched_globs_cover_every_extension_the_analysis_reads() {
         let globs = watched_globs().join(" ");
-        for extension in cpp_code_analysis::source_extensions()
+        for extension in source_extensions()
             .iter()
-            .chain(cpp_code_analysis::cuda_source_extensions())
-            .chain(cpp_code_analysis::ascend_source_extensions())
+            .chain(cuda_source_extensions())
+            .chain(ascend_source_extensions())
         {
             assert!(
                 globs.contains(&format!(",{extension},"))
@@ -153,7 +161,7 @@ mod tests {
                 "{extension} is in the glob list: {globs}"
             );
         }
-        for name in cpp_code_analysis::CONFIGURATION_FILE_NAMES {
+        for name in CONFIGURATION_FILE_NAMES {
             assert!(
                 globs.contains(&format!("**/{name}")),
                 "{name} is a configuration file the client watches: {globs}"

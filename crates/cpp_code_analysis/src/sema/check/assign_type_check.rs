@@ -41,9 +41,27 @@
 //! documentation records what that cost: **6 430 ms over twenty MSVC headers, where the other checks together cost
 //! 396 ms**, 94% of the layer, paid per keystroke. One walk is what makes this version linear in the file.
 
+use super::a_class_can_be_built_from;
+use super::a_literal_zero;
+use super::callee_name_of;
 use crate::DeclKind;
 use crate::Known;
 use crate::sema;
+use cpp_parser::CppBinaryExpr;
+use cpp_parser::CppCallExpr;
+use cpp_parser::CppDeclaration;
+use cpp_parser::CppDeclarator;
+use cpp_parser::CppDesignatedInitExpr;
+use cpp_parser::CppExpr;
+use cpp_parser::CppInitListExpr;
+use cpp_parser::CppInitializer;
+use cpp_parser::CppNameExpr;
+use cpp_parser::CppParamList;
+use cpp_parser::CppStructuredBinding;
+use cpp_parser::CppSyntaxNode;
+use cpp_parser::source_range;
+use cpp_parser::typed_ancestors;
+use cpp_parser::typed_descendants;
 use std::collections::HashMap;
 
 use cpp_parser::CppAstNode;
@@ -112,7 +130,7 @@ impl Check for AssignTypeCheck {
         // declarator written beside it.
         // **This file's own initialisers** - see CheckContext::own_syntax_nodes.
         for initializer in context
-            .own::<cpp_parser::CppInitializer>()
+            .own::<CppInitializer>()
             .map(|initializer| initializer.syntax().clone())
             .collect::<Vec<_>>()
         {
@@ -121,7 +139,7 @@ impl Check for AssignTypeCheck {
             // child's text against a list of punctuation marks. See [`cpp_parser::CppExpr`], which is that answer.
             let Some(expression) = initializer
                 .children()
-                .find(|child| cpp_parser::CppExpr::cast(child.clone()).is_some())
+                .find(|child| CppExpr::cast(child.clone()).is_some())
             else {
                 continue;
             };
@@ -137,7 +155,7 @@ impl Check for AssignTypeCheck {
                 .and_then(|holder| {
                     holder
                         .children()
-                        .find(|child| cpp_parser::CppDeclarator::can_cast(child.kind().into()))
+                        .find(|child| CppDeclarator::can_cast(child.kind().into()))
                 })
                 .or_else(|| initializer.parent())
             else {
@@ -149,7 +167,7 @@ impl Check for AssignTypeCheck {
             // itself. Measured on `containers.cpp` of the C++ corpus, once the declarations' own types were recorded
             // correctly: `std::pair pair{4, 5};` and `std::array array{6, 7, 8};` each produced one finding about their
             // own initialisation.
-            if cpp_parser::typed_descendants::<cpp_parser::CppStructuredBinding>(&declarator)
+            if typed_descendants::<CppStructuredBinding>(&declarator)
                 .next()
                 .is_some()
             {
@@ -158,12 +176,8 @@ impl Check for AssignTypeCheck {
             // **The declarator's own name.** The node above is a `Declarator` when the parent held one and an
             // `InitDeclarator` when it did not, so both are asked — and `get_name` walks the nested declarators itself, which
             // is what makes `int (*fp)(int)` answer `fp`.
-            let Some(name) = cpp_parser::CppDeclarator::cast(declarator.clone())
-                .or_else(|| {
-                    declarator
-                        .children()
-                        .find_map(cpp_parser::CppDeclarator::cast)
-                })
+            let Some(name) = CppDeclarator::cast(declarator.clone())
+                .or_else(|| declarator.children().find_map(CppDeclarator::cast))
                 .and_then(|declarator| declarator.get_name())
                 .map(|name| name.get_name_text().to_string())
             else {
@@ -186,7 +200,7 @@ impl Check for AssignTypeCheck {
             // `Range(Position _start = Position(0, 0), Position _end = Position(0, 0));` produced two findings — the
             // initialiser is a default argument, and what a default may be is the parameter's declaration rather than a
             // variable's own type.
-            if cpp_parser::typed_ancestors::<cpp_parser::CppParamList>(&declarator)
+            if typed_ancestors::<CppParamList>(&declarator)
                 .next()
                 .is_some()
             {
@@ -209,7 +223,7 @@ impl Check for AssignTypeCheck {
             //
             // Measured on a nine-file C corpus, one per feature area: ssign-type-check was 13 of 20 findings in
             // the aggregate file, every one of them a line gcc compiles without a warning.
-            if cpp_parser::CppInitListExpr::can_cast(expression.kind().into()) {
+            if CppInitListExpr::can_cast(expression.kind().into()) {
                 continue;
             }
 
@@ -226,10 +240,7 @@ impl Check for AssignTypeCheck {
         // The version before this one took the operands from `children()` and came out with **none**: measured, for
         // `count = "four"` the probe printed `equals=true sides=[]`, because a simple operand is a *token* in this
         // tree rather than a node. A hand-rolled shape reader was wrong again; the accessor was right all along.
-        for assignment in context
-            .own::<cpp_parser::CppBinaryExpr>()
-            .collect::<Vec<_>>()
-        {
+        for assignment in context.own::<CppBinaryExpr>().collect::<Vec<_>>() {
             if assignment.get_operator_text().as_deref() != Some("=") {
                 continue;
             }
@@ -249,7 +260,7 @@ impl Check for AssignTypeCheck {
             //
             // The typed layer answers it directly: a plain name is a [`CppExpr::NameExpr`]. The name is then the
             // token the parser put there, not a substring this layer carved out.
-            let Some(cpp_parser::CppExpr::NameExpr(named)) = assignment.get_lhs() else {
+            let Some(CppExpr::NameExpr(named)) = assignment.get_lhs() else {
                 continue;
             };
             let Some(name) = named
@@ -272,10 +283,7 @@ impl Check for AssignTypeCheck {
         // shape where the field is written down.
         //
         // Measured on a C corpus: `{.y = "text"}` was silent, and gcc refuses it.
-        for designated in context
-            .own::<cpp_parser::CppDesignatedInitExpr>()
-            .collect::<Vec<_>>()
-        {
+        for designated in context.own::<CppDesignatedInitExpr>().collect::<Vec<_>>() {
             let Some(member) = designated.get_designator() else {
                 continue;
             };
@@ -315,10 +323,7 @@ impl Check for AssignTypeCheck {
         // Measured on a C project of twenty-five files with one defect each: both were silent, and both are errors
         // in every compiler. The type is the model's — the same `type_of` the value check uses, asked of the left
         // side whatever shape it has, which is what makes `*p` answerable at all.
-        for assignment in context
-            .own::<cpp_parser::CppBinaryExpr>()
-            .collect::<Vec<_>>()
-        {
+        for assignment in context.own::<CppBinaryExpr>().collect::<Vec<_>>() {
             if assignment.get_operator_text().as_deref() != Some("=") {
                 continue;
             }
@@ -344,7 +349,7 @@ impl Check for AssignTypeCheck {
             };
             context.add(
                 DiagnosticCode::AssignTypeCheck,
-                cpp_parser::source_range(left.syntax().text_range()),
+                source_range(left.syntax().text_range()),
                 name,
                 message,
             );
@@ -393,7 +398,7 @@ fn is_a_deduced_auto(written: &str) -> bool {
 /// having different opinions about the same conversion.
 fn report_if_it_does_not_convert(
     context: &CheckContext<'_>,
-    expression: &cpp_parser::CppSyntaxNode,
+    expression: &CppSyntaxNode,
     written: &str,
     name: &str,
     how: &str,
@@ -404,7 +409,7 @@ fn report_if_it_does_not_convert(
     // `op_queue` and `object_pool` on a real project, every one of them valid C++.
     // **A literal node, not a trimmed string.** `0` is the null pointer constant, and the parser has a node for a literal —
     // its text is its token, so this cannot see a `0` inside a comment or a `"0"` string, which the text form could.
-    if super::a_literal_zero(expression) {
+    if a_literal_zero(expression) {
         return;
     }
     let known_from = context.type_of(expression);
@@ -420,7 +425,7 @@ fn report_if_it_does_not_convert(
         return;
     }
     if sema::convert::conversion(&from, written, context.language.family(), |class| {
-        super::a_class_can_be_built_from(context, class, &from)
+        a_class_can_be_built_from(context, class, &from)
     }) == sema::convert::Conversion::Refused
     {
         report(context, expression, name, how, written);
@@ -436,7 +441,7 @@ fn report_if_it_does_not_convert(
     // query holds one file and the parameters are written in another — so the answer is a fact the cook already
     // produced rather than a walk over a rendered header. A class from `<string>` is as answerable as one written two
     // lines up, which is the point: **the finding is about this file, the knowledge is the project's.**
-    if super::a_class_can_be_built_from(context, target.class_name().unwrap_or_default(), &from)
+    if a_class_can_be_built_from(context, target.class_name().unwrap_or_default(), &from)
         == Some(false)
     {
         report(context, expression, name, how, written);
@@ -446,14 +451,14 @@ fn report_if_it_does_not_convert(
 /// Put the finding where every other one goes.
 fn report(
     context: &CheckContext<'_>,
-    expression: &cpp_parser::CppSyntaxNode,
+    expression: &CppSyntaxNode,
     name: &str,
     how: &str,
     written: &str,
 ) {
     context.add(
         DiagnosticCode::AssignTypeCheck,
-        cpp_parser::source_range(expression.text_range()),
+        source_range(expression.text_range()),
         name.to_string(),
         t!(
             "`%{name}` is %{how} with a value that does not convert to `%{written}`",
@@ -467,14 +472,14 @@ fn report(
 /// **Is this expression a call to the very type it is assigned to?** — `LineSpace(…)` for a `LineSpace`.
 ///
 /// The last component of a qualified spelling is what a construction writes: `std::string(…)` for a `std::string`.
-fn constructs_the_written_type(expression: &cpp_parser::CppSyntaxNode, written: &str) -> bool {
-    let Some(call) = cpp_parser::CppCallExpr::cast(expression.clone()) else {
+fn constructs_the_written_type(expression: &CppSyntaxNode, written: &str) -> bool {
+    let Some(call) = CppCallExpr::cast(expression.clone()) else {
         return false;
     };
     let Some(callee) = call.get_callee() else {
         return false;
     };
-    let Some(spelled) = super::callee_name_of(&callee) else {
+    let Some(spelled) = callee_name_of(&callee) else {
         return false;
     };
     let target = written.rsplit("::").next().unwrap_or(written).trim();
@@ -485,13 +490,13 @@ fn constructs_the_written_type(expression: &cpp_parser::CppSyntaxNode, written: 
 /// `static struct point origin = {.x = 5, …}` declares a `struct point`, and the designator names a member of it. The
 /// walk climbs to the declaration and asks it for its specifiers — the type as written — and `class_name()` answers
 /// the class under the storage words and the tag.
-fn the_aggregate_of(designated: &cpp_parser::CppDesignatedInitExpr) -> Option<String> {
+fn the_aggregate_of(designated: &CppDesignatedInitExpr) -> Option<String> {
     // The climb is a **typed** cast at every step: the shape between an initialiser and its declaration is the
     // parser's (`InitListExpr`, `Initializer`, `InitDeclarator`), and counting the levels is how the first version
     // answered `None` for the shape it was written for.
     let mut node = designated.syntax().parent()?;
     let declaration = loop {
-        if let Some(declaration) = cpp_parser::CppDeclaration::cast(node.clone()) {
+        if let Some(declaration) = CppDeclaration::cast(node.clone()) {
             break declaration;
         }
         node = node.parent()?;
@@ -500,7 +505,7 @@ fn the_aggregate_of(designated: &cpp_parser::CppDesignatedInitExpr) -> Option<St
     // **The class the declaration names**, which is the `StructDef` inside the specifiers — `static struct point`
     // spells its storage class beside the tag, so the *text* of the sequence is not the class name. A builtin type
     // writes no name expression at all, which is the `None` that keeps `int x = {…}` out of this rule.
-    let name = cpp_parser::typed_descendants::<cpp_parser::CppNameExpr>(specifiers.syntax())
+    let name = typed_descendants::<CppNameExpr>(specifiers.syntax())
         .last()?
         .get_name_text()?;
     (!name.is_empty()).then_some(name)

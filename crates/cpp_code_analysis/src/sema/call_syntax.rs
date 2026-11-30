@@ -14,6 +14,12 @@
 //! Nothing here decides anything: each function answers `None` for the shapes a reader cannot place (a macro's
 //! arguments, a list with no parameter), and every caller turns that into its own kind of silence.
 
+use cpp_parser::CppDeclarator;
+use cpp_parser::CppParamList;
+use cpp_parser::CppParser;
+use cpp_parser::ParserConfig;
+use cpp_parser::first_child_of_kind;
+use cpp_parser::token_at;
 use cpp_parser::{CppAstNode, CppSyntaxKind, CppSyntaxNode};
 
 use crate::FileView;
@@ -31,13 +37,13 @@ use crate::sema::scopes::parameters_of;
 /// before the field existed.
 pub(crate) fn parameter_names_from_text(parameter_list: &str) -> Option<Vec<Option<String>>> {
     let text = format!("void __hint{parameter_list};");
-    let tree = cpp_parser::CppParser::parse(&text, cpp_parser::ParserConfig::default());
+    let tree = CppParser::parse(&text, ParserConfig::default());
     let root = tree.get_red_root();
 
     let declarator = root
         .descendants()
-        .find(|node| cpp_parser::CppDeclarator::can_cast(node.kind().into()))?;
-    let list = cpp_parser::first_child_of_kind(&declarator, &[CppSyntaxKind::ParameterList])?;
+        .find(|node| CppDeclarator::can_cast(node.kind().into()))?;
+    let list = first_child_of_kind(&declarator, &[CppSyntaxKind::ParameterList])?;
 
     let names: Vec<Option<String>> = parameters_of(&list)
         .into_iter()
@@ -67,12 +73,12 @@ pub(crate) fn parameters_in_a_written_list(
     }
 
     let text = format!("void __hint{parameter_list};");
-    let tree = cpp_parser::CppParser::parse(&text, cpp_parser::ParserConfig::default());
+    let tree = CppParser::parse(&text, ParserConfig::default());
     let root = tree.get_red_root();
     let declarator = root
         .descendants()
-        .find(|node| cpp_parser::CppDeclarator::can_cast(node.kind().into()))?;
-    let list = cpp_parser::first_child_of_kind(&declarator, &[CppSyntaxKind::ParameterList])?;
+        .find(|node| CppDeclarator::can_cast(node.kind().into()))?;
+    let list = first_child_of_kind(&declarator, &[CppSyntaxKind::ParameterList])?;
     let list_start = usize::from(list.text_range().start());
 
     let parameters: Vec<(std::ops::Range<usize>, String)> = parameters_of(&list)
@@ -104,11 +110,11 @@ pub(crate) fn parameters_in_a_written_list(
 /// whose list says what the name's parameters are, and it is found the way the scope builder finds a declaration's
 /// name (`sema::scopes::declared_name`) — the same relationship, read from the other end.
 pub(crate) fn parameter_list_of(view: &FileView, offset: usize) -> Option<CppSyntaxNode> {
-    let token = cpp_parser::token_at(&view.root, offset)?;
+    let token = token_at(&view.root, offset)?;
 
     let declarator = token
         .parent_ancestors()
-        .find(|node| cpp_parser::CppDeclarator::can_cast(node.kind().into()))?;
+        .find(|node| CppDeclarator::can_cast(node.kind().into()))?;
 
     // **The innermost declarator that answers, then the ones around it.** A name inside a parenthesised declarator
     // (`void (foo) (int a);`) is in a declarator with no list of its own — the list is beside the declarator one
@@ -124,10 +130,10 @@ pub(crate) fn parameter_list_of(view: &FileView, offset: usize) -> Option<CppSyn
 /// declarator has no list of its own — `void (foo) (int a);` puts it beside the declarator one level up — so the walk
 /// rises until one answers, and it cannot borrow a *function's* list for a local variable: a local's declarator has no
 /// declarator ancestor above it (the body is a sibling of the declarator, not a parent).
-fn the_param_list_rising(declarator: &CppSyntaxNode) -> Option<cpp_parser::CppParamList> {
+fn the_param_list_rising(declarator: &CppSyntaxNode) -> Option<CppParamList> {
     let mut current = Some(declarator.clone());
     while let Some(node) = current {
-        let typed = cpp_parser::CppDeclarator::cast(node.clone())?;
+        let typed = CppDeclarator::cast(node.clone())?;
         // **The list first, then the guard**: `int *f(int a)` is a function returning a pointer, and its list is a
         // direct child of the declarator that carries the `*` — asking the pointer question first would refuse every
         // function whose return type ends in `*` or `&`.
@@ -143,7 +149,7 @@ fn the_param_list_rising(declarator: &CppSyntaxNode) -> Option<cpp_parser::CppPa
         }
         current = node
             .parent()
-            .filter(|parent| cpp_parser::CppDeclarator::can_cast(parent.kind().into()));
+            .filter(|parent| CppDeclarator::can_cast(parent.kind().into()));
     }
     None
 }

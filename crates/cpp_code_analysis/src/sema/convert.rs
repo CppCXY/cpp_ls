@@ -11,6 +11,7 @@
 
 use crate::Known;
 use crate::sema;
+use cpp_parser::features;
 
 /// **What it takes to use a value of one type where another is expected.**
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -79,7 +80,7 @@ pub fn strip_references(parameter: &str) -> &str {
 pub fn conversion(
     from: &sema::types::Type,
     written: &str,
-    family: Option<cpp_parser::features::Family>,
+    family: Option<features::Family>,
     answer_the_class_question: impl FnOnce(&str) -> Option<bool>,
 ) -> Conversion {
     let target = sema::types::parse_type_spelling(written);
@@ -106,7 +107,7 @@ pub fn conversion(
     //
     // A `void *` is exempt on the source side: C converts it to any object pointer (`int *p = malloc(n)`), and
     // refusing that would be a false positive on the commonest allocation in the language.
-    if family == Some(cpp_parser::features::Family::C)
+    if family == Some(features::Family::C)
         && let Some(record) = a_tagged_record(written)
         && !the_value_is_that_record(from, &record)
     {

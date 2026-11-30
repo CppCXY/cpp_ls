@@ -6,9 +6,15 @@
 //! * *Where did it come from?* — a token produced by an expansion has to be distinguishable from one
 //!   written in the file, or go-to-definition and diagnostics both point at the wrong place.
 
+use cpp_code_analysis::Expansion;
+use cpp_code_analysis::ExpansionNote;
+use cpp_code_analysis::macros;
+use cpp_code_analysis::token;
 use cpp_code_analysis::{
     ExpandedToken, MacroTable, Origin, Token, expand, expand_with_budget, preprocess::preprocess,
 };
+use cpp_parser::CppLexer;
+use cpp_parser::LexerConfig;
 use cpp_parser::{CppParser, CppTokenKind, ParserConfig};
 
 // ============================================================================
@@ -25,8 +31,7 @@ use cpp_parser::{CppParser, CppTokenKind, ParserConfig};
 /// the tokens in that range.
 fn lex(source: &str) -> Vec<Token> {
     let mut errors = Vec::new();
-    let mut lexer =
-        cpp_parser::CppLexer::new(source, cpp_parser::LexerConfig::default(), &mut errors);
+    let mut lexer = CppLexer::new(source, LexerConfig::default(), &mut errors);
 
     lexer
         .tokenize()
@@ -49,7 +54,7 @@ fn lex(source: &str) -> Vec<Token> {
 fn tokens_of(source: &str) -> Vec<Token> {
     lex(source)
         .into_iter()
-        .filter(|token| !cpp_code_analysis::token::is_trivia(token.kind))
+        .filter(|token| !token::is_trivia(token.kind))
         .collect()
 }
 
@@ -60,7 +65,7 @@ fn table(defines: &str) -> MacroTable {
 }
 
 /// Expand a use site against a set of definitions.
-fn expand_use(defines: &str, use_site: &str) -> cpp_code_analysis::Expansion {
+fn expand_use(defines: &str, use_site: &str) -> Expansion {
     let macros = table(defines);
 
     // Lexed, not filtered: the expander has to read through the layout between a name and its `(`.
@@ -71,11 +76,11 @@ fn expand_use(defines: &str, use_site: &str) -> cpp_code_analysis::Expansion {
 ///
 /// Whitespace is skipped because it is not what these tests are about: whether a separator survives is
 /// asserted separately, by [`joined_reparses`](joined_reparses) and the origin tests.
-fn text(expansion: &cpp_code_analysis::Expansion) -> Vec<String> {
+fn text(expansion: &Expansion) -> Vec<String> {
     expansion
         .tokens
         .iter()
-        .filter(|token| !cpp_code_analysis::token::is_trivia(token.kind()))
+        .filter(|token| !token::is_trivia(token.kind()))
         .map(|token| token.text().to_string())
         .collect()
 }
@@ -85,14 +90,14 @@ fn text(expansion: &cpp_code_analysis::Expansion) -> Vec<String> {
 /// `joined` **renders** the stream, separators included, rather than concatenating the spellings: the
 /// separators are what make the output re-lexable, they encode the layout the argument had, and dropping
 /// them here would hide the very bug they exist to prevent.
-fn joined(expansion: &cpp_code_analysis::Expansion) -> String {
+fn joined(expansion: &Expansion) -> String {
     rendered(expansion)
 }
 
 /// The whole output as source, separators included.
 ///
 /// The property that matters for a consumer: an expansion is a token stream something else has to read.
-fn rendered(expansion: &cpp_code_analysis::Expansion) -> String {
+fn rendered(expansion: &Expansion) -> String {
     let mut out = String::new();
     for token in &expansion.tokens {
         if token.space_before && !out.is_empty() {
@@ -230,7 +235,7 @@ fn a_function_like_macro_without_arguments_is_not_expanded() {
     assert_eq!(joined(&expansion), "F + 1");
     assert!(matches!(
         expansion.diagnostics.first().map(|it| &it.note),
-        Some(cpp_code_analysis::ExpansionNote::NoArgumentList { .. })
+        Some(ExpansionNote::NoArgumentList { .. })
     ));
 }
 
@@ -243,7 +248,7 @@ fn an_unterminated_argument_list_is_not_expanded() {
     assert_eq!(joined(&expansion), "F(1, 2");
     assert!(matches!(
         expansion.diagnostics.first().map(|it| &it.note),
-        Some(cpp_code_analysis::ExpansionNote::UnterminatedArgumentList { .. })
+        Some(ExpansionNote::UnterminatedArgumentList { .. })
     ));
 }
 
@@ -277,7 +282,7 @@ fn the_wrong_number_of_arguments_is_not_expanded() {
     assert_eq!(joined(&expansion), "MAX(1)");
     assert!(matches!(
         expansion.diagnostics.first().map(|it| &it.note),
-        Some(cpp_code_analysis::ExpansionNote::WrongArgumentCount {
+        Some(ExpansionNote::WrongArgumentCount {
             expected: 2,
             found: 1,
             ..
@@ -429,7 +434,7 @@ fn a_token_from_a_macro_body_is_marked_as_expanded() {
     let kinds: Vec<(String, bool)> = expansion
         .tokens
         .iter()
-        .filter(|token| !cpp_code_analysis::token::is_trivia(token.kind()))
+        .filter(|token| !token::is_trivia(token.kind()))
         .map(|token| (token.text().to_string(), token.is_expanded()))
         .collect();
 
@@ -462,7 +467,7 @@ fn navigation_reaches_the_macro_and_a_diagnostic_reaches_the_call_site() {
     // Navigation lands on the name, in the `#define`, and the name is exactly `VERSION` — and it says which file
     // that is, because a definition can come from another one.
     let (name_file, name_range) = expanded.navigation_at().expect("a definition in a file");
-    assert_eq!(name_file, cpp_code_analysis::macros::MacroFile::Here);
+    assert_eq!(name_file, macros::MacroFile::Here);
     assert_eq!(
         &defines[name_range.start_offset..name_range.end_offset()],
         "VERSION"
@@ -494,7 +499,7 @@ fn navigation_finds_the_name_however_the_head_is_spelled() {
         let (file, range) = expansion.tokens[0]
             .navigation_at()
             .expect("a definition in a file");
-        assert_eq!(file, cpp_code_analysis::macros::MacroFile::Here);
+        assert_eq!(file, macros::MacroFile::Here);
 
         assert_eq!(
             &defines[range.start_offset..range.end_offset()],
@@ -574,7 +579,7 @@ fn a_self_referential_macro_terminates() {
     assert_eq!(joined(&expansion), "A");
     assert!(matches!(
         expansion.diagnostics.first().map(|it| &it.note),
-        Some(cpp_code_analysis::ExpansionNote::Recursive { .. })
+        Some(ExpansionNote::Recursive { .. })
     ));
 }
 
@@ -586,7 +591,7 @@ fn mutually_recursive_macros_terminate() {
         expansion
             .diagnostics
             .iter()
-            .any(|it| matches!(it.note, cpp_code_analysis::ExpansionNote::Recursive { .. })),
+            .any(|it| matches!(it.note, ExpansionNote::Recursive { .. })),
         "{:?}",
         expansion.diagnostics
     );

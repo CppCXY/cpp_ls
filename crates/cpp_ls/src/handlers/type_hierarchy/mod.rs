@@ -30,6 +30,9 @@
 //! server to remember what it was about. What is remembered is the **class's file and its written name**, in the same
 //! `{file, name}` shape call hierarchy uses — enough to re-ask the index without a second query at any cursor.
 
+use cpp_code_analysis::DeclFact;
+use cpp_code_analysis::FileView;
+use cpp_code_analysis::file;
 use cpp_code_analysis::{DeclKind, FileProvider, Known, Session};
 use lsp_types::{
     ClientCapabilities, Range, ServerCapabilities, SymbolKind, TypeHierarchyItem,
@@ -98,8 +101,8 @@ pub async fn on_subtypes(
 /// "what does this name declare", and a second reading of the identifier could disagree with it.
 pub fn item_at<F: FileProvider + Clone>(
     session: &Session<F>,
-    view: &cpp_code_analysis::FileView,
-    offset: cpp_code_analysis::file::coordinates::ReadingOffset,
+    view: &FileView,
+    offset: file::coordinates::ReadingOffset,
 ) -> Option<TypeHierarchyItem> {
     let Known::Yes(defined) = session.definitions(view, offset) else {
         return None;
@@ -171,7 +174,7 @@ pub fn subtypes_of<F: FileProvider + Clone>(
 fn item_of_a_class<F: FileProvider + Clone>(
     session: &Session<F>,
     file: &std::path::Path,
-    fact: &cpp_code_analysis::DeclFact,
+    fact: &DeclFact,
 ) -> Option<TypeHierarchyItem> {
     let uri: Uri = path_to_uri(file)?;
     let held = session.files().held(file)?;
@@ -221,6 +224,7 @@ impl RegisterCapabilities for TypeHierarchyCapabilities {
 
 #[cfg(test)]
 mod tests {
+    use cpp_code_analysis::file;
     use cpp_code_analysis::{
         CompilerConfig, MemoryFiles, OpenDocuments, SessionFiles, WatchFilter,
     };
@@ -275,7 +279,7 @@ mod tests {
             .expect("a view");
         let at = DERIVED.find("Derived :").expect("the fixture names it");
         let reading = view
-            .reading_offset_of(cpp_code_analysis::file::coordinates::FileOffset::new(at))
+            .reading_offset_of(file::coordinates::FileOffset::new(at))
             .expect("the name is in the rendering");
         let item = item_at(&session, &view, reading).expect("the cursor is on a class");
         assert_eq!(item.name, "Derived");
@@ -287,7 +291,7 @@ mod tests {
             .expect("a view");
         let at = BASE.find("virtual").expect("the fixture writes it");
         let reading = base
-            .reading_offset_of(cpp_code_analysis::file::coordinates::FileOffset::new(at))
+            .reading_offset_of(file::coordinates::FileOffset::new(at))
             .expect("the keyword is in the rendering");
         assert!(
             item_at(&session, &base, reading).is_none(),

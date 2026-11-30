@@ -10,6 +10,7 @@ use crate::ImportTarget;
 use crate::ModuleInfo;
 use crate::cache;
 use crate::sema;
+use cpp_parser::CppTokenKind;
 
 impl<F: FileProvider + Clone> Session<F> {
     /// **What to report about one file, said in the file's own coordinates** — the answer the diagnostics channel
@@ -375,17 +376,9 @@ impl<F: FileProvider + Clone> Session<F> {
             .root
             .descendants_with_tokens()
             .filter_map(|element| element.into_token())
-            .map(|token| cpp_parser::CppTokenKind::from(token.kind()))
-            .find(|kind| {
-                !matches!(
-                    kind,
-                    cpp_parser::CppTokenKind::Whitespace | cpp_parser::CppTokenKind::Newline
-                )
-            })?;
-        if !matches!(
-            first,
-            cpp_parser::CppTokenKind::LeftBrace | cpp_parser::CppTokenKind::RightBrace
-        ) {
+            .map(|token| CppTokenKind::from(token.kind()))
+            .find(|kind| !matches!(kind, CppTokenKind::Whitespace | CppTokenKind::Newline))?;
+        if !matches!(first, CppTokenKind::LeftBrace | CppTokenKind::RightBrace) {
             return None;
         }
 

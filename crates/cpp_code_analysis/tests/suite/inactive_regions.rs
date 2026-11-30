@@ -8,6 +8,7 @@
 //! **Each test gets its own root**, because a session's cache lives in `<root>/.cppls` and a shared root would hand the
 //! test a rendering from a previous run — which is exactly the difference the first test is about.
 
+use cpp_parser::SourceRange;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -249,7 +250,7 @@ int guessed_dead;
     let guessed_dead = source
         .find("int guessed_dead;")
         .expect("the guessed branch");
-    let covered = |spans: &[cpp_parser::SourceRange], at: usize| {
+    let covered = |spans: &[SourceRange], at: usize| {
         spans
             .iter()
             .any(|span| span.start_offset <= at && at < span.end_offset())

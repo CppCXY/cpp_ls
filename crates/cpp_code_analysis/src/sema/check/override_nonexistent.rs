@@ -28,10 +28,12 @@
 //! type. A comparison that normalised them would still be wrong about typedefs and templates, so the rule stays with
 //! the half it can prove: a name no base declares at all.
 
+use super::qualified_class_and_bases;
 use super::{Check, CheckContext, DiagnosticCode};
 use crate::DeclKind;
 use crate::DeclModifiers;
 use crate::Known;
+use cpp_parser::SourceRange;
 
 /// **`override-nonexistent`** — see the module documentation.
 pub struct OverrideNonexistent;
@@ -46,11 +48,11 @@ impl Check for OverrideNonexistent {
             .declarations
             .iter()
             .filter(|fact| fact.kind == DeclKind::Type)
-            .map(super::qualified_class_and_bases)
+            .map(qualified_class_and_bases)
             .collect();
 
         // **The overriding members of this file**, with the class they belong to.
-        let overriders: Vec<(String, Option<String>, String, cpp_parser::SourceRange)> = context
+        let overriders: Vec<(String, Option<String>, String, SourceRange)> = context
             .summary
             .declarations
             .iter()

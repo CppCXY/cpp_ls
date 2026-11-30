@@ -33,12 +33,21 @@
 //! could be formed. Erring that way is the direction to err in: a default that cannot be used is the compiler's
 //! complaint, and this layer's job is to be quiet when it is not sure.
 
+use super::callee_name_of;
+use super::function_definitions;
+use super::member_access_above;
+use super::name_declared_by;
 use crate::BindingKind;
 use crate::DeclKind;
 use crate::Known;
 use crate::file;
 use crate::sema;
 use cpp_parser::CppAstNode;
+use cpp_parser::CppCallExpr;
+use cpp_parser::CppDeclaration;
+use cpp_parser::CppParamList;
+use cpp_parser::CppTokenKind;
+use cpp_parser::source_range;
 
 use super::{Check, CheckContext, DiagnosticCode};
 
@@ -75,21 +84,21 @@ impl Check for ArgumentCount {
         //
         // — there is **no `ArgumentList` node** for a simple call, so `children().find(kind == ArgumentList)` never
         // matched and this check reported nothing at all, in any file, for as long as it has existed.
-        for call in context.own::<cpp_parser::CppCallExpr>().collect::<Vec<_>>() {
+        for call in context.own::<CppCallExpr>().collect::<Vec<_>>() {
             let Some(callee) = call.get_callee() else {
                 continue;
             };
             // **A member call is not a free function of that name.** Resolving the member needs the
             // object's type, which is a different question with its own false positives; until that
             // answer is trusted here, staying silent is the direction this module documents.
-            if let Some(access) = super::member_access_above(callee.syntax()) {
+            if let Some(access) = member_access_above(callee.syntax()) {
                 judge_a_member_call(context, &call, &access);
                 continue;
             }
 
             // The **last name written** is what a declaration can be found by: `scale` in `scale(1)`, `scale` in
             // `w.scale(1)`, and the last of them in `ns::scale(1)`.
-            let Some(name) = super::callee_name_of(&callee) else {
+            let Some(name) = callee_name_of(&callee) else {
                 continue;
             };
             // **A name that is also a type is a constructor call.** Measured on EmmyLuaCodeStyle: `NameStyleRule(
@@ -199,14 +208,14 @@ impl Check for ArgumentCount {
             if !declared.variadic && passed > declared.written {
                 context.add(
                     DiagnosticCode::ArgumentCount,
-                    cpp_parser::source_range(call.get_range()),
+                    source_range(call.get_range()),
                     name.clone(),
                     at_most(&name, declared.written),
                 );
             } else if passed < declared.required {
                 context.add(
                     DiagnosticCode::ArgumentCount,
-                    cpp_parser::source_range(call.get_range()),
+                    source_range(call.get_range()),
                     name.clone(),
                     at_least(&name, declared.required),
                 );
@@ -230,14 +239,14 @@ fn callees_in_this_file(
     // filter on `FunctionDef` found nothing and a `children()` lookup for the parameter list found nothing either.
     // This check had therefore never judged a function of the file it was checking — the same defect shape as the
     // three before it, and the reason `super::function_definitions` exists.
-    for node in super::function_definitions(context) {
-        let Some(parameters) = cpp_parser::CppDeclaration::cast(node.clone())
-            .and_then(|declaration| declaration.descendants::<cpp_parser::CppParamList>().next())
+    for node in function_definitions(context) {
+        let Some(parameters) = CppDeclaration::cast(node.clone())
+            .and_then(|declaration| declaration.descendants::<CppParamList>().next())
             .map(|parameters| parameters.syntax().clone())
         else {
             continue;
         };
-        let Some(name) = super::name_declared_by(&node) else {
+        let Some(name) = name_declared_by(&node) else {
             continue;
         };
 
@@ -250,20 +259,20 @@ fn callees_in_this_file(
             // token, and a default value that happens to hold an `=` — `int n = a == b` — is a string of tokens
             // rather than a substring to search. Counting text is how this layer produced its one false positive,
             // and the fix everywhere has been the same.
-            let kinds: Vec<cpp_parser::CppTokenKind> = parameter
+            let kinds: Vec<CppTokenKind> = parameter
                 .descendants_with_tokens()
                 .filter_map(|element| element.into_token())
                 .map(|token| token.kind().into())
                 .collect();
 
-            if kinds.contains(&cpp_parser::CppTokenKind::Ellipsis) {
+            if kinds.contains(&CppTokenKind::Ellipsis) {
                 variadic = true;
                 continue;
             }
             written += 1;
             // **A default is the `=` the declaration writes** — see the module documentation for why nothing more
             // is asked of it.
-            if !kinds.contains(&cpp_parser::CppTokenKind::Assign) {
+            if !kinds.contains(&CppTokenKind::Assign) {
                 required += 1;
             }
             // **The parameter's own text.** `spelling_of` is for the declarator and expression nodes a declaration's
@@ -284,10 +293,7 @@ fn callees_in_this_file(
             || parameters
                 .descendants_with_tokens()
                 .filter_map(|element| element.into_token())
-                .any(|token| {
-                    cpp_parser::CppTokenKind::from(token.kind())
-                        == cpp_parser::CppTokenKind::Ellipsis
-                });
+                .any(|token| CppTokenKind::from(token.kind()) == CppTokenKind::Ellipsis);
 
         // **`(void)` is C's spelling of *no parameters*, and it is not one parameter of type `void`.** Counting it as
         // one made every `int f(void);` in a C project a function that needs an argument: measured on a nine-file C
@@ -536,7 +542,7 @@ fn names_a_type(context: &CheckContext<'_>, name: &str) -> bool {
 /// same rule the free-function path uses.
 fn judge_a_member_call(
     context: &mut CheckContext<'_>,
-    call: &cpp_parser::CppCallExpr,
+    call: &CppCallExpr,
     access: &sema::resolve::MemberAccess,
 ) {
     let Known::Yes((a_type, _)) = context.type_of(&access.object) else {
@@ -606,7 +612,7 @@ fn judge_a_member_call(
     let name = access.member.clone();
     context.add(
         DiagnosticCode::ArgumentCount,
-        cpp_parser::source_range(call.get_range()),
+        source_range(call.get_range()),
         name.clone(),
         if passed > declared.written {
             at_most(&name, declared.written)
