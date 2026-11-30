@@ -688,20 +688,37 @@ pub fn parameters_in(parameter_list: &str) -> (Vec<String>, bool) {
         parameters.push(a_type_without_its_name(parameter));
     };
 
-    for character in inner.chars() {
-        match character {
-            '<' | '(' | '[' => depth += 1,
-            '>' | ')' | ']' => depth -= 1,
-            ',' if depth == 0 => {
-                take(&current, &mut parameters, &mut variadic);
-                current.clear();
-                continue;
-            }
-            _ => {}
-        }
-        current.push(character);
+    // **The list is split by the parser when it can be**, so a comparison in a default argument (`bool ok = 1 < 2`)
+    // and a function-pointer parameter are one parameter each. The old walk is kept as the fallback for a spelling
+    // the synthetic declaration cannot parse. A C-style `...` is a token rather than a `CppParam`, so the whole-list
+    // guard below still supplies it.
+    let parsed = sema::call_syntax::parameters_in_a_written_list(parameter_list);
+    if parsed.is_some() {
+        variadic |= parameter_list.contains("...");
     }
-    take(&current, &mut parameters, &mut variadic);
+    match parsed {
+        Some(parts) => {
+            for (_, parameter) in parts {
+                take(&parameter, &mut parameters, &mut variadic);
+            }
+        }
+        None => {
+            for character in inner.chars() {
+                match character {
+                    '<' | '(' | '[' => depth += 1,
+                    '>' | ')' | ']' => depth -= 1,
+                    ',' if depth == 0 => {
+                        take(&current, &mut parameters, &mut variadic);
+                        current.clear();
+                        continue;
+                    }
+                    _ => {}
+                }
+                current.push(character);
+            }
+            take(&current, &mut parameters, &mut variadic);
+        }
+    }
 
     (parameters, variadic)
 }
@@ -775,6 +792,15 @@ fn a_template_argument_pack_inside_a_parameter_is_not_the_parameter_pack() {
     assert_eq!(
         parameters_in("(int a, double b)"),
         (vec!["int".to_string(), "double".to_string()], false)
+    );
+    // **A comparison in a default argument is not a template bracket.** The old depth walk never closed it and
+    // merged the parameters after it; the parser keeps the list.
+    assert_eq!(
+        parameters_in("(int first, bool ok = 1 < 2, int last)"),
+        (
+            vec!["int".to_string(), "bool".to_string(), "int".to_string()],
+            false
+        )
     );
     // **The parameter's name is not part of its type, even with no space in front of it.** `const char *format` is
     // how most C writes a parameter: the whitespace split leaves `*format` as the last token, which is not an

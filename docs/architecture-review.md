@@ -373,6 +373,8 @@ Acceptance:
   that the parser keeps as a token rather than a parameter.
 - `missing_include::types_this_declaration_uses` uses it for parameter types, falling back to the old comma split only
   when the spelling cannot be parsed.
+- `overload::parameters_in` uses it for ranking spellings, keeping the old walk as the fallback for a declaration the
+  synthetic parse cannot read.
 - Fixtures cover a comparison in a default argument, a template with a comma, a function-pointer parameter, and a
   C-style ellipsis.
 
