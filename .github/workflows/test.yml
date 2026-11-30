@@ -50,6 +50,20 @@ jobs:
     - name: Run Clippy
       run: cargo clippy --workspace --all-targets --all-features -- -D warnings
 
+  # **The project's own rules.** rustc's `unused_qualifications` covers the short-path rule when
+  # the shorter name already resolves; it cannot see a `crate::` path whose first segment was
+  # never imported, which is the case that accumulates. See `lint/README.md`.
+  project-lints:
+    name: Project Lints
+    runs-on: ubuntu-latest
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+    - name: crate paths
+      run: python lint/crate_paths.py check
+    - name: the rules' own tests
+      run: python lint/test_crate_paths.py
+
   test:
     runs-on: ubuntu-latest
     steps:
