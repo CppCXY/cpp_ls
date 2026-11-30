@@ -221,18 +221,19 @@ thin LSP front ends for the same server binary; any other LSP client can also la
   and wires completion, hover, diagnostics, formatting and the other editor features; no separate server
   configuration is required.
 
-- **Neovim** — use the [`cpp_ls` configuration](https://github.com/CppCXY/nvim-lspconfig/blob/master/lsp/cpp_ls.lua)
-  from nvim-lspconfig. With nvim-lspconfig on `runtimepath` and `cpp_ls` on `PATH`:
+- **Neovim** — nvim-lspconfig does not include a `cpp_ls` config yet, so install it manually: copy the
+  [reference `cpp_ls.lua`](https://github.com/CppCXY/nvim-lspconfig/blob/master/lsp/cpp_ls.lua) into your
+  Neovim `lsp/` directory (on Neovim 0.11+, for example `~/.config/nvim/lsp/cpp_ls.lua`, or
+  `~/AppData/Local/nvim/lsp/cpp_ls.lua` on Windows), make sure `cpp_ls` is on `PATH`, then enable it:
 
   ```lua
   vim.lsp.enable('cpp_ls')
   ```
 
-  The configuration registers the `c`, `cpp` and `cuda` filetypes, the project root markers, source/header
-  switching, and inactive-region dimming.
+  The copied configuration registers the `c`, `cpp` and `cuda` filetypes, the project root markers,
+  source/header switching, and inactive-region dimming.
 
-- **Zed** — install the [`Zed-Cppls`](https://github.com/CppCXY/Zed-Cppls) extension (search for `cpp_ls` in
-  `zed: extensions`) and make sure `cpp_ls` is on `PATH`.
+- **Zed** — install the [`Zed-Cppls`](https://github.com/CppCXY/Zed-Cppls)
 
 A project needs no configuration. When it wants some, a `.cppls.toml` in the workspace root names the language
 standard, include paths, defines, per-path rules and diagnostic switches. A **compilation database** supplies exact
