@@ -3277,8 +3277,17 @@ impl ProjectIndex {
             })
             .collect();
 
+        // **A `using std::cout;` is a synonym, not a second meaning of the name.** Module interfaces re-export
+        // their contents with such declarations; `std::cout` then had the real `Variable` from `<iostream>` and an
+        // `Other` fact from the interface, and `std::endl` had `Other` plus `Function`. `kind_of` called each
+        // `Ambiguous`, so the semantic token was omitted while the hover resolved. Prefer the real declarations when
+        // any exist, exactly as the definition query does.
+        let has_a_real_declaration = certain
+            .iter()
+            .any(|found| found.fact.kind != DeclKind::Other);
         let mut kinds: Vec<IndexedKind> = certain
             .into_iter()
+            .filter(|found| !has_a_real_declaration || found.fact.kind != DeclKind::Other)
             .map(|found| IndexedKind::of(&found.fact))
             .collect();
         kinds.sort_unstable();
