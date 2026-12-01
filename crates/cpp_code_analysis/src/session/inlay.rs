@@ -370,6 +370,37 @@ fn is_a_type_spelling(label: &str) -> bool {
     !label.is_empty() && label != "auto" && !label.contains("auto")
 }
 
+/// **Is this call a member call on a standard-library class?** A cheap shape test before the expensive member-list
+/// walk: `std::vector<int>::insert` and its neighbours live in toolchain headers whose base chain is enormous, and a
+/// parameter hint is not worth parsing it on every request. A project class's member call is still resolved.
+fn a_standard_library_member_call(
+    index: &ProjectIndex,
+    view: &FileView,
+    call: &CppSyntaxNode,
+) -> bool {
+    let Some(callee) = call.children().next() else {
+        return false;
+    };
+    let Some(access) = sema::resolve::member_access_of(&callee) else {
+        return false;
+    };
+    let Known::Yes((type_of, _)) = index::project::type_of_expression(
+        index,
+        &mut |_: &Path| None,
+        &view.scopes,
+        &view.root,
+        &view.path,
+        &access.object,
+        0,
+    ) else {
+        return false;
+    };
+    let Some(class) = type_of.class_name() else {
+        return false;
+    };
+    class.starts_with("std::") || class.starts_with("__gnu_cxx::")
+}
+
 /// **The parameter names for the calls in `range`** — what an editor draws as inlay hints.
 ///
 /// `range` is the visible range a client asked about, in the file's own coordinates. Hints are placed at the
@@ -447,36 +478,45 @@ where
             callable_object_parameter_names(index, view, &call, arguments.len())
                 .or_else(|| a_lambdas_parameter_names(view, &call, arguments.len()))
         };
-        let names =
-            constructor_parameter_names(index, view, &call, arguments.len()).or_else(|| {
-                let Known::Yes(callee) = callee_of_a_call(
-                    &types,
-                    &shapes,
-                    index,
-                    &mut |_: &Path| None,
-                    &view.scopes,
-                    &view.root,
-                    &view.path,
-                    &call,
-                ) else {
-                    // No declaration, or none this layer can place: the parameter list is unknown, and a hint naming the
-                    // wrong parameter is a wrong answer printed into the code.
-                    return a_variables_call();
-                };
+        let constructed = constructor_parameter_names(index, view, &call, arguments.len());
+        let names = constructed.or_else(|| {
+            // **A member of a standard-library class is not resolved for a parameter hint.** `std::vector<int>::
+            // insert` made one inlay request on `test_cpp`'s `containers.cpp` sit for tens of seconds: the member
+            // list of an instantiated container walks its own template bases, and a hint is not worth that. A
+            // project class (`w.size_of(2)`) still resolves; the check is about where the object's class comes from,
+            // not about member calls in general.
+            if a_standard_library_member_call(index, view, &call) {
+                return None;
+            }
+            let Known::Yes(callee) = callee_of_a_call(
+                &types,
+                &shapes,
+                index,
+                &mut |_: &Path| None,
+                &view.scopes,
+                &view.root,
+                &view.path,
+                &call,
+            ) else {
+                // No declaration, or none this layer can place: the parameter list is unknown, and a hint naming the
+                // wrong parameter is a wrong answer printed into the code.
+                return a_variables_call();
+            };
 
-                let names = parameter_names_for(view, &callee, &mut declaring, &mut view_of)
-                    .or_else(|| {
-                        // **A declaration whose file has no rendering still has names.** The list is in its
-                        // *fact*, which the index keeps as text — so the reading is made from the text
-                        // instead of from the tree.
-                        callee
-                            .parameters
-                            .as_deref()
-                            .and_then(parameter_names_from_text)
-                    });
+            let names =
+                parameter_names_for(view, &callee, &mut declaring, &mut view_of).or_else(|| {
+                    // **A declaration whose file has no rendering still has names.** The list is in its
+                    // *fact*, which the index keeps as text — so the reading is made from the text
+                    // instead of from the tree.
+                    callee
+                        .parameters
+                        .as_deref()
+                        .and_then(parameter_names_from_text)
+                });
 
-                names.or_else(a_variables_call)
-            });
+            let variables = a_variables_call();
+            names.or(variables)
+        });
         let Some(names) = names else {
             continue;
         };
