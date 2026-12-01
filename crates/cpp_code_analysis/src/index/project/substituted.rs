@@ -116,7 +116,7 @@ pub(crate) fn the_alias_behind(
         return None;
     }
 
-    let target = found.fact.type_of.as_deref()?;
+    let target = index.type_spelling_of(&found.fact)?;
     let arguments = sema::builtins::split_arguments(inside);
     let substituted =
         sema::types::substituted_spelling(target, found.fact.parameters(), &arguments);
@@ -517,11 +517,11 @@ pub(crate) fn an_element_type_through_the_members(
             .iter()
             .filter(|member| member.fact.name == name)
             .map(|member| &member.fact)
-            .find(|fact| fact.type_of.is_some())
+            .find(|fact| index.type_spelling_of(fact).is_some())
         else {
             continue;
         };
-        let Some(written) = fact.type_of.as_deref() else {
+        let Some(written) = index.type_spelling_of(fact) else {
             continue;
         };
         let substituted = sema::types::substituted_spelling(written, parameters, arguments);
@@ -540,7 +540,7 @@ pub(crate) fn an_element_type_through_the_members(
         if member.fact.kind != DeclKind::Type {
             continue;
         }
-        let Some(target) = member.fact.type_of.as_deref() else {
+        let Some(target) = index.type_spelling_of(&member.fact) else {
             continue;
         };
         if base_type_name(target) == base_type_name(class) {

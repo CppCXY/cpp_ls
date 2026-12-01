@@ -259,7 +259,7 @@ pub(crate) fn a_spelling_through_the_aliases_in(
         let Some((declared_in, fact)) = found else {
             return written.to_string();
         };
-        let Some(target) = fact.type_of.as_deref() else {
+        let Some(target) = index.type_spelling_of(&fact) else {
             return written.to_string();
         };
         // **The substitution is everything in scope**, which is what makes a name three classes back meaningful:
@@ -938,7 +938,7 @@ pub(crate) fn the_element_type_of(
         else {
             continue;
         };
-        let Some(written) = fact.type_of.as_deref() else {
+        let Some(written) = index.type_spelling_of(fact) else {
             continue;
         };
         let substituted = sema::types::substituted_spelling(written, &parameters, arguments);

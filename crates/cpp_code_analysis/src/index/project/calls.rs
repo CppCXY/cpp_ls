@@ -1806,7 +1806,7 @@ pub(crate) fn a_members_answer_as_a_type(
     ) else {
         return substituted;
     };
-    let Some(target) = fact.type_of.as_deref() else {
+    let Some(target) = index.type_spelling_of(&fact) else {
         return substituted;
     };
     let target =
@@ -1900,7 +1900,7 @@ fn a_reference_resolved_through_its_value_type(
     ) else {
         return None;
     };
-    let written = fact.type_of.as_deref()?;
+    let written = index.type_spelling_of(&fact)?;
     let value_type =
         sema::types::substituted_spelling_with_defaults(written, parameters, defaults, arguments);
     if value_type.trim().is_empty() || value_type.contains("::value_type") {
