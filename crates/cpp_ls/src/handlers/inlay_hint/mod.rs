@@ -95,10 +95,35 @@ pub async fn on_inlay_hint(
         // — which is what the report said, in those words. What makes the incomplete answer repairable is the
         // refresh the pump sends when the queue drains, not a refusal here.
         let visible = visible_range(&view, requested)?;
+        // **The project's hint switches are read once per request.** A category that is off costs no query at all;
+        // the type walk is skipped when every type category is off, and each answer is filtered before placement.
+        let inlay = session.project_config().config.inlay.clone();
+        if !inlay.enabled() {
+            return Some(Vec::new());
+        }
+        let max_length = inlay.max_length();
+
         // **The two heaviest calls in a request, timed apart.** A report of "inlay hints are slow" cannot say which
         // of them went to the index; this line does, and the view's own parse above is the third number.
-        let hints = session.inlay_hints(&view, visible);
-        let types = session.type_hints(&view, visible);
+        let mut hints = if inlay.parameter_names() {
+            session.inlay_hints(&view, visible)
+        } else {
+            Vec::new()
+        };
+        let mut types = if inlay.types() || inlay.template_arguments() || inlay.enum_values() {
+            session.type_hints(&view, visible)
+        } else {
+            Vec::new()
+        };
+        hints.retain_mut(|hint| clip_label(&mut hint.name, max_length));
+        types.retain_mut(|hint| {
+            let wanted = match hint.kind {
+                cpp_code_analysis::TypeHintKind::TemplateArgument => inlay.template_arguments(),
+                cpp_code_analysis::TypeHintKind::EnumValue => inlay.enum_values(),
+                _ => inlay.types(),
+            };
+            wanted && clip_label(&mut hint.label, max_length)
+        });
 
         Some(
             hints
@@ -113,6 +138,17 @@ pub async fn on_inlay_hint(
         )
     })
     .await
+}
+
+/// **Shorten a rendered label without splitting a character.** `max_length` is the project's preference; zero means
+/// no limit. The ellipsis is part of the limit, so a label of `n` bytes becomes at most `n` characters.
+fn clip_label(label: &mut String, max_length: usize) -> bool {
+    if max_length == 0 || label.chars().count() <= max_length {
+        return true;
+    }
+    let keep = max_length.saturating_sub(1);
+    *label = label.chars().take(keep).collect::<String>() + "…";
+    true
 }
 
 /// The client's visible range, as offsets in this file.
@@ -167,6 +203,9 @@ pub fn type_hint_of(file: &VfsFile, hint: cpp_code_analysis::TypeHint) -> Option
         | cpp_code_analysis::TypeHintKind::StructuredBinding
         | cpp_code_analysis::TypeHintKind::LambdaParameter => format!(": {}", hint.label),
         cpp_code_analysis::TypeHintKind::DeducedReturn => format!(" -> {}", hint.label),
+        cpp_code_analysis::TypeHintKind::TemplateArgument => format!("<{}>", hint.label),
+        // The label already carries `= 0`; one space is what separates it from the enumerator's name.
+        cpp_code_analysis::TypeHintKind::EnumValue => format!(" {}", hint.label),
     };
     Some(InlayHint {
         position,
@@ -270,6 +309,67 @@ mod tests {
             .is_none(),
             "a position past the end of the file produces no hint"
         );
+    }
+
+    /// **The new categories are drawn as code, not as sentences.** A template-argument hint is written inside the
+    /// call's `<…>`; an enumerator's value is written where an initializer would be.
+    #[test]
+    fn template_and_enum_hints_are_written_where_the_code_would_write_them() {
+        use super::type_hint_of;
+        use cpp_code_analysis::{TypeHint, TypeHintKind};
+
+        let text = "make_pair(1, 2.0); enum E { A };
+";
+        let (session, path) = a_held_file(text);
+        let file = session.files().held(&path).expect("the file is held");
+
+        let template = type_hint_of(
+            file,
+            TypeHint {
+                offset: text.find('(').expect("the fixture"),
+                label: "T = int, U = double".to_string(),
+                kind: TypeHintKind::TemplateArgument,
+            },
+        )
+        .expect("the offset is in the file");
+        match &template.label {
+            lsp_types::InlayHintLabel::String(label) => {
+                assert_eq!(label, "<T = int, U = double>")
+            }
+            other => panic!("a plain label was expected, not label parts: {other:?}"),
+        }
+
+        let value = type_hint_of(
+            file,
+            TypeHint {
+                offset: text.find(';').expect("the fixture"),
+                label: "= 0".to_string(),
+                kind: TypeHintKind::EnumValue,
+            },
+        )
+        .expect("the offset is in the file");
+        match &value.label {
+            lsp_types::InlayHintLabel::String(label) => assert_eq!(label, " = 0"),
+            other => panic!("a plain label was expected, not label parts: {other:?}"),
+        }
+    }
+
+    /// A label longer than the project's limit is shortened at a character boundary; zero means no limit.
+    #[test]
+    fn a_long_label_is_shortened_without_splitting_a_character() {
+        use super::clip_label;
+
+        let mut label = "const std::vector<std::string>&".to_string();
+        assert!(clip_label(&mut label, 0));
+        assert_eq!(label, "const std::vector<std::string>&");
+
+        assert!(clip_label(&mut label, 12));
+        assert_eq!(label, "const std::…");
+        assert_eq!(label.chars().count(), 12);
+
+        let mut short = "int".to_string();
+        assert!(clip_label(&mut short, 8));
+        assert_eq!(short, "int");
     }
 
     /// The label is the name and a colon, the kind is `Parameter`, and the padding is on the side the argument is

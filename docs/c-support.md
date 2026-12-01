@@ -82,7 +82,7 @@ server knows; the detector around it still requires a parenthesised width follow
 | `textDocument/selectionRange` | the chain of syntax nodes around the cursor |
 | `textDocument/foldingRange` | brace blocks, comments, `#region`, runs of `#include` |
 | `textDocument/documentLink` | the path of an `#include`, as a link to the file |
-| `textDocument/inlayHint` | parameter names at call sites |
+| `textDocument/inlayHint` | parameter names; `auto`/range-for types; enumerator values. Categories and label length come from `[inlay]` |
 | `textDocument/codeAction` | `source.include`: an unresolved name → an edit adding the header that declares it |
 | `textDocument/semanticTokens` | the standard types (namespace, type, class, enum, typeParameter, parameter, variable, property, enumMember, function, method, macro, keyword, modifier, operator, decorator) and, inside string literals, `printf`/`scanf` format fields (`formatSpecifier`, `formatArgument`, `formatConversion`, `formatEscape`) |
 | `textDocument/diagnostic` | **pull mode**: syntax errors plus the rules in §6 |

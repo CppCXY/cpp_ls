@@ -276,6 +276,14 @@ disable = []             # never report these — wins over `enable`, and over t
 [hover]
 enable = true            # whether hover answers at all
 
+[inlay]                  # what the editor draws inside the code
+enable = true            # the whole feature; `false` answers an empty list without querying
+parameter_names = true   # `scale(count: 3, factor: 0.5)`
+types = true             # `auto n: int`, structured bindings, deduced returns
+template_arguments = true  # `make_pair<T = int, U = double>(…)`
+enum_values = true       # `enum Color { Red = 0, Green = 5 }`
+max_length = 0           # truncate a rendered label; 0 means no limit
+
 [code_lens]
 enable = true            # the `N references` a function gets, and its price: a reference query per function
                          # (measured at 5 ms a lens), paid when a file is opened or saved. `false` answers no lens
@@ -386,6 +394,7 @@ needs the standard library's index, which is the reason the rule can run at all.
 
 [diagnostics] on_change_ms  enable  disable
 [hover]      enable
+[inlay]      enable  parameter_names  types  template_arguments  enum_values  max_length
 [completion] max_items  suggest_unincluded
 [format]     formatter
 [format_strings] enable  std  printf  scanf      + [format_strings.functions]

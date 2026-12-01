@@ -784,6 +784,50 @@ impl<F: FileProvider + Clone> Session<F> {
     ///
     /// The offsets are moved back into the file's coordinates exactly as [`Session::inlay_hints`] does, and for the same
     /// reason — a hint is drawn in the reader's own buffer.
+    /// **The template parameter names and written parameter types of a call's callee** — the facts
+    /// [`inlay::template_argument_hints`] binds against the argument types. `None` when the callee is not a single
+    /// function declaration, when it writes its template arguments already, or when its parameter list cannot be read.
+    fn template_arguments_of_a_call(
+        &self,
+        view: &FileView,
+        call: &CppSyntaxNode,
+    ) -> Option<(usize, Vec<String>, Vec<String>)> {
+        let callee = call.children().next()?;
+        let written = callee.text().to_string();
+        // An explicit `make_pair<int, double>(…)` already says what the hint would; a second copy is noise, and the
+        // argument mapping below is for the omitted positions only.
+        if written.contains('<') {
+            return None;
+        }
+        let end = usize::from(callee.text_range().end());
+        let cursor = end.saturating_sub(1);
+        let (_, range) = sema::resolve::name_at(&view.root, cursor)?;
+        let Known::Yes(found) = self.definition(view, ReadingOffset::new(range.start_offset))
+        else {
+            return None;
+        };
+        // **A binding is a place to jump to, not the declaration's facts.** `definition` answers the call's name from
+        // the file's own scope tree, and a binding records no parameter list or template parameters — the index's fact
+        // is the one that does. The same split the hover's card already makes.
+        let fact = match self
+            .store
+            .index()
+            .definition(&found.fact.qualified_name(), &view.path)
+        {
+            Known::Yes(indexed) => indexed.fact,
+            _ => found.fact,
+        };
+        if fact.kind != DeclKind::Function || fact.parameters().is_empty() {
+            return None;
+        }
+        let parameter_list = fact.parameter_list()?;
+        let parameter_types = inlay::parameter_types_in_a_written_list(parameter_list);
+        if parameter_types.is_empty() {
+            return None;
+        }
+        Some((end, fact.parameters().to_vec(), parameter_types))
+    }
+
     pub fn type_hints(&self, view: &FileView, range: SourceRange) -> Vec<inlay::TypeHint> {
         let mut hints = inlay::type_hints(
             view,
@@ -817,6 +861,24 @@ impl<F: FileProvider + Clone> Session<F> {
         hints.extend(inlay::lambda_parameter_hints(view, range, |parameter| {
             self.a_generic_lambdas_parameter_type(view, parameter)
         }));
+        // **Enumerator values**, folded by the same constant reader the hover uses: `Red = 0`, `Blue = 6`.
+        hints.extend(inlay::enum_value_hints(view, range, |at| {
+            self.constant_value_at(view, ReadingOffset::new(at))
+        }));
+        // **Deduced template arguments at calls** — `make_pair<T = int, U = double>(…)`. The callee is read from the
+        // same definition query a hover uses, and each argument's type from the same `type_at` the other hints use.
+        hints.extend(inlay::template_argument_hints(
+            view,
+            range,
+            |call| self.template_arguments_of_a_call(view, call),
+            |argument| match self.type_at(
+                view,
+                ReadingOffset::new(usize::from(argument.text_range().start())),
+            ) {
+                Known::Yes(found) => Some(found.type_of),
+                _ => None,
+            },
+        ));
         for hint in &mut hints {
             let Some(placed) = view.file_offset_of(ReadingOffset::new(hint.offset)) else {
                 continue;

@@ -1040,6 +1040,132 @@ fn parameter_names_are_drawn_at_the_arguments() {
     server.notify("exit", Value::Null);
 }
 
+/// **The three inlay categories this round added** — enum values, deduced template arguments, and the project's
+/// switches over both. One fixture keeps the test honest: the same request runs once with the defaults and once with
+/// every category turned off in `.cppls.toml`.
+#[test]
+fn enum_and_template_argument_hints_follow_the_project_switches() {
+    const SOURCE: &str = "\
+enum Color { Red, Green = 5, Blue };
+
+template <typename T, typename U>
+void pair_up(T first, U second);
+
+void use() {
+    pair_up(1, 2.0);
+}
+";
+    let project = Project::new("inlay-new-categories");
+    project.write("main.cpp", SOURCE);
+    let main_uri = uri_of(&project.root().join("main.cpp"));
+    let whole = json!({
+        "start": { "line": 0, "character": 0 },
+        "end": { "line": SOURCE.lines().count(), "character": 0 },
+    });
+
+    let mut server = Server::start(project.root());
+    server.request(
+        1,
+        "initialize",
+        json!({
+            "processId": std::process::id(),
+            "rootUri": uri_of(project.root()),
+            "capabilities": { "textDocument": { "inlayHint": {} } },
+        }),
+    );
+    server.notify("initialized", json!({}));
+    server.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": { "uri": main_uri, "languageId": "cpp", "version": 1, "text": SOURCE }
+        }),
+    );
+
+    let answer = server.ask_until_it(
+        100,
+        |id| {
+            json!({
+                "id": id,
+                "method": "textDocument/inlayHint",
+                "params": { "textDocument": { "uri": main_uri }, "range": whole },
+            })
+        },
+        |answer| {
+            let labels: Vec<&str> = answer["result"]
+                .as_array()
+                .map(|hints| {
+                    hints
+                        .iter()
+                        .filter_map(|hint| hint["label"].as_str())
+                        .collect()
+                })
+                .unwrap_or_default();
+            labels.contains(&" = 0")
+                && labels.contains(&" = 5")
+                && labels.contains(&" = 6")
+                && labels.iter().any(|label| label.starts_with("<T = int"))
+        },
+    );
+    let labels: Vec<String> = answer["result"]
+        .as_array()
+        .expect("an inlay hint list")
+        .iter()
+        .filter_map(|hint| hint["label"].as_str().map(str::to_string))
+        .collect();
+    assert!(
+        labels.contains(&"<T = int, U = double>".to_string()),
+        "the call's deduced template arguments: {answer}"
+    );
+    assert!(
+        labels.contains(&" = 0".to_string()) && labels.contains(&" = 6".to_string()),
+        "the enumerators' values: {answer}"
+    );
+
+    server.request(999, "shutdown", Value::Null);
+    server.notify("exit", Value::Null);
+
+    // **Every category off is an empty answer**, not a list the client filters itself. Project configuration is read at
+    // discovery, so this is a second project rather than a live edit to the first.
+    let off_project = Project::new("inlay-new-categories-off");
+    off_project.write(
+        ".cppls.toml",
+        "[inlay]\nparameter_names = false\ntypes = false\ntemplate_arguments = false\nenum_values = false\n",
+    );
+    off_project.write("main.cpp", SOURCE);
+    let off_uri = uri_of(&off_project.root().join("main.cpp"));
+    let mut off_server = Server::start(off_project.root());
+    off_server.request(
+        1,
+        "initialize",
+        json!({
+            "processId": std::process::id(),
+            "rootUri": uri_of(off_project.root()),
+            "capabilities": { "textDocument": { "inlayHint": {} } },
+        }),
+    );
+    off_server.notify("initialized", json!({}));
+    off_server.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": { "uri": off_uri, "languageId": "cpp", "version": 1, "text": SOURCE }
+        }),
+    );
+    let off = off_server.ask_until(100, |id| {
+        json!({
+            "id": id,
+            "method": "textDocument/inlayHint",
+            "params": { "textDocument": { "uri": off_uri }, "range": whole },
+        })
+    });
+    assert_eq!(
+        off["result"],
+        json!([]),
+        "a project that turned every category off gets no hints: {off}"
+    );
+    off_server.request(999, "shutdown", Value::Null);
+    off_server.notify("exit", Value::Null);
+}
+
 /// **A macro-declared type survives an edit over the protocol** — the `Array` regression, end to end.
 ///
 /// `defs.h` writes `DECLARE_ARRAY(Array);`; the raw summary has a macro call there, while the cooked reading has

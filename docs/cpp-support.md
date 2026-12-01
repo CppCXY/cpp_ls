@@ -181,7 +181,7 @@ This is the "understands C++" layer, and the base every completion, hover and ch
 | `textDocument/selectionRange` | the chain of syntax nodes around the cursor |
 | `textDocument/foldingRange` | brace blocks, comments, `#region`, runs of `#include` |
 | `textDocument/documentLink` | the path of an `#include`, as a link to the file |
-| `textDocument/inlayHint` | parameter names at call sites |
+| `textDocument/inlayHint` | parameter names; `auto`/range-for/structured-binding types; deduced returns; generic lambda parameters; deduced template arguments (`make_pair<T = int, U = double>`); enumerator values (`Red = 0`). Categories and label length come from `[inlay]` |
 | `textDocument/codeAction` | `source.include`: an unresolved name → an edit adding the header that declares it, chosen by the include-visibility rule; `source.create-definition`: a member function declared with no definition → the `Ret Class::method(params) const { }` written at the end of the paired `.cpp`, or of this file when there is no pair (always this file for a template class, whose members cannot be defined in a `.cpp`); `source.implement-pure-virtuals`: a derived class that has not implemented all of its base's pure virtuals → every missing `Ret Class::method(params) const { }` in one edit |
 | `textDocument/semanticTokens` | the standard types plus `decorator` (Doxygen commands) and the custom `variableTemplate`; inside string literals, `std::format`/`fmt`'s `{}` fields and the `printf` family (`formatSpecifier`, `formatArgument`, `formatConversion`, `formatEscape`) |
 | `textDocument/diagnostic` | **pull mode**: syntax errors plus the rules in §6 |

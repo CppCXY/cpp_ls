@@ -145,6 +145,8 @@ pub struct ProjectConfig {
     pub index: IndexSection,
     pub diagnostics: DiagnosticsSection,
     pub hover: HoverSection,
+    /// **`[inlay]`** — which hints the editor draws, and how long a label may be. See [`InlaySection`].
+    pub inlay: InlaySection,
     /// **`[code_lens]`** — is the reference count drawn over each function? See [`CodeLensSection`].
     pub code_lens: CodeLensSection,
     /// **`[format]`** — which formatter `textDocument/formatting` runs. See [`FormattingSection`].
@@ -731,6 +733,77 @@ pub struct HoverSection {
     pub enable: Option<bool>,
 }
 
+/// `[inlay]` — which inlay hints the editor draws, read by the language server.
+///
+/// ```toml
+/// [inlay]
+/// enable = true                 # the whole feature; `false` answers an empty list without querying
+/// parameter_names = true        # `scale(count: 3, factor: 0.5)`
+/// types = true                  # `auto n: int`, structured bindings, deduced returns
+/// template_arguments = true     # `make_pair<T = int, U = double>(…)`
+/// enum_values = true            # `Red = 0`
+/// max_length = 48               # truncate a rendered label; 0 means no limit
+/// ```
+///
+/// **Every switch defaults to on**, which is what the feature answered before the section existed. The three
+/// categories that can be noisy on a real codebase — template arguments, enum values and parameter names — can be
+/// turned off independently; a type hint is what most readers installed the feature for and stays on unless
+/// `types = false`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InlaySection {
+    /// The whole feature. `Some(false)` answers an empty list without running either query.
+    #[serde(default)]
+    pub enable: Option<bool>,
+    /// Parameter names at call sites.
+    #[serde(default)]
+    pub parameter_names: Option<bool>,
+    /// `auto` and structured-binding types, plus deduced return types.
+    #[serde(default)]
+    pub types: Option<bool>,
+    /// Deduced template arguments at call sites and template-ids.
+    #[serde(default)]
+    pub template_arguments: Option<bool>,
+    /// Enumerator values (`Red = 0`).
+    #[serde(default)]
+    pub enum_values: Option<bool>,
+    /// The longest rendered label; `0` or absent means no limit.
+    #[serde(default)]
+    pub max_length: Option<usize>,
+}
+
+impl InlaySection {
+    /// Is the feature on? Absent means yes.
+    pub fn enabled(&self) -> bool {
+        self.enable.unwrap_or(true)
+    }
+
+    /// Are parameter-name hints on? Absent means yes.
+    pub fn parameter_names(&self) -> bool {
+        self.enabled() && self.parameter_names.unwrap_or(true)
+    }
+
+    /// Are type hints on? Absent means yes.
+    pub fn types(&self) -> bool {
+        self.enabled() && self.types.unwrap_or(true)
+    }
+
+    /// Are template-argument hints on? Absent means yes.
+    pub fn template_arguments(&self) -> bool {
+        self.enabled() && self.template_arguments.unwrap_or(true)
+    }
+
+    /// Are enumerator-value hints on? Absent means yes.
+    pub fn enum_values(&self) -> bool {
+        self.enabled() && self.enum_values.unwrap_or(true)
+    }
+
+    /// The label limit; `0` means no limit.
+    pub fn max_length(&self) -> usize {
+        self.max_length.unwrap_or(0)
+    }
+}
+
 /// `[code_lens]` — read by the language server.
 ///
 /// ```toml
@@ -1082,6 +1155,10 @@ pub fn parse_config(text: &str, path: &Path) -> ConfigReport {
             },
             "hover" => match decode::<HoverSection>(section, name) {
                 Ok(decoded) => report.config.hover = decoded,
+                Err(problem) => report.problems.push(problem),
+            },
+            "inlay" => match decode::<InlaySection>(section, name) {
+                Ok(decoded) => report.config.inlay = decoded,
                 Err(problem) => report.problems.push(problem),
             },
             "code_lens" => match decode::<CodeLensSection>(section, name) {
@@ -1751,6 +1828,64 @@ mod tests {
             .iter()
             .map(|problem| problem.message.clone())
             .collect()
+    }
+
+    /// **[inlay]** — every category defaults to on, and each switch can be turned off by itself.
+    #[test]
+    fn the_inlay_section_controls_each_hint_category() {
+        let defaults = parse("");
+        assert!(defaults.config.inlay.enabled());
+        assert!(defaults.config.inlay.parameter_names());
+        assert!(defaults.config.inlay.types());
+        assert!(defaults.config.inlay.template_arguments());
+        assert!(defaults.config.inlay.enum_values());
+        assert_eq!(defaults.config.inlay.max_length(), 0);
+
+        let report = parse(
+            "[inlay]
+             enable = true
+             parameter_names = false
+             types = false
+             template_arguments = false
+             enum_values = false
+             max_length = 48
+",
+        );
+        assert_eq!(problems(&report), Vec::<String>::new());
+        let inlay = &report.config.inlay;
+        assert!(inlay.enabled());
+        assert!(!inlay.parameter_names());
+        assert!(!inlay.types());
+        assert!(!inlay.template_arguments());
+        assert!(!inlay.enum_values());
+        assert_eq!(inlay.max_length(), 48);
+
+        // The whole feature is a single switch, and a category can never turn it back on.
+        let off = parse(
+            "[inlay]
+enable = false
+types = true
+",
+        );
+        assert_eq!(problems(&off), Vec::<String>::new());
+        assert!(!off.config.inlay.enabled());
+        assert!(!off.config.inlay.types());
+        assert!(!off.config.inlay.parameter_names());
+
+        let misspelled = parse(
+            "[inlay]
+parameter_name = false
+",
+        );
+        assert_eq!(misspelled.config.inlay.parameter_names, None);
+        assert!(
+            misspelled
+                .problems
+                .iter()
+                .any(|problem| problem.message.contains("[inlay]")),
+            "a misspelled key is reported rather than silently enabled: {:?}",
+            problems(&misspelled)
+        );
     }
 
     #[test]

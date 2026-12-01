@@ -51,10 +51,13 @@ use crate::BindingKind;
 use crate::DeclKind;
 use crate::index;
 use crate::sema;
-use cpp_parser::CppLambdaExpr;
+use cpp_parser::CppDeclarator;
 use cpp_parser::CppParamList;
+use cpp_parser::CppParser;
 use cpp_parser::CppTokenKind;
+use cpp_parser::ParserConfig;
 use cpp_parser::typed_descendants;
+use cpp_parser::{CppEnumDef, CppLambdaExpr};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -65,6 +68,7 @@ use crate::sema::call_syntax::{arguments_of, parameter_list_of, parameter_names_
 use crate::sema::scopes::parameters_of;
 use crate::{FileView, Known, ProjectIndex};
 use cpp_parser::CppAstNode;
+use cpp_parser::CppAstToken;
 
 /// One parameter name, at the argument it belongs to.
 ///
@@ -108,6 +112,12 @@ pub enum TypeHintKind {
     ///
     /// [`Auto`]: TypeHintKind::Auto
     LambdaParameter,
+    /// **A deduced template argument at a call** — `make_pair<T = int, U = double>(…)`. The label is one or more
+    /// `T = type` pairs, without the surrounding `<>`; the LSP layer adds that punctuation, as it does the colon for
+    /// the other categories.
+    TemplateArgument,
+    /// **An enumerator's value** — `Red = 0`, `Blue = 6`. The label carries the `=` and is drawn after the name.
+    EnumValue,
 }
 
 /// **The types a file does not write, in `range`.**
@@ -715,6 +725,175 @@ fn call_expressions(root: &CppSyntaxNode, range: SourceRange) -> Vec<CppSyntaxNo
 /// Is an offset inside a range?
 fn contains(range: SourceRange, offset: usize) -> bool {
     offset >= range.start_offset && offset <= range.end_offset()
+}
+
+/// **The types a written parameter list spells**, position for position — `["T", "const U&"]` for
+/// `(T first, const U& second)`.
+///
+/// The fact stores the list as text (`(T first, U second)`), and this parses one synthetic declaration around it, the
+/// same way [`parameter_names_from_text`] does. The type is what stands before the declared name; an unnamed parameter's
+/// whole text is its type, and a default argument after the name is not part of it.
+pub(crate) fn parameter_types_in_a_written_list(parameter_list: &str) -> Vec<String> {
+    if !parameter_list.trim_start().starts_with('(') {
+        return Vec::new();
+    }
+    let text = format!("void __hint{parameter_list};");
+    let tree = CppParser::parse(&text, ParserConfig::default());
+    let root = tree.get_red_root();
+    let Some(declarator) = root
+        .descendants()
+        .find(|node| CppDeclarator::can_cast(node.kind().into()))
+    else {
+        return Vec::new();
+    };
+    let Some(list) = declarator
+        .descendants()
+        .find(|child| CppSyntaxKind::from(child.kind()) == CppSyntaxKind::ParameterList)
+    else {
+        return Vec::new();
+    };
+    parameters_of(&list)
+        .into_iter()
+        .filter_map(|(parameter, declared)| {
+            let raw = parameter.text().to_string();
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            let parameter_start = usize::from(parameter.text_range().start());
+            let written = match declared {
+                Some((_, range)) if range.start_offset >= parameter_start => {
+                    raw[..range.start_offset - parameter_start].trim()
+                }
+                _ => trimmed,
+            };
+            (!written.is_empty()).then(|| written.to_string())
+        })
+        .collect()
+}
+
+/// **Deduced template arguments at a call** — `make_pair<T = int, U = double>(1, 2.0)`.
+///
+/// `callee` answers the call's template parameter names, the parameter types as the declaration spells them, and where
+/// the hint belongs (the end of the callee name); `argument_type` answers each argument's type. A parameter type that is
+/// exactly a template parameter, however many `const`/`&`/`*` spell it, binds that parameter to the argument's type.
+/// A parameter type this layer cannot match (`std::pair<T, U>`) yields no binding for that position rather than a
+/// guess, and a call with no binding at all gets no hint.
+pub fn template_argument_hints<C, A>(
+    view: &FileView,
+    range: SourceRange,
+    mut callee: C,
+    mut argument_type: A,
+) -> Vec<TypeHint>
+where
+    C: FnMut(&CppSyntaxNode) -> Option<(usize, Vec<String>, Vec<String>)>,
+    A: FnMut(&CppSyntaxNode) -> Option<String>,
+{
+    let mut hints = Vec::new();
+    for call in call_expressions(&view.root, range) {
+        let Some((at, names, parameter_types)) = callee(&call) else {
+            continue;
+        };
+        if names.is_empty() {
+            continue;
+        }
+        let Some(arguments) = arguments_of(&call) else {
+            continue;
+        };
+        let mut deduced: Vec<(String, String)> = Vec::new();
+        for (parameter, argument) in parameter_types.iter().zip(arguments.iter()) {
+            let Some(name) = a_template_parameter_in(parameter, &names) else {
+                continue;
+            };
+            let Some(argument_type) = argument_type(argument) else {
+                continue;
+            };
+            let argument_type = argument_type.trim();
+            if !is_a_type_spelling(argument_type) {
+                continue;
+            }
+            if !deduced.iter().any(|(known, _)| known == name) {
+                deduced.push((name.to_string(), argument_type.to_string()));
+            }
+        }
+        if deduced.is_empty() {
+            continue;
+        }
+        let label = deduced
+            .into_iter()
+            .map(|(name, argument)| format!("{name} = {argument}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        hints.push(TypeHint {
+            offset: at,
+            label,
+            kind: TypeHintKind::TemplateArgument,
+        });
+    }
+    hints
+}
+
+/// **The template parameter a written parameter type binds**, if it is one: `T`, `const T&`, `T&&` and `T*` all bind
+/// `T`; `std::pair<T, U>` binds neither.
+fn a_template_parameter_in<'a>(parameter: &str, names: &'a [String]) -> Option<&'a str> {
+    let mut written = parameter.trim();
+    loop {
+        let shorter = written
+            .strip_prefix("const ")
+            .or_else(|| written.strip_prefix("volatile "))
+            .or_else(|| written.strip_suffix('&'))
+            .or_else(|| written.strip_suffix('*'))
+            .map(str::trim);
+        match shorter {
+            Some(shorter) if shorter != written => written = shorter,
+            _ => break,
+        }
+    }
+    names
+        .iter()
+        .find(|name| name.as_str() == written)
+        .map(String::as_str)
+}
+
+/// **An enumerator's value, for each enumeration in `range`** — `Red = 0`, `Green = 5`, `Blue = 6`.
+///
+/// The label is drawn after the name, where an initializer would be written, and only where the value is known. The
+/// analysis folds it (`sema::constant`), so an enumerator written `= 1 << 4` or `= Other + 1` is answered by the same
+/// reader a hover uses, not by a second scanner in this layer. An enumerator whose value cannot be folded gets no hint
+/// rather than a guessed number.
+pub fn enum_value_hints<V>(view: &FileView, range: SourceRange, mut value_at: V) -> Vec<TypeHint>
+where
+    V: FnMut(usize) -> Option<i64>,
+{
+    let mut hints = Vec::new();
+    for node in view.root.descendants() {
+        let Some(enumeration) = CppEnumDef::cast(node) else {
+            continue;
+        };
+        if enumeration.get_body().is_none()
+            || !contains(range, enumeration.syntax().text_range().start().into())
+        {
+            continue;
+        }
+        for enumerator in enumeration.get_enumerators() {
+            let Some(name) = enumerator.get_name() else {
+                continue;
+            };
+            let start = usize::from(name.syntax().text_range().start());
+            let at = usize::from(name.syntax().text_range().end());
+            if !contains(range, start) || !contains(range, at) {
+                continue;
+            }
+            if let Some(value) = value_at(start) {
+                hints.push(TypeHint {
+                    offset: at,
+                    label: format!("= {value}"),
+                    kind: TypeHintKind::EnumValue,
+                });
+            }
+        }
+    }
+    hints
 }
 
 /// **A generic lambda's parameter type, for each `auto` parameter in `range`.**
