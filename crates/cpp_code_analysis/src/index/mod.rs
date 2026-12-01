@@ -73,6 +73,7 @@ pub mod project;
 pub mod references;
 pub mod store;
 pub mod surface;
+pub mod types;
 pub mod walk_census;
 pub mod watch;
 pub mod worklist;
