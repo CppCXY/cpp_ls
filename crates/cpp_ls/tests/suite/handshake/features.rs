@@ -1193,4 +1193,11 @@ fn the_memory_report_is_answerable_over_the_protocol() {
             .is_some_and(|text| text.contains("declarations")),
         "the printed report is included for a fallback view: {result}"
     );
+    #[cfg(windows)]
+    assert!(
+        result["processMemory"]["privateWorkingSetBytes"]
+            .as_u64()
+            .is_some_and(|bytes| bytes > 0),
+        "the OS counter is beside the estimate on Windows: {result}"
+    );
 }

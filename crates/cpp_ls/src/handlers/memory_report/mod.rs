@@ -22,6 +22,10 @@ use tokio_util::sync::CancellationToken;
 
 use crate::context::{RequestOutcome, ServerContextSnapshot};
 
+mod process_memory;
+
+use process_memory::{ProcessMemory, current as current_process_memory};
+
 /// **The extension method**, in the same shape as `textDocument/switchSourceHeader`.
 pub enum MemoryReportRequest {}
 
@@ -42,6 +46,9 @@ pub struct MemoryReportAnswer {
     pub version: String,
     /// The workspace root the session was opened over, when there is one.
     pub workspace: Option<String>,
+    /// **What the OS says the process holds**, beside the analysis's own estimate. `MemoryReport` cannot see allocator
+    /// overhead, spare capacity, code or stacks, so this is what a Task Manager number should be compared with.
+    pub process_memory: ProcessMemory,
     /// The `Display` form — the same line the server writes to `%TEMP%/cpp_ls-memory.txt`.
     pub text: String,
 }
@@ -83,6 +90,7 @@ pub async fn on_memory_report(
         generated_at_ms,
         version: env!("CARGO_PKG_VERSION").to_string(),
         workspace: Some(workspace),
+        process_memory: current_process_memory(),
         text: report.to_string(),
     })
 }
