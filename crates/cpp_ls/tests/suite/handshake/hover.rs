@@ -142,6 +142,55 @@ public:
     );
 }
 
+/// **An alias whose target is another alias is followed before the member is asked.**
+///
+/// `Viewer = Text<U>::StrV` names `Wrapper<U>`, not a class called `StrV`; the hover has to use the index's alias
+/// walk rather than only the spelling after the last `::`.
+#[test]
+fn a_member_of_a_nested_alias_target_is_resolved() {
+    const SOURCE: &str = "\
+template <typename T> struct Wrapper { using Type = T; };
+template <typename T> struct Text { using StrV = Wrapper<T>; };
+template <typename T = int> class Source {
+public:
+  template <typename U = T> using Viewer = typename Text<U>::StrV;
+  using V = Wrapper<typename Viewer<>::Type>;
+};
+";
+    let project = Project::new("hover-nested-alias");
+    project.write("main.cpp", SOURCE);
+    let mut server = Server::start(project.root());
+    let main_uri = uri_of(&project.root().join("main.cpp"));
+    server.request(
+        1,
+        "initialize",
+        json!({ "processId": std::process::id(), "rootUri": uri_of(project.root()), "capabilities": {} }),
+    );
+    server.notify("initialized", json!({}));
+    server.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": { "uri": main_uri, "languageId": "cpp", "version": 1, "text": SOURCE }
+        }),
+    );
+
+    let answer = hover_at(
+        &mut server,
+        100,
+        &main_uri,
+        SOURCE,
+        "Viewer<>::Type",
+        "Viewer<>::".len(),
+    );
+    let text = answer["result"]["contents"]["value"]
+        .as_str()
+        .unwrap_or_else(|| panic!("a markdown answer was expected, got {answer}"));
+    assert!(
+        text.contains("using Type = T"),
+        "Text<U>::StrV is followed to Wrapper<T> before Wrapper::Type is read: {text}"
+    );
+}
+
 /// **An alias whose target has no such member still gets an explanation.** `Text<Tu_>::StrV::Type` is a dependent
 /// spelling; `Viewer<>` resolves to its target, but `Type` is not a member of that target in `issue.cppm`. The card
 /// shows the alias rather than inventing a member.

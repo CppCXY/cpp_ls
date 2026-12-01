@@ -927,6 +927,30 @@ fn hover_of_the_program(
     }
 }
 
+/// **The class an alias target names after the index's alias walk** — `Wrapper<U>` answers `Wrapper`, and
+/// `Text<U>::StrV` is followed to `Wrapper<U>` before its class name is read.
+fn the_class_an_alias_target_names(
+    session: &Session<DiskFiles>,
+    view: &FileView,
+    target: &str,
+) -> Option<String> {
+    let target = target.trim();
+    let target = target.strip_prefix("typename ").unwrap_or(target).trim();
+    let resolved = match target.split_once("::") {
+        Some((class, written)) => session.index().spelling_through_the_aliases(
+            &view.scopes,
+            &view.root,
+            &view.path,
+            class,
+            written,
+        ),
+        None => target.to_string(),
+    };
+    sema::types::parse_type_spelling(&resolved)
+        .class_name()
+        .map(str::to_string)
+}
+
 /// The member and the template-id alias immediately before it, for a cursor on `Viewer<>::Type`.
 ///
 /// This is the source-level half of [`dependent_alias_member_markdown`]; it deliberately does no lookup, so a caller
@@ -978,10 +1002,9 @@ fn dependent_alias_member_markdown(
         definition.fact.kind == DeclKind::Type && definition.fact.type_of.is_some()
     })?;
 
-    // **The easy half of instantiation: an alias whose target names a class directly.** `Viewer = Wrapper<U>` with
-    // the default substituted gives `Wrapper<T>`; the member declaration is then `Wrapper::Type`, which the index can
-    // answer without instantiating a dependent expression. The rest of the chain (`Text<Tu_>::StrV::Type`) needs the
-    // alias walker and is left to the explanation below rather than guessed at here.
+    // **The instantiated half.** `Viewer = Wrapper<U>` with the default substituted gives `Wrapper<T>`; an alias
+    // chain such as `Text<U>::StrV` is followed by the index's alias walk before the member is asked. The declaration
+    // is then `Wrapper::Type`, which the index can answer without a C++ evaluator.
     let target = alias.fact.type_of.as_deref().unwrap_or("its target");
     let substituted = sema::types::substituted_spelling_with_defaults(
         target,
@@ -989,7 +1012,7 @@ fn dependent_alias_member_markdown(
         alias.fact.parameter_defaults(),
         &[],
     );
-    if let Some(class) = sema::types::parse_type_spelling(&substituted).class_name()
+    if let Some(class) = the_class_an_alias_target_names(session, view, &substituted)
         && let Known::Yes(found) = session
             .index()
             .definition(&format!("{class}::{member}"), &view.path)

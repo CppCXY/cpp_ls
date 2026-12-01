@@ -7,6 +7,7 @@ use super::*;
 use crate::DeclKind;
 use crate::ScopeTree;
 use crate::sema;
+use crate::sema::types::parse_type_spelling;
 use cpp_parser::CppSyntaxNode;
 
 /// **How many aliases one spelling may be followed through** — see [`a_spelling_through_the_aliases`].
@@ -103,6 +104,35 @@ pub(crate) fn a_spelling_through_the_aliases(
         written,
         depth,
     )
+}
+
+impl ProjectIndex {
+    /// **Resolve a qualified spelling through the aliases declared by its class** — the public entry point of the
+    /// walk in this module, for a caller that has a class spelling and a member expression rather than a `Type`.
+    ///
+    /// `class` is the qualifier (`Text<U>`, `Source::Viewer<>`) and `written` is what follows it (`StrV`, `Type`).
+    /// The answer is the spelling the aliases make of it, or `written` itself when the walk cannot improve it. A
+    /// caller that needs a *declaration* still has to look the answer up; this makes the dependent spelling concrete.
+    pub fn spelling_through_the_aliases(
+        &self,
+        scopes: &ScopeTree,
+        root: &CppSyntaxNode,
+        path: &Path,
+        class: &str,
+        written: &str,
+    ) -> String {
+        let class = parse_type_spelling(class);
+        a_spelling_through_the_aliases(
+            self,
+            scopes,
+            root,
+            path,
+            &class,
+            &[],
+            written,
+            MAX_ALIAS_HOPS,
+        )
+    }
 }
 
 /// **A spelling substituted with every pairing in scope** — the environment (the classes the walk came through,
