@@ -1928,6 +1928,22 @@ fn written_template_id(
     (written.contains('<') && !written.is_empty()).then(|| written.to_string())
 }
 
+/// The reference a structured binding pattern adds to the element type — `&` for `auto& [key, value]`, `&&` for
+/// `auto&& [key, value]`, and no reference for `auto [key, value]`.
+fn structured_binding_reference(written: &str) -> &'static str {
+    match (written.contains("&&"), written.contains('&')) {
+        (true, _) => "&&",
+        (_, true) => "&",
+        _ => "",
+    }
+}
+
+/// **The placeholder a structured binding records** — `const auto &[, score]` for `for (const auto& [key, value] : map)`.
+/// The fact has the pattern's spelling, not the per-name type; [`Session::type_at`] is the layer that decomposes it.
+fn is_a_structured_binding_type(written: &str) -> bool {
+    written.contains("auto") && written.contains('[')
+}
+
 fn declaration_markdown(
     session: &Session<DiskFiles>,
     view: &FileView,
@@ -2056,17 +2072,25 @@ fn declaration_markdown(
     // The spelling replaces the written one **whole**: the deduced type already carries the `&` (or `&&`) that the
     // declarator writes, so nothing is appended beside it and nothing of `auto` is kept.
     if matches!(corrected.kind, DeclKind::Variable)
-        && corrected
-            .type_of
-            .as_deref()
-            .is_none_or(sema::types::is_a_deduced_type)
+        && corrected.type_of.as_deref().is_none_or(|written| {
+            sema::types::is_a_deduced_type(written) || is_a_structured_binding_type(written)
+        })
         && is_the_viewed_file(view, &found.file)
         && let Known::Yes(deduced) = session.type_at(
             view,
             file::coordinates::ReadingOffset::new(corrected.name_range.start_offset),
         )
     {
-        corrected.type_of = Some(deduced.type_of.into());
+        // **The reference belongs to the binding, not to the element type.** `type_at` decomposes the pattern to the
+        // element (`const std::string`); the `&` in `const auto& [key, value]` is still what the name denotes.
+        let reference =
+            structured_binding_reference(corrected.type_of.as_deref().unwrap_or_default());
+        let deduced = if reference.is_empty() || deduced.type_of.ends_with('&') {
+            deduced.type_of
+        } else {
+            format!("{}{reference}", deduced.type_of)
+        };
+        corrected.type_of = Some(deduced.into());
     }
     if let Some(returns) = corrected.returns.clone()
         && let Some(better) = the_type_the_macros_leave(session, &found.file, &corrected, &returns)

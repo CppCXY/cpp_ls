@@ -83,6 +83,56 @@ fn a_hover_names_the_instantiation_and_never_invents_a_void() {
     server.notify("exit", Value::Null);
 }
 
+/// **A structured binding's hover uses the element type, not the pattern's placeholder.**
+///
+/// `auto& [subject, score] = pair;` records `auto&[]` on the binding facts; the card used to show that spelling
+/// literally. The type engine decomposes the pattern for `type_at`, and the hover now takes that answer when the
+/// declaration's type is the structured-binding placeholder.
+#[test]
+fn a_structured_binding_hover_uses_the_element_type() {
+    const SOURCE: &str = "\
+#include <string>
+#include <utility>
+
+int main() {
+  std::pair<std::string, int> pair{\"x\", 1};
+  auto& [subject, score] = pair;
+  (void)subject;
+  (void)score;
+  return 0;
+}
+";
+    let project = Project::new("hover-structured-binding");
+    project.write("main.cpp", SOURCE);
+    let mut server = Server::start(project.root());
+    let main_uri = uri_of(&project.root().join("main.cpp"));
+    server.request(
+        1,
+        "initialize",
+        json!({ "processId": std::process::id(), "rootUri": uri_of(project.root()), "capabilities": {} }),
+    );
+    server.notify("initialized", json!({}));
+    server.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": { "uri": main_uri, "languageId": "cpp", "version": 1, "text": SOURCE }
+        }),
+    );
+
+    let answer = hover_over(&mut server, 100, &main_uri, SOURCE, "subject");
+    let text = answer["result"]["contents"]["value"]
+        .as_str()
+        .unwrap_or_else(|| panic!("a markdown answer was expected, got {answer}"));
+    assert!(
+        text.contains("std::string"),
+        "the element type is the declaration's type: {text}"
+    );
+    assert!(
+        !text.contains("auto"),
+        "the pattern's placeholder is not shown as a type: {text}"
+    );
+}
+
 /// **A member of a dependent alias still has a hover**, even when the member is not a declaration the index can
 /// resolve without instantiating the alias.
 ///
