@@ -1152,8 +1152,33 @@ fn member_markdown(
     // **Every declaration of the name, not the first.** A class that declares `void call(Fn &&fn)` and
     // `void call(Fn &&fn) const` has two members, and which one is callable depends on the object's constness — which the
     // type model does not carry yet (`type_of` is `Foo` for both `Foo foo;` and `const Foo cfoo;`).
-    let candidates: Vec<&ProjectMember> = list
-        .members
+    //
+    // **A standard-library member is shown as its header writes it.** The substituted list turns `map::insert`'s
+    // `std::pair<iterator, bool>` into a `_Rb_tree<…>::iterator` chain — the reader is then shown the implementation
+    // of the map rather than the signature of its `insert`. The raw facts carry the meaning the header wrote
+    // (`iterator`, `value_type`, `_Pair`), and the hover is documentation rather than instantiation. The substituted
+    // list still decides whether the name is a member; the raw facts replace only what is printed.
+    let standard = written.starts_with("std::") || written.starts_with("__gnu_cxx::");
+    let raw = standard
+        .then(|| {
+            cpp_code_analysis::members_of(
+                session.index(),
+                &view.scopes,
+                &view.root,
+                &view.path,
+                &written,
+            )
+        })
+        .and_then(Known::value);
+    let members: &[ProjectMember] = raw
+        .as_ref()
+        .filter(|raw| {
+            raw.members
+                .iter()
+                .any(|member| member.fact.name == access.member)
+        })
+        .map_or(&list.members, |raw| &raw.members);
+    let candidates: Vec<&ProjectMember> = members
         .iter()
         .filter(|member| member.fact.name == access.member)
         .collect();

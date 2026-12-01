@@ -1644,8 +1644,11 @@ pub(crate) fn element_of(container: &Type, position: usize) -> Option<String> {
     if matches!(
         plain,
         "map" | "unordered_map" | "multimap" | "unordered_multimap"
-    ) && arguments.len() == 2
+    ) && arguments.len() >= 2
     {
+        // **A custom comparator is a third argument, and it does not change the element.** `map<K, V, Compare>` is
+        // still a map of `pair<const K, V>`; requiring exactly two arguments made every `CaseInsensitive` map
+        // untypeable, so a range-for's `[key, value]` stayed the `auto&[]` placeholder.
         return match position {
             0 => Some(format!("const {}", arguments[0])),
             _ => Some(arguments[1].to_string()),

@@ -1784,6 +1784,7 @@ fn a_structured_binding_in_a_range_for_has_the_paired_type() {
     let source = "\
 #include <map>
 #include <string>
+struct Cmp { bool operator()(int, int) const; };
 int f() {
     std::map<int, std::string> myMap;
     for (auto [key, value] : myMap) {
@@ -1791,10 +1792,16 @@ int f() {
         int k = key;
         (void)k;
     }
+    std::map<int, std::string, Cmp> custom;
+    for (auto [custom_key, custom_value] : custom) {
+        custom_value.size();
+        int ck = custom_key;
+        (void)ck;
+    }
     return 0;
 }
 ";
-    let header = "namespace std { template <class K, class V> struct map { }; template <class C> struct basic_string { }; }\n";
+    let header = "namespace std { template <class K, class V, class C = void> struct map { }; template <class C> struct basic_string { }; }\n";
     let files = MemoryFiles::new()
         .with_file("/p/map", header)
         .with_file("/p/string", header)
@@ -1834,6 +1841,16 @@ int f() {
         type_of("= key"),
         "const int",
         "and the key is the first, `const` as a map's key is"
+    );
+    assert_eq!(
+        type_of("custom_value.size"),
+        "std::string",
+        "a third comparator argument does not change the map's element"
+    );
+    assert_eq!(
+        type_of("= custom_key"),
+        "const int",
+        "and the custom comparator's key is still const"
     );
 }
 

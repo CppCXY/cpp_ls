@@ -681,7 +681,17 @@ pub(crate) fn resolve_aliases_or_unresolved(
         // The bare name is kept last, for a target that names something at global scope. A target that begins
         // with `::` is absolute and is taken as it stands — that is what the leading `::` is for.
         let candidates: Vec<String> = match &scope {
+            // **A qualified target is looked up as written first.** A using-declaration's target is written from
+            // the global scope: `namespace pmr { using std::list; }` names `std::list`, while prefixing its own
+            // scope produced `std::pmr::std::list` — a spelling nothing declares, and the fallback below then
+            // reported it as the missing class. The scoped candidates stay after it for a target whose first
+            // segment really is a member of the alias's scope (`_Mybase::_Alvbase_traits`).
             Some(prefix) if !target.starts_with("::") => {
+                let mut candidates: Vec<String> = if target.contains("::") {
+                    vec![target.clone()]
+                } else {
+                    Vec::new()
+                };
                 let prefix = a_class_name_without_spaces(prefix);
                 let prefix = prefix.as_str();
                 let (first, rest) = match target.split_once("::") {
@@ -689,14 +699,13 @@ pub(crate) fn resolve_aliases_or_unresolved(
                     None => (target.as_str(), None),
                 };
                 let segments: Vec<&str> = prefix.split("::").collect();
-                let mut candidates: Vec<String> = (1..=segments.len())
-                    .rev()
-                    .map(|take| match rest {
-                        Some(rest) => format!("{}::{first}::{rest}", segments[..take].join("::")),
-                        None => format!("{}::{first}", segments[..take].join("::")),
-                    })
-                    .collect();
-                candidates.push(target.clone());
+                candidates.extend((1..=segments.len()).rev().map(|take| match rest {
+                    Some(rest) => format!("{}::{first}::{rest}", segments[..take].join("::")),
+                    None => format!("{}::{first}", segments[..take].join("::")),
+                }));
+                if !target.contains("::") {
+                    candidates.push(target.clone());
+                }
                 candidates
             }
             _ => vec![target.clone()],
@@ -752,7 +761,10 @@ pub(crate) fn resolve_aliases_or_unresolved(
             // a spelling keeps the one the alias named — `animate_aliases_whose_target_is_not_indexed_reports_the_target`
             // pins that: the missing declaration is `Widget::size`, not `Alias::size` — while a caller that has to
             // decide whether "no members" means an empty class or an unreadable one reads the third slot.
-            let named = candidates[0].trim_start_matches("::").to_string();
+            // **The target the alias wrote is the answer when none of the candidates is declared.** Reporting the
+            // first *scoped* candidate instead named a class the alias never mentioned (`std::pmr::std::list` for
+            // `using std::list`), which is a spelling no file can be looked up by.
+            let named = target.trim_start_matches("::").to_string();
             return (named.clone(), carried, Some(named));
         };
 
