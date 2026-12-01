@@ -233,6 +233,14 @@ impl std::fmt::Display for MemoryReport {
         )?;
         write!(
             formatter,
+            " | types {} ({} name(s), {} argument list(s), {})",
+            thousands(self.types),
+            thousands(self.type_names),
+            thousands(self.type_argument_lists),
+            mb(self.type_store_bytes),
+        )?;
+        write!(
+            formatter,
             " | index tables {} ({} name(s) / {} name posting(s), {} scope(s) / {} scope posting(s), \
              {} edge(s) {}, {} member list(s) {}, {} memo(s) {})",
             mb(self.index_table_bytes()),

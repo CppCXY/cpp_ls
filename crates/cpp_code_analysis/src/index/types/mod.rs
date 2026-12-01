@@ -652,6 +652,29 @@ impl TypeTable {
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
+
+    /// The encoded table's heap cost: entries, spelling strings, named and function argument vectors.
+    pub fn heap_bytes(&self) -> usize {
+        self.entries.len() * size_of::<EncodedType>()
+            + self
+                .entries
+                .iter()
+                .map(|entry| {
+                    entry.spelling.as_ref().map_or(0, String::len)
+                        + match &entry.kind {
+                            EncodedTypeKind::Named { name, arguments } => {
+                                name.len() + arguments.len() * size_of::<u32>()
+                            }
+                            EncodedTypeKind::Function { parameters, .. } => {
+                                parameters.len() * size_of::<u32>()
+                            }
+                            EncodedTypeKind::Builtin(name)
+                            | EncodedTypeKind::TemplateParameter(name) => name.len(),
+                            _ => 0,
+                        }
+                })
+                .sum::<usize>()
+    }
 }
 
 /// The store's contribution to the session's memory report.

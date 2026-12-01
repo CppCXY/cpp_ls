@@ -1465,6 +1465,7 @@ impl FileSummary {
                 .iter()
                 .map(DeclFact::heap_bytes)
                 .sum::<usize>()
+            + self.types.heap_bytes()
             + self.macros.iter().map(MacroFact::heap_bytes).sum::<usize>()
             + self
                 .includes
