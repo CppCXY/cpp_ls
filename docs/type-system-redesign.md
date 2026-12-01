@@ -373,8 +373,9 @@ No consumer changed.
 `TypeKind` and `TypeNode` are 16 bytes.
 
 **Phase 2b — done.** `FileSummary` carries a local `TypeTable`; `summary_codec` writes and reads it with
-`CODEC_VERSION` 41. Fact IDs are written beside the strings; decoding leaves them local, and
-`ProjectIndex::insert_at` imports the table and rewrites them to store handles. The round trip is covered by
+`CODEC_VERSION` 43. Fact IDs are written; when a fact has a handle its per-fact spelling is omitted and the decoder
+restores it from the table. `ProjectIndex::insert_at` imports the table and rewrites the IDs to store handles. The
+round trip is covered by
 `a_cached_summary_remaps_its_type_ids_on_insert`. `TypeStore::materialize` builds `ComputedType` without mutation;
 `ComputedType` is asserted to be <= 32 bytes. The memory report has `types`, `type_names`, `type_argument_lists` and
 `type_store_bytes`.
