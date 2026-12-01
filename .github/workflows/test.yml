@@ -73,4 +73,3 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
       - name: Run Tests
         run: cargo test --release --workspace --all-features
-

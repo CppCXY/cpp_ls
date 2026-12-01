@@ -20,7 +20,7 @@ use serde::Serialize;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
-use crate::context::{RequestOutcome, ServerContextSnapshot};
+use crate::context::{CancelSource, RequestOutcome, ServerContextSnapshot};
 
 mod process_memory;
 
@@ -66,7 +66,7 @@ pub async fn on_memory_report(
     cancel_token: CancellationToken,
 ) -> RequestOutcome<MemoryReportAnswer> {
     if cancel_token.is_cancelled() {
-        return RequestOutcome::Cancelled(crate::context::CancelSource::Client);
+        return RequestOutcome::Cancelled(CancelSource::Client);
     }
 
     let Some((report, workspace)) = context.analysis().with_snapshot(|session| {
