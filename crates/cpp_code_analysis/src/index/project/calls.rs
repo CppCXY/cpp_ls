@@ -1483,7 +1483,7 @@ pub(crate) fn the_one_the_arguments_select(
                 .parameter_list()
                 .map(sema::overload::parameters_in)
                 .unwrap_or_default();
-            let names = fact.parameters().to_vec();
+            let names: Vec<String> = fact.parameters().iter().map(ToString::to_string).collect();
             let declared_for_ordering = declared.clone();
             // **The deduction starts from what the call wrote.** `std::make_unique<Resource>(1)` states `_Tp` as
             // `Resource`; without that seed the candidate's every parameter stayed unbound and it ranked `Unranked`.
@@ -1510,7 +1510,10 @@ pub(crate) fn the_one_the_arguments_select(
                 format!("declaration {at}"),
             );
             if substituted.1 {
-                candidate.with_declaration(declared_for_ordering, names.to_vec())
+                candidate.with_declaration(
+                    declared_for_ordering,
+                    names.iter().map(ToString::to_string).collect(),
+                )
             } else {
                 candidate
             }

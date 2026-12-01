@@ -3246,7 +3246,7 @@ impl NamedDeclaration {
                 sema::declarations::parameter_list_at(root, binding.name_range.start_offset),
             ),
             NamedDeclaration::Indexed(fact, _, _) => (
-                fact.parameters().to_vec(),
+                fact.parameters().iter().map(ToString::to_string).collect(),
                 fact.parameter_list().map(str::to_string),
             ),
         }
@@ -3271,7 +3271,11 @@ impl NamedDeclaration {
                     binding,
                 )
             }
-            NamedDeclaration::Indexed(fact, _, _) => fact.parameter_defaults().to_vec(),
+            NamedDeclaration::Indexed(fact, _, _) => fact
+                .parameter_defaults()
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
         }
     }
     ///

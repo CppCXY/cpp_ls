@@ -387,8 +387,8 @@ pub struct DeclFact {
 /// **The fields of a [`DeclFact`] that most declarations do not have** — boxed as a group, see [`DeclFact::detail`].
 /// **Spellings in a detail are `SmolStr` because a detail is storage.** A declaration's detail is kept in a
 /// summary, cloned by queries and written to the cache; a short spelling lives inline, and a long one is an
-/// `Arc<str>` whose clone is a refcount. The fields that remain `Vec<String>` are the substitution inputs whose
-/// consumers still take `&[String]` — they are the next API to move, not a different storage decision.
+/// `Arc<str>` whose clone is a refcount. The vector fields are `Vec<SmolStr>` too, and the substitution APIs take
+/// `impl AsRef<str>`, so a query no longer copies a short parameter or base into a heap `String`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DeclDetail {
     /// The **qualified** name of the namespace this declaration is written in, when that is not its scope.
@@ -396,17 +396,17 @@ pub struct DeclDetail {
     /// The class of a function declared out of line — `Widget` in `int Widget::size() const`.
     pub returns_in_the_class: Option<SmolStr>,
     /// The **named** bases of a class-like definition, in the order the file wrote them.
-    pub bases: Vec<String>,
+    pub bases: Vec<SmolStr>,
     /// A reflection annotation — `UCLASS(Blueprintable)` — when the declaration carries one.
     pub reflection: Option<ReflectionFact>,
     /// The template parameter names of a template declaration, and of a member of a class template.
-    pub parameters: Vec<String>,
+    pub parameters: Vec<SmolStr>,
     /// The constraints a `template <…>` head writes after its parameters.
-    pub constraints: Vec<String>,
+    pub constraints: Vec<SmolStr>,
     /// The `requires`-clause written after a function's parameter list, or in a template head.
     pub requires_clause: Option<SmolStr>,
     /// The default arguments of [`DeclDetail::parameters`], position for position.
-    pub parameter_defaults: Vec<String>,
+    pub parameter_defaults: Vec<SmolStr>,
     /// A class template's written pattern with its arguments — `map<_Kty, _Ty>`.
     pub pattern: Option<SmolStr>,
     /// The parameter list as the file spells it, parentheses included.
@@ -472,9 +472,9 @@ impl DeclDetail {
     }
 }
 
-/// The bytes a `Vec<String>` owns: its element array and each string's payload.
-fn strings_bytes(values: &[String]) -> usize {
-    size_of_val(values) + values.iter().map(String::len).sum::<usize>()
+/// The bytes a string vector owns: its element array and the payloads that fell out of line.
+fn strings_bytes(values: &[SmolStr]) -> usize {
+    size_of_val(values) + values.iter().map(on_the_heap).sum::<usize>()
 }
 
 /// The bytes an optional inline string owns outside the `Option` that holds it.
@@ -543,7 +543,7 @@ impl DeclFact {
             .and_then(|detail| detail.returns_in_the_class.as_deref())
     }
 
-    pub fn bases(&self) -> &[String] {
+    pub fn bases(&self) -> &[SmolStr] {
         self.detail().map_or(&[], |detail| &detail.bases)
     }
 
@@ -551,11 +551,11 @@ impl DeclFact {
         self.detail().and_then(|detail| detail.reflection.as_ref())
     }
 
-    pub fn parameters(&self) -> &[String] {
+    pub fn parameters(&self) -> &[SmolStr] {
         self.detail().map_or(&[], |detail| &detail.parameters)
     }
 
-    pub fn constraints(&self) -> &[String] {
+    pub fn constraints(&self) -> &[SmolStr] {
         self.detail().map_or(&[], |detail| &detail.constraints)
     }
 
@@ -564,7 +564,7 @@ impl DeclFact {
             .and_then(|detail| detail.requires_clause.as_deref())
     }
 
-    pub fn parameter_defaults(&self) -> &[String] {
+    pub fn parameter_defaults(&self) -> &[SmolStr] {
         self.detail()
             .map_or(&[], |detail| &detail.parameter_defaults)
     }

@@ -1420,12 +1420,12 @@ mod tests {
                         }),
                         returns_in_the_class: None,
                         // A base list, so that branch of the format is covered too: two bases, one qualified.
-                        bases: vec!["Base".to_string(), "ns::Other".to_string()],
+                        bases: vec!["Base".into(), "ns::Other".into()],
                         // And a parameter list, which is the other list-shaped field: a class template's parameter
                         // names, in the order the declaration wrote them.
-                        parameters: vec!["_Ty".to_string(), "_Alloc".to_string()],
+                        parameters: vec!["_Ty".into(), "_Alloc".into()],
                         // The constraint in front of each parameter — empty here, and carried by the round trip.
-                        constraints: vec![String::new(), "Integral".to_string()],
+                        constraints: vec![SmolStr::default(), "Integral".into()],
                         // A clause is the declaration's text, and this literal is a fixture with no text to read.
                         requires_clause: None,
                         parameter_defaults: Vec::new(),
@@ -1929,11 +1929,11 @@ fn get_declaration(reader: &mut Reader<'_>) -> Result<DeclFact, DecodeError> {
 }
 
 /// A count-prefixed list of strings — the shape four fields of a declaration share.
-fn get_strings(reader: &mut Reader<'_>) -> Result<Vec<String>, DecodeError> {
+fn get_strings(reader: &mut Reader<'_>) -> Result<Vec<SmolStr>, DecodeError> {
     let count = reader.count()?;
     let mut found = Vec::with_capacity(count.min(1024));
     for _ in 0..count {
-        found.push(reader.string()?);
+        found.push(SmolStr::from(reader.string()?));
     }
     Ok(found)
 }
@@ -2256,8 +2256,8 @@ fn a_cooked_reading_round_trips() {
                 frees: 0,
                 detail: summary::DeclDetail::in_a_box(summary::DeclDetail {
                     returns_in_the_class: None,
-                    bases: vec!["Base".to_string()],
-                    parameters: vec!["T".to_string()],
+                    bases: vec!["Base".into()],
+                    parameters: vec!["T".into()],
                     constraints: Vec::new(),
                     requires_clause: Some("sizeof(T) > 0".into()),
                     parameter_defaults: Vec::new(),
@@ -2296,9 +2296,9 @@ fn a_cooked_reading_round_trips() {
                     returns_in_the_class: None,
                     bases: Vec::new(),
                     parameters: Vec::new(),
-                    constraints: vec!["Copyable<T>".to_string()],
+                    constraints: vec!["Copyable<T>".into()],
                     requires_clause: None,
-                    parameter_defaults: vec!["0".to_string()],
+                    parameter_defaults: vec!["0".into()],
                     parameter_list: Some("(int a)".into()),
                     parameter_type_ids: Box::default(),
                     pattern: None,

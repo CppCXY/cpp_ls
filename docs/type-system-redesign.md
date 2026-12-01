@@ -389,6 +389,9 @@ round trip is covered by
 * `ComputedType` is asserted to be <= 32 bytes and materialization is asserted not to change `TypeStore::len()`.
 * `the_type_of_a_fact` centralizes the fact-to-parser bridge: an indexed fact converts its handle, a binding-built fact
   falls back to the spelling parser. The member `element_type` and two type-inference paths use it.
+* `DeclDetail`'s `bases`, `parameters`, `constraints` and `parameter_defaults` are `Vec<SmolStr>`; the substitution
+  APIs (`substituted_spelling`, `TypeSubstitutions`, deduction) are generic over `AsRef<str>`, so the storage type
+  reaches them without a heap `String` copy.
 * `DeclFact.type_of` / `returns` are now `Option<Arc<str>>` rather than `Option<SmolStr>`: the fact is sixteen
   bytes smaller and a clone shares the string instead of copying it. `serde`'s `rc` feature keeps the existing JSON
   shape. A size test pins the transition fact under 176 bytes.

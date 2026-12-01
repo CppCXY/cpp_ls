@@ -71,7 +71,12 @@ impl Check for ConceptNotSatisfied {
             // Cloned because the finding below needs `&mut context`: the list is one short string per
             // parameter, and only a constrained declaration ever has a non-empty one.
             let Some(constraints) =
-                constraints_of_a_declaration(context, &name).map(<[String]>::to_vec)
+                constraints_of_a_declaration(context, &name).map(|constraints| {
+                    constraints
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<String>>()
+                })
             else {
                 continue;
             };
@@ -120,8 +125,8 @@ impl Check for ConceptNotSatisfied {
 fn constraints_of_a_declaration<'a>(
     context: &'a CheckContext<'_>,
     name: &str,
-) -> Option<&'a [String]> {
-    let mut own: Option<&[String]> = None;
+) -> Option<&'a [smol_str::SmolStr]> {
+    let mut own: Option<&[smol_str::SmolStr]> = None;
     let mut own_declarations = 0;
     for fact in context
         .declarations(DeclarationSource::Cooked)
@@ -141,7 +146,7 @@ fn constraints_of_a_declaration<'a>(
 
     let index = context.model.index();
     let declared = index.files_declaring(name, context.path);
-    let mut elsewhere: Option<&[String]> = None;
+    let mut elsewhere: Option<&[smol_str::SmolStr]> = None;
     let mut elsewhere_declarations = 0;
     for found in &declared {
         if found.fact.parameter_list().is_none() {

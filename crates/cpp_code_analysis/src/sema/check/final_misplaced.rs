@@ -45,7 +45,12 @@ impl Check for FinalMisplaced {
             .declarations
             .iter()
             .filter(|fact| fact.kind == DeclKind::Type)
-            .map(|fact| (fact.name.to_string(), fact.bases().to_vec()))
+            .map(|fact| {
+                (
+                    fact.name.to_string(),
+                    fact.bases().iter().map(ToString::to_string).collect(),
+                )
+            })
             .collect();
 
         let finals: Vec<(String, Option<String>, SourceRange)> = context

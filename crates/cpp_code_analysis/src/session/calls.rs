@@ -1055,9 +1055,13 @@ impl<F: FileProvider + Clone> Session<F> {
             text: text.to_string(),
             class_at: class.name_range.start_offset,
             members,
-            parameters: class.parameters().to_vec(),
-            parameter_defaults: class.parameter_defaults().to_vec(),
-            bases: class.bases().to_vec(),
+            parameters: class.parameters().iter().map(ToString::to_string).collect(),
+            parameter_defaults: class
+                .parameter_defaults()
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+            bases: class.bases().iter().map(ToString::to_string).collect(),
         })
     }
 
@@ -1390,7 +1394,14 @@ impl<F: FileProvider + Clone> Session<F> {
         // written, and it is the honest place for a hover to open.
         let class_fact = declared.fact.clone();
         let class_name = class_fact.name.to_string();
-        for (name, type_of) in project::ue::generated_members(&class_name, class_fact.bases()) {
+        for (name, type_of) in project::ue::generated_members(
+            &class_name,
+            &class_fact
+                .bases()
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>(),
+        ) {
             let mut fact = class_fact.clone();
             fact.name = name.into();
             fact.kind = DeclKind::Type;

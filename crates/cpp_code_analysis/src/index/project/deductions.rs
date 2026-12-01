@@ -1765,12 +1765,15 @@ pub(crate) fn is_an_identifier(segment: &str) -> bool {
 /// The result is **positional against the template parameter names**, which is how every consumer of a substitution
 /// reads it: a name with no deduced argument stays itself, so `_Alloc` in `template <class _Ty, class _Alloc>` does
 /// not silently become `_Ty`'s argument.
-pub(crate) fn deduce_the_parameters(
-    names: &[String],
+pub(crate) fn deduce_the_parameters<N: AsRef<str>>(
+    names: &[N],
     written_list: Option<&str>,
     argument_types: &[Type],
 ) -> Vec<Type> {
-    let mut deduced: Vec<Type> = names.iter().map(Type::named).collect();
+    let mut deduced: Vec<Type> = names
+        .iter()
+        .map(|name| Type::named(name.as_ref()))
+        .collect();
     if names.is_empty() || argument_types.is_empty() {
         return deduced;
     }
@@ -1818,7 +1821,7 @@ pub(crate) fn deduce_the_parameters(
             .map(str::trim)
             .unwrap_or(written_type);
 
-        let Some(name_at) = names.iter().position(|name| name == bare) else {
+        let Some(name_at) = names.iter().position(|name| name.as_ref() == bare) else {
             continue;
         };
         let Some(argument) = argument_types.get(at) else {

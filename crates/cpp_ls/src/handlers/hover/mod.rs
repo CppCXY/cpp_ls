@@ -1006,11 +1006,23 @@ fn dependent_alias_member_markdown(
     // chain such as `Text<U>::StrV` is followed by the index's alias walk before the member is asked. The declaration
     // is then `Wrapper::Type`, which the index can answer without a C++ evaluator.
     let target = alias.fact.type_of.as_deref().unwrap_or("its target");
+    let parameters: Vec<String> = alias
+        .fact
+        .parameters()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    let defaults: Vec<String> = alias
+        .fact
+        .parameter_defaults()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
     let substituted = sema::types::substituted_spelling_with_defaults(
         target,
-        alias.fact.parameters(),
-        alias.fact.parameter_defaults(),
-        &[],
+        &parameters,
+        &defaults,
+        &[] as &[String],
     );
     if let Some(class) = the_class_an_alias_target_names(session, view, &substituted)
         && let Known::Yes(found) = session
@@ -2301,7 +2313,7 @@ fn declaration_markdown(
         // **A word the line already carries is not repeated.** A declaration written `inline NESTED int f()` renders
         // with its `inline` from the fact and would get a second one from the macro's expansion.
         let mut fresh: Vec<&str> = Vec::new();
-        for specifier in specifiers.iter().map(String::as_str) {
+        for specifier in specifiers.iter().map(|specifier| specifier.as_str()) {
             if fresh.contains(&specifier) || line.split_whitespace().any(|word| word == specifier) {
                 continue;
             }
@@ -2916,7 +2928,7 @@ fn kind_words(fact: &DeclFact) -> String {
         .parameters()
         .iter()
         .filter(|name| !name.is_empty())
-        .map(String::as_str)
+        .map(|name| name.as_str())
         .collect();
     // **Only when the declaration is the template.** A *member* of a class template carries the class's parameters in
     // this field — the member-list builder fills them so a use's arguments can be paired — so printing them as the

@@ -104,7 +104,7 @@ impl Check for UnresolvedType {
         };
         let template_parameters: std::collections::HashSet<&str> = declarations
             .iter()
-            .flat_map(|fact| fact.parameters().iter().map(String::as_str))
+            .flat_map(|fact| fact.parameters().iter().map(smol_str::SmolStr::as_str))
             .collect();
         // **A macro is not a type** — `#define MYTYPE int` then `MYTYPE x;`.
         let macros: std::collections::HashSet<&str> = context

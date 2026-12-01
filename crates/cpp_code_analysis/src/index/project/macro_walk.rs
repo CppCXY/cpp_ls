@@ -1820,8 +1820,18 @@ impl ProjectIndex {
             })
             .map(|found| {
                 (
-                    found.fact.parameters().to_vec(),
-                    found.fact.parameter_defaults().to_vec(),
+                    found
+                        .fact
+                        .parameters()
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect(),
+                    found
+                        .fact
+                        .parameter_defaults()
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect(),
                 )
             })
     }
@@ -1839,7 +1849,12 @@ impl ProjectIndex {
             .iter()
             .map(|found| found.fact.parameters())
             .find(|parameters| !parameters.is_empty())
-            .map(<[String]>::to_vec)
+            .map(|parameters| {
+                parameters
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+            })
             .unwrap_or_default()
     }
     /// The files in which `name` is visible, in insertion order.

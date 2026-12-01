@@ -696,7 +696,7 @@ impl Type {
     ///   question whose answer this cannot be;
     /// * a **partial** substitution is the ordinary case: `std::pair<T, int>` with `T` unknown substitutes the
     ///   `int`, which is what makes `second` answerable and `first` not.
-    pub fn substituted(&self, substitutions: &TypeSubstitutions<'_>) -> Type {
+    pub fn substituted<N: AsRef<str>>(&self, substitutions: &TypeSubstitutions<'_, N>) -> Type {
         match self {
             // **A name that is in the parameter list *is* the parameter**, and this arm is why the substitution can
             // be done at all for a member read out of a header. A template parameter is not a kind of type that a
@@ -963,8 +963,8 @@ impl Type {
 /// names is faster than hashing them. It also makes the *pairing* explicit — the names and the arguments are two
 /// lists that must line up — which is the thing a bug here would get wrong.
 #[derive(Debug, Clone, Copy)]
-pub struct TypeSubstitutions<'a> {
-    names: &'a [String],
+pub struct TypeSubstitutions<'a, N: AsRef<str> = String> {
+    names: &'a [N],
     arguments: &'a [Type],
     /// **What a parameter with no argument stands for** — the declaration's own default, already parsed and already
     /// substituted with the arguments the use wrote, so `template <class T, class U = T>` and `twice<float>` give
@@ -973,8 +973,8 @@ pub struct TypeSubstitutions<'a> {
     defaults: &'a [Type],
 }
 
-impl<'a> TypeSubstitutions<'a> {
-    pub fn new(names: &'a [String], arguments: &'a [Type]) -> TypeSubstitutions<'a> {
+impl<'a, N: AsRef<str>> TypeSubstitutions<'a, N> {
+    pub fn new(names: &'a [N], arguments: &'a [Type]) -> TypeSubstitutions<'a, N> {
         TypeSubstitutions {
             names,
             arguments,
@@ -986,10 +986,10 @@ impl<'a> TypeSubstitutions<'a> {
     /// arguments than the declaration has parameters — `std::vector<int>` is `vector<_Ty, _Alloc>` with `_Alloc`
     /// defaulted, and `twice<float>` writes one argument for two.
     pub fn with_defaults(
-        names: &'a [String],
+        names: &'a [N],
         arguments: &'a [Type],
         defaults: &'a [Type],
-    ) -> TypeSubstitutions<'a> {
+    ) -> TypeSubstitutions<'a, N> {
         TypeSubstitutions {
             names,
             arguments,
@@ -1004,10 +1004,10 @@ impl<'a> TypeSubstitutions<'a> {
     /// would be answering with a placeholder as if it were a type. A parameter with a **default** stands for the
     /// default, unless the default is the parameter itself (a spelling this layer cannot expand).
     pub fn get(&self, name: &str) -> Option<&Type> {
-        let at = self
-            .names
-            .iter()
-            .position(|parameter| !parameter.is_empty() && parameter == name)?;
+        let at = self.names.iter().position(|parameter| {
+            let parameter = parameter.as_ref();
+            !parameter.is_empty() && parameter == name
+        })?;
         if let Some(argument) = self.arguments.get(at) {
             return Some(argument);
         }
@@ -2754,7 +2754,11 @@ pub fn is_a_deduced_type(written: &str) -> bool {
 /// Whole words, because `_Ty` is a prefix of `_Ty2` and a substring replacement would rewrite a name the alias never
 /// mentioned. An identifier that is not one of `names` is left alone, which is the ordinary case: the target's own
 /// `enable_if` and its `typename` are not parameters.
-pub fn substituted_spelling(written: &str, names: &[String], arguments: &[String]) -> String {
+pub fn substituted_spelling<N: AsRef<str>, A: AsRef<str>>(
+    written: &str,
+    names: &[N],
+    arguments: &[A],
+) -> String {
     substituted_spelling_from(written, names, arguments)
 }
 
@@ -2769,11 +2773,11 @@ pub fn substituted_spelling(written: &str, names: &[String], arguments: &[String
 /// The default is written in **the declaration's own parameter names** (`_Alloc = allocator<_Ty>`), so it is itself
 /// substituted with the same arguments before it is used. A default that names its own parameter is left alone —
 /// that is a spelling this layer cannot expand, and expanding it would not terminate.
-pub fn substituted_spelling_with_defaults(
+pub fn substituted_spelling_with_defaults<N: AsRef<str>, D: AsRef<str>, A: AsRef<str>>(
     written: &str,
-    names: &[String],
-    defaults: &[String],
-    arguments: &[String],
+    names: &[N],
+    defaults: &[D],
+    arguments: &[A],
 ) -> String {
     if names.is_empty() {
         return written.to_string();
@@ -2781,12 +2785,17 @@ pub fn substituted_spelling_with_defaults(
 
     let mut replacements: Vec<String> = Vec::with_capacity(names.len());
     for (at, name) in names.iter().enumerate() {
-        let written_argument = arguments.get(at).filter(|argument| !argument.is_empty());
+        let name = name.as_ref();
+        let written_argument = arguments
+            .get(at)
+            .map(AsRef::as_ref)
+            .filter(|argument| !argument.is_empty());
         let replacement = match written_argument {
-            Some(argument) => argument.clone(),
+            Some(argument) => argument.to_string(),
             None => defaults
                 .get(at)
-                .map(|default| default.trim())
+                .map(AsRef::as_ref)
+                .map(str::trim)
                 .filter(|default| !default.is_empty() && *default != name && !name.is_empty())
                 // **Substituted as it is read**, because a default is written in the same parameter names:
                 // `_Alloc = allocator<_Ty>` has to become `allocator<int>` before it can stand for `_Alloc`.
@@ -2802,7 +2811,11 @@ pub fn substituted_spelling_with_defaults(
 /// The walk itself: replace whole words that are one of `names` with the replacement at the same position, and leave
 /// everything else alone. An **empty** replacement means "keep the word" — the parameter had neither an argument nor
 /// a default, which is the state the caller must not turn into an erasure.
-fn substituted_spelling_from(written: &str, names: &[String], replacements: &[String]) -> String {
+fn substituted_spelling_from<N: AsRef<str>, R: AsRef<str>>(
+    written: &str,
+    names: &[N],
+    replacements: &[R],
+) -> String {
     // **A use may write fewer arguments than the class declares parameters, and that is not a refusal.**
     //
     // `std::vector<MarkEvent>` writes one argument for a class declared with two parameters (`_Ty`, `_Alloc`), because
@@ -2844,11 +2857,14 @@ fn substituted_spelling_from(written: &str, names: &[String], replacements: &[St
         // parameter's position was an out-of-bounds read waiting for the first use that omitted an argument.
         match names
             .iter()
-            .position(|name| !name.is_empty() && name == word)
+            .position(|name| {
+                let name = name.as_ref();
+                !name.is_empty() && name == word
+            })
             .and_then(|at| replacements.get(at))
-            .filter(|replacement| !replacement.is_empty())
+            .filter(|replacement| !replacement.as_ref().is_empty())
         {
-            Some(replacement) => out.push_str(replacement),
+            Some(replacement) => out.push_str(replacement.as_ref()),
             None => out.push_str(word),
         }
         word.clear();

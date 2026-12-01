@@ -44,12 +44,12 @@ fn session_with(files: &[(&str, &str)]) -> Session<MemoryFiles> {
     session
 }
 
-fn parameters_of<'a>(summary: &'a FileSummary, name: &str) -> Option<&'a [String]> {
+fn parameters_of(summary: &FileSummary, name: &str) -> Option<Vec<String>> {
     summary
         .declarations
         .iter()
         .find(|fact| fact.name == name)
-        .map(|fact| fact.parameters())
+        .map(|fact| fact.parameters().iter().map(ToString::to_string).collect())
 }
 
 /// **§B1 — a template parameter list is names, not the keywords that introduce them.**
@@ -75,17 +75,17 @@ fn a_template_parameter_is_a_name_and_an_unnamed_one_is_a_slot() {
 
     assert_eq!(
         parameters_of(summary, "S"),
-        Some(&["A".to_string(), "B".to_string(), "N".to_string()][..]),
+        Some(vec!["A".to_string(), "B".to_string(), "N".to_string()]),
         "a named parameter answers its name"
     );
     assert_eq!(
         parameters_of(summary, "an_unnamed_one"),
-        Some(&[String::new(), String::new()][..]),
+        Some(vec![String::new(), String::new()]),
         "two slots, and no keyword pretending to be a name"
     );
     assert_eq!(
         parameters_of(summary, "partial"),
-        Some(&[String::new(), "T".to_string()][..]),
+        Some(vec![String::new(), "T".to_string()]),
         "the second slot keeps its name **and its position**"
     );
 }

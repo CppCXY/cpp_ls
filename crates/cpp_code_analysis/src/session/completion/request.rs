@@ -846,7 +846,11 @@ impl<F: FileProvider + Clone> Session<F> {
         if parameter_types.is_empty() {
             return None;
         }
-        Some((end, fact.parameters().to_vec(), parameter_types))
+        Some((
+            end,
+            fact.parameters().iter().map(ToString::to_string).collect(),
+            parameter_types,
+        ))
     }
 
     pub fn type_hints(&self, view: &FileView, range: SourceRange) -> Vec<inlay::TypeHint> {

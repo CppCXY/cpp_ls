@@ -1152,7 +1152,7 @@ pub fn qualified_class_and_bases(fact: &DeclFact) -> (String, Vec<String>) {
         .iter()
         .map(|base| match space {
             Some(space) if !base.contains("::") => format!("{space}::{base}"),
-            _ => base.clone(),
+            _ => base.to_string(),
         })
         .collect();
     (class, bases)

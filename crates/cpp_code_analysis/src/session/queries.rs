@@ -259,7 +259,11 @@ impl<F: FileProvider + Clone> Session<F> {
         })?;
 
         let target = alias.fact.type_of.as_deref()?;
-        let substituted = sema::types::substituted_spelling_with_defaults(
+        let substituted = sema::types::substituted_spelling_with_defaults::<
+            smol_str::SmolStr,
+            smol_str::SmolStr,
+            String,
+        >(
             target,
             alias.fact.parameters(),
             alias.fact.parameter_defaults(),

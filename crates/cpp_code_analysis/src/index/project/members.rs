@@ -1679,7 +1679,14 @@ pub(crate) fn the_base_clauses_of(
         .position(|declared| is_a_type(declared) && declared.fact.definition)
         .or_else(|| candidates.iter().position(is_a_type));
     if let Some(at) = chosen {
-        return Known::Yes(candidates[at].fact.bases().to_vec());
+        return Known::Yes(
+            candidates[at]
+                .fact
+                .bases()
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+        );
     }
     bases_of(index, scopes, root, path, class)
 }

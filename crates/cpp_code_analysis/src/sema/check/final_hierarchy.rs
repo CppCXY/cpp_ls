@@ -57,7 +57,10 @@ impl Check for FinalHierarchy {
             .map(|fact| {
                 (
                     fact.name.to_string(),
-                    fact.bases().to_vec(),
+                    fact.bases()
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>(),
                     fact.name_range,
                 )
             })

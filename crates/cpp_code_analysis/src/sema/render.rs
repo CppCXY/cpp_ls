@@ -286,7 +286,7 @@ fn a_template_head(fact: &DeclFact, syntax: Option<&CppDeclaration>) -> Option<S
         .filter(|(_, name)| !name.is_empty())
         .map(|(at, name)| TemplateParameter {
             keyword: "class".to_string(),
-            name: name.clone(),
+            name: name.to_string(),
             default: fact
                 .parameter_defaults()
                 .get(at)

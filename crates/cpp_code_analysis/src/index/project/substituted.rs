@@ -477,12 +477,12 @@ pub(crate) fn is_a_parameter_name(name: &str) -> bool {
 /// substituted into, because no spelling of a body equals the empty string, and its presence keeps the *later*
 /// arguments aligned with their names. So a list that has names beside its slots is exactly a list a substitution can
 /// use — and one that is all slots (`template <typename, typename> class vector;`) has nothing to substitute.
-pub(crate) fn lists_usable_parameter_names(names: &[String]) -> bool {
+pub(crate) fn lists_usable_parameter_names<N: AsRef<str>>(names: &[N]) -> bool {
     !names.is_empty()
-        && names.iter().any(|name| !name.is_empty())
+        && names.iter().any(|name| !name.as_ref().is_empty())
         && names
             .iter()
-            .all(|name| name.is_empty() || is_a_parameter_name(name))
+            .all(|name| name.as_ref().is_empty() || is_a_parameter_name(name.as_ref()))
 }
 
 /// **`element_type` read through the member that names the base** — `using _Mybase = _Ptr_base<_Ty>;` and then

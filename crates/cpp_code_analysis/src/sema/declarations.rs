@@ -1647,10 +1647,10 @@ pub fn declared_returns_of(root: &CppSyntaxNode, binding: &Binding) -> Option<St
 /// Only the traits decidable from a **spelling** are evaluated — `is_pointer_v`, `is_integral_v`, `is_same_v` and
 /// `decay_t` over them. A condition it cannot decide leaves every branch in play, which is what this layer did before
 /// and is the honest answer: not knowing which branch a compiler takes is not a licence to pick one.
-pub fn deduced_returns_of_substituted(
+pub fn deduced_returns_of_substituted<N: AsRef<str>>(
     root: &CppSyntaxNode,
     binding: Binding,
-    substitutions: &sema::types::TypeSubstitutions<'_>,
+    substitutions: &sema::types::TypeSubstitutions<'_, N>,
     // **The types the call passed**, in order — what a *pack* stands for. A fold expression widens all of them
     // (`sum_of(1, 2.5)` is a `double`), and a pack has no single substitution to read that from.
     argument_types: &[sema::types::Type],
@@ -1688,10 +1688,10 @@ pub fn deduced_returns_of_substituted(
 /// the substitutions. A condition that cannot be decided answers `true` as well — leaving the return in play is what
 /// this layer did before it could read conditions, and dropping a return because a trait was unfamiliar would turn an
 /// unknown into a wrong answer.
-fn a_branch_that_is_taken(
+fn a_branch_that_is_taken<N: AsRef<str>>(
     expression: &cpp_parser::CppExpr,
     body: &cpp_parser::CppCompoundStat,
-    substitutions: &sema::types::TypeSubstitutions<'_>,
+    substitutions: &sema::types::TypeSubstitutions<'_, N>,
 ) -> bool {
     use cpp_parser::{CppAstNode, CppIfStat};
     // **The `if constexpr` statements that enclose this return**, innermost first — an ancestor walk. Asking the body for all of
@@ -1754,9 +1754,9 @@ fn constexpr_condition_of(statement: &cpp_parser::CppIfStat) -> Option<String> {
 ///                  direction that costs an answer rather than giving a wrong one.
 /// is_same_v<A, B>  the two spellings are equal after `decay_t` and whitespace.
 /// ```
-fn evaluate_a_trait(
+fn evaluate_a_trait<N: AsRef<str>>(
     condition: &str,
-    substitutions: &sema::types::TypeSubstitutions<'_>,
+    substitutions: &sema::types::TypeSubstitutions<'_, N>,
 ) -> Option<bool> {
     let condition = condition.trim();
 
@@ -1824,9 +1824,9 @@ fn evaluate_a_trait(
 }
 
 /// A spelling with `decay_t<…>` applied and the template parameters substituted — see [`evaluate_a_trait`].
-fn substituted_spelling(
+fn substituted_spelling<N: AsRef<str>>(
     written: &str,
-    substitutions: &sema::types::TypeSubstitutions<'_>,
+    substitutions: &sema::types::TypeSubstitutions<'_, N>,
 ) -> String {
     let mut text = written.trim();
     while let Some(inner) = text
@@ -2420,7 +2420,7 @@ pub fn a_lambdas_return_type(
     if receives_a_placeholder && placeholder_types.is_empty() {
         return None;
     }
-    let substitutions = sema::types::TypeSubstitutions::new(&[], argument_types);
+    let substitutions = sema::types::TypeSubstitutions::<String>::new(&[], argument_types);
     let mut agreed: Option<String> = None;
     for statement in the_returns_of(&body, lambda.syntax()) {
         let Some(expression) = statement.get_expr() else {
@@ -2685,10 +2685,10 @@ fn a_data_member_type(expression: &CppSyntaxNode, declaration: &CppSyntaxNode) -
 /// The same reading as [`type_a_return_states`], plus the two shapes a template body writes that a plain one does not: a **fold
 /// expression** (`(values + ...)`), whose type is every argument the call passed widened by `+`, and a name that came from a
 /// template parameter, which is substituted before it is answered.
-fn type_a_return_states_with(
+fn type_a_return_states_with<N: AsRef<str>>(
     expression: &cpp_parser::CppExpr,
     declaration: &CppSyntaxNode,
-    substitutions: &sema::types::TypeSubstitutions<'_>,
+    substitutions: &sema::types::TypeSubstitutions<'_, N>,
     argument_types: &[sema::types::Type],
 ) -> Option<String> {
     use cpp_parser::{CppAstNode, CppExpr};
@@ -2879,7 +2879,7 @@ fn a_captures_type(expression: &CppSyntaxNode) -> Option<String> {
     type_a_return_states_with(
         &initializer,
         enclosing.syntax(),
-        &sema::types::TypeSubstitutions::new(&[], &[]),
+        &sema::types::TypeSubstitutions::<String>::new(&[], &[]),
         &[],
     )
 }
@@ -4096,14 +4096,14 @@ fn fact_for(
         detail: summary::DeclDetail::in_a_box(summary::DeclDetail {
             in_namespace: in_namespace.map(Into::into),
             returns_in_the_class: returns_in_the_class.map(Into::into),
-            bases,
+            bases: bases.into_iter().map(SmolStr::from).collect(),
             // **The annotation is filled after the facts exist** — see `fill_the_reflection`, which reads the file
             // text once for the whole file rather than once per declaration.
             reflection: None,
-            parameters,
-            constraints,
+            parameters: parameters.into_iter().map(SmolStr::from).collect(),
+            constraints: constraints.into_iter().map(SmolStr::from).collect(),
             requires_clause: the_requires_clause_with(shapes, binding).map(Into::into),
-            parameter_defaults,
+            parameter_defaults: parameter_defaults.into_iter().map(SmolStr::from).collect(),
             pattern: pattern.map(Into::into),
             parameter_list: parameter_list.map(Into::into),
             parameter_type_ids: Box::default(),
@@ -6071,7 +6071,9 @@ mod tests {
                 .find(|fact| fact.name == name)
                 .unwrap_or_else(|| panic!("{name} must be a fact"))
                 .bases()
-                .to_vec()
+                .iter()
+                .map(ToString::to_string)
+                .collect()
         };
 
         assert_eq!(

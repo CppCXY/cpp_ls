@@ -2028,7 +2028,7 @@ fn doc_comments(
                     .parameters()
                     .iter()
                     .filter(|name| !name.is_empty())
-                    .cloned()
+                    .map(ToString::to_string)
                     .collect();
                 if let Some(list) = fact.parameter_list()
                     && let Some(found) = sema::call_syntax::parameter_names_from_text(list)

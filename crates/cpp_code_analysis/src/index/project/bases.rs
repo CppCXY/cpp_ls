@@ -141,10 +141,10 @@ pub(crate) fn direct_member(
 /// `true`: a class with no pattern is an ordinary class and matches any use of its name, and a use whose arguments
 /// could not be read is not evidence against the declaration. That direction is deliberate — this rule removes a
 /// **wrong** answer, and a spelling it could not read must not remove a right one.
-pub(crate) fn a_pattern_matches(
+pub(crate) fn a_pattern_matches<N: AsRef<str>, W: AsRef<str>>(
     pattern: Option<&str>,
-    parameters: &[String],
-    written: Option<&[String]>,
+    parameters: &[N],
+    written: Option<&[W]>,
 ) -> bool {
     let (Some(pattern), Some(written)) = (pattern, written) else {
         return true;
@@ -166,7 +166,7 @@ pub(crate) fn a_pattern_matches(
     slots.iter().zip(written).all(|(slot, argument)| {
         // A **slot** is one of the class's own parameters, and takes whatever the use put there; anything else has
         // to **match** it. `_Ty` against `int` matches; `shared_ptr<_Ty>` against `int` does not.
-        a_slot_matches(slot, argument, parameters)
+        a_slot_matches(slot, argument.as_ref(), parameters)
     })
 }
 
@@ -182,9 +182,9 @@ pub(crate) fn a_pattern_matches(
 /// same rule [`rank_of`] and the bare-name lookups elsewhere in this file use. A head that is not a template id is
 /// compared as text: a bare name in a pattern is a name written in the pattern's own scope, and there is no second
 /// spelling of it to reconcile.
-pub(crate) fn a_slot_matches(slot: &str, argument: &str, parameters: &[String]) -> bool {
+pub(crate) fn a_slot_matches<N: AsRef<str>>(slot: &str, argument: &str, parameters: &[N]) -> bool {
     let slot = slot.trim();
-    if parameters.iter().any(|name| name == slot) {
+    if parameters.iter().any(|name| name.as_ref() == slot) {
         return true;
     }
     let argument = folded_for_matching(argument);
@@ -377,7 +377,10 @@ pub(crate) fn fact_from_binding_with(
                         .map(Into::into)
                 }
             },
-            bases: sema::declarations::declared_bases_of_with(shapes, binding),
+            bases: sema::declarations::declared_bases_of_with(shapes, binding)
+                .into_iter()
+                .map(SmolStr::from)
+                .collect(),
             reflection: None,
             // **Read by the index path too**, when a member query leaves the file: the annotation is a fact like any
             // other, and a hover on a `UPROPERTY` member should find its specifiers wherever it is declared.
@@ -385,7 +388,10 @@ pub(crate) fn fact_from_binding_with(
             // produced it. These were empty here, with the argument that substitution is the caller's step.
             // Substitution still is — what these carry is the *names* to substitute and the class's written
             // **pattern**, and a caller that has the use's arguments cannot pair them without them.
-            parameters: sema::declarations::declared_template_parameters_with(shapes, binding),
+            parameters: sema::declarations::declared_template_parameters_with(shapes, binding)
+                .into_iter()
+                .map(SmolStr::from)
+                .collect(),
             constraints: Vec::new(),
             // **The clause the declaration writes**, from the same shape table the modifiers come from — the two
             // paths that build a fact must say the same thing.
@@ -393,7 +399,10 @@ pub(crate) fn fact_from_binding_with(
                 .map(Into::into),
             parameter_defaults: sema::declarations::declared_parameter_defaults_with(
                 shapes, binding,
-            ),
+            )
+            .into_iter()
+            .map(SmolStr::from)
+            .collect(),
             pattern: sema::declarations::pattern_of(shapes, binding).map(Into::into),
             // …but the **parameter list as written** is here, because this is the path a member list's detail line is
             // built from: `size()` and `size_type size() const` are two rows a reader tells apart by exactly this.
@@ -595,11 +604,11 @@ pub(crate) fn bases_of_inner(
 /// only find a member one of the candidates really has, and the direction to err in is "found" rather than
 /// "missing". A language server that reports a name as undeclared because it could not evaluate a
 /// `conditional_t` is one that reports the standard library as broken.
-pub(crate) fn lookup_names(bases: &[String]) -> Vec<String> {
+pub(crate) fn lookup_names<B: AsRef<str>>(bases: &[B]) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
 
     for base in bases {
-        let parsed = parse_type_spelling(base);
+        let parsed = parse_type_spelling(base.as_ref());
         collect_class_names(&parsed, &mut names);
     }
 
