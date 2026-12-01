@@ -1164,7 +1164,12 @@ pub(crate) fn declarations_in_scope(
         // reading's declarations (a name a macro writes) and excludes the branches a condition does not take. Two
         // handshake tests say so: `a_name_only_the_cooked_reading_declares_is_offered_over_the_wire` and
         // `a_c_reader_gets_completion_and_signature_help_for_what_the_file_defines`.
-        None if in_completion => {
+        // **A prefix must be applied before the snapshot's cap, not after it.** The snapshot keeps the first
+        // `MAX_COLLECTED_NAMES` file-scope names in file order; a header with more declarations than that can put
+        // `qsort` past the cut, and filtering the snapshot by the typed `q` afterwards can never recover it. With a
+        // prefix written, walk the visible files with that prefix in the predicate — the walk's own cap is then a
+        // cap on *matching* names, which is the honest bound a completion can hit.
+        None if in_completion && written.is_empty() => {
             // **`in_completion` is the prepared snapshot, not a fresh walk of the closure.** The headers' global
             // names are cloned once per declaration revision; a body edit leaves that revision alone and this is a
             // prefix filter over the file-order list the old per-request walk would have produced. The root's own
@@ -1200,9 +1205,16 @@ pub(crate) fn declarations_in_scope(
             found
         }
         None => index
-            .visible_declarations_where(visible_from, |fact| {
-                accepts(fact) && fact.scope.is_none() && !fact.local
-            })
+            .visible_declarations_upto(
+                visible_from,
+                &|fact| accepts(fact) && fact.scope.is_none() && !fact.local,
+                if in_completion {
+                    MAX_COLLECTED_IN_A_SCOPE
+                } else {
+                    MAX_COLLECTED_NAMES
+                },
+                Narrow::Nothing,
+            )
             .into_iter()
             .map(|declaration| {
                 Candidate::new(

@@ -368,6 +368,46 @@ fn a_header_s_macro_ranks_after_a_keyword_and_names_its_own_file() {
     );
 }
 
+/// **A name past the global-name cap is still offered when the reader has typed its prefix.**
+///
+/// The completion snapshot keeps the first `MAX_COLLECTED_NAMES` file-scope names in file order, so a header with
+/// more declarations than that can put `qsort` past the cut. The old code filtered the already-truncated snapshot by
+/// the typed prefix, which cannot recover a name the snapshot never held; the prefix now goes into the visibility
+/// predicate, before the cap. This is the `qsort` case from a Neovim `channel.c`: it is declared late in a large
+/// header and was never offered while typing `q`.
+#[test]
+fn a_name_after_the_global_completion_cap_is_found_by_its_prefix() {
+    let mut header = String::new();
+    for item in 0..401 {
+        header.push_str(&format!("int filler{item};\n"));
+    }
+    header.push_str("void qsort(void *base, unsigned long count, unsigned long size, int (*compare)(const void *, const void *));\n");
+
+    let source = "#include \"many.h\"\nvoid f() { q }\n";
+    let memory = MemoryFiles::new()
+        .with_file("/p/many.h", &header)
+        .with_file("/p/a.cpp", source);
+    let providers = SessionFiles::new(OpenDocuments::new(), memory);
+    let mut session = Session::with_config(
+        "/p",
+        providers,
+        WatchFilter::new("/p"),
+        CompilerConfig::default(),
+    );
+    session.add_project_files([
+        std::path::PathBuf::from("/p/a.cpp"),
+        std::path::PathBuf::from("/p/many.h"),
+    ]);
+    session.index_everything();
+
+    let at = source.find('q').expect("the prefix") + 1;
+    let labels = labels_at(&mut session, "/p/a.cpp", at);
+    assert!(
+        labels.iter().any(|label| label == "qsort"),
+        "`qsort` is declared after the first 400 file-scope names and still has to be offered: {labels:?}"
+    );
+}
+
 /// **A `std::` list does not begin with the implementation's own names** — the reader's rule, asked for with a
 /// screenshot.
 ///
