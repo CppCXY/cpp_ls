@@ -379,11 +379,20 @@ No consumer changed.
 `ComputedType` is asserted to be <= 32 bytes. The memory report has `types`, `type_names`, `type_argument_lists` and
 `type_store_bytes`.
 
+**Phase 3 — started.**
+
+* `ProjectIndex::computed_type_of` is the first read-side bridge from a fact handle to `ComputedType`; the
+  namespace-alias member query uses it before the transition string.
+* `SemanticModel` owns a request-scoped `computed` cache, keyed by `TypeId`; `materialize` is called at most once per
+  handle per request, and the cache is dropped with the model.
+* `ComputedType` is asserted to be <= 32 bytes and materialization is asserted not to change `TypeStore::len()`.
+
 Still to do:
 
-* migrate the first query (`class_name` / `members_of`) to `ComputedType`;
+* migrate the bulk of `class_name` / `members_of` / `type_at` to `ComputedType` and delete their
+  `parse_type_spelling` calls;
 * remove the fact strings and shrink `DeclFact` to the target shape;
-* add the summary type-table size to `summary_bytes` and its display.
+* add the summary type-table size to `summary_bytes` and its display;
 * remove `sema::types::Type` as a public query type.
 
 The two ID fields add eight bytes to a fact until Phase 4 removes the strings; that is a deliberate temporary cost,

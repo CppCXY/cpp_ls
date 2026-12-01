@@ -53,6 +53,7 @@ use std::path::{Path, PathBuf};
 use cpp_parser::CppSyntaxNode;
 
 use crate::index::project::{self, MemberList, ProjectIndex};
+use crate::index::types::{ComputedType, TypeId};
 use crate::sema::types::Type;
 use crate::{Known, ScopeTree};
 
@@ -74,6 +75,10 @@ pub struct SemanticModel<'a> {
     /// shared model is the ordinary case, and a check that had to hold `&mut` would not be able to ask two questions
     /// while iterating the file.
     types: project::TypeMemo,
+    /// **The computed form of the storage handles this request has already materialized.** Materializing copies names
+    /// and shares children; one member walk asks the same handle many times, and the request, not the index, is the
+    /// right owner of that cache.
+    computed: RefCell<BTreeMap<TypeId, ComputedType>>,
     /// **What `members_of` was asked, and what it answered** — a class's members do not change during one file's checks, and
     /// the same class is asked once per member access. See `members_of` for the measurement that made this necessary.
     members: RefCell<BTreeMap<String, Known<MemberList>>>,
@@ -109,6 +114,7 @@ impl<'a> SemanticModel<'a> {
             path,
             resolver: RefCell::new(resolver),
             types: project::TypeMemo::default(),
+            computed: RefCell::new(BTreeMap::new()),
             members: RefCell::new(BTreeMap::new()),
             shapes: sema::declarations::ShapeTable::new(),
         }
@@ -146,6 +152,17 @@ impl<'a> SemanticModel<'a> {
             expression,
             0,
         )
+    }
+
+    /// **Materialize a stored handle once per request.** The store stays read-only; this is the computation-side
+    /// cache the query is allowed to own.
+    pub fn computed_type(&self, id: TypeId) -> Option<ComputedType> {
+        if let Some(found) = self.computed.borrow().get(&id) {
+            return Some(found.clone());
+        }
+        let found = self.index.types().materialize(id)?;
+        self.computed.borrow_mut().insert(id, found.clone());
+        Some(found)
     }
 
     /// **The members of a class, inherited ones included** — see [`project::members_of`].
