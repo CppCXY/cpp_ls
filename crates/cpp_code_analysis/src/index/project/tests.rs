@@ -204,6 +204,34 @@ fn a_function_detail_interns_its_parameter_types() {
     );
 }
 
+/// **A repeated type is one node, not one per declaration.** This is the memory contract of the store: a header
+/// with a hundred `std::vector<int>` members must not carry a hundred type records. The check is on the store and on
+/// the summary's exported table, because both are counted by the memory report.
+#[test]
+fn repeated_declarations_share_one_type_node() {
+    let path = Path::new("/p/repeated.cpp");
+    let source: String = (0..100)
+        .map(|at| format!("std::vector<int> value{at};\n"))
+        .collect();
+    let mut index = ProjectIndex::new();
+    index.insert(summarize(path, &source, SummaryKey::new(0, 0)));
+    let stored = index.summary(path).expect("inserted");
+    assert_eq!(stored.declarations.len(), 100);
+    assert_eq!(
+        index.types().len(),
+        2,
+        "`std::vector<int>` and `int`, once each"
+    );
+    assert_eq!(
+        stored.types.entries.len(),
+        2,
+        "the exported table is deduplicated too"
+    );
+    let accounting = index.types().accounting();
+    assert!(accounting.types >= 2);
+    assert!(accounting.bytes > 0);
+}
+
 #[test]
 fn a_declaration_in_an_included_header_is_found() {
     let index = index(&[
