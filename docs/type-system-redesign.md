@@ -390,7 +390,8 @@ No consumer changed.
   falls back to the spelling parser. The member `element_type` and two type-inference paths use it.
 * `DeclDetail` now carries `parameter_type_ids`: `insert_at` parses the parameter list once, interns each type and
   includes those handles in the summary's `TypeTable`; the codec writes and reads them, and insertion remaps them.
-  The string `parameter_list` remains for display and as the transition fallback.
+  The string `parameter_list` remains for display and as the transition fallback. Template-argument hints now materialize
+  `parameter_type_ids` from the store instead of parsing the list.
 
 Still to do:
 

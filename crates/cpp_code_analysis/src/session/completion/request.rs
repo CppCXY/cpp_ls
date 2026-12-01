@@ -820,8 +820,29 @@ impl<F: FileProvider + Clone> Session<F> {
         if fact.kind != DeclKind::Function || fact.parameters().is_empty() {
             return None;
         }
-        let parameter_list = fact.parameter_list()?;
-        let parameter_types = inlay::parameter_types_in_a_written_list(parameter_list);
+        // **The inserted summary already has parameter types.** Parse the written list only for a fact that predates
+        // the store; a stored handle is materialized read-only, so a template-argument hint costs no parse and no
+        // write to the type store.
+        let parameter_types: Vec<String> = {
+            let stored: Option<Vec<String>> = fact
+                .parameter_type_ids()
+                .iter()
+                .map(|id| {
+                    self.store
+                        .index()
+                        .types()
+                        .materialize(*id)
+                        .map(|computed| computed.to_string())
+                })
+                .collect();
+            match stored {
+                Some(types) if !types.is_empty() => types,
+                _ => {
+                    let parameter_list = fact.parameter_list()?;
+                    inlay::parameter_types_in_a_written_list(parameter_list)
+                }
+            }
+        };
         if parameter_types.is_empty() {
             return None;
         }
