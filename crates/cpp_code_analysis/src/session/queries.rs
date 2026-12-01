@@ -55,6 +55,42 @@ pub struct MacroInvocationSite {
     pub definition_start: usize,
 }
 
+/// The template-id name immediately before a `::`, e.g. `Viewer` in `Viewer<>` or `Text` in `Text<Tu_>`.
+fn the_template_name_before(before: &str) -> Option<&str> {
+    let before = before.trim_end();
+    if !before.ends_with('>') {
+        return trailing_identifier(before);
+    }
+
+    let mut depth = 0i32;
+    let bytes = before.as_bytes();
+    for at in (0..bytes.len()).rev() {
+        match bytes[at] {
+            b'>' => depth += 1,
+            b'<' => {
+                depth -= 1;
+                if depth == 0 {
+                    return trailing_identifier(&before[..at]);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The identifier at the end of `text`, if it ends in one.
+fn trailing_identifier(text: &str) -> Option<&str> {
+    let text = text.trim_end();
+    let start = text
+        .char_indices()
+        .rev()
+        .take_while(|(_, character)| character.is_alphanumeric() || *character == '_')
+        .last()
+        .map(|(at, _)| at)?;
+    Some(&text[start..])
+}
+
 impl<F: FileProvider + Clone> Session<F> {
     /// The closure of `path` **with the text of each file**, in the order the graph is walked, and a map from the
     /// key every path is compared by to its place in that list.
@@ -192,15 +228,89 @@ impl<F: FileProvider + Clone> Session<F> {
     /// The *one* projection of [`Session::definitions`]: `Yes` only when the answer is a single declaration, so a
     /// consumer that can show only one location gets nothing rather than an arbitrary one. A client that can show a
     /// list — `textDocument/definition` — should ask that instead.
-    pub fn definition(&self, view: &FileView, offset: ReadingOffset) -> Known<ProjectDefinition> {
-        let found = definition_across_files(
-            self.store.index(),
-            &mut |path| self.view(path),
-            &view.scopes,
-            &view.root,
-            &view.path,
-            offset.get(),
+    /// **A member of an alias template, instantiated far enough to find its declaration** — `Viewer<>::Type` where
+    /// `Viewer` is `Wrapper<U>` or `Text<U>::StrV`.
+    ///
+    /// The ordinary definition query asks the index for the written qualified name; a dependent alias target has no
+    /// such declaration until its parameters are substituted. This follows the same two steps the hover card uses: the
+    /// alias's defaults are substituted, its target aliases are followed by [`ProjectIndex::spelling_through_the_aliases`],
+    /// and the resulting class's member is looked up. `None` when the target has no such member — which is the honest
+    /// answer for an ill-formed dependent expression.
+    pub fn definition_of_a_dependent_alias(
+        &self,
+        view: &FileView,
+        offset: ReadingOffset,
+    ) -> Option<ProjectDefinition> {
+        let (member, range) = sema::resolve::name_at(&view.root, offset.get())?;
+        let start = range.start_offset;
+        let before = view
+            .source
+            .get(..start)?
+            .trim_end()
+            .strip_suffix("::")?
+            .trim_end();
+        let alias_name = the_template_name_before(before)?;
+
+        let Known::Yes(definitions) = self.store.index().definitions(alias_name, &view.path) else {
+            return None;
+        };
+        let alias = definitions.found.iter().find(|definition| {
+            definition.fact.kind == crate::DeclKind::Type && definition.fact.type_of.is_some()
+        })?;
+
+        let target = alias.fact.type_of.as_deref()?;
+        let substituted = sema::types::substituted_spelling_with_defaults(
+            target,
+            alias.fact.parameters(),
+            alias.fact.parameter_defaults(),
+            &[],
         );
+        let target = substituted.trim();
+        let target = target.strip_prefix("typename ").unwrap_or(target).trim();
+        let resolved = match target.split_once("::") {
+            Some((class, written)) => self.store.index().spelling_through_the_aliases(
+                &view.scopes,
+                &view.root,
+                &view.path,
+                class,
+                written,
+            ),
+            None => target.to_string(),
+        };
+        let parsed = sema::types::parse_type_spelling(&resolved);
+        let class = parsed.class_name()?;
+        match self
+            .store
+            .index()
+            .definition(&format!("{class}::{member}"), &view.path)
+        {
+            Known::Yes(found) => Some(found),
+            _ => None,
+        }
+    }
+
+    pub fn definition(&self, view: &FileView, offset: ReadingOffset) -> Known<ProjectDefinition> {
+        // **A dependent alias member is asked before the ordinary spelling lookup.** The ordinary query can resolve
+        // the alias name itself (and does: it returned `Viewer` for a cursor on `Viewer<>::Type`), which means the
+        // fallback cannot wait for a `NotDeclaredHere`; the alias target's member is the more specific answer.
+        let found = match self.definition_of_a_dependent_alias(view, offset) {
+            Some(found) => Known::Yes(found),
+            None => definition_across_files(
+                self.store.index(),
+                &mut |path| self.view(path),
+                &view.scopes,
+                &view.root,
+                &view.path,
+                offset.get(),
+            ),
+        };
+        let found = if matches!(found, Known::No | Known::Unknown(_)) {
+            self.definition_of_a_dependent_alias(view, offset)
+                .map(Known::Yes)
+                .unwrap_or(found)
+        } else {
+            found
+        };
         let found = self.with_the_reflection(view, found);
         // **The answer came from L1, so ask for L2** — the L1/L2 split `docs/open-questions.md` records. A declaration the reader
         // jumped into is a file they are now looking at, and its refined reading is what its own members, types and
