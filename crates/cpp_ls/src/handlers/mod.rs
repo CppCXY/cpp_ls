@@ -64,6 +64,7 @@ pub mod implementation;
 pub mod inactive_regions;
 mod initialized;
 mod inlay_hint;
+mod memory_report;
 mod notification_handler;
 pub mod references;
 mod rename;

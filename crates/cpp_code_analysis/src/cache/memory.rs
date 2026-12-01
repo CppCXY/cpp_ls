@@ -28,7 +28,8 @@
 //! [`MemoryReport`] is a value: it can be printed, compared across two runs, or asserted in a test.
 
 /// The size of every table the session holds, as estimated bytes.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct MemoryReport {
     /// Files the VFS is holding the text of.
     pub vfs_files: usize,

@@ -1131,3 +1131,66 @@ fn a_macro_declared_type_survives_a_body_edit_over_the_protocol() {
     );
     server.ask_until_it(100, request, find_the_type);
 }
+
+/// **The client can ask the server for the memory report over the protocol**, which is what the VS Code page uses.
+///
+/// The method is an extension method, so it has no capability row: the server either answers it or says
+/// `MethodNotFound`. The test opens one file first, so the report has a summary and a declaration population to show.
+#[test]
+fn the_memory_report_is_answerable_over_the_protocol() {
+    let project = Project::new("memory-report");
+    project.write("main.cpp", "void f(int first);\nint plain;\n");
+    let mut server = Server::start(project.root());
+    let main_uri = uri_of(&project.root().join("main.cpp"));
+
+    server.request(
+        1,
+        "initialize",
+        json!({
+            "processId": std::process::id(),
+            "rootUri": uri_of(project.root()),
+            "capabilities": {},
+        }),
+    );
+    server.notify("initialized", json!({}));
+    server.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": { "uri": main_uri, "languageId": "cpp", "version": 1, "text": "void f(int first);\nint plain;\n" }
+        }),
+    );
+
+    let answer = server.ask_until_it(
+        10,
+        |id| {
+            json!({
+                "id": id,
+                "method": "cppls/memoryReport",
+                "params": {},
+            })
+        },
+        |answer| {
+            answer["result"]["report"]["declarations"]
+                .as_u64()
+                .is_some_and(|declarations| declarations >= 2)
+        },
+    );
+
+    let result = &answer["result"];
+    assert!(
+        result["report"]["declarationsWithDetail"]
+            .as_u64()
+            .is_some_and(|with_detail| with_detail >= 1),
+        "the report separates boxed details: {result}"
+    );
+    assert!(
+        result["report"]["summaryBytes"].as_u64().unwrap_or(0) > 0,
+        "the summary bytes are reported: {result}"
+    );
+    assert!(
+        result["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("declarations")),
+        "the printed report is included for a fallback view: {result}"
+    );
+}
