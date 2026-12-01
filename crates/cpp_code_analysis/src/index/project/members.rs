@@ -612,9 +612,14 @@ pub(crate) fn the_pointee_of_a_handle(
     ) else {
         return None;
     };
-    let written_type = fact.type_of.as_deref()?;
+    // **The fact's stored handle is converted, not parsed.** `parse_type_spelling` remains the fallback for a
+    // binding-built fact that predates the store; a fact from the index carries the structure already.
+    let written_type = index
+        .computed_type_of(&fact)
+        .map(|computed| computed.to_sema_type())
+        .or_else(|| fact.type_of.as_deref().map(parse_type_spelling))?;
     let bindings = member_bindings(index, scopes, root, path, class, arguments);
-    let finished = bindings.applied_to(&parse_type_spelling(written_type));
+    let finished = bindings.applied_to(&written_type);
     // **A nested spelling is followed**, which is the ordinary shape in the standard library: `shared_ptr` inherits
     // `__shared_ptr<_Tp>` and `element_type` is written there as `_Tp`, so the fact found through the base walk says
     // `__shared_ptr<_Tp>::element_type`. Substituted, that is `__shared_ptr<Node>::element_type` — a member of the class

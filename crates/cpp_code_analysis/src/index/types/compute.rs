@@ -21,6 +21,8 @@ use std::sync::Arc;
 
 use smol_str::SmolStr;
 
+use crate::sema::types::{Qualifiers, Type};
+
 /// A name and its arguments — boxed inside [`ComputedType::Named`] so the enum's inline size stays small.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct NamedType {
@@ -106,6 +108,61 @@ impl ComputedType {
             _ => None,
         }
     }
+
+    /// **The parser-facing form**, for the transition period. This is a conversion, not a parse: the structure is
+    /// already known and only its representation changes. Queries should prefer the `ComputedType` methods; this
+    /// exists because the current type engine still speaks `sema::types::Type`.
+    pub fn to_sema_type(&self) -> Type {
+        match self {
+            ComputedType::Builtin(spelling) => Type::Builtin {
+                spelling: spelling.to_string(),
+            },
+            ComputedType::Named(named) => Type::Named {
+                name: named.name.to_string(),
+                arguments: named.arguments.iter().map(Self::to_sema_type).collect(),
+            },
+            ComputedType::TemplateParameter(name) => Type::TemplateParameter {
+                name: name.to_string(),
+            },
+            ComputedType::Auto => Type::Builtin {
+                spelling: "auto".to_string(),
+            },
+            ComputedType::DecltypeAuto => Type::Builtin {
+                spelling: "decltype(auto)".to_string(),
+            },
+            ComputedType::Pointer(to) => Type::Pointer {
+                to: Arc::new(to.to_sema_type()),
+            },
+            ComputedType::Reference { to, rvalue } => Type::Reference {
+                to: Arc::new(to.to_sema_type()),
+                rvalue: *rvalue,
+            },
+            ComputedType::Array { of, extent } => Type::Array {
+                of: Arc::new(of.to_sema_type()),
+                extent: extent.map(|extent| extent as usize),
+            },
+            ComputedType::Function(function) => Type::Function {
+                returns: Arc::new(function.returns.to_sema_type()),
+                parameters: function.parameters.iter().map(Self::to_sema_type).collect(),
+            },
+            ComputedType::Pack(of) => Type::Pack {
+                of: Arc::new(of.to_sema_type()),
+            },
+            ComputedType::Qualified(qualified) => {
+                let mut qualifiers = Qualifiers::NONE;
+                if qualified.is_const {
+                    qualifiers = qualifiers.with(Qualifiers::CONST);
+                }
+                if qualified.is_volatile {
+                    qualifiers = qualifiers.with(Qualifiers::VOLATILE);
+                }
+                Type::Qualified {
+                    of: Arc::new(qualified.of.to_sema_type()),
+                    qualifiers,
+                }
+            }
+        }
+    }
 }
 
 impl fmt::Display for ComputedType {
@@ -181,6 +238,23 @@ mod tests {
             size_of::<ComputedType>() <= 32,
             "ComputedType is {} bytes",
             size_of::<ComputedType>()
+        );
+    }
+
+    #[test]
+    fn the_parser_bridge_preserves_the_shape() {
+        let value = ComputedType::Pointer(Arc::new(ComputedType::Reference {
+            to: Arc::new(ComputedType::named(
+                "std::vector",
+                vec![ComputedType::Builtin(SmolStr::new("int"))],
+            )),
+            rvalue: false,
+        }));
+        let parser = value.to_sema_type();
+        assert_eq!(parser.to_string(), value.to_string());
+        assert!(
+            matches!(parser, Type::Pointer { .. }),
+            "the outer operator is kept"
         );
     }
 
