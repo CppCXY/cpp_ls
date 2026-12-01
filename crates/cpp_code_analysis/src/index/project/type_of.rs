@@ -62,7 +62,7 @@ pub(crate) fn the_type_of_a_fact(index: &ProjectIndex, fact: &DeclFact) -> Optio
     index
         .computed_type_of(fact)
         .map(|computed| computed.to_sema_type())
-        .or_else(|| fact.type_of.as_deref().map(parse_type_spelling))
+        .or_else(|| index.type_spelling_of(fact).map(parse_type_spelling))
 }
 
 /// **What an inference answer is a function of**, as one number: the file, the expression's range, its kind and its text.
@@ -1659,7 +1659,7 @@ pub(crate) fn declared_class(
         && let Some(inside) = rest.trim_end().strip_suffix('>')
         && let Known::Yes(found) = index.definition(head.trim(), declaring)
         && found.fact.kind == DeclKind::Type
-        && let Some(target) = found.fact.type_of.as_deref()
+        && let Some(target) = index.type_spelling_of(&found.fact)
     {
         let written = sema::builtins::split_arguments(inside);
         let target = sema::types::substituted_spelling(target, found.fact.parameters(), &written);
@@ -1960,7 +1960,7 @@ pub(crate) fn operator_returns_of_with_arguments(
     let first = declared
         .iter()
         .find(|declared| declared.fact.kind == DeclKind::Type)?;
-    if let Some(target) = first.fact.type_of.as_deref() {
+    if let Some(target) = index.type_spelling_of(first.fact) {
         // **An alias is not a class, and its operator is the target's.** `nlohmann::json` is `using json =
         // basic_json<>;`, and the eight `operator[]` overloads the report needs are `basic_json`'s — stopping here is
         // what answered `UnknownType("json[\"data\"]")` while `members_of("nlohmann::json")`, which follows the alias,
@@ -3555,7 +3555,7 @@ pub(crate) fn a_trait_alias_resolved(
     ) else {
         return None;
     };
-    let target = fact.type_of.as_deref()?;
+    let target = index.type_spelling_of(&fact)?;
     let arguments: Vec<String> = parse_type_spelling(&class)
         .arguments()
         .iter()

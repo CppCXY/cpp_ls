@@ -617,7 +617,7 @@ pub(crate) fn the_pointee_of_a_handle(
     let written_type = index
         .computed_type_of(&fact)
         .map(|computed| computed.to_sema_type())
-        .or_else(|| fact.type_of.as_deref().map(parse_type_spelling))?;
+        .or_else(|| index.type_spelling_of(&fact).map(parse_type_spelling))?;
     let bindings = member_bindings(index, scopes, root, path, class, arguments);
     let finished = bindings.applied_to(&written_type);
     // **A nested spelling is followed**, which is the ordinary shape in the standard library: `shared_ptr` inherits

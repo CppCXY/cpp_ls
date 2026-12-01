@@ -382,6 +382,22 @@ impl ProjectIndex {
         &self.types
     }
 
+    /// **The written type spelling of a fact**, from its handle when the store has one and from the transition
+    /// string otherwise. Queries that need the spelling for an alias substitution or a display can start here, so
+    /// deleting the string field later does not require revisiting them.
+    pub fn type_spelling_of<'a>(&'a self, fact: &'a DeclFact) -> Option<&'a str> {
+        fact.type_of_id()
+            .and_then(|id| self.types.spelling(id))
+            .or(fact.type_of.as_deref())
+    }
+
+    /// The written return spelling of a fact, by the same rule as [`ProjectIndex::type_spelling_of`].
+    pub fn returns_spelling_of<'a>(&'a self, fact: &'a DeclFact) -> Option<&'a str> {
+        fact.returns_id()
+            .and_then(|id| self.types.spelling(id))
+            .or(fact.returns.as_deref())
+    }
+
     /// **The computation-side type of a declaration's `type_of`**, when the fact has a storage handle. This is the
     /// read-side bridge from [`DeclFact::type_of_id`] to [`ComputedType`]; it never interns.
     pub fn computed_type_of(&self, fact: &DeclFact) -> Option<ComputedType> {
