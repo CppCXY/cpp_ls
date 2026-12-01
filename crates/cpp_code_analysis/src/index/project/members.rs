@@ -340,7 +340,16 @@ pub(crate) fn a_namespace_aliass_target(
     if found.fact.kind != DeclKind::Namespace {
         return None;
     }
-    let written = found.fact.type_of.clone()?.to_string();
+    let written = index
+        .computed_type_of(&found.fact)
+        .map(|computed| computed.to_string())
+        .or_else(|| {
+            found
+                .fact
+                .type_of
+                .clone()
+                .map(|written| written.to_string())
+        })?;
     if written.contains("::") || written.is_empty() {
         return Some(written);
     }

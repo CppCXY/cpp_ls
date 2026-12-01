@@ -12,6 +12,7 @@ use crate::UnlistedBase;
 use crate::Visibility;
 use crate::cache;
 use crate::index;
+use crate::index::types::ComputedType;
 use crate::summary::DeclarationAccounting;
 use cpp_parser::CppSyntaxNode;
 
@@ -379,6 +380,12 @@ impl ProjectIndex {
     /// the transition source until the codec carries a local type table.
     pub fn types(&self) -> &TypeStore {
         &self.types
+    }
+
+    /// **The computation-side type of a declaration's `type_of`**, when the fact has a storage handle. This is the
+    /// read-side bridge from [`DeclFact::type_of_id`] to [`ComputedType`]; it never interns.
+    pub fn computed_type_of(&self, fact: &DeclFact) -> Option<ComputedType> {
+        self.types.materialize(fact.type_of_id()?)
     }
 
     /// **Intern every type spelling a summary carries, once**, before the summary is filed. Saves the string fields
