@@ -4106,6 +4106,7 @@ fn fact_for(
             parameter_defaults,
             pattern: pattern.map(Into::into),
             parameter_list: parameter_list.map(Into::into),
+            parameter_type_ids: Box::default(),
         }),
         access,
         exported,

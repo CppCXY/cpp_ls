@@ -409,6 +409,7 @@ pub(crate) fn fact_from_binding_with(
                 }
                 _ => None,
             },
+            parameter_type_ids: Box::default(),
         }),
         // **Who may name it**, read the same way and for the same reason: a member list built from the buffer is
         // what a completion after `.` offers, and a `private:` member must not be in it. See [DeclFact::access].

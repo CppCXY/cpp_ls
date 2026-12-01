@@ -133,7 +133,7 @@ fn the_index_interns_the_types_a_summary_declares_once() {
 #[test]
 fn a_cached_summary_remaps_its_type_ids_on_insert() {
     let path = Path::new("/p/types.cpp");
-    let source = "int first;\nstd::vector<int> items;\n";
+    let source = "int first;\nstd::vector<int> items;\nint f(double value);\n";
     let mut first = ProjectIndex::new();
     first.insert(summarize(path, source, SummaryKey::new(0, 0)));
     let stored = first.summary(path).expect("inserted");
@@ -156,6 +156,51 @@ fn a_cached_summary_remaps_its_type_ids_on_insert() {
             .expect("the imported handle")
             .display(),
         "std::vector<int>"
+    );
+    let function = stored
+        .declarations
+        .iter()
+        .find(|fact| fact.name == "f")
+        .expect("the function");
+    let parameter = function
+        .parameter_type_ids()
+        .first()
+        .copied()
+        .expect("a parameter");
+    assert_eq!(
+        second
+            .types()
+            .type_ref(parameter)
+            .expect("the imported parameter")
+            .display(),
+        "double"
+    );
+}
+
+#[test]
+fn a_function_detail_interns_its_parameter_types() {
+    let path = Path::new("/p/params.cpp");
+    let mut index = ProjectIndex::new();
+    index.insert(summarize(
+        path,
+        "int f(double value, const char* name);\n",
+        SummaryKey::new(0, 0),
+    ));
+    let stored = index.summary(path).expect("inserted");
+    let function = stored
+        .declarations
+        .iter()
+        .find(|fact| fact.name == "f")
+        .expect("the function");
+    let types = function.parameter_type_ids();
+    assert_eq!(types.len(), 2, "both parameters got a handle");
+    assert_eq!(
+        index.types().type_ref(types[0]).unwrap().display(),
+        "double"
+    );
+    assert_eq!(
+        index.types().type_ref(types[1]).unwrap().display(),
+        "const char*"
     );
 }
 

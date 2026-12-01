@@ -407,6 +407,13 @@ impl ProjectIndex {
                 {
                     fact.returns_id = *store_id;
                 }
+                if let Some(detail) = fact.detail.as_mut() {
+                    for type_id in &mut detail.parameter_type_ids {
+                        if let Some(store_id) = mapping.get(&(type_id.index() as u32)) {
+                            *type_id = *store_id;
+                        }
+                    }
+                }
             }
         }
         for fact in &mut summary.declarations {
@@ -422,11 +429,29 @@ impl ProjectIndex {
             {
                 fact.returns_id = self.types.intern_spelling(returns);
             }
+            if let Some(detail) = fact.detail.as_mut()
+                && detail.parameter_type_ids.is_empty()
+                && let Some(parameter_list) = detail.parameter_list.as_deref()
+            {
+                let written =
+                    crate::session::inlay::parameter_types_in_a_written_list(parameter_list);
+                detail.parameter_type_ids = written
+                    .iter()
+                    .map(|written| self.types.intern_spelling(written))
+                    .collect::<Vec<_>>()
+                    .into_boxed_slice();
+            }
         }
         let ids: Vec<_> = summary
             .declarations
             .iter()
-            .flat_map(|fact| [fact.type_of_id, fact.returns_id])
+            .flat_map(|fact| {
+                let mut ids = vec![fact.type_of_id, fact.returns_id];
+                if let Some(detail) = fact.detail.as_deref() {
+                    ids.extend(detail.parameter_type_ids.iter().copied());
+                }
+                ids
+            })
             .collect();
         summary.types = self.types.export(ids);
     }
