@@ -1,0 +1,198 @@
+//! **The computed type** — what a query works on, separate from the index's compact storage.
+//!
+//! [`TypeStore`](super::TypeStore) is append-only and written only by the indexing side. A query must not intern a
+//! temporary type into it: that would put a write lock on the path every hover, completion and inlay request takes,
+//! and the whole point of the read side is that many readers can run at once.
+//!
+//! So a fact stores a [`TypeId`](super::TypeId), and a query materializes the small amount it needs into this type:
+//!
+//! ```text
+//!   storage                          computation
+//!   TypeKind, 16 bytes               ComputedType, 32 bytes
+//!   IDs, arena-owned names           SmolStr names, Arc children
+//!   immutable after indexing         owned by the request / SemanticModel
+//! ```
+//!
+//! The large variants are boxed (`Named`, `Function`, `Qualified`) so the enum stays 32 bytes. A `SmolStr` is a small
+//! copy from the store's name table; a long name shares its `Arc<str>` with the store. The result is cheap to build
+//! and cheap to clone, and it owns no borrow of the index.
+use std::fmt;
+use std::sync::Arc;
+
+use smol_str::SmolStr;
+
+/// A name and its arguments — boxed inside [`ComputedType::Named`] so the enum's inline size stays small.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct NamedType {
+    pub name: SmolStr,
+    pub arguments: Box<[ComputedType]>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct FunctionType {
+    pub returns: Arc<ComputedType>,
+    pub parameters: Box<[ComputedType]>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct QualifiedType {
+    pub of: Arc<ComputedType>,
+    pub is_const: bool,
+    pub is_volatile: bool,
+}
+
+/// **A type a query can work on without touching the index.** Names are copied from the store's `SmolStr` table;
+/// children are shared through `Arc`, so a substitution or a member walk copies a pointer rather than a tree.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum ComputedType {
+    Builtin(SmolStr),
+    Named(Arc<NamedType>),
+    TemplateParameter(SmolStr),
+    Auto,
+    DecltypeAuto,
+    Pointer(Arc<ComputedType>),
+    Reference {
+        to: Arc<ComputedType>,
+        rvalue: bool,
+    },
+    Array {
+        of: Arc<ComputedType>,
+        extent: Option<u64>,
+    },
+    Function(Arc<FunctionType>),
+    Pack(Arc<ComputedType>),
+    Qualified(Arc<QualifiedType>),
+}
+
+impl ComputedType {
+    pub fn named(name: impl Into<SmolStr>, arguments: Vec<ComputedType>) -> ComputedType {
+        ComputedType::Named(Arc::new(NamedType {
+            name: name.into(),
+            arguments: arguments.into_boxed_slice(),
+        }))
+    }
+
+    /// The class this type names, looking through a reference or a qualifier. A pointer is not transparent.
+    pub fn class_name(&self) -> Option<&str> {
+        match self {
+            ComputedType::Named(named) => Some(named.name.as_str()),
+            ComputedType::Reference { to, .. } => to.class_name(),
+            ComputedType::Qualified(qualified) => qualified.of.class_name(),
+            _ => None,
+        }
+    }
+
+    /// The template arguments written on the type, looking through a reference or a qualifier.
+    pub fn arguments(&self) -> &[ComputedType] {
+        match self {
+            ComputedType::Named(named) => &named.arguments,
+            ComputedType::Reference { to, .. } => to.arguments(),
+            ComputedType::Qualified(qualified) => qualified.of.arguments(),
+            _ => &[],
+        }
+    }
+
+    pub fn is_const(&self) -> bool {
+        match self {
+            ComputedType::Qualified(qualified) => qualified.is_const,
+            ComputedType::Reference { to, .. } => to.is_const(),
+            _ => false,
+        }
+    }
+
+    pub fn pointee(&self) -> Option<&ComputedType> {
+        match self {
+            ComputedType::Pointer(to) => Some(to),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for ComputedType {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ComputedType::Builtin(name) | ComputedType::TemplateParameter(name) => {
+                write!(out, "{name}")
+            }
+            ComputedType::Named(named) => {
+                if named.arguments.is_empty() {
+                    write!(out, "{}", named.name)
+                } else {
+                    write!(out, "{}<", named.name)?;
+                    for (at, argument) in named.arguments.iter().enumerate() {
+                        if at > 0 {
+                            write!(out, ", ")?;
+                        }
+                        write!(out, "{argument}")?;
+                    }
+                    write!(out, ">")
+                }
+            }
+            ComputedType::Auto => write!(out, "auto"),
+            ComputedType::DecltypeAuto => write!(out, "decltype(auto)"),
+            ComputedType::Pointer(to) => write!(out, "{to}*"),
+            ComputedType::Reference { to, rvalue } => {
+                write!(out, "{to}{}", if *rvalue { "&&" } else { "&" })
+            }
+            ComputedType::Array { of, extent } => {
+                write!(out, "{of}[")?;
+                if let Some(extent) = extent {
+                    write!(out, "{extent}")?;
+                }
+                write!(out, "]")
+            }
+            ComputedType::Function(function) => {
+                write!(out, "{}(", function.returns)?;
+                for (at, parameter) in function.parameters.iter().enumerate() {
+                    if at > 0 {
+                        write!(out, ", ")?;
+                    }
+                    write!(out, "{parameter}")?;
+                }
+                write!(out, ")")
+            }
+            ComputedType::Pack(of) => write!(out, "{of}..."),
+            ComputedType::Qualified(qualified) => {
+                let mut separators = Vec::new();
+                if qualified.is_const {
+                    separators.push("const");
+                }
+                if qualified.is_volatile {
+                    separators.push("volatile");
+                }
+                if separators.is_empty() {
+                    write!(out, "{}", qualified.of)
+                } else {
+                    write!(out, "{} {}", separators.join(" "), qualified.of)
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::mem::size_of;
+
+    #[test]
+    fn a_computed_type_stays_within_the_agreed_budget() {
+        assert!(
+            size_of::<ComputedType>() <= 32,
+            "ComputedType is {} bytes",
+            size_of::<ComputedType>()
+        );
+    }
+
+    #[test]
+    fn a_boxed_named_type_renders_and_answers_members() {
+        let value = ComputedType::named(
+            "std::vector",
+            vec![ComputedType::Builtin(SmolStr::new("int"))],
+        );
+        assert_eq!(value.to_string(), "std::vector<int>");
+        assert_eq!(value.class_name(), Some("std::vector"));
+        assert_eq!(value.arguments().len(), 1);
+        assert_eq!(value.arguments()[0].to_string(), "int");
+    }
+}

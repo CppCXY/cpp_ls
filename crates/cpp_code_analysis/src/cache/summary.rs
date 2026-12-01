@@ -32,7 +32,7 @@ use crate::Token;
 use crate::cache;
 use crate::condition;
 use crate::index;
-use crate::index::types::TypeId;
+use crate::index::types::{TypeId, TypeTable};
 use crate::macros;
 use crate::paths;
 use crate::preprocess;
@@ -5321,6 +5321,9 @@ pub struct FileSummary {
     /// against the file it claims to describe rather than trusted because it was found.
     pub key: SummaryKey,
     pub declarations: Vec<DeclFact>,
+    /// **The summary's local type table.** Facts hold local IDs on disk; inserting into a `ProjectIndex` imports
+    /// this table and rewrites them to process-local handles. Empty for a summary built directly from syntax.
+    pub types: TypeTable,
     pub macros: Vec<MacroFact>,
     pub includes: Vec<IncludeFact>,
     pub guards: SummaryGuards,
@@ -5506,6 +5509,7 @@ impl FileSummary {
             path: path.into(),
             key,
             declarations: Vec::new(),
+            types: TypeTable::default(),
             macros: Vec::new(),
             includes: Vec::new(),
             guards: SummaryGuards::default(),

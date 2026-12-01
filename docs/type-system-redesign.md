@@ -332,38 +332,59 @@ unit tests
 `DeclFact`, `DeclDetail`, the codec and every query remain untouched in that slice. The next slice starts by
 measuring interning on a real standard-library closure before adding a single field to a fact.
 
-## 10. One canonical type, not two
+## 10. Storage and computation are two different jobs
 
-There are currently two semantic enums:
+The two layers are deliberate, and they are not two semantic models:
 
 ```text
-sema::types::Type     parser-facing, children are Arc<Type>       transient
-index::types::TypeKind storage-facing, children are TypeId        canonical after Phase 3
+index::types::TypeKind / TypeId      storage: 16-byte nodes, append-only, writer-only
+index::types::ComputedType            computation: <=32 bytes, owned by a request/model
+sema::types::Type                     parser bridge: the syntax-facing construction format
 ```
 
-That duplication is **not the target**. It exists because the parser builds a type before an index/store exists. The
-canonical representation is `index::types::TypeKind`/`TypeNode`; `sema::types::Type` is a construction and conversion
-format, not a second semantic model.
+`TypeId` is assigned only while indexing. A query must never call `intern*`: the store is read-only for readers, which
+is what keeps hover, completion and inlay on different threads from serializing on a write lock.
 
-Phase 3 therefore moves `parse_type_spelling`, `type_of_declaration`, `class_name`, `substituted` and the type
-operations onto `TypeStore`/`TypeRef`, then removes `sema::types::Type` (or leaves it only as a parser-internal
-builder with no public type answers). A query must never choose which of two type enums to use.
+A query materializes what it needs:
+
+```rust
+let computed: ComputedType = index.types().materialize(fact.type_of_id())?;
+```
+
+`ComputedType`:
+
+* is at most 32 bytes (`size_of` is asserted);
+* copies names from the store as `SmolStr` — short names inline, long names share the store's `Arc<str>`;
+* shares children through `Arc`, so substitution and member walks are pointer copies;
+* owns no borrow of the index and writes nothing;
+* is cached by the request's `SemanticModel`, not by the global index.
+
+`Named`, `Function` and `Qualified` are boxed inside `ComputedType` so the enum stays in the budget. `sema::types::Type`
+is the parser bridge; Phase 3 makes `ComputedType` the query-facing type and reduces `sema::types::Type` to
+construction/conversion (or removes it).
 
 ## 11. Progress
 
 **Phase 1 — done.** `index::types` has the store, handles, interning, spelling-preserving `TypeRef` and tests.
 No consumer changed.
 
-**Phase 2a — in progress.** `ProjectIndex` owns a `TypeStore`; `DeclFact` carries `type_of_id` / `returns_id`
+**Phase 2a — done.** `ProjectIndex` owns a `TypeStore`; `DeclFact` carries `type_of_id` / `returns_id`
 (with `TypeId::NONE` as the transition sentinel), and `ProjectIndex::insert_at` interns every non-empty spelling once.
-The string fields remain the source of truth for the codec and all current queries; a summary read from disk gets
-its handles when it is inserted.
+`TypeKind` and `TypeNode` are 16 bytes.
 
-Still to do for Phase 2:
+**Phase 2b — done.** `FileSummary` carries a local `TypeTable`; `summary_codec` writes and reads it with
+`CODEC_VERSION` 41. Fact IDs are written beside the strings; decoding leaves them local, and
+`ProjectIndex::insert_at` imports the table and rewrites them to store handles. The round trip is covered by
+`a_cached_summary_remaps_its_type_ids_on_insert`. `TypeStore::materialize` builds `ComputedType` without mutation;
+`ComputedType` is asserted to be <= 32 bytes. The memory report has `types`, `type_names`, `type_argument_lists` and
+`type_store_bytes`.
 
-* the per-summary `TypeTable` and its codec (the current IDs are deliberately not persisted);
-* memory-report counters for store nodes and intern hits;
-* migrating the first query (`class_name` / `members_of`) to the handles.
+Still to do:
 
-The two fields add eight bytes to a fact until Phase 4 removes the strings; that is a deliberate temporary cost, not
-the target shape.
+* migrate the first query (`class_name` / `members_of`) to `ComputedType`;
+* remove the fact strings and shrink `DeclFact` to the target shape;
+* add the summary type-table size to `summary_bytes` and its display.
+* remove `sema::types::Type` as a public query type.
+
+The two ID fields add eight bytes to a fact until Phase 4 removes the strings; that is a deliberate temporary cost,
+not the target shape.

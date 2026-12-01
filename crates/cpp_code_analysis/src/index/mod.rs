@@ -44,6 +44,7 @@ use crate::ModuleUnit;
 use crate::RenderedUnit;
 use crate::directive;
 use crate::guards;
+use crate::index::types::TypeTable;
 use crate::preprocess;
 use crate::sema;
 use crate::summary;
@@ -959,6 +960,7 @@ impl<'a, F: FileProvider> FileIndexer<'a, F> {
             path: path.to_path_buf(),
             key,
             declarations,
+            types: TypeTable::default(),
             macros,
             includes,
             guards,
@@ -1093,6 +1095,7 @@ impl<'a, F: FileProvider> FileIndexer<'a, F> {
             // like a real one would invite exactly that. The walk does not read it.
             key: SummaryKey::new(0, 0),
             declarations: Vec::new(),
+            types: TypeTable::default(),
             macros,
             includes,
             guards,

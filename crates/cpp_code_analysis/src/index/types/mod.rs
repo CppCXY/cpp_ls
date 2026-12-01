@@ -27,6 +27,9 @@ use smol_str::SmolStr;
 
 use crate::sema::types::Type;
 
+pub mod compute;
+pub use compute::{ComputedType, FunctionType, NamedType, QualifiedType};
+
 /// A handle to one node in a [`TypeStore`].
 ///
 /// Four bytes, `Copy`, and meaningful only with the store that produced it. A [`TypeRef`] keeps the two together.
@@ -42,6 +45,16 @@ impl TypeId {
     /// [`TypeRef`].
     pub fn index(self) -> usize {
         self.0 as usize
+    }
+
+    /// The raw value, for a codec that writes it beside the summary's type table.
+    pub fn raw(self) -> u32 {
+        self.0
+    }
+
+    /// A value read back from a codec; `u32::MAX` is [`TypeId::NONE`].
+    pub fn from_raw(raw: u32) -> TypeId {
+        TypeId(raw)
     }
 
     /// The handle for the `index`th node, used by a decoder that is rebuilding a store.
@@ -182,6 +195,11 @@ impl NameInterner {
 
     pub fn name(&self, id: NameId) -> Option<&str> {
         self.names.get(id.index()).map(|name| &**name)
+    }
+
+    /// A `SmolStr` copy for a computed type: short names are inline, long names share the `Arc<str>`.
+    pub fn smol(&self, id: NameId) -> Option<SmolStr> {
+        self.name(id).map(SmolStr::new)
     }
 
     pub fn len(&self) -> usize {
@@ -347,6 +365,302 @@ impl TypeStore {
             .and_then(|spelling| *spelling)
             .and_then(|spelling| self.names.name(spelling))
     }
+
+    /// **Build the computation-side type for one handle.** No mutation: a query can call this while other readers
+    /// use the same store, and the result owns its names (or shares their long backing strings) and its children.
+    pub fn materialize(&self, id: TypeId) -> Option<ComputedType> {
+        let node = self.node(id)?;
+        Some(match &node.kind {
+            TypeKind::Builtin(name) => ComputedType::Builtin(self.names.smol(*name)?),
+            TypeKind::Named { name, arguments } => {
+                ComputedType::Named(std::sync::Arc::new(NamedType {
+                    name: self.names.smol(*name)?,
+                    arguments: self
+                        .arguments(*arguments)
+                        .iter()
+                        .filter_map(|argument| self.materialize(*argument))
+                        .collect::<Vec<_>>()
+                        .into_boxed_slice(),
+                }))
+            }
+            TypeKind::TemplateParameter(name) => {
+                ComputedType::TemplateParameter(self.names.smol(*name)?)
+            }
+            TypeKind::Auto => ComputedType::Auto,
+            TypeKind::DecltypeAuto => ComputedType::DecltypeAuto,
+            TypeKind::Pointer(to) => {
+                ComputedType::Pointer(std::sync::Arc::new(self.materialize(*to)?))
+            }
+            TypeKind::Reference { to, rvalue } => ComputedType::Reference {
+                to: std::sync::Arc::new(self.materialize(*to)?),
+                rvalue: *rvalue,
+            },
+            TypeKind::Array { of, extent } => ComputedType::Array {
+                of: std::sync::Arc::new(self.materialize(*of)?),
+                extent: (*extent != UNKNOWN_EXTENT).then_some(*extent),
+            },
+            TypeKind::Function {
+                returns,
+                parameters,
+            } => ComputedType::Function(std::sync::Arc::new(FunctionType {
+                returns: std::sync::Arc::new(self.materialize(*returns)?),
+                parameters: self
+                    .arguments(*parameters)
+                    .iter()
+                    .filter_map(|parameter| self.materialize(*parameter))
+                    .collect::<Vec<_>>()
+                    .into_boxed_slice(),
+            })),
+            TypeKind::Pack(of) => ComputedType::Pack(std::sync::Arc::new(self.materialize(*of)?)),
+            TypeKind::Qualified { of, qualifiers } => {
+                ComputedType::Qualified(std::sync::Arc::new(QualifiedType {
+                    of: std::sync::Arc::new(self.materialize(*of)?),
+                    is_const: qualifiers.is_const(),
+                    is_volatile: qualifiers.is_volatile(),
+                }))
+            }
+        })
+    }
+
+    /// **Collect every node reachable from `ids` into a self-contained table.** Children always have lower IDs than
+    /// the nodes that name them, because interning is post-order, so a decoder can import entries in ascending ID
+    /// order without a second topological sort.
+    pub fn export(&self, ids: impl IntoIterator<Item = TypeId>) -> TypeTable {
+        let mut seen = FxHashMap::<u32, ()>::default();
+        let mut pending: Vec<TypeId> = ids.into_iter().collect();
+        let mut entries: Vec<EncodedType> = Vec::new();
+        while let Some(id) = pending.pop() {
+            if id.is_none() || seen.insert(id.0, ()).is_some() {
+                continue;
+            }
+            let Some(node) = self.node(id) else {
+                continue;
+            };
+            let kind = match &node.kind {
+                TypeKind::Builtin(name) => {
+                    EncodedTypeKind::Builtin(self.names.name(*name).unwrap_or_default().to_string())
+                }
+                TypeKind::Named { name, arguments } => {
+                    let arguments = self.arguments(*arguments).to_vec();
+                    pending.extend(arguments.iter().copied());
+                    EncodedTypeKind::Named {
+                        name: self.names.name(*name).unwrap_or_default().to_string(),
+                        arguments: arguments.iter().map(|id| id.0).collect(),
+                    }
+                }
+                TypeKind::TemplateParameter(name) => EncodedTypeKind::TemplateParameter(
+                    self.names.name(*name).unwrap_or_default().to_string(),
+                ),
+                TypeKind::Auto => EncodedTypeKind::Auto,
+                TypeKind::DecltypeAuto => EncodedTypeKind::DecltypeAuto,
+                TypeKind::Pointer(to) => {
+                    pending.push(*to);
+                    EncodedTypeKind::Pointer(to.0)
+                }
+                TypeKind::Reference { to, rvalue } => {
+                    pending.push(*to);
+                    EncodedTypeKind::Reference {
+                        to: to.0,
+                        rvalue: *rvalue,
+                    }
+                }
+                TypeKind::Array { of, extent } => {
+                    pending.push(*of);
+                    EncodedTypeKind::Array {
+                        of: of.0,
+                        extent: *extent,
+                    }
+                }
+                TypeKind::Function {
+                    returns,
+                    parameters,
+                } => {
+                    let parameters = self.arguments(*parameters).to_vec();
+                    pending.push(*returns);
+                    pending.extend(parameters.iter().copied());
+                    EncodedTypeKind::Function {
+                        returns: returns.0,
+                        parameters: parameters.iter().map(|id| id.0).collect(),
+                    }
+                }
+                TypeKind::Pack(of) => {
+                    pending.push(*of);
+                    EncodedTypeKind::Pack(of.0)
+                }
+                TypeKind::Qualified { of, qualifiers } => {
+                    pending.push(*of);
+                    EncodedTypeKind::Qualified {
+                        of: of.0,
+                        is_const: qualifiers.is_const(),
+                        is_volatile: qualifiers.is_volatile(),
+                    }
+                }
+            };
+            entries.push(EncodedType {
+                id: id.0,
+                spelling: self.spelling(id).map(str::to_string),
+                kind,
+            });
+        }
+        entries.sort_by_key(|entry| entry.id);
+        TypeTable { entries }
+    }
+
+    /// **Import a summary's local table into this store**, returning the old-ID to store-ID map.
+    ///
+    /// Entries are sorted by their local ID; a child therefore always precedes the node that names it.
+    pub fn import(&mut self, table: &TypeTable) -> FxHashMap<u32, TypeId> {
+        use crate::sema::types::Qualifiers;
+        let mut map = FxHashMap::<u32, TypeId>::default();
+        for entry in &table.entries {
+            let child = |map: &FxHashMap<u32, TypeId>, id: u32| {
+                map.get(&id).copied().unwrap_or(TypeId::NONE)
+            };
+            let kind = match &entry.kind {
+                EncodedTypeKind::Builtin(name) => TypeKind::Builtin(self.names.intern(name)),
+                EncodedTypeKind::Named { name, arguments } => {
+                    let arguments = arguments.iter().map(|id| child(&map, *id)).collect();
+                    TypeKind::Named {
+                        name: self.names.intern(name),
+                        arguments: self.intern_arguments(arguments),
+                    }
+                }
+                EncodedTypeKind::TemplateParameter(name) => {
+                    TypeKind::TemplateParameter(self.names.intern(name))
+                }
+                EncodedTypeKind::Auto => TypeKind::Auto,
+                EncodedTypeKind::DecltypeAuto => TypeKind::DecltypeAuto,
+                EncodedTypeKind::Pointer(to) => TypeKind::Pointer(child(&map, *to)),
+                EncodedTypeKind::Reference { to, rvalue } => TypeKind::Reference {
+                    to: child(&map, *to),
+                    rvalue: *rvalue,
+                },
+                EncodedTypeKind::Array { of, extent } => TypeKind::Array {
+                    of: child(&map, *of),
+                    extent: *extent,
+                },
+                EncodedTypeKind::Function {
+                    returns,
+                    parameters,
+                } => {
+                    let parameters = parameters.iter().map(|id| child(&map, *id)).collect();
+                    TypeKind::Function {
+                        returns: child(&map, *returns),
+                        parameters: self.intern_arguments(parameters),
+                    }
+                }
+                EncodedTypeKind::Pack(of) => TypeKind::Pack(child(&map, *of)),
+                EncodedTypeKind::Qualified {
+                    of,
+                    is_const,
+                    is_volatile,
+                } => {
+                    let mut qualifiers = Qualifiers::NONE;
+                    if *is_const {
+                        qualifiers = qualifiers.with(Qualifiers::CONST);
+                    }
+                    if *is_volatile {
+                        qualifiers = qualifiers.with(Qualifiers::VOLATILE);
+                    }
+                    TypeKind::Qualified {
+                        of: child(&map, *of),
+                        qualifiers,
+                    }
+                }
+            };
+            let id = self.intern(kind, entry.spelling.as_deref());
+            map.insert(entry.id, id);
+        }
+        map
+    }
+
+    /// **What the store costs**, in the same lower-bound style as [`crate::MemoryReport`]: live nodes, live names,
+    /// argument-list payloads, and the maps' table entries. Spare capacity is not counted.
+    pub fn accounting(&self) -> TypeAccounting {
+        let argument_payload = self
+            .arguments
+            .iter()
+            .map(|arguments| arguments.len() * size_of::<TypeId>())
+            .sum::<usize>();
+        TypeAccounting {
+            types: self.nodes.len(),
+            names: self.names.len(),
+            argument_lists: self.arguments.len(),
+            bytes: self.nodes.len() * size_of::<TypeNode>()
+                + self.spellings.len() * size_of::<Option<NameId>>()
+                + self.arguments.len() * size_of::<Box<[TypeId]>>()
+                + argument_payload
+                + self.argument_ids.len() * size_of::<(Box<[TypeId]>, ArgsId)>()
+                + self.interned.len() * size_of::<(TypeKey, TypeId)>()
+                + self
+                    .names
+                    .names
+                    .iter()
+                    .map(|name| name.len())
+                    .sum::<usize>()
+                + self.names.ids.len() * size_of::<(SmolStr, NameId)>(),
+        }
+    }
+}
+
+/// **One type as a summary writes it** — local IDs, names as strings, argument lists inline. The process-local
+/// [`TypeStore`] is rebuilt from a table when the summary is loaded.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TypeTable {
+    pub entries: Vec<EncodedType>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EncodedType {
+    pub id: u32,
+    pub spelling: Option<String>,
+    pub kind: EncodedTypeKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EncodedTypeKind {
+    Builtin(String),
+    Named {
+        name: String,
+        arguments: Vec<u32>,
+    },
+    TemplateParameter(String),
+    Auto,
+    DecltypeAuto,
+    Pointer(u32),
+    Reference {
+        to: u32,
+        rvalue: bool,
+    },
+    Array {
+        of: u32,
+        extent: u64,
+    },
+    Function {
+        returns: u32,
+        parameters: Vec<u32>,
+    },
+    Pack(u32),
+    Qualified {
+        of: u32,
+        is_const: bool,
+        is_volatile: bool,
+    },
+}
+
+impl TypeTable {
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+/// The store's contribution to the session's memory report.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TypeAccounting {
+    pub types: usize,
+    pub names: usize,
+    pub argument_lists: usize,
+    pub bytes: usize,
 }
 
 /// **A type handle with the store that gives it meaning.** The borrow is what makes it impossible to use an ID
@@ -501,6 +815,37 @@ mod tests {
 
     /// **The storage shape stays small.** `Named` is the variant that used to push `TypeKind` to 32 bytes; its
     /// argument list lives in the store's arena, so the enum is one tag plus eight payload bytes.
+    #[test]
+    fn a_stored_type_materializes_without_touching_the_store() {
+        let mut store = TypeStore::new();
+        let stored = store.intern_spelling("std::vector<const Widget*>");
+        let before = store.len();
+        let computed = store.materialize(stored).expect("materialized");
+        assert_eq!(computed.to_string(), "std::vector<const Widget*>");
+        assert_eq!(computed.class_name(), Some("std::vector"));
+        assert_eq!(store.len(), before, "materializing interned nothing");
+    }
+
+    #[test]
+    fn a_type_table_round_trips_every_node_a_fact_needs() {
+        let mut store = TypeStore::new();
+        let written = store.intern_spelling("std::vector<const Widget*>");
+        let table = store.export([written]);
+        assert!(!table.is_empty());
+
+        let mut loaded = TypeStore::new();
+        let mapping = loaded.import(&table);
+        let restored = mapping[&written.0];
+        assert_eq!(
+            loaded.type_ref(restored).unwrap().display(),
+            "std::vector<const Widget*>"
+        );
+        assert_eq!(
+            loaded.type_ref(restored).unwrap().class_name(),
+            Some("std::vector")
+        );
+    }
+
     #[test]
     fn a_type_kind_is_sixteen_bytes() {
         assert_eq!(size_of::<TypeKind>(), 16);

@@ -26,7 +26,7 @@ use crate::DeclModifiers;
 use crate::DirectiveKind;
 use crate::FORMAT_VERSION;
 use crate::READING_FINGERPRINT;
-use crate::index::types::TypeId;
+use crate::index::types::{EncodedType, EncodedTypeKind, TypeId, TypeTable};
 use crate::macros;
 use crate::preprocess;
 use crate::summary;
@@ -283,7 +283,7 @@ const MAGIC: &[u8; 8] = b"CPPLSSUM";
 /// A declaration fact gained its **enumerator** byte, written last — see [`DeclFact::enumerator`]. A fact
 /// decoded from an older summary is not wrong about its other fields; it simply answers `false`, which is the
 /// answer that made an anonymous enum's members look like variables.
-pub const CODEC_VERSION: u32 = 40;
+pub const CODEC_VERSION: u32 = 41;
 
 /// Write a summary as bytes.
 ///
@@ -398,6 +398,11 @@ pub fn encode(summary: &FileSummary) -> Vec<u8> {
     // [`crate::FileSummary::use_filter`].
     put_u32(&mut out, summary.use_filter.len() as u32);
     out.extend_from_slice(&summary.use_filter);
+
+    // **The local type table**, last for the same reason the filter is: the decoder reads the sections in the
+    // order they were written. A fact's IDs are local to this table; `ProjectIndex::insert_at` imports the table
+    // and rewrites them, so a process-local handle is never written to disk.
+    put_type_table(&mut out, &summary.types);
 
     out
 }
@@ -787,6 +792,8 @@ pub fn decode(bytes: &[u8]) -> Result<FileSummary, DecodeError> {
         bytes
     };
 
+    let types = get_type_table(&mut reader)?;
+
     // Trailing bytes mean the file was written by something this decoder does not agree with — a newer producer,
     // or two records where one was expected. Ignoring them would be accepting a file whose *content* is not what
     // its own encoding says, which is the one thing a cache must not do.
@@ -798,6 +805,7 @@ pub fn decode(bytes: &[u8]) -> Result<FileSummary, DecodeError> {
         path,
         key,
         declarations,
+        types,
         macros,
         includes,
         guards,
@@ -970,6 +978,129 @@ fn put_u64(out: &mut Vec<u8>, value: u64) {
 fn put_str(out: &mut Vec<u8>, value: &str) {
     put_u32(out, value.len() as u32);
     out.extend_from_slice(value.as_bytes());
+}
+
+/// **The type table**, as a count-prefixed list of nodes. The IDs are the summary's local handles; they are
+/// meaningful only beside this table and are rewritten when the summary is inserted into an index.
+fn put_type_table(out: &mut Vec<u8>, table: &TypeTable) {
+    put_u32(out, table.entries.len() as u32);
+    for entry in &table.entries {
+        put_u32(out, entry.id);
+        put_opt_str(out, entry.spelling.as_deref());
+        match &entry.kind {
+            EncodedTypeKind::Builtin(name) => {
+                put_u8(out, 0);
+                put_str(out, name);
+            }
+            EncodedTypeKind::Named { name, arguments } => {
+                put_u8(out, 1);
+                put_str(out, name);
+                put_u32(out, arguments.len() as u32);
+                for argument in arguments {
+                    put_u32(out, *argument);
+                }
+            }
+            EncodedTypeKind::TemplateParameter(name) => {
+                put_u8(out, 2);
+                put_str(out, name);
+            }
+            EncodedTypeKind::Auto => put_u8(out, 3),
+            EncodedTypeKind::DecltypeAuto => put_u8(out, 4),
+            EncodedTypeKind::Pointer(to) => {
+                put_u8(out, 5);
+                put_u32(out, *to);
+            }
+            EncodedTypeKind::Reference { to, rvalue } => {
+                put_u8(out, 6);
+                put_u32(out, *to);
+                put_u8(out, u8::from(*rvalue));
+            }
+            EncodedTypeKind::Array { of, extent } => {
+                put_u8(out, 7);
+                put_u32(out, *of);
+                put_u64(out, *extent);
+            }
+            EncodedTypeKind::Function {
+                returns,
+                parameters,
+            } => {
+                put_u8(out, 8);
+                put_u32(out, *returns);
+                put_u32(out, parameters.len() as u32);
+                for parameter in parameters {
+                    put_u32(out, *parameter);
+                }
+            }
+            EncodedTypeKind::Pack(of) => {
+                put_u8(out, 9);
+                put_u32(out, *of);
+            }
+            EncodedTypeKind::Qualified {
+                of,
+                is_const,
+                is_volatile,
+            } => {
+                put_u8(out, 10);
+                put_u32(out, *of);
+                put_u8(out, u8::from(*is_const));
+                put_u8(out, u8::from(*is_volatile));
+            }
+        }
+    }
+}
+
+fn get_type_table(reader: &mut Reader<'_>) -> Result<TypeTable, DecodeError> {
+    let count = reader.count()?;
+    let mut entries = Vec::with_capacity(count.min(64 * 1024));
+    for _ in 0..count {
+        let id = reader.u32()?;
+        let spelling = reader.optional_string()?;
+        let kind = match reader.u8()? {
+            0 => EncodedTypeKind::Builtin(reader.string()?),
+            1 => {
+                let name = reader.string()?;
+                let count = reader.count()?;
+                let mut arguments = Vec::with_capacity(count.min(64 * 1024));
+                for _ in 0..count {
+                    arguments.push(reader.u32()?);
+                }
+                EncodedTypeKind::Named { name, arguments }
+            }
+            2 => EncodedTypeKind::TemplateParameter(reader.string()?),
+            3 => EncodedTypeKind::Auto,
+            4 => EncodedTypeKind::DecltypeAuto,
+            5 => EncodedTypeKind::Pointer(reader.u32()?),
+            6 => EncodedTypeKind::Reference {
+                to: reader.u32()?,
+                rvalue: reader.u8()? != 0,
+            },
+            7 => EncodedTypeKind::Array {
+                of: reader.u32()?,
+                extent: reader.u64()?,
+            },
+            8 => {
+                let returns = reader.u32()?;
+                let count = reader.count()?;
+                let mut parameters = Vec::with_capacity(count.min(64 * 1024));
+                for _ in 0..count {
+                    parameters.push(reader.u32()?);
+                }
+                EncodedTypeKind::Function {
+                    returns,
+                    parameters,
+                }
+            }
+            9 => EncodedTypeKind::Pack(reader.u32()?),
+            10 => EncodedTypeKind::Qualified {
+                of: reader.u32()?,
+                is_const: reader.u8()? != 0,
+                is_volatile: reader.u8()? != 0,
+            },
+            _ => return Err(DecodeError::BadDiscriminant),
+        };
+        entries.push(EncodedType { id, spelling, kind });
+    }
+    Ok(TypeTable { entries })
 }
 
 fn put_opt_str(out: &mut Vec<u8>, value: Option<&str>) {
@@ -1182,7 +1313,7 @@ mod tests {
     use crate::DeclModifiers;
     use crate::DirectiveKind;
     use crate::cache::SummaryKey;
-    use crate::index::types::TypeId;
+    use crate::index::types::{EncodedType, EncodedTypeKind, TypeId, TypeTable};
     use crate::preprocess::directive::IncludeForm;
     use crate::summary;
     use crate::summary::MacroKind;
@@ -1206,6 +1337,23 @@ mod tests {
             // file") and a populated one (which is allowed to say no). A field tested at one size is a field whose
             // other size is untested, and the empty case is the one every summary written before this field has.
             use_filter: vec![0x00, 0xff, 0x55, 0xaa, 0x01, 0x80],
+            types: TypeTable {
+                entries: vec![
+                    EncodedType {
+                        id: 0,
+                        spelling: Some("int".to_string()),
+                        kind: EncodedTypeKind::Builtin("int".to_string()),
+                    },
+                    EncodedType {
+                        id: 1,
+                        spelling: Some("std::pair<int, int>".to_string()),
+                        kind: EncodedTypeKind::Named {
+                            name: "std::pair".to_string(),
+                            arguments: vec![0, 0],
+                        },
+                    },
+                ],
+            },
             declarations: vec![
                 DeclFact {
                     // **The flag at `true`**, on this of the three declarations, so the byte is covered at both ends — the
@@ -1572,7 +1720,9 @@ fn put_declaration(out: &mut Vec<u8>, fact: &DeclFact) {
     put_opt_str(out, fact.scope.as_deref());
     put_u8(out, decl_kind_code(fact.kind));
     put_opt_str(out, fact.type_of.as_deref());
+    put_u32(out, fact.type_of_id.raw());
     put_opt_str(out, fact.returns.as_deref());
+    put_u32(out, fact.returns_id.raw());
     // **The spelling `returns` refused** — see [`DeclFact::returns_in_the_class`]. Written beside it because the two
     // are one answer with two audiences, and a reader that wants the class-aware half must not have to guess.
     put_opt_str(out, fact.returns_in_the_class());
@@ -1658,7 +1808,9 @@ fn get_declaration(reader: &mut Reader<'_>) -> Result<DeclFact, DecodeError> {
     let scope = reader.optional_string()?.map(SmolStr::from);
     let kind = decl_kind_from(reader.u8()?)?;
     let type_of = reader.optional_string()?.map(SmolStr::from);
+    let type_of_id = TypeId::from_raw(reader.u32()?);
     let returns = reader.optional_string()?;
+    let returns_id = TypeId::from_raw(reader.u32()?);
     let returns_in_the_class = reader.optional_string()?;
     let bases = get_strings(reader)?;
     let parameters = get_strings(reader)?;
@@ -1705,9 +1857,9 @@ fn get_declaration(reader: &mut Reader<'_>) -> Result<DeclFact, DecodeError> {
         modifiers,
         frees,
         type_of,
-        type_of_id: TypeId::NONE,
+        type_of_id,
         returns: returns.map(SmolStr::from),
-        returns_id: TypeId::NONE,
+        returns_id,
         split_by_a_directive,
         range,
         name_range,

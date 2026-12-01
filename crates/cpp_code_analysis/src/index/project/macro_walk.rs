@@ -385,6 +385,23 @@ impl ProjectIndex {
     /// from being parsed by every later query; a fact that already has a handle (a summary re-inserted from a store)
     /// keeps it.
     fn intern_the_types_of(&mut self, summary: &mut FileSummary) {
+        // **A summary read from the cache already has local handles.** Import its table first, rewrite the local
+        // IDs to this store's IDs, then fill only the facts the old format left without one.
+        if !summary.types.is_empty() {
+            let mapping = self.types.import(&summary.types);
+            for fact in &mut summary.declarations {
+                if !fact.type_of_id.is_none()
+                    && let Some(store_id) = mapping.get(&(fact.type_of_id.index() as u32))
+                {
+                    fact.type_of_id = *store_id;
+                }
+                if !fact.returns_id.is_none()
+                    && let Some(store_id) = mapping.get(&(fact.returns_id.index() as u32))
+                {
+                    fact.returns_id = *store_id;
+                }
+            }
+        }
         for fact in &mut summary.declarations {
             if fact.type_of_id.is_none()
                 && let Some(type_of) = fact.type_of.as_deref()
@@ -399,6 +416,12 @@ impl ProjectIndex {
                 fact.returns_id = self.types.intern_spelling(returns);
             }
         }
+        let ids: Vec<_> = summary
+            .declarations
+            .iter()
+            .flat_map(|fact| [fact.type_of_id, fact.returns_id])
+            .collect();
+        summary.types = self.types.export(ids);
     }
 
     /// Add or replace one file's summary.

@@ -128,6 +128,37 @@ fn the_index_interns_the_types_a_summary_declares_once() {
     );
 }
 
+/// **A summary's local type table is imported, not trusted.** Encode/decode a real inserted summary, then insert the
+/// decoded copy into a fresh index: the IDs are rewritten to the new store and the display survives.
+#[test]
+fn a_cached_summary_remaps_its_type_ids_on_insert() {
+    let path = Path::new("/p/types.cpp");
+    let source = "int first;\nstd::vector<int> items;\n";
+    let mut first = ProjectIndex::new();
+    first.insert(summarize(path, source, SummaryKey::new(0, 0)));
+    let stored = first.summary(path).expect("inserted");
+    let decoded = crate::cache::summary_codec::decode(&crate::cache::summary_codec::encode(stored))
+        .expect("the summary round-trips");
+
+    let mut second = ProjectIndex::new();
+    second.insert(decoded);
+    let stored = second.summary(path).expect("re-inserted");
+    let vector = stored
+        .declarations
+        .iter()
+        .find(|fact| fact.name == "items")
+        .and_then(|fact| fact.type_of_id())
+        .expect("the vector declaration kept a type");
+    assert_eq!(
+        second
+            .types()
+            .type_ref(vector)
+            .expect("the imported handle")
+            .display(),
+        "std::vector<int>"
+    );
+}
+
 #[test]
 fn a_declaration_in_an_included_header_is_found() {
     let index = index(&[
