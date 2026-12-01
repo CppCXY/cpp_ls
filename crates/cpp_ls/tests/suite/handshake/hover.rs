@@ -133,12 +133,64 @@ public:
         .as_str()
         .unwrap_or_else(|| panic!("a markdown answer was expected, got {answer}"));
     assert!(
-        text.contains("using Viewer = Wrapper<U>"),
-        "the alias declaration is what the card shows: {text}"
+        text.contains("using Type = T"),
+        "the alias target is substituted far enough to find Wrapper::Type: {text}"
     );
     assert!(
-        text.contains("dependent member"),
-        "and it says why the member itself cannot be resolved: {text}"
+        text.contains("Wrapper::Type"),
+        "and the card names the member that was found: {text}"
+    );
+}
+
+/// **An alias whose target has no such member still gets an explanation.** `Text<Tu_>::StrV::Type` is a dependent
+/// spelling; `Viewer<>` resolves to its target, but `Type` is not a member of that target in `issue.cppm`. The card
+/// shows the alias rather than inventing a member.
+#[test]
+fn a_member_missing_from_a_dependent_alias_gets_the_alias_card() {
+    const SOURCE: &str = "\\
+template <typename T> struct Wrapper { using Type = T; };
+template <typename T> struct Text { using StrV = Wrapper<T>; };
+template <typename T = int> class Source {
+public:
+  template <typename U = T> using Viewer = Text<U>::StrV::Type;
+  using V = Wrapper<typename Viewer<>::Type>;
+};
+";
+    let project = Project::new("hover-missing-dependent-alias");
+    project.write("main.cpp", SOURCE);
+    let mut server = Server::start(project.root());
+    let main_uri = uri_of(&project.root().join("main.cpp"));
+    server.request(
+        1,
+        "initialize",
+        json!({ "processId": std::process::id(), "rootUri": uri_of(project.root()), "capabilities": {} }),
+    );
+    server.notify("initialized", json!({}));
+    server.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": { "uri": main_uri, "languageId": "cpp", "version": 1, "text": SOURCE }
+        }),
+    );
+
+    let answer = hover_at(
+        &mut server,
+        100,
+        &main_uri,
+        SOURCE,
+        "Viewer<>::Type",
+        "Viewer<>::".len(),
+    );
+    let text = answer["result"]["contents"]["value"]
+        .as_str()
+        .unwrap_or_else(|| panic!("a markdown answer was expected, got {answer}"));
+    assert!(
+        text.contains("using Viewer = Text<U>::StrV::Type"),
+        "the alias declaration is shown when its target does not name the member: {text}"
+    );
+    assert!(
+        text.contains("Source::Viewer"),
+        "and the card is the alias declaration, not a fabricated member: {text}"
     );
 }
 ///

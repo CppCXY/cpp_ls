@@ -814,13 +814,31 @@ fn hover_of_the_program(
     // through `->`), and those must not borrow this file's spelling.
     let written = written_template_id(view, offset);
 
+    // **A member of a template-id alias is resolved before ordinary lookup**, because ordinary lookup has no
+    // declaration for a dependent member and would answer null; the helper substitutes the alias's parameters and
+    // asks for the target's member, or explains the dependency when that substitution cannot name one.
+    if let Some(card) = dependent_alias_member_markdown(session, view, offset) {
+        return Some(markdown(card));
+    }
+
     match session.definition(view, offset) {
-        Known::Yes(found) => Some(markdown(declaration_markdown(
-            session,
-            view,
-            &found,
-            written.as_deref(),
-        ))),
+        Known::Yes(found) => {
+            let mut card = declaration_markdown(session, view, &found, written.as_deref());
+            // **A declaration found for the *alias name* is not a declaration of its member.** The ordinary lookup
+            // can resolve `Viewer` and hand back the alias itself when the member is dependent; say what the cursor
+            // is on rather than leaving the reader with a card about a different name.
+            if found.fact.kind == DeclKind::Type
+                && found.fact.type_of.is_some()
+                && let Some((member, alias)) = a_member_of_a_template_alias(view, offset)
+            {
+                card.push_str(&format!(
+                    "\n\n`{member}` is a member of the template alias `{alias}<>`. Resolving it requires the \
+                     alias to be instantiated; the alias declaration is shown because the member itself has no \
+                     declaration in the index."
+                ));
+            }
+            Some(markdown(card))
+        }
         // **A name with several declarations is a popup with several signatures**, not none. `std::format` is four
         // overloads, so the name question has always answered `Ambiguous` — and `Ambiguous` used to fall through to
         // the *expression* question, which has nothing to say about a name that is not in an expression: hovering
@@ -899,9 +917,6 @@ fn hover_of_the_program(
         // member list, substituted; without this the hover had **no content at all** for the call (reported, with a
         // screenshot of an empty popup).
         Known::No | Known::Unknown(_) => {
-            if let Some(card) = dependent_alias_member_markdown(session, view, offset) {
-                return Some(markdown(card));
-            }
             match session.member_of_the_enclosing_class(view, offset) {
                 Some(found) => Some(markdown(declaration_markdown(session, view, &found, None))),
                 // The cursor may still be *in* something the analysis can type — `this`, `*p`, `f(1)` — which is a
@@ -910,6 +925,26 @@ fn hover_of_the_program(
             }
         }
     }
+}
+
+/// The member and the template-id alias immediately before it, for a cursor on `Viewer<>::Type`.
+///
+/// This is the source-level half of [`dependent_alias_member_markdown`]; it deliberately does no lookup, so a caller
+/// that already has the alias declaration can still explain a member that the index cannot declare.
+fn a_member_of_a_template_alias(
+    view: &FileView,
+    offset: file::coordinates::ReadingOffset,
+) -> Option<(String, String)> {
+    let (member, range) = sema::resolve::name_at(&view.root, offset.get())?;
+    let start = range.start_offset;
+    let before = view
+        .source
+        .get(..start)?
+        .trim_end()
+        .strip_suffix("::")?
+        .trim_end();
+    let alias = the_template_name_before(before)?;
+    Some((member, alias.to_string()))
 }
 
 /// **A member of a template-id alias, when the member itself cannot be declared yet.**
@@ -943,8 +978,26 @@ fn dependent_alias_member_markdown(
         definition.fact.kind == DeclKind::Type && definition.fact.type_of.is_some()
     })?;
 
-    let card = declaration_markdown(session, view, alias, None);
+    // **The easy half of instantiation: an alias whose target names a class directly.** `Viewer = Wrapper<U>` with
+    // the default substituted gives `Wrapper<T>`; the member declaration is then `Wrapper::Type`, which the index can
+    // answer without instantiating a dependent expression. The rest of the chain (`Text<Tu_>::StrV::Type`) needs the
+    // alias walker and is left to the explanation below rather than guessed at here.
     let target = alias.fact.type_of.as_deref().unwrap_or("its target");
+    let substituted = sema::types::substituted_spelling_with_defaults(
+        target,
+        alias.fact.parameters(),
+        alias.fact.parameter_defaults(),
+        &[],
+    );
+    if let Some(class) = sema::types::parse_type_spelling(&substituted).class_name()
+        && let Known::Yes(found) = session
+            .index()
+            .definition(&format!("{class}::{member}"), &view.path)
+    {
+        return Some(declaration_markdown(session, view, &found, None));
+    }
+
+    let card = declaration_markdown(session, view, alias, None);
     Some(format!(
         "{card}\n\n`{member}` is a member of the alias `{alias_name}<>`. The alias target is `{target}`; resolving a \
          dependent member requires the template to be instantiated, which the index does not do. If the instantiated \
