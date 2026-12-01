@@ -139,6 +139,16 @@ fn a_cached_summary_remaps_its_type_ids_on_insert() {
     let stored = first.summary(path).expect("inserted");
     let decoded = crate::cache::summary_codec::decode(&crate::cache::summary_codec::encode(stored))
         .expect("the summary round-trips");
+    let restored = decoded
+        .declarations
+        .iter()
+        .find(|fact| fact.name == "items")
+        .expect("the vector");
+    assert_eq!(
+        restored.type_of.as_deref(),
+        Some("std::vector<int>"),
+        "the decoder restores the spelling from the type table"
+    );
 
     let mut second = ProjectIndex::new();
     second.insert(decoded);

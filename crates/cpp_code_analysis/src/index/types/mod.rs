@@ -653,6 +653,14 @@ impl TypeTable {
         self.entries.is_empty()
     }
 
+    /// The written spelling of a local table entry, when the encoder kept one.
+    pub fn spelling_for(&self, id: u32) -> Option<&str> {
+        self.entries
+            .iter()
+            .find(|entry| entry.id == id)
+            .and_then(|entry| entry.spelling.as_deref())
+    }
+
     /// The encoded table's heap cost: entries, spelling strings, named and function argument vectors.
     pub fn heap_bytes(&self) -> usize {
         self.entries.len() * size_of::<EncodedType>()

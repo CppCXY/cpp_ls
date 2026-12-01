@@ -283,7 +283,7 @@ const MAGIC: &[u8; 8] = b"CPPLSSUM";
 /// A declaration fact gained its **enumerator** byte, written last — see [`DeclFact::enumerator`]. A fact
 /// decoded from an older summary is not wrong about its other fields; it simply answers `false`, which is the
 /// answer that made an anonymous enum's members look like variables.
-pub const CODEC_VERSION: u32 = 42;
+pub const CODEC_VERSION: u32 = 43;
 
 /// Write a summary as bytes.
 ///
@@ -304,7 +304,7 @@ pub fn encode(summary: &FileSummary) -> Vec<u8> {
 
     put_u32(&mut out, summary.declarations.len() as u32);
     for fact in &summary.declarations {
-        put_declaration(&mut out, fact);
+        put_declaration(&mut out, fact, true);
     }
 
     put_u32(&mut out, summary.macros.len() as u32);
@@ -801,7 +801,7 @@ pub fn decode(bytes: &[u8]) -> Result<FileSummary, DecodeError> {
         return Err(DecodeError::TrailingBytes);
     }
 
-    Ok(FileSummary {
+    let mut summary = FileSummary {
         path,
         key,
         declarations,
@@ -812,7 +812,27 @@ pub fn decode(bytes: &[u8]) -> Result<FileSummary, DecodeError> {
         macro_readings,
         use_filter,
         modules,
-    })
+    };
+    restore_type_spellings(&mut summary);
+    Ok(summary)
+}
+
+/// **Fill the facts' transition strings from the table the encoder wrote once.** A fact with a stored handle did not
+/// carry its spelling in the record; the table entry did. This keeps the in-memory shape the rest of the crate reads
+/// while the cache format stops duplicating the same string per declaration.
+fn restore_type_spellings(summary: &mut FileSummary) {
+    for fact in &mut summary.declarations {
+        if fact.type_of.is_none()
+            && let Some(spelling) = summary.types.spelling_for(fact.type_of_id.raw())
+        {
+            fact.type_of = Some(SmolStr::from(spelling));
+        }
+        if fact.returns.is_none()
+            && let Some(spelling) = summary.types.spelling_for(fact.returns_id.raw())
+        {
+            fact.returns = Some(SmolStr::from(spelling));
+        }
+    }
 }
 
 /// Why a byte stream is not a summary.
@@ -1717,13 +1737,26 @@ mod tests {
 /// **One writer, two records, on purpose.** A cooked reading's declarations are the same `DeclFact`s a summary
 /// holds; a second copy of these eighty lines would be a second place to add the next field to, and the failure it
 /// would produce is silent — a field written by one record and not the other, decoding as whatever follows it.
-fn put_declaration(out: &mut Vec<u8>, fact: &DeclFact) {
+fn put_declaration(out: &mut Vec<u8>, fact: &DeclFact, skip_stored_spellings: bool) {
     put_str(out, &fact.name);
     put_opt_str(out, fact.scope.as_deref());
     put_u8(out, decl_kind_code(fact.kind));
-    put_opt_str(out, fact.type_of.as_deref());
+    // **The type table already carries the spelling.** When the fact has a stored handle and this record includes
+    // the table, writing the string again is a duplicate the reader can reconstruct; a fact without a handle (a
+    // parser-built summary) still writes its spelling.
+    let type_of = if skip_stored_spellings && !fact.type_of_id.is_none() {
+        None
+    } else {
+        fact.type_of.as_deref()
+    };
+    put_opt_str(out, type_of);
     put_u32(out, fact.type_of_id.raw());
-    put_opt_str(out, fact.returns.as_deref());
+    let returns = if skip_stored_spellings && !fact.returns_id.is_none() {
+        None
+    } else {
+        fact.returns.as_deref()
+    };
+    put_opt_str(out, returns);
     put_u32(out, fact.returns_id.raw());
     // **The spelling `returns` refused** — see [`DeclFact::returns_in_the_class`]. Written beside it because the two
     // are one answer with two audiences, and a reader that wants the class-aware half must not have to guess.
@@ -2009,7 +2042,7 @@ pub fn encode_the_cooked_record(
 fn put_cooked_body(out: &mut Vec<u8>, reading: &CookedFile) {
     put_u32(out, reading.declarations.len() as u32);
     for fact in &reading.declarations {
-        put_declaration(out, fact);
+        put_declaration(out, fact, false);
     }
     put_u32(out, reading.macros.len() as u32);
     for fact in &reading.macros {
