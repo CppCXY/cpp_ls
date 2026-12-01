@@ -83,7 +83,64 @@ fn a_hover_names_the_instantiation_and_never_invents_a_void() {
     server.notify("exit", Value::Null);
 }
 
-/// **Hover shows what the file wrote about a declaration — and only what it wrote as documentation.**
+/// **A member of a dependent alias still has a hover**, even when the member is not a declaration the index can
+/// resolve without instantiating the alias.
+///
+/// `template<class U = T> using Viewer = Wrapper<U>;` followed by `Viewer<>::Type` is a dependent name. The old
+/// handler asked for a declaration, got `NotDeclaredHere`, and answered `null`; the alias declaration is what the
+/// index knows and what tells the reader what the name is. The card is not claiming `Type` was resolved — it says the
+/// member is dependent.
+#[test]
+fn a_member_of_a_dependent_alias_has_a_hover() {
+    const SOURCE: &str = "\
+template <typename T> struct Wrapper { using Type = T; };
+template <typename T = int> class Source {
+public:
+  template <typename U = T> using Viewer = Wrapper<U>;
+  using V = Wrapper<typename Viewer<>::Type>;
+};
+";
+    let project = Project::new("hover-dependent-alias");
+    project.write("main.cpp", SOURCE);
+    let mut server = Server::start(project.root());
+    let main_uri = uri_of(&project.root().join("main.cpp"));
+    server.request(
+        1,
+        "initialize",
+        json!({
+            "processId": std::process::id(),
+            "rootUri": uri_of(project.root()),
+            "capabilities": {},
+        }),
+    );
+    server.notify("initialized", json!({}));
+    server.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": { "uri": main_uri, "languageId": "cpp", "version": 1, "text": SOURCE }
+        }),
+    );
+
+    let answer = hover_at(
+        &mut server,
+        100,
+        &main_uri,
+        SOURCE,
+        "Viewer<>::Type",
+        "Viewer<>::".len(),
+    );
+    let text = answer["result"]["contents"]["value"]
+        .as_str()
+        .unwrap_or_else(|| panic!("a markdown answer was expected, got {answer}"));
+    assert!(
+        text.contains("using Viewer = Wrapper<U>"),
+        "the alias declaration is what the card shows: {text}"
+    );
+    assert!(
+        text.contains("dependent member"),
+        "and it says why the member itself cannot be resolved: {text}"
+    );
+}
 ///
 /// Three positions in one fixture, because the interesting part is the *boundary*: the documented declaration
 /// carries its comment (its `@param`s rendered as a list, not as markers in a paragraph — see

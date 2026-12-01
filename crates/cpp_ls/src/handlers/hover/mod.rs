@@ -899,6 +899,9 @@ fn hover_of_the_program(
         // member list, substituted; without this the hover had **no content at all** for the call (reported, with a
         // screenshot of an empty popup).
         Known::No | Known::Unknown(_) => {
+            if let Some(card) = dependent_alias_member_markdown(session, view, offset) {
+                return Some(markdown(card));
+            }
             match session.member_of_the_enclosing_class(view, offset) {
                 Some(found) => Some(markdown(declaration_markdown(session, view, &found, None))),
                 // The cursor may still be *in* something the analysis can type — `this`, `*p`, `f(1)` — which is a
@@ -907,6 +910,83 @@ fn hover_of_the_program(
             }
         }
     }
+}
+
+/// **A member of a template-id alias, when the member itself cannot be declared yet.**
+///
+/// `template<class U = T> using Viewer = ...;` followed by `Viewer<>::Type` is a **dependent** name: the alias's target
+/// is not instantiated here, so `Type` has no declaration in the index even when the target would have one after
+/// substitution. A blank popup is the wrong answer — the reader pointed at a real name, and the alias is the thing that
+/// explains it. This finds the alias spelling immediately before the member (`Viewer<>`, `Text<Tu_>`), resolves the
+/// alias declaration, and renders that declaration with a note about the dependent member.
+///
+/// It deliberately does **not** invent a member: the target can be `typename Text<Tu_>::StrV::Type`, whose `Type` is a
+/// member of the *instantiated* target, and substituting it is the type engine's job. What is shown is what the index
+/// knows and what the reader can act on.
+fn dependent_alias_member_markdown(
+    session: &Session<DiskFiles>,
+    view: &FileView,
+    offset: file::coordinates::ReadingOffset,
+) -> Option<String> {
+    let (member, range) = sema::resolve::name_at(&view.root, offset.get())?;
+    let start = range.start_offset;
+    let before = view.source.get(..start)?.trim_end();
+    // The member is qualified: `Viewer<>::Type`. A bare `Type` is a different question, answered by the ordinary
+    // lookup above.
+    let before = before.strip_suffix("::")?.trim_end();
+    let alias_name = the_template_name_before(before)?;
+
+    let Known::Yes(definitions) = session.index().definitions(alias_name, &view.path) else {
+        return None;
+    };
+    let alias = definitions.found.iter().find(|definition| {
+        definition.fact.kind == DeclKind::Type && definition.fact.type_of.is_some()
+    })?;
+
+    let card = declaration_markdown(session, view, alias, None);
+    let target = alias.fact.type_of.as_deref().unwrap_or("its target");
+    Some(format!(
+        "{card}\n\n`{member}` is a member of the alias `{alias_name}<>`. The alias target is `{target}`; resolving a \
+         dependent member requires the template to be instantiated, which the index does not do. If the instantiated \
+         target has no `{member}`, the code is ill-formed and there is no declaration to show; the alias declaration \
+         is what can be shown without guessing."
+    ))
+}
+
+/// The template-id name immediately before a `::`, e.g. `Viewer` in `Viewer<>` or `Text` in `Text<Tu_>`.
+fn the_template_name_before(before: &str) -> Option<&str> {
+    let before = before.trim_end();
+    if !before.ends_with('>') {
+        return trailing_identifier(before);
+    }
+
+    let mut depth = 0i32;
+    let bytes = before.as_bytes();
+    for at in (0..bytes.len()).rev() {
+        match bytes[at] {
+            b'>' => depth += 1,
+            b'<' => {
+                depth -= 1;
+                if depth == 0 {
+                    return trailing_identifier(&before[..at]);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The identifier at the end of `text`, if it ends in one.
+fn trailing_identifier(text: &str) -> Option<&str> {
+    let text = text.trim_end();
+    let start = text
+        .char_indices()
+        .rev()
+        .take_while(|(_, character)| character.is_alphanumeric() || *character == '_')
+        .last()
+        .map(|(at, _)| at)?;
+    Some(&text[start..])
 }
 
 /// **The member a `.` or `->` names, resolved through the object's type** — or an explanation when the type is unknown.
