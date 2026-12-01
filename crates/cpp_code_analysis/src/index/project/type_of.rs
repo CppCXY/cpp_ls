@@ -54,6 +54,17 @@ pub(crate) const MAX_TYPE_DEPTH: usize = 24;
 /// **How many inference answers the index keeps** — see `ProjectIndex::type_answers`.
 pub(crate) const MAX_TYPE_ANSWERS: usize = 8192;
 
+/// **The parser-facing type of a fact, from its stored handle when it has one.** This is the transition bridge for
+/// the inference engine: a fact inserted into an index carries a `TypeId`, which is converted without parsing; a
+/// binding-built fact has no store and still uses the spelling parser. The helper is the single place that decides
+/// which path a fact takes, so the two cannot disagree about a type.
+pub(crate) fn the_type_of_a_fact(index: &ProjectIndex, fact: &DeclFact) -> Option<Type> {
+    index
+        .computed_type_of(fact)
+        .map(|computed| computed.to_sema_type())
+        .or_else(|| fact.type_of.as_deref().map(parse_type_spelling))
+}
+
 /// **What an inference answer is a function of**, as one number: the file, the expression's range, its kind and its text.
 ///
 /// The range is part of it on purpose: the same spelling at two places is two questions (`Widget` inside a class and
@@ -1474,7 +1485,8 @@ pub(crate) fn type_of_expression_inner(
         // a member of the same class. Without the second use of this walk, `auto y = x.back()` recorded the *name*
         // `reference` as `y`'s type — measured, and it is what a reader saw when hovering an `auto` variable: a type
         // that is not a type, on a declaration the compiler types as `char&`.
-        if let Some(type_of) = fact.type_of.as_deref() {
+        if let Some(written_type) = the_type_of_a_fact(index, &fact) {
+            let type_of = written_type.to_string();
             // **An alias template at the head of the spelling is followed here, and this is the exit that needed it.**
             //
             // A member whose type is `enable_if_t<__is_same(int, int), double>` answered with exactly that spelling:
@@ -1484,7 +1496,7 @@ pub(crate) fn type_of_expression_inner(
             // that resolves such a member, by the pattern comparison that folds a decidable builtin to the `true`
             // the library wrote its `enable_if` for.
 
-            if let Some((named, member)) = the_alias_behind(index, &file, type_of) {
+            if let Some((named, member)) = the_alias_behind(index, &file, &type_of) {
                 // **The chain is what has already been *resolved*, not what is about to be asked.** Pushing the member
                 // here made the walk refuse its first question — `asked.contains("type")` — and the answer came back as
                 // the member's own name (measured: `Some("type")` where the file means `double`).
@@ -1527,7 +1539,7 @@ pub(crate) fn type_of_expression_inner(
                 return Known::Yes(finished);
             }
 
-            let finished = bindings.applied_to(&parse_type_spelling(type_of));
+            let finished = bindings.applied_to(&written_type);
             return Known::Yes(finish_a_nested_name(
                 index,
                 scopes,
@@ -3448,11 +3460,11 @@ pub(crate) fn finish_a_nested_name(
         let Known::Yes((inner, inner_file)) = found else {
             break;
         };
-        let Some(inner_type) = inner.type_of.as_deref() else {
+        let Some(inner_type) = the_type_of_a_fact(index, &inner) else {
             break;
         };
 
-        let resolved = bindings.applied_to(&parse_type_spelling(inner_type));
+        let resolved = bindings.applied_to(&inner_type);
         current = current.replacing(&nested, &resolved);
         current_file = inner_file;
     }

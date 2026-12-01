@@ -386,6 +386,8 @@ No consumer changed.
 * `SemanticModel` owns a request-scoped `computed` cache, keyed by `TypeId`; `materialize` is called at most once per
   handle per request, and the cache is dropped with the model.
 * `ComputedType` is asserted to be <= 32 bytes and materialization is asserted not to change `TypeStore::len()`.
+* `the_type_of_a_fact` centralizes the fact-to-parser bridge: an indexed fact converts its handle, a binding-built fact
+  falls back to the spelling parser. The member `element_type` and two type-inference paths use it.
 
 Still to do:
 
