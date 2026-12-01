@@ -63,6 +63,7 @@ use crate::cuda;
 use crate::file;
 use crate::include;
 use crate::index;
+use crate::index::types::TypeStore;
 use crate::sema;
 use cpp_parser::every_command;
 pub mod context;
@@ -234,7 +235,7 @@ pub fn the_include_spelling(
 
 impl CompletionItem {
     /// A declaration, as an item.
-    fn declared(fact: &DeclFact, file: &Path) -> CompletionItem {
+    fn declared(fact: &DeclFact, file: &Path, types: Option<&TypeStore>) -> CompletionItem {
         // An item with no name — a destructor the index could not spell — has nothing to resolve *to*, and an
         // identity pointing at an empty range would fetch another declaration's documentation.
         let identity =
@@ -251,7 +252,7 @@ impl CompletionItem {
                 _ => fact.name.to_string(),
             },
             snippet: false,
-            detail: detail_of(fact),
+            detail: detail_of_with_types(fact, types),
             identity,
             filter: None,
             fact: Some(fact.clone()),
@@ -294,8 +295,13 @@ impl CompletionItem {
     }
 
     /// **A declaration from a header this file does not include**, with the include that would make it usable.
-    fn unincluded(fact: &DeclFact, file: &Path, inclusion: Inclusion) -> CompletionItem {
-        let mut item = CompletionItem::declared(fact, file);
+    fn unincluded(
+        fact: &DeclFact,
+        file: &Path,
+        inclusion: Inclusion,
+        types: Option<&TypeStore>,
+    ) -> CompletionItem {
+        let mut item = CompletionItem::declared(fact, file, types);
         let line = inclusion.line();
         item.detail = Some(format!(
             "not included — accepting this adds `{}`",
@@ -351,6 +357,46 @@ fn kind_of(kind: DeclKind) -> ItemKind {
 /// `(…)` survives for the one case it is still the honest answer to: a fact written before the field existed, or a
 /// function whose declarator the reading could not reach. It says "this function takes something", which is less
 /// than the truth and not more.
+/// **The row's detail, preferring the stored type handles.** A completion is built from a summary that has been
+/// inserted, so its type/return IDs are available; the spelling is the fallback for a binding-built fact and for
+/// fields whose structure the old record still carries.
+pub fn detail_of_with_types(fact: &DeclFact, types: Option<&TypeStore>) -> Option<String> {
+    let displayed = |id| {
+        types.and_then(|types| {
+            types
+                .spelling(id)
+                .map(str::to_string)
+                .or_else(|| types.materialize(id).map(|computed| computed.to_string()))
+        })
+    };
+    // **The written spelling wins when it exists**, because it is what the reader sees in the declaration; the stored
+    // handle is the fallback for a record whose string field is gone. (The two must agree structurally, but `T *` and
+    // `T*` are different display forms and the completion row keeps the file's.)
+    let returns = fact
+        .returns
+        .clone()
+        .map(|returns| returns.to_string())
+        .or_else(|| fact.returns_id().and_then(displayed));
+    let type_of = fact
+        .type_of
+        .clone()
+        .map(|ty| ty.to_string())
+        .or_else(|| fact.type_of_id().and_then(displayed));
+    match fact.kind {
+        DeclKind::Function => match (returns, fact.parameter_list()) {
+            (Some(returns), Some(parameters)) => Some(format!("{returns} {parameters}")),
+            (Some(returns), None) => Some(format!("{returns} (…)")),
+            (None, Some(parameters)) => Some(parameters.to_string()),
+            (None, None) => None,
+        },
+        DeclKind::Variable => type_of,
+        DeclKind::Type if !fact.bases().is_empty() => {
+            Some(format!(": {}", fact.bases().join(", ")))
+        }
+        _ => None,
+    }
+}
+
 pub fn detail_of(fact: &DeclFact) -> Option<String> {
     match fact.kind {
         DeclKind::Function => match (&fact.returns, &fact.parameter_list()) {
@@ -1253,7 +1299,7 @@ fn members_of_a_type(
             continue;
         }
 
-        let mut item = CompletionItem::declared(&member.fact, &member.file);
+        let mut item = CompletionItem::declared(&member.fact, &member.file, Some(index.types()));
         item.kind = member_kind(member, &class);
         item.replace = replace;
 
@@ -1639,7 +1685,8 @@ fn names(
                     continue;
                 }
 
-                let mut item = CompletionItem::declared(&offered.fact, &offered.file);
+                let mut item =
+                    CompletionItem::declared(&offered.fact, &offered.file, Some(index.types()));
                 item.replace = replace;
 
                 // **What is being typed is the tail of the name.** Inside `std::` the reader writes `str` and means
@@ -1863,6 +1910,7 @@ fn names(
                         fact,
                         &related.file,
                         related.inclusion.clone(),
+                        Some(index.types()),
                     ),
                 });
             }

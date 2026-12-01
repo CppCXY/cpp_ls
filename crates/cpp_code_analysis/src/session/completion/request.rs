@@ -870,7 +870,20 @@ impl<F: FileProvider + Clone> Session<F> {
                         .value()
                 });
                 indexed
-                    .and_then(|found| found.fact.returns.map(|returns| returns.to_string()))
+                    .and_then(|found| {
+                        found
+                            .fact
+                            .returns_id()
+                            .and_then(|id| self.store.index().types().materialize(id))
+                            .map(|computed| computed.to_string())
+                            .or_else(|| {
+                                found
+                                    .fact
+                                    .returns
+                                    .clone()
+                                    .map(|returns| returns.to_string())
+                            })
+                    })
                     .or_else(|| {
                         local
                             .and_then(|found| found.fact.returns.map(|returns| returns.to_string()))
