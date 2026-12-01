@@ -375,6 +375,32 @@ impl ProjectIndex {
         }
     }
 
+    /// **The interned types this index has built.** Append-only with the index; a summary's string fields remain
+    /// the transition source until the codec carries a local type table.
+    pub fn types(&self) -> &TypeStore {
+        &self.types
+    }
+
+    /// **Intern every type spelling a summary carries, once**, before the summary is filed. Saves the string fields
+    /// from being parsed by every later query; a fact that already has a handle (a summary re-inserted from a store)
+    /// keeps it.
+    fn intern_the_types_of(&mut self, summary: &mut FileSummary) {
+        for fact in &mut summary.declarations {
+            if fact.type_of_id.is_none()
+                && let Some(type_of) = fact.type_of.as_deref()
+                && !type_of.trim().is_empty()
+            {
+                fact.type_of_id = self.types.intern_spelling(type_of);
+            }
+            if fact.returns_id.is_none()
+                && let Some(returns) = fact.returns.as_deref()
+                && !returns.trim().is_empty()
+            {
+                fact.returns_id = self.types.intern_spelling(returns);
+            }
+        }
+    }
+
     /// Add or replace one file's summary.
     ///
     /// The reverse edges are updated rather than rebuilt: an edit to one file changes only its own out-edges,
@@ -439,6 +465,7 @@ impl ProjectIndex {
         self.forget_macro_walks(path, known_to_the_index);
         let mut summary = summary;
         summary.path = path.to_path_buf();
+        self.intern_the_types_of(&mut summary);
 
         let path = normalize(path);
 

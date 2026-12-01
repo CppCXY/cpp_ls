@@ -7,6 +7,7 @@ use crate::Binding;
 use crate::BindingKind;
 use crate::DeclKind;
 use crate::DeclModifiers;
+use crate::index::types::TypeId;
 use smol_str::SmolStr;
 
 use super::*;
@@ -510,7 +511,9 @@ impl ProjectDefinition {
                 // belong to has the summary that holds them. A consumer asking what a name *is* asks the index,
                 // not this answer.
                 type_of: None,
+                type_of_id: TypeId::NONE,
                 returns: None,
+                returns_id: TypeId::NONE,
                 split_by_a_directive: false,
                 // Same reason as `constraints` above: a clause is the declaration's text, and this is a place to jump to.
                 // Nor a pattern: this fact is a place to jump to, and the class it names is already the one the

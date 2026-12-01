@@ -90,6 +90,44 @@ fn index(files: &[(&str, &str)]) -> ProjectIndex {
     index
 }
 
+/// **The index interns a summary's type spellings once**, and two declarations of one type share the handle.
+///
+/// The string fields are still the source a query may read during the transition; this test pins the store's side
+/// of the contract: insert fills `type_of_id`, and `int` is one node rather than one per declaration.
+#[test]
+fn the_index_interns_the_types_a_summary_declares_once() {
+    let mut index = ProjectIndex::new();
+    let summary = summarize(
+        Path::new("/p/a.cpp"),
+        "int first;\nint second;\ndouble third;\n",
+        SummaryKey::new(0, 0),
+    );
+    index.insert(summary);
+
+    let stored = index.summary(Path::new("/p/a.cpp")).expect("inserted");
+    let ids: Vec<_> = stored
+        .declarations
+        .iter()
+        .filter_map(|fact| fact.type_of_id())
+        .collect();
+    assert_eq!(
+        ids.len(),
+        3,
+        "every declaration with a written type got a handle"
+    );
+    assert_eq!(ids[0], ids[1], "`int` is one interned type");
+    assert_ne!(ids[0], ids[2], "`double` is another");
+    assert_eq!(index.types().len(), 2, "int and double, once each");
+    assert_eq!(
+        index
+            .types()
+            .type_ref(ids[0])
+            .expect("the handle belongs to the store")
+            .display(),
+        "int"
+    );
+}
+
 #[test]
 fn a_declaration_in_an_included_header_is_found() {
     let index = index(&[

@@ -26,6 +26,7 @@ use crate::DeclModifiers;
 use crate::DirectiveKind;
 use crate::FORMAT_VERSION;
 use crate::READING_FINGERPRINT;
+use crate::index::types::TypeId;
 use crate::macros;
 use crate::preprocess;
 use crate::summary;
@@ -1181,6 +1182,7 @@ mod tests {
     use crate::DeclModifiers;
     use crate::DirectiveKind;
     use crate::cache::SummaryKey;
+    use crate::index::types::TypeId;
     use crate::preprocess::directive::IncludeForm;
     use crate::summary;
     use crate::summary::MacroKind;
@@ -1216,8 +1218,10 @@ mod tests {
                     modifiers: DeclModifiers::default(),
                     // A class declares no type in `type_of`'s sense, so the `None` branch is covered here.
                     type_of: None,
+                    type_of_id: TypeId::NONE,
                     // A class returns nothing either, so `None` — and the second fact below covers the other value.
                     returns: None,
+                    returns_id: TypeId::NONE,
                     // A member of a class, with the level its class body gave it — the one field a completion
                     // filters on, so the round trip has to carry a *some* as well as the `None`s below.
                     access: Some(Access::Protected),
@@ -1276,7 +1280,9 @@ mod tests {
                     // A function declares no `type_of` — the name has no type — and its `returns` is what a *call*
                     // has. Both halves of that distinction are in this fixture on purpose.
                     type_of: None,
+                    type_of_id: TypeId::NONE,
                     returns: Some("ns::Container<int>".into()),
+                    returns_id: TypeId::NONE,
                     // No access level — a free function is not a member — and not exported: the `false` side of
                     // both fields, which the class above covers the other way round.
                     access: None,
@@ -1304,7 +1310,9 @@ mod tests {
                     kind: DeclKind::Other,
                     modifiers: DeclModifiers::default(),
                     type_of: None,
+                    type_of_id: TypeId::NONE,
                     returns: None,
+                    returns_id: TypeId::NONE,
                     access: None,
                     exported: false,
                     // A round trip that always wrote one value would not notice a decoder that dropped the byte.
@@ -1697,7 +1705,9 @@ fn get_declaration(reader: &mut Reader<'_>) -> Result<DeclFact, DecodeError> {
         modifiers,
         frees,
         type_of,
+        type_of_id: TypeId::NONE,
         returns: returns.map(SmolStr::from),
+        returns_id: TypeId::NONE,
         split_by_a_directive,
         range,
         name_range,
@@ -2032,7 +2042,9 @@ fn a_cooked_reading_round_trips() {
                 scope: Some("std".into()),
                 kind: DeclKind::Type,
                 type_of: None,
+                type_of_id: TypeId::NONE,
                 returns: None,
+                returns_id: TypeId::NONE,
                 range: SourceRange::new(10, 20),
                 name_range: SourceRange::new(16, 6),
                 local: false,
@@ -2067,7 +2079,9 @@ fn a_cooked_reading_round_trips() {
                 scope: None,
                 kind: DeclKind::Function,
                 type_of: Some("int".into()),
+                type_of_id: TypeId::NONE,
                 returns: Some("void".into()),
+                returns_id: TypeId::NONE,
                 range: SourceRange::new(40, 30),
                 name_range: SourceRange::new(44, 1),
                 local: true,

@@ -30,6 +30,7 @@
 
 use crate::DeclModifiers;
 use crate::Name;
+use crate::index::types::TypeId;
 use crate::scopes;
 use crate::sema;
 use crate::summary;
@@ -4088,7 +4089,9 @@ fn fact_for(
         // that is not in a scope at all. See [`ScopeTree::declares_a_local`].
         local,
         type_of: type_of.map(SmolStr::from),
+        type_of_id: TypeId::NONE,
         returns: returns.map(SmolStr::from),
+        returns_id: TypeId::NONE,
         split_by_a_directive,
         detail: summary::DeclDetail::in_a_box(summary::DeclDetail {
             in_namespace: in_namespace.map(Into::into),

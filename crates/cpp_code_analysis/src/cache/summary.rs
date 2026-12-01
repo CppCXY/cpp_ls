@@ -32,6 +32,7 @@ use crate::Token;
 use crate::cache;
 use crate::condition;
 use crate::index;
+use crate::index::types::TypeId;
 use crate::macros;
 use crate::paths;
 use crate::preprocess;
@@ -237,6 +238,12 @@ pub struct DeclFact {
     ///   not part of the type's name and a lookup by name is what this is for. `unsigned long` survives, because
     ///   there the words *are* the type.
     pub type_of: Option<SmolStr>,
+    /// **The same type in the index's interned store** — [`TypeId::NONE`] until the summary is inserted.
+    ///
+    /// The string remains the transition field: a summary is built from syntax, and the store does not exist while
+    /// the parser is producing it. `ProjectIndex::insert_at` interns the spelling once and fills this handle; a
+    /// consumer that has the store uses it instead of parsing the string again.
+    pub type_of_id: TypeId,
     /// The type a **function** returns, as the file spells it.
     ///
     /// The other half of [`DeclFact::type_of`], and separate from it for the reason that field's documentation
@@ -256,6 +263,8 @@ pub struct DeclFact {
     /// `None` for a return type the file does not state — `auto make() { … }` is deduced, and `auto` is not a
     /// class anything can be looked up in.
     pub returns: Option<SmolStr>,
+    /// The same return type in the index's interned store; see [`DeclFact::type_of_id`].
+    pub returns_id: TypeId,
     /// **Does the file's own text state this declaration's type across a directive?**
     ///
     /// `bits/stl_bvector.h` writes `emplace_back`'s return type as `#if __cplusplus > 201402L … reference … #else
@@ -489,6 +498,16 @@ impl DeclarationAccounting {
 }
 
 impl DeclFact {
+    /// The interned form of [`DeclFact::type_of`], when the summary has been inserted into an index.
+    pub fn type_of_id(&self) -> Option<TypeId> {
+        (!self.type_of_id.is_none()).then_some(self.type_of_id)
+    }
+
+    /// The interned form of [`DeclFact::returns`], when the summary has been inserted into an index.
+    pub fn returns_id(&self) -> Option<TypeId> {
+        (!self.returns_id.is_none()).then_some(self.returns_id)
+    }
+
     /// The boxed half's cost, or zero for the common fact that has no box.
     pub fn detail_bytes(&self) -> usize {
         self.detail.as_deref().map_or(0, DeclDetail::heap_bytes)

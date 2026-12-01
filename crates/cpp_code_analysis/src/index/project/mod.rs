@@ -32,6 +32,7 @@
 //! **guarded** include is reported as [`Known::Unknown`] rather than as visible or invisible — the same rule the
 //! rest of the crate follows, and the reason [`IncludeFact`](crate::summary::IncludeFact) carries a guard at all.
 
+use super::types::TypeStore;
 use crate::CookedDiagnostic;
 use crate::IndexedRendering;
 use cpp_parser::SourceRange;
@@ -343,6 +344,8 @@ pub struct ProjectIndex {
     /// still does for a caller that builds an index by hand. See [`crate::index::environment`] for what the field
     /// is complete about and what it deliberately is not.
     macros: Marked,
+    /// The interned types of every declaration this index has inserted.
+    types: TypeStore,
     /// **What the cooked reading found**, by normalized path — the declarations a compiler sees, and the errors the
     /// parse of the rendering reported.
     ///

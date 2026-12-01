@@ -93,16 +93,18 @@ pub struct TypeNode {
     pub spelling: Option<NameId>,
 }
 
+pub struct ArgsId(u32);
+
 pub enum TypeKind {
     Builtin(NameId),
-    Named { name: NameId, arguments: Box<[TypeId]> },
+    Named { name: NameId, arguments: ArgsId },
     TemplateParameter(NameId),
     Auto,
     DecltypeAuto,
     Pointer(TypeId),
     Reference { to: TypeId, rvalue: bool },
-    Array { of: TypeId, extent: Option<u64> },
-    Function { returns: TypeId, parameters: Box<[TypeId]> },
+    Array { of: TypeId, extent: u64 },       // UNKNOWN_EXTENT is the `int[]` sentinel
+    Function { returns: TypeId, parameters: ArgsId },
     Pack(TypeId),
     Qualified { of: TypeId, qualifiers: Qualifiers },
 }
@@ -111,7 +113,12 @@ pub enum TypeKind {
 Design rules:
 
 * **`TypeId` is 4 bytes**, not an `Arc` pointer. A fact pays 8 bytes for two optional handles.
-* **`Box<[TypeId]>`** for children: no capacity field, no spare allocation for the common zero/one-child cases.
+* **`ArgsId` and an argument arena** for children: a `Box<[TypeId]>` is sixteen bytes before the enum tag, which
+  made `TypeKind` 32 bytes because of `Named` alone. The arena keeps the enum at **16 bytes**; the same argument
+  sequence is interned once and shared by every type that names it.
+* **Spelling lives in a parallel table**, not on `TypeNode`, for the same reason: `TypeNode` stays 16 bytes.
+* **`NameInterner` uses `SmolStr` and `rustc_hash::FxHashMap`**: most names fit inline, and the map is an internal
+  cache rather than a DoS-facing table.
 * **`NameInterner` owns the strings.** `TypeStore` hands out `NameId`; facts eventually store name IDs too.
 * **Append-only.** Nodes are never mutated. A file edit creates a new summary and a new generation; old handles
   either die with the generation or are dropped with the index.
@@ -324,3 +331,39 @@ unit tests
 
 `DeclFact`, `DeclDetail`, the codec and every query remain untouched in that slice. The next slice starts by
 measuring interning on a real standard-library closure before adding a single field to a fact.
+
+## 10. One canonical type, not two
+
+There are currently two semantic enums:
+
+```text
+sema::types::Type     parser-facing, children are Arc<Type>       transient
+index::types::TypeKind storage-facing, children are TypeId        canonical after Phase 3
+```
+
+That duplication is **not the target**. It exists because the parser builds a type before an index/store exists. The
+canonical representation is `index::types::TypeKind`/`TypeNode`; `sema::types::Type` is a construction and conversion
+format, not a second semantic model.
+
+Phase 3 therefore moves `parse_type_spelling`, `type_of_declaration`, `class_name`, `substituted` and the type
+operations onto `TypeStore`/`TypeRef`, then removes `sema::types::Type` (or leaves it only as a parser-internal
+builder with no public type answers). A query must never choose which of two type enums to use.
+
+## 11. Progress
+
+**Phase 1 — done.** `index::types` has the store, handles, interning, spelling-preserving `TypeRef` and tests.
+No consumer changed.
+
+**Phase 2a — in progress.** `ProjectIndex` owns a `TypeStore`; `DeclFact` carries `type_of_id` / `returns_id`
+(with `TypeId::NONE` as the transition sentinel), and `ProjectIndex::insert_at` interns every non-empty spelling once.
+The string fields remain the source of truth for the codec and all current queries; a summary read from disk gets
+its handles when it is inserted.
+
+Still to do for Phase 2:
+
+* the per-summary `TypeTable` and its codec (the current IDs are deliberately not persisted);
+* memory-report counters for store nodes and intern hits;
+* migrating the first query (`class_name` / `members_of`) to the handles.
+
+The two fields add eight bytes to a fact until Phase 4 removes the strings; that is a deliberate temporary cost, not
+the target shape.

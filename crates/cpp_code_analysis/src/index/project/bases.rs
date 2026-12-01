@@ -9,6 +9,7 @@ use crate::BindingKind;
 use crate::DeclKind;
 use crate::ScopeKind;
 use crate::ScopeTree;
+use crate::index::types::TypeId;
 use crate::sema;
 use crate::summary;
 use cpp_parser::CppSyntaxNode;
@@ -352,9 +353,11 @@ pub(crate) fn fact_from_binding_with(
         // (deduced_returns_of); what it refuses is the unusable operator spelling, which the _with form still
         // returns — the wrapper declared_returns_of would build a whole declaration table to say the same thing,
         // and that fallback was measured at 1 000 builds for one 901-line diagnostic pass.
+        type_of_id: TypeId::NONE,
         returns: sema::declarations::declared_returns_of_in(shapes, root, binding)
             .or_else(|| sema::declarations::declared_returns_of_with(shapes, binding))
             .map(SmolStr::from),
+        returns_id: TypeId::NONE,
         // **The same residue the index records**, because a member query is exactly the reader that has the class:
         // `parameters` and the class's file are both in hand here. See [`crate::DeclFact::returns_in_the_class`].
         //

@@ -20,8 +20,10 @@
 //! templates: those are index queries, and doing them here would make the cache depend on the whole project while
 //! it is still being built.
 
-use std::collections::HashMap;
 use std::fmt;
+
+use rustc_hash::FxHashMap;
+use smol_str::SmolStr;
 
 use crate::sema::types::Type;
 
@@ -32,6 +34,10 @@ use crate::sema::types::Type;
 pub struct TypeId(u32);
 
 impl TypeId {
+    /// The sentinel a fact uses for "no type". Zero is a valid node, so the reserved value is the top of the
+    /// `u32` range and a store never hands it out.
+    pub const NONE: TypeId = TypeId(u32::MAX);
+
     /// The index into the store's node vector. Public for diagnostics and tests; consumers should prefer
     /// [`TypeRef`].
     pub fn index(self) -> usize {
@@ -40,7 +46,16 @@ impl TypeId {
 
     /// The handle for the `index`th node, used by a decoder that is rebuilding a store.
     pub fn from_index(index: usize) -> TypeId {
-        TypeId(u32::try_from(index).expect("a type store with more than u32::MAX nodes"))
+        assert!(
+            index < u32::MAX as usize,
+            "a type store with more than u32::MAX - 1 nodes"
+        );
+        TypeId(u32::try_from(index).expect("a type index that fits in u32"))
+    }
+
+    /// Is this the sentinel rather than a node?
+    pub fn is_none(self) -> bool {
+        self == TypeId::NONE
     }
 }
 
@@ -64,6 +79,28 @@ impl NameId {
     }
 }
 
+/// A handle to one interned argument list. Keeping the list out of [`TypeKind`] is what makes a named type fit in
+/// eight payload bytes — see the size assertion in the tests.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ArgsId(u32);
+
+impl ArgsId {
+    /// The empty list, which every argument-free type shares.
+    pub const EMPTY: ArgsId = ArgsId(u32::MAX);
+
+    pub fn index(self) -> Option<usize> {
+        (self != ArgsId::EMPTY).then_some(self.0 as usize)
+    }
+
+    pub fn from_index(index: usize) -> ArgsId {
+        assert!(
+            index < u32::MAX as usize,
+            "more argument lists than u32 can hold"
+        );
+        ArgsId(index as u32)
+    }
+}
+
 /// **The structural shape of one type.** The spelling lives on [`TypeNode`], because the same shape may have been
 /// written two ways and a reader is owed the one in their file.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -73,7 +110,7 @@ pub enum TypeKind {
     /// `Widget`, `std::vector<int>`, `T` before the context says it is a parameter.
     Named {
         name: NameId,
-        arguments: Box<[TypeId]>,
+        arguments: ArgsId,
     },
     /// `T` inside a template body.
     TemplateParameter(NameId),
@@ -89,12 +126,13 @@ pub enum TypeKind {
     },
     Array {
         of: TypeId,
-        /// `Some(4)` for `int[4]`, `None` for `int[]`.
-        extent: Option<u64>,
+        /// The extent, or [`UNKNOWN_EXTENT`] for `int[]`. A sentinel rather than `Option<u64>` keeps this variant
+        /// inside the same eight payload bytes as the others.
+        extent: u64,
     },
     Function {
         returns: TypeId,
-        parameters: Box<[TypeId]>,
+        parameters: ArgsId,
     },
     Pack(TypeId),
     Qualified {
@@ -103,13 +141,13 @@ pub enum TypeKind {
     },
 }
 
-/// One node: the shape and the spelling the source wrote, when it wrote one.
+/// The extent written for `int[]`, and the value [`TypeKind::Array`] uses when the source wrote no bound.
+pub const UNKNOWN_EXTENT: u64 = u64::MAX;
+
+/// One node: the shape of the type. The spelling is a parallel table in [`TypeStore`], so this stays 16 bytes.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct TypeNode {
     pub kind: TypeKind,
-    /// **The source spelling, kept for display.** `None` for a node the store synthesized (a substitution result, a
-    /// test), whose [`TypeRef::display`] is reconstructed from the shape.
-    pub spelling: Option<NameId>,
 }
 
 /// The interning key. Two nodes with the same shape **and** the same spelling are one node; two spellings of one
@@ -124,10 +162,10 @@ struct TypeKey {
 ///
 /// The table is deliberately small: no removal, no refcount, no generation. A `TypeStore` is rebuilt with the index
 /// generation it belongs to, and a summary's names are imported into it once.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct NameInterner {
-    names: Vec<Box<str>>,
-    ids: HashMap<Box<str>, NameId>,
+    names: Vec<SmolStr>,
+    ids: FxHashMap<SmolStr, NameId>,
 }
 
 impl NameInterner {
@@ -136,9 +174,9 @@ impl NameInterner {
             return *id;
         }
         let id = NameId::from_index(self.names.len());
-        let boxed: Box<str> = spelling.into();
-        self.names.push(boxed.clone());
-        self.ids.insert(boxed, id);
+        let name = SmolStr::new(spelling);
+        self.names.push(name.clone());
+        self.ids.insert(name, id);
         id
     }
 
@@ -156,10 +194,13 @@ impl NameInterner {
 }
 
 /// **The type graph of one index generation**, hash-consed and append-only.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct TypeStore {
     nodes: Vec<TypeNode>,
-    interned: HashMap<TypeKey, TypeId>,
+    spellings: Vec<Option<NameId>>,
+    arguments: Vec<Box<[TypeId]>>,
+    argument_ids: FxHashMap<Box<[TypeId]>, ArgsId>,
+    interned: FxHashMap<TypeKey, TypeId>,
     names: NameInterner,
 }
 
@@ -199,7 +240,8 @@ impl TypeStore {
             return *id;
         }
         let id = TypeId::from_index(self.nodes.len());
-        self.nodes.push(TypeNode { kind, spelling });
+        self.nodes.push(TypeNode { kind });
+        self.spellings.push(spelling);
         self.interned.insert(key, id);
         id
     }
@@ -214,14 +256,17 @@ impl TypeStore {
                 TypeKind::DecltypeAuto
             }
             Type::Builtin { spelling } => TypeKind::Builtin(self.names.intern(spelling.trim())),
-            Type::Named { name, arguments } => TypeKind::Named {
-                name: self.names.intern(name),
-                arguments: arguments
+            Type::Named { name, arguments } => {
+                let name = self.names.intern(name);
+                let arguments = arguments
                     .iter()
                     .map(|argument| self.intern_type(argument))
-                    .collect::<Vec<_>>()
-                    .into_boxed_slice(),
-            },
+                    .collect();
+                TypeKind::Named {
+                    name,
+                    arguments: self.intern_arguments(arguments),
+                }
+            }
             Type::TemplateParameter { name } => {
                 TypeKind::TemplateParameter(self.names.intern(name))
             }
@@ -232,19 +277,22 @@ impl TypeStore {
             },
             Type::Array { of, extent } => TypeKind::Array {
                 of: self.intern_type(of),
-                extent: extent.map(|extent| extent as u64),
+                extent: extent.map_or(UNKNOWN_EXTENT, |extent| extent as u64),
             },
             Type::Function {
                 returns,
                 parameters,
-            } => TypeKind::Function {
-                returns: self.intern_type(returns),
-                parameters: parameters
+            } => {
+                let returns = self.intern_type(returns);
+                let parameters = parameters
                     .iter()
                     .map(|parameter| self.intern_type(parameter))
-                    .collect::<Vec<_>>()
-                    .into_boxed_slice(),
-            },
+                    .collect();
+                TypeKind::Function {
+                    returns,
+                    parameters: self.intern_arguments(parameters),
+                }
+            }
             Type::Pack { of } => TypeKind::Pack(self.intern_type(of)),
             Type::Qualified { of, qualifiers } => TypeKind::Qualified {
                 of: self.intern_type(of),
@@ -252,6 +300,28 @@ impl TypeStore {
             },
         };
         self.intern(kind, Some(&spelling))
+    }
+
+    /// **Intern one argument sequence**, so two `std::vector<int>` nodes share the same argument list as well as the
+    /// same name. An empty sequence is [`ArgsId::EMPTY`] and costs no arena slot.
+    pub fn intern_arguments(&mut self, arguments: Vec<TypeId>) -> ArgsId {
+        if arguments.is_empty() {
+            return ArgsId::EMPTY;
+        }
+        let arguments: Box<[TypeId]> = arguments.into_boxed_slice();
+        if let Some(id) = self.argument_ids.get(&arguments) {
+            return *id;
+        }
+        let id = ArgsId::from_index(self.arguments.len());
+        self.arguments.push(arguments.clone());
+        self.argument_ids.insert(arguments, id);
+        id
+    }
+
+    pub fn arguments(&self, id: ArgsId) -> &[TypeId] {
+        id.index()
+            .and_then(|at| self.arguments.get(at))
+            .map_or(&[], |arguments| arguments)
     }
 
     /// **The entry point for a spelling that came from outside the syntax** — a cache record, a CLI argument, a
@@ -272,8 +342,10 @@ impl TypeStore {
     }
 
     pub fn spelling(&self, id: TypeId) -> Option<&str> {
-        let node = self.node(id)?;
-        node.spelling.and_then(|spelling| self.names.name(spelling))
+        self.spellings
+            .get(id.index())
+            .and_then(|spelling| *spelling)
+            .and_then(|spelling| self.names.name(spelling))
     }
 }
 
@@ -322,7 +394,7 @@ impl<'a> TypeRef<'a> {
     /// The template arguments written on the type, looking through a reference or a qualifier.
     pub fn arguments(self) -> &'a [TypeId] {
         match self.kind() {
-            TypeKind::Named { arguments, .. } => arguments,
+            TypeKind::Named { arguments, .. } => self.store.arguments(*arguments),
             TypeKind::Reference { to, .. } | TypeKind::Qualified { of: to, .. } => {
                 self.store.type_ref(*to).map_or(&[], TypeRef::arguments)
             }
@@ -361,6 +433,7 @@ impl<'a> TypeRef<'a> {
                 .to_string(),
             TypeKind::Named { name, arguments } => {
                 let name = self.store.names.name(*name).unwrap_or("<unknown>");
+                let arguments = self.store.arguments(*arguments);
                 if arguments.is_empty() {
                     name.to_string()
                 } else {
@@ -385,9 +458,9 @@ impl<'a> TypeRef<'a> {
             ),
             TypeKind::Array { of, extent } => self.store.type_ref(*of).map_or_else(
                 || "<unknown>[]".to_string(),
-                |inner| match extent {
-                    Some(extent) => format!("{}[{extent}]", inner.render()),
-                    None => format!("{}[]", inner.render()),
+                |inner| match *extent {
+                    UNKNOWN_EXTENT => format!("{}[]", inner.render()),
+                    extent => format!("{}[{extent}]", inner.render()),
                 },
             ),
             TypeKind::Function {
@@ -398,6 +471,7 @@ impl<'a> TypeRef<'a> {
                     .store
                     .type_ref(*returns)
                     .map_or_else(|| "<unknown>".to_string(), TypeRef::render);
+                let parameters = self.store.arguments(*parameters);
                 let parameters = parameters
                     .iter()
                     .filter_map(|parameter| self.store.type_ref(*parameter))
@@ -422,7 +496,16 @@ impl<'a> TypeRef<'a> {
 mod tests {
     use super::*;
     use crate::sema::types::{Qualifiers, Type};
+    use std::mem::size_of;
     use std::sync::Arc;
+
+    /// **The storage shape stays small.** `Named` is the variant that used to push `TypeKind` to 32 bytes; its
+    /// argument list lives in the store's arena, so the enum is one tag plus eight payload bytes.
+    #[test]
+    fn a_type_kind_is_sixteen_bytes() {
+        assert_eq!(size_of::<TypeKind>(), 16);
+        assert_eq!(size_of::<TypeNode>(), 16);
+    }
 
     #[test]
     fn the_same_spelling_is_one_node() {

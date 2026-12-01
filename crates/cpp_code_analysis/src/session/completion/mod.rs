@@ -2482,6 +2482,7 @@ mod tests {
     use super::*;
     use crate::DeclModifiers;
     use crate::FactGuard;
+    use crate::index::types::TypeId;
     use crate::summary;
 
     /// **A name that does not answer what was typed is dropped, not ranked low.** The rule itself lives in
@@ -2543,7 +2544,9 @@ mod tests {
             kind: DeclKind::Function,
             modifiers: DeclModifiers::VIRTUAL,
             type_of: None,
+            type_of_id: TypeId::NONE,
             returns: returns.map(smol_str::SmolStr::from),
+            returns_id: TypeId::NONE,
             range: SourceRange::new(0, 0),
             name_range: SourceRange::new(0, 0),
             clean: true,
