@@ -4088,9 +4088,9 @@ fn fact_for(
         // answer a *shape* cannot give, because `void f() { int x; }` and `void f() { }` differ by a declaration
         // that is not in a scope at all. See [`ScopeTree::declares_a_local`].
         local,
-        type_of: type_of.map(SmolStr::from),
+        type_of: type_of.map(std::sync::Arc::from),
         type_of_id: TypeId::NONE,
-        returns: returns.map(SmolStr::from),
+        returns: returns.map(std::sync::Arc::from),
         returns_id: TypeId::NONE,
         split_by_a_directive,
         detail: summary::DeclDetail::in_a_box(summary::DeclDetail {

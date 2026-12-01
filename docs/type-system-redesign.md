@@ -389,6 +389,9 @@ round trip is covered by
 * `ComputedType` is asserted to be <= 32 bytes and materialization is asserted not to change `TypeStore::len()`.
 * `the_type_of_a_fact` centralizes the fact-to-parser bridge: an indexed fact converts its handle, a binding-built fact
   falls back to the spelling parser. The member `element_type` and two type-inference paths use it.
+* `DeclFact.type_of` / `returns` are now `Option<Arc<str>>` rather than `Option<SmolStr>`: the fact is sixteen
+  bytes smaller and a clone shares the string instead of copying it. `serde`'s `rc` feature keeps the existing JSON
+  shape. A size test pins the transition fact under 176 bytes.
 * `DeclDetail` now carries `parameter_type_ids`: `insert_at` parses the parameter list once, interns each type and
   includes those handles in the summary's `TypeTable`; the codec writes and reads them, and insertion remaps them.
   The string `parameter_list` remains for display and as the transition fallback. Template-argument hints now materialize

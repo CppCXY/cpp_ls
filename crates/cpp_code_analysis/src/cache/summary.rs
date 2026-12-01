@@ -237,7 +237,7 @@ pub struct DeclFact {
     /// * **Declaration specifiers are stripped.** `static const Widget` records `Widget`, because a specifier is
     ///   not part of the type's name and a lookup by name is what this is for. `unsigned long` survives, because
     ///   there the words *are* the type.
-    pub type_of: Option<SmolStr>,
+    pub type_of: Option<std::sync::Arc<str>>,
     /// **The same type in the index's interned store** — [`TypeId::NONE`] until the summary is inserted.
     ///
     /// The string remains the transition field: a summary is built from syntax, and the store does not exist while
@@ -262,7 +262,7 @@ pub struct DeclFact {
     /// alone: `auto make() -> Widget` spells the type after the parameter list, so the specifiers say `auto`.
     /// `None` for a return type the file does not state — `auto make() { … }` is deduced, and `auto` is not a
     /// class anything can be looked up in.
-    pub returns: Option<SmolStr>,
+    pub returns: Option<std::sync::Arc<str>>,
     /// The same return type in the index's interned store; see [`DeclFact::type_of_id`].
     pub returns_id: TypeId,
     /// **Does the file's own text state this declaration's type across a directive?**
@@ -454,11 +454,11 @@ impl DeclDetail {
     /// the live bytes rather than of the allocator's high-water mark.
     pub fn heap_bytes(&self) -> usize {
         size_of::<Self>()
-            + on_the_heap_option(&self.in_namespace)
-            + on_the_heap_option(&self.returns_in_the_class)
-            + on_the_heap_option(&self.requires_clause)
-            + on_the_heap_option(&self.pattern)
-            + on_the_heap_option(&self.parameter_list)
+            + on_the_heap_smol_option(&self.in_namespace)
+            + on_the_heap_smol_option(&self.returns_in_the_class)
+            + on_the_heap_smol_option(&self.requires_clause)
+            + on_the_heap_smol_option(&self.pattern)
+            + on_the_heap_smol_option(&self.parameter_list)
             + strings_bytes(&self.bases)
             + strings_bytes(&self.parameters)
             + strings_bytes(&self.constraints)
@@ -477,9 +477,14 @@ fn strings_bytes(values: &[String]) -> usize {
     size_of_val(values) + values.iter().map(String::len).sum::<usize>()
 }
 
-/// The bytes an optional `SmolStr` owns outside the `Option` that holds it.
-fn on_the_heap_option(text: &Option<SmolStr>) -> usize {
+/// The bytes an optional inline string owns outside the `Option` that holds it.
+fn on_the_heap_smol_option(text: &Option<SmolStr>) -> usize {
     text.as_ref().map_or(0, on_the_heap)
+}
+
+/// The bytes an optional shared string owns outside the `Option` that holds it.
+fn on_the_heap_shared_option(text: &Option<std::sync::Arc<str>>) -> usize {
+    text.as_ref().map_or(0, |text| text.len())
 }
 
 /// **The facts in one file, and how much of their storage is in [`DeclFact::detail`]** — the measurement a memory
@@ -1411,9 +1416,9 @@ impl DeclFact {
     pub fn heap_bytes(&self) -> usize {
         size_of::<DeclFact>()
             + on_the_heap(&self.name)
-            + on_the_heap_option(&self.scope)
-            + on_the_heap_option(&self.type_of)
-            + on_the_heap_option(&self.returns)
+            + on_the_heap_smol_option(&self.scope)
+            + on_the_heap_shared_option(&self.type_of)
+            + on_the_heap_shared_option(&self.returns)
             + self.detail_bytes()
     }
 }
@@ -1446,6 +1451,23 @@ impl IncludeFact {
                 .resolved
                 .as_ref()
                 .map_or(0, |path| path.as_os_str().len())
+    }
+}
+
+#[cfg(test)]
+mod fact_size_tests {
+    use super::DeclFact;
+    use std::mem::size_of;
+
+    #[test]
+    fn a_declaration_fact_stays_within_its_transition_budget() {
+        // **The four handles and the two shared strings are the transition shape.** The strings leave in Phase 4;
+        // until then the shared `Arc<str>` keeps the fact well below two hundred bytes without cloning their payloads.
+        assert!(
+            size_of::<DeclFact>() <= 176,
+            "DeclFact is {} bytes",
+            size_of::<DeclFact>()
+        );
     }
 }
 

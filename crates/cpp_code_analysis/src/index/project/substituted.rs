@@ -235,7 +235,7 @@ pub fn substituted_members(
         };
         // **Not the alias itself**: `type_of` is the target, and a member whose target names itself would make
         // `value_type` → `value_type` a rewrite that changes nothing but costs a pass.
-        if target == member.fact.name {
+        if target.as_ref() == member.fact.name.as_str() {
             continue;
         }
         alias_names.push(member.fact.name.to_string());

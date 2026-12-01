@@ -2593,7 +2593,7 @@ mod tests {
             modifiers: DeclModifiers::VIRTUAL,
             type_of: None,
             type_of_id: TypeId::NONE,
-            returns: returns.map(smol_str::SmolStr::from),
+            returns: returns.map(Arc::from),
             returns_id: TypeId::NONE,
             range: SourceRange::new(0, 0),
             name_range: SourceRange::new(0, 0),

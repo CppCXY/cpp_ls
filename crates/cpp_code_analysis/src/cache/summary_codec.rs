@@ -825,12 +825,12 @@ fn restore_type_spellings(summary: &mut FileSummary) {
         if fact.type_of.is_none()
             && let Some(spelling) = summary.types.spelling_for(fact.type_of_id.raw())
         {
-            fact.type_of = Some(SmolStr::from(spelling));
+            fact.type_of = Some(std::sync::Arc::from(spelling));
         }
         if fact.returns.is_none()
             && let Some(spelling) = summary.types.spelling_for(fact.returns_id.raw())
         {
-            fact.returns = Some(SmolStr::from(spelling));
+            fact.returns = Some(std::sync::Arc::from(spelling));
         }
     }
 }
@@ -1846,7 +1846,7 @@ fn get_declaration(reader: &mut Reader<'_>) -> Result<DeclFact, DecodeError> {
     let name = SmolStr::from(reader.string()?);
     let scope = reader.optional_string()?.map(SmolStr::from);
     let kind = decl_kind_from(reader.u8()?)?;
-    let type_of = reader.optional_string()?.map(SmolStr::from);
+    let type_of = reader.optional_string()?.map(std::sync::Arc::from);
     let type_of_id = TypeId::from_raw(reader.u32()?);
     let returns = reader.optional_string()?;
     let returns_id = TypeId::from_raw(reader.u32()?);
@@ -1902,7 +1902,7 @@ fn get_declaration(reader: &mut Reader<'_>) -> Result<DeclFact, DecodeError> {
         frees,
         type_of,
         type_of_id,
-        returns: returns.map(SmolStr::from),
+        returns: returns.map(std::sync::Arc::from),
         returns_id,
         split_by_a_directive,
         range,

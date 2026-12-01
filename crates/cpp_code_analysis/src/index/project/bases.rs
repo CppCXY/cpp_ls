@@ -342,7 +342,7 @@ pub(crate) fn fact_from_binding_with(
                     binding,
                 )
             })
-            .map(SmolStr::from),
+            .map(|written| Arc::from(written.as_str())),
         // Answered here as well, because **members** are exactly where a call happens: `fac.build().size` needs the
         // return type of a member function that the file being edited declares. See [`DeclFact::returns`].
         // **The deduction, when the file wrote no return type.** `declared_returns_of_in` answers only what is written, and
@@ -356,7 +356,7 @@ pub(crate) fn fact_from_binding_with(
         type_of_id: TypeId::NONE,
         returns: sema::declarations::declared_returns_of_in(shapes, root, binding)
             .or_else(|| sema::declarations::declared_returns_of_with(shapes, binding))
-            .map(SmolStr::from),
+            .map(|written| Arc::from(written.as_str())),
         returns_id: TypeId::NONE,
         // **The same residue the index records**, because a member query is exactly the reader that has the class:
         // `parameters` and the class's file are both in hand here. See [`crate::DeclFact::returns_in_the_class`].
