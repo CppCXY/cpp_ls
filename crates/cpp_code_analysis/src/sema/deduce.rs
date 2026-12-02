@@ -64,13 +64,13 @@ pub fn deduced_type_of(
     // question: a variable's type is its initializer's, while a function's is what its `return` statements agree
     // on, and agreeing is a walk this does not do. Refused with that reason rather than reported as "the question
     // does not apply", which would say the declaration has no placeholder at all.
-    if fact.returns.as_deref() == Some("auto") {
+    if index.returns_spelling_of(fact) == Some("auto") {
         return Known::Unknown(UnknownReason::UnknownType(Box::from(
             "a deduced return type — the return statements, not an initializer",
         )));
     }
 
-    if fact.type_of.as_deref() != Some("auto") {
+    if index.type_spelling_of(fact) != Some("auto") {
         return Known::No;
     }
 
