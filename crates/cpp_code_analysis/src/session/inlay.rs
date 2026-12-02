@@ -65,7 +65,8 @@ use cpp_parser::{CppSyntaxKind, CppSyntaxNode, SourceRange};
 
 use crate::index::project::{Callee, callee_of_a_call};
 use crate::sema::call_syntax::{
-    arguments_of, parameter_list_of, parameter_names_from_text, parameter_names_of_fact,
+    arguments_of, parameter_list_has_a_pack, parameter_list_of, parameter_names_of_fact,
+    parameter_names_of_list,
 };
 use crate::sema::scopes::parameters_of;
 use crate::{FileView, Known, ProjectIndex};
@@ -505,16 +506,7 @@ where
                 return a_variables_call();
             };
 
-            let names =
-                parameter_names_for(view, &callee, &mut declaring, &mut view_of).or_else(|| {
-                    // **A declaration whose file has no rendering still has names.** The list is in its
-                    // *fact*, which the index keeps as text — so the reading is made from the text
-                    // instead of from the tree.
-                    callee
-                        .parameters
-                        .as_deref()
-                        .and_then(parameter_names_from_text)
-                });
+            let names = parameter_names_for(view, &callee, &mut declaring, &mut view_of);
 
             let variables = a_variables_call();
             names.or(variables)
@@ -644,9 +636,8 @@ fn a_lambdas_parameter_names(
     let holder = declarator.parent()?;
     let lambda = typed_descendants::<CppLambdaExpr>(&holder).next()?;
     let list = lambda.get_params()?;
-    let text = list.syntax().text().to_string();
-    let names = parameter_names_from_text(&text)?;
-    let a_pack = text.contains("...");
+    let names = parameter_names_of_list(&list);
+    let a_pack = parameter_list_has_a_pack(&list);
     if names.len() != passed && !(a_pack && names.len() < passed) {
         return None;
     }
@@ -767,7 +758,7 @@ fn contains(range: SourceRange, offset: usize) -> bool {
 /// `(T first, const U& second)`.
 ///
 /// The fact stores the list as text (`(T first, U second)`), and this parses one synthetic declaration around it, the
-/// same way [`parameter_names_from_text`] does. The type is what stands before the declared name; an unnamed parameter's
+/// same way the parameter-span reader does. The type is what stands before the declared name; an unnamed parameter's
 /// whole text is its type, and a default argument after the name is not part of it.
 pub(crate) fn parameter_types_in_a_written_list(parameter_list: &str) -> Vec<String> {
     if !parameter_list.trim_start().starts_with('(') {

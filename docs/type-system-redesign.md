@@ -529,7 +529,10 @@ Required regression tests:
 default-initializer `SyntaxId`, its pack flag and its name; `parameter_facts_of(&CppParamList)` builds the list from
 the CST. The parser's `CppParam::get_name` now handles pack declarations without borrowing the names of a function
 pointer's nested parameters. `TypeId` is present as `NONE` until the CST type lowering lands. `DeclDetail` now carries the facts, `summary_codec`
-writes/read them (CODEC_VERSION 45), and inlay/completion name consumers use them before the text fallback.
+writes/read them (CODEC_VERSION 45), and inlay/completion name consumers use them. `parameter_names_from_text` is
+deleted: names come from `ParameterFact`, from `parameter_names_of_list(&CppParamList)`, or are unavailable; there is
+no synthetic name parse. The remaining synthetic reader is the parameter-span/type path (`parameters_in_a_written_list`,
+`parameter_types_in_a_written_list`), which the next phase removes.
 
 The type store in `index/types/` is a valid foundation:
 

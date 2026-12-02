@@ -25,47 +25,36 @@ use cpp_parser::{CppAstNode, CppSyntaxKind, CppSyntaxNode};
 use crate::FileView;
 use crate::sema::scopes::parameters_of;
 
-/// **The parameter names of a declaration read from its own text**, for a file with no rendering.
-///
-/// `parameter_list` is what the index stores — `(const char* __format, ...)`, parentheses included — so the names
-/// are read by **parsing one synthetic declaration** around it: `void __hint(const char* __format, ...);`. The
-/// tree then tells a name from a type, which is the one thing splitting on commas gets wrong: `int (*f)(int)`,
-/// `const Widget& w`, a default argument containing a comma (`map<int, string> m = {}`), and `...` all come out
-/// right because they are not text to this function.
-///
-/// `None` for a list with no parameter (a `()`), which is also the answer for a declaration whose fact was written
-/// before the field existed.
-pub(crate) fn parameter_names_from_text(parameter_list: &str) -> Option<Vec<Option<String>>> {
-    let text = format!("void __hint{parameter_list};");
-    let tree = CppParser::parse(&text, ParserConfig::default());
-    let root = tree.get_red_root();
-
-    let declarator = root
-        .descendants()
-        .find(|node| CppDeclarator::can_cast(node.kind().into()))?;
-    let list = first_child_of_kind(&declarator, &[CppSyntaxKind::ParameterList])?;
-
-    let names: Vec<Option<String>> = parameters_of(&list)
+/// **Parameter names from the CST list itself**, slot for slot.
+pub(crate) fn parameter_names_of_list(list: &CppParamList) -> Vec<Option<String>> {
+    parameters_of(list.syntax())
         .into_iter()
         .map(|(_, declared)| declared.map(|(name, _)| name.text()))
-        .collect();
-
-    (!names.is_empty()).then_some(names)
+        .collect()
 }
 
-/// **The names of a declaration's parameters, from the CST-derived facts.** The text reader is a fallback only for
-/// a fact that was not built through the current summary path.
+/// **A parameter list with a pack expansion**, read from its tokens.
+pub(crate) fn parameter_list_has_a_pack(list: &CppParamList) -> bool {
+    list.syntax()
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .any(|token| {
+            cpp_parser::CppTokenKind::from(token.kind()) == cpp_parser::CppTokenKind::Ellipsis
+        })
+}
+
+/// The names of a declaration's parameters, from its CST-derived facts.
 pub(crate) fn parameter_names_of_fact(fact: &crate::DeclFact) -> Option<Vec<Option<String>>> {
     let facts = fact.parameter_facts();
-    if !facts.is_empty() {
-        return Some(
-            facts
-                .iter()
-                .map(|fact| fact.name.as_ref().map(ToString::to_string))
-                .collect(),
-        );
+    if facts.is_empty() {
+        return None;
     }
-    fact.parameter_list().and_then(parameter_names_from_text)
+    Some(
+        facts
+            .iter()
+            .map(|fact| fact.name.as_ref().map(ToString::to_string))
+            .collect(),
+    )
 }
 
 /// **The parameters of a written list, with their spans in that list** — the tree's answer to a question a
@@ -75,7 +64,8 @@ pub(crate) fn parameter_names_of_fact(fact: &crate::DeclFact) -> Option<Vec<Opti
 /// not the grammar: `operator<`, a default argument containing a comma (`std::map<int, int> m = {}`), a function
 /// pointer's nested list, and a lambda's braces all have commas that are not separators. The string is parsed as one
 /// synthetic declaration — `void __hint(const char* __format, ...);` — and the parameter nodes are then the answer.
-/// This is the same synthetic parse [`parameter_names_from_text`] uses, reused rather than growing a second scanner.
+/// This is the remaining synthetic parser for parameter *spans*; its callers are being moved to `ParameterFact`, after
+/// which it and `tidy_list_text` are deleted.
 ///
 /// The returned ranges are byte offsets **into `parameter_list`**, and the text is right-trimmed as the signature
 /// label spells it. `None` when the text is not a parameter list this parser can read; a signature should then show
