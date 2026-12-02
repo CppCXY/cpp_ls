@@ -8,7 +8,7 @@ use crate::DeclKind;
 use crate::FileView;
 use crate::ScopeTree;
 use crate::index;
-use crate::index::types::ComputedType;
+use crate::index::types::{ComputedType, TypeId};
 use crate::sema;
 use cpp_parser::CppDeclaration;
 use cpp_parser::CppReturnStat;
@@ -316,45 +316,62 @@ fn substituted_members_with(
         }
         spelling
     };
-    for member in list
-        .members
-        .iter_mut()
-        .filter(|member| !declares_an_alias(member))
-    {
+    // **The input list belongs to the index; the substituted list is a fresh view.** Each member's fact is cloned,
+    // rewritten, and any spelling-derived `TypeId` is cleared: the stored handle describes the *unsubstituted*
+    // spelling and would lie if it travelled with the rewritten one. No second `TypeStore` is created.
+    for member in list.members.iter_mut() {
+        if declares_an_alias(member) {
+            continue;
+        }
+        let mut fact = member.fact.clone();
         if !alias_names.is_empty() {
-            if let Some(spelling) = member.fact.detail_mut().parameter_list.as_mut() {
+            if let Some(spelling) = fact.detail_mut().parameter_list.as_mut() {
                 *spelling = through_the_aliases(spelling).into();
             }
-            if let Some(spelling) = member.fact.returns.as_mut() {
-                *spelling = through_the_aliases(spelling).into();
+            if let Some(spelling) = fact.returns.as_mut() {
+                let next = through_the_aliases(spelling);
+                if next.as_str() != spelling.as_ref() {
+                    *spelling = next.into();
+                    fact.returns_id = TypeId::NONE;
+                }
+            }
+            if let Some(spelling) = fact.type_of.as_mut() {
+                let next = through_the_aliases(spelling);
+                if next.as_str() != spelling.as_ref() {
+                    *spelling = next.into();
+                    fact.type_of_id = TypeId::NONE;
+                }
             }
         }
-        // **`type_of` is a `SmolStr`**, so it takes the same rewrite and converts its own result back.
-        if !alias_names.is_empty()
-            && let Some(spelling) = member.fact.type_of.as_mut()
-        {
-            *spelling = through_the_aliases(spelling).into();
-        }
+        member.fact = fact;
     }
     for member in &mut list.members {
-        if let Some(spelling) = member.fact.detail_mut().parameter_list.as_mut() {
+        let mut fact = member.fact.clone();
+        if let Some(spelling) = fact.detail_mut().parameter_list.as_mut() {
             *spelling = sema::types::substituted_spelling_with_defaults(
                 spelling, &names, &defaults, &arguments,
             )
             .into();
         }
-        if let Some(spelling) = member.fact.returns.as_mut() {
-            *spelling = sema::types::substituted_spelling_with_defaults(
+        if let Some(spelling) = fact.returns.as_mut() {
+            let next = sema::types::substituted_spelling_with_defaults(
                 spelling, &names, &defaults, &arguments,
-            )
-            .into();
+            );
+            if next.as_str() != spelling.as_ref() {
+                *spelling = next.into();
+                fact.returns_id = TypeId::NONE;
+            }
         }
-        if let Some(spelling) = member.fact.type_of.as_mut() {
-            *spelling = sema::types::substituted_spelling_with_defaults(
+        if let Some(spelling) = fact.type_of.as_mut() {
+            let next = sema::types::substituted_spelling_with_defaults(
                 spelling, &names, &defaults, &arguments,
-            )
-            .into();
+            );
+            if next.as_str() != spelling.as_ref() {
+                *spelling = next.into();
+                fact.type_of_id = TypeId::NONE;
+            }
         }
+        member.fact = fact;
     }
     Known::Yes(list)
 }

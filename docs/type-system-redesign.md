@@ -608,10 +608,13 @@ that ask the index itself.
 
 A template substitution is a property of **one member in one instantiation**,
 not of the class list: base walks merge members with different substitutions
-(`Base<int>::value` and `Base<double>::value` can be in one list). It is carried
-per `ProjectMember` as a substitution context alongside the immutable
-`DeclFact`, or materialized by `SemanticModel` into a resolved row. It is never
-written back into the fact, and no new `DeclFact` is constructed for it.
+(`Base<int>::value` and `Base<double>::value` can be in one list). The index's
+cached list is never rewritten. `substituted_members` now builds a fresh view
+for the request: each member's fact is cloned, its spellings are substituted,
+and the spelling-derived `TypeId`s are cleared because they describe the
+unsubstituted spelling. No second `TypeStore` is created, so no `TypeId` can
+alias another store's entry; the resolved values are display/transition data
+until `SemanticModel` materializes `ComputedType`.
 
 The computation layer consumes materialized `ComputedType`s. Converting a
 `TypeId` to a string and parsing that string again is a bug in the boundary, not
