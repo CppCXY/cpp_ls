@@ -18,11 +18,10 @@ use crate::FileView;
 use crate::preprocess;
 use cpp_parser::CppAstNode;
 use cpp_parser::CppEnumerator;
-use cpp_parser::CppParser;
-use cpp_parser::ParserConfig;
 use cpp_parser::is_trivia;
 use cpp_parser::token_at;
 use cpp_parser::{CppSyntaxKind, CppSyntaxNode, CppTokenKind};
+use cpp_parser::{LexerConfig, lex};
 
 /// **How many names one value may be followed through** — `A = B + 1`, `B = C << 2`, … A cycle (`const int a = b;
 /// const int b = a;`) is not something anyone writes, and a language server meets whatever is written: past this depth
@@ -265,18 +264,16 @@ fn join(tokens: &[(CppTokenKind, String)]) -> String {
 /// A constant expression's tokens, read by the crate's own lexer rather than split by hand: `0xff` and `'a'` are one
 /// token each, and `<<` is one operator.
 fn tokens_of(written: &str) -> Vec<(CppTokenKind, String)> {
-    let tree = CppParser::parse(written, ParserConfig::default());
-    let source = written.to_string();
-    tree.get_tokens()
-        .iter()
-        .filter(|token| {
-            let kind = token.kind;
-            !is_trivia(kind)
-        })
+    // **The lexer, not a synthetic parse.** A constant expression is a token sequence; parsing it as a declaration
+    // adds a grammar and a configuration for no answer the evaluator does not already have.
+    let (tokens, _errors) = lex(written, &LexerConfig::default());
+    tokens
+        .into_iter()
+        .filter(|token| !is_trivia(token.kind))
         .map(|token| {
-            let start = token.range.start_offset.min(source.len());
-            let end = token.range.end_offset().min(source.len());
-            (token.kind, source[start..end].to_string())
+            let start = token.range.start_offset.min(written.len());
+            let end = token.range.end_offset().min(written.len());
+            (token.kind, written[start..end].to_string())
         })
         .collect()
 }
