@@ -4112,6 +4112,7 @@ fn fact_for(
         type_of_id: TypeId::NONE,
         returns: returns.map(std::sync::Arc::from),
         returns_id: TypeId::NONE,
+        parameters: crate::index::params::ParamsId::NONE,
         split_by_a_directive,
         detail: summary::DeclDetail::in_a_box(summary::DeclDetail {
             in_namespace: in_namespace.map(Into::into),

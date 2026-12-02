@@ -514,6 +514,7 @@ impl ProjectDefinition {
                 type_of_id: TypeId::NONE,
                 returns: None,
                 returns_id: TypeId::NONE,
+                parameters: crate::index::params::ParamsId::NONE,
                 split_by_a_directive: false,
                 // Same reason as `constraints` above: a clause is the declaration's text, and this is a place to jump to.
                 // Nor a pattern: this fact is a place to jump to, and the class it names is already the one the

@@ -358,6 +358,7 @@ pub(crate) fn fact_from_binding_with(
             .or_else(|| sema::declarations::declared_returns_of_with(shapes, binding))
             .map(|written| Arc::from(written.as_str())),
         returns_id: TypeId::NONE,
+        parameters: crate::index::params::ParamsId::NONE,
         // **The same residue the index records**, because a member query is exactly the reader that has the class:
         // `parameters` and the class's file are both in hand here. See [`crate::DeclFact::returns_in_the_class`].
         //

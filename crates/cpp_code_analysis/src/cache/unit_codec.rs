@@ -489,6 +489,7 @@ fn as_a_summary(path: &Path, cooked: &CookedFile) -> FileSummary {
         key: SummaryKey::new(0, 0),
         declarations: cooked.declarations.clone(),
         types: crate::index::types::TypeTable::default(),
+        parameters: crate::index::params::ParamsStore::default(),
         macros: cooked.macros.clone(),
         includes: Vec::new(),
         guards: SummaryGuards::default(),

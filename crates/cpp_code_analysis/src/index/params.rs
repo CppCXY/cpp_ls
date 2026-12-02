@@ -65,7 +65,7 @@ impl ParamsId {
 
 /// **Parameter lists, hash-consed.** A declaration points at one entry; two declarations with the same parameter list
 /// share it. Nothing here parses: the entries are built from CST facts and are immutable after indexing.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ParamsStore {
     entries: Vec<Box<[ParameterFact]>>,
     ids: FxHashMap<Box<[ParameterFact]>, ParamsId>,

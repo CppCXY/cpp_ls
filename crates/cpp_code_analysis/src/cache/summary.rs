@@ -32,7 +32,7 @@ use crate::Token;
 use crate::cache;
 use crate::condition;
 use crate::index;
-use crate::index::params::ParameterFact;
+use crate::index::params::{ParameterFact, ParamsId, ParamsStore};
 use crate::index::types::{TypeId, TypeTable};
 use crate::macros;
 use crate::paths;
@@ -266,6 +266,8 @@ pub struct DeclFact {
     pub returns: Option<std::sync::Arc<str>>,
     /// The same return type in the index's interned store; see [`DeclFact::type_of_id`].
     pub returns_id: TypeId,
+    /// The parameter-list handle in the summary's/global `ParamsStore`; `NONE` when there is no list.
+    pub parameters: ParamsId,
     /// **Does the file's own text state this declaration's type across a directive?**
     ///
     /// `bits/stl_bvector.h` writes `emplace_back`'s return type as `#if __cplusplus > 201402L … reference … #else
@@ -5369,6 +5371,8 @@ pub struct FileSummary {
     /// **The summary's local type table.** Facts hold local IDs on disk; inserting into a `ProjectIndex` imports
     /// this table and rewrites them to process-local handles. Empty for a summary built directly from syntax.
     pub types: TypeTable,
+    /// The summary's local parameter arena, indexed by `DeclFact::parameters`.
+    pub parameters: ParamsStore,
     pub macros: Vec<MacroFact>,
     pub includes: Vec<IncludeFact>,
     pub guards: SummaryGuards,
@@ -5555,6 +5559,7 @@ impl FileSummary {
             key,
             declarations: Vec::new(),
             types: TypeTable::default(),
+            parameters: ParamsStore::default(),
             macros: Vec::new(),
             includes: Vec::new(),
             guards: SummaryGuards::default(),

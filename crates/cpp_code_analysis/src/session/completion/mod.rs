@@ -2528,6 +2528,7 @@ mod tests {
     use super::*;
     use crate::DeclModifiers;
     use crate::FactGuard;
+    use crate::index::params::ParamsId;
     use crate::index::types::TypeId;
     use crate::summary;
 
@@ -2593,6 +2594,7 @@ mod tests {
             type_of_id: TypeId::NONE,
             returns: returns.map(Arc::from),
             returns_id: TypeId::NONE,
+            parameters: ParamsId::NONE,
             range: SourceRange::new(0, 0),
             name_range: SourceRange::new(0, 0),
             clean: true,

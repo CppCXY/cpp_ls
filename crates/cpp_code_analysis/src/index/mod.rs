@@ -44,6 +44,7 @@ use crate::ModuleUnit;
 use crate::RenderedUnit;
 use crate::directive;
 use crate::guards;
+use crate::index::params::ParamsStore;
 use crate::index::types::TypeTable;
 use crate::preprocess;
 use crate::sema;
@@ -831,6 +832,15 @@ impl<'a, F: FileProvider> FileIndexer<'a, F> {
 
         let (mut declarations, mut guards) =
             { build_facts(&scopes, &preprocessing, &root, &errors, keep_locals) };
+        let mut parameters = ParamsStore::new();
+        for fact in &mut declarations {
+            let Some(detail) = fact.detail.as_ref() else {
+                continue;
+            };
+            if !detail.parameter_facts.is_empty() {
+                fact.parameters = parameters.intern(detail.parameter_facts.to_vec());
+            }
+        }
 
         let mut interner = PathInterner::new(cfg!(windows));
         // **This file's compilation, not the project's** — see `CompilerConfig::for_file`.
@@ -963,6 +973,7 @@ impl<'a, F: FileProvider> FileIndexer<'a, F> {
             key,
             declarations,
             types: TypeTable::default(),
+            parameters,
             macros,
             includes,
             guards,
@@ -1098,6 +1109,7 @@ impl<'a, F: FileProvider> FileIndexer<'a, F> {
             key: SummaryKey::new(0, 0),
             declarations: Vec::new(),
             types: TypeTable::default(),
+            parameters: ParamsStore::default(),
             macros,
             includes,
             guards,

@@ -403,6 +403,7 @@ pub fn encode(summary: &FileSummary) -> Vec<u8> {
     // order they were written. A fact's IDs are local to this table; `ProjectIndex::insert_at` imports the table
     // and rewrites them, so a process-local handle is never written to disk.
     put_type_table(&mut out, &summary.types);
+    put_params_store(&mut out, &summary.parameters);
 
     out
 }
@@ -793,6 +794,7 @@ pub fn decode(bytes: &[u8]) -> Result<FileSummary, DecodeError> {
     };
 
     let types = get_type_table(&mut reader)?;
+    let parameters = get_params_store(&mut reader)?;
 
     // Trailing bytes mean the file was written by something this decoder does not agree with — a newer producer,
     // or two records where one was expected. Ignoring them would be accepting a file whose *content* is not what
@@ -806,6 +808,7 @@ pub fn decode(bytes: &[u8]) -> Result<FileSummary, DecodeError> {
         key,
         declarations,
         types,
+        parameters,
         macros,
         includes,
         guards,
@@ -1185,6 +1188,24 @@ fn get_parameter_facts(
     Ok(facts)
 }
 
+fn put_params_store(out: &mut Vec<u8>, store: &crate::index::params::ParamsStore) {
+    put_u32(out, store.entries().len() as u32);
+    for facts in store.entries() {
+        put_parameter_facts(out, facts);
+    }
+}
+
+fn get_params_store(
+    reader: &mut Reader<'_>,
+) -> Result<crate::index::params::ParamsStore, DecodeError> {
+    let count = reader.count()?;
+    let mut entries = Vec::with_capacity(count.min(64 * 1024));
+    for _ in 0..count {
+        entries.push(get_parameter_facts(reader)?.into_boxed_slice());
+    }
+    Ok(crate::index::params::ParamsStore::from_entries(entries))
+}
+
 fn put_opt_str(out: &mut Vec<u8>, value: Option<&str>) {
     match value {
         Some(text) => {
@@ -1419,6 +1440,7 @@ mod tests {
             // file") and a populated one (which is allowed to say no). A field tested at one size is a field whose
             // other size is untested, and the empty case is the one every summary written before this field has.
             use_filter: vec![0x00, 0xff, 0x55, 0xaa, 0x01, 0x80],
+            parameters: crate::index::params::ParamsStore::default(),
             types: TypeTable {
                 entries: vec![
                     EncodedType {
@@ -1452,6 +1474,7 @@ mod tests {
                     // A class returns nothing either, so `None` — and the second fact below covers the other value.
                     returns: None,
                     returns_id: TypeId::NONE,
+                    parameters: crate::index::params::ParamsId::NONE,
                     // A member of a class, with the level its class body gave it — the one field a completion
                     // filters on, so the round trip has to carry a *some* as well as the `None`s below.
                     access: Some(Access::Protected),
@@ -1516,6 +1539,7 @@ mod tests {
                     type_of_id: TypeId::NONE,
                     returns: Some("ns::Container<int>".into()),
                     returns_id: TypeId::NONE,
+                    parameters: crate::index::params::ParamsId::NONE,
                     // No access level — a free function is not a member — and not exported: the `false` side of
                     // both fields, which the class above covers the other way round.
                     access: None,
@@ -1546,6 +1570,7 @@ mod tests {
                     type_of_id: TypeId::NONE,
                     returns: None,
                     returns_id: TypeId::NONE,
+                    parameters: crate::index::params::ParamsId::NONE,
                     access: None,
                     exported: false,
                     // A round trip that always wrote one value would not notice a decoder that dropped the byte.
@@ -1821,6 +1846,7 @@ fn put_declaration(out: &mut Vec<u8>, fact: &DeclFact, skip_stored_spellings: bo
     };
     put_opt_str(out, returns);
     put_u32(out, fact.returns_id.raw());
+    put_u32(out, fact.parameters.raw());
     // **The spelling `returns` refused** — see [`DeclFact::returns_in_the_class`]. Written beside it because the two
     // are one answer with two audiences, and a reader that wants the class-aware half must not have to guess.
     put_opt_str(out, fact.returns_in_the_class());
@@ -1914,6 +1940,7 @@ fn get_declaration(reader: &mut Reader<'_>) -> Result<DeclFact, DecodeError> {
     let type_of_id = TypeId::from_raw(reader.u32()?);
     let returns = reader.optional_string()?;
     let returns_id = TypeId::from_raw(reader.u32()?);
+    let parameters_id = crate::index::params::ParamsId::from_raw(reader.u32()?);
     let returns_in_the_class = reader.optional_string()?;
     let bases = get_strings(reader)?;
     let parameters = get_strings(reader)?;
@@ -1969,6 +1996,7 @@ fn get_declaration(reader: &mut Reader<'_>) -> Result<DeclFact, DecodeError> {
         type_of_id,
         returns: returns.map(std::sync::Arc::from),
         returns_id,
+        parameters: parameters_id,
         split_by_a_directive,
         range,
         name_range,
@@ -2308,6 +2336,7 @@ fn a_cooked_reading_round_trips() {
                 type_of_id: TypeId::NONE,
                 returns: None,
                 returns_id: TypeId::NONE,
+                parameters: crate::index::params::ParamsId::NONE,
                 range: SourceRange::new(10, 20),
                 name_range: SourceRange::new(16, 6),
                 local: false,
@@ -2347,6 +2376,7 @@ fn a_cooked_reading_round_trips() {
                 type_of_id: TypeId::NONE,
                 returns: Some("void".into()),
                 returns_id: TypeId::NONE,
+                parameters: crate::index::params::ParamsId::NONE,
                 range: SourceRange::new(40, 30),
                 name_range: SourceRange::new(44, 1),
                 local: true,

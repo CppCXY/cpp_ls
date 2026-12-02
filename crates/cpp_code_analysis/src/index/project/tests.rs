@@ -202,6 +202,15 @@ fn a_function_detail_interns_its_parameter_types() {
         .iter()
         .find(|fact| fact.name == "f")
         .expect("the function");
+    assert!(
+        !function.parameters.is_none(),
+        "the fact has a parameter handle"
+    );
+    assert_eq!(
+        stored.parameters.parameters(function.parameters).len(),
+        2,
+        "the summary's parameter arena holds both"
+    );
     let parameters = function.parameter_facts();
     assert_eq!(parameters.len(), 2, "both parameters are CST facts");
     assert_eq!(parameters[0].name.as_deref(), Some("value"));
