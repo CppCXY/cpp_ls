@@ -551,7 +551,9 @@ finds `enable_if`/`enable_if_t` through `CppNameExpr` and takes its first `CppTe
 `missing_return`, `redefinition` and `unused`, so those consumers no longer depend on the transition string fields.
 The session's definition, completion, queries, semantic alias walk and sizeof/alias path read the same helpers; the
 index's own alias, member, deduction, substituted and completion machinery now does the same. The remaining direct
-field readers are the build-time intern bridge in `macro_walk`, `render`/`deduce`, and tests. `missing_include` and
+field readers are the build-time intern bridge in `macro_walk`, the public `render::an_item`/`a_line` wrappers, and
+tests. `render::an_item_with`/`a_line_with` take a type-spelling resolver and are what the hover uses; the wrappers
+exist only until the fields are deleted. `missing_include` and
 `unresolved_type` read parameter TypeIds through that resolver; the text reader is now only the fallback for a fact
 whose arena produced no type spelling at all. `parameter_types_in_a_written_list` is deleted: template-argument hints
 materialize `ParameterFact.type_of` from the store, and no longer fill `parameter_type_ids` by parsing the list.

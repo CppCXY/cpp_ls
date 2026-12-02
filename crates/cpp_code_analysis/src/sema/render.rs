@@ -101,6 +101,24 @@ pub fn an_item(
     syntax: Option<&CppDeclaration>,
     value: Option<i64>,
 ) -> Vec<String> {
+    an_item_with(
+        fact,
+        syntax,
+        value,
+        &|fact| fact.type_of.as_deref().map(str::to_string),
+        &|fact| fact.returns.as_deref().map(str::to_string),
+    )
+}
+
+/// **The renderer with its type spellings supplied by the caller.** A summary fact has `TypeId`s; the caller owns the
+/// table that turns them into text. This is the boundary the string fields are being removed behind.
+pub fn an_item_with(
+    fact: &DeclFact,
+    syntax: Option<&CppDeclaration>,
+    value: Option<i64>,
+    type_of: &dyn Fn(&DeclFact) -> Option<String>,
+    returns: &dyn Fn(&DeclFact) -> Option<String>,
+) -> Vec<String> {
     let mut lines = Vec::new();
     // **A reflection annotation is part of the declaration**, not decoration around it: `UCLASS(Blueprintable)` is what
     // makes an Unreal class a class as far as the engine is concerned, and the fact records the macro and its arguments.
@@ -130,7 +148,7 @@ pub fn an_item(
             lines.push(clause.to_string());
         }
     }
-    lines.push(a_line(fact, syntax, value));
+    lines.push(a_line_with(fact, syntax, value, type_of, returns));
     lines
 }
 
@@ -211,10 +229,28 @@ fn without_comments(text: &str) -> String {
 
 /// **The declaration's own line**, without a template head — what an overload list prints per declaration.
 pub fn a_line(fact: &DeclFact, syntax: Option<&CppDeclaration>, value: Option<i64>) -> String {
+    a_line_with(
+        fact,
+        syntax,
+        value,
+        &|fact| fact.type_of.as_deref().map(str::to_string),
+        &|fact| fact.returns.as_deref().map(str::to_string),
+    )
+}
+
+pub fn a_line_with(
+    fact: &DeclFact,
+    syntax: Option<&CppDeclaration>,
+    value: Option<i64>,
+    type_of: &dyn Fn(&DeclFact) -> Option<String>,
+    returns: &dyn Fn(&DeclFact) -> Option<String>,
+) -> String {
+    let type_of = type_of(fact);
+    let returns = returns(fact);
     match fact.kind {
-        DeclKind::Function => a_function(fact),
-        DeclKind::Type if fact.type_of.is_some() => {
-            let target = fact.type_of.as_deref().unwrap_or("").trim();
+        DeclKind::Function => a_function(fact, returns.as_deref()),
+        DeclKind::Type if type_of.is_some() => {
+            let target = type_of.as_deref().unwrap_or("").trim();
             // **A typedef of a class has itself as its recorded type.** `typedef struct { … } T;` binds one name for
             // both the anonymous class and the alias, and the type reader answers the name it was asked about — so
             // the generic alias line printed `using T = T;`, which says nothing. The source's own `typedef` line is
@@ -235,18 +271,20 @@ pub fn a_line(fact: &DeclFact, syntax: Option<&CppDeclaration>, value: Option<i6
                 "using {} = {};",
                 fact.name,
                 a_type_with_its_written_qualifiers(
-                    fact.type_of.as_deref().unwrap_or(""),
+                    type_of.as_deref().unwrap_or(""),
                     the_written_qualifiers(syntax),
                 )
             )
         }
         DeclKind::Type => a_class(fact, syntax),
-        DeclKind::Variable => a_variable(fact, value, syntax),
-        DeclKind::Namespace => match &fact.type_of {
+        DeclKind::Variable => a_variable(fact, value, syntax, type_of.as_deref()),
+        DeclKind::Namespace => match type_of.as_deref() {
             Some(target) => format!("namespace {} = {target}", fact.name),
             None => format!("namespace {}", fact.name),
         },
-        DeclKind::MacroLike | DeclKind::Other => a_variable(fact, value, syntax),
+        DeclKind::MacroLike | DeclKind::Other => {
+            a_variable(fact, value, syntax, type_of.as_deref())
+        }
     }
 }
 
@@ -364,7 +402,7 @@ fn a_template_parameter(parameter: &CppTemplateParam) -> TemplateParameter {
 }
 
 /// **A function or method**, rebuilt: `static constexpr int f(const T& value) const & noexcept`.
-fn a_function(fact: &DeclFact) -> String {
+fn a_function(fact: &DeclFact, returns: Option<&str>) -> String {
     let mut out = String::new();
     for (bit, word) in [
         (DeclModifiers::STATIC, "static "),
@@ -379,11 +417,7 @@ fn a_function(fact: &DeclFact) -> String {
             out.push_str(word);
         }
     }
-    if let Some(returns) = fact
-        .returns
-        .as_deref()
-        .filter(|returns| !returns.trim().is_empty())
-    {
+    if let Some(returns) = returns.filter(|returns| !returns.trim().is_empty()) {
         out.push_str(&a_type(returns));
         out.push(' ');
     }
@@ -493,7 +527,12 @@ fn a_class_keyword(declaration: &CppDeclaration) -> Option<String> {
 ///
 /// The initializer is not part of the interface, so it is not shown; the **value** is when the analysis folded one,
 /// because for an enumerator (`Red = 3`) or a `constexpr` constant the number *is* what the name means.
-fn a_variable(fact: &DeclFact, value: Option<i64>, syntax: Option<&CppDeclaration>) -> String {
+fn a_variable(
+    fact: &DeclFact,
+    value: Option<i64>,
+    syntax: Option<&CppDeclaration>,
+    type_of: Option<&str>,
+) -> String {
     let mut out = String::new();
     for (bit, word) in [
         (DeclModifiers::STATIC, "static "),
@@ -505,7 +544,7 @@ fn a_variable(fact: &DeclFact, value: Option<i64>, syntax: Option<&CppDeclaratio
             out.push_str(word);
         }
     }
-    if let Some(ty) = fact.type_of.as_deref().filter(|ty| !ty.trim().is_empty()) {
+    if let Some(ty) = type_of.filter(|ty| !ty.trim().is_empty()) {
         // **The qualifiers the fact drops.** `declared_type_of` strips `const` and `volatile` on purpose — it is a
         // spelling to look a class up by, and a qualifier changes nothing about which class that is — so
         // `static const Widget* first` recorded `Widget*`. A card that hides `const` tells the reader the variable may be

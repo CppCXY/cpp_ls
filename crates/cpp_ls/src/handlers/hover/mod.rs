@@ -2302,7 +2302,18 @@ fn declaration_markdown(
             // typedef of a class rendered as `using T = T;` — the self-alias the ancestor can explain.
             .or_else(|| node.ancestors().find_map(CppDeclaration::cast))
     });
-    let mut declaration = sema::render::an_item(fact, the_declaration.as_ref(), constant_value);
+    let mut declaration = sema::render::an_item_with(
+        fact,
+        the_declaration.as_ref(),
+        constant_value,
+        &|fact| session.index().type_spelling_of(fact).map(str::to_string),
+        &|fact| {
+            session
+                .index()
+                .returns_spelling_of(fact)
+                .map(str::to_string)
+        },
+    );
     if !attributes.is_empty() {
         declaration.insert(0, attributes.join(" "));
     }
