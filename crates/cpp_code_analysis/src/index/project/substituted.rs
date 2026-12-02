@@ -8,6 +8,7 @@ use crate::DeclKind;
 use crate::FileView;
 use crate::ScopeTree;
 use crate::index;
+use crate::index::types::ComputedType;
 use crate::sema;
 use cpp_parser::CppDeclaration;
 use cpp_parser::CppReturnStat;
@@ -164,6 +165,30 @@ pub fn substituted_members(
     class: &str,
     listed: Known<MemberList>,
 ) -> Known<MemberList> {
+    substituted_members_with(index, from, class, None, listed)
+}
+
+/// **The computation-layer entry**: the class and its arguments are already structured, so no spelling is split.
+pub(crate) fn substituted_members_for(
+    index: &ProjectIndex,
+    from: &Path,
+    class: &ComputedType,
+    listed: Known<MemberList>,
+) -> Known<MemberList> {
+    let Some(base) = class.class_name() else {
+        return listed;
+    };
+    let arguments: Vec<String> = class.arguments().iter().map(ToString::to_string).collect();
+    substituted_members_with(index, from, base, Some(&arguments), listed)
+}
+
+fn substituted_members_with(
+    index: &ProjectIndex,
+    from: &Path,
+    class: &str,
+    prepared_arguments: Option<&[String]>,
+    listed: Known<MemberList>,
+) -> Known<MemberList> {
     let Known::Yes(mut list) = listed else {
         return listed;
     };
@@ -173,18 +198,23 @@ pub fn substituted_members(
     // template, and the type layer answered the parameter: measured through the server, `s[0]` on a `std::string&`
     // was **`_Elem&`** where a compiler answers `char&`, while the same class spelled `std::basic_string<char>`
     // answered correctly (`value_type: char`, `reference: char&`).
-    let Some((base, arguments)) = split_template_arguments(class).or_else(|| {
-        let target = index
-            .files_declaring(class, from)
-            .into_iter()
-            .find(|declared| {
-                declared.fact.kind == DeclKind::Type
-                    && index.type_spelling_of(declared.fact).is_some()
-            })
-            .and_then(|declared| index.type_spelling_of(declared.fact).map(str::to_string))?;
-        split_template_arguments(&target)
-    }) else {
-        return Known::Yes(list);
+    let (base, arguments) = if let Some(arguments) = prepared_arguments {
+        (class.to_string(), arguments.to_vec())
+    } else {
+        let Some((base, arguments)) = split_template_arguments(class).or_else(|| {
+            let target = index
+                .files_declaring(class, from)
+                .into_iter()
+                .find(|declared| {
+                    declared.fact.kind == DeclKind::Type
+                        && index.type_spelling_of(declared.fact).is_some()
+                })
+                .and_then(|declared| index.type_spelling_of(declared.fact).map(str::to_string))?;
+            split_template_arguments(&target)
+        }) else {
+            return Known::Yes(list);
+        };
+        (base, arguments)
     };
     let Some(declared) = index
         .files_declaring(&base, from)

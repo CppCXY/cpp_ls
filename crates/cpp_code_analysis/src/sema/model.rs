@@ -176,7 +176,15 @@ impl<'a> SemanticModel<'a> {
         if let Some(answer) = self.computed_members.borrow().get(class) {
             return answer.clone();
         }
-        let answer = self.members_of_uncached(&class.to_string());
+        let listed = project::members_of_inner(
+            &self.shapes,
+            self.index,
+            self.scopes,
+            self.root,
+            self.path,
+            &class.to_string(),
+        );
+        let answer = project::substituted_members_for(self.index, self.path, class, listed);
         self.computed_members
             .borrow_mut()
             .insert(class.clone(), answer.clone());

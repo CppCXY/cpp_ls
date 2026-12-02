@@ -625,4 +625,6 @@ the member query can take `ComputedType` rather than re-parsing a spelling.
 `SemanticModel::members_of_computed` is that computation-side entry point; the
 first caller is `param_type_check`. Its answers are memoised in
 `computed_members: HashMap<ComputedType, …>`, so a computed-type query does not
-stringify the class to consult the cache.
+stringify the class to consult the cache. On a miss it calls
+`substituted_members_for`, which takes the class name and arguments from
+`ComputedType` directly instead of splitting a class spelling.
