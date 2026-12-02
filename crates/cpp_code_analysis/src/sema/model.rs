@@ -169,6 +169,22 @@ impl<'a> SemanticModel<'a> {
         Some(found)
     }
 
+    /// **A member's type in the computation layer**: the stored handle materialized once, then the member's own
+    /// instantiation bindings applied structurally. No spelling is parsed and no `TypeId` is interned.
+    pub fn computed_type_of_member(&self, member: &crate::ProjectMember) -> Option<ComputedType> {
+        let id = member
+            .source_type_of_id
+            .is_none()
+            .then(|| member.fact.type_of_id())
+            .flatten()
+            .unwrap_or(member.source_type_of_id);
+        let base = self.computed_type(id)?;
+        Some(match &member.substitution {
+            Some(substitution) => base.substituted(&substitution.bindings),
+            None => base,
+        })
+    }
+
     /// **The members of a computed type**, with its arguments kept as data rather than re-parsed from a spelling.
     /// The current index entry still takes the written class string; this method is the computation-side entry point
     /// the per-member substitution view will use.

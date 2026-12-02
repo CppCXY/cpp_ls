@@ -1420,6 +1420,8 @@ impl<F: FileProvider + Clone> Session<F> {
                 file: declared.file.clone(),
                 fact,
                 substitution: None,
+                source_type_of_id: crate::index::types::TypeId::NONE,
+                source_returns_id: crate::index::types::TypeId::NONE,
                 declared_in: class_name.to_string(),
                 depth: 0,
                 ambiguous: false,

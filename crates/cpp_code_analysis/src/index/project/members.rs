@@ -1369,6 +1369,8 @@ pub(crate) fn members_of_inner(
         .into_iter()
         .map(|(file, fact)| ProjectMember {
             file,
+            source_type_of_id: fact.type_of_id,
+            source_returns_id: fact.returns_id,
             fact,
             substitution: None,
             declared_in: class.to_string(),
@@ -1549,6 +1551,8 @@ pub(crate) fn members_of_inner(
                     .into_iter()
                     .map(|(file, fact)| ProjectMember {
                         file,
+                        source_type_of_id: fact.type_of_id,
+                        source_returns_id: fact.returns_id,
                         fact,
                         substitution: None,
                         declared_in: shown.clone(),

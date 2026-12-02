@@ -441,6 +441,10 @@ pub struct ProjectMember {
     pub fact: DeclFact,
     /// The per-member instantiation context, when this row is a substituted view.
     pub substitution: Option<Arc<MemberSubstitution>>,
+    /// The **unsubstituted** type/return handles, kept for the computation layer. A substituted view clears the
+    /// handles inside its cloned fact, because those describe the old spelling; these still name the stored type.
+    pub source_type_of_id: TypeId,
+    pub source_returns_id: TypeId,
     /// The **resolved** qualified name of the class that declares it — the type asked about, or one of its bases.
     ///
     /// The qualified name rather than the spelling the derived class wrote, because that is what makes the member

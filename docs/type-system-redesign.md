@@ -614,7 +614,10 @@ for the request: each member's fact is cloned, its spellings are substituted,
 and the spelling-derived `TypeId`s are cleared because they describe the
 unsubstituted spelling. A `MemberSubstitution { bindings: Vec<(SmolStr,
 ComputedType)> }` is attached to each row on the computed path, so the
-calculation layer can later materialize the same substitution from structure. No second `TypeStore` is created, so no `TypeId` can
+calculation layer can later materialize the same substitution from structure.
+`ProjectMember` also keeps the unsubstituted `source_type_of_id` /
+`source_returns_id`; `SemanticModel::computed_type_of_member` materializes that
+handle and applies the bindings with `ComputedType::substituted`. No second `TypeStore` is created, so no `TypeId` can
 alias another store's entry; the resolved values are display/transition data
 until `SemanticModel` materializes `ComputedType`.
 
