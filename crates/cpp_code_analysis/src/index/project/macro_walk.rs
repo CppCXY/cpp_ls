@@ -12,6 +12,7 @@ use crate::UnlistedBase;
 use crate::Visibility;
 use crate::cache;
 use crate::index;
+use crate::index::params::ParamsStore;
 use crate::index::types::ComputedType;
 use crate::summary::DeclarationAccounting;
 use cpp_parser::CppSyntaxNode;
@@ -380,6 +381,11 @@ impl ProjectIndex {
     /// the transition source until the codec carries a local type table.
     pub fn types(&self) -> &TypeStore {
         &self.types
+    }
+
+    /// The index's parameter arena; facts reach it by `DeclFact::parameters` after the side table lands.
+    pub fn parameters(&self) -> &ParamsStore {
+        &self.parameters
     }
 
     /// **The written type spelling of a fact**, from its handle when the store has one and from the transition

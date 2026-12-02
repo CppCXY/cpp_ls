@@ -346,6 +346,8 @@ pub struct ProjectIndex {
     macros: Marked,
     /// The interned types of every declaration this index has inserted.
     types: TypeStore,
+    /// The interned parameter lists of every declaration this index has inserted.
+    parameters: crate::index::params::ParamsStore,
     /// **What the cooked reading found**, by normalized path — the declarations a compiler sees, and the errors the
     /// parse of the rendering reported.
     ///
