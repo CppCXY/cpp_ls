@@ -96,20 +96,6 @@ pub struct TemplateParameter {
 ///
 /// `value` is a constant the analysis folded — an enumerator's number, a `constexpr` initializer — and is shown only
 /// where it is part of what the name *is*.
-pub fn an_item(
-    fact: &DeclFact,
-    syntax: Option<&CppDeclaration>,
-    value: Option<i64>,
-) -> Vec<String> {
-    an_item_with(
-        fact,
-        syntax,
-        value,
-        &|fact| fact.type_of.as_deref().map(str::to_string),
-        &|fact| fact.returns.as_deref().map(str::to_string),
-    )
-}
-
 /// **The renderer with its type spellings supplied by the caller.** A summary fact has `TypeId`s; the caller owns the
 /// table that turns them into text. This is the boundary the string fields are being removed behind.
 pub fn an_item_with(
@@ -228,6 +214,7 @@ fn without_comments(text: &str) -> String {
 }
 
 /// **The declaration's own line**, without a template head — what an overload list prints per declaration.
+/// Transition wrapper for callers without a `TypeStore`; remove with the string fields.
 pub fn a_line(fact: &DeclFact, syntax: Option<&CppDeclaration>, value: Option<i64>) -> String {
     a_line_with(
         fact,
@@ -1081,7 +1068,13 @@ mod tests {
         // `template`, and a class's fact starts at `class`, so a range match on the fact's start finds neither.
         let declaration = token_at(&root, fact.name_range.start_offset)
             .and_then(|token| token.parent_ancestors().find_map(CppDeclaration::cast));
-        an_item(fact, declaration.as_ref(), None)
+        an_item_with(
+            fact,
+            declaration.as_ref(),
+            None,
+            &|fact| fact.type_of.as_deref().map(str::to_string),
+            &|fact| fact.returns.as_deref().map(str::to_string),
+        )
     }
 
     /// **A function is rebuilt**, not quoted: canonical types, the parameters' names kept, defaults said, and the
