@@ -528,7 +528,9 @@ Required regression tests:
 **Phase 0 started.** `index::params::ParameterFact` now stores a parameter's `CppSyntaxId` declaration, its optional
 default-initializer `SyntaxId`, its pack flag and its name; `parameter_facts_of(&CppParamList)` builds the list from
 the CST. The parser's `CppParam::get_name` now handles pack declarations without borrowing the names of a function
-pointer's nested parameters. `ParamsStore`/`ParamsId` now exist and hash-cons equal parameter lists. `TypeId` is present as `NONE` until the CST
+pointer's nested parameters. `index::syntax` now defines `SyntaxId` (the parser's `CppSyntaxId`), a `SyntaxResolver` for a parsed file and typed
+`resolve_parameter` / `resolve_initializer` / `resolve_requires`; the tests round-trip a parameter and a braced default
+initializer without any text parse. `ParamsStore`/`ParamsId` now exist and hash-cons equal parameter lists. `TypeId` is present as `NONE` until the CST
 type lowering lands. `DeclDetail` now carries the facts, `summary_codec`
 writes/read them (CODEC_VERSION 45), and inlay/completion name consumers use them. `parameter_names_from_text` is
 deleted: names come from `ParameterFact`, from `parameter_names_of_list(&CppParamList)`, or are unavailable; there is
