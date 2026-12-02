@@ -2746,30 +2746,34 @@ std::string f() {
 /// **The condition evaluator**, decision by decision — the module the `enable_if` overloads rest on.
 #[test]
 fn the_constraint_evaluator_decides_the_fundamental_traits() {
-    use cpp_code_analysis::sema::constraint::{satisfies, the_condition_of};
+    use cpp_code_analysis::sema::constraint::{satisfies, the_condition_of_node};
 
     let bind = |spelling: &str| vec![("T".to_string(), spelling.to_string())];
+    let condition = |written: &str| {
+        let tree = cpp_parser::CppParser::parse(written, cpp_parser::ParserConfig::default());
+        the_condition_of_node(&tree.get_red_root())
+    };
 
     // The two declarations of `describe`, verbatim.
-    let integral = the_condition_of(
+    let integral = condition(
         "typename std::enable_if<std::is_integral<T>::value, std::string>::type describe(T value)",
     )
     .expect("the declaration carries a condition");
     assert_eq!(integral, "std::is_integral<T>::value");
-    assert_eq!(satisfies(integral, &bind("int")), Some(true));
-    assert_eq!(satisfies(integral, &bind("double")), Some(false));
+    assert_eq!(satisfies(&integral, &bind("int")), Some(true));
+    assert_eq!(satisfies(&integral, &bind("double")), Some(false));
     assert_eq!(
-        satisfies(integral, &bind("std::string")),
+        satisfies(&integral, &bind("std::string")),
         Some(false),
         "a class is not integral"
     );
 
-    let floating = the_condition_of(
+    let floating = condition(
         "typename std::enable_if<std::is_floating_point<T>::value, int>::type describe(T value)",
     )
     .expect("the declaration carries a condition");
-    assert_eq!(satisfies(floating, &bind("double")), Some(true));
-    assert_eq!(satisfies(floating, &bind("int")), Some(false));
+    assert_eq!(satisfies(&floating, &bind("double")), Some(true));
+    assert_eq!(satisfies(&floating, &bind("int")), Some(false));
 
     // The three spellings of one answer.
     for spelling in [
@@ -2850,7 +2854,7 @@ fn the_constraint_evaluator_decides_the_fundamental_traits() {
     assert_eq!(satisfies("std::is_class_v<T>", &bind("std::string")), None);
 
     assert_eq!(
-        the_condition_of("void plain(int value)"),
+        condition("void plain(int value)"),
         None,
         "an ordinary function carries no condition"
     );

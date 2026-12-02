@@ -265,44 +265,24 @@ pub fn satisfies(condition: &str, bindings: &[(String, String)]) -> Option<bool>
     Trait::named(&trait_call.name)?.of(&argument)
 }
 
-/// **A condition spliced out of a declaration** — the text between `enable_if<` and its closing `>`, or the expression a
-/// `requires` clause states.
-///
-/// ```cpp
-/// typename std::enable_if<std::is_integral<T>::value, std::string>::type describe(T);   // the C++11 spelling
-/// template <typename T> requires std::is_integral_v<T> std::string describe(T);          // C++20's own
-///                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-/// ```
-///
-/// `None` when the declaration has no condition at all, which is the ordinary function. A **requires-expression**
-/// (`requires { value.size(); }`) is also `None`: it is a block of statements asking whether each one is well formed, not a
-/// constant expression this layer can decide, and answering it as if it were would drop the wrong candidate.
-pub fn the_condition_of(declaration: &str) -> Option<&str> {
-    the_enable_if_argument(declaration)
-}
-
-/// The first argument of the first `enable_if<…>` — the condition, in both `enable_if` and `enable_if_t`.
-fn the_enable_if_argument(declaration: &str) -> Option<&str> {
-    let at = declaration.find("enable_if")?;
-    let after = &declaration[at + "enable_if".len()..];
-    let open = after.find('<')?;
-    let mut depth = 0isize;
-    for (index, character) in after[open..].char_indices() {
-        match character {
-            '<' => depth += 1,
-            '>' => {
-                depth -= 1;
-                if depth == 0 {
-                    let inside = &after[open + 1..open + index];
-                    // The first argument is the condition; `enable_if<cond, T>` and `enable_if_t<cond, T>` both put it
-                    // first, and `enable_if<cond>` has nothing else.
-                    return Some(inside.split(',').next().unwrap_or_default().trim());
-                }
-            }
-            _ => {}
-        }
-    }
-    None
+/// **The `enable_if` condition, found through the declaration's typed name nodes.** The condition is the first
+/// template argument of `enable_if<…>`/`enable_if_t<…>`; no declaration text is scanned.
+pub fn the_condition_of_node(declaration: &cpp_parser::CppSyntaxNode) -> Option<String> {
+    use cpp_parser::CppAstNode;
+    let name = declaration.descendants().find_map(|node| {
+        let name = cpp_parser::CppNameExpr::cast(node)?;
+        name.get_qualified_name()
+            .contains("enable_if")
+            .then_some(name)
+    })?;
+    let list = name
+        .syntax()
+        .descendants()
+        .find_map(cpp_parser::CppTemplateArgList::cast)?;
+    let first = list.get_args().next()?;
+    let text = first.syntax().text().to_string();
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_string())
 }
 
 /// **The constraint a `RequiresClause` node states** — the node's own text without its keyword.

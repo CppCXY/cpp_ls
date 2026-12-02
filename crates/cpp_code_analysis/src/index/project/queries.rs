@@ -686,7 +686,7 @@ pub(crate) fn the_overload_a_call_names(
         let condition_owned = requires_clause
             .as_deref()
             .map(str::to_string)
-            .or_else(|| sema::constraint::the_condition_of(&declaration).map(str::to_string));
+            .or_else(|| sema::constraint::the_condition_of_node(&declaration_node));
         // **A constraint written as a *concept*'s name** — `template <integral T>` — holds no expression to evaluate, so
         // the concept's own definition is found and its right-hand side evaluated with the same bindings. Measured: a
         // pair of overloads gated by `integral`/`floating` stayed an unresolved set and the call answered the first.
