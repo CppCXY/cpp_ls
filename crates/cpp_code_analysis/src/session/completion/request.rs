@@ -679,7 +679,11 @@ impl<F: FileProvider + Clone> Session<F> {
                     .members
                     .iter()
                     .find(|member| member.fact.name == access.member)
-                && let Some(spelled) = member.fact.type_of.clone()
+                && let Some(spelled) = self
+                    .store
+                    .index()
+                    .type_spelling_of(&member.fact)
+                    .map(str::to_string)
             {
                 return Known::Yes(ExpressionType {
                     expression: written,

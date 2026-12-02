@@ -805,7 +805,7 @@ impl<F: FileProvider + Clone> Session<F> {
             if fact.kind != DeclKind::Variable || fact.modifiers.contains(DeclModifiers::STATIC) {
                 continue;
             }
-            let Some(type_of) = fact.type_of.as_deref() else {
+            let Some(type_of) = self.store.index().type_spelling_of(fact) else {
                 unknown.push(fact.name.to_string());
                 continue;
             };
@@ -985,7 +985,7 @@ impl<F: FileProvider + Clone> Session<F> {
         if alias.fact.kind != DeclKind::Type {
             return None;
         }
-        let target = alias.fact.type_of.as_deref()?.trim();
+        let target = self.store.index().type_spelling_of(&alias.fact)?.trim();
         if target.is_empty() || target == head.trim() {
             return None;
         }
@@ -1175,7 +1175,11 @@ impl<F: FileProvider + Clone> Session<F> {
                     && member.fact.name == spelled
                     && member.fact.parameter_list().is_none()
             })
-            && let Some(target) = alias.fact.type_of.clone()
+            && let Some(target) = self
+                .store
+                .index()
+                .type_spelling_of(&alias.fact)
+                .map(str::to_string)
         {
             return self.the_size_of_a_type_in(view, &target, depth + 1, instantiation);
         }
@@ -1220,7 +1224,7 @@ impl<F: FileProvider + Clone> Session<F> {
         // `pos_T b_op_start`, `handle_T handle`, `memline_T b_ml` — so without this the layout of most real structs
         // is "not computed". The alias's own fact holds the spelling it expands to.
         if let Known::Yes(aliased) = self.store.index().definition(spelled, &view.path)
-            && let Some(target) = aliased.fact.type_of.as_deref()
+            && let Some(target) = self.store.index().type_spelling_of(&aliased.fact)
             && target != spelled
             && depth <= 8
         {
@@ -1255,9 +1259,13 @@ impl<F: FileProvider + Clone> Session<F> {
         let alias = list.members.iter().find(|candidate| {
             candidate.fact.name == member
                 && candidate.fact.kind == DeclKind::Type
-                && candidate.fact.type_of.is_some()
+                && self
+                    .store
+                    .index()
+                    .type_spelling_of(&candidate.fact)
+                    .is_some()
         })?;
-        let written = alias.fact.type_of.as_deref()?;
+        let written = self.store.index().type_spelling_of(&alias.fact)?;
         let target = sema::types::substituted_spelling_with_defaults(
             written,
             alias.fact.parameters(),
@@ -1314,7 +1322,7 @@ impl<F: FileProvider + Clone> Session<F> {
         }) else {
             return spelled;
         };
-        match alias.fact.type_of.as_deref() {
+        match self.store.index().type_spelling_of(&alias.fact) {
             Some(target) => sema::types::substituted_spelling_with_defaults(
                 target,
                 environment.parameters,
@@ -1334,7 +1342,7 @@ impl<F: FileProvider + Clone> Session<F> {
         path: &Path,
     ) -> Option<String> {
         let known = self.store.index().definition(head, path).value()?;
-        let written = known.fact.type_of.as_deref()?;
+        let written = self.store.index().type_spelling_of(&known.fact)?;
         if known.fact.parameters().is_empty() {
             return None;
         }

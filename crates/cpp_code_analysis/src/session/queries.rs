@@ -255,10 +255,15 @@ impl<F: FileProvider + Clone> Session<F> {
             return None;
         };
         let alias = definitions.found.iter().find(|definition| {
-            definition.fact.kind == crate::DeclKind::Type && definition.fact.type_of.is_some()
+            definition.fact.kind == crate::DeclKind::Type
+                && self
+                    .store
+                    .index()
+                    .type_spelling_of(&definition.fact)
+                    .is_some()
         })?;
 
-        let target = alias.fact.type_of.as_deref()?;
+        let target = self.store.index().type_spelling_of(&alias.fact)?;
         let substituted = sema::types::substituted_spelling_with_defaults::<
             smol_str::SmolStr,
             smol_str::SmolStr,
@@ -370,7 +375,7 @@ impl<F: FileProvider + Clone> Session<F> {
         let mut files = vec![found.file.clone()];
         // `basic_json<>` → `basic_json`, and the target is qualified by the scope the alias was declared in unless it
         // already names one (`using simple = ::ns::basic<>;`).
-        if let Some(target) = found.fact.type_of.as_deref() {
+        if let Some(target) = self.store.index().type_spelling_of(&found.fact) {
             let base = target.split('<').next().unwrap_or(target).trim();
             if !base.is_empty() && base != found.fact.name.as_str() {
                 let scope = found.fact.scope.as_deref().unwrap_or("");

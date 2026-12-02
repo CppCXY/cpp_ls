@@ -1060,7 +1060,7 @@ fn denotes_a_function_pointer(index: &ProjectIndex, declaring: &Path, written: &
         if found.fact.kind != DeclKind::Type {
             return false;
         }
-        let Some(target) = found.fact.type_of.as_deref() else {
+        let Some(target) = index.type_spelling_of(&found.fact) else {
             return false;
         };
         let target = target.to_string();

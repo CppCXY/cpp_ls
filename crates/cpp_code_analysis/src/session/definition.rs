@@ -146,7 +146,7 @@ impl<F: FileProvider + Clone> Session<F> {
             qualified_name: format!("{class}::{name}"),
             class: class.to_string(),
             name: name.to_string(),
-            returns: fact.returns.as_deref().map(str::to_string),
+            returns: self.index().returns_spelling_of(fact).map(str::to_string),
             parameters,
             qualifiers,
             is_a_template,
@@ -187,7 +187,10 @@ impl<F: FileProvider + Clone> Session<F> {
                 qualified_name: format!("{class}::{}", member.fact.name),
                 class: class.to_string(),
                 name: member.fact.name.to_string(),
-                returns: member.fact.returns.as_deref().map(str::to_string),
+                returns: self
+                    .index()
+                    .returns_spelling_of(&member.fact)
+                    .map(str::to_string),
                 parameters,
                 qualifiers,
                 is_a_template: false,
