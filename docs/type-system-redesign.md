@@ -616,4 +616,6 @@ written back into the fact, and no new `DeclFact` is constructed for it.
 The computation layer consumes materialized `ComputedType`s. Converting a
 `TypeId` to a string and parsing that string again is a bug in the boundary, not
 a shortcut: the string exists only at the display/API edge (`hover`,
-completion labels, diagnostics messages).
+completion labels, diagnostics messages). `ComputedType::substituted` applies
+template bindings recursively without interning a `TypeId` or parsing a
+spelling; the per-member substitution view is built on that operation.

@@ -163,6 +163,54 @@ impl ComputedType {
             }
         }
     }
+
+    /// **Apply one instantiation's template bindings without touching the store.** The result is another
+    /// `ComputedType`; no `TypeId` is interned and no spelling is parsed. This is the computation-layer substitution
+    /// the member view is built on.
+    pub fn substituted(&self, bindings: &[(SmolStr, ComputedType)]) -> ComputedType {
+        match self {
+            ComputedType::TemplateParameter(name) => bindings
+                .iter()
+                .find(|(parameter, _)| parameter == name)
+                .map_or_else(|| self.clone(), |(_, concrete)| concrete.clone()),
+            ComputedType::Builtin(_) | ComputedType::Auto | ComputedType::DecltypeAuto => {
+                self.clone()
+            }
+            ComputedType::Named(named) => ComputedType::named(
+                named.name.clone(),
+                named
+                    .arguments
+                    .iter()
+                    .map(|argument| argument.substituted(bindings))
+                    .collect(),
+            ),
+            ComputedType::Pointer(to) => ComputedType::Pointer(Arc::new(to.substituted(bindings))),
+            ComputedType::Reference { to, rvalue } => ComputedType::Reference {
+                to: Arc::new(to.substituted(bindings)),
+                rvalue: *rvalue,
+            },
+            ComputedType::Array { of, extent } => ComputedType::Array {
+                of: Arc::new(of.substituted(bindings)),
+                extent: *extent,
+            },
+            ComputedType::Function(function) => ComputedType::Function(Arc::new(FunctionType {
+                returns: Arc::new(function.returns.substituted(bindings)),
+                parameters: function
+                    .parameters
+                    .iter()
+                    .map(|parameter| parameter.substituted(bindings))
+                    .collect(),
+            })),
+            ComputedType::Pack(of) => ComputedType::Pack(Arc::new(of.substituted(bindings))),
+            ComputedType::Qualified(qualified) => {
+                ComputedType::Qualified(Arc::new(QualifiedType {
+                    of: Arc::new(qualified.of.substituted(bindings)),
+                    is_const: qualified.is_const,
+                    is_volatile: qualified.is_volatile,
+                }))
+            }
+        }
+    }
 }
 
 impl fmt::Display for ComputedType {
@@ -268,5 +316,21 @@ mod tests {
         assert_eq!(value.class_name(), Some("std::vector"));
         assert_eq!(value.arguments().len(), 1);
         assert_eq!(value.arguments()[0].to_string(), "int");
+    }
+
+    #[test]
+    fn a_computed_type_substitutes_without_the_store() {
+        let value = ComputedType::named(
+            "std::pair",
+            vec![
+                ComputedType::TemplateParameter(SmolStr::new("T")),
+                ComputedType::Pointer(Arc::new(ComputedType::TemplateParameter(SmolStr::new("T")))),
+            ],
+        );
+        let concretely = value.substituted(&[(
+            SmolStr::new("T"),
+            ComputedType::Builtin(SmolStr::new("int")),
+        )]);
+        assert_eq!(concretely.to_string(), "std::pair<int, int*>");
     }
 }
