@@ -390,9 +390,23 @@ impl ProjectIndex {
 
     /// **The parameter facts a fact names, through the summary that owns its local `ParamsId`.** No text fallback.
     pub fn parameter_facts_of(&self, file: &Path, fact: &DeclFact) -> &[ParameterFact] {
-        self.summaries
-            .get(&normalize(file))
-            .map_or(&[], |summary| summary.parameter_facts(fact))
+        let Some(summary) = self.summaries.get(&normalize(file)) else {
+            return &[];
+        };
+        let direct = summary.parameter_facts(fact);
+        if !direct.is_empty() {
+            return direct;
+        }
+        // **A cooked fact carries its own reading's local id.** The source summary is a different arena, so find the
+        // declaration the two readings are both about by its name range and use *that* handle. A macro-only
+        // declaration is absent from the source summary and stays empty; the caller then falls back to its text path.
+        summary
+            .declarations
+            .iter()
+            .find(|candidate| {
+                candidate.name == fact.name && candidate.name_range == fact.name_range
+            })
+            .map_or(&[], |candidate| summary.parameter_facts(candidate))
     }
 
     /// **The written type spelling of a fact**, from its handle when the store has one and from the transition
