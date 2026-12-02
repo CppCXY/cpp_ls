@@ -44,8 +44,21 @@ pub(crate) fn parameter_list_has_a_pack(list: &CppParamList) -> bool {
 }
 
 /// The names of a declaration's parameters, from its CST-derived facts.
-pub(crate) fn parameter_names_of_fact(fact: &crate::DeclFact) -> Option<Vec<Option<String>>> {
-    let facts = fact.parameter_facts();
+/// **The names from the summary arena, else from the raw fact's build-time copy.** The latter exists only for a
+/// fact that has not been inserted through `ProjectIndex`; it is removed with that copy.
+pub(crate) fn parameter_names_of_fact(
+    fact: &crate::DeclFact,
+    indexed: &[crate::index::params::ParameterFact],
+) -> Option<Vec<Option<String>>> {
+    if !indexed.is_empty() {
+        return parameter_names_of_facts(indexed);
+    }
+    parameter_names_of_facts(fact.parameter_facts())
+}
+
+pub(crate) fn parameter_names_of_facts(
+    facts: &[crate::index::params::ParameterFact],
+) -> Option<Vec<Option<String>>> {
     if facts.is_empty() {
         return None;
     }

@@ -581,7 +581,10 @@ fn callable_object_parameter_names(
         if member.fact.name != "operator()" {
             continue;
         }
-        let Some(names) = parameter_names_of_fact(&member.fact) else {
+        let Some(names) = parameter_names_of_fact(
+            &member.fact,
+            index.parameter_facts_of(&member.file, &member.fact),
+        ) else {
             continue;
         };
         if names.len() != passed {
@@ -691,7 +694,9 @@ fn constructor_parameter_names(
         if scope.rsplit("::").next().map(str::trim) != Some(name) {
             continue;
         }
-        let Some(names) = parameter_names_of_fact(fact) else {
+        let Some(names) =
+            parameter_names_of_fact(fact, index.parameter_facts_of(&declaration.file, fact))
+        else {
             continue;
         };
         if names.len() < passed {

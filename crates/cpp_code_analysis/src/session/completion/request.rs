@@ -809,6 +809,7 @@ impl<F: FileProvider + Clone> Session<F> {
         // **A binding is a place to jump to, not the declaration's facts.** `definition` answers the call's name from
         // the file's own scope tree, and a binding records no parameter list or template parameters — the index's fact
         // is the one that does. The same split the hover's card already makes.
+        let fact_file = found.file.clone();
         let fact = match self
             .store
             .index()
@@ -823,8 +824,10 @@ impl<F: FileProvider + Clone> Session<F> {
         // **The inserted summary already has parameter types.** Parse the written list only for a fact that predates
         // the store; a stored handle is materialized read-only, so a template-argument hint costs no parse and no
         // write to the type store.
-        let parameter_types: Vec<String> = fact
-            .parameter_facts()
+        let parameter_types: Vec<String> = self
+            .store
+            .index()
+            .parameter_facts_of(&fact_file, &fact)
             .iter()
             .filter_map(|parameter| {
                 self.store
@@ -1060,10 +1063,15 @@ impl<F: FileProvider + Clone> Session<F> {
         let chosen = candidates[0];
 
         // Rule 4: the parameter's name, and the body's call of it.
-        let name = sema::call_syntax::parameter_names_of_fact(&chosen.fact)?
-            .get(at)
-            .cloned()
-            .flatten()?;
+        let name = sema::call_syntax::parameter_names_of_fact(
+            &chosen.fact,
+            self.store
+                .index()
+                .parameter_facts_of(&chosen.file, &chosen.fact),
+        )?
+        .get(at)
+        .cloned()
+        .flatten()?;
         let declaring = self.view_of_the_file(&chosen.file)?;
         // **That member's own body**, not the file: the first call named `fn` in a file that declares two classes is
         // the other class's, and the report this answers is a project where it was — `cbar.call(…)` was answered with
