@@ -196,7 +196,10 @@ fn member_parameter_lists(
     let Known::Yes((a_type, _)) = context.type_of(&access.object) else {
         return Vec::new();
     };
-    let Known::Yes(list) = context.model.members_of(&a_type.to_string()) else {
+    let Known::Yes(list) = context
+        .model
+        .members_of_computed(&crate::index::types::ComputedType::from(&a_type))
+    else {
         return Vec::new();
     };
     list.members

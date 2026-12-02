@@ -622,3 +622,5 @@ spelling; the per-member substitution view is built on that operation.
 `ComputedType::from(&Type)` is the same boundary in the other direction: the
 semantic `Type` a query already holds becomes a `ComputedType` structurally, so
 the member query can take `ComputedType` rather than re-parsing a spelling.
+`SemanticModel::members_of_computed` is that computation-side entry point; the
+first caller is `param_type_check`.

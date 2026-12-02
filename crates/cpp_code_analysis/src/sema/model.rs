@@ -165,6 +165,13 @@ impl<'a> SemanticModel<'a> {
         Some(found)
     }
 
+    /// **The members of a computed type**, with its arguments kept as data rather than re-parsed from a spelling.
+    /// The current index entry still takes the written class string; this method is the computation-side entry point
+    /// the per-member substitution view will use.
+    pub fn members_of_computed(&self, class: &ComputedType) -> Known<MemberList> {
+        self.members_of(&class.to_string())
+    }
+
     /// **The members of a class, inherited ones included** — see [`project::members_of`].
     ///
     pub fn members_of(&self, class: &str) -> Known<MemberList> {
