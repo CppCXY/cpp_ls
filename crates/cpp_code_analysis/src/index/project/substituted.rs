@@ -286,45 +286,45 @@ pub fn substituted_members(
         }
         spelling
     };
-    for member in list
-        .members
-        .iter_mut()
-        .filter(|member| !declares_an_alias(member))
-    {
-        if !alias_names.is_empty() {
-            if let Some(spelling) = member.fact.detail_mut().parameter_list.as_mut() {
-                *spelling = through_the_aliases(spelling).into();
-            }
-            if let Some(spelling) = member.fact.returns.as_mut() {
-                *spelling = through_the_aliases(spelling).into();
-            }
-        }
-        // **`type_of` is a `SmolStr`**, so it takes the same rewrite and converts its own result back.
-        if !alias_names.is_empty()
-            && let Some(spelling) = member.fact.type_of.as_mut()
-        {
-            *spelling = through_the_aliases(spelling).into();
-        }
-    }
+    // **Never mutate a fact that already belongs to a summary.** A member list is a view: two instantiations of one
+    // class template ask for different substitutions of the same declarations. Each member is rebuilt into a fresh
+    // `DeclFact`, and the list stores the rebuilt value. The mutation is confined to the new value, which is what the
+    // eventual `TypeId` construction needs.
     for member in &mut list.members {
-        if let Some(spelling) = member.fact.detail_mut().parameter_list.as_mut() {
+        if declares_an_alias(member) {
+            continue;
+        }
+        let mut fact = member.fact.clone();
+        if !alias_names.is_empty() {
+            if let Some(spelling) = fact.detail_mut().parameter_list.as_mut() {
+                *spelling = through_the_aliases(spelling).into();
+            }
+            if let Some(spelling) = fact.returns.as_mut() {
+                *spelling = through_the_aliases(spelling).into();
+            }
+            if let Some(spelling) = fact.type_of.as_mut() {
+                *spelling = through_the_aliases(spelling).into();
+            }
+        }
+        if let Some(spelling) = fact.detail_mut().parameter_list.as_mut() {
             *spelling = sema::types::substituted_spelling_with_defaults(
                 spelling, &names, &defaults, &arguments,
             )
             .into();
         }
-        if let Some(spelling) = member.fact.returns.as_mut() {
+        if let Some(spelling) = fact.returns.as_mut() {
             *spelling = sema::types::substituted_spelling_with_defaults(
                 spelling, &names, &defaults, &arguments,
             )
             .into();
         }
-        if let Some(spelling) = member.fact.type_of.as_mut() {
+        if let Some(spelling) = fact.type_of.as_mut() {
             *spelling = sema::types::substituted_spelling_with_defaults(
                 spelling, &names, &defaults, &arguments,
             )
             .into();
         }
+        member.fact = fact;
     }
     Known::Yes(list)
 }
