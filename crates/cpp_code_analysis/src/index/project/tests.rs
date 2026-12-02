@@ -172,10 +172,10 @@ fn a_cached_summary_remaps_its_type_ids_on_insert() {
         .iter()
         .find(|fact| fact.name == "f")
         .expect("the function");
-    let parameter = function
-        .parameter_type_ids()
+    let parameter = second
+        .parameter_facts_of(path, function)
         .first()
-        .copied()
+        .map(|parameter| parameter.type_of)
         .expect("a parameter");
     assert_eq!(
         second
@@ -237,7 +237,11 @@ fn a_function_detail_interns_its_parameter_types() {
     assert_eq!(parameters[0].name.as_deref(), Some("value"));
     assert_eq!(parameters[1].name.as_deref(), Some("name"));
     assert!(parameters[0].default_value.is_none());
-    let types = function.parameter_type_ids();
+    let types: Vec<_> = index
+        .parameter_facts_of(path, function)
+        .iter()
+        .map(|parameter| parameter.type_of)
+        .collect();
     assert_eq!(types.len(), 2, "both parameters got a handle");
     assert_eq!(
         index.types().type_ref(types[0]).unwrap().display(),

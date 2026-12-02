@@ -478,18 +478,6 @@ impl ProjectIndex {
             {
                 fact.returns_id = self.types.intern_spelling(returns);
             }
-            if let Some(detail) = fact.detail.as_mut()
-                && detail.parameter_type_ids.is_empty()
-                && let Some(parameter_list) = detail.parameter_list.as_deref()
-            {
-                let written =
-                    crate::session::inlay::parameter_types_in_a_written_list(parameter_list);
-                detail.parameter_type_ids = written
-                    .iter()
-                    .map(|written| self.types.intern_spelling(written))
-                    .collect::<Vec<_>>()
-                    .into_boxed_slice();
-            }
         }
         let ids: Vec<_> = summary
             .declarations

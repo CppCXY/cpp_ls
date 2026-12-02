@@ -837,10 +837,17 @@ impl<F: FileProvider + Clone> Session<F> {
                 .collect();
             match stored {
                 Some(types) if !types.is_empty() => types,
-                _ => {
-                    let parameter_list = fact.parameter_list()?;
-                    inlay::parameter_types_in_a_written_list(parameter_list)
-                }
+                _ => fact
+                    .parameter_facts()
+                    .iter()
+                    .filter_map(|parameter| {
+                        self.store
+                            .index()
+                            .types()
+                            .materialize(parameter.type_of)
+                            .map(|computed| computed.to_string())
+                    })
+                    .collect(),
             }
         };
         if parameter_types.is_empty() {
