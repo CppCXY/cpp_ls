@@ -587,3 +587,30 @@ The following pieces are **not** the target and will be removed:
 * all synthetic parameter/constant/constraint parsing.
 
 No new code may build on those fields or functions. The next commit starts Phase 0/1 from the model above.
+
+
+## Cache layer versus computation layer (the corrected boundary)
+
+The index/cache layer is the only owner of stored identities: `DeclFact`,
+`TypeId`, `ParamsId`, and the project-wide `TypeStore`. A `TypeId` is valid only
+inside the store that issued it, so there is exactly one store for stored facts.
+Creating a second, local `TypeStore` for a substituted member is forbidden: its
+`TypeId(3)` would silently alias the global `TypeId(3)`.
+
+`SemanticModel` is the computation layer's per-request home. It already owns
+`computed: RefCell<BTreeMap<TypeId, ComputedType>>` and the member-list cache; a
+substitution cache belongs there too, because the model is discarded after one
+file's request. The index must not cache substituted member lists or
+substitution results.
+
+A template substitution is a property of **one member in one instantiation**,
+not of the class list: base walks merge members with different substitutions
+(`Base<int>::value` and `Base<double>::value` can be in one list). It is carried
+per `ProjectMember` as a substitution context alongside the immutable
+`DeclFact`, or materialized by `SemanticModel` into a resolved row. It is never
+written back into the fact, and no new `DeclFact` is constructed for it.
+
+The computation layer consumes materialized `ComputedType`s. Converting a
+`TypeId` to a string and parsing that string again is a bug in the boundary, not
+a shortcut: the string exists only at the display/API edge (`hover`,
+completion labels, diagnostics messages).
