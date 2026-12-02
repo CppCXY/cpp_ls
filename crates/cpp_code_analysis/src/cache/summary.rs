@@ -414,9 +414,6 @@ pub struct DeclDetail {
     pub pattern: Option<SmolStr>,
     /// The parameter list as the file spells it, parentheses included.
     pub parameter_list: Option<SmolStr>,
-    /// **The parameter types in the index's interned store**, position for position. Empty until the summary is
-    /// inserted or for an old record; [`DeclDetail::parameter_list`] remains the display/fallback source.
-    pub parameter_type_ids: Box<[TypeId]>,
     /// **Parameters as CST facts**, not text. This is the storage signature/inlay/argument-count readers move to;
     /// `parameter_list` is display fallback only.
     pub parameter_facts: Box<[ParameterFact]>,
@@ -446,7 +443,6 @@ impl DeclDetail {
             && self.parameter_defaults.is_empty()
             && self.pattern.is_none()
             && self.parameter_list.is_none()
-            && self.parameter_type_ids.is_empty()
             && self.parameter_facts.is_empty()
     }
 }
@@ -470,7 +466,6 @@ impl DeclDetail {
             + strings_bytes(&self.parameters)
             + strings_bytes(&self.constraints)
             + strings_bytes(&self.parameter_defaults)
-            + self.parameter_type_ids.len() * size_of::<TypeId>()
             + self.parameter_facts.len() * size_of::<ParameterFact>()
             + self.reflection.as_ref().map_or(0, |reflection| {
                 on_the_heap(&reflection.macro_name)
@@ -579,12 +574,6 @@ impl DeclFact {
 
     pub fn pattern(&self) -> Option<&str> {
         self.detail().and_then(|detail| detail.pattern.as_deref())
-    }
-
-    /// The parameter types in the index's interned store, position for position; empty until inserted.
-    pub fn parameter_type_ids(&self) -> &[TypeId] {
-        self.detail()
-            .map_or(&[], |detail| &detail.parameter_type_ids)
     }
 
     /// **Parameters as the CST declared them.** Empty for a fact built before this field existed.

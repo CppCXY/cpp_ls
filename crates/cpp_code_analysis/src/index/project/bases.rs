@@ -419,7 +419,6 @@ pub(crate) fn fact_from_binding_with(
                 }
                 _ => None,
             },
-            parameter_type_ids: Box::default(),
             parameter_facts: sema::declarations::declared_parameter_facts_with(shapes, binding)
                 .into_boxed_slice(),
         }),

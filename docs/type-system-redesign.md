@@ -538,7 +538,9 @@ each `CppParam` (`get_type_text`) into the summary's `TypeTable`. `ProjectIndex:
 maps a cooked fact with a different arena to the source summary's declaration by name range. `missing_include` and
 `unresolved_type` read parameter TypeIds through that resolver; the text reader is now only the fallback for a fact
 whose arena produced no type spelling at all. `parameter_types_in_a_written_list` is deleted: template-argument hints
-materialize `ParameterFact.type_of` from the store, and no longer fill `parameter_type_ids` by parsing the list., and `argument_count` now reads counts, defaults and
+materialize `ParameterFact.type_of` from the store, and no longer fill `parameter_type_ids` by parsing the list.
+`DeclDetail::parameter_type_ids` and its codec bytes are deleted; the parameter arena is the only type source
+(CODEC_VERSION 47)., and `argument_count` now reads counts, defaults and
 type spellings from the parameter facts/type store instead of `parameters_in_a_written_list` when they exist. The
 completion template-parameter filter and the overload tie-break (`the_one_the_arguments_select`) use
 `parameters_in_facts`, so their normal indexed path no longer parses the list. The pack element type is read from the

@@ -1518,8 +1518,6 @@ mod tests {
                         // partial specialization from its primary template. `None` is covered by the facts below.
                         pattern: Some("Widget<_Ty, _Alloc>".into()),
                         parameter_list: Some("(int, int)".into()),
-                        parameter_type_ids: vec![TypeId::from_raw(0), TypeId::from_raw(1)]
-                            .into_boxed_slice(),
                         parameter_facts: Box::default(),
                         // The `Some` branch, which is the one only a **local** ever has — see
                         // [`DeclFact::in_namespace`]. The two facts below cover `None`.
@@ -1868,10 +1866,6 @@ fn put_declaration(out: &mut Vec<u8>, fact: &DeclFact, skip_stored_spellings: bo
         put_str(out, default);
     }
     put_opt_str(out, fact.parameter_list());
-    put_u32(out, fact.parameter_type_ids().len() as u32);
-    for type_id in fact.parameter_type_ids() {
-        put_u32(out, type_id.raw());
-    }
     put_parameter_facts(out, fact.parameter_facts());
     put_opt_str(out, fact.pattern());
     put_range(out, fact.range);
@@ -1948,11 +1942,6 @@ fn get_declaration(reader: &mut Reader<'_>) -> Result<DeclFact, DecodeError> {
     let requires_clause = reader.optional_string()?;
     let parameter_defaults = get_strings(reader)?;
     let parameter_list = reader.optional_string()?;
-    let count = reader.count()?;
-    let mut parameter_type_ids = Vec::with_capacity(count.min(64 * 1024));
-    for _ in 0..count {
-        parameter_type_ids.push(TypeId::from_raw(reader.u32()?));
-    }
     let parameter_facts = get_parameter_facts(reader)?;
     let pattern = reader.optional_string()?;
     let range = reader.range()?;
@@ -2016,7 +2005,6 @@ fn get_declaration(reader: &mut Reader<'_>) -> Result<DeclFact, DecodeError> {
             parameter_defaults,
             pattern: pattern.map(Into::into),
             parameter_list: parameter_list.map(Into::into),
-            parameter_type_ids: parameter_type_ids.into_boxed_slice(),
             parameter_facts: parameter_facts.into_boxed_slice(),
         }),
     })
@@ -2357,7 +2345,6 @@ fn a_cooked_reading_round_trips() {
                     requires_clause: Some("sizeof(T) > 0".into()),
                     parameter_defaults: Vec::new(),
                     parameter_list: None,
-                    parameter_type_ids: Box::default(),
                     parameter_facts: Box::default(),
                     pattern: Some("Widget<T>".into()),
                     in_namespace: Some("std".into()),
@@ -2397,7 +2384,6 @@ fn a_cooked_reading_round_trips() {
                     requires_clause: None,
                     parameter_defaults: vec!["0".into()],
                     parameter_list: Some("(int a)".into()),
-                    parameter_type_ids: Box::default(),
                     parameter_facts: Box::default(),
                     pattern: None,
                     in_namespace: None,

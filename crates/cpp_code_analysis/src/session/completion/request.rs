@@ -823,33 +823,17 @@ impl<F: FileProvider + Clone> Session<F> {
         // **The inserted summary already has parameter types.** Parse the written list only for a fact that predates
         // the store; a stored handle is materialized read-only, so a template-argument hint costs no parse and no
         // write to the type store.
-        let parameter_types: Vec<String> = {
-            let stored: Option<Vec<String>> = fact
-                .parameter_type_ids()
-                .iter()
-                .map(|id| {
-                    self.store
-                        .index()
-                        .types()
-                        .materialize(*id)
-                        .map(|computed| computed.to_string())
-                })
-                .collect();
-            match stored {
-                Some(types) if !types.is_empty() => types,
-                _ => fact
-                    .parameter_facts()
-                    .iter()
-                    .filter_map(|parameter| {
-                        self.store
-                            .index()
-                            .types()
-                            .materialize(parameter.type_of)
-                            .map(|computed| computed.to_string())
-                    })
-                    .collect(),
-            }
-        };
+        let parameter_types: Vec<String> = fact
+            .parameter_facts()
+            .iter()
+            .filter_map(|parameter| {
+                self.store
+                    .index()
+                    .types()
+                    .materialize(parameter.type_of)
+                    .map(|computed| computed.to_string())
+            })
+            .collect();
         if parameter_types.is_empty() {
             return None;
         }

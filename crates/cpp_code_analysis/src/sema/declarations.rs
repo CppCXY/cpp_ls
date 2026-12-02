@@ -4127,7 +4127,6 @@ fn fact_for(
             parameter_defaults: parameter_defaults.into_iter().map(SmolStr::from).collect(),
             pattern: pattern.map(Into::into),
             parameter_list: parameter_list.map(Into::into),
-            parameter_type_ids: Box::default(),
             parameter_facts: declared_parameter_facts_with(shapes, binding).into_boxed_slice(),
         }),
         access,

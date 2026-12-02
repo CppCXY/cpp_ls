@@ -452,11 +452,6 @@ impl ProjectIndex {
                     fact.returns_id = *store_id;
                 }
                 if let Some(detail) = fact.detail.as_mut() {
-                    for type_id in &mut detail.parameter_type_ids {
-                        if let Some(store_id) = mapping.get(&(type_id.index() as u32)) {
-                            *type_id = *store_id;
-                        }
-                    }
                     for parameter in &mut detail.parameter_facts {
                         if let Some(store_id) = mapping.get(&parameter.type_of.raw()) {
                             parameter.type_of = *store_id;
@@ -483,10 +478,7 @@ impl ProjectIndex {
             .declarations
             .iter()
             .flat_map(|fact| {
-                let mut ids = vec![fact.type_of_id, fact.returns_id];
-                if let Some(detail) = fact.detail.as_deref() {
-                    ids.extend(detail.parameter_type_ids.iter().copied());
-                }
+                let ids = vec![fact.type_of_id, fact.returns_id];
                 ids
             })
             .collect();
