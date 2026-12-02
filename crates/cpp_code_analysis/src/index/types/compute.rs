@@ -213,6 +213,45 @@ impl ComputedType {
     }
 }
 
+impl From<&Type> for ComputedType {
+    /// **The computation-layer form of a semantic `Type`.** No store lookup and no spelling parse: every variant is
+    /// converted from the structure the query already holds.
+    fn from(value: &Type) -> ComputedType {
+        match value {
+            Type::Builtin { spelling } => ComputedType::Builtin(spelling.into()),
+            Type::Named { name, arguments } => ComputedType::named(
+                name.as_str(),
+                arguments.iter().map(ComputedType::from).collect(),
+            ),
+            Type::TemplateParameter { name } => ComputedType::TemplateParameter(name.into()),
+            Type::Pointer { to } => ComputedType::Pointer(Arc::new(ComputedType::from(&**to))),
+            Type::Reference { to, rvalue } => ComputedType::Reference {
+                to: Arc::new(ComputedType::from(&**to)),
+                rvalue: *rvalue,
+            },
+            Type::Array { of, extent } => ComputedType::Array {
+                of: Arc::new(ComputedType::from(&**of)),
+                extent: extent.map(|extent| extent as u64),
+            },
+            Type::Function {
+                returns,
+                parameters,
+            } => ComputedType::Function(Arc::new(FunctionType {
+                returns: Arc::new(ComputedType::from(&**returns)),
+                parameters: parameters.iter().map(ComputedType::from).collect(),
+            })),
+            Type::Pack { of } => ComputedType::Pack(Arc::new(ComputedType::from(&**of))),
+            Type::Qualified { of, qualifiers } => {
+                ComputedType::Qualified(Arc::new(QualifiedType {
+                    of: Arc::new(ComputedType::from(&**of)),
+                    is_const: qualifiers.is_const(),
+                    is_volatile: qualifiers.is_volatile(),
+                }))
+            }
+        }
+    }
+}
+
 impl fmt::Display for ComputedType {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -316,6 +355,19 @@ mod tests {
         assert_eq!(value.class_name(), Some("std::vector"));
         assert_eq!(value.arguments().len(), 1);
         assert_eq!(value.arguments()[0].to_string(), "int");
+    }
+
+    #[test]
+    fn a_semantic_type_converts_without_the_store() {
+        let value = Type::Named {
+            name: "std::vector".to_string(),
+            arguments: vec![Type::Pointer {
+                to: Arc::new(Type::Builtin {
+                    spelling: "int".to_string(),
+                }),
+            }],
+        };
+        assert_eq!(ComputedType::from(&value).to_string(), "std::vector<int*>");
     }
 
     #[test]
