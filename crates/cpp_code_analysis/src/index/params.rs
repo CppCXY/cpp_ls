@@ -102,6 +102,28 @@ impl ParamsStore {
         self.entries.get(id.index()).map_or(&[], |facts| facts)
     }
 
+    pub fn entries(&self) -> &[Box<[ParameterFact]>] {
+        &self.entries
+    }
+
+    /// Rebuild a local table from a decoded record. Entry order is the local ID.
+    pub fn from_entries(entries: Vec<Box<[ParameterFact]>>) -> ParamsStore {
+        let mut store = ParamsStore::new();
+        for facts in entries {
+            store.intern(facts.into_vec());
+        }
+        store
+    }
+
+    /// **Import another store's local handles**, deduplicating against this one.
+    pub fn import(&mut self, from: &ParamsStore) -> FxHashMap<ParamsId, ParamsId> {
+        let mut mapping = FxHashMap::default();
+        for (at, facts) in from.entries.iter().enumerate() {
+            mapping.insert(ParamsId(at as u32), self.intern(facts.to_vec()));
+        }
+        mapping
+    }
+
     /// Lower-bound heap accounting, in the same style as the type store.
     pub fn accounting(&self) -> usize {
         self.entries.len() * size_of::<Box<[ParameterFact]>>()
@@ -183,6 +205,25 @@ mod tests {
         assert_eq!(store.parameters(first).len(), 2);
         assert!(store.accounting() > 0);
         assert_eq!(store.intern(Vec::new()), ParamsId::NONE);
+    }
+
+    #[test]
+    fn importing_a_local_table_rebases_its_handles() {
+        let mut source = ParamsStore::new();
+        let first = source.intern(parameters("void f(int a);\n"));
+        let second = source.intern(parameters("void f(int a);\n"));
+        // Two entries here are possible only if the facts differ; make one differ explicitly.
+        let _ = second;
+        let different = source.intern(parameters("void g(double b);\n"));
+
+        let mut destination = ParamsStore::new();
+        let mapping = destination.import(&source);
+        assert_eq!(mapping.len(), source.len());
+        assert_eq!(
+            destination.parameters(mapping[&first]).len(),
+            source.parameters(first).len()
+        );
+        assert!(mapping.contains_key(&different));
     }
 
     #[test]
