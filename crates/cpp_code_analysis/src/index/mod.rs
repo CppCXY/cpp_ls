@@ -70,6 +70,7 @@ use cpp_parser::{CppParser, CppSyntaxTree, ParserConfig};
 pub mod effect;
 pub mod environment;
 mod names;
+pub mod params;
 pub mod project;
 pub mod references;
 pub mod store;

@@ -1477,8 +1477,40 @@ impl CppParam {
     }
 
     /// The parameter name. Unnamed parameters (`void f(int)`) have none.
+    ///
+    /// **A pack declarator has no direct name on this tree**: `T... rest` puts the name inside the pack expansion, so
+    /// the declarator search answers `None` while the name is still there. The fallback is the last name before the
+    /// default initializer — the same rule as a non-type template parameter.
     pub fn get_name(&self) -> Option<CppNameToken> {
-        self.get_declarator()?.get_name()
+        if let Some(name) = self
+            .get_declarator()
+            .and_then(|declarator| declarator.get_name())
+        {
+            return Some(name);
+        }
+        // **Only a pack needs the fallback.** A function-pointer parameter's nested parameters are `CppParam`s too;
+        // letting one search its subtree names the inner `ctx` as a parameter of the outer declaration.
+        let pack = self
+            .syntax()
+            .descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .any(|token| CppTokenKind::from(token.kind()) == CppTokenKind::Ellipsis);
+        if !pack {
+            return None;
+        }
+        let default = self
+            .get_default_value()
+            .map(|initializer| initializer.syntax().text_range().start());
+        let names: Vec<CppNameExpr> = self
+            .syntax()
+            .descendants()
+            .filter_map(CppNameExpr::cast)
+            .collect();
+        names
+            .iter()
+            .rev()
+            .find(|name| default.is_none_or(|default| name.syntax().text_range().end() <= default))
+            .and_then(CppNameExpr::get_name_token)
     }
 
     /// The parameter's name as text, for comparing one name against another.
