@@ -180,30 +180,8 @@ where
                 // rather than pointing a client at the wrong bytes; the label, the count and the active parameter
                 // remain right — unlike parsing the file's own text at a *rendering* offset, which would name the
                 // wrong declaration in any file with a macro above it.
-                if let Some(parameters) = &candidate.parameters {
-                    let (tidy, _) = sema::call_syntax::tidy_list_text(parameters);
-                    let label = format!("{spelling}{tidy}");
-                    signatures.push(CallSignature {
-                        parameters: parameters_from_a_written_list(&tidy, spelling.len()),
-                        label,
-                        active_parameter: active,
-                        declared_in: candidate.file.clone(),
-                        declared_at: candidate.name_offset,
-                        documentation: None,
-                    });
-                    rankable.push((Vec::new(), Vec::new()));
-                } else {
-                    // **A class with no rendering**: `LuaParser p(file, std::move(…))` is a constructor call, and a
-                    // class fact carries no parameter list of its own — its constructors do, and the index files them
-                    // under the class's name. Without this the popup was empty for the most ordinary line of code
-                    // there is, in every header the session has not cooked.
-                    let from_the_index =
-                        constructors_in_the_index(index, &view.path, spelling, active);
-                    if !from_the_index.is_empty() {
-                        signatures.extend(from_the_index);
-                        rankable.push((Vec::new(), Vec::new()));
-                    }
-                }
+                // **No synthetic fact fallback.** A file with neither a rendering nor its own parsed tree has no
+                // signature; this branch is reached only when the session has no source for the declaration.
                 continue;
             };
             held
@@ -243,23 +221,6 @@ where
         // measured on a real project, `SetupStyle(style, options);` answered no signature while the fact beside it
         // carried `(LuaStyle &style, const FormattingOptions &options)`. The fact is the same fallback the other-file
         // branch uses, so the label, the count and the active parameter are right even without the parameter spans.
-        if sources.is_empty()
-            && let Some(parameters) = &candidate.parameters
-        {
-            let (tidy, _) = sema::call_syntax::tidy_list_text(parameters);
-            let label = format!("{spelling}{tidy}");
-            signatures.push(CallSignature {
-                parameters: parameters_from_a_written_list(&tidy, spelling.len()),
-                label,
-                active_parameter: active,
-                declared_in: candidate.file.clone(),
-                declared_at: candidate.name_offset,
-                documentation: None,
-            });
-            rankable.push((Vec::new(), Vec::new()));
-            continue;
-        }
-
         for source in sources {
             let Some(list) = parameter_list_of(declared_in, source.name_offset) else {
                 continue;

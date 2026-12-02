@@ -409,6 +409,19 @@ impl ProjectIndex {
             .map_or(&[], |candidate| summary.parameter_facts(candidate))
     }
 
+    /// **The parameter facts of the declaration whose name starts at `offset`**, through its source summary. This is
+    /// what a fact-only signature fallback uses when it has a file and an offset rather than a `DeclFact`.
+    pub fn parameter_facts_at(&self, file: &Path, offset: usize) -> &[ParameterFact] {
+        let Some(summary) = self.summaries.get(&normalize(file)) else {
+            return &[];
+        };
+        summary
+            .declarations
+            .iter()
+            .find(|fact| fact.name_range.start_offset == offset)
+            .map_or(&[], |fact| summary.parameter_facts(fact))
+    }
+
     /// **The written type spelling of a fact**, from its handle when the store has one and from the transition
     /// string otherwise. Queries that need the spelling for an alias substitution or a display can start here, so
     /// deleting the string field later does not require revisiting them.
