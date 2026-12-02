@@ -477,7 +477,7 @@ use std::path::{Path, PathBuf};
 ///
 /// # Why this moved to 65
 ///
-/// **A stored parameter list dropped its comments.** `tidy_list_text` collapses a declaration`s layout into one line,
+/// **A stored parameter list dropped its comments.** The display renderer collapses a declaration's layout into one line,
 /// and a comment written between two parameters stayed in it: `parameters_in` then split at the comma *inside* the
 /// comment, and a parameter`s spelling became "`if not null */ sqlite3_value *`" — measured on sqlite, six
 /// `param-type-check` findings about a type no file writes. A summary is keyed by content and context, neither of

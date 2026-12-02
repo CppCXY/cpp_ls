@@ -15,10 +15,8 @@
 //! arguments, a list with no parameter), and every caller turns that into its own kind of silence.
 
 use cpp_parser::CppDeclarator;
+use cpp_parser::CppParam;
 use cpp_parser::CppParamList;
-use cpp_parser::CppParser;
-use cpp_parser::ParserConfig;
-use cpp_parser::first_child_of_kind;
 use cpp_parser::token_at;
 use cpp_parser::{CppAstNode, CppSyntaxKind, CppSyntaxNode};
 
@@ -68,54 +66,6 @@ pub(crate) fn parameter_names_of_facts(
             .map(|fact| fact.name.as_ref().map(ToString::to_string))
             .collect(),
     )
-}
-
-/// **The parameters of a written list, with their spans in that list** — the tree's answer to a question a
-/// fallback signature has only text for.
-///
-/// A fact's `parameter_list` is a string such as `(const char* __format, ...)`. Splitting it on top-level commas is
-/// not the grammar: `operator<`, a default argument containing a comma (`std::map<int, int> m = {}`), a function
-/// pointer's nested list, and a lambda's braces all have commas that are not separators. The string is parsed as one
-/// synthetic declaration — `void __hint(const char* __format, ...);` — and the parameter nodes are then the answer.
-/// This is the remaining synthetic parser for parameter *spans*; its callers are being moved to `ParameterFact`, after
-/// which it and `tidy_list_text` are deleted.
-///
-/// The returned ranges are byte offsets **into `parameter_list`**, and the text is right-trimmed as the signature
-/// label spells it. `None` when the text is not a parameter list this parser can read; a signature should then show
-/// its label without parameter spans rather than point a client at the wrong bytes.
-pub(crate) fn parameters_in_a_written_list(
-    parameter_list: &str,
-) -> Option<Vec<(std::ops::Range<usize>, String)>> {
-    if !parameter_list.trim_start().starts_with('(') {
-        return None;
-    }
-
-    let text = format!("void __hint{parameter_list};");
-    let tree = CppParser::parse(&text, ParserConfig::default());
-    let root = tree.get_red_root();
-    let declarator = root
-        .descendants()
-        .find(|node| CppDeclarator::can_cast(node.kind().into()))?;
-    let list = first_child_of_kind(&declarator, &[CppSyntaxKind::ParameterList])?;
-    let list_start = usize::from(list.text_range().start());
-
-    let parameters: Vec<(std::ops::Range<usize>, String)> = parameters_of(&list)
-        .into_iter()
-        .filter_map(|(parameter, _)| {
-            let raw = parameter.text().to_string();
-            let text = raw.trim();
-            if text.is_empty() {
-                return None;
-            }
-            let leading = raw.len() - raw.trim_start().len();
-            let trailing = raw.len() - raw.trim_end().len();
-            let start = usize::from(parameter.text_range().start()) - list_start + leading;
-            let end = usize::from(parameter.text_range().end()) - list_start - trailing;
-            Some((start..end, text.to_string()))
-        })
-        .collect();
-
-    Some(parameters)
 }
 
 /// **The parameter list node a declarator owns.** The fact builder calls this; no synthetic text parse.
@@ -177,6 +127,30 @@ fn the_param_list_rising(declarator: &CppSyntaxNode) -> Option<CppParamList> {
     None
 }
 
+/// **A parameter list as one display line**, built from its `CppParam` nodes. It never re-parses the list; each
+/// parameter's source text is collapsed only for the label.
+pub(crate) fn render_parameter_list(list: &CppParamList) -> String {
+    let mut out = String::from("(");
+    for (at, (parameter, _)) in parameters_of(list.syntax()).into_iter().enumerate() {
+        if at > 0 {
+            out.push_str(", ");
+        }
+        out.push_str(
+            &CppParam::cast(parameter.clone())
+                .map(|parameter| parameter.one_line_text())
+                .unwrap_or_else(|| parameter.text().to_string()),
+        );
+    }
+    if list.is_variadic() && !out.ends_with("...") {
+        if out != "(" {
+            out.push_str(", ");
+        }
+        out.push_str("...");
+    }
+    out.push(')');
+    out
+}
+
 /// The **text** of that list, as the file writes it — `(_Ty* _First, size_type _Count)`, parentheses included.
 ///
 /// One function for the two readers that want the spelling rather than the nodes: a declaration's fact
@@ -190,116 +164,7 @@ pub(crate) fn parameter_list_text(declarator: &CppSyntaxNode) -> Option<String> 
     // card printed `lua_setfield(…)` and no inlay hint was placed — Lua writes its whole public API that way.
     let list = the_param_list_rising(declarator)?;
 
-    Some(tidy_list_text(&list.syntax().text().to_string()).0)
-}
-
-/// **A list as one line, and where every byte of the original went.**
-///
-/// # The layout is taken out, and the spelling is not
-///
-/// A node's text is the *source* text, which is laid out for a reader of the file rather than for a one-line
-/// summary: measured on MSVC's `<istream>`, `basic_istream<_Elem, _Traits>&& _Istr` arrives with a `\r\n` and four
-/// spaces of indentation in the middle, and MSVC's `<xstring>` wraps three of `basic_string::append`'s nine
-/// overloads the same way. A **cooked** reading arrives with the rendering's own separator instead — one space
-/// between every token, so `format_string<_Types...>` is spelled `format_string < _Types ... >`.
-///
-/// So whitespace runs become one space, and the space inside the brackets this list is made of goes: after `(` and
-/// before `)` and `,`. Those three are safe to decide lexically — a parameter list's own parentheses and commas are
-/// never comparison operators — while `<`, `>` and `...` are deliberately left alone, because `(bool _B = 1 < 2)`
-/// is a parameter list too and a rule that pulled `1 <2` together would be inventing a different expression.
-///
-/// What is *not* done is the rest of the rendering's spacing (`_Elem * ()`, `_NODISCARD _CONSTEXPR20 size_type`):
-/// that is how every spelling in a fact is written, and a parameter list that read differently from the return type
-/// beside it would be two conventions in one line.
-///
-/// # Why the map comes back with it
-///
-/// Because the other reader is a **signature**, whose parameters are byte spans *inside* the label it builds
-/// ([`crate::signature::CallSignature::parameters`]) — a client bolds them. Tidying the text without moving the
-/// spans would put the highlight on the wrong bytes, which is worse than the newline it removed. `map[i]` is where
-/// byte `i` of `text` ended up, with one entry per byte plus one for the end, so a span `a..b` becomes
-/// `map[a]..map[b]` whatever the two ends are.
-pub(crate) fn tidy_list_text(text: &str) -> (String, Vec<usize>) {
-    let bytes = text.as_bytes();
-    let mut out = String::with_capacity(text.len());
-    let mut map = vec![0usize; text.len() + 1];
-    let mut wrote_a_word = false;
-    let mut at = 0usize;
-
-    while at < bytes.len() {
-        // **A comment is not part of the list.** A summary's parameter list is the *file's* text, and a declaration
-        // written across lines with a comment beside each parameter keeps those comments in it:
-        //
-        // ```c
-        // static Decimal *decimal_new(
-        //   sqlite3_context *pCtx,       /* Report error here, if not null */
-        //   sqlite3_value *pIn,          /* Construct the decimal object from this */
-        // ```
-        //
-        // `parameters_in` then split on the comma *inside* the comment, and the spelling of one parameter became
-        // "`if not null */ sqlite3_value *`" — measured on sqlite, six `param-type-check` findings about a type no
-        // file writes. The bytes are dropped from the text and land on the position of the next word, so a span
-        // inside a comment maps into the word that follows it rather than into nothing.
-        if bytes[at] == b'/'
-            && at + 1 < bytes.len()
-            && (bytes[at + 1] == b'*' || bytes[at + 1] == b'/')
-        {
-            let line_comment = bytes[at + 1] == b'/';
-            let mut end = at + 2;
-            while end < bytes.len() {
-                if line_comment && bytes[end] == b'\n' {
-                    break;
-                }
-                if !line_comment
-                    && bytes[end] == b'*'
-                    && end + 1 < bytes.len()
-                    && bytes[end + 1] == b'/'
-                {
-                    end += 2;
-                    break;
-                }
-                end += 1;
-            }
-            for slot in &mut map[at..end.min(bytes.len())] {
-                *slot = out.len();
-            }
-            at = end;
-            continue;
-        }
-
-        if bytes[at].is_ascii_whitespace() {
-            // Whitespace lands where the next word will start, before the separator is decided: no span begins or
-            // ends in it — a span is a whole parameter, and each is trimmed.
-            map[at] = out.len();
-            at += 1;
-            continue;
-        }
-
-        let mut end = at;
-        while end < bytes.len() && !bytes[end].is_ascii_whitespace() {
-            end += 1;
-        }
-        let word = &text[at..end];
-
-        if wrote_a_word {
-            let after_an_open = out.ends_with('(') || out.ends_with('[');
-            let before_a_close =
-                word.starts_with(')') || word.starts_with(']') || word.starts_with(',');
-            if !after_an_open && !before_a_close {
-                out.push(' ');
-            }
-        }
-
-        for (offset, slot) in map[at..end].iter_mut().enumerate() {
-            *slot = out.len() + offset;
-        }
-        out.push_str(word);
-        wrote_a_word = true;
-        at = end;
-    }
-
-    map[text.len()] = out.len();
-    (out, map)
+    Some(render_parameter_list(&list))
 }
 
 /// The argument expressions of a call, in order.
@@ -324,80 +189,4 @@ pub(crate) fn arguments_of(call: &CppSyntaxNode) -> Option<Vec<CppSyntaxNode>> {
         .any(|child| CppSyntaxKind::from(child.kind()) == CppSyntaxKind::ArgumentList);
 
     (!arguments.is_empty() && !unread).then_some(arguments)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// **A comment between two parameters is not part of the list.** A summary`s parameter list is the file`s own
-    /// text, and sqlite writes one declaration per parameter with a comment beside each:
-    ///
-    /// ```c
-    /// static Decimal *decimal_new(
-    ///   sqlite3_context *pCtx,       /* Report error here, if not null */
-    ///   sqlite3_value *pIn,          /* Construct the decimal object from this */
-    /// ```
-    ///
-    /// The comma inside the first comment split the list, and a parameter`s spelling became
-    /// `if not null */ sqlite3_value *` — measured on sqlite, six `param-type-check` findings about a type no file
-    /// writes.
-    #[test]
-    fn a_comment_inside_a_parameter_list_is_dropped() {
-        let (text, _map) = tidy_list_text(
-            "(sqlite3_context *pCtx,       /* Report error here, if not null */\n  sqlite3_value *pIn)",
-        );
-        assert_eq!(text, "(sqlite3_context *pCtx, sqlite3_value *pIn)");
-        assert!(
-            !text.contains("*/") && !text.contains("if not null"),
-            "no comment text survives: {text}"
-        );
-    }
-
-    /// A line comment ends at the newline, and the parameter after it is still one word.
-    #[test]
-    fn a_line_comment_ends_at_the_newline() {
-        let (text, _map) = tidy_list_text("(int a, // the first\n int b)");
-        assert_eq!(text, "(int a, int b)");
-    }
-
-    /// **A comma inside a default argument does not split a parameter**, and neither does a comparison operator.
-    ///
-    /// This is the fallback signature's splitter replaced by the parser: the old text walk treated `<` as a template
-    /// depth and `std::map<int, int>` as nested, which was right there, but `bool ok = 1 < 2` opened a depth it never
-    /// closed and swallowed the next parameter.
-    #[test]
-    fn parameters_in_a_written_list_follow_the_grammar() {
-        let parameters = parameters_in_a_written_list(
-            "(int first, bool ok = 1 < 2, std::map<int, int> values = {})",
-        )
-        .expect("the synthetic declaration parses");
-
-        let texts: Vec<&str> = parameters.iter().map(|(_, text)| text.as_str()).collect();
-        assert_eq!(
-            texts,
-            [
-                "int first",
-                "bool ok = 1 < 2",
-                "std::map<int, int> values = {}"
-            ],
-            "the commas inside the default argument and the template stay inside their parameter"
-        );
-        for (range, text) in &parameters {
-            assert_eq!(
-                &"(int first, bool ok = 1 < 2, std::map<int, int> values = {})"[range.clone()],
-                text,
-                "each span points at the parameter it names"
-            );
-        }
-    }
-
-    /// A function pointer's nested list is one parameter, not two.
-    #[test]
-    fn a_function_pointer_parameter_is_one_span() {
-        let parameters = parameters_in_a_written_list("(int (*callback)(int a, int b), int count)")
-            .expect("the synthetic declaration parses");
-        let texts: Vec<&str> = parameters.iter().map(|(_, text)| text.as_str()).collect();
-        assert_eq!(texts, ["int (*callback)(int a, int b)", "int count"]);
-    }
 }

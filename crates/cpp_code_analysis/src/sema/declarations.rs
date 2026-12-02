@@ -126,8 +126,7 @@ pub fn build_facts(
             }
         }
         if !detail.parameter_facts.is_empty() {
-            let facts = std::mem::take(&mut detail.parameter_facts);
-            fact.parameters = parameters.intern(facts.into_vec());
+            fact.parameters = parameters.intern(detail.parameter_facts.to_vec());
         }
     }
     BuiltFacts {
@@ -5186,7 +5185,7 @@ fn qualified_declarations(root: &CppSyntaxNode) -> Vec<(Binding, String, Option<
             // shape, so a fact read through it carried `parameter_list: None` and a signature had no fallback label.
             declaration
                 .get_param_list()
-                .map(|list| sema::call_syntax::tidy_list_text(&list.syntax().text().to_string()).0),
+                .map(|list| sema::call_syntax::render_parameter_list(&list)),
         ));
     }
 

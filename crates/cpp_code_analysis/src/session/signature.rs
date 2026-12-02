@@ -230,31 +230,27 @@ where
             // file (MSVC wraps three of `basic_string::append`'s nine overloads), and a popup label with a newline in it
             // is a popup with a broken signature — so the same tidying the fact's `parameter_list` gets is applied here,
             // *with its byte map*, because the spans a client bolds are offsets into this label.
-            let list_text = list.text().to_string();
-            let list_text = list_text.trim_end();
-            let list_begin = usize::from(list.text_range().start());
-            let raw: Vec<(Range<usize>, String)> = parameters_of(&list)
+            // **Label and spans from the CST parameter nodes.** No text layout pass: each parameter's own source
+            // span is what a client bolds, and its text is collapsed only at this display boundary.
+            let mut label = format!("{spelling}(");
+            let mut parameters: Vec<(Range<usize>, String)> = Vec::new();
+            let written: Vec<String> = parameters_of(&list)
                 .into_iter()
                 .map(|(parameter, _)| {
-                    let text = parameter.text().to_string();
-                    let text = text.trim_end();
-                    let start = usize::from(parameter.text_range().start()) - list_begin;
-                    (start..start + text.len(), text.to_string())
+                    let mut text = parameter.text().to_string();
+                    text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                    text
                 })
                 .collect();
-
-            let (tidy, moved) = sema::call_syntax::tidy_list_text(list_text);
-            let list_start = spelling.len();
-            let label = format!("{spelling}{tidy}");
-            let parameters: Vec<(Range<usize>, String)> = raw
-                .into_iter()
-                .map(|(range, text)| {
-                    (
-                        list_start + moved[range.start]..list_start + moved[range.end],
-                        text,
-                    )
-                })
-                .collect();
+            for (at, text) in written.iter().enumerate() {
+                if at > 0 {
+                    label.push_str(", ");
+                }
+                let start = label.len();
+                label.push_str(text);
+                parameters.push((start..label.len(), text.clone()));
+            }
+            label.push(')');
 
             // The declaration's own parameter texts, names dropped, and the template header it owns — the last read
             // from the text before the declaration, which is a heuristic and is stated as one below.
@@ -564,20 +560,6 @@ where
     })
 }
 
-/// **The parameters of a tidy list, with their spans in that list.**
-///
-/// A fallback signature has the declaration's `parameter_list` text and no tree to ask, so the text is parsed as a
-/// synthetic declaration by [`sema::call_syntax::parameters_in_a_written_list`]. That matters for the shapes a
-/// top-level comma walk gets wrong: a default argument with a comma, a function pointer's nested list, and a
-/// comparison such as `bool ok = 1 < 2`, whose `<` is not a template bracket.
-fn parameters_from_a_written_list(tidy: &str, base: usize) -> Vec<(Range<usize>, String)> {
-    sema::call_syntax::parameters_in_a_written_list(tidy)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|(range, text)| (base + range.start..base + range.end, text))
-        .collect()
-}
-
 /// The `)` that closes the `(` at `open`, in `text`.
 fn matching_paren(text: &str, open: usize) -> Option<usize> {
     let mut depth = 0usize;
@@ -760,13 +742,35 @@ fn constructors_in_the_index(
         if scope.rsplit("::").next().map(str::trim) != Some(class) {
             continue;
         }
-        let Some(parameters) = declaration.fact.parameter_list() else {
+        let facts = index.parameter_facts_of(&declaration.file, &declaration.fact);
+        if facts.is_empty() {
             continue;
-        };
-        let (tidy, _) = sema::call_syntax::tidy_list_text(parameters);
-        let label = format!("{class}{tidy}");
+        }
+        let mut label = format!("{class}(");
+        let mut parameters: Vec<(Range<usize>, String)> = Vec::new();
+        for (at, parameter) in facts.iter().enumerate() {
+            let Some(spelling) = index.types().spelling(parameter.type_of) else {
+                parameters.clear();
+                break;
+            };
+            if at > 0 {
+                label.push_str(", ");
+            }
+            let mut text = spelling.to_string();
+            if let Some(name) = parameter.name.as_deref() {
+                text.push(' ');
+                text.push_str(name);
+            }
+            let start = label.len();
+            label.push_str(&text);
+            parameters.push((start..label.len(), text));
+        }
+        if parameters.is_empty() {
+            continue;
+        }
+        label.push(')');
         constructors.push(CallSignature {
-            parameters: parameters_from_a_written_list(&tidy, class.len()),
+            parameters,
             label,
             active_parameter: active,
             declared_in: declaration.file.clone(),

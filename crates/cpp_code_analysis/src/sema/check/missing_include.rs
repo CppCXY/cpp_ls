@@ -67,7 +67,6 @@
 
 use crate::DeclFact;
 use crate::file;
-use crate::sema::call_syntax::parameters_in_a_written_list;
 use std::path::Path;
 
 use super::{Check, CheckContext, DeclarationSource, DiagnosticCode};
@@ -318,20 +317,12 @@ pub(super) fn types_this_declaration_uses(
     if let Some(returns) = index.returns_spelling_of(fact) {
         spellings.push(returns.to_string());
     }
-    let mut from_facts = 0usize;
     for parameter in index.parameter_facts_of(file, fact) {
         if let Some(spelling) = index.types().spelling(parameter.type_of)
             && !spelling.trim().is_empty()
         {
             spellings.push(spelling.to_string());
-            from_facts += 1;
         }
-    }
-    if from_facts == 0
-        && let Some(parameters) = fact.parameter_list()
-        && let Some(parsed) = parameters_in_a_written_list(parameters)
-    {
-        spellings.extend(parsed.into_iter().map(|(_, text)| text));
     }
     spellings
 }

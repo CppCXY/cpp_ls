@@ -5,7 +5,12 @@ use cpp_code_analysis::index::types::TypeStore;
 use cpp_code_analysis::sema::overload::parameters_in_facts;
 use cpp_parser::{CppAstNode, CppParam, CppParamList, CppParser, ParserConfig};
 
-fn facts(source: &str) -> (cpp_parser::CppSyntaxTree, Vec<cpp_code_analysis::index::params::ParameterFact>) {
+fn facts(
+    source: &str,
+) -> (
+    cpp_parser::CppSyntaxTree,
+    Vec<cpp_code_analysis::index::params::ParameterFact>,
+) {
     let tree = CppParser::parse(source, ParserConfig::default());
     let list = tree
         .get_red_root()

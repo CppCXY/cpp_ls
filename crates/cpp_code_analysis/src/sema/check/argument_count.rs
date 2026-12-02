@@ -397,13 +397,15 @@ fn callees_from_the_index(context: &CheckContext<'_>, name: &str) -> Vec<Callee>
         let Some(parameters) = fact.parameter_list() else {
             continue;
         };
-        let facts = context.index().parameter_facts_of(&file, fact);
-        let callee = if facts.is_empty() {
-            the_callee_in(parameters)
+        let indexed = context.index().parameter_facts_of(&file, fact);
+        let facts = if indexed.is_empty() {
+            fact.parameter_facts()
         } else {
-            the_callee_in_facts(facts, context.index().types(), parameters)
+            indexed
         };
-        let Some(callee) = callee else {
+        let Some(callee) = the_callee_in_facts(facts, context.index().types(), parameters)
+            .or_else(|| the_callee_in_text(parameters))
+        else {
             continue;
         };
         // **The same signature declared twice is one candidate at the most permissive arity** — see
@@ -411,6 +413,20 @@ fn callees_from_the_index(context: &CheckContext<'_>, name: &str) -> Vec<Callee>
         callees = the_most_permissive_arity(callees, vec![callee]);
     }
     callees
+}
+
+/// **The last-resort text candidate** for a fact whose parameter type handles are not in this index. This is a
+/// top-level comma walk, not a parser; the indexed path above is the ordinary one.
+fn the_callee_in_text(parameter_list: &str) -> Option<Callee> {
+    let (spellings, variadic) = sema::overload::parameters_in(parameter_list);
+    let written = spellings.len();
+    let required = written.saturating_sub(parameter_list.matches('=').count());
+    Some(Callee {
+        required,
+        written,
+        variadic,
+        parameters: spellings,
+    })
 }
 
 /// **One candidate out of the CST parameter facts.** Type spellings come from the type store; nothing is parsed.
@@ -443,60 +459,6 @@ fn the_callee_in_facts(
         required = 0;
         spellings.clear();
     }
-    Some(Callee {
-        required,
-        written,
-        variadic,
-        parameters: spellings,
-    })
-}
-
-/// **One candidate out of a `parameter_list` spelling** — the text side of [`callees_from_the_index`].
-fn the_callee_in(parameters: &str) -> Option<Callee> {
-    // **The parameters, split by the parser rather than by a comma walk.** This list is a `DeclFact`'s text, so
-    // there is no tree to ask for the declaration itself — but the text can be parsed as one synthetic declaration,
-    // which makes `std::pair<int, int>`, a function-pointer parameter and `bool ok = 1 < 2` one parameter each. The
-    // old walk treated every `<` as a template bracket and never closed it in a comparison, so it could swallow the
-    // parameters after the default.
-    let written_parameters = sema::call_syntax::parameters_in_a_written_list(parameters)?;
-
-    let mut written = 0usize;
-    let mut required = 0usize;
-    // **The C-style `...` is a token, not a `CppParam`**, so the synthetic tree does not hand it back as a parameter.
-    // The whole list is checked for it with the same literal guard the old text walk used.
-    let mut variadic = has_an_ellipsis(parameters);
-    let mut spellings: Vec<String> = Vec::new();
-    for parameter in written_parameters.into_iter().map(|(_, text)| text) {
-        let parameter = parameter.trim();
-        if parameter.is_empty() {
-            continue;
-        }
-        // **A pack is a `...` that is not the whole parameter** — `Args&&... args` and the C-style `...` alike. The
-        // file-scope half asks the tokens; this half has only text, and the token half's literal guard would need a
-        // lexer, so a `"..."` default is the one false positive this leaves. It is stated here rather than hidden.
-        if has_an_ellipsis(parameter) {
-            variadic = true;
-            continue;
-        }
-        written += 1;
-        // A default is the `=` the declaration writes.
-        if !parameter.contains('=') {
-            required += 1;
-        }
-        // The type, with any default and any parameter name dropped — see `a_type_without_its_name`.
-        let without_default = parameter.split('=').next().unwrap_or(parameter).trim();
-        spellings.push(sema::overload::a_type_without_its_name(without_default));
-    }
-
-    // **`(void)` is the C spelling of *no parameters*** — the same rule the token half applies, and it has to be
-    // applied here too or a declaration read from **another file** keeps the wrong arity: `int f(void);` answered one
-    // parameter, so a call `f()` in a file that merely includes the header was reported as passing too few.
-    if written == 1 && spellings.len() == 1 && spellings[0].trim() == "void" {
-        written = 0;
-        required = 0;
-        spellings.clear();
-    }
-
     Some(Callee {
         required,
         written,
@@ -610,7 +572,7 @@ fn judge_a_member_call(
     // the full list, which walks the bases.
     let mut re_exposed = false;
     if let Known::Yes(own) = context.model.own_members_of(&class) {
-        for (_, fact) in &own {
+        for (file, fact) in &own {
             if fact.name != access.member {
                 continue;
             }
@@ -621,7 +583,8 @@ fn judge_a_member_call(
             let Some(parameters) = fact.parameter_list() else {
                 continue;
             };
-            if let Some(callee) = the_callee_in(parameters) {
+            let facts = context.index().parameter_facts_of(file, fact);
+            if let Some(callee) = the_callee_in_facts(facts, context.index().types(), parameters) {
                 members.push(callee);
             }
         }
@@ -634,8 +597,19 @@ fn judge_a_member_call(
             .members
             .iter()
             .filter(|member| member.fact.name == access.member)
-            .filter_map(|member| member.fact.parameter_list())
-            .filter_map(the_callee_in)
+            .filter_map(|member| {
+                let parameters = member.fact.parameter_list()?;
+                let indexed = context
+                    .index()
+                    .parameter_facts_of(&member.file, &member.fact);
+                let facts = if indexed.is_empty() {
+                    member.fact.parameter_facts()
+                } else {
+                    indexed
+                };
+                the_callee_in_facts(facts, context.index().types(), parameters)
+                    .or_else(|| the_callee_in_text(parameters))
+            })
             .collect();
     }
     if members.is_empty() {

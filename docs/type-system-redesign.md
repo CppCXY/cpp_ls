@@ -538,7 +538,9 @@ index builder interns each detail's facts, and `summary_codec` writes the table 
 still keeps a copy for raw facts outside the index; removing it is the next step. Parameter types are lowered from
 each `CppParam` (`get_type_text`) into the summary's `TypeTable`. `ProjectIndex::parameter_facts_of` additionally
 maps a cooked fact with a different arena to the source summary's declaration by name range. A signature whose declaration has no rendering now falls back to `view_of_the_file`, i.e. a **full parse of that
-file with the session's config**; the synthetic `void __hint(...)` fact fallback is deleted. `missing_include` and
+file with the session's config**; the synthetic `void __hint(...)` fact fallback is deleted. The signature label is
+built from `CppParam` nodes via `CppParam::one_line_text`, and `parameter_names_from_text`,
+`parameters_in_a_written_list` and `tidy_list_text` are all deleted from the analysis crate. `missing_include` and
 `unresolved_type` read parameter TypeIds through that resolver; the text reader is now only the fallback for a fact
 whose arena produced no type spelling at all. `parameter_types_in_a_written_list` is deleted: template-argument hints
 materialize `ParameterFact.type_of` from the store, and no longer fill `parameter_type_ids` by parsing the list.

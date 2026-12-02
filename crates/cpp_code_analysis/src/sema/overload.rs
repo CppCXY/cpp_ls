@@ -598,7 +598,9 @@ pub fn defaults_in(parameter_list: &str) -> usize {
             let mut depth = 0i32;
             for character in parameter.trim().chars() {
                 match character {
-                    '<' | '(' | '[' => depth += 1,
+                    '<' if inner[..].contains('>') => depth += 1,
+                    '<' => {}
+                    '(' | '[' => depth += 1,
                     '>' | ')' | ']' => depth -= 1,
                     _ if depth > 0 => continue,
                     _ => {}
@@ -714,37 +716,44 @@ pub fn parameters_in(parameter_list: &str) -> (Vec<String>, bool) {
         parameters.push(a_type_without_its_name(parameter));
     };
 
-    // **The list is split by the parser when it can be**, so a comparison in a default argument (`bool ok = 1 < 2`)
-    // and a function-pointer parameter are one parameter each. The old walk is kept as the fallback for a spelling
-    // the synthetic declaration cannot parse. A C-style `...` is a token rather than a `CppParam`, so the whole-list
-    // guard below still supplies it.
-    let parsed = sema::call_syntax::parameters_in_a_written_list(parameter_list);
-    if parsed.is_some() {
-        variadic |= parameter_list.contains("...");
-    }
-    match parsed {
-        Some(parts) => {
-            for (_, parameter) in parts {
-                take(&parameter, &mut parameters, &mut variadic);
+    // **No synthetic parameter-list parse.** This text path is only reached by a caller that has no `ParamsStore`
+    // entry; it splits at top-level commas, which is the old reader's rule.
+    variadic |= parameter_list.contains("...");
+    let characters: Vec<char> = inner.chars().collect();
+    let closes_an_angle = |rest: &[char]| {
+        let mut depth = 0i32;
+        for character in rest {
+            match character {
+                '<' => depth += 1,
+                '>' if depth == 0 => return true,
+                '>' => depth -= 1,
+                _ => {}
             }
         }
-        None => {
-            for character in inner.chars() {
-                match character {
-                    '<' | '(' | '[' => depth += 1,
-                    '>' | ')' | ']' => depth -= 1,
-                    ',' if depth == 0 => {
-                        take(&current, &mut parameters, &mut variadic);
-                        current.clear();
-                        continue;
-                    }
-                    _ => {}
-                }
-                current.push(character);
+        false
+    };
+    let mut at = 0usize;
+    while at < characters.len() {
+        let character = characters[at];
+        match character {
+            // **A comparison is not a template bracket.** `bool ok = 1 < 2` has no closing `>`, so it must not
+            // raise the depth and swallow the parameters after its default.
+            '<' if closes_an_angle(&characters[at + 1..]) => depth += 1,
+            '<' => {}
+            '(' | '[' => depth += 1,
+            '>' | ')' | ']' => depth -= 1,
+            ',' if depth == 0 => {
+                take(&current, &mut parameters, &mut variadic);
+                current.clear();
+                at += 1;
+                continue;
             }
-            take(&current, &mut parameters, &mut variadic);
+            _ => {}
         }
+        current.push(character);
+        at += 1;
     }
+    take(&current, &mut parameters, &mut variadic);
 
     (parameters, variadic)
 }

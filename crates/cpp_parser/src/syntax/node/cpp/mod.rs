@@ -1513,6 +1513,12 @@ impl CppParam {
             .and_then(CppNameExpr::get_name_token)
     }
 
+    /// **The parameter's spelling with runs of whitespace collapsed**, for a one-line signature label. This is a
+    /// parser-owned display helper; callers do not split the node text themselves.
+    pub fn one_line_text(&self) -> String {
+        syntax::node::traits::subtree_text_spaced(self.syntax())
+    }
+
     /// The parameter's name as text, for comparing one name against another.
     pub fn get_name_text(&self) -> Option<String> {
         self.get_name().map(|name| name.get_name_text().to_string())
