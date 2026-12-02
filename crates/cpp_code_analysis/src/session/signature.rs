@@ -165,21 +165,9 @@ where
                 .entry(candidate.file.clone())
                 .or_insert_with(|| view_of(&candidate.file));
             let Some(held) = held.as_ref() else {
-                // **The declaration's *rendering* is not built yet — and the popup is not allowed to wait for it.**
-                // A rendering is a unit walk, a preprocess and a render (65–190 ms for a header), so a query queues
-                // one and answers `None`; the next request would find it. For a signature popup "the next request"
-                // never comes — a client asks once per `(` — so the answer here is built from what the **index**
-                // already holds: the declaration's parameter list, which every fact carries.
-                //
-                // Measured on a C++23 module project: `math::add(` answered **nothing** on the first `(` and
-                // everything on the second, which is exactly the shape of "signature help almost never appears".
-                //
-                // **The fallback's spans come from a synthetic declaration**, not from the file's rendering: the
-                // fact's parameter list is parsed as `void __hint(…);`, so a comparison in a default argument or a
-                // function-pointer list is split by the grammar. A shape that parse cannot read leaves the spans empty
-                // rather than pointing a client at the wrong bytes; the label, the count and the active parameter
-                // remain right — unlike parsing the file's own text at a *rendering* offset, which would name the
-                // wrong declaration in any file with a macro above it.
+                // **The declaration's rendering is not built.** `view_of` already tried the file's own parsed
+                // tree as a second source; if neither exists there is no CST to read, so this candidate contributes
+                // nothing rather than parsing a stored parameter-list string.
                 // **No synthetic fact fallback.** A file with neither a rendering nor its own parsed tree has no
                 // signature; this branch is reached only when the session has no source for the declaration.
                 continue;
