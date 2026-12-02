@@ -2147,7 +2147,7 @@ pub(crate) fn operator_returns_of_with_arguments(
                 .iter()
                 .map(|argument| Known::Yes(argument.to_string()))
                 .collect();
-            let at = the_one_the_arguments_select(&types, &callable, &[])?;
+            let at = the_one_the_arguments_select(index, &types, &callable, &[])?;
             // The shape the rest of this function uses: the fact, and where its body is as a **spelling** — the
             // declaration found by name carries the class it was declared in there, while a candidate carries the file.
             let (fact, file) = callable.get(at)?;

@@ -636,6 +636,31 @@ pub fn defaults_in(parameter_list: &str) -> usize {
 /// comma at depth zero, because `std::pair<int, int>` is one parameter; the default and the parameter's own name are
 /// dropped by [`a_type_without_its_name`]. A spelling whose parentheses are unbalanced answers what it could read —
 /// a caller that cannot parse a declaration is a caller that should rank it as `Unranked`, not that should panic.
+/// **The parameter types from CST facts**, with no parameter list parsing. The type spelling comes from the type
+/// store; a pack is one parameter whose `...` is already gone.
+pub fn parameters_in_facts(
+    facts: &[crate::index::params::ParameterFact],
+    types: &crate::index::types::TypeStore,
+    c_style_variadic: bool,
+) -> (Vec<String>, bool) {
+    let mut parameters = Vec::new();
+    let mut variadic = c_style_variadic;
+    for fact in facts {
+        let Some(spelling) = types.spelling(fact.type_of) else {
+            continue;
+        };
+        if fact.pack {
+            variadic = true;
+            if !spelling.trim().is_empty() {
+                parameters.push(spelling.to_string());
+            }
+        } else {
+            parameters.push(spelling.to_string());
+        }
+    }
+    (parameters, variadic)
+}
+
 pub fn parameters_in(parameter_list: &str) -> (Vec<String>, bool) {
     let inner = parameter_list
         .trim()

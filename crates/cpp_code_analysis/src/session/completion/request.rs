@@ -1006,7 +1006,20 @@ impl<F: FileProvider + Clone> Session<F> {
                 let Some(list) = member.fact.parameter_list() else {
                     return false;
                 };
-                let types = sema::overload::parameters_in(list).0;
+                let facts = self
+                    .store
+                    .index()
+                    .parameter_facts_of(&member.file, &member.fact);
+                let types = if facts.is_empty() {
+                    sema::overload::parameters_in(list).0
+                } else {
+                    sema::overload::parameters_in_facts(
+                        facts,
+                        self.store.index().types(),
+                        list.contains("..."),
+                    )
+                    .0
+                };
                 let Some(written) = types.get(at) else {
                     return false;
                 };

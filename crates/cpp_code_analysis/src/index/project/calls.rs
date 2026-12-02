@@ -1036,7 +1036,7 @@ pub(crate) fn declaration_of_a_callee(
             && let Some(call) = the_call_around(callee)
             && let Some(types) =
                 the_types_of_the_arguments(memo, index, declaring, scopes, root, path, &call)
-            && let Some(chosen) = the_one_the_arguments_select(&types, &callable, &[])
+            && let Some(chosen) = the_one_the_arguments_select(index, &types, &callable, &[])
             && let Some((fact, file)) = callable.get(chosen)
         {
             return Known::Yes(NamedDeclaration::Indexed(
@@ -1095,7 +1095,8 @@ pub(crate) fn declaration_of_a_callee(
             .iter()
             .map(Type::to_string)
             .collect();
-        if let Some(chosen) = the_one_the_arguments_select(&types, &candidates, &explicit_arguments)
+        if let Some(chosen) =
+            the_one_the_arguments_select(index, &types, &candidates, &explicit_arguments)
             && let Some(binding) = bindings.get(chosen)
         {
             return Known::Yes(NamedDeclaration::Here(binding.clone()));
@@ -1376,7 +1377,7 @@ pub(crate) fn the_declaration_the_arguments_pick(
         .iter()
         .map(Type::to_string)
         .collect();
-    let chosen = the_one_the_arguments_select(&types, &candidates, &explicit_arguments)?;
+    let chosen = the_one_the_arguments_select(index, &types, &candidates, &explicit_arguments)?;
     candidates.get(chosen).cloned()
 }
 
@@ -1458,6 +1459,7 @@ pub(crate) fn the_types_of_the_arguments(
 /// are (or none is definite), the tie stands and the caller keeps its `Ambiguous`: a tie between two candidates of the
 /// same width is a real one.
 pub(crate) fn the_one_the_arguments_select(
+    index: &ProjectIndex,
     types: &[Known<String>],
     candidates: &[(DeclFact, PathBuf)],
     explicit_arguments: &[String],
@@ -1533,11 +1535,28 @@ pub(crate) fn the_one_the_arguments_select(
             let definite: Vec<usize> = usable
                 .iter()
                 .filter(|at| {
-                    let (fact, _) = &candidates[**at];
-                    fact.parameter_list()
-                        .and_then(|list| sema::overload::parameters_in(list).0.into_iter().next())
-                        .and_then(|first| the_character_width(&first))
-                        == Some(written)
+                    let (fact, file) = &candidates[**at];
+                    {
+                        let facts = index.parameter_facts_of(file, fact);
+                        let parameters = if facts.is_empty() {
+                            fact.parameter_list()
+                                .map(|list| sema::overload::parameters_in(list).0)
+                                .unwrap_or_default()
+                        } else {
+                            sema::overload::parameters_in_facts(
+                                facts,
+                                index.types(),
+                                fact.parameter_list()
+                                    .is_some_and(|list| list.contains("...")),
+                            )
+                            .0
+                        };
+                        parameters
+                            .into_iter()
+                            .next()
+                            .and_then(|first| the_character_width(&first))
+                            == Some(written)
+                    }
                 })
                 .copied()
                 .collect();
