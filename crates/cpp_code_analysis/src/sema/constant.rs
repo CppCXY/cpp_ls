@@ -91,11 +91,22 @@ fn is_a_constant_declaration(declarator: &CppSyntaxNode) -> bool {
         .any(|word| matches!(word, "const" | "constexpr" | "consteval" | "constinit"))
 }
 
-/// **The value of a constant expression written as text**, with `names` answering for the identifiers in it.
+/// **The value of a constant expression written as text** — the public boundary. The analysis path uses
+/// [`value_of_tokens`] with the CST's own tokens; this is for callers that only hold a spelling (a macro body, or a
+/// test).
 pub fn value_of(written: &str, names: &mut dyn FnMut(&str) -> Option<i64>) -> Option<i64> {
     let tokens = tokens_of(written);
+    value_of_tokens(&tokens, names)
+}
+
+/// **The value of a token sequence**, with `names` answering for the identifiers in it. No parse and no string
+/// reconstruction: the tokens come from the CST or from the lexer.
+pub fn value_of_tokens(
+    tokens: &[(CppTokenKind, String)],
+    names: &mut dyn FnMut(&str) -> Option<i64>,
+) -> Option<i64> {
     let mut at = 0usize;
-    let value = an_expression(&tokens, &mut at, names)?;
+    let value = an_expression(tokens, &mut at, names)?;
     (at == tokens.len()).then_some(value)
 }
 
@@ -118,8 +129,7 @@ fn an_enumerators_value(
         let after_the_name = tokens_after_the_name(&each)?;
         match after_the_name.first() {
             Some((kind, _)) if *kind == CppTokenKind::Assign => {
-                let written = join(&after_the_name[1..]);
-                value = value_of(&written, &mut |name| {
+                value = value_of_tokens(&after_the_name[1..], &mut |name| {
                     a_names_value(view, name, macro_body, depth + 1)
                 })?;
             }
@@ -145,7 +155,7 @@ fn a_declarators_value(
         return None;
     }
     let written = initialiser_of(declarator)?;
-    value_of(&written, &mut |name| {
+    value_of_tokens(&written, &mut |name| {
         a_names_value(view, name, macro_body, depth + 1)
     })
 }
@@ -215,13 +225,13 @@ fn own_macro_body(view: &FileView, name: &str) -> Option<String> {
 }
 
 /// **The initialiser a declarator writes**, as text — everything after its `=` and before its `,`/`;`.
-fn initialiser_of(declarator: &CppSyntaxNode) -> Option<String> {
+fn initialiser_of(declarator: &CppSyntaxNode) -> Option<Vec<(CppTokenKind, String)>> {
     let tokens = tokens_of_the_node(declarator);
     let equals = tokens
         .iter()
         .position(|(kind, _)| *kind == CppTokenKind::Assign)?;
     let mut depth = 0i32;
-    let mut written = String::new();
+    let mut written = Vec::new();
     for (kind, text) in &tokens[equals + 1..] {
         match text.as_str() {
             "(" | "[" | "{" | "<" => depth += 1,
@@ -229,11 +239,9 @@ fn initialiser_of(declarator: &CppSyntaxNode) -> Option<String> {
             "," | ";" if depth == 0 => break,
             _ => {}
         }
-        let _ = kind;
-        written.push_str(text);
-        written.push(' ');
+        written.push((*kind, text.clone()));
     }
-    (!written.trim().is_empty()).then(|| written.trim().to_string())
+    (!written.is_empty()).then_some(written)
 }
 
 /// The tokens after a declaration's own name, trivia dropped.
@@ -251,14 +259,6 @@ fn tokens_of_the_node(node: &CppSyntaxNode) -> Vec<(CppTokenKind, String)> {
         .map(|token| (CppTokenKind::from(token.kind()), token.text().to_string()))
         .filter(|(kind, text)| !is_trivia(*kind) && !text.trim().is_empty())
         .collect()
-}
-
-fn join(tokens: &[(CppTokenKind, String)]) -> String {
-    tokens
-        .iter()
-        .map(|(_, text)| text.as_str())
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 /// A constant expression's tokens, read by the crate's own lexer rather than split by hand: `0xff` and `'a'` are one

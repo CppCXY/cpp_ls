@@ -541,7 +541,9 @@ maps a cooked fact with a different arena to the source summary's declaration by
 file with the session's config**; the synthetic `void __hint(...)` fact fallback is deleted. The signature label is
 built from `CppParam` nodes via `CppParam::one_line_text`, and `parameter_names_from_text`,
 `parameters_in_a_written_list` and `tidy_list_text` are all deleted from the analysis crate. `constant.rs` now
-lexes its expression with `cpp_parser::lex` and `LexerConfig`, not `CppParser::parse(..., ParserConfig::default())`. `missing_include` and
+lexes its expression with `cpp_parser::lex` and `LexerConfig`, not `CppParser::parse(..., ParserConfig::default())`;
+its internal evaluator takes the CST's own tokens through `value_of_tokens`, and only the public spelling boundary
+calls the lexer. `missing_include` and
 `unresolved_type` read parameter TypeIds through that resolver; the text reader is now only the fallback for a fact
 whose arena produced no type spelling at all. `parameter_types_in_a_written_list` is deleted: template-argument hints
 materialize `ParameterFact.type_of` from the store, and no longer fill `parameter_type_ids` by parsing the list.
