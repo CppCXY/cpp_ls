@@ -872,7 +872,7 @@ pub(crate) fn names_in_a_scope_at(
                     if depth < 4
                         && let Known::Yes(alias) = index.definition(spelling, path)
                         && alias.fact.kind == DeclKind::Namespace
-                        && let Some(target) = alias.fact.type_of.as_deref()
+                        && let Some(target) = index.type_spelling_of(&alias.fact)
                     {
                         let mut candidates: Vec<String> = Vec::new();
                         if let Some(scope) = alias.fact.scope.as_deref() {

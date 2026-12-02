@@ -617,9 +617,10 @@ fn the_alternatives_a_visit_hands(
             .files_declaring(name, path)
             .into_iter()
             .find(|declared| {
-                declared.fact.kind == DeclKind::Type && declared.fact.type_of.is_some()
+                declared.fact.kind == DeclKind::Type
+                    && index.type_spelling_of(declared.fact).is_some()
             })
-            .and_then(|declared| declared.fact.type_of.as_deref().map(str::to_string));
+            .and_then(|declared| index.type_spelling_of(declared.fact).map(str::to_string));
         match target {
             Some(target) if target != resolved => resolved = target,
             _ => break,
@@ -808,7 +809,7 @@ fn the_member_a_lambdas_return_names(
         let member = listed.members.iter().find(|member| {
             member.fact.name == access.member && member.fact.kind == DeclKind::Variable
         })?;
-        let written = member.fact.type_of.clone()?.to_string();
+        let written = index.type_spelling_of(&member.fact)?.to_string();
         match &agreed {
             None => agreed = Some(written),
             Some(previous) if *previous == written => {}
@@ -1521,7 +1522,11 @@ pub(crate) fn structured_binding_type(
             .members
             .iter()
             .find(|member| member.fact.name == wanted && member.fact.kind == DeclKind::Variable)
-            .and_then(|member| member.fact.type_of.clone().map(|target| target.to_string()))
+            .and_then(|member| {
+                index
+                    .type_spelling_of(&member.fact)
+                    .map(|target| target.to_string())
+            })
     });
 
     Some(match element {

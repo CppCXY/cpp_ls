@@ -3789,7 +3789,7 @@ impl ProjectIndex {
                 // rewrite. Measured: `std::views::filter` answered `NotDeclaredHere` while `std::ranges::views::filter`
                 // was declared in `<ranges>` all along.
                 if alias.fact.kind == DeclKind::Namespace
-                    && let Some(written_target) = alias.fact.type_of.as_deref()
+                    && let Some(written_target) = self.type_spelling_of(alias.fact)
                 {
                     let qualified = if written_target.contains("::") {
                         written_target.to_string()
@@ -3807,7 +3807,7 @@ impl ProjectIndex {
                 if alias.fact.kind != DeclKind::Type {
                     return None;
                 }
-                let target = parse_type_spelling(alias.fact.type_of.as_deref()?);
+                let target = parse_type_spelling(self.type_spelling_of(alias.fact)?);
                 let class = target.class_name()?;
 
                 let qualified = if class.contains("::") {

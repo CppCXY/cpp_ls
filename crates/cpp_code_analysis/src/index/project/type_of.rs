@@ -446,7 +446,7 @@ pub(crate) fn type_of_expression_inner(
                     .files_declaring(&format!("operator\"\"{suffix}"), path)
                     .into_iter()
                     .find(|declared| declared.fact.kind == DeclKind::Function)
-                && let Some(returns) = declared.fact.returns.as_deref()
+                && let Some(returns) = index.returns_spelling_of(declared.fact)
                 && !returns.trim().is_empty()
             {
                 return a_user_defined_literal_is(returns.to_string());
@@ -1607,12 +1607,12 @@ pub(crate) fn agreeing_type(
         // is what makes `std::vector` and its partial specialisations one answer rather than thirteen.
         let type_of = match found.fact.kind {
             DeclKind::Type => found.fact.qualified_name(),
-            _ => found.fact.type_of.clone()?.to_string(),
+            _ => index.type_spelling_of(found.fact)?.to_string(),
         };
 
         match &agreeing {
             None => agreeing = Some((found.fact.clone(), found.file.clone())),
-            Some((first, _)) if first.type_of.as_deref() == Some(type_of.as_str()) => {}
+            Some((first, _)) if index.type_spelling_of(first) == Some(type_of.as_str()) => {}
             Some((first, _))
                 if first.kind == DeclKind::Type && first.qualified_name() == type_of => {}
             Some(_) => return None,
@@ -2665,7 +2665,7 @@ pub(crate) fn a_base_operators_return(
             name,
             None,
         )
-        && let Some(target) = alias.type_of.clone()
+        && let Some(target) = index.type_spelling_of(&alias).map(str::to_string)
     {
         let substituted = sema::types::substituted_spelling(&target, &parameters, &arguments);
         return Some(format!("{substituted}{suffix}"));

@@ -550,7 +550,8 @@ finds `enable_if`/`enable_if_t` through `CppNameExpr` and takes its first `CppTe
 `ProjectIndex::type_spelling_of`/`returns_spelling_of` in `abstract_class_instantiated`, `assign_type_check`,
 `missing_return`, `redefinition` and `unused`, so those consumers no longer depend on the transition string fields.
 The session's definition, completion, queries, semantic alias walk and sizeof/alias path read the same helpers; the
-remaining direct field readers are in the index's own alias/member machinery, `render`, and tests. `missing_include` and
+index's own alias, member, deduction, substituted and completion machinery now does the same. The remaining direct
+field readers are the build-time intern bridge in `macro_walk`, `render`/`deduce`, and tests. `missing_include` and
 `unresolved_type` read parameter TypeIds through that resolver; the text reader is now only the fallback for a fact
 whose arena produced no type spelling at all. `parameter_types_in_a_written_list` is deleted: template-argument hints
 materialize `ParameterFact.type_of` from the store, and no longer fill `parameter_type_ids` by parsing the list.

@@ -1496,7 +1496,8 @@ pub(crate) fn members_of_inner(
                 .files_declaring(&head, path)
                 .into_iter()
                 .any(|declared| {
-                    declared.fact.kind == DeclKind::Type && declared.fact.type_of.is_some()
+                    declared.fact.kind == DeclKind::Type
+                        && index.type_spelling_of(declared.fact).is_some()
                 });
             if head_is_an_alias {
                 let candidates = the_classes_a_base_clause_names(index, path, &written);
@@ -1898,7 +1899,7 @@ pub(crate) fn the_classes_a_base_clause_names(
             else {
                 return Vec::new();
             };
-            let Some(target) = fact.fact.type_of.clone() else {
+            let Some(target) = index.type_spelling_of(fact.fact).map(str::to_string) else {
                 return Vec::new();
             };
             let substituted = sema::types::substituted_spelling(&target, &parameters, &arguments);
@@ -1915,9 +1916,9 @@ pub(crate) fn the_classes_a_base_clause_names(
         };
         let declared = index.files_declaring(&head, path);
         if let Some(alias) = declared.iter().find(|declared| {
-            declared.fact.kind == DeclKind::Type && declared.fact.type_of.is_some()
+            declared.fact.kind == DeclKind::Type && index.type_spelling_of(declared.fact).is_some()
         }) {
-            let Some(target) = alias.fact.type_of.clone() else {
+            let Some(target) = index.type_spelling_of(alias.fact).map(str::to_string) else {
                 return Vec::new();
             };
             let substituted =

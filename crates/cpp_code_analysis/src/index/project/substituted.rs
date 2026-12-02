@@ -178,9 +178,10 @@ pub fn substituted_members(
             .files_declaring(class, from)
             .into_iter()
             .find(|declared| {
-                declared.fact.kind == DeclKind::Type && declared.fact.type_of.is_some()
+                declared.fact.kind == DeclKind::Type
+                    && index.type_spelling_of(declared.fact).is_some()
             })
-            .and_then(|declared| declared.fact.type_of.clone())?;
+            .and_then(|declared| index.type_spelling_of(declared.fact).map(str::to_string))?;
         split_template_arguments(&target)
     }) else {
         return Known::Yes(list);
@@ -230,12 +231,12 @@ pub fn substituted_members(
         .iter()
         .filter(|member| member.depth == 0 && member.fact.kind == DeclKind::Type)
     {
-        let Some(target) = member.fact.type_of.clone() else {
+        let Some(target) = index.type_spelling_of(&member.fact).map(str::to_string) else {
             continue;
         };
         // **Not the alias itself**: `type_of` is the target, and a member whose target names itself would make
         // `value_type` → `value_type` a rewrite that changes nothing but costs a pass.
-        if target.as_ref() == member.fact.name.as_str() {
+        if target.as_str() == member.fact.name.as_str() {
             continue;
         }
         alias_names.push(member.fact.name.to_string());

@@ -226,7 +226,7 @@ pub(crate) fn a_spelling_through_the_aliases_in(
             // (`using typename _Base::value_type;`), and stopping at it would answer nothing where the class it
             // came from had the type: measured, `vector`'s own `tp_alloc_type` is `typename base::tp_alloc_type`
             // with no type recorded, and taking it ended the chain at `Alloc>::template rebind<Tp>::other`.
-            && fact.type_of.is_some()
+            && index.type_spelling_of(&fact).is_some()
             {
                 found = Some((candidate.clone(), fact));
                 break;
@@ -427,7 +427,7 @@ pub(crate) fn a_spelling_through_the_aliases_in(
         return format!("{leading}{nested}{trailing}");
     }
 
-    let Some(target) = fact.type_of.as_deref() else {
+    let Some(target) = index.type_spelling_of(&fact) else {
         return written.to_string();
     };
     // The pattern's slots are what say which written argument each parameter takes.
@@ -526,7 +526,7 @@ pub(crate) fn a_member_the_class_declares(
                 a_pattern_matches(member.fact.pattern(), &parameters, Some(&arguments))
             })
             .map(|member| member.fact.clone())
-            .find(|fact| fact.type_of.is_some())
+            .find(|fact| index.type_spelling_of(fact).is_some())
     }) {
         return Some(found);
     }

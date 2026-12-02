@@ -735,7 +735,8 @@ pub(crate) fn resolve_aliases_or_unresolved(
             let (prefix, name) = candidate.rsplit_once("::")?;
             let mut best: Option<(usize, String)> = None;
             for found in index.files_declaring(name, path) {
-                if found.fact.kind != DeclKind::Type || found.fact.type_of.is_some() {
+                if found.fact.kind != DeclKind::Type || index.type_spelling_of(found.fact).is_some()
+                {
                     continue;
                 }
                 let Some(scope) = found.fact.scope.as_deref() else {
@@ -916,7 +917,7 @@ pub(crate) fn alias_target_of(
     match index.definitions(class, path) {
         Known::Yes(found) => found.found.iter().find_map(|declaration| {
             (declaration.fact.kind == DeclKind::Type)
-                .then(|| declaration.fact.type_of.clone())
+                .then(|| index.type_spelling_of(&declaration.fact))
                 .flatten()
                 .map(|target| target.to_string())
                 .map(|target| {
@@ -1024,7 +1025,7 @@ pub(crate) fn through_a_namespace_alias(
             if found.fact.kind != DeclKind::Namespace {
                 continue;
             }
-            let Some(target) = found.fact.type_of.as_deref() else {
+            let Some(target) = index.type_spelling_of(&found.fact) else {
                 continue;
             };
             if target == prefix {
