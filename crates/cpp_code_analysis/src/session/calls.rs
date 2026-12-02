@@ -1419,6 +1419,7 @@ impl<F: FileProvider + Clone> Session<F> {
             list.members.push(index::ProjectMember {
                 file: declared.file.clone(),
                 fact,
+                substitution: None,
                 declared_in: class_name.to_string(),
                 depth: 0,
                 ambiguous: false,

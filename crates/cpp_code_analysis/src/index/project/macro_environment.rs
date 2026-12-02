@@ -7,8 +7,9 @@ use crate::Binding;
 use crate::BindingKind;
 use crate::DeclKind;
 use crate::DeclModifiers;
-use crate::index::types::TypeId;
+use crate::index::types::{ComputedType, TypeId};
 use smol_str::SmolStr;
+use std::sync::Arc;
 
 use super::*;
 
@@ -436,7 +437,10 @@ impl MemberList {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectMember {
     pub file: PathBuf,
+    /// The declaration as the index stores it. Substitution is **not** written into it.
     pub fact: DeclFact,
+    /// The per-member instantiation context, when this row is a substituted view.
+    pub substitution: Option<Arc<MemberSubstitution>>,
     /// The **resolved** qualified name of the class that declares it — the type asked about, or one of its bases.
     ///
     /// The qualified name rather than the spelling the derived class wrote, because that is what makes the member
@@ -453,6 +457,12 @@ pub struct ProjectMember {
     ///
     /// The list keeps both declarations, because dropping either would be choosing. See [`members_of`].
     pub ambiguous: bool,
+}
+
+/// **One member's instantiation context**: the class template's parameters paired with this use's arguments.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MemberSubstitution {
+    pub bindings: Vec<(SmolStr, ComputedType)>,
 }
 
 /// A base whose members are not in the list, and why.

@@ -1370,6 +1370,7 @@ pub(crate) fn members_of_inner(
         .map(|(file, fact)| ProjectMember {
             file,
             fact,
+            substitution: None,
             declared_in: class.to_string(),
             depth: 0,
             ambiguous: false,
@@ -1549,6 +1550,7 @@ pub(crate) fn members_of_inner(
                     .map(|(file, fact)| ProjectMember {
                         file,
                         fact,
+                        substitution: None,
                         declared_in: shown.clone(),
                         depth,
                         ambiguous: false,

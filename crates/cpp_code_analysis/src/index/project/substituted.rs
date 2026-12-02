@@ -14,6 +14,7 @@ use cpp_parser::CppDeclaration;
 use cpp_parser::CppReturnStat;
 use cpp_parser::CppSyntaxNode;
 use cpp_parser::token_at;
+use std::sync::Arc;
 
 /// **What a template-id's own arguments do to the type its declaration wrote.**
 ///
@@ -165,7 +166,7 @@ pub fn substituted_members(
     class: &str,
     listed: Known<MemberList>,
 ) -> Known<MemberList> {
-    substituted_members_with(index, from, class, None, listed)
+    substituted_members_with(index, from, class, None, None, listed)
 }
 
 /// **The computation-layer entry**: the class and its arguments are already structured, so no spelling is split.
@@ -179,7 +180,7 @@ pub(crate) fn substituted_members_for(
         return listed;
     };
     let arguments: Vec<String> = class.arguments().iter().map(ToString::to_string).collect();
-    substituted_members_with(index, from, base, Some(&arguments), listed)
+    substituted_members_with(index, from, base, Some(&arguments), Some(class), listed)
 }
 
 fn substituted_members_with(
@@ -187,6 +188,7 @@ fn substituted_members_with(
     from: &Path,
     class: &str,
     prepared_arguments: Option<&[String]>,
+    prepared_type: Option<&ComputedType>,
     listed: Known<MemberList>,
 ) -> Known<MemberList> {
     let Known::Yes(mut list) = listed else {
@@ -238,6 +240,17 @@ fn substituted_members_with(
     // silent while the one-parameter fixture beside it reported — the arguments were cut to the shorter side and the
     // defaulted parameter was simply left standing.
     let defaults = index.template_parameter_defaults_for(&base, from, &arguments);
+    // **The per-member substitution context** — parameter names paired with the structured arguments, not with
+    // re-parsed strings. It is carried beside the fact; the fact itself is never the owner of the substitution.
+    let substitution = prepared_type.map(|class| {
+        Arc::new(MemberSubstitution {
+            bindings: names
+                .iter()
+                .zip(class.arguments().iter())
+                .map(|(name, argument)| (name.clone(), argument.clone()))
+                .collect(),
+        })
+    });
     if names.is_empty() {
         return Known::Yes(list);
     }
@@ -372,6 +385,11 @@ fn substituted_members_with(
             }
         }
         member.fact = fact;
+    }
+    if let Some(substitution) = substitution {
+        for member in &mut list.members {
+            member.substitution = Some(Arc::clone(&substitution));
+        }
     }
     Known::Yes(list)
 }

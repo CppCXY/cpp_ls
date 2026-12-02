@@ -612,7 +612,9 @@ not of the class list: base walks merge members with different substitutions
 cached list is never rewritten. `substituted_members` now builds a fresh view
 for the request: each member's fact is cloned, its spellings are substituted,
 and the spelling-derived `TypeId`s are cleared because they describe the
-unsubstituted spelling. No second `TypeStore` is created, so no `TypeId` can
+unsubstituted spelling. A `MemberSubstitution { bindings: Vec<(SmolStr,
+ComputedType)> }` is attached to each row on the computed path, so the
+calculation layer can later materialize the same substitution from structure. No second `TypeStore` is created, so no `TypeId` can
 alias another store's entry; the resolved values are display/transition data
 until `SemanticModel` materializes `ComputedType`.
 
