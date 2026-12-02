@@ -318,6 +318,12 @@ fn the_enable_if_argument(declaration: &str) -> Option<&str> {
 ///
 /// `None` when the node is a **requires-expression** (`requires { … }`), which asks whether statements compile rather than
 /// stating a condition this layer could decide.
+/// **The condition a `CppRequiresClause` states**, read from its own tokens. This is the CST entry point; the text
+/// form remains for callers that only hold a spelling.
+pub fn a_requires_clause_node(clause: &cpp_parser::CppRequiresClause) -> Option<String> {
+    clause.get_condition_text()
+}
+
 pub fn a_requires_clause(clause: &str) -> Option<&str> {
     let text = clause.trim_start();
     let rest = text.strip_prefix("requires")?.trim_start();

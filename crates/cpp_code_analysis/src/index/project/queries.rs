@@ -681,9 +681,8 @@ pub(crate) fn the_overload_a_call_names(
         // the text and needs no node.
         let requires_clause = declaration_node
             .descendants()
-            .find(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::RequiresClause)
-            .map(|node| node.text().to_string())
-            .and_then(|text| sema::constraint::a_requires_clause(&text).map(str::to_string));
+            .find_map(<cpp_parser::CppRequiresClause as cpp_parser::CppAstNode>::cast)
+            .and_then(|clause| sema::constraint::a_requires_clause_node(&clause));
         let condition_owned = requires_clause
             .as_deref()
             .map(str::to_string)

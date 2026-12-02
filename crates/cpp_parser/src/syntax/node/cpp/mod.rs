@@ -1368,6 +1368,27 @@ impl CppRequiresClause {
     pub fn get_clause_text(&self) -> String {
         syntax::node::traits::subtree_text_spaced(self.syntax())
     }
+
+    /// **The condition the clause states**, without the `requires` keyword — `None` for a requires-expression
+    /// (`requires { … }`), which states no condition this layer can decide. Token-based, so a comment or a newline
+    /// between the keyword and the condition does not change the answer.
+    pub fn get_condition_text(&self) -> Option<String> {
+        let mut tokens = self
+            .syntax()
+            .descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .filter(|token| !syntax::node::traits::is_trivia(token.kind().into()))
+            .map(|token| token.text().to_string());
+        let keyword = tokens.next()?;
+        if keyword != "requires" {
+            return None;
+        }
+        let rest: Vec<String> = tokens.collect();
+        if rest.first().is_some_and(|token| token == "{") {
+            return None;
+        }
+        (!rest.is_empty()).then(|| rest.join(" "))
+    }
 }
 
 /// An attribute list: `[[maybe_unused]]`, `[[nodiscard("why")]]`, `[[gnu::always_inline]]`.
