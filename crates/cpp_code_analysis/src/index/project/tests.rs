@@ -211,6 +211,11 @@ fn a_function_detail_interns_its_parameter_types() {
         2,
         "the summary's parameter arena holds both"
     );
+    assert_eq!(
+        index.parameter_facts_of(path, function).len(),
+        2,
+        "the index resolves the summary-local handle"
+    );
     let parameters = function.parameter_facts();
     assert_eq!(parameters.len(), 2, "both parameters are CST facts");
     assert_eq!(parameters[0].name.as_deref(), Some("value"));

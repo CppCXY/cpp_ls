@@ -743,6 +743,12 @@ pub struct OutlineSymbol {
 }
 
 impl FileSummary {
+    /// **The CST parameter facts a declaration names in this summary.** A fact's `ParamsId` is local to the summary;
+    /// this is the only correct resolver for it, and it never falls back to text.
+    pub fn parameter_facts(&self, fact: &DeclFact) -> &[ParameterFact] {
+        self.parameters.parameters(fact.parameters)
+    }
+
     /// **The file's declarations as a tree**, in source order — what an outline, a breadcrumb bar or a folding
     /// range is drawn from.
     ///

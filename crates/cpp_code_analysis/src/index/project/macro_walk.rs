@@ -12,7 +12,7 @@ use crate::UnlistedBase;
 use crate::Visibility;
 use crate::cache;
 use crate::index;
-use crate::index::params::ParamsStore;
+use crate::index::params::{ParameterFact, ParamsStore};
 use crate::index::types::ComputedType;
 use crate::summary::DeclarationAccounting;
 use cpp_parser::CppSyntaxNode;
@@ -386,6 +386,13 @@ impl ProjectIndex {
     /// The index's parameter arena; facts reach it by `DeclFact::parameters` after the side table lands.
     pub fn parameters(&self) -> &ParamsStore {
         &self.parameters
+    }
+
+    /// **The parameter facts a fact names, through the summary that owns its local `ParamsId`.** No text fallback.
+    pub fn parameter_facts_of(&self, file: &Path, fact: &DeclFact) -> &[ParameterFact] {
+        self.summaries
+            .get(&normalize(file))
+            .map_or(&[], |summary| summary.parameter_facts(fact))
     }
 
     /// **The written type spelling of a fact**, from its handle when the store has one and from the transition
