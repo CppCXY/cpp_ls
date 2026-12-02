@@ -162,7 +162,7 @@ impl Check for Redefinition {
                 if fact.local || fact.scope.is_some() || fact.kind != DeclKind::Function {
                     continue;
                 }
-                let Some(written) = fact.returns.as_deref().map(str::trim) else {
+                let Some(written) = context.index().returns_spelling_of(fact).map(str::trim) else {
                     continue;
                 };
                 match returns.get(fact.name.as_str()) {

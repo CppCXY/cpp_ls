@@ -104,7 +104,7 @@ impl Check for AssignTypeCheck {
             if fact.kind != DeclKind::Variable {
                 continue;
             }
-            let Some(written) = fact.type_of.as_deref() else {
+            let Some(written) = context.index().type_spelling_of(fact) else {
                 continue;
             };
             let written = (!is_a_deduced_auto(written)).then_some(written);
@@ -301,7 +301,7 @@ impl Check for AssignTypeCheck {
                 .members
                 .iter()
                 .find(|found| found.fact.name.as_str() == name)
-                .and_then(|found| found.fact.type_of.as_deref())
+                .and_then(|found| context.index().type_spelling_of(&found.fact))
             else {
                 continue;
             };

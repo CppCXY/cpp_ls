@@ -546,7 +546,9 @@ its internal evaluator takes the CST's own tokens through `value_of_tokens`, and
 calls the lexer. `CppRequiresClause::get_condition_text` exposes the clause condition token-by-token, and the overload
 filter uses that typed accessor instead of stripping `requires` from the declaration text. `the_condition_of_node`
 finds `enable_if`/`enable_if_t` through `CppNameExpr` and takes its first `CppTemplateArg`; the old string scanner
-`the_condition_of`/`the_enable_if_argument` is deleted. `missing_include` and
+`the_condition_of`/`the_enable_if_argument` is deleted. The check layer now reads `type_of`/`returns` through
+`ProjectIndex::type_spelling_of`/`returns_spelling_of` in `abstract_class_instantiated`, `assign_type_check`,
+`missing_return`, `redefinition` and `unused`, so those consumers no longer depend on the transition string fields. `missing_include` and
 `unresolved_type` read parameter TypeIds through that resolver; the text reader is now only the fallback for a fact
 whose arena produced no type spelling at all. `parameter_types_in_a_written_list` is deleted: template-argument hints
 materialize `ParameterFact.type_of` from the store, and no longer fill `parameter_type_ids` by parsing the list.

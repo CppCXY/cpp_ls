@@ -173,7 +173,7 @@ fn the_promise_of_a_name(context: &CheckContext<'_>, spelling: &str, depth: usiz
     if fact.kind != DeclKind::Type {
         return Promise::AValue;
     }
-    match fact.type_of.as_deref().map(str::trim) {
+    match context.index().type_spelling_of(fact).map(str::trim) {
         // A type declared through its own name (`class Widget;`) is an ordinary class.
         None | Some("") => Promise::AValue,
         Some("void") => Promise::Nothing,
