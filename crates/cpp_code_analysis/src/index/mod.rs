@@ -45,11 +45,13 @@ use crate::RenderedUnit;
 use crate::directive;
 use crate::guards;
 use crate::index::params::ParamsStore;
+use crate::index::types::TypeStore;
 use crate::index::types::TypeTable;
 use crate::preprocess;
 use crate::sema;
 use crate::summary;
 use crate::summary_codec;
+use cpp_parser::CppAstNode;
 use cpp_parser::CppSyntaxNode;
 use cpp_parser::CppTokenData;
 use cpp_parser::LexerConfig;
@@ -833,14 +835,38 @@ impl<'a, F: FileProvider> FileIndexer<'a, F> {
         let (mut declarations, mut guards) =
             { build_facts(&scopes, &preprocessing, &root, &errors, keep_locals) };
         let mut parameters = ParamsStore::new();
+        let mut parameter_types = TypeStore::new();
         for fact in &mut declarations {
-            let Some(detail) = fact.detail.as_ref() else {
+            let Some(detail) = fact.detail.as_mut() else {
                 continue;
             };
+            for parameter in detail.parameter_facts.iter_mut() {
+                if let Some(node) = parameter.declaration.to_node_from_root(&root)
+                    && let Some(cpp_parameter) = cpp_parser::CppParam::cast(node)
+                {
+                    parameter.type_of =
+                        parameter_types.intern_spelling(&cpp_parameter.get_type_text());
+                }
+            }
             if !detail.parameter_facts.is_empty() {
                 fact.parameters = parameters.intern(detail.parameter_facts.to_vec());
             }
         }
+        let parameter_type_ids: Vec<_> = declarations
+            .iter()
+            .flat_map(|fact| {
+                fact.detail
+                    .as_deref()
+                    .map(|detail| {
+                        detail
+                            .parameter_facts
+                            .iter()
+                            .map(|parameter| parameter.type_of)
+                    })
+                    .into_iter()
+                    .flatten()
+            })
+            .collect();
 
         let mut interner = PathInterner::new(cfg!(windows));
         // **This file's compilation, not the project's** — see `CompilerConfig::for_file`.
@@ -972,7 +998,7 @@ impl<'a, F: FileProvider> FileIndexer<'a, F> {
             path: path.to_path_buf(),
             key,
             declarations,
-            types: TypeTable::default(),
+            types: parameter_types.export(parameter_type_ids),
             parameters,
             macros,
             includes,

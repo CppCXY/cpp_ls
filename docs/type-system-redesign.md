@@ -533,7 +533,9 @@ pointer's nested parameters. `index::syntax` now defines `SyntaxId` (the parser'
 initializer without any text parse. `ParamsStore`/`ParamsId` now exist and hash-cons equal parameter lists; `ProjectIndex` owns one and exposes
 `parameters()`. `FileSummary` now carries the local `ParamsStore`; `DeclFact::parameters` is a local `ParamsId`, the
 index builder interns each detail's facts, and `summary_codec` writes the table (CODEC_VERSION 46). `DeclDetail`
-still keeps a copy for raw facts outside the index; removing it is the next step. `TypeId` is present as `NONE` until the CST
+still keeps a copy for raw facts outside the index; removing it is the next step. Parameter types are lowered from
+each `CppParam` (`get_type_text`) into the summary's `TypeTable`, and `argument_count` now reads counts, defaults and
+type spellings from the parameter facts/type store instead of `parameters_in_a_written_list` when they exist. `TypeId` is present as `NONE` until the CST
 type lowering lands. `DeclDetail` now carries the facts, `summary_codec`
 writes/read them (CODEC_VERSION 45), and inlay/completion name consumers use them. `parameter_names_from_text` is
 deleted: names come from `ParameterFact`, from `parameter_names_of_list(&CppParamList)`, or are unavailable; there is

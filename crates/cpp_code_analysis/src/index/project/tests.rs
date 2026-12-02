@@ -216,8 +216,24 @@ fn a_function_detail_interns_its_parameter_types() {
         2,
         "the index resolves the summary-local handle"
     );
-    let parameters = function.parameter_facts();
+    let parameters = index.parameter_facts_of(path, function);
     assert_eq!(parameters.len(), 2, "both parameters are CST facts");
+    assert_eq!(
+        index
+            .types()
+            .type_ref(parameters[0].type_of)
+            .expect("the parameter type was lowered")
+            .display(),
+        "double"
+    );
+    assert_eq!(
+        index
+            .types()
+            .type_ref(parameters[1].type_of)
+            .expect("the parameter type was lowered")
+            .display(),
+        "const char*"
+    );
     assert_eq!(parameters[0].name.as_deref(), Some("value"));
     assert_eq!(parameters[1].name.as_deref(), Some("name"));
     assert!(parameters[0].default_value.is_none());

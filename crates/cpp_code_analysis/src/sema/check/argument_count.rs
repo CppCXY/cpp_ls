@@ -397,7 +397,13 @@ fn callees_from_the_index(context: &CheckContext<'_>, name: &str) -> Vec<Callee>
         let Some(parameters) = fact.parameter_list() else {
             continue;
         };
-        let Some(callee) = the_callee_in(parameters) else {
+        let facts = context.index().parameter_facts_of(&file, fact);
+        let callee = if facts.is_empty() {
+            the_callee_in(parameters)
+        } else {
+            the_callee_in_facts(facts, context.index().types(), parameters)
+        };
+        let Some(callee) = callee else {
             continue;
         };
         // **The same signature declared twice is one candidate at the most permissive arity** — see
@@ -405,6 +411,44 @@ fn callees_from_the_index(context: &CheckContext<'_>, name: &str) -> Vec<Callee>
         callees = the_most_permissive_arity(callees, vec![callee]);
     }
     callees
+}
+
+/// **One candidate out of the CST parameter facts.** Type spellings come from the type store; nothing is parsed.
+fn the_callee_in_facts(
+    facts: &[crate::index::params::ParameterFact],
+    types: &crate::index::types::TypeStore,
+    parameter_list: &str,
+) -> Option<Callee> {
+    let mut written = 0usize;
+    let mut required = 0usize;
+    let mut variadic = has_an_ellipsis(parameter_list);
+    let mut spellings: Vec<String> = Vec::new();
+    for parameter in facts {
+        if parameter.pack {
+            variadic = true;
+            continue;
+        }
+        let spelling = types.spelling(parameter.type_of)?;
+        if spelling.trim().is_empty() {
+            return None;
+        }
+        written += 1;
+        if parameter.default_value.is_none() {
+            required += 1;
+        }
+        spellings.push(spelling.to_string());
+    }
+    if written == 1 && spellings.len() == 1 && spellings[0].trim() == "void" {
+        written = 0;
+        required = 0;
+        spellings.clear();
+    }
+    Some(Callee {
+        required,
+        written,
+        variadic,
+        parameters: spellings,
+    })
 }
 
 /// **One candidate out of a `parameter_list` spelling** — the text side of [`callees_from_the_index`].

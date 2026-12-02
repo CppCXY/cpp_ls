@@ -115,6 +115,18 @@ impl ParamsStore {
         store
     }
 
+    /// **Rewrite the parameter type handles after a summary's type table is imported.** The keys are the local
+    /// `TypeId` values the summary was encoded with.
+    pub fn remap_types(&mut self, mapping: &FxHashMap<u32, TypeId>) {
+        for facts in &mut self.entries {
+            for fact in facts.iter_mut() {
+                if let Some(store_id) = mapping.get(&fact.type_of.raw()) {
+                    fact.type_of = *store_id;
+                }
+            }
+        }
+    }
+
     /// **Import another store's local handles**, deduplicating against this one.
     pub fn import(&mut self, from: &ParamsStore) -> FxHashMap<ParamsId, ParamsId> {
         let mut mapping = FxHashMap::default();

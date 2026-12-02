@@ -425,6 +425,7 @@ impl ProjectIndex {
         // IDs to this store's IDs, then fill only the facts the old format left without one.
         if !summary.types.is_empty() {
             let mapping = self.types.import(&summary.types);
+            summary.parameters.remap_types(&mapping);
             for fact in &mut summary.declarations {
                 if !fact.type_of_id.is_none()
                     && let Some(store_id) = mapping.get(&(fact.type_of_id.index() as u32))
@@ -440,6 +441,11 @@ impl ProjectIndex {
                     for type_id in &mut detail.parameter_type_ids {
                         if let Some(store_id) = mapping.get(&(type_id.index() as u32)) {
                             *type_id = *store_id;
+                        }
+                    }
+                    for parameter in &mut detail.parameter_facts {
+                        if let Some(store_id) = mapping.get(&parameter.type_of.raw()) {
+                            parameter.type_of = *store_id;
                         }
                     }
                 }
