@@ -47,7 +47,7 @@ use crate::FileView;
 use crate::completion;
 use crate::sema;
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use cpp_parser::CppSyntaxNode;
@@ -82,6 +82,9 @@ pub struct SemanticModel<'a> {
     /// **What `members_of` was asked, and what it answered** — a class's members do not change during one file's checks, and
     /// the same class is asked once per member access. See `members_of` for the measurement that made this necessary.
     members: RefCell<BTreeMap<String, Known<MemberList>>>,
+    /// The same answers keyed by the **computed** type, so a caller entering through `members_of_computed` does not
+    /// stringify its arguments on every request. This is the computation-side memo; the index has no part in it.
+    computed_members: RefCell<HashMap<ComputedType, Known<MemberList>>>,
     /// **This file's declaration table**, built at most once for the model's lifetime.
     ///
     /// Every member query used to build one for itself: the table is a pass over the whole tree, and a pull asks
@@ -116,6 +119,7 @@ impl<'a> SemanticModel<'a> {
             types: project::TypeMemo::default(),
             computed: RefCell::new(BTreeMap::new()),
             members: RefCell::new(BTreeMap::new()),
+            computed_members: RefCell::new(HashMap::new()),
             shapes: sema::declarations::ShapeTable::new(),
         }
     }
@@ -169,7 +173,14 @@ impl<'a> SemanticModel<'a> {
     /// The current index entry still takes the written class string; this method is the computation-side entry point
     /// the per-member substitution view will use.
     pub fn members_of_computed(&self, class: &ComputedType) -> Known<MemberList> {
-        self.members_of(&class.to_string())
+        if let Some(answer) = self.computed_members.borrow().get(class) {
+            return answer.clone();
+        }
+        let answer = self.members_of_uncached(&class.to_string());
+        self.computed_members
+            .borrow_mut()
+            .insert(class.clone(), answer.clone());
+        answer
     }
 
     /// **The members of a class, inherited ones included** — see [`project::members_of`].
