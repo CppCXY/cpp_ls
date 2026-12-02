@@ -304,7 +304,7 @@ pub fn encode(summary: &FileSummary) -> Vec<u8> {
 
     put_u32(&mut out, summary.declarations.len() as u32);
     for fact in &summary.declarations {
-        put_declaration(&mut out, fact, true);
+        put_declaration(&mut out, fact, false);
     }
 
     put_u32(&mut out, summary.macros.len() as u32);

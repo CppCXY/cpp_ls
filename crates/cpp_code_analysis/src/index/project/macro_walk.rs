@@ -426,16 +426,16 @@ impl ProjectIndex {
     /// string otherwise. Queries that need the spelling for an alias substitution or a display can start here, so
     /// deleting the string field later does not require revisiting them.
     pub fn type_spelling_of<'a>(&'a self, fact: &'a DeclFact) -> Option<&'a str> {
-        fact.type_of_id()
-            .and_then(|id| self.types.spelling(id))
-            .or(fact.type_of.as_deref())
+        fact.type_of
+            .as_deref()
+            .or_else(|| fact.type_of_id().and_then(|id| self.types.spelling(id)))
     }
 
     /// The written return spelling of a fact, by the same rule as [`ProjectIndex::type_spelling_of`].
     pub fn returns_spelling_of<'a>(&'a self, fact: &'a DeclFact) -> Option<&'a str> {
-        fact.returns_id()
-            .and_then(|id| self.types.spelling(id))
-            .or(fact.returns.as_deref())
+        fact.returns
+            .as_deref()
+            .or_else(|| fact.returns_id().and_then(|id| self.types.spelling(id)))
     }
 
     /// **The computation-side type of a declaration's `type_of`**, when the fact has a storage handle. This is the
@@ -471,20 +471,6 @@ impl ProjectIndex {
                         }
                     }
                 }
-            }
-        }
-        for fact in &mut summary.declarations {
-            if fact.type_of_id.is_none()
-                && let Some(type_of) = fact.type_of.as_deref()
-                && !type_of.trim().is_empty()
-            {
-                fact.type_of_id = self.types.intern_spelling(type_of);
-            }
-            if fact.returns_id.is_none()
-                && let Some(returns) = fact.returns.as_deref()
-                && !returns.trim().is_empty()
-            {
-                fact.returns_id = self.types.intern_spelling(returns);
             }
         }
         let ids: Vec<_> = summary

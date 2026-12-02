@@ -115,6 +115,16 @@ pub fn build_facts(
     let mut parameters = crate::index::params::ParamsStore::new();
     let mut types = crate::index::types::TypeStore::new();
     for fact in &mut facts {
+        if let Some(type_of) = fact.type_of.as_deref()
+            && !type_of.trim().is_empty()
+        {
+            fact.type_of_id = types.intern_spelling(type_of);
+        }
+        if let Some(returns) = fact.returns.as_deref()
+            && !returns.trim().is_empty()
+        {
+            fact.returns_id = types.intern_spelling(returns);
+        }
         let Some(detail) = fact.detail.as_mut() else {
             continue;
         };

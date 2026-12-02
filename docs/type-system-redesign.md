@@ -553,7 +553,9 @@ The session's definition, completion, queries, semantic alias walk and sizeof/al
 index's own alias, member, deduction, substituted and completion machinery now does the same. The remaining direct
 field readers are the build-time intern bridge in `macro_walk`, the public `render::an_item`/`a_line` wrappers, and
 tests. `render::an_item_with`/`a_line_with` take a type-spelling resolver and are what the hover uses; the wrappers
-exist only until the fields are deleted. `missing_include` and
+exist only until the fields are deleted. `build_facts` now interns every fact's `type_of`/`returns` into its
+`BuiltFacts` type store, so `ProjectIndex::insert_at` no longer has a string-to-ID bridge in `macro_walk`; the codec
+writes raw spellings until the fields are deleted (CODEC_VERSION 48). `missing_include` and
 `unresolved_type` read parameter TypeIds through that resolver; the text reader is now only the fallback for a fact
 whose arena produced no type spelling at all. `parameter_types_in_a_written_list` is deleted: template-argument hints
 materialize `ParameterFact.type_of` from the store, and no longer fill `parameter_type_ids` by parsing the list.
