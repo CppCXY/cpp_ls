@@ -92,6 +92,13 @@ use cpp_parser::{CppSyntaxNode, SourceRange};
 /// [`crate::DeclFact::clean`]'s documentation warns about. An empty slice means "this file has no diagnostics",
 /// which is the truth for a file that parses cleanly and is what the tests that do not care about the field
 /// pass.
+pub struct BuiltFacts {
+    pub facts: Vec<DeclFact>,
+    pub guards: SummaryGuards,
+    pub parameters: crate::index::params::ParamsStore,
+    pub types: crate::index::types::TypeStore,
+}
+
 pub fn build_facts(
     scopes: &ScopeTree,
     preprocessing: &FilePreprocessing,
@@ -102,9 +109,33 @@ pub fn build_facts(
     // reading does not: a local of an inline function in a header is a name no importer can write, and nearly
     // half of the standard library's facts are those locals (measured on `import std;`: 29 067 of 61 337).
     keep_locals: bool,
-) -> (Vec<DeclFact>, SummaryGuards) {
+) -> BuiltFacts {
     let file = DeclarationFacts::new(scopes, preprocessing, root, errors, keep_locals);
-    file.build()
+    let (mut facts, guards) = file.build();
+    let mut parameters = crate::index::params::ParamsStore::new();
+    let mut types = crate::index::types::TypeStore::new();
+    for fact in &mut facts {
+        let Some(detail) = fact.detail.as_mut() else {
+            continue;
+        };
+        for parameter in &mut detail.parameter_facts {
+            if let Some(node) = parameter.declaration.to_node_from_root(root)
+                && let Some(cpp) = CppParam::cast(node)
+            {
+                parameter.type_of = types.intern_spelling(&cpp.get_type_text());
+            }
+        }
+        if !detail.parameter_facts.is_empty() {
+            let facts = std::mem::take(&mut detail.parameter_facts);
+            fact.parameters = parameters.intern(facts.into_vec());
+        }
+    }
+    BuiltFacts {
+        facts,
+        guards,
+        parameters,
+        types,
+    }
 }
 
 /// The type a variable-like declaration was written with, as it is spelled before the name.
@@ -5933,13 +5964,14 @@ mod tests {
 
         let root = tree.get_red_root();
         let scopes = build_scopes(&root, &NoMacroBodies);
-        let (facts, _) = build_facts(
+        let facts = build_facts(
             &scopes,
             &preprocess(source, tree.get_tokens()),
             &root,
             &[],
             true,
-        );
+        )
+        .facts;
 
         let parameters_of = |name: &str| -> Vec<String> {
             let fact = facts
@@ -6351,13 +6383,14 @@ int Box<int>::Inner::deep = 0;
         assert_eq!(tree.get_errors(), [], "the input must parse cleanly");
 
         let root = tree.get_red_root();
-        build_facts(
+        let built = build_facts(
             &build_scopes(&root, &NoMacroBodies),
             &preprocess(source, tree.get_tokens()),
             &root,
             &[],
             true,
-        )
+        );
+        (built.facts, built.guards)
     }
 
     /// **The memory report's detail numbers are computed from the box, not from the struct's width.** A function's
@@ -6489,7 +6522,7 @@ public:
                 &errors,
                 true,
             )
-            .0,
+            .facts,
             errors,
         )
     }

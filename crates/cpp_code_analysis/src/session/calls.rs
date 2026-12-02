@@ -548,7 +548,7 @@ impl<F: FileProvider + Clone> Session<F> {
             .iter()
             .map(|error| source_range(error.range))
             .collect();
-        build_facts(&view.scopes, &preprocessing, &view.root, &errors, true).0
+        build_facts(&view.scopes, &preprocessing, &view.root, &errors, true).facts
     }
 
     /// **The declaration's own node**, for a fact that names one — the syntax a rendering needs.
@@ -1563,7 +1563,7 @@ impl<F: FileProvider + Clone> Session<F> {
             .iter()
             .map(|error| source_range(error.range))
             .collect();
-        let (facts, _guards) = build_facts(&view.scopes, &preprocessing, &view.root, &errors, true);
+        let facts = build_facts(&view.scopes, &preprocessing, &view.root, &errors, true).facts;
 
         outline_of(&facts)
     }

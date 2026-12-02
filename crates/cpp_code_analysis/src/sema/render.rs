@@ -1026,13 +1026,14 @@ mod tests {
         assert_eq!(tree.get_errors(), [], "the fixture must parse cleanly");
         let root = tree.get_red_root();
         let scopes = sema::scopes::build_scopes(&root, &NoMacroBodies);
-        let (facts, _) = sema::declarations::build_facts(
+        let facts = sema::declarations::build_facts(
             &scopes,
             &preprocess(source, tree.get_tokens()),
             &root,
             &[],
             true,
-        );
+        )
+        .facts;
         let fact = facts
             .iter()
             .find(|fact| fact.name == name)

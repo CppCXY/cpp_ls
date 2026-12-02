@@ -1554,6 +1554,7 @@ mod tests {
                     // answer, and `None` would be "nobody looked".
                     detail: summary::DeclDetail::in_a_box(summary::DeclDetail {
                         parameter_list: Some("()".into()),
+                        parameter_facts: Box::default(),
                         ..Default::default()
                     }),
                 },
@@ -1866,7 +1867,6 @@ fn put_declaration(out: &mut Vec<u8>, fact: &DeclFact, skip_stored_spellings: bo
         put_str(out, default);
     }
     put_opt_str(out, fact.parameter_list());
-    put_parameter_facts(out, fact.parameter_facts());
     put_opt_str(out, fact.pattern());
     put_range(out, fact.range);
     put_range(out, fact.name_range);
@@ -1942,7 +1942,6 @@ fn get_declaration(reader: &mut Reader<'_>) -> Result<DeclFact, DecodeError> {
     let requires_clause = reader.optional_string()?;
     let parameter_defaults = get_strings(reader)?;
     let parameter_list = reader.optional_string()?;
-    let parameter_facts = get_parameter_facts(reader)?;
     let pattern = reader.optional_string()?;
     let range = reader.range()?;
     let name_range = reader.range()?;
@@ -2005,7 +2004,7 @@ fn get_declaration(reader: &mut Reader<'_>) -> Result<DeclFact, DecodeError> {
             parameter_defaults,
             pattern: pattern.map(Into::into),
             parameter_list: parameter_list.map(Into::into),
-            parameter_facts: parameter_facts.into_boxed_slice(),
+            parameter_facts: Box::default(),
         }),
     })
 }

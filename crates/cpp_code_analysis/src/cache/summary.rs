@@ -414,8 +414,7 @@ pub struct DeclDetail {
     pub pattern: Option<SmolStr>,
     /// The parameter list as the file spells it, parentheses included.
     pub parameter_list: Option<SmolStr>,
-    /// **Parameters as CST facts**, not text. This is the storage signature/inlay/argument-count readers move to;
-    /// `parameter_list` is display fallback only.
+    /// Build-time CST parameter facts; the inserted summary moves them to `ParamsStore` and clears this box.
     pub parameter_facts: Box<[ParameterFact]>,
 }
 
@@ -576,7 +575,7 @@ impl DeclFact {
         self.detail().and_then(|detail| detail.pattern.as_deref())
     }
 
-    /// **Parameters as the CST declared them.** Empty for a fact built before this field existed.
+    /// Build-time CST parameter facts; empty on a fact whose summary moved them to `ParamsStore`.
     pub fn parameter_facts(&self) -> &[ParameterFact] {
         self.detail().map_or(&[], |detail| &detail.parameter_facts)
     }

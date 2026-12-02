@@ -530,7 +530,9 @@ default-initializer `SyntaxId`, its pack flag and its name; `parameter_facts_of(
 the CST. The parser's `CppParam::get_name` now handles pack declarations without borrowing the names of a function
 pointer's nested parameters. `index::syntax` now defines `SyntaxId` (the parser's `CppSyntaxId`), a `SyntaxResolver` for a parsed file and typed
 `resolve_parameter` / `resolve_initializer` / `resolve_requires`; the tests round-trip a parameter and a braced default
-initializer without any text parse. `ParamsStore`/`ParamsId` now exist and hash-cons equal parameter lists; `ProjectIndex` owns one and exposes
+initializer without any text parse. `build_facts` now returns `BuiltFacts { facts, guards, parameters, types }`: the builder lowers each `CppParam` type,
+interns the parameter list and clears the build-time detail copy before the summary is filed. `ParamsStore`/`ParamsId`
+now exist and hash-cons equal parameter lists; `ProjectIndex` owns one and exposes
 `parameters()`. `FileSummary` now carries the local `ParamsStore`; `DeclFact::parameters` is a local `ParamsId`, the
 index builder interns each detail's facts, and `summary_codec` writes the table (CODEC_VERSION 46). `DeclDetail`
 still keeps a copy for raw facts outside the index; removing it is the next step. Parameter types are lowered from
