@@ -651,8 +651,9 @@ pub fn parameters_in_facts(
         };
         if fact.pack {
             variadic = true;
-            if !spelling.trim().is_empty() {
-                parameters.push(spelling.to_string());
+            let element = spelling.trim().trim_end_matches("...").trim();
+            if !element.is_empty() {
+                parameters.push(element.to_string());
             }
         } else {
             parameters.push(spelling.to_string());

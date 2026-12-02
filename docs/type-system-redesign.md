@@ -537,7 +537,9 @@ still keeps a copy for raw facts outside the index; removing it is the next step
 each `CppParam` (`get_type_text`) into the summary's `TypeTable`, and `argument_count` now reads counts, defaults and
 type spellings from the parameter facts/type store instead of `parameters_in_a_written_list` when they exist. The
 completion template-parameter filter and the overload tie-break (`the_one_the_arguments_select`) use
-`parameters_in_facts`, so their normal indexed path no longer parses the list. `TypeId` is present as `NONE` until the CST
+`parameters_in_facts`, so their normal indexed path no longer parses the list. The pack element type is read from the
+fact (the `...` is stripped from the CST type spelling), and an integration test pins the overload input to
+`CppParam` nodes. `TypeId` is present as `NONE` until the CST
 type lowering lands. `DeclDetail` now carries the facts, `summary_codec`
 writes/read them (CODEC_VERSION 45), and inlay/completion name consumers use them. `parameter_names_from_text` is
 deleted: names come from `ParameterFact`, from `parameter_names_of_list(&CppParamList)`, or are unavailable; there is
