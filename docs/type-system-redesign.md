@@ -1,101 +1,139 @@
 # Type system and Fact storage redesign
 
-Status: design, branch `refactor-type`.
+Status: **redesign in progress**, branch `refactor-type`.
 
-This document is the contract for the refactor. It records the current problem, the target representation, the
-serialization boundary, and the order in which the code moves. It deliberately separates **the type store** (Phase 1)
-from **changing `DeclFact`** (Phase 2+): the type engine is useful before any stored fact changes shape, and a
-500-call-site refactor must not start with a broken build.
+This document supersedes the earlier incremental version. That version treated `DeclFact`'s strings as a compatibility
+transition and tried to keep every intermediate commit green. Both premises were wrong:
 
-## 1. What is wrong today
+* a type string kept "for the transition" becomes an API, and every workaround built on it survives longer than the
+  type store;
+* a rewrite that must stay green at every step is a rewrite of the workarounds rather than of the model.
 
-`sema::types::Type` is already a discriminated union:
+The contract below is stricter. Facts contain **IDs**, not type text, parameter text, or default-argument text.
+The CST is the only syntax reader. The parser is never called on a fragment with `ParserConfig::default()`.
 
-```rust
-enum Type {
-    Builtin { spelling },
-    Named { name, arguments },
-    TemplateParameter { name },
-    Pointer { to },
-    Reference { to, rvalue },
-    Array { of, extent },
-    Function { returns, parameters },
-    Pack { of },
-    Qualified { of, qualifiers },
-}
+## 1. What is actually wrong
+
+The type store is not the main problem. The main problem is that the project has two sources of truth for syntax:
+
+```text
+real CST  ──► fact strings ──► parse the string again ──► another tree
 ```
 
-The index throws that shape away at the persistence boundary:
+The second tree is built from a fragment, with a default configuration, and then its offsets are mapped back to the
+first tree's text. This is what the current code does in:
+
+```text
+sema::call_syntax::parameter_names_from_text
+sema::call_syntax::parameters_in_a_written_list
+sema::call_syntax::tidy_list_text
+sema::constant::tokens_of
+sema::constraint::*                 (top-level text splitting)
+```
+
+Concrete examples:
+
+```rust
+let text = format!("void __hint{parameter_list};");
+let tree = CppParser::parse(&text, ParserConfig::default());
+```
+
+```rust
+let tree = CppParser::parse(written, ParserConfig::default());
+```
+
+The default configuration is not the project's language. It loses:
+
+* `CppLanguageLevel` (C++17/20/23, C vs C++);
+* `ProjectLanguage` (CUDA, Ascend, Unreal conventions);
+* `Dialect` and `dialect_was_named`;
+* the lexer configuration;
+* the macro facts and symbol table of the file;
+* file boundaries and the parse generation.
+
+Even when the same text happens to parse the same way, the work is wrong:
+
+1. **It is a second parser.** The real CST already has the parameter nodes, declarations, default expressions and
+   requires-clauses. The fragment parse reconstructs a lossy copy.
+2. **It loses the AST.** `CppParam`, `CppInitializer`, `CppRequiresClause` and the typed expression nodes are gone;
+   only strings and a generic syntax tree remain.
+3. **It loses positions.** The stored parameter list is tidied text, not file text. The synthetic tree's offsets are
+   into the tidied string; mapping them back to a source range through a hand-written byte map is fragile for
+   comments, CRLF, multi-byte characters and nested parameter lists.
+4. **It cannot represent a default argument.** A default is an expression, not a string:
+   `= std::map<int, int>{1, 2}`, `= [] { return 1; }()`, `= sizeof(T) * 2`. Storing it as text forces a third parse
+   and makes it impossible to type or evaluate without guessing.
+5. **It cannot represent a requires-clause.** The constraint language is a syntax tree, and the current
+   `top_level_split`/`contains("<")` logic is a text parser for a grammar that is already parsed.
+
+The consequence is visible in the storage shape:
 
 ```rust
 DeclFact {
-    type_of: Option<SmolStr>,
-    returns: Option<SmolStr>,
+    type_of: Option<Arc<str>>,
+    returns: Option<Arc<str>>,
     // ...
 }
 
 DeclDetail {
-    parameters: Vec<String>,
-    parameter_defaults: Vec<String>,
+    bases: Vec<SmolStr>,
+    parameters: Vec<SmolStr>,
+    parameter_defaults: Vec<SmolStr>,
     parameter_list: Option<SmolStr>,
+    parameter_type_ids: Box<[TypeId]>,
+    parameter_names: Box<[Option<SmolStr>]>,
     // ...
 }
 ```
 
-Consequences:
+`parameter_names`, `parameter_type_ids` and a `parameter_list` string can coexist only because the real parameter
+facts were never designed. Adding more fields to this shape is not migration; it is accumulating workarounds.
 
-* every declaration pays for a type spelling, even when thousands of declarations share one type;
-* every consumer parses the same spelling again (`parse_type_spelling` is spread across queries, checks, hover,
-  completion and inlay);
-* type equality is string equality, so two spellings of one structural type are not shared;
-* `DeclFact` is 160 bytes and `DeclDetail` is 264 bytes; the detail box and its strings are paid per fact;
-* `SmolStr`'s inline capacity is good for identifiers but wrong for `std::vector<...>` spellings.
+## 2. Invariants
 
-Measured shape before this design: 486,783 declarations over 1,761 files, `DeclFact` 424 bytes before the detail box
-and 160 bytes after it; `DeclDetail` is 264 bytes when present. The summary is the dominant memory consumer.
+These are non-negotiable. A change that violates one is rejected even if it makes a test pass.
 
-## 2. Goals and non-goals
+1. **The parser parses whole files/translation units, not source fragments.** A synthetic `void __hint(...)` parse is
+   forbidden outside parser tests. There is no `CppParser::parse` on a fact's type, parameter list, default argument
+   or constraint text in production code.
+2. **`ParserConfig` comes from the project.** A parse of a file uses the file's `LanguageConfig`, macros, symbols,
+   dialect, family and lexer settings. `ParserConfig::default()` in a production path is a bug; tests may use it only
+   for a self-contained source string.
+3. **Facts store identities, not syntax text.**
+   * types → `TypeId`;
+   * names → `NameId`;
+   * parameters → `ParamsId` (an arena) and `ParameterFact`;
+   * expressions/defaults/constraints/declarations → `SyntaxId` (or a typed `AstPtr` while live);
+   * source positions → `SourceRange`.
+4. **A `SyntaxId` is resolved against a tree generation.** It is `(kind, TextRange, generation)` and is only valid
+   for the file content it was made from. A cache entry whose content hash/generation differs is invalid; it is never
+   repaired by reparsing a fragment.
+5. **The type store is read-only during queries.** It is append-only while indexing. Query-time substitution creates
+   `ComputedType`, never `intern`.
+6. **Strings in the type/name stores are canonical spellings only.** A fact does not own a duplicate type spelling,
+   parameter text or default text.
+7. **No test-only compatibility API survives as production code.** If a field exists for an old cache, the codec
+   version is bumped and the old entry is discarded.
 
-Goals:
+## 3. The ID model
 
-1. One canonical, immutable type graph per index generation.
-2. A type is parsed **once**, when the file is read; queries use handles.
-3. Repeated types share storage; repeated names share storage.
-4. Type identity is structural (plus source spelling for display), not string comparison.
-5. `DeclFact` and `DeclDetail` become compact and cache-friendly.
-6. Summaries remain self-contained on disk; type handles are not persisted as process addresses or global IDs.
-7. The migration is incremental and each phase keeps the workspace green.
+```text
+NameId(u32)      interned spelling, 4 bytes
+TypeId(u32)      TypeStore node, 4 bytes
+ParamsId(u32)    parameter arena entry, 4 bytes
+DetailId(u32)    DeclDetail side-table entry, 4 bytes
+SyntaxId         CppSyntaxId: kind + TextRange, plus generation externally
+```
 
-Non-goals for the first pass:
+`NONE = u32::MAX` for every optional handle. IDs are process-local within one index generation and are rebased when a
+summary is imported. They are never persisted as global IDs.
 
-* alias resolution inside the type store (that remains an index query);
-* full C++ template instantiation (substitution remains a query over the store);
-* replacing expression storage (`requires`-clauses, default argument expressions) with a full expression IR;
-* changing the parser's `Type` grammar in the same commit.
+### 3.1 TypeId
 
-## 3. Core representation
-
-The new module is `crates/cpp_code_analysis/src/index/types/`.
+`TypeStore` keeps the compact graph already implemented:
 
 ```rust
-pub struct TypeId(u32);
-pub struct NameId(u32);
-
-pub struct TypeStore {
-    nodes: Vec<TypeNode>,
-    interned: HashMap<TypeKey, TypeId>,
-    names: NameInterner,
-}
-
-pub struct TypeNode {
-    pub kind: TypeKind,
-    /// The spelling the source used, when one exists.
-    pub spelling: Option<NameId>,
-}
-
-pub struct ArgsId(u32);
-
-pub enum TypeKind {
+TypeKind {
     Builtin(NameId),
     Named { name: NameId, arguments: ArgsId },
     TemplateParameter(NameId),
@@ -103,310 +141,402 @@ pub enum TypeKind {
     DecltypeAuto,
     Pointer(TypeId),
     Reference { to: TypeId, rvalue: bool },
-    Array { of: TypeId, extent: u64 },       // UNKNOWN_EXTENT is the `int[]` sentinel
+    Array { of: TypeId, extent: u64 },
     Function { returns: TypeId, parameters: ArgsId },
     Pack(TypeId),
     Qualified { of: TypeId, qualifiers: Qualifiers },
 }
 ```
 
-Design rules:
+`TypeKind` is 16 bytes; `TypeNode` is 16 bytes; argument lists live in an `ArgsId` arena. The store is immutable
+after the index drain. `ComputedType` (≤32 bytes, `SmolStr` names, `Arc` children) is the query-side materialization.
 
-* **`TypeId` is 4 bytes**, not an `Arc` pointer. A fact pays 8 bytes for two optional handles.
-* **`ArgsId` and an argument arena** for children: a `Box<[TypeId]>` is sixteen bytes before the enum tag, which
-  made `TypeKind` 32 bytes because of `Named` alone. The arena keeps the enum at **16 bytes**; the same argument
-  sequence is interned once and shared by every type that names it.
-* **Spelling lives in a parallel table**, not on `TypeNode`, for the same reason: `TypeNode` stays 16 bytes.
-* **`NameInterner` uses `SmolStr` and `rustc_hash::FxHashMap`**: most names fit inline, and the map is an internal
-  cache rather than a DoS-facing table.
-* **`NameInterner` owns the strings.** `TypeStore` hands out `NameId`; facts eventually store name IDs too.
-* **Append-only.** Nodes are never mutated. A file edit creates a new summary and a new generation; old handles
-  either die with the generation or are dropped with the index.
-* **Hash-consed.** Interning key is `(TypeKind, Option<NameId>)`; the same structure and spelling produce one ID.
-* **Spelling is part of identity.** `std::size_t` and `unsigned long long` may be structurally equivalent, but the
-  source spelling is what a hover must display. Alias resolution is a separate query, not a rewrite at intern time.
-* **No AST inside facts.** A `DeclFact` stores handles; `TypeRef` is the read API, borrowing the store.
+**Type construction must be from CST nodes, not from `parse_type_spelling`.** The parser's typed nodes
+(`CppDeclSpecifierSeq`, `CppDeclarator`, `CppTypeId`, `CppPointerType`, `CppArrayType`, `CppTrailingReturnType`) can be
+lowered directly into `TypeKind`. `parse_type_spelling` remains only at external boundaries: CLI input, tests, and a
+malformed cache migration that is immediately re-read.
 
-## 4. The read API
+### 3.2 SyntaxId
 
-Consumers should not pattern-match `TypeKind` and walk the store themselves.
+Use the existing `CppSyntaxId`/`CppSyntaxNodePtr` machinery:
 
 ```rust
-pub struct TypeRef<'a> {
-    store: &'a TypeStore,
-    id: TypeId,
-}
-
-impl TypeRef<'_> {
-    pub fn kind(&self) -> &TypeKind;
-    pub fn display(&self) -> String;
-    pub fn class_name(&self) -> Option<&str>;
-    pub fn arguments(&self) -> &[TypeId];
-    pub fn pointee(&self) -> Option<TypeRef<'_>>;
-    pub fn is_const(&self) -> bool;
-    pub fn substituted(&self, parameters: &[NameId], arguments: &[TypeId]) -> TypeRef<'_>;
+pub struct SyntaxId {
+    kind: CppKind,
+    range: TextRange,
+    generation: u64,
 }
 ```
 
-`TypeRef` keeps the store and handle together. A caller cannot accidentally use an ID from another store, and a
-function that needs to return a derived type does so through `TypeStore::intern_*`, not by allocating an AST.
+* `CppSyntaxId::from_node` gives `(kind, range)`.
+* `CppSyntaxId::to_node_from_root` resolves against the real tree.
+* A typed `AstPtr` is the live form: `CppParam`, `CppInitializer`, `CppRequiresClause`, `CppExpr`.
+* The cache stores only `SyntaxId` (kind + range); it never stores a red node or a `&CppSyntaxNode`.
+* Resolution API:
 
-`SemanticModel` will hold `&TypeStore` alongside its existing resolver and `TypeMemo`; the model remains the
-request-scoped owner of derived-answer caches. The store itself is owned by `ProjectIndex`, because it survives
-individual requests and must be shareable across reader threads.
+```rust
+pub trait SyntaxResolver {
+    fn resolve(&self, file: &Path, id: SyntaxId) -> Option<CppSyntaxNode>;
+    fn resolve_param(&self, file: &Path, id: SyntaxId) -> Option<CppParam>;
+    fn resolve_initializer(&self, file: &Path, id: SyntaxId) -> Option<CppInitializer>;
+    fn resolve_requires(&self, file: &Path, id: SyntaxId) -> Option<CppRequiresClause>;
+}
+```
 
-## 5. Fact storage
+If the tree is not available, the answer is `Unknown`/`None`. The query does **not** parse the stored fragment to
+manufacture a tree.
 
-### 5.1 Phase 2 shape
+### 3.3 NameId
+
+`NameInterner` is a store-local `Vec<SmolStr>` plus `FxHashMap<SmolStr, NameId>`. A fact's `name` and `scope` are
+`NameId`s. Displaying a name asks the store; a long name is one shared allocation in the name table, not one per
+fact.
+
+### 3.4 ParamsId and ParameterFact
+
+Parameters live in a side arena, not in `DeclFact`:
+
+```rust
+pub struct ParameterFact {
+    pub name: Option<NameId>,
+    pub type_of: TypeId,
+    pub declarator: SyntaxId,       // the Parameter node in the real CST
+    pub default_value: Option<SyntaxId>, // the Initializer expression, if any
+    pub pack: bool,                 // parameter pack / ellipsis
+    flags: ParamFlags,
+}
+```
+
+There is no `text`, no `type_of: String`, no `parameter_list: String`. A parameter's source spelling is read from
+its `SyntaxId` range when a signature is rendered; the type is the `TypeId`; the default is the `SyntaxId` of the
+initializer.
+
+`ParameterFact` is produced by the **summary builder** from `CppParamList`:
+
+```text
+CppParamList
+  └─ CppParam
+       ├─ CppDeclSpecifierSeq / CppDeclarator → TypeStore::lower_cpp_type → TypeId
+       ├─ CppNameToken                          → NameInterner → NameId
+       ├─ CppInitializer                        → CppSyntaxId   → SyntaxId
+       └─ CppSyntaxId of the Parameter node
+```
+
+`CppParam::get_type_text()` is not the source of a `TypeId`; it is a debugging helper. The lowering reads the typed
+nodes so pointer/reference/array/function shapes are structural, not re-parsed.
+
+## 4. Fact storage, v2
+
+### 4.1 DeclFact
 
 ```rust
 pub struct DeclFact {
     pub name: NameId,
-    pub scope: Option<NameId>,
+    pub scope: NameId,             // NONE for file scope
     pub kind: DeclKind,
-    pub flags: FactFlags,
-    pub type_of: Option<TypeId>,
-    pub returns: Option<TypeId>,
-    pub range: SourceRange,
+    pub flags: FactFlags,          // local, definition, exported, enumerator, split-by-directive, clean
+    pub type_of: TypeId,           // variables and aliases; NONE otherwise
+    pub returns: TypeId,           // functions; NONE otherwise
+    pub parameters: ParamsId,      // NONE when there is no parameter list
+    pub detail: DetailId,          // NONE when there are no rare fields
+    pub declaration: SyntaxId,     // the declaration/declarator node
     pub name_range: SourceRange,
-    pub detail: Option<DetailId>,
 }
 ```
 
-`FactFlags` packs:
+No `String`, no `SmolStr`, no `Option<Arc<str>>`, no `Option<Box<DeclDetail>>`.
 
-```text
-enumerator        local             exported          definition
-split_by_a_directive                clean             guard
-access
-```
+`FactFlags` is a `u16`/`u32` bit set. `range` is derivable from `declaration` but `name_range` is kept because it is
+the hot key for navigation and rename.
 
-`DeclKind` and `Access` are `#[repr(u8)]`; booleans do not each occupy a byte after alignment.
+### 4.2 DeclDetail side table
 
-Target: 48–56 bytes for the common fact, down from 160.
-
-### 5.2 Detail as a side table
-
-`Option<Box<DeclDetail>>` is eight bytes **plus one allocation per fact with detail**, and puts the detail far from
-the fact. `FileSummary` gets a parallel detail store:
+`DeclDetail` is no longer boxed per fact; it is a row in a side table:
 
 ```rust
-pub struct FileSummary {
-    pub facts: Vec<DeclFact>,
-    pub details: Vec<Option<Box<DeclDetail>>>,
-    // ...
-}
-```
-
-A fact holds a `DetailId` (or no detail). Ordinary variables, enumerators and fields pay four bytes, not a pointer
-and not a 264-byte record. Detail records stay contiguous for the declarations that need them.
-
-### 5.3 Structured parameter lists
-
-`DeclDetail.parameter_list` is a string today because the declaration is often in another file and the consumer
-needs names and types. Store the structure instead:
-
-```rust
-pub struct Parameter {
-    pub name: Option<NameId>,
-    pub type_id: TypeId,
-    pub default: Option<ExpressionId>,
-}
-
 pub struct DeclDetail {
-    pub parameters: Box<[Parameter]>,
-    pub parameter_types: Box<[TypeId]>,
-    pub bases: Box<[BaseSpec]>,
+    pub in_namespace: Option<NameId>,
+    pub returns_in_the_class: Option<TypeId>,
+    pub bases: Box<[TypeId]>,
+    pub template_parameters: Box<[TemplateParameterFact]>,
+    pub constraints: Box<[SyntaxId]>,
+    pub requires_clause: Option<SyntaxId>,
     pub pattern: Option<TypeId>,
-    pub requires_clause: Option<ExpressionId>,
-    // ...
+    pub reflection: Option<ReflectionFact>,
+}
+
+pub struct TemplateParameterFact {
+    pub name: NameId,
+    pub default: Option<SyntaxId>,  // an expression, not a string
 }
 ```
 
-Rendering a signature becomes a walk over `Parameter` and `TypeRef::display`. A `parameter_list` spelling can be
-kept only as a display fallback for a construct whose structure is incomplete; it is no longer the primary storage.
+`DetailId` is an index into `Vec<Option<Box<DeclDetail>>>` or a flat arena. A fact without any detail pays four
+bytes, not eight for a box and not a heap allocation.
 
-## 6. Serialization
+### 4.3 Parameter arena
 
-`TypeId` is a process-local handle and must never be written to disk directly. Each `FileSummary` carries a local
-type table:
+`ParamsId` indexes a `ParamsStore`:
 
 ```rust
-pub struct FileSummary {
-    pub types: TypeTable,       // local IDs -> encoded nodes
-    pub facts: Vec<DeclFact>,   // local TypeId values
-    // ...
+pub struct ParamsStore {
+    entries: Vec<Box<[ParameterFact]>>,
+    ids: FxHashMap<Box<[ParameterFact]>, ParamsId>,
 }
 ```
 
-Write path:
+Parameters are compared structurally; a declaration with the same parameter list in two files shares one entry.
+The arena is built only during indexing. Queries get `&[ParameterFact]`.
 
-1. syntax -> `Type` -> `TypeStore` (in memory);
-2. build a compact `TypeTable` for the summary and assign local IDs;
-3. write facts with local `TypeId` values;
-4. write the table before the facts.
-
-Read path:
-
-1. decode `TypeTable`;
-2. import each node into the global `TypeStore` (deduplicating);
-3. rewrite the summary's facts to global IDs;
-4. insert the summary.
-
-This gives self-contained cache entries and cross-file deduplication after load. It also means type IDs never have
-to be stable across process restarts, which is the property a global interner cannot honestly offer. Bump
-`FORMAT_VERSION` and `CODEC_VERSION`; old entries are unreachable rather than decoded into a different type model.
-
-## 7. Migration phases
-
-### Phase 1 — type store only (no fact changes)
-
-* implement `TypeId`, `TypeKind`, `TypeNode`, `TypeStore`, `NameInterner`, `TypeRef`;
-* conversion from `sema::types::Type`;
-* `display`, `class_name`, `arguments`, `pointee`, `is_const`;
-* tests for interning, spelling preservation, structural equality and ID stability;
-* no `DeclFact` edits and no query migrations.
-
-### Phase 2 — additive facts
-
-* add `type_of_id` / `returns_id` beside the existing fields;
-* add `FileSummary.types` and the codec table;
-* populate both representations;
-* add `MemoryReport` counters: type nodes, intern hits, bytes saved, facts with types;
-* keep every existing consumer working from the old fields.
-
-### Phase 3 — migrate hot consumers
-
-In order:
-
-1. `type_of` / `type_at`;
-2. `members_of` / `class_name` / argument substitution;
-3. alias resolution;
-4. completion;
-5. hover and inlay;
-6. diagnostics and checks.
-
-Each step deletes one class of `parse_type_spelling` calls. The type store becomes the only input; string parsing
-remains only at external boundaries (CLI spellings, tests, malformed cache migration).
-
-### Phase 4 — remove the old storage
-
-* `DeclFact.type_of` / `returns` become `Option<TypeId>`;
-* `DeclDetail.parameter_list` becomes structured `Parameter` values;
-* pack flags, add the detail side table;
-* update the codec and bump versions;
-* remove the compatibility accessors;
-* run the memory probe and the full test suite.
-
-## 8. Risks and decisions
-
-* **Alias identity.** The store interns the spelling and the structure; it does not resolve aliases. `using Int =
-  int;` creates an alias declaration, and a consumer that needs the target asks the index. This keeps the type store
-  a pure cache and avoids cycles during indexing.
-* **Generation lifetime.** The store is append-only per index generation. A file edit drops the summaries that
-  depended on it and creates new nodes; facts from dropped summaries must not keep old IDs alive. The index
-  generation is the boundary, not a reference count per node.
-* **Thread safety.** `TypeStore` is immutable after a drain / behind the same lock as the index. `TypeId` is a
-  plain integer and can cross reader threads; `TypeRef` borrows the store and cannot outlive a request.
-* **Name interning.** Names are far more repetitive than types (`_Tp`, `size`, `std`). They use the same
-  append-only interner, but IDs are not persisted globally; the summary name table is local.
-* **Cache duplication.** A long type is written once per summary's type table, not once per fact. Cross-file
-  duplication is resolved when the summary is imported.
-* **No big-bang.** The old string fields remain until every consumer has an ID path. The codec version is the
-  switch that prevents a half-migrated cache from being read.
-
-## 9. First implementation slice
-
-Phase 1 lands only `index::types`:
+### 4.4 What is deliberately absent
 
 ```text
-TypeId / NameId
-TypeKind / TypeNode
-TypeStore / NameInterner / TypeKey
-TypeRef
-Type -> TypeStore conversion
-display / class_name / arguments / pointee / is_const
-unit tests
+type_of: String / SmolStr / Arc<str>     absent
+returns: String / SmolStr / Arc<str>     absent
+parameter_list: String                   absent
+parameters: Vec<String>                  absent
+parameter_defaults: Vec<String>          absent
+parameter_names: Vec<Option<SmolStr>>    absent
+text: String                             absent
 ```
 
-`DeclFact`, `DeclDetail`, the codec and every query remain untouched in that slice. The next slice starts by
-measuring interning on a real standard-library closure before adding a single field to a fact.
+Source text remains only in the VFS/cooked rendering and in the parser's tree. A fact that needs a spelling asks the
+`NameId`/`TypeStore` or resolves a `SyntaxId`; there is nothing to reparse.
 
-## 10. Storage and computation are two different jobs
+## 5. Syntax-derived features
 
-The two layers are deliberate, and they are not two semantic models:
+### 5.1 Parameters and signatures
+
+The signature popup is built from the declaration's `ParamsId`:
+
+* parameter names → `NameId`;
+* parameter types → `TypeId` (render with `ComputedType`);
+* default arguments → `SyntaxId` resolved to `CppInitializer` (or omitted if the file is unavailable);
+* parameter spans → the `SyntaxId` ranges in the real source; the label is composed from source slices at those
+  ranges, not from a stored `parameter_list` and not from a synthetic tree.
+
+The old string functions are deleted:
 
 ```text
-index::types::TypeKind / TypeId      storage: 16-byte nodes, append-only, writer-only
-index::types::ComputedType            computation: <=32 bytes, owned by a request/model
-sema::types::Type                     parser bridge: the syntax-facing construction format
+parameter_names_from_text
+parameters_in_a_written_list
+tidy_list_text
 ```
 
-`TypeId` is assigned only while indexing. A query must never call `intern*`: the store is read-only for readers, which
-is what keeps hover, completion and inlay on different threads from serializing on a write lock.
+Callers move as follows:
 
-A query materializes what it needs:
+| caller | new source |
+| --- | --- |
+| `signature` | `CppParamList` nodes / `ParameterFact` |
+| `overload::parameters_in` | `&[ParameterFact]` |
+| `argument_count` | parameter facts + `pack` flag |
+| `missing_include` | parameter `TypeId`s |
+| `inlay` / `completion` | `ParameterFact.name` |
+| `member_facts` | `ParameterFact` |
 
-```rust
-let computed: ComputedType = index.types().materialize(fact.type_of_id())?;
+### 5.2 Constant evaluation
+
+`constant.rs` must not parse a constant expression from a string:
+
+```text
+old:  written: &str → CppParser::parse(written, default) → tokens → evaluator
+new:  CppExpr / SyntaxId → resolve → CppExpr nodes / real token stream → evaluator
 ```
 
-`ComputedType`:
+The evaluator accepts a typed expression (`CppExpr`) or a `CppSyntaxNode` from the CST. It never manufactures a
+translation unit. Default arguments use the same path: `ParameterFact.default_value` is a `SyntaxId`, resolved to
+`CppInitializer` and evaluated from the tree.
 
-* is at most 32 bytes (`size_of` is asserted);
-* copies names from the store as `SmolStr` — short names inline, long names share the store's `Arc<str>`;
-* shares children through `Arc`, so substitution and member walks are pointer copies;
-* owns no borrow of the index and writes nothing;
-* is cached by the request's `SemanticModel`, not by the global index.
+### 5.3 Constraints and requires-clauses
 
-`Named`, `Function` and `Qualified` are boxed inside `ComputedType` so the enum stays in the budget. `sema::types::Type`
-is the parser bridge; Phase 3 makes `ComputedType` the query-facing type and reduces `sema::types::Type` to
-construction/conversion (or removes it).
+`constraint.rs`/`requires` evaluation is a CST/AST walk:
 
-## 11. Progress
+```text
+old:  condition: &str → top_level_split/contains('<') → string trait parser
+new:  CppRequiresClause / CppConstraint expression → typed AST walk → trait evaluation
+```
 
-**Phase 1 — done.** `index::types` has the store, handles, interning, spelling-preserving `TypeRef` and tests.
-No consumer changed.
+`DeclDetail.constraints` and `requires_clause` hold `SyntaxId`s. The trait evaluator matches `CppExpr` variants
+(`!`, `&&`, `||`, `CppCallExpr`, `CppBinaryExpr`, type arguments) rather than splitting text.
 
-**Phase 2a — done.** `ProjectIndex` owns a `TypeStore`; `DeclFact` carries `type_of_id` / `returns_id`
-(with `TypeId::NONE` as the transition sentinel), and `ProjectIndex::insert_at` interns every non-empty spelling once.
-`TypeKind` and `TypeNode` are 16 bytes.
+### 5.4 No `parse_type_spelling` in facts or checks
 
-**Phase 2b — done.** `FileSummary` carries a local `TypeTable`; `summary_codec` writes and reads it with
-`CODEC_VERSION` 43. Fact IDs are written; when a fact has a handle its per-fact spelling is omitted and the decoder
-restores it from the table. `ProjectIndex::insert_at` imports the table and rewrites the IDs to store handles. The
-round trip is covered by
-`a_cached_summary_remaps_its_type_ids_on_insert`. `TypeStore::materialize` builds `ComputedType` without mutation;
-`ComputedType` is asserted to be <= 32 bytes. The memory report has `types`, `type_names`, `type_argument_lists` and
-`type_store_bytes`.
+Type lowering from CST:
 
-**Phase 3 — started.**
+```text
+CppDeclSpecifierSeq + CppDeclarator
+    → TypeStore::lower_cpp_type
+    → TypeId
+```
 
-* `ProjectIndex::computed_type_of` is the first read-side bridge from a fact handle to `ComputedType`; the
-  namespace-alias member query uses it before the transition string.
-* `SemanticModel` owns a request-scoped `computed` cache, keyed by `TypeId`; `materialize` is called at most once per
-  handle per request, and the cache is dropped with the model.
-* `ComputedType` is asserted to be <= 32 bytes and materialization is asserted not to change `TypeStore::len()`.
-* `the_type_of_a_fact` centralizes the fact-to-parser bridge: an indexed fact converts its handle, a binding-built fact
-  falls back to the spelling parser. The member `element_type` and two type-inference paths use it.
-* `DeclDetail`'s `bases`, `parameters`, `constraints` and `parameter_defaults` are `Vec<SmolStr>`; the substitution
-  APIs (`substituted_spelling`, `TypeSubstitutions`, deduction) are generic over `AsRef<str>`, so the storage type
-  reaches them without a heap `String` copy.
-* `DeclFact.type_of` / `returns` are now `Option<Arc<str>>` rather than `Option<SmolStr>`: the fact is sixteen
-  bytes smaller and a clone shares the string instead of copying it. `serde`'s `rc` feature keeps the existing JSON
-  shape. A size test pins the transition fact under 176 bytes.
-* `DeclDetail` now carries `parameter_type_ids`: `insert_at` parses the parameter list once, interns each type and
-  includes those handles in the summary's `TypeTable`; the codec writes and reads them, and insertion remaps them.
-  The string `parameter_list` remains for display and as the transition fallback. Template-argument hints now materialize
-  `parameter_type_ids` from the store instead of parsing the list.
+`parse_type_spelling` is allowed only for:
 
-Still to do:
+* CLI/tool input;
+* test fixtures written as strings;
+* an external API that explicitly accepts a spelling.
 
-* migrate the bulk of `class_name` / `members_of` / `type_at` to `ComputedType` and delete their
-  `parse_type_spelling` calls;
-* remove the fact strings and shrink `DeclFact` to the target shape;
-* add the summary type-table size to `summary_bytes` and its display;
-* remove `sema::types::Type` as a public query type.
+It is not called from `DeclFact`, `DeclDetail`, `constant`, `constraint`, `signature`, `inlay`, `completion`,
+`overload`, or any diagnostic.
 
-The two ID fields add eight bytes to a fact until Phase 4 removes the strings; that is a deliberate temporary cost,
-not the target shape.
+## 6. Serialization and generations
+
+A summary record contains local tables:
+
+```text
+NameTable      NameId -> spelling
+TypeTable      local TypeId -> EncodedType
+ParamsTable    local ParamsId -> [ParameterFact with local TypeId/SyntaxId]
+DetailTable    local DetailId -> DeclDetail with local handles
+SyntaxTable    local SyntaxId -> kind + range
+```
+
+Facts reference local IDs, never process-global IDs. On decode:
+
+1. verify codec version;
+2. verify every `SyntaxId`'s file content hash/generation;
+3. import names/types/params/details into the destination stores;
+4. rebase all local IDs;
+5. reject the summary if a `SyntaxId` cannot be validated (do not parse a fragment to repair it).
+
+`CODEC_VERSION` is bumped for every schema change. There is no compatibility branch that reconstructs a missing
+string.
+
+## 7. Workarounds to delete, not port
+
+Delete these functions and their tests that assert string behavior:
+
+```text
+sema::call_syntax::parameter_names_from_text
+sema::call_syntax::parameters_in_a_written_list
+sema::call_syntax::tidy_list_text
+sema::constant::tokens_of
+constraint.rs' top_level_split and text-level trait parser
+```
+
+Delete these fields/APIs:
+
+```text
+DeclFact::type_of (string)
+DeclFact::returns (string)
+DeclDetail::parameter_list
+DeclDetail::parameter_names
+DeclDetail::parameter_type_ids (replaced by ParameterFact)
+DeclDetail::parameters / parameter_defaults as strings
+DeclDetail::bases as strings
+```
+
+Delete these call patterns:
+
+```text
+CppParser::parse(&format!("void __hint…"), ParserConfig::default())
+CppParser::parse(parameter_list, ParserConfig::default())
+CppParser::parse(written, ParserConfig::default())   // constant/constraint
+parse_type_spelling(fact.type_of)
+```
+
+A CI guard should fail if `CppParser::parse` appears in `cpp_code_analysis/src` outside:
+
+* `FileView::parse` / the session's whole-file parser;
+* `cpp_parser` tests;
+* an explicit external-input boundary with a comment naming it.
+
+## 8. Migration plan
+
+Intermediate commits may be red. This is a branch rewrite, not a sequence of production hot patches. Each *merge
+point* must be green:
+
+### Phase 0 — foundations
+
+* add `SyntaxId`/resolver and generation tracking around `CppSyntaxId`;
+* add `ParamsStore`, `ParameterFact`, `DetailStore` skeletons;
+* add codec v-next with local tables;
+* add tests that resolve typed CST nodes.
+
+### Phase 1 — parameter facts
+
+* build `ParameterFact` in the summary builder from `CppParamList`;
+* store parameter `TypeId`s built from CST;
+* migrate signature, inlay, completion, argument-count, overload, missing-include;
+* delete the three call_syntax functions;
+* merge point: full tests green, no synthetic parameter parse.
+
+### Phase 2 — type identities
+
+* lower types from CST into `TypeStore` at fact-build time;
+* remove `type_of`/`returns` strings;
+* migrate all readers to `TypeId` / `ComputedType` / `type_spelling_of` from the store only;
+* merge point: no `parse_type_spelling` in production fact paths.
+
+### Phase 3 — expressions and constraints
+
+* store default initializers and requires-clauses as `SyntaxId`;
+* rewrite constant evaluator over `CppExpr`/real CST tokens;
+* rewrite constraint evaluator over the typed AST;
+* delete text splitters;
+* merge point: no fragment parse in constant/constraint.
+
+### Phase 4 — fact layout
+
+* move `DeclDetail` to a side table (`DetailId`);
+* move parameters to `ParamsId`;
+* pack flags, shrink `DeclFact` to the target schema;
+* update codec and memory report;
+* merge point: size/benchmark gates.
+
+### Phase 5 — remove the old model
+
+* delete `sema::types::Type` as a public query type (keep only parser lowering if needed);
+* delete remaining compatibility accessors;
+* delete `parse_type_spelling` from analysis except external boundaries;
+* run the repository-wide no-reparse guard.
+
+**It is accepted that intermediate commits do not pass all tests.** Compile errors and test failures are expected
+while a caller migration is in flight. The branch is merged only at a phase boundary, with the full suite and clippy
+green.
+
+## 9. Tests and measurements
+
+Required regression tests:
+
+1. **Configuration parity**: the same declaration with a CUDA/Unreal/C++23 config produces parameter/type facts from
+   the real tree; no default-config synthetic parse exists.
+2. **Complex default**: `void f(std::map<int, int> m = {{1, 2}});` stores a `SyntaxId`; resolving it yields a
+   `CppInitializer` whose expression can be evaluated.
+3. **Constraint**: `requires requires(T t) { t.size(); }` stores a `SyntaxId` and evaluates through typed AST nodes.
+4. **Signature spans**: a parameter list with comments/CRLF/multibyte text produces spans that slice the real source
+   text correctly.
+5. **Cache**: `SyntaxId` generation/content-hash mismatch invalidates the summary; no fragment parse occurs.
+6. **Memory**: `DeclFact` size, `ParameterFact` arena bytes, no per-fact type strings, type dedup.
+7. **No-reparse guard**: source grep fails on forbidden `CppParser::parse` call sites.
+
+## 10. Open decisions to settle before Phase 1
+
+1. **`SyntaxId` representation**: keep `(CppKind, TextRange)` plus an external generation, or add a compact
+   `SyntaxId { file: SyntaxFileId, start: u32, len: u32, kind: u16 }` to fit in 12/16 bytes. The latter is preferable
+   for `ParameterFact` and default expressions.
+2. **`AstPtr`**: a typed `rowan` pointer is cheap live but not serializable; confirm that persisted data uses
+   `SyntaxId` and live query caches use `AstPtr`.
+3. **Template parameter defaults**: `SyntaxId` of the default expression plus a `TypeId` for its lowered type, or
+   `SyntaxId` only until evaluation.
+4. **Constraint evaluation**: a typed constraint AST or direct `CppRequiresClause` walking; do not introduce a
+   second grammar.
+5. **`SyntaxFileId`**: one per VFS file/generation; a `SyntaxId` must be resolvable without a path string in the hot
+   path.
+
+## 11. Current state (superseded pieces)
+
+The type store in `index/types/` is a valid foundation:
+
+* `TypeKind`/`TypeNode` 16 bytes, `ArgsId` arena;
+* `TypeTable` and local-ID import/export;
+* `ComputedType` ≤32 bytes and request-scoped cache;
+* `TypeId`/`TypeRef` read APIs.
+
+The following pieces are **not** the target and will be removed:
+
+* `DeclFact.type_of` / `returns` as strings;
+* `DeclDetail.parameter_list`, `parameter_names`, `parameter_type_ids`;
+* `sema::types::Type` as a public query type;
+* all synthetic parameter/constant/constraint parsing.
+
+No new code may build on those fields or functions. The next commit starts Phase 0/1 from the model above.
