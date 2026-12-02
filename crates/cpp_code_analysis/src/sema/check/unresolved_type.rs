@@ -123,7 +123,7 @@ impl Check for UnresolvedType {
             if fact.local || matches!(fact.kind, DeclKind::MacroLike | DeclKind::Other) {
                 continue;
             }
-            for spelling in types_this_declaration_uses(fact) {
+            for spelling in types_this_declaration_uses(context.index(), context.path, fact) {
                 // **The declarator is not a type.** A parameter list is a string of *declarations* — `(std::vector<T>
                 // vec)` — and its last word at depth zero is the name being declared, which the rule must not ask about
                 // (`vec` is not a type, and `definitions` cannot say so in a way that reads as an answer).
