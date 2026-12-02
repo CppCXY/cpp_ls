@@ -16,6 +16,8 @@ use cpp_parser::CppTokenKind;
 use smol_str::SmolStr;
 
 use super::types::TypeId;
+use rustc_hash::FxHashMap;
+use std::mem::size_of;
 
 /// **One parameter, as the CST declares it.** The declaration/default are `SyntaxId`s, not text; a default value can
 /// be any expression (`std::map<int, int>{…}`, a lambda call, `sizeof(T) * 2`).
@@ -35,6 +37,81 @@ pub struct ParameterFact {
 /// **Read every parameter from a real `CppParamList`.** This is the only reader a fact builder calls.
 pub fn parameter_facts_of(list: &CppParamList) -> Vec<ParameterFact> {
     list.get_params().map(fact_of).collect()
+}
+
+/// A handle to one parameter list in a [`ParamsStore`]; `u32::MAX` is `NONE`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ParamsId(u32);
+
+impl ParamsId {
+    pub const NONE: ParamsId = ParamsId(u32::MAX);
+
+    pub fn index(self) -> usize {
+        self.0 as usize
+    }
+
+    pub fn raw(self) -> u32 {
+        self.0
+    }
+
+    pub fn from_raw(raw: u32) -> ParamsId {
+        ParamsId(raw)
+    }
+
+    pub fn is_none(self) -> bool {
+        self == ParamsId::NONE
+    }
+}
+
+/// **Parameter lists, hash-consed.** A declaration points at one entry; two declarations with the same parameter list
+/// share it. Nothing here parses: the entries are built from CST facts and are immutable after indexing.
+#[derive(Debug, Default)]
+pub struct ParamsStore {
+    entries: Vec<Box<[ParameterFact]>>,
+    ids: FxHashMap<Box<[ParameterFact]>, ParamsId>,
+}
+
+impl ParamsStore {
+    pub fn new() -> ParamsStore {
+        ParamsStore::default()
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn intern(&mut self, facts: Vec<ParameterFact>) -> ParamsId {
+        if facts.is_empty() {
+            return ParamsId::NONE;
+        }
+        let facts: Box<[ParameterFact]> = facts.into_boxed_slice();
+        if let Some(id) = self.ids.get(&facts) {
+            return *id;
+        }
+        let id = ParamsId(self.entries.len() as u32);
+        self.entries.push(facts.clone());
+        self.ids.insert(facts, id);
+        id
+    }
+
+    pub fn parameters(&self, id: ParamsId) -> &[ParameterFact] {
+        self.entries.get(id.index()).map_or(&[], |facts| facts)
+    }
+
+    /// Lower-bound heap accounting, in the same style as the type store.
+    pub fn accounting(&self) -> usize {
+        self.entries.len() * size_of::<Box<[ParameterFact]>>()
+            + self
+                .entries
+                .iter()
+                .map(|facts| facts.len() * size_of::<ParameterFact>())
+                .sum::<usize>()
+            + self.ids.len() * size_of::<(Box<[ParameterFact]>, ParamsId)>()
+    }
 }
 
 fn fact_of(parameter: CppParam) -> ParameterFact {
@@ -93,6 +170,19 @@ mod tests {
             TypeId::NONE,
             "until the type lowering lands"
         );
+    }
+
+    #[test]
+    fn equal_parameter_lists_share_one_entry() {
+        let facts = parameters("void f(int a, double b);\n");
+        let mut store = ParamsStore::new();
+        let first = store.intern(facts.clone());
+        let second = store.intern(facts);
+        assert_eq!(first, second);
+        assert_eq!(store.len(), 1);
+        assert_eq!(store.parameters(first).len(), 2);
+        assert!(store.accounting() > 0);
+        assert_eq!(store.intern(Vec::new()), ParamsId::NONE);
     }
 
     #[test]
