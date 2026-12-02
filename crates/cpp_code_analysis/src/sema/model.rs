@@ -183,7 +183,10 @@ impl<'a> SemanticModel<'a> {
     }
 
     fn members_of_uncached(&self, class: &str) -> Known<MemberList> {
-        let listed = project::members_of_with(
+        // **The computation layer reads the uncached answer.** The index's member-list cache is a project-wide
+        // memo; this model is the request. Two caches for one question is how a stale substitution outlives the
+        // request that made it, so `members` above is the only memo on this path.
+        let listed = project::members_of_inner(
             &self.shapes,
             self.index,
             self.scopes,

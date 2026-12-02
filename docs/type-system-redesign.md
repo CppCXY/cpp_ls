@@ -601,7 +601,10 @@ Creating a second, local `TypeStore` for a substituted member is forbidden: its
 `computed: RefCell<BTreeMap<TypeId, ComputedType>>` and the member-list cache; a
 substitution cache belongs there too, because the model is discarded after one
 file's request. The index must not cache substituted member lists or
-substitution results.
+substitution results. `SemanticModel::members_of` now calls
+`project::members_of_inner` directly, so the model's `members` memo is the only
+cache on that path; the index's project-wide `member_lists` remains for callers
+that ask the index itself.
 
 A template substitution is a property of **one member in one instantiation**,
 not of the class list: base walks merge members with different substitutions
