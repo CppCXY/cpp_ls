@@ -64,7 +64,9 @@ use std::path::{Path, PathBuf};
 use cpp_parser::{CppSyntaxKind, CppSyntaxNode, SourceRange};
 
 use crate::index::project::{Callee, callee_of_a_call};
-use crate::sema::call_syntax::{arguments_of, parameter_list_of, parameter_names_from_text};
+use crate::sema::call_syntax::{
+    arguments_of, parameter_list_of, parameter_names_from_text, parameter_names_of_fact,
+};
 use crate::sema::scopes::parameters_of;
 use crate::{FileView, Known, ProjectIndex};
 use cpp_parser::CppAstNode;
@@ -590,10 +592,7 @@ fn callable_object_parameter_names(
         if member.fact.name != "operator()" {
             continue;
         }
-        let Some(text) = member.fact.parameter_list() else {
-            continue;
-        };
-        let Some(names) = parameter_names_from_text(text) else {
+        let Some(names) = parameter_names_of_fact(&member.fact) else {
             continue;
         };
         if names.len() != passed {
@@ -704,10 +703,7 @@ fn constructor_parameter_names(
         if scope.rsplit("::").next().map(str::trim) != Some(name) {
             continue;
         }
-        let Some(list) = fact.parameter_list() else {
-            continue;
-        };
-        let Some(names) = parameter_names_from_text(list) else {
+        let Some(names) = parameter_names_of_fact(fact) else {
             continue;
         };
         if names.len() < passed {

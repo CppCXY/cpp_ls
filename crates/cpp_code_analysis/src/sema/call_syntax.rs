@@ -53,6 +53,21 @@ pub(crate) fn parameter_names_from_text(parameter_list: &str) -> Option<Vec<Opti
     (!names.is_empty()).then_some(names)
 }
 
+/// **The names of a declaration's parameters, from the CST-derived facts.** The text reader is a fallback only for
+/// a fact that was not built through the current summary path.
+pub(crate) fn parameter_names_of_fact(fact: &crate::DeclFact) -> Option<Vec<Option<String>>> {
+    let facts = fact.parameter_facts();
+    if !facts.is_empty() {
+        return Some(
+            facts
+                .iter()
+                .map(|fact| fact.name.as_ref().map(ToString::to_string))
+                .collect(),
+        );
+    }
+    fact.parameter_list().and_then(parameter_names_from_text)
+}
+
 /// **The parameters of a written list, with their spans in that list** — the tree's answer to a question a
 /// fallback signature has only text for.
 ///
@@ -98,6 +113,11 @@ pub(crate) fn parameters_in_a_written_list(
         .collect();
 
     Some(parameters)
+}
+
+/// **The parameter list node a declarator owns.** The fact builder calls this; no synthetic text parse.
+pub(crate) fn parameter_list_node(declarator: &CppSyntaxNode) -> Option<CppParamList> {
+    the_param_list_rising(declarator)
 }
 
 /// The declaration's **own** parameter list: the one belonging to the declarator the named at `offset` is a name

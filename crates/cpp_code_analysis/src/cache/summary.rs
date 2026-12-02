@@ -32,6 +32,7 @@ use crate::Token;
 use crate::cache;
 use crate::condition;
 use crate::index;
+use crate::index::params::ParameterFact;
 use crate::index::types::{TypeId, TypeTable};
 use crate::macros;
 use crate::paths;
@@ -414,6 +415,9 @@ pub struct DeclDetail {
     /// **The parameter types in the index's interned store**, position for position. Empty until the summary is
     /// inserted or for an old record; [`DeclDetail::parameter_list`] remains the display/fallback source.
     pub parameter_type_ids: Box<[TypeId]>,
+    /// **Parameters as CST facts**, not text. This is the storage signature/inlay/argument-count readers move to;
+    /// `parameter_list` is display fallback only.
+    pub parameter_facts: Box<[ParameterFact]>,
 }
 
 impl DeclDetail {
@@ -441,6 +445,7 @@ impl DeclDetail {
             && self.pattern.is_none()
             && self.parameter_list.is_none()
             && self.parameter_type_ids.is_empty()
+            && self.parameter_facts.is_empty()
     }
 }
 
@@ -464,6 +469,7 @@ impl DeclDetail {
             + strings_bytes(&self.constraints)
             + strings_bytes(&self.parameter_defaults)
             + self.parameter_type_ids.len() * size_of::<TypeId>()
+            + self.parameter_facts.len() * size_of::<ParameterFact>()
             + self.reflection.as_ref().map_or(0, |reflection| {
                 on_the_heap(&reflection.macro_name)
                     + reflection.specifiers.len() * size_of::<SmolStr>()
@@ -577,6 +583,11 @@ impl DeclFact {
     pub fn parameter_type_ids(&self) -> &[TypeId] {
         self.detail()
             .map_or(&[], |detail| &detail.parameter_type_ids)
+    }
+
+    /// **Parameters as the CST declared them.** Empty for a fact built before this field existed.
+    pub fn parameter_facts(&self) -> &[ParameterFact] {
+        self.detail().map_or(&[], |detail| &detail.parameter_facts)
     }
 
     pub fn parameter_list(&self) -> Option<&str> {

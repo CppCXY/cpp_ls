@@ -1123,6 +1123,68 @@ fn get_type_table(reader: &mut Reader<'_>) -> Result<TypeTable, DecodeError> {
     Ok(TypeTable { entries })
 }
 
+fn put_parameter_facts(out: &mut Vec<u8>, facts: &[crate::index::params::ParameterFact]) {
+    put_u32(out, facts.len() as u32);
+    for fact in facts {
+        put_opt_str(out, fact.name.as_deref());
+        let (kind, start, end) = fact.declaration.to_raw_parts();
+        put_u32(out, u32::from(kind));
+        put_u32(out, start);
+        put_u32(out, end);
+        match fact.default_value {
+            Some(default) => {
+                let (kind, start, end) = default.to_raw_parts();
+                put_u8(out, 1);
+                put_u32(out, u32::from(kind));
+                put_u32(out, start);
+                put_u32(out, end);
+            }
+            None => put_u8(out, 0),
+        }
+        put_u8(out, u8::from(fact.pack));
+        put_u32(out, fact.type_of.raw());
+    }
+}
+
+fn get_parameter_facts(
+    reader: &mut Reader<'_>,
+) -> Result<Vec<crate::index::params::ParameterFact>, DecodeError> {
+    let count = reader.count()?;
+    let mut facts = Vec::with_capacity(count.min(64 * 1024));
+    for _ in 0..count {
+        let name = reader.optional_string()?.map(SmolStr::from);
+        let kind = u16::try_from(reader.u32()?).map_err(|_| DecodeError::BadDiscriminant)?;
+        let start = reader.u32()?;
+        let end = reader.u32()?;
+        let declaration = cpp_parser::CppSyntaxId::from_raw_parts(kind, start, end)
+            .ok_or(DecodeError::BadDiscriminant)?;
+        let default_value = match reader.u8()? {
+            0 => None,
+            1 => {
+                let kind =
+                    u16::try_from(reader.u32()?).map_err(|_| DecodeError::BadDiscriminant)?;
+                let start = reader.u32()?;
+                let end = reader.u32()?;
+                Some(
+                    cpp_parser::CppSyntaxId::from_raw_parts(kind, start, end)
+                        .ok_or(DecodeError::BadDiscriminant)?,
+                )
+            }
+            _ => return Err(DecodeError::BadDiscriminant),
+        };
+        let pack = reader.u8()? != 0;
+        let type_of = TypeId::from_raw(reader.u32()?);
+        facts.push(crate::index::params::ParameterFact {
+            name,
+            declaration,
+            default_value,
+            pack,
+            type_of,
+        });
+    }
+    Ok(facts)
+}
+
 fn put_opt_str(out: &mut Vec<u8>, value: Option<&str>) {
     match value {
         Some(text) => {
@@ -1435,6 +1497,7 @@ mod tests {
                         parameter_list: Some("(int, int)".into()),
                         parameter_type_ids: vec![TypeId::from_raw(0), TypeId::from_raw(1)]
                             .into_boxed_slice(),
+                        parameter_facts: Box::default(),
                         // The `Some` branch, which is the one only a **local** ever has — see
                         // [`DeclFact::in_namespace`]. The two facts below cover `None`.
                         in_namespace: Some("std::ranges".into()),
@@ -1783,6 +1846,7 @@ fn put_declaration(out: &mut Vec<u8>, fact: &DeclFact, skip_stored_spellings: bo
     for type_id in fact.parameter_type_ids() {
         put_u32(out, type_id.raw());
     }
+    put_parameter_facts(out, fact.parameter_facts());
     put_opt_str(out, fact.pattern());
     put_range(out, fact.range);
     put_range(out, fact.name_range);
@@ -1862,6 +1926,7 @@ fn get_declaration(reader: &mut Reader<'_>) -> Result<DeclFact, DecodeError> {
     for _ in 0..count {
         parameter_type_ids.push(TypeId::from_raw(reader.u32()?));
     }
+    let parameter_facts = get_parameter_facts(reader)?;
     let pattern = reader.optional_string()?;
     let range = reader.range()?;
     let name_range = reader.range()?;
@@ -1924,6 +1989,7 @@ fn get_declaration(reader: &mut Reader<'_>) -> Result<DeclFact, DecodeError> {
             pattern: pattern.map(Into::into),
             parameter_list: parameter_list.map(Into::into),
             parameter_type_ids: parameter_type_ids.into_boxed_slice(),
+            parameter_facts: parameter_facts.into_boxed_slice(),
         }),
     })
 }
@@ -2263,6 +2329,7 @@ fn a_cooked_reading_round_trips() {
                     parameter_defaults: Vec::new(),
                     parameter_list: None,
                     parameter_type_ids: Box::default(),
+                    parameter_facts: Box::default(),
                     pattern: Some("Widget<T>".into()),
                     in_namespace: Some("std".into()),
                     reflection: Some(summary::ReflectionFact {
@@ -2301,6 +2368,7 @@ fn a_cooked_reading_round_trips() {
                     parameter_defaults: vec!["0".into()],
                     parameter_list: Some("(int a)".into()),
                     parameter_type_ids: Box::default(),
+                    parameter_facts: Box::default(),
                     pattern: None,
                     in_namespace: None,
                     reflection: None,

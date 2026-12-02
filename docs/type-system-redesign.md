@@ -528,7 +528,8 @@ Required regression tests:
 **Phase 0 started.** `index::params::ParameterFact` now stores a parameter's `CppSyntaxId` declaration, its optional
 default-initializer `SyntaxId`, its pack flag and its name; `parameter_facts_of(&CppParamList)` builds the list from
 the CST. The parser's `CppParam::get_name` now handles pack declarations without borrowing the names of a function
-pointer's nested parameters. `TypeId` is present as `NONE` until the CST type lowering lands.
+pointer's nested parameters. `TypeId` is present as `NONE` until the CST type lowering lands. `DeclDetail` now carries the facts, `summary_codec`
+writes/read them (CODEC_VERSION 45), and inlay/completion name consumers use them before the text fallback.
 
 The type store in `index/types/` is a valid foundation:
 

@@ -3533,6 +3533,26 @@ pub fn parameter_list_at(root: &CppSyntaxNode, offset: usize) -> Option<String> 
     sema::call_syntax::parameter_list_text(declarator.syntax())
 }
 
+/// **Parameters as CST facts**, from the declarator the shape table already found. This is the only builder a fact
+/// uses; [`DeclDetail::parameter_list`] is display fallback.
+pub(crate) fn declared_parameter_facts_with(
+    shapes: &DeclarationShapes,
+    binding: &Binding,
+) -> Vec<crate::index::params::ParameterFact> {
+    let mut found = None;
+    shapes.on_the_path(binding.name_range.start_offset, |shape| {
+        if let Some(declarator) = &shape.declarator
+            && names_the_binding(declarator, binding.name_range.start_offset)
+        {
+            found = Some(declarator.clone());
+        }
+    });
+    found
+        .and_then(|declarator| sema::call_syntax::parameter_list_node(&declarator))
+        .map(|list| crate::index::params::parameter_facts_of(&list))
+        .unwrap_or_default()
+}
+
 /// **The parameter list as the file spells it, read from the shape table** — `"(int a, int b)"`.
 ///
 /// [`parameter_list_at`] answers the same question from a root and an offset: it asks the tree for the token at the
@@ -4107,6 +4127,7 @@ fn fact_for(
             pattern: pattern.map(Into::into),
             parameter_list: parameter_list.map(Into::into),
             parameter_type_ids: Box::default(),
+            parameter_facts: declared_parameter_facts_with(shapes, binding).into_boxed_slice(),
         }),
         access,
         exported,

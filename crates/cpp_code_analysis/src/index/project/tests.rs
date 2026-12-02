@@ -202,6 +202,11 @@ fn a_function_detail_interns_its_parameter_types() {
         .iter()
         .find(|fact| fact.name == "f")
         .expect("the function");
+    let parameters = function.parameter_facts();
+    assert_eq!(parameters.len(), 2, "both parameters are CST facts");
+    assert_eq!(parameters[0].name.as_deref(), Some("value"));
+    assert_eq!(parameters[1].name.as_deref(), Some("name"));
+    assert!(parameters[0].default_value.is_none());
     let types = function.parameter_type_ids();
     assert_eq!(types.len(), 2, "both parameters got a handle");
     assert_eq!(

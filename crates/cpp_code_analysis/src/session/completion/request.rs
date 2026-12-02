@@ -1056,7 +1056,7 @@ impl<F: FileProvider + Clone> Session<F> {
         let chosen = candidates[0];
 
         // Rule 4: the parameter's name, and the body's call of it.
-        let name = sema::call_syntax::parameter_names_from_text(chosen.fact.parameter_list()?)?
+        let name = sema::call_syntax::parameter_names_of_fact(&chosen.fact)?
             .get(at)
             .cloned()
             .flatten()?;
