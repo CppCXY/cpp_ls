@@ -734,7 +734,7 @@ pub(crate) fn the_return_the_overloads_agree_on(
             // make_thing(); }` and `auto field(W w) { return w.member; }` have no `returns` at all, and every call to
             // them was untyped. Here the declaring file's own view and scopes are in reach, so the expression is
             // typed with the machinery a use in that file gets. See [`the_return_the_body_gives_back`].
-            let written: String = match candidate.fact.returns.as_deref() {
+            let written: String = match index.returns_spelling_of(&candidate.fact) {
                 Some(written) => written.to_string(),
                 None => match the_return_the_body_gives_back(
                     memo, index, declaring, scopes, root, path, depth, candidate,
@@ -1746,9 +1746,10 @@ pub(crate) fn a_members_answer_as_a_type(
             .files_declaring(&name, path)
             .into_iter()
             .find(|declared| {
-                declared.fact.kind == DeclKind::Type && declared.fact.type_of.is_some()
+                declared.fact.kind == DeclKind::Type
+                    && index.type_spelling_of(declared.fact).is_some()
             })
-            .and_then(|declared| declared.fact.type_of.clone())
+            .and_then(|declared| index.type_spelling_of(declared.fact).map(str::to_string))
         else {
             break;
         };

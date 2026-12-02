@@ -879,16 +879,19 @@ impl<F: FileProvider + Clone> Session<F> {
                             .and_then(|id| self.store.index().types().materialize(id))
                             .map(|computed| computed.to_string())
                             .or_else(|| {
-                                found
-                                    .fact
-                                    .returns
-                                    .clone()
-                                    .map(|returns| returns.to_string())
+                                self.store
+                                    .index()
+                                    .returns_spelling_of(&found.fact)
+                                    .map(str::to_string)
                             })
                     })
                     .or_else(|| {
-                        local
-                            .and_then(|found| found.fact.returns.map(|returns| returns.to_string()))
+                        local.and_then(|found| {
+                            self.store
+                                .index()
+                                .returns_spelling_of(&found.fact)
+                                .map(str::to_string)
+                        })
                     })
             },
         );
