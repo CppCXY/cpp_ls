@@ -678,17 +678,18 @@ impl<F: FileProvider + Clone> Session<F> {
                 && let Some(member) = list
                     .members
                     .iter()
-                    .find(|member| member.fact.name == access.member)
-                && let Some(spelled) = self
+                    .find(|member| self.store.index().member_name(member) == access.member)
+                && let Some(file) = self
                     .store
                     .index()
-                    .type_spelling_of(&member.fact)
-                    .map(str::to_string)
+                    .member_path(member)
+                    .map(Path::to_path_buf)
+                && let Some(spelled) = self.store.index().member_type_spelling(member)
             {
                 return Known::Yes(ExpressionType {
                     expression: written,
                     type_of: spelled.to_string(),
-                    file: member.file.clone(),
+                    file,
                 });
             }
             // **A name alone is a declaration question, not a span.** A macro's name has no rendering counterpart at
@@ -724,13 +725,9 @@ impl<F: FileProvider + Clone> Session<F> {
         offset: ReadingOffset,
     ) -> Option<ProjectDefinition> {
         let member = self.member_row_of_the_enclosing_class(view, offset)?;
-        let reference = self
-            .store
-            .index()
-            .fact_ref_matching(&member.file, &member.fact)?;
         Some(ProjectDefinition {
-            file: reference.file,
-            fact: reference,
+            file: member.fact.file,
+            fact: member.fact,
         })
     }
 
@@ -1012,11 +1009,12 @@ impl<F: FileProvider + Clone> Session<F> {
         let Known::Yes(list) = members else {
             return None;
         };
+        let index = self.store.index();
         let mut candidates: Vec<&index::project::ProjectMember> = list
             .members
             .iter()
-            .filter(|member| member.fact.kind == DeclKind::Function)
-            .filter(|member| member.fact.name == access.member)
+            .filter(|member| index.member_kind(member) == Some(DeclKind::Function))
+            .filter(|member| index.member_name(member) == access.member)
             // **The argument has to be a *template parameter* of the callee.** `call(std::function<void(Foo&)>)`
             // needs no deduction — the type is written — so a candidate with a concrete parameter is not this
             // question's.
@@ -1024,22 +1022,20 @@ impl<F: FileProvider + Clone> Session<F> {
                 // **A parameter the callee *declares as a template parameter*** — its own head names it, which is a
                 // question about that declaration rather than the naming convention a check reads
                 // (`names_a_template_parameter_for_a_check` knows `T` and `_Ty`, and `Fn` is neither).
-                let Some(list) = member.fact.parameter_list() else {
+                let Some(fact) = index.member_fact(member) else {
                     return false;
                 };
-                let facts = self
-                    .store
-                    .index()
-                    .parameter_facts_of(&member.file, &member.fact);
+                let Some(list) = index.member_parameter_list(member) else {
+                    return false;
+                };
+                let facts = index.parameter_facts_of(
+                    index.member_path(member).unwrap_or(Path::new("")),
+                    fact,
+                );
                 let types = if facts.is_empty() {
-                    sema::overload::parameters_in(list).0
+                    sema::overload::parameters_in(&list).0
                 } else {
-                    sema::overload::parameters_in_facts(
-                        facts,
-                        self.store.index().types(),
-                        list.contains("..."),
-                    )
-                    .0
+                    sema::overload::parameters_in_facts(facts, index.types(), list.contains("...")).0
                 };
                 let Some(written) = types.get(at) else {
                     return false;
@@ -1052,15 +1048,16 @@ impl<F: FileProvider + Clone> Session<F> {
                     first = words.next().unwrap_or_default();
                 }
                 let core = first.trim_end_matches(['&', '*']);
-                member
-                    .fact
-                    .parameters()
+                fact.parameters()
                     .iter()
                     .any(|parameter| parameter == core)
             })
             // Rule 1: a `const` object reaches only the `const` members.
             .filter(|member| {
-                !object_is_const || member.fact.modifiers.contains(DeclModifiers::CONST)
+                !object_is_const
+                    || index
+                        .member_modifiers(member)
+                        .is_some_and(|modifiers| modifiers.contains(DeclModifiers::CONST))
             })
             .collect();
         if candidates.is_empty() {
@@ -1068,9 +1065,9 @@ impl<F: FileProvider + Clone> Session<F> {
         }
         // Rule 3: a constraint that cannot be evaluated leaves the choice open, while more than one survives.
         let constrained = |member: &&index::project::ProjectMember| {
-            member
-                .fact
-                .requires_clause()
+            index
+                .member_fact(member)
+                .and_then(|fact| fact.requires_clause())
                 .is_some_and(|clause| !clause.trim().is_empty())
         };
         if candidates.len() > 1 && candidates.iter().any(constrained) {
@@ -1078,33 +1075,39 @@ impl<F: FileProvider + Clone> Session<F> {
         }
         // Rule 2: on a non-`const` object the non-`const` member is the better match.
         if !object_is_const
-            && candidates
-                .iter()
-                .any(|member| !member.fact.modifiers.contains(DeclModifiers::CONST))
+            && candidates.iter().any(|member| {
+                !index
+                    .member_modifiers(member)
+                    .is_some_and(|modifiers| modifiers.contains(DeclModifiers::CONST))
+            })
         {
-            candidates.retain(|member| !member.fact.modifiers.contains(DeclModifiers::CONST));
+            candidates.retain(|member| {
+                !index
+                    .member_modifiers(member)
+                    .is_some_and(|modifiers| modifiers.contains(DeclModifiers::CONST))
+            });
         }
         if candidates.len() != 1 {
             return None;
         }
         let chosen = candidates[0];
+        let chosen_fact = index.member_fact(chosen)?.clone();
+        let chosen_file = index.member_path(chosen)?.to_path_buf();
 
         // Rule 4: the parameter's name, and the body's call of it.
         let name = sema::call_syntax::parameter_names_of_fact(
-            &chosen.fact,
-            self.store
-                .index()
-                .parameter_facts_of(&chosen.file, &chosen.fact),
+            &chosen_fact,
+            index.parameter_facts_of(&chosen_file, &chosen_fact),
         )?
         .get(at)
         .cloned()
         .flatten()?;
-        let declaring = self.view_of_the_file(&chosen.file)?;
+        let declaring = self.view_of_the_file(&chosen_file)?;
         // **That member's own body**, not the file: the first call named `fn` in a file that declares two classes is
         // the other class's, and the report this answers is a project where it was — `cbar.call(…)` was answered with
         // the type `Foo::call` passes its callback.
         let declared_at = self
-            .the_declaration_node(&chosen.file, chosen.fact.name_range.start_offset)
+            .the_declaration_node(&chosen_file, chosen_fact.name_range.start_offset)
             .unwrap_or_else(|| declaring.root.clone());
         let (argument, spelled) = the_argument_the_body_passes(&declaring, &declared_at, &name)?;
         let Known::Yes(passed) = self.type_at(
@@ -1116,7 +1119,7 @@ impl<F: FileProvider + Clone> Session<F> {
         // **`*this` is `const T` in a `const` member** — the one qualifier the type of `this` does not carry here, and
         // the difference between `Foo&` and `const Foo&`, which is the whole answer for `cfoo.call(…)`.
         let mut deduced = passed.type_of;
-        if spelled.trim() == "*this" && chosen.fact.modifiers.contains(DeclModifiers::CONST) {
+        if spelled.trim() == "*this" && chosen_fact.modifiers.contains(DeclModifiers::CONST) {
             deduced = format!("const {deduced}");
         }
         let lvalue = spelled.trim().starts_with('*') || is_a_name_expression(&argument);

@@ -45,10 +45,17 @@ pub(crate) fn declaration_of_expression(
             // refused rather than answered with the parameter's spelling.
             if let Some(member) =
                 a_member_row_of_the_enclosing_class(index, scopes, root, path, expression, true)
+                && let (Some(fact), Some(file)) = (
+                    // **The row as a reader of this class sees it** — a base's `T *` is `Node *` here, and the
+                    // `NamedDeclaration` below reads a spelling. The declaration itself is never rewritten; this is
+                    // the display edge's copy of it.
+                    index.member_display_fact(&member),
+                    index.member_path(&member).map(Path::to_path_buf),
+                )
             {
                 return Known::Yes(NamedDeclaration::Indexed(
-                    member.fact,
-                    member.file,
+                    fact,
+                    file,
                     TypeBindings::default(),
                 ));
             }
@@ -1127,10 +1134,14 @@ pub(crate) fn declaration_of_a_callee(
         Known::No | Known::Unknown(UnknownReason::NotDeclaredHere(_))
     ) && let Some(member) =
         a_member_row_of_the_enclosing_class(index, scopes, root, path, callee, true)
+        && let (Some(fact), Some(file)) = (
+            index.member_display_fact(&member),
+            index.member_path(&member).map(Path::to_path_buf),
+        )
     {
         return Known::Yes(NamedDeclaration::Indexed(
-            member.fact,
-            member.file,
+            fact,
+            file,
             TypeBindings::new(Vec::new(), Vec::new()),
         ));
     }
@@ -1662,11 +1673,13 @@ pub(crate) fn member_callees(
     let candidates: Vec<Callee> = found
         .members
         .iter()
-        .filter(|member| member.fact.name == wanted)
-        .map(|member| Callee {
-            file: member.file.clone(),
-            name_offset: member.fact.name_range.start_offset,
-            parameters: member.fact.parameter_list().map(str::to_string),
+        .filter(|member| index.member_name(member) == wanted)
+        .filter_map(|member| {
+            Some(Callee {
+                file: index.member_path(member)?.to_path_buf(),
+                name_offset: index.member_fact(member)?.name_range.start_offset,
+                parameters: index.member_parameter_list(member),
+            })
         })
         .collect();
 

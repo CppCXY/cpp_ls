@@ -5,6 +5,7 @@
 //! decided which branch was taken, and the order the files were included in.
 
 use super::*;
+use crate::DeclModifiers;
 use crate::FactGuard;
 use crate::MacroKind;
 use crate::ProjectMember;
@@ -13,7 +14,7 @@ use crate::Visibility;
 use crate::cache;
 use crate::index;
 use crate::index::params::{ParameterFact, ParamsStore};
-use crate::index::types::ComputedType;
+use crate::index::types::{ComputedType, TypeId};
 use crate::summary::DeclarationAccounting;
 use cpp_parser::CppSyntaxNode;
 
@@ -427,7 +428,12 @@ impl ProjectIndex {
     /// given the path the project listed, and the two differ by case and separator on Windows. A file that has been
     /// forgotten keeps only the normalized key, and its facts no longer resolve anyway.
     pub fn path_of(&self, file: crate::FileId) -> Option<&Path> {
-        let key = self.order.get(&(file.index() as u32))?;
+        let number = file.index() as u32;
+        let Some(key) = self.order.get(&number) else {
+            // **A file a query synthesized facts for but the index has not read** — see
+            // [`ProjectIndex::intern_a_view_fact`]. Its id is in the view table, not the summary one.
+            return self.view_paths.lock().ok()?.by_id.get(&number).copied();
+        };
         match self.summaries.get(key) {
             Some(summary) => Some(summary.path.as_path()),
             None => Some(Path::new(key.as_str())),
@@ -547,12 +553,63 @@ impl ProjectIndex {
                 });
             }
         }
-        None
+        // **A shape whose ranges are in a rendering's coordinates, not the file's.** A binding-derived fact comes
+        // from the tree the cursor is in, and a rendering's whitespace is not the file's — the cook collapses it, so
+        // an offset from that tree can name a different place in the file. The declaration's own identity is still
+        // exact, so the arena entry is found by comparing the fields that make it the declaration it is. Only a
+        // **unique** match counts: two candidates that agree in every one of these fields are two declarations this
+        // cannot tell apart, and answering either would be a guess.
+        let by_identity = |candidate: &DeclFact| {
+            candidate.name == fact.name
+                && candidate.kind == fact.kind
+                && candidate.scope == fact.scope
+                && candidate.parameter_list() == fact.parameter_list()
+                && candidate.type_of == fact.type_of
+                && candidate.returns == fact.returns
+                && candidate.requires_clause() == fact.requires_clause()
+                && candidate.parameters() == fact.parameters()
+                && candidate.modifiers == fact.modifiers
+        };
+        // Only a **unique** match counts: two declarations in one arena that agree in every one of these fields are
+        // two this cannot tell apart, and answering either would be a guess. The same declaration read twice — the
+        // file's summary and its cooked reading — is one declaration, so the first arena that holds it answers.
+        let mut chosen: Option<(u32, usize)> = None;
+        for (reading, facts) in arenas() {
+            let mut matching = facts
+                .iter()
+                .enumerate()
+                .filter(|(_, candidate)| by_identity(candidate))
+                .map(|(at, _)| at);
+            let Some(at) = matching.next() else {
+                continue;
+            };
+            if matching.next().is_some() {
+                return None;
+            }
+            chosen.get_or_insert((reading, at));
+        }
+        chosen.map(|(reading, at)| FactRef {
+            file,
+            reading,
+            fact: DeclFactId::from_index(at),
+        })
     }
 
     /// **Resolve a `FactRef` to the immutable declaration.** The path is recovered from the index's sequence,
     /// never from the fact itself.
     pub fn fact(&self, reference: FactRef) -> Option<&DeclFact> {
+        // **A synthesized fact belongs to the index, not to a file's reading** — see
+        // [`ProjectIndex::intern_synthetic_fact`]. Its arena holds leaked entries so that the borrow this method
+        // answers with stays valid for as long as the index does; the leak is bounded by the distinct generated
+        // members a project has, not by the number of queries.
+        if reference.reading == FactRef::SYNTHETIC_READING {
+            return self
+                .synthetic_facts
+                .lock()
+                .ok()?
+                .get(reference.fact.index())
+                .copied();
+        }
         let path = self.order.get(&(reference.file.index() as u32))?;
         let key = normalize(Path::new(path));
         if reference.reading == 0 {
@@ -567,6 +624,56 @@ impl ProjectIndex {
             .reading(reference.reading)?
             .declarations
             .get(reference.fact.index())
+    }
+
+    /// **Intern a fact a query synthesized**, giving it a real [`FactRef`] in the index's synthetic arena.
+    ///
+    /// The reference names `file` so that a consumer showing "where this member is declared" still names the file the
+    /// row belongs to, but the fact itself is not in that file's reading — it is a generated member, and the arena is
+    /// the only place it exists. Equal facts share one entry, so a query that regenerates the same member on every
+    /// keystroke does not grow the arena.
+    pub fn intern_synthetic_fact(&self, file: crate::FileId, fact: DeclFact) -> FactRef {
+        let mut arena = self
+            .synthetic_facts
+            .lock()
+            .expect("the synthetic fact arena is not poisoned");
+        let at = match arena.iter().position(|held| **held == fact) {
+            Some(at) => at,
+            None => {
+                // **Leaked on purpose**, and bounded: `fact()` answers with a borrow, so the arena has to hand out
+                // references that outlive the lock. The alternative — an owned answer for one arena and a borrowed
+                // one for the others — would make every consumer carry a `Cow` for a case only a generated member
+                // reaches. Equal facts are deduplicated above, so this grows with the project's generated members,
+                // not with its queries.
+                let leaked: &'static DeclFact = Box::leak(Box::new(fact));
+                arena.push(leaked);
+                arena.len() - 1
+            }
+        };
+        FactRef {
+            file,
+            reading: FactRef::SYNTHETIC_READING,
+            fact: DeclFactId::from_index(at),
+        }
+    }
+
+    /// **Intern a fact a query synthesized from a view the index has not read** — the buffer between a client's edit
+    /// and the pump's read, or a view a test built without indexing.
+    ///
+    /// Such a file has no summary, so it has no ordinary [`crate::FileId`]; the index mints one in the view table
+    /// ([`ProjectIndex::view_paths`]) and keeps the path with it, so the row still answers "which file" and "which
+    /// declaration". The fact is stored in the synthetic arena. A file the index *has* read goes through
+    /// [`ProjectIndex::fact_ref_matching`] instead — this is the fallback that keeps a buffer's members from
+    /// disappearing before its summary exists.
+    pub fn intern_a_view_fact(&self, path: &Path, fact: DeclFact) -> FactRef {
+        let file = {
+            let mut paths = self
+                .view_paths
+                .lock()
+                .expect("the view fact table is not poisoned");
+            crate::FileId::new(paths.id_of(path))
+        };
+        self.intern_synthetic_fact(file, fact)
     }
 
     /// **The declaration a [`ProjectDefinition`] answers with.**
@@ -586,6 +693,119 @@ impl ProjectIndex {
             self.definition_fact(definition)?,
             self.definition_path(definition)?,
         ))
+    }
+
+    /// **The declaration a member row names.** The row stores a [`FactRef`]; this is the one resolver for it.
+    pub fn member_fact(&self, member: &ProjectMember) -> Option<&DeclFact> {
+        self.fact(member.fact)
+    }
+
+    /// **The file a member row was declared in**, as the spelling the index files it under.
+    pub fn member_path(&self, member: &ProjectMember) -> Option<&Path> {
+        self.path_of(member.fact.file)
+    }
+
+    /// **A member's name**, or `""` for a row whose fact the index cannot resolve — which is a state a constructor
+    /// minted from the index cannot produce, so the empty answer is only ever a spelling with no name.
+    pub fn member_name<'a>(&'a self, member: &ProjectMember) -> &'a str {
+        self.member_fact(member)
+            .map_or("", |fact| fact.name.as_str())
+    }
+
+    /// **A member's kind**, resolved through the index.
+    pub fn member_kind(&self, member: &ProjectMember) -> Option<DeclKind> {
+        Some(self.member_fact(member)?.kind)
+    }
+
+    /// **A member's modifiers**, resolved through the index.
+    pub fn member_modifiers(&self, member: &ProjectMember) -> Option<DeclModifiers> {
+        Some(self.member_fact(member)?.modifiers)
+    }
+
+    /// **A member's written `type_of`, substituted with its instantiation** — the display/spelling edge.
+    ///
+    /// The stored fact is never rewritten; this applies [`MemberSubstitution`] to the spelling and answers a new
+    /// string. A consumer that needs the *unsubstituted* declaration asks [`ProjectIndex::member_fact`].
+    pub fn member_type_spelling(&self, member: &ProjectMember) -> Option<String> {
+        let fact = self.member_fact(member)?;
+        let written = self.type_spelling_of(fact)?.to_string();
+        Some(self.substituted_spelling_of(member, fact, &written))
+    }
+
+    /// **A member's written return type, substituted with its instantiation** — see
+    /// [`ProjectIndex::member_type_spelling`].
+    pub fn member_returns_spelling(&self, member: &ProjectMember) -> Option<String> {
+        let fact = self.member_fact(member)?;
+        let written = self.returns_spelling_of(fact)?.to_string();
+        Some(self.substituted_spelling_of(member, fact, &written))
+    }
+
+    /// **A member's parameter list, substituted with its instantiation** — `(int value)` for `push_back` on a
+    /// `std::vector<int>`.
+    pub fn member_parameter_list(&self, member: &ProjectMember) -> Option<String> {
+        let fact = self.member_fact(member)?;
+        let written = fact.parameter_list()?.to_string();
+        Some(self.substituted_spelling_of(member, fact, &written))
+    }
+
+    /// **[`Self::member_type_spelling`] in the computation layer**: the stored handle materialized, then this row's
+    /// instantiation applied structurally. No spelling is parsed and no `TypeId` is interned.
+    pub fn member_computed_type(&self, member: &ProjectMember) -> Option<ComputedType> {
+        let fact = self.member_fact(member)?;
+        let base = self.types.materialize(fact.type_of_id()?)?;
+        Some(match &member.substitution {
+            Some(substitution) => base.substituted(&substitution.bindings),
+            None => base,
+        })
+    }
+
+    /// **[`Self::member_returns_spelling`] in the computation layer** — the return type's stored handle with this
+    /// row's instantiation applied structurally.
+    pub fn member_computed_returns(&self, member: &ProjectMember) -> Option<ComputedType> {
+        let fact = self.member_fact(member)?;
+        let base = self.types.materialize(fact.returns_id()?)?;
+        Some(match &member.substitution {
+            Some(substitution) => base.substituted(&substitution.bindings),
+            None => base,
+        })
+    }
+
+    /// **A member row's declaration as a display boundary wants it** — the arena fact with this row's instantiation
+    /// applied to the three spellings a card prints.
+    ///
+    /// This is the one place a *substituted copy* is allowed to exist: it is built by a display consumer for a single
+    /// answer and never stored in a row, a list or a cache — the row keeps its [`FactRef`] and its substitution, and
+    /// the stored declaration is never rewritten. A consumer that only prints a name or a kind should use the
+    /// `member_*` accessors instead.
+    pub fn member_display_fact(&self, member: &ProjectMember) -> Option<DeclFact> {
+        let fact = self.member_fact(member)?;
+        if member.substitution.is_none() {
+            return Some(fact.clone());
+        }
+        let mut shown = fact.clone();
+        shown.type_of = self.member_type_spelling(member).map(Into::into);
+        shown.returns = self.member_returns_spelling(member).map(Into::into);
+        // The handles describe the *unsubstituted* spelling and would lie beside a rewritten one.
+        shown.type_of_id = TypeId::NONE;
+        shown.returns_id = TypeId::NONE;
+        if let Some(parameters) = self.member_parameter_list(member) {
+            shown.detail_mut().parameter_list = Some(parameters.into());
+        }
+        Some(shown)
+    }
+
+    /// One spelling with a member row's substitution applied — the shared step of the three `member_*_spelling`
+    /// accessors.
+    fn substituted_spelling_of(
+        &self,
+        member: &ProjectMember,
+        fact: &DeclFact,
+        written: &str,
+    ) -> String {
+        match &member.substitution {
+            Some(substitution) => substitution.applied_to_spelling(written, fact),
+            None => written.to_string(),
+        }
     }
 
     /// **The parameter facts of the declaration whose name starts at `offset`**, through its source summary. This is
@@ -1420,8 +1640,8 @@ impl ProjectIndex {
             .iter()
             .map(|(name, path)| name.len() + path.len() + 2 * size_of::<String>())
             .sum();
-        // **The three memos that outlive a request.** `member_lists` is the big one — a list is hundreds of
-        // `ProjectMember`s, each carrying a `DeclFact` — and it is bounded at `MAX_CACHED_MEMBER_LISTS`.
+        // **The memos that outlive a request.** `member_lists` is the one worth counting: a list is hundreds of
+        // rows, and a row is a `FactRef` plus its substitution — the declarations themselves belong to the summaries.
         let (member_list_entries, member_lists, member_list_bytes) = self
             .member_lists
             .lock()
@@ -1435,7 +1655,9 @@ impl ProjectIndex {
                             .members
                             .iter()
                             .map(|member| {
-                                size_of::<ProjectMember>() + DeclFact::heap_bytes(&member.fact)
+                                size_of::<ProjectMember>()
+                                    + member.declared_in.len()
+                                    + member.substitution.as_ref().map_or(0, |held| held.heap_bytes())
                             })
                             .sum();
                         let unlisted = held.list.unlisted.len() * size_of::<UnlistedBase>();

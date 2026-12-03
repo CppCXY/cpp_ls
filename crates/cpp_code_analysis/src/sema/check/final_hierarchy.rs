@@ -127,11 +127,17 @@ impl Check for FinalHierarchy {
                             could_not_read_a_base = true;
                         }
                         for member in &list.members {
-                            if member.fact.kind != DeclKind::Function || member.fact.name != *name {
+                            let index = context.index();
+                            if index.member_kind(member) != Some(DeclKind::Function)
+                                || index.member_name(member) != *name
+                            {
                                 continue;
                             }
                             any_overridable = true;
-                            if !member.fact.modifiers.contains(DeclModifiers::FINAL) {
+                            if !index
+                                .member_modifiers(member)
+                                .is_some_and(|modifiers| modifiers.contains(DeclModifiers::FINAL))
+                            {
                                 all_final = false;
                             }
                         }

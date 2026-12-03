@@ -353,8 +353,8 @@ fn a_member_function_records_its_qualifiers_and_its_requires_clause() {
     assert_eq!(
         foo.members
             .iter()
-            .filter(|member| member.fact.name == "call")
-            .filter(|member| is_const(&member.fact))
+            .filter(|member| session.index().member_name(member) == "call")
+            .filter(|member| session.index().member_fact(member).is_some_and(is_const))
             .count(),
         1,
         "one const `call` in Foo's member list"
@@ -365,10 +365,14 @@ fn a_member_function_records_its_qualifiers_and_its_requires_clause() {
     for member in bar
         .members
         .iter()
-        .filter(|member| member.fact.name == "call")
+        .filter(|member| session.index().member_name(member) == "call")
     {
+        let fact = session
+            .index()
+            .member_fact(member)
+            .expect("the row names a declaration the index holds");
         assert_eq!(
-            member.fact.requires_clause(),
+            fact.requires_clause(),
             Some("requires requires { fn(*this); }"),
             "the member list's facts carry the clause too"
         );
@@ -592,10 +596,10 @@ fn a_member_of_a_template_base_is_substituted_with_the_base_arguments() {
     let member = listed
         .members
         .iter()
-        .find(|member| member.fact.name == "shared_from_this")
+        .find(|member| session.index().member_name(member) == "shared_from_this")
         .expect("the member comes through the base walk");
     assert_eq!(
-        member.fact.returns.as_deref(),
+        session.index().member_returns_spelling(member).as_deref(),
         Some("Node *"),
         "the base's `T` is the class it was instantiated with: {member:?}"
     );
@@ -873,7 +877,7 @@ fn a_qualified_name_is_resolved_through_a_namespace_alias() {
         listed
             .members
             .iter()
-            .map(|member| member.fact.name.as_str())
+            .map(|member| session.index().member_name(member))
             .collect::<Vec<_>>(),
         ["arity"],
         "the member is looked for in the scope that declares it"

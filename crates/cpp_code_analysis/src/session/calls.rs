@@ -753,8 +753,12 @@ impl<F: FileProvider + Clone> Session<F> {
         let data_members = list
             .own()
             .filter(|member| {
-                member.fact.kind == DeclKind::Variable
-                    && !member.fact.modifiers.contains(DeclModifiers::STATIC)
+                self.store.index().member_kind(member) == Some(DeclKind::Variable)
+                    && self
+                        .store
+                        .index()
+                        .member_modifiers(member)
+                        .is_some_and(|modifiers| !modifiers.contains(DeclModifiers::STATIC))
             })
             .count();
 
@@ -789,23 +793,29 @@ impl<F: FileProvider + Clone> Session<F> {
         // **Declaration order**, which is what decides the offsets: `members_of` answers in the index's own order
         // (names sorted, because a lookup by name is what it is for), and a layout computed in that order is a
         // different class. A member's own declaration offset is the only thing that says where it was written.
+        let index = self.store.index();
         let mut own: Vec<&index::ProjectMember> = list.own().collect();
         own.sort_by(|left, right| {
-            left.file.cmp(&right.file).then(
-                left.fact
-                    .range
-                    .start_offset
-                    .cmp(&right.fact.range.start_offset),
-            )
+            let at = |member: &index::ProjectMember| {
+                index
+                    .member_fact(member)
+                    .map_or(0, |fact| fact.range.start_offset)
+            };
+            left.fact
+                .file
+                .cmp(&right.fact.file)
+                .then(at(left).cmp(&at(right)))
         });
         for member in own {
-            let fact = &member.fact;
+            let Some(fact) = index.member_fact(member) else {
+                continue;
+            };
             // **Data members only**: a member function, a nested type, a `static` — none of them take a byte in the
             // object, and `sizeof` does not count them.
             if fact.kind != DeclKind::Variable || fact.modifiers.contains(DeclModifiers::STATIC) {
                 continue;
             }
-            let Some(type_of) = self.store.index().type_spelling_of(fact) else {
+            let Some(type_of) = index.member_type_spelling(member) else {
                 unknown.push(fact.name.to_string());
                 continue;
             };
@@ -840,12 +850,12 @@ impl<F: FileProvider + Clone> Session<F> {
             // `const l_signalT`, and with them unsized `CallInfo`, `lua_State::transferinfo`'s parents and finally
             // `lua_State` itself all withheld their layout.
             let measured = self
-                .the_size_of_a_type_in(view, type_of, depth, Some(&instantiation))
+                .the_size_of_a_type_in(view, &type_of, depth, Some(&instantiation))
                 .or_else(|| {
                     let expanded = self.the_type_with_its_macros_expanded(
-                        &member.file,
+                        index.member_path(member)?,
                         fact.range.start_offset,
-                        type_of,
+                        &type_of,
                     )?;
                     if expanded == type_of {
                         return None;
@@ -1175,15 +1185,15 @@ impl<F: FileProvider + Clone> Session<F> {
         }
         if let Some(environment) = instantiation
             && let Some(alias) = environment.members.iter().find(|member| {
-                member.fact.kind == DeclKind::Type
-                    && member.fact.name == spelled
-                    && member.fact.parameter_list().is_none()
+                self.store.index().member_kind(member) == Some(DeclKind::Type)
+                    && self.store.index().member_name(member) == spelled
+                    && self
+                        .store
+                        .index()
+                        .member_fact(member)
+                        .is_some_and(|fact| fact.parameter_list().is_none())
             })
-            && let Some(target) = self
-                .store
-                .index()
-                .type_spelling_of(&alias.fact)
-                .map(str::to_string)
+            && let Some(target) = self.store.index().member_type_spelling(alias)
         {
             return self.the_size_of_a_type_in(view, &target, depth + 1, instantiation);
         }
@@ -1261,20 +1271,18 @@ impl<F: FileProvider + Clone> Session<F> {
         let Known::Yes(list) = self.members_of(view, owner) else {
             return None;
         };
+        let index = self.store.index();
         let alias = list.members.iter().find(|candidate| {
-            candidate.fact.name == member
-                && candidate.fact.kind == DeclKind::Type
-                && self
-                    .store
-                    .index()
-                    .type_spelling_of(&candidate.fact)
-                    .is_some()
+            index.member_name(candidate) == member
+                && index.member_kind(candidate) == Some(DeclKind::Type)
+                && index.member_type_spelling(candidate).is_some()
         })?;
-        let written = self.store.index().type_spelling_of(&alias.fact)?;
+        let written = index.member_type_spelling(alias)?;
+        let alias_fact = index.member_fact(alias)?;
         let target = sema::types::substituted_spelling_with_defaults(
-            written,
-            alias.fact.parameters(),
-            alias.fact.parameter_defaults(),
+            &written,
+            alias_fact.parameters(),
+            alias_fact.parameter_defaults(),
             arguments,
         );
         // **A member whose type *is itself* declares an anonymous class in place.** `struct CallInfo { union { struct
@@ -1320,16 +1328,19 @@ impl<F: FileProvider + Clone> Session<F> {
             environment.defaults,
             environment.arguments,
         );
+        let index = self.store.index();
         let Some(alias) = environment.members.iter().find(|member| {
-            member.fact.kind == DeclKind::Type
-                && member.fact.name == spelled.trim()
-                && member.fact.parameter_list().is_none()
+            index.member_kind(member) == Some(DeclKind::Type)
+                && index.member_name(member) == spelled.trim()
+                && index
+                    .member_fact(member)
+                    .is_some_and(|fact| fact.parameter_list().is_none())
         }) else {
             return spelled;
         };
-        match self.store.index().type_spelling_of(&alias.fact) {
+        match index.member_type_spelling(alias) {
             Some(target) => sema::types::substituted_spelling_with_defaults(
-                target,
+                &target,
                 environment.parameters,
                 environment.defaults,
                 environment.arguments,
@@ -1390,21 +1401,22 @@ impl<F: FileProvider + Clone> Session<F> {
         let Known::Yes(mut list) = listed else {
             return listed;
         };
+        let index = self.store.index();
         let declares_static_class = list
             .members
             .iter()
-            .any(|member| member.fact.name == "StaticClass");
+            .any(|member| index.member_name(member) == "StaticClass");
         let already_generated = list
             .members
             .iter()
-            .any(|member| member.fact.name == "ThisClass");
+            .any(|member| index.member_name(member) == "ThisClass");
         if !declares_static_class || already_generated {
             return Known::Yes(list);
         }
-        let Known::Yes(declared) = self.store.index().definition(written_type, path) else {
+        let Known::Yes(declared) = index.definition(written_type, path) else {
             return Known::Yes(list);
         };
-        let Some((declared_in, declared_fact)) = self.definition_parts(&declared) else {
+        let Some((_declared_in, declared_fact)) = self.definition_parts(&declared) else {
             return Known::Yes(list);
         };
         // The synthetic members point at the class's own declaration: that is where the macro that generates them is
@@ -1425,12 +1437,12 @@ impl<F: FileProvider + Clone> Session<F> {
             fact.type_of = Some(type_of.into());
             // A generated member is not a member of a **namespace**: it belongs to the class it was generated for.
             fact.scope = Some(class_name.as_str().into());
+            // **The index mints the reference**, in the arena it keeps for facts a query synthesized: the row must
+            // name a real arena entry even though no file declares this member.
+            let reference = index.intern_synthetic_fact(declared.file, fact);
             list.members.push(index::ProjectMember {
-                file: declared_in.clone(),
-                fact,
+                fact: reference,
                 substitution: None,
-                source_type_of_id: crate::index::types::TypeId::NONE,
-                source_returns_id: crate::index::types::TypeId::NONE,
                 declared_in: class_name.to_string(),
                 depth: 0,
                 ambiguous: false,
@@ -1535,7 +1547,7 @@ impl<F: FileProvider + Clone> Session<F> {
         let mut found = list
             .members
             .iter()
-            .filter(|found| found.fact.name == member);
+            .filter(|found| self.store.index().member_name(found) == member);
 
         let Some(only) = found.next() else {
             // Nothing in the chain declares it, and the honest answer is the one the direct lookup gave: the
@@ -1550,12 +1562,9 @@ impl<F: FileProvider + Clone> Session<F> {
             return Known::Unknown(UnknownReason::Ambiguous(Box::from(written)));
         }
 
-        let Some(reference) = self.store.index().fact_ref_matching(&only.file, &only.fact) else {
-            return direct;
-        };
         Known::Yes(ProjectDefinition {
-            file: reference.file,
-            fact: reference,
+            file: only.fact.file,
+            fact: only.fact,
         })
     }
 

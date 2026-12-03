@@ -42,7 +42,6 @@
 //! are — stay with [`ProjectIndex`], which is the one implementation of them. The model's reason to exist is narrow
 //! and hard: it is the only thing that holds both this file's tree **and** a way to get another's.
 
-use crate::DeclFact;
 use crate::FileView;
 use crate::completion;
 use crate::sema;
@@ -170,19 +169,52 @@ impl<'a> SemanticModel<'a> {
     }
 
     /// **A member's type in the computation layer**: the stored handle materialized once, then the member's own
-    /// instantiation bindings applied structurally. No spelling is parsed and no `TypeId` is interned.
+    /// instantiation bindings applied structurally. No spelling is parsed and no new `TypeId` is interned.
     pub fn computed_type_of_member(&self, member: &crate::ProjectMember) -> Option<ComputedType> {
-        let id = member
-            .source_type_of_id
-            .is_none()
-            .then(|| member.fact.type_of_id())
-            .flatten()
-            .unwrap_or(member.source_type_of_id);
-        let base = self.computed_type(id)?;
+        let fact = self.index.member_fact(member)?;
+        let base = self.computed_type(fact.type_of_id()?)?;
         Some(match &member.substitution {
             Some(substitution) => base.substituted(&substitution.bindings),
             None => base,
         })
+    }
+
+    /// **A member's return type in the computation layer** — [`SemanticModel::computed_type_of_member`]'s other
+    /// half, for the member functions whose declared type is the one they return.
+    pub fn member_returns(&self, member: &crate::ProjectMember) -> Option<ComputedType> {
+        let fact = self.index.member_fact(member)?;
+        let base = self.computed_type(fact.returns_id()?)?;
+        Some(match &member.substitution {
+            Some(substitution) => base.substituted(&substitution.bindings),
+            None => base,
+        })
+    }
+
+    /// **A member's name**, resolved through the index — the accessor a consumer uses where it used to read
+    /// `member.fact.name`.
+    pub fn member_name<'m>(&'m self, member: &'m crate::ProjectMember) -> &'m str {
+        self.index.member_name(member)
+    }
+
+    /// **A member's kind**, resolved through the index.
+    pub fn member_kind(&self, member: &crate::ProjectMember) -> Option<crate::DeclKind> {
+        self.index.member_kind(member)
+    }
+
+    /// **A member's written type, substituted with its instantiation** — the display edge.
+    pub fn member_type_spelling(&self, member: &crate::ProjectMember) -> Option<String> {
+        self.index.member_type_spelling(member)
+    }
+
+    /// **A member's written return type, substituted with its instantiation** — the display edge.
+    pub fn member_returns_spelling(&self, member: &crate::ProjectMember) -> Option<String> {
+        self.index.member_returns_spelling(member)
+    }
+
+    /// **A member's parameter list, substituted with its instantiation** — `(int value)` for `push_back` on a
+    /// `std::vector<int>`.
+    pub fn member_parameter_list(&self, member: &crate::ProjectMember) -> Option<String> {
+        self.index.member_parameter_list(member)
     }
 
     /// **The members of a computed type**, with its arguments kept as data rather than re-parsed from a spelling.
@@ -263,7 +295,7 @@ impl<'a> SemanticModel<'a> {
     /// chain: measured on `test_module`'s `import std;` file, `members_of("std::vector")` is **ten bases and 583 ms**
     /// of walking for a class whose own list is empty. A check that only needs the class's own constructors —
     /// `assign-type-check` — was paying that on every pull. See [`project::own_members_of`].
-    pub fn own_members_of(&self, class: &str) -> Known<Vec<(PathBuf, DeclFact)>> {
+    pub fn own_members_of(&self, class: &str) -> Known<Vec<project::FactRef>> {
         project::own_members_of_with(
             &self.shapes,
             self.index,

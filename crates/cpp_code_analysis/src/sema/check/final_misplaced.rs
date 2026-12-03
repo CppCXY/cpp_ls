@@ -116,7 +116,11 @@ impl Check for FinalMisplaced {
                         if !list.unlisted.is_empty() {
                             could_not_read_a_base = true;
                         }
-                        if list.members.iter().any(|member| member.fact.name == *name) {
+                        if list
+                            .members
+                            .iter()
+                            .any(|member| context.index().member_name(member) == *name)
+                        {
                             a_base_names_it = true;
                             break;
                         }

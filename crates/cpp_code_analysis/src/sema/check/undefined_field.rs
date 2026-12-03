@@ -200,7 +200,7 @@ impl Check for UndefinedField {
             if members
                 .members
                 .iter()
-                .any(|member| member.fact.name == access.member)
+                .any(|member| context.index().member_name(member) == access.member)
             {
                 continue;
             }

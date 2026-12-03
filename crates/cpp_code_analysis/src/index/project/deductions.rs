@@ -807,9 +807,10 @@ fn the_member_a_lambdas_return_names(
             return None;
         };
         let member = listed.members.iter().find(|member| {
-            member.fact.name == access.member && member.fact.kind == DeclKind::Variable
+            index.member_name(member) == access.member
+                && index.member_kind(member) == Some(DeclKind::Variable)
         })?;
-        let written = index.type_spelling_of(&member.fact)?.to_string();
+        let written = index.member_type_spelling(member)?;
         match &agreed {
             None => agreed = Some(written),
             Some(previous) if *previous == written => {}
@@ -1521,12 +1522,11 @@ pub(crate) fn structured_binding_type(
         listed
             .members
             .iter()
-            .find(|member| member.fact.name == wanted && member.fact.kind == DeclKind::Variable)
-            .and_then(|member| {
-                index
-                    .type_spelling_of(&member.fact)
-                    .map(|target| target.to_string())
+            .find(|member| {
+                index.member_name(member) == wanted
+                    && index.member_kind(member) == Some(DeclKind::Variable)
             })
+            .and_then(|member| index.member_type_spelling(member))
     });
 
     Some(match element {

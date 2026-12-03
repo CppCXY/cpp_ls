@@ -429,7 +429,7 @@ pub(crate) fn an_implementation_unit_sees_its_interface_units_declarations() {
             .members
             .members
             .iter()
-            .map(|member| member.fact.name.as_str())
+            .map(|member| session.index().member_name(member))
             .collect();
         assert!(
             names.contains(&"x_") || names.contains(&"square"),
@@ -510,7 +510,7 @@ pub(crate) fn a_modules_includes_define_what_a_later_condition_asks() {
             .members
             .members
             .iter()
-            .map(|member| member.fact.name.as_str())
+            .map(|member| session.index().member_name(member))
             .collect::<Vec<_>>()
     );
 }

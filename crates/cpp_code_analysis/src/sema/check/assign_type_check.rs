@@ -300,8 +300,8 @@ impl Check for AssignTypeCheck {
             let Some(declared) = members
                 .members
                 .iter()
-                .find(|found| found.fact.name.as_str() == name)
-                .and_then(|found| context.index().type_spelling_of(&found.fact))
+                .find(|found| context.index().member_name(found) == name)
+                .and_then(|found| context.index().member_type_spelling(found))
             else {
                 continue;
             };

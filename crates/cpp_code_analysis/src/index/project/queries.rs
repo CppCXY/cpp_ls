@@ -173,13 +173,10 @@ pub fn definition_across_files(
         let named: Vec<ProjectDefinition> = list
             .members
             .into_iter()
-            .filter(|member| member.fact.name.as_str() == written.as_str())
-            .filter_map(|member| {
-                let reference = index.fact_ref_matching(&member.file, &member.fact)?;
-                Some(ProjectDefinition {
-                    file: reference.file,
-                    fact: reference,
-                })
+            .filter(|member| index.member_name(member) == written.as_str())
+            .map(|member| ProjectDefinition {
+                file: member.fact.file,
+                fact: member.fact,
             })
             .collect();
         if named.is_empty() {
@@ -335,13 +332,10 @@ pub fn member_definitions_across_files(
     let found: Vec<ProjectDefinition> = members
         .members
         .iter()
-        .filter(|member| member.fact.name == access.member)
-        .filter_map(|member| {
-            let reference = index.fact_ref_matching(&member.file, &member.fact)?;
-            Some(ProjectDefinition {
-                file: reference.file,
-                fact: reference,
-            })
+        .filter(|member| index.member_name(member) == access.member)
+        .map(|member| ProjectDefinition {
+            file: member.fact.file,
+            fact: member.fact,
         })
         .collect();
 
@@ -514,13 +508,10 @@ pub fn definitions_across_files(
                 let inherited: Vec<ProjectDefinition> = list
                     .members
                     .into_iter()
-                    .filter(|member| member.fact.name == last)
-                    .filter_map(|member| {
-                        let reference = index.fact_ref_matching(&member.file, &member.fact)?;
-                        Some(ProjectDefinition {
-                            file: reference.file,
-                            fact: reference,
-                        })
+                    .filter(|member| index.member_name(member) == last)
+                    .map(|member| ProjectDefinition {
+                        file: member.fact.file,
+                        fact: member.fact,
                     })
                     .collect();
                 if !inherited.is_empty() {

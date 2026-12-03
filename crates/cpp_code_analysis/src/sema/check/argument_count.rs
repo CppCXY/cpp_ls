@@ -574,7 +574,13 @@ fn judge_a_member_call(
     // the full list, which walks the bases.
     let mut re_exposed = false;
     if let Known::Yes(own) = context.model.own_members_of(&class) {
-        for (file, fact) in &own {
+        for reference in &own {
+            let Some(fact) = context.index().fact(*reference) else {
+                continue;
+            };
+            let Some(file) = context.index().path_of(reference.file) else {
+                continue;
+            };
             if fact.name != access.member {
                 continue;
             }
@@ -598,19 +604,19 @@ fn judge_a_member_call(
         members = list
             .members
             .iter()
-            .filter(|member| member.fact.name == access.member)
+            .filter(|member| context.index().member_name(member) == access.member)
             .filter_map(|member| {
-                let parameters = member.fact.parameter_list()?;
-                let indexed = context
-                    .index()
-                    .parameter_facts_of(&member.file, &member.fact);
+                let fact = context.index().member_fact(member)?;
+                let parameters = context.index().member_parameter_list(member)?;
+                let file = context.index().member_path(member)?;
+                let indexed = context.index().parameter_facts_of(file, fact);
                 let facts = if indexed.is_empty() {
-                    member.fact.parameter_facts()
+                    fact.parameter_facts()
                 } else {
                     indexed
                 };
-                the_callee_in_facts(facts, context.index().types(), parameters)
-                    .or_else(|| the_callee_in_text(parameters))
+                the_callee_in_facts(facts, context.index().types(), &parameters)
+                    .or_else(|| the_callee_in_text(&parameters))
             })
             .collect();
     }

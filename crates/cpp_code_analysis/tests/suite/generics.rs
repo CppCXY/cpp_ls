@@ -51,7 +51,7 @@ fn members_after(source: &str, marker: &str) -> Vec<String> {
             .members
             .members
             .iter()
-            .map(|member| member.fact.name.to_string())
+            .map(|member| session.index().member_name(member).to_string())
             .collect(),
         _ => Vec::new(),
     }
@@ -168,10 +168,10 @@ fn an_instantiated_member_list_records_the_arguments() {
     let push_back = list
         .members
         .iter()
-        .find(|member| member.fact.name == "push_back")
+        .find(|member| session.index().member_name(member) == "push_back")
         .expect("the member is on the class");
     assert_eq!(
-        push_back.fact.parameter_list(),
+        session.index().member_parameter_list(push_back).as_deref(),
         Some("(int value)"),
         "the class's parameter is substituted with the use's argument"
     );
@@ -179,14 +179,13 @@ fn an_instantiated_member_list_records_the_arguments() {
     let front = list
         .members
         .iter()
-        .find(|member| member.fact.name == "front")
+        .find(|member| session.index().member_name(member) == "front")
         .expect("the member is on the class");
     // The substituted spelling keeps the class's own spacing (`int &`), which is the same type.
     assert_eq!(
-        front
-            .fact
-            .returns
-            .as_deref()
+        session
+            .index()
+            .member_returns_spelling(front)
             .map(|written| written.replace(' ', "")),
         Some("int&".to_string())
     );

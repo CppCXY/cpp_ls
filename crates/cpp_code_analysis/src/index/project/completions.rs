@@ -1324,14 +1324,18 @@ pub(crate) fn names_of_a_class(
             members
                 .members
                 .into_iter()
-                .map(|member| {
+                .filter_map(|member| {
                     // A class's own members are reachable from a cursor inside the class without a qualifier, and
                     // they are ranked as what they are — the nearest thing there is, beside a local. Which is why
                     // the provenance is `Scope` and the *depth* carries the inheritance: see `Score::LOCAL`.
-                    let mut candidate =
-                        Candidate::new(member.file, member.fact, NameProvenance::Scope);
+                    //
+                    // The candidate type still owns its `DeclFact` (it outlives the index borrow while the list is
+                    // sorted), so the row is materialized here, at the edge.
+                    let fact = index.member_fact(&member)?.clone();
+                    let file = index.member_path(&member)?.to_path_buf();
+                    let mut candidate = Candidate::new(file, fact, NameProvenance::Scope);
                     candidate.steps = member.depth;
-                    candidate
+                    Some(candidate)
                 })
                 .collect(),
         ),

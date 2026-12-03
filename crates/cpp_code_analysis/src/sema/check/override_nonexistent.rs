@@ -121,7 +121,11 @@ impl Check for OverrideNonexistent {
                         if !list.unlisted.is_empty() {
                             could_not_read_a_base = true;
                         }
-                        if list.members.iter().any(|member| member.fact.name == *name) {
+                        if list
+                            .members
+                            .iter()
+                            .any(|member| context.index().member_name(member) == *name)
+                        {
                             declared_somewhere = true;
                             break;
                         }

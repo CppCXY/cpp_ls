@@ -204,9 +204,9 @@ fn member_parameter_lists(
     };
     list.members
         .iter()
-        .filter(|member| member.fact.name == access.member)
-        .filter_map(|member| member.fact.parameter_list())
-        .map(|written| sema::overload::parameters_in(written).0)
+        .filter(|member| context.model.member_name(member) == access.member)
+        .filter_map(|member| context.model.member_parameter_list(member))
+        .map(|written| sema::overload::parameters_in(&written).0)
         .collect()
 }
 

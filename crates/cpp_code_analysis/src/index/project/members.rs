@@ -223,38 +223,33 @@ pub(crate) fn a_member_row_of_the_enclosing_class(
     let member = listed
         .members
         .iter()
-        .find(|member| member.fact.name == name)?;
+        .find(|member| index.member_name(member) == name)?;
     // **A member of a base that is itself a template is not finished here.** `enable_shared_from_this<Node>`'s
     // `shared_from_this` is `_Tp`, and the member list does not carry the base's arguments — printing `_Tp (*)()` (which
     // is what a call of it answered) is worse than saying the type is not known. The refusal is the same one every other
     // unreadable spelling gets.
+    let parameters = index.member_fact(member)?.parameters();
     let names_a_parameter = |written: &str| {
         written
             .split(|character: char| !character.is_alphanumeric() && character != '_')
             .any(|word| {
-                member
-                    .fact
-                    .parameters()
+                parameters
                     .iter()
                     .any(|parameter| !parameter.is_empty() && parameter == word)
             })
     };
     if a_finished_type_only
-        && (member
-            .fact
-            .returns
-            .as_deref()
-            .is_some_and(names_a_parameter)
-            || member
-                .fact
-                .type_of
-                .as_deref()
-                .is_some_and(names_a_parameter))
+        && (index
+            .member_returns_spelling(member)
+            .is_some_and(|written| names_a_parameter(&written))
+            || index
+                .member_type_spelling(member)
+                .is_some_and(|written| names_a_parameter(&written)))
     {
         return None;
     }
     // **No class argument pairing here**: `members_of` has already substituted the class's arguments through its
-    // members, so the fact's types are the ones a reader of this class sees.
+    // members, so the row's substitution is the one a reader of this class sees.
     Some(member.clone())
 }
 
@@ -554,8 +549,10 @@ pub(crate) fn the_arguments_a_braced_initialisation_deduces(
         _ => listed
             .members
             .iter()
-            .find(|member| !member.fact.parameters().is_empty())
-            .map(|member| member.fact.parameters().to_vec())?,
+            .find_map(|member| {
+                let parameters = index.member_fact(member)?.parameters();
+                (!parameters.is_empty()).then(|| parameters.to_vec())
+            })?,
     };
 
     if parameters.is_empty() {
@@ -566,12 +563,12 @@ pub(crate) fn the_arguments_a_braced_initialisation_deduces(
     for constructor in listed
         .members
         .iter()
-        .filter(|member| member.fact.kind == DeclKind::Function)
-        .filter(|member| member.fact.name == constructor_name)
+        .filter(|member| index.member_kind(member) == Some(DeclKind::Function))
+        .filter(|member| index.member_name(member) == constructor_name)
     {
         let deduced = deduce_the_parameters(
             &parameters,
-            constructor.fact.parameter_list(),
+            index.member_parameter_list(constructor).as_deref(),
             &element_types,
         );
         // Every parameter must have been replaced: one left standing is not a deduction.
@@ -761,24 +758,27 @@ pub(crate) fn offerable_members(
     offset: usize,
     members: &mut MemberList,
 ) -> usize {
-    members
-        .members
-        .retain(|member| !is_reserved_to_the_implementation(&member.fact));
+    members.members.retain(|member| {
+        index
+            .member_fact(member)
+            .is_none_or(|fact| !is_reserved_to_the_implementation(fact))
+    });
 
     let open_to_the_cursor = classes_the_cursor_is_in(index, scopes, root, path, offset);
     let before = members.members.len();
 
     members.members.retain(|member| {
-        let Some(access) = member.fact.access else {
+        let Some(fact) = index.member_fact(member) else {
+            return false;
+        };
+        let Some(access) = fact.access else {
             return true;
         };
         if access.is_open_to_everyone() {
             return true;
         }
 
-        member
-            .fact
-            .scope
+        fact.scope
             .as_deref()
             .is_some_and(|owner| open_to_the_cursor.iter().any(|seen| seen == owner))
     });
@@ -927,7 +927,7 @@ pub fn own_members_of(
     root: &CppSyntaxNode,
     path: &Path,
     class: &str,
-) -> Known<Vec<(PathBuf, DeclFact)>> {
+) -> Known<Vec<FactRef>> {
     own_members_of_with(
         &sema::declarations::ShapeTable::new(),
         index,
@@ -946,7 +946,7 @@ pub fn own_members_of_with(
     root: &CppSyntaxNode,
     path: &Path,
     class: &str,
-) -> Known<Vec<(PathBuf, DeclFact)>> {
+) -> Known<Vec<FactRef>> {
     direct_members(shapes, index, scopes, root, path, class)
 }
 
@@ -1104,8 +1104,11 @@ impl ProjectIndex {
 
         let mut contributors: Vec<PathBuf> = Vec::new();
         for member in &list.members {
-            if !contributors.contains(&member.file) {
-                contributors.push(member.file.clone());
+            let Some(file) = self.path_of(member.fact.file) else {
+                continue;
+            };
+            if !contributors.iter().any(|held| held == file) {
+                contributors.push(file.to_path_buf());
             }
         }
         // **A list made of not-yet-cooked facts is cached like any other**, and the invalidation rule is what makes
@@ -1383,10 +1386,7 @@ pub(crate) fn members_of_inner(
     // *hide*, and a base is only reached after them.
     let mut own: Vec<ProjectMember> = own
         .into_iter()
-        .map(|(file, fact)| ProjectMember {
-            file,
-            source_type_of_id: fact.type_of_id,
-            source_returns_id: fact.returns_id,
+        .map(|fact| ProjectMember {
             fact,
             substitution: None,
             declared_in: class.to_string(),
@@ -1394,17 +1394,21 @@ pub(crate) fn members_of_inner(
             ambiguous: false,
         })
         .collect();
-    own.sort_by(|one, other| one.fact.name.cmp(&other.fact.name));
-    mark_ambiguity(&mut own);
-    hidden.extend(recorded_names(&own));
+    own.sort_by(|one, other| {
+        index
+            .member_name(one)
+            .cmp(index.member_name(other))
+    });
+    mark_ambiguity(index, &mut own);
+    hidden.extend(recorded_names(index, &own));
     list.members.extend(own);
 
     // **The names a using-declaration writes**, which are not names that hide — see the `retain` in the base walk.
     let re_exposed: HashSet<String> = list
         .members
         .iter()
-        .filter(|member| member.fact.kind == DeclKind::Other)
-        .map(|member| member.fact.name.to_string())
+        .filter(|member| index.member_kind(member) == Some(DeclKind::Other))
+        .map(|member| index.member_name(member).to_string())
         .collect();
 
     // Then outward, one level of bases at a time — which is the order C++ hides in: a base's member is hidden by
@@ -1565,10 +1569,7 @@ pub(crate) fn members_of_inner(
             let listed = MemberList {
                 members: members
                     .into_iter()
-                    .map(|(file, fact)| ProjectMember {
-                        file,
-                        source_type_of_id: fact.type_of_id,
-                        source_returns_id: fact.returns_id,
+                    .map(|fact| ProjectMember {
                         fact,
                         substitution: None,
                         declared_in: shown.clone(),
@@ -1623,12 +1624,16 @@ pub(crate) fn members_of_inner(
         // that compiles. The name a using-declaration writes is therefore **not** a name that hides: what it brings
         // in is exactly the base's declarations, and they are the ones the list is missing.
         found.retain(|member| {
-            !hidden.contains(member.fact.name.as_str())
-                || re_exposed.contains(member.fact.name.as_str())
+            !hidden.contains(index.member_name(member))
+                || re_exposed.contains(index.member_name(member))
         });
-        found.sort_by(|one, other| one.fact.name.cmp(&other.fact.name));
-        mark_ambiguity(&mut found);
-        hidden.extend(recorded_names(&found));
+        found.sort_by(|one, other| {
+            index
+                .member_name(one)
+                .cmp(index.member_name(other))
+        });
+        mark_ambiguity(index, &mut found);
+        hidden.extend(recorded_names(index, &found));
         list.members.extend(found);
 
         level = next;
@@ -2037,7 +2042,7 @@ pub(crate) fn direct_members(
     root: &CppSyntaxNode,
     path: &Path,
     class: &str,
-) -> Known<Vec<(PathBuf, DeclFact)>> {
+) -> Known<Vec<FactRef>> {
     // Followed here as well as in `direct_member`, for the same reason it is there: the members of `std::string`
     // are the members of `std::basic_string`, and the member-list query and the single-member query must not
     // disagree about which class a spelling names.
@@ -2069,10 +2074,18 @@ pub(crate) fn direct_members(
             data.bindings
                 .iter()
                 .map(|binding| {
-                    (
-                        path.to_path_buf(),
-                        fact_from_binding_with(shapes, root, class, binding),
-                    )
+                    // **The arena entry, never a guessed id.** A binding is a place in the scope tree, and the fact
+                    // it describes belongs to the file's reading — the index is the only thing that can say which
+                    // arena entry that is.
+                    let fact = fact_from_binding_with(shapes, root, class, binding);
+                    match index.fact_ref_matching(path, &fact) {
+                        Some(reference) => reference,
+                        // **The buffer the index has not read yet.** A member row has to name an arena entry, and a
+                        // file between an edit and the pump's read has no summary; the index mints a view id and
+                        // interns the fact rather than dropping the member. See
+                        // [`ProjectIndex::intern_a_view_fact`].
+                        None => index.intern_a_view_fact(path, fact),
+                    }
                 })
                 .collect(),
         );
@@ -2103,10 +2116,11 @@ pub(crate) fn direct_members(
             data.bindings
                 .iter()
                 .map(|binding| {
-                    (
-                        path.to_path_buf(),
-                        fact_from_binding_with(shapes, root, &qualified, binding),
-                    )
+                    let fact = fact_from_binding_with(shapes, root, &qualified, binding);
+                    match index.fact_ref_matching(path, &fact) {
+                        Some(reference) => reference,
+                        None => index.intern_a_view_fact(path, fact),
+                    }
                 })
                 .collect(),
         );
@@ -2135,7 +2149,7 @@ pub(crate) fn direct_members(
         return Known::Yes(
             found
                 .into_iter()
-                .map(|declaration| (declaration.file.clone(), declaration.fact.clone()))
+                .map(|declaration| declaration.reference)
                 .collect(),
         );
     }
@@ -2175,7 +2189,7 @@ pub(crate) fn direct_members(
             return Known::Yes(
                 found
                     .into_iter()
-                    .map(|declaration| (declaration.file.clone(), declaration.fact.clone()))
+                    .map(|declaration| declaration.reference)
                     .collect(),
             );
         }
@@ -2227,9 +2241,7 @@ pub(crate) fn direct_members(
                         return Known::Yes(
                             found
                                 .into_iter()
-                                .map(|declaration| {
-                                    (declaration.file.clone(), declaration.fact.clone())
-                                })
+                                .map(|declaration| declaration.reference)
                                 .collect(),
                         );
                     }
@@ -2282,10 +2294,13 @@ pub(crate) fn a_class_nested_in_another(scopes: &ScopeTree, class: &str) -> Opti
 ///
 /// What is still left out is a member with **no** name at all, which a fact now has only where the source has no
 /// spelling to read.
-pub(crate) fn recorded_names(members: &[ProjectMember]) -> impl Iterator<Item = String> + '_ {
+pub(crate) fn recorded_names<'a>(
+    index: &'a ProjectIndex,
+    members: &'a [ProjectMember],
+) -> impl Iterator<Item = String> + 'a {
     members
         .iter()
-        .map(|member| member.fact.name.to_string())
+        .map(|member| index.member_name(member).to_string())
         .filter(|name| !name.is_empty())
 }
 
@@ -2302,20 +2317,24 @@ pub(crate) fn recorded_names(members: &[ProjectMember]) -> impl Iterator<Item = 
 /// A member with no recorded name is skipped for the same reason it takes no part in hiding — see
 /// [`recorded_names`] — and skipping it is the conservative direction: claiming two declarations are one contested
 /// name would be a definite statement about a name this layer cannot read.
-pub(crate) fn mark_ambiguity(members: &mut [ProjectMember]) {
+pub(crate) fn mark_ambiguity(index: &ProjectIndex, members: &mut [ProjectMember]) {
     let mut declaring: HashMap<String, HashSet<String>> = HashMap::new();
 
-    for member in members.iter().filter(|member| !member.fact.name.is_empty()) {
+    for member in members
+        .iter()
+        .filter(|member| !index.member_name(member).is_empty())
+    {
         declaring
-            .entry(member.fact.name.to_string())
+            .entry(index.member_name(member).to_string())
             .or_default()
             .insert(member.declared_in.clone());
     }
 
     for member in members.iter_mut() {
-        member.ambiguous = !member.fact.name.is_empty()
+        let name = index.member_name(member).to_string();
+        member.ambiguous = !name.is_empty()
             && declaring
-                .get(member.fact.name.as_str())
+                .get(&name)
                 .is_some_and(|classes| classes.len() > 1);
     }
 }

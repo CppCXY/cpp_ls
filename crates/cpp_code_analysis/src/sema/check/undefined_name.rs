@@ -652,7 +652,7 @@ fn a_declaration_is_visible(context: &CheckContext<'_>, name: &str, at: usize) -
         && members
             .members
             .iter()
-            .any(|member| member.fact.name.as_str() == name)
+            .any(|member| context.index().member_name(member) == name)
     {
         return true;
     }

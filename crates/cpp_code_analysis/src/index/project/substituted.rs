@@ -4,16 +4,18 @@
 //! `names_define_static_array`) that the member and call walks rely on.
 
 use super::*;
+use crate::DeclFact;
 use crate::DeclKind;
 use crate::FileView;
 use crate::ScopeTree;
 use crate::index;
-use crate::index::types::{ComputedType, TypeId};
+use crate::index::types::ComputedType;
 use crate::sema;
 use cpp_parser::CppDeclaration;
 use cpp_parser::CppReturnStat;
 use cpp_parser::CppSyntaxNode;
 use cpp_parser::token_at;
+use smol_str::SmolStr;
 use std::sync::Arc;
 
 /// **What a template-id's own arguments do to the type its declaration wrote.**
@@ -240,20 +242,6 @@ fn substituted_members_with(
     // silent while the one-parameter fixture beside it reported — the arguments were cut to the shorter side and the
     // defaulted parameter was simply left standing.
     let defaults = index.template_parameter_defaults_for(&base, from, &arguments);
-    // **The per-member substitution context** — parameter names paired with the structured arguments, not with
-    // re-parsed strings. It is carried beside the fact; the fact itself is never the owner of the substitution.
-    let substitution = prepared_type.map(|class| {
-        Arc::new(MemberSubstitution {
-            bindings: names
-                .iter()
-                .zip(class.arguments().iter())
-                .map(|(name, argument)| (name.clone(), argument.clone()))
-                .collect(),
-        })
-    });
-    if names.is_empty() {
-        return Known::Yes(list);
-    }
 
     // **The class's own aliases, expanded before the arguments go in.** `std::vector` declares its parameter as
     // `void push_back(const value_type& __x);` with `using value_type = _Tp;` in the class — so substituting
@@ -267,131 +255,157 @@ fn substituted_members_with(
     // A plain `using value_type = _Tp;` inside a class template records the **class's** parameters as its own
     // (`declared_template_parameters_with` pairs the `template <…>` head with the declaration it introduces), so
     // there is deliberately no `parameters.is_empty()` test here: the alias that matters most has one.
-    let mut alias_names: Vec<String> = Vec::new();
-    let mut alias_targets: Vec<String> = Vec::new();
-    for member in list
-        .members
-        .iter()
-        .filter(|member| member.depth == 0 && member.fact.kind == DeclKind::Type)
-    {
-        let Some(target) = index.type_spelling_of(&member.fact).map(str::to_string) else {
+    let mut alias_names: Vec<SmolStr> = Vec::new();
+    let mut alias_targets: Vec<SmolStr> = Vec::new();
+    for member in list.members.iter().filter(|member| member.depth == 0) {
+        let Some(fact) = index.member_fact(member) else {
+            continue;
+        };
+        if fact.kind != DeclKind::Type {
+            continue;
+        }
+        let Some(target) = index.type_spelling_of(fact) else {
             continue;
         };
         // **Not the alias itself**: `type_of` is the target, and a member whose target names itself would make
         // `value_type` → `value_type` a rewrite that changes nothing but costs a pass.
-        if target.as_str() == member.fact.name.as_str() {
+        if target == fact.name.as_str() {
             continue;
         }
-        alias_names.push(member.fact.name.to_string());
-        alias_targets.push(target.to_string());
+        alias_names.push(fact.name.clone());
+        alias_targets.push(SmolStr::new(target));
     }
 
-    // **An alias's own target is not an alias to expand.** `std::shared_ptr`'s `element_type` is written
-    // `using element_type = typename __shared_ptr<_Tp>::element_type;`, so the target contains its own name and
-    // replacing that name with the target doubles the prefix —
-    // `typename __shared_ptr<Resource>::typename __shared_ptr<Resource>::element_type`, measured. The member's own
-    // `type_of` *is* the target, so the expansion is a step for the other members only.
-    let declares_an_alias = |member: &ProjectMember| {
-        member.fact.kind == DeclKind::Type
-            && alias_names
-                .iter()
-                .any(|name| name == member.fact.name.as_str())
-    };
-    // **One pass is not enough, and the pass's own order is what decides.** A class's aliases name each other:
-    // libstdc++'s `basic_string_view` writes `using value_type = _CharT;` and `using const_pointer = const
-    // value_type*;`, so expanding `const_pointer` produces a spelling that still holds `value_type` — and
-    // `substituted_spelling` walks the alias list once, in its own order, which may already have passed the name the
-    // expansion introduced. Measured: `data()`'s answer came out `const value_type*`, `convertible_to` compared it
-    // with a parameter written `const char*`, answered `No`, and every `std::from_chars(text.data(), …)` in a real
-    // project was reported as *"this passes `text.data()` where `const char*` is declared"*.
+    // **The per-member substitution context** — the class's parameters paired with this use's arguments, plus the
+    // written context the display layer needs. It is carried beside the fact; the fact itself is never rewritten.
     //
-    // So the rewrite is repeated until it stops changing, bounded by a handful of passes rather than a `changed` flag:
-    // an alias that names itself would otherwise spin, and an alias chain deeper than four is a library experiment
-    // rather than a spelling. **The scan that guards the loop is what makes it affordable** — a member's type usually
-    // mentions no alias of its class at all, and the pass below is O(names × length), so asking "does this spelling
-    // hold any of them" first is the difference between one scan and one pass per member of every standard-library
-    // class. Measured after the first version of this loop: a cold start of a four-header project went from 27 s to
-    // over 30 s, which is what put the guard here.
-    let through_the_aliases = |spelling: &str| -> String {
-        let mut spelling = spelling.to_string();
+    // `bindings` is the structured half (`_Tp` -> `int` as a `ComputedType`), which the computation layer applies
+    // without a spelling. The stage is the same pairing as the declaration wrote it, because a fact's parameter list
+    // is still text; its aliases are the class's own, expanded before the parameters are.
+    let stage = MemberSubstitutionStage {
+        parameter_names: names.to_vec(),
+        parameter_defaults: defaults.iter().map(SmolStr::from).collect(),
+        written_arguments: arguments.iter().map(SmolStr::from).collect(),
+        alias_names,
+        alias_targets,
+    };
+
+    // **A substitution that changes nothing is not carried.** A class written without arguments and without
+    // defaults — `std::vector` in `members_of("std::vector")` — has nothing to put in; attaching a context would
+    // cost every member an `Arc` and answer the same spelling.
+    let changes_a_spelling = !stage.alias_names.is_empty()
+        || stage
+            .written_arguments
+            .iter()
+            .any(|argument| !argument.is_empty())
+        || stage
+            .parameter_defaults
+            .iter()
+            .any(|default| !default.trim().is_empty());
+    if !changes_a_spelling {
+        return Known::Yes(list);
+    }
+
+    let bindings: Vec<(SmolStr, ComputedType)> = prepared_type.map_or_else(Vec::new, |class| {
+        names
+            .iter()
+            .zip(class.arguments().iter())
+            .map(|(name, argument)| (name.clone(), argument.clone()))
+            .collect()
+    });
+    let substitution = MemberSubstitution {
+        bindings,
+        stages: vec![stage],
+    };
+
+    // **The list itself is never rewritten.** Each row keeps its `FactRef` and gains this instantiation's context;
+    // a row that already carries one — a base's member that the walk above substituted — composes the new context
+    // *over* the old, which is the same order the two rewrites used to run in.
+    let substitution = Arc::new(substitution);
+    for member in &mut list.members {
+        member.substitution = Some(match &member.substitution {
+            Some(existing) => Arc::new(MemberSubstitution::compose(existing, &substitution)),
+            None => Arc::clone(&substitution),
+        });
+    }
+    Known::Yes(list)
+}
+
+impl MemberSubstitution {
+    /// **One instantiation's written substitution** — the stage a row with a single substitution carries.
+    pub fn of(stage: MemberSubstitutionStage) -> MemberSubstitution {
+        MemberSubstitution {
+            bindings: Vec::new(),
+            stages: vec![stage],
+        }
+    }
+
+    /// **`new` applied over `existing`.** The stages keep their order (the older rewrite ran first), and a parameter
+    /// name both bindings mention takes the **newest** meaning — the instantiation the reader is looking at.
+    pub fn compose(existing: &MemberSubstitution, new: &MemberSubstitution) -> MemberSubstitution {
+        let mut bindings: Vec<(SmolStr, ComputedType)> = new.bindings.clone();
+        for (name, value) in &existing.bindings {
+            if bindings.iter().any(|(taken, _)| taken == name) {
+                continue;
+            }
+            bindings.push((name.clone(), value.substituted(&new.bindings)));
+        }
+        let mut stages = existing.stages.clone();
+        stages.extend(new.stages.iter().cloned());
+        MemberSubstitution { bindings, stages }
+    }
+
+    /// **A written spelling with this instantiation applied**, stage by stage — aliases first, then the parameters,
+    /// exactly as the two rewrites used to run.
+    ///
+    /// `member` is the declaration the spelling came from: a member that **is** an alias of its class is not expanded
+    /// through that class's aliases, because its own target is what `type_of` already holds. See the note the alias
+    /// collection in [`substituted_members`] states about `std::shared_ptr`'s `element_type`.
+    pub fn applied_to_spelling(&self, written: &str, member: &DeclFact) -> String {
+        let mut spelling = written.to_string();
+        for stage in &self.stages {
+            let is_an_alias_of_the_class = member.kind == DeclKind::Type
+                && stage
+                    .alias_names
+                    .iter()
+                    .any(|name| name.as_str() == member.name.as_str());
+            if !is_an_alias_of_the_class {
+                spelling = stage.through_the_aliases(&spelling);
+            }
+            if !stage.parameter_names.is_empty() {
+                spelling = sema::types::substituted_spelling_with_defaults(
+                    &spelling,
+                    &stage.parameter_names,
+                    &stage.parameter_defaults,
+                    &stage.written_arguments,
+                );
+            }
+        }
+        spelling
+    }
+}
+
+impl MemberSubstitutionStage {
+    /// **One pass's alias expansion, repeated until it stops changing** — see the measurement in [`substituted_members`].
+    fn through_the_aliases(&self, written: &str) -> String {
+        let mut spelling = written.to_string();
         for _ in 0..MAX_ALIAS_PASSES {
-            if !alias_names
+            if !self
+                .alias_names
                 .iter()
                 .any(|name| spelling.contains(name.as_str()))
             {
                 break;
             }
-            let next = sema::types::substituted_spelling(&spelling, &alias_names, &alias_targets);
+            let next =
+                sema::types::substituted_spelling(&spelling, &self.alias_names, &self.alias_targets);
             if next == spelling {
                 break;
             }
             spelling = next;
         }
         spelling
-    };
-    // **The input list belongs to the index; the substituted list is a fresh view.** Each member's fact is cloned,
-    // rewritten, and any spelling-derived `TypeId` is cleared: the stored handle describes the *unsubstituted*
-    // spelling and would lie if it travelled with the rewritten one. No second `TypeStore` is created.
-    for member in list.members.iter_mut() {
-        if declares_an_alias(member) {
-            continue;
-        }
-        let mut fact = member.fact.clone();
-        if !alias_names.is_empty() {
-            if let Some(spelling) = fact.detail_mut().parameter_list.as_mut() {
-                *spelling = through_the_aliases(spelling).into();
-            }
-            if let Some(spelling) = fact.returns.as_mut() {
-                let next = through_the_aliases(spelling);
-                if next.as_str() != spelling.as_ref() {
-                    *spelling = next.into();
-                    fact.returns_id = TypeId::NONE;
-                }
-            }
-            if let Some(spelling) = fact.type_of.as_mut() {
-                let next = through_the_aliases(spelling);
-                if next.as_str() != spelling.as_ref() {
-                    *spelling = next.into();
-                    fact.type_of_id = TypeId::NONE;
-                }
-            }
-        }
-        member.fact = fact;
     }
-    for member in &mut list.members {
-        let mut fact = member.fact.clone();
-        if let Some(spelling) = fact.detail_mut().parameter_list.as_mut() {
-            *spelling = sema::types::substituted_spelling_with_defaults(
-                spelling, &names, &defaults, &arguments,
-            )
-            .into();
-        }
-        if let Some(spelling) = fact.returns.as_mut() {
-            let next = sema::types::substituted_spelling_with_defaults(
-                spelling, &names, &defaults, &arguments,
-            );
-            if next.as_str() != spelling.as_ref() {
-                *spelling = next.into();
-                fact.returns_id = TypeId::NONE;
-            }
-        }
-        if let Some(spelling) = fact.type_of.as_mut() {
-            let next = sema::types::substituted_spelling_with_defaults(
-                spelling, &names, &defaults, &arguments,
-            );
-            if next.as_str() != spelling.as_ref() {
-                *spelling = next.into();
-                fact.type_of_id = TypeId::NONE;
-            }
-        }
-        member.fact = fact;
-    }
-    if let Some(substitution) = substitution {
-        for member in &mut list.members {
-            member.substitution = Some(Arc::clone(&substitution));
-        }
-    }
-    Known::Yes(list)
 }
 
 /// **Split `std::vector<int>` into its name and its arguments** — `("std::vector", ["int"])`.
@@ -581,8 +595,8 @@ pub(crate) fn an_element_type_through_the_members(
         let Some(fact) = members
             .members
             .iter()
-            .filter(|member| member.fact.name == name)
-            .map(|member| &member.fact)
+            .filter(|member| index.member_name(member) == name)
+            .filter_map(|member| index.member_fact(member))
             .find(|fact| index.type_spelling_of(fact).is_some())
         else {
             continue;
@@ -603,10 +617,13 @@ pub(crate) fn an_element_type_through_the_members(
 
     // A member of kind `Type` whose target names another class — the alias of the base.
     for member in &members.members {
-        if member.fact.kind != DeclKind::Type {
+        let Some(fact) = index.member_fact(member) else {
+            continue;
+        };
+        if fact.kind != DeclKind::Type {
             continue;
         }
-        let Some(target) = index.type_spelling_of(&member.fact) else {
+        let Some(target) = index.type_spelling_of(fact) else {
             continue;
         };
         if base_type_name(target) == base_type_name(class) {

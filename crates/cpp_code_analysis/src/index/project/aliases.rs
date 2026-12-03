@@ -521,12 +521,11 @@ pub(crate) fn a_member_the_class_declares(
         members
             .members
             .iter()
-            .filter(|member| member.fact.name == name)
-            .filter(|member| {
-                a_pattern_matches(member.fact.pattern(), &parameters, Some(&arguments))
-            })
-            .map(|member| member.fact.clone())
+            .filter(|member| index.member_name(member) == name)
+            .filter_map(|member| index.member_fact(member))
+            .filter(|fact| a_pattern_matches(fact.pattern(), &parameters, Some(&arguments)))
             .find(|fact| index.type_spelling_of(fact).is_some())
+            .cloned()
     }) {
         return Some(found);
     }
@@ -933,8 +932,8 @@ pub(crate) fn the_element_type_of(
         let Some(fact) = members
             .members
             .iter()
-            .find(|member| member.fact.name == name)
-            .map(|member| &member.fact)
+            .find(|member| index.member_name(member) == name)
+            .and_then(|member| index.member_fact(member))
         else {
             continue;
         };

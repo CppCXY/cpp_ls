@@ -86,7 +86,7 @@ pub(crate) fn an_edit_replaces_what_the_index_knew_and_the_gap_is_visible() {
         Known::Yes(members) => {
             let names: Vec<&str> = members
                 .own()
-                .map(|member| member.fact.name.as_str())
+                .map(|member| session.index().member_name(member))
                 .collect();
             assert_eq!(names, ["after"]);
         }
@@ -138,7 +138,7 @@ pub(crate) fn closing_a_document_goes_back_to_the_file() {
         Known::Yes(members) => {
             let names: Vec<&str> = members
                 .own()
-                .map(|member| member.fact.name.as_str())
+                .map(|member| session.index().member_name(member))
                 .collect();
             assert_eq!(names, ["on_disk"]);
         }

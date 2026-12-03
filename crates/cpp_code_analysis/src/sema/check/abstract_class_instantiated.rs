@@ -74,14 +74,21 @@ impl Check for AbstractClassInstantiated {
                 // override is still abstract.
                 let mut every_pure_is_overridden = true;
                 for member in list.members.iter().filter(|member| {
-                    member.fact.kind == DeclKind::Function
-                        && member.fact.modifiers.contains(DeclModifiers::PURE)
+                    context.index().member_kind(member) == Some(DeclKind::Function)
+                        && context
+                            .index()
+                            .member_modifiers(member)
+                            .is_some_and(|modifiers| modifiers.contains(DeclModifiers::PURE))
                 }) {
                     let overridden = list.members.iter().any(|other| {
-                        other.fact.kind == DeclKind::Function
-                            && other.fact.name == member.fact.name
+                        context.index().member_kind(other) == Some(DeclKind::Function)
+                            && context.index().member_name(other)
+                                == context.index().member_name(member)
                             && other.depth < member.depth
-                            && !other.fact.modifiers.contains(DeclModifiers::PURE)
+                            && context
+                                .index()
+                                .member_modifiers(other)
+                                .is_some_and(|modifiers| !modifiers.contains(DeclModifiers::PURE))
                     });
                     if !overridden {
                         every_pure_is_overridden = false;

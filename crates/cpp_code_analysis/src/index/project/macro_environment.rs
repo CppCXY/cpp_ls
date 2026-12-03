@@ -41,9 +41,17 @@ impl DeclFactId {
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FactRef {
     pub file: crate::FileId,
-    /// `0` is the file's summary; `1..` is a cooked reading (see `Readings`).
+    /// `0` is the file's summary; `1..` is a cooked reading (see `Readings`); [`FactRef::SYNTHETIC_READING`] is a
+    /// fact a query synthesized and the index interned for it (see [`ProjectIndex::intern_synthetic_fact`]).
     pub reading: u32,
     pub fact: DeclFactId,
+}
+
+impl FactRef {
+    /// The reading value that names the index's arena of **query-synthesized facts** — one that no file's reading
+    /// holds, such as the members Unreal's build tool generates. Real readings are `0` and small positions, so the
+    /// largest value cannot collide with one.
+    pub const SYNTHETIC_READING: u32 = u32::MAX;
 }
 
 /// Every fact about one macro name that a file can reach — the answer to "what is this name here", before the
@@ -473,18 +481,21 @@ impl MemberList {
     }
 }
 
-/// One member of a type: where it is declared, and which class in the chain declares it.
+/// One member of a type: **which declaration it names**, which class in the chain declares it, and this
+/// instantiation's substitution.
+///
+/// A reference row, not a copy of the declaration: the fact belongs to the file's fact arena, and
+/// [`ProjectIndex::member_fact`] resolves it. Nothing here is a path or an owned [`DeclFact`], so a member list can be
+/// moved, cloned and merged without copying the declarations it names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectMember {
-    pub file: PathBuf,
-    /// The declaration as the index stores it. Substitution is **not** written into it.
-    pub fact: DeclFact,
+    /// The immutable declaration this row names. Resolve it through [`ProjectIndex::member_fact`].
+    pub fact: FactRef,
     /// The per-member instantiation context, when this row is a substituted view.
+    ///
+    /// The substitution is **never written into the fact**: reading a member's type or display spelling applies it at
+    /// the edge, through [`ProjectIndex::member_type_spelling`] and the other `member_*` accessors.
     pub substitution: Option<Arc<MemberSubstitution>>,
-    /// The **unsubstituted** type/return handles, kept for the computation layer. A substituted view clears the
-    /// handles inside its cloned fact, because those describe the old spelling; these still name the stored type.
-    pub source_type_of_id: TypeId,
-    pub source_returns_id: TypeId,
     /// The **resolved** qualified name of the class that declares it — the type asked about, or one of its bases.
     ///
     /// The qualified name rather than the spelling the derived class wrote, because that is what makes the member
@@ -503,10 +514,81 @@ pub struct ProjectMember {
     pub ambiguous: bool,
 }
 
-/// **One member's instantiation context**: the class template's parameters paired with this use's arguments.
+/// **One member's instantiation context**: what the class template's parameters stand for, and the written context
+/// the display layer needs to reproduce the substitution without rewriting the stored fact.
+///
+/// The structured half is `bindings`, which the computation layer applies to a [`ComputedType`] with
+/// [`ComputedType::substituted`]. `stages` is the same pairing as each instantiation wrote it — the parameter names,
+/// their defaults, the arguments the use wrote, and the class's own aliases — because a `DeclFact` keeps its parameter
+/// list and type spellings as text until the type lowering lands, and the display layer has to substitute *those*
+/// spellings too. Keeping it here is what lets the fact stay immutable: a substituted view is a row with this context
+/// attached, not a rewritten declaration.
+///
+/// A substitution may be **composed** of several stages: a member inherited from a base was first substituted with the
+/// base clause's arguments, and the derived use's arguments are applied after that. The stages are kept in that order,
+/// oldest first, which is exactly the order the two textual rewrites used to run in.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MemberSubstitution {
+    /// The class template's parameter names paired with the structured arguments, in declaration order, newest
+    /// instantiation first on a duplicate name.
     pub bindings: Vec<(SmolStr, ComputedType)>,
+    /// One written substitution per instantiation applied to the row, oldest first.
+    pub stages: Vec<MemberSubstitutionStage>,
+}
+
+/// **One written instantiation** — the text half of a [`MemberSubstitution`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MemberSubstitutionStage {
+    /// The declaration's parameter names, position for position — including parameters the use did not write, whose
+    /// defaults (`parameter_defaults`) stand in for them.
+    pub parameter_names: Vec<SmolStr>,
+    /// The written defaults of `parameter_names`, position for position; empty entries for parameters with none.
+    pub parameter_defaults: Vec<SmolStr>,
+    /// The arguments as the use wrote them, position for position with `parameter_names`.
+    pub written_arguments: Vec<SmolStr>,
+    /// The class's own aliases, expanded before the parameters are — `value_type` -> `_Tp`.
+    pub alias_names: Vec<SmolStr>,
+    /// The targets of [`MemberSubstitutionStage::alias_names`], position for position.
+    pub alias_targets: Vec<SmolStr>,
+}
+
+impl MemberSubstitutionStage {
+    /// **A lower-bound heap estimate**, in the style the memory report uses: the vectors' element arrays and the
+    /// payloads that fell out of line.
+    fn heap_bytes(&self) -> usize {
+        let lists = [
+            &self.parameter_names,
+            &self.parameter_defaults,
+            &self.written_arguments,
+            &self.alias_names,
+            &self.alias_targets,
+        ];
+        lists
+            .iter()
+            .map(|list| {
+                list.len() * size_of::<SmolStr>()
+                    + list
+                        .iter()
+                        .map(|text| text.len().saturating_sub(22))
+                        .sum::<usize>()
+            })
+            .sum()
+    }
+}
+
+impl MemberSubstitution {
+    /// **What this context costs outside the [`ProjectMember`] row** — the boxed vectors it owns, a lower bound.
+    pub fn heap_bytes(&self) -> usize {
+        size_of::<MemberSubstitution>()
+            + self.bindings.len() * size_of::<(SmolStr, ComputedType)>()
+            + self
+                .bindings
+                .iter()
+                .map(|(name, _)| name.len().saturating_sub(22))
+                .sum::<usize>()
+            + self.stages.len() * size_of::<MemberSubstitutionStage>()
+            + self.stages.iter().map(MemberSubstitutionStage::heap_bytes).sum::<usize>()
+    }
 }
 
 /// A base whose members are not in the list, and why.

@@ -75,7 +75,7 @@ fn an_alias_templates_members_are_the_members_of_the_class_it_names() {
         let names: Vec<String> = list
             .members
             .iter()
-            .map(|member| member.fact.name.to_string())
+            .map(|member| session.index().member_name(member).to_string())
             .collect();
         assert!(
             names.iter().any(|name| name == "put") && names.iter().any(|name| name == "get"),
@@ -211,7 +211,7 @@ void use() {
         let names: Vec<String> = list
             .members
             .iter()
-            .map(|member| member.fact.name.to_string())
+            .map(|member| session.index().member_name(member).to_string())
             .collect();
         assert!(
             names.iter().any(|name| name == "put"),

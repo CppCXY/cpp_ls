@@ -969,7 +969,7 @@ fn the_element_type_pointed_at(
     };
     let pointer_like = members.members.iter().any(|member| {
         matches!(
-            member.fact.name.as_str(),
+            index.member_name(member),
             "element_type" | "operator->" | "operator*"
         )
     });
@@ -1272,7 +1272,7 @@ fn members_of_a_type(
         {
             continue;
         }
-        let bases = declared_by.entry(member.fact.name.as_str()).or_default();
+        let bases = declared_by.entry(index.member_name(member)).or_default();
         if !bases.contains(&member.declared_in.as_str()) {
             bases.push(member.declared_in.as_str());
         }
@@ -1288,19 +1288,22 @@ fn members_of_a_type(
     for member in &members.members {
         // **A name the implementation owns is not offered to a reader who is not typing one.** See
         // [`reserved_for_the_implementation`] for the rule and the screenshot behind it.
-        if reserved_for_the_implementation(&member.fact.name, &prefix) {
+        if reserved_for_the_implementation(index.member_name(member), &prefix) {
             continue;
         }
         // **A member the reader cannot name is not offered** — and that decision is the *query's*, not this
         // layer's: `member_completions_at` compares each member's access level with the classes the cursor is in
         // and reports what it kept out (`MemberCompletions::hidden_by_access`). Filtering here as well would be a
         // second reader of one rule, which is the shape of every bug in this area.
-        if !seen.insert(member.fact.name.as_str()) {
+        if !seen.insert(index.member_name(member)) {
             continue;
         }
 
-        let mut item = CompletionItem::declared(&member.fact, &member.file, Some(index.types()));
-        item.kind = member_kind(member, &class);
+        let (Some(fact), Some(file)) = (index.member_fact(member), index.member_path(member)) else {
+            continue;
+        };
+        let mut item = CompletionItem::declared(fact, file, Some(index.types()));
+        item.kind = member_kind(index, member, &class);
         item.replace = replace;
 
         if member.depth > 0 {
@@ -1334,7 +1337,7 @@ fn members_of_a_type(
         //
         // The label carries the `::` it inserts, which is also what tells it apart from an **inherited constructor**
         // of the same name — `First` (the constructor) and `First::` (the base) used to read the same.
-        if let Some(bases) = declared_by.get(member.fact.name.as_str())
+        if let Some(bases) = declared_by.get(index.member_name(member))
             && bases.len() >= 2
         {
             for base in bases {
@@ -1348,7 +1351,7 @@ fn members_of_a_type(
                 if matched == matching::NONE {
                     continue;
                 }
-                let score = member_score(member, &class);
+                let score = member_score(index, member, &class);
                 scored.push(Scored {
                     score: Score {
                         tier: score.tier + 60,
@@ -1373,7 +1376,7 @@ fn members_of_a_type(
         }
 
         scored.push(Scored {
-            score: member_score(member, &class),
+            score: member_score(index, member, &class),
             matched,
             item,
         });
@@ -2296,15 +2299,15 @@ fn written_before(access: &sema::resolve::MemberAccess, offset: usize) -> String
 
 /// Which kind of member this is, for the icon: a member function is a method, a variable is a field, and a function
 /// whose name spells its own class is a constructor.
-fn member_kind(member: &ProjectMember, class: &str) -> ItemKind {
-    match member.fact.kind {
-        DeclKind::Function if member.fact.name == class => ItemKind::Function,
-        DeclKind::Function => ItemKind::Method,
-        DeclKind::Variable => ItemKind::Field,
-        DeclKind::Type => ItemKind::Class,
-        DeclKind::Namespace => ItemKind::Namespace,
-        DeclKind::MacroLike => ItemKind::Macro,
-        DeclKind::Other => ItemKind::Field,
+fn member_kind(index: &ProjectIndex, member: &ProjectMember, class: &str) -> ItemKind {
+    match index.member_kind(member) {
+        Some(DeclKind::Function) if index.member_name(member) == class => ItemKind::Function,
+        Some(DeclKind::Function) => ItemKind::Method,
+        Some(DeclKind::Variable) => ItemKind::Field,
+        Some(DeclKind::Type) => ItemKind::Class,
+        Some(DeclKind::Namespace) => ItemKind::Namespace,
+        Some(DeclKind::MacroLike) => ItemKind::Macro,
+        Some(DeclKind::Other) | None => ItemKind::Field,
     }
 }
 
@@ -2478,18 +2481,15 @@ fn name_score(offered: &OfferedName) -> Score {
 }
 
 /// The score of a member of an accessed type.
-fn member_score(member: &ProjectMember, class: &str) -> Score {
+fn member_score(index: &ProjectIndex, member: &ProjectMember, class: &str) -> Score {
     // An inherited member is reachable but is not what the class itself declares, so it comes after the class's
     // own — the order C++ looks in, and the order a reader expects to see. The base walk produced the depth.
     let tier = Score::LOCAL + 10 * member.depth as i32;
 
-    let penalty = Score::kind_penalty(member.fact.kind)
-        + if member.fact.name == class { 6 } else { 0 }
-        + if member.fact.name.starts_with('~') {
-            20
-        } else {
-            0
-        };
+    let name = index.member_name(member);
+    let penalty = Score::kind_penalty(index.member_kind(member).unwrap_or(DeclKind::Other))
+        + if name == class { 6 } else { 0 }
+        + if name.starts_with('~') { 20 } else { 0 };
 
     Score::new(tier, penalty)
 }

@@ -1726,7 +1726,10 @@ pub fn a_class_can_be_built_from(
     // **The members declared in the class itself**: an inherited constructor is not this class's, which is the other
     // half of why the base walk was not needed — nothing it adds can be a constructor of this class.
     let mut constructors = 0usize;
-    for (_, fact) in &members {
+    for reference in &members {
+        let Some(fact) = context.index().fact(*reference) else {
+            continue;
+        };
         let name = fact.name.as_str();
         let is_a_constructor = name == class.rsplit("::").next().unwrap_or(class);
         // **A conversion operator is a way to build the class that has no parameter list to compare against** —

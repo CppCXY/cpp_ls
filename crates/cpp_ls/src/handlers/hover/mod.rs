@@ -930,16 +930,16 @@ fn hover_of_the_program(
         Known::No | Known::Unknown(_) => {
             match session.member_row_of_the_enclosing_class(view, offset) {
                 Some(row) => {
-                    let reference = session.index().fact_ref_matching(&row.file, &row.fact)?;
                     let found = ProjectDefinition {
-                        file: reference.file,
-                        fact: reference,
+                        file: row.fact.file,
+                        fact: row.fact,
                     };
+                    let shown = session.index().member_display_fact(&row);
                     Some(markdown(declaration_markdown_with(
                         session,
                         view,
                         &found,
-                        Some(&row.fact),
+                        shown.as_ref(),
                         None,
                     )))
                 }
@@ -1171,7 +1171,7 @@ fn member_markdown(
             if candidates
                 .members
                 .iter()
-                .any(|member| member.fact.name == access.member)
+                .any(|member| session.index().member_name(member) == access.member)
             {
                 list = Some(candidates);
                 break;
@@ -1212,12 +1212,12 @@ fn member_markdown(
         .filter(|raw| {
             raw.members
                 .iter()
-                .any(|member| member.fact.name == access.member)
+                .any(|member| session.index().member_name(member) == access.member)
         })
         .map_or(&list.members, |raw| &raw.members);
     let candidates: Vec<&ProjectMember> = members
         .iter()
-        .filter(|member| member.fact.name == access.member)
+        .filter(|member| session.index().member_name(member) == access.member)
         .collect();
 
     // **Which of them this call can reach**, when the cursor is on one. Members are where a reader meets an overload set
@@ -1228,17 +1228,22 @@ fn member_markdown(
         .then(|| {
             let parameter_lists: Vec<Option<String>> = candidates
                 .iter()
-                .map(|candidate| candidate.fact.parameter_list().map(str::to_string))
+                .map(|candidate| session.index().member_parameter_list(candidate))
                 .collect();
             let template_parameters: Vec<Vec<String>> = candidates
                 .iter()
                 .map(|candidate| {
                     session
-                        .text(&candidate.file)
+                        .index()
+                        .member_path(candidate)
+                        .and_then(|path| session.text(path))
                         .map(|text| {
                             sema::deduction::template_parameters_before(
                                 &text,
-                                candidate.fact.name_range.start_offset,
+                                session
+                                .index()
+                                .member_fact(candidate)
+                                .map_or(0, |fact| fact.name_range.start_offset),
                             )
                         })
                         .unwrap_or_default()
@@ -1259,15 +1264,13 @@ fn member_markdown(
         .as_ref()
         .filter(|selected| selected.len() == 1)
         && let Some(member) = candidates.get(selected[0])
-        && let Some(reference) = session
-            .index()
-            .fact_ref_matching(&member.file, &member.fact)
     {
         let definition = ProjectDefinition {
-            file: reference.file,
-            fact: reference,
+            file: member.fact.file,
+            fact: member.fact,
         };
-        return declaration_markdown_with(session, view, &definition, Some(&member.fact), None);
+        let shown = session.index().member_display_fact(member);
+        return declaration_markdown_with(session, view, &definition, shown.as_ref(), None);
     }
 
     // **Several can take the call, or the cursor is not on one** — print what the call can reach, or all of them.
@@ -1298,7 +1301,10 @@ fn member_markdown(
         let const_ones: Vec<&ProjectMember> = shown
             .iter()
             .copied()
-            .filter(|candidate| candidate.fact.modifiers.contains(DeclModifiers::CONST))
+            .filter(|candidate| session
+            .index()
+            .member_modifiers(candidate)
+            .is_some_and(|modifiers| modifiers.contains(DeclModifiers::CONST)))
             .collect();
         // **Only when one is left**: a class that declares no `const` overload at all (`std::list::remove`) is a
         // member no `const` object can call, and that is a *finding* about the code rather than a reason to empty the
@@ -1309,26 +1315,33 @@ fn member_markdown(
     }
     if shown.len() == 1
         && let Some(member) = shown.first()
-        && let Some(reference) = session
-            .index()
-            .fact_ref_matching(&member.file, &member.fact)
     {
         let definition = ProjectDefinition {
-            file: reference.file,
-            fact: reference,
+            file: member.fact.file,
+            fact: member.fact,
         };
-        return declaration_markdown_with(session, view, &definition, Some(&member.fact), None);
+        let displayed = session.index().member_display_fact(member);
+        return declaration_markdown_with(session, view, &definition, displayed.as_ref(), None);
     }
     if shown.len() > 1 {
         let mut out = String::from("```cpp\n");
         for candidate in &shown {
-            out.push_str(&a_line(&candidate.fact));
+            let Some(fact) = session.index().member_display_fact(candidate) else {
+                continue;
+            };
+            out.push_str(&a_line(&fact));
             out.push('\n');
         }
         out.push_str("```\n\n");
         let scope = shown
             .iter()
-            .find_map(|candidate| candidate.fact.scope.clone().map(|scope| scope.to_string()))
+            .find_map(|candidate| {
+                session
+                    .index()
+                    .member_fact(candidate)
+                    .and_then(|fact| fact.scope.as_ref())
+                    .map(ToString::to_string)
+            })
             .unwrap_or_else(|| written.clone());
         let sentence = if call_selected.is_some() {
             format!(
@@ -1353,7 +1366,7 @@ fn member_markdown(
     let Some(member) = candidates.first().copied().or_else(|| {
         list.members
             .iter()
-            .find(|member| member.fact.name == access.member)
+            .find(|member| session.index().member_name(member) == access.member)
     }) else {
         // **A member written through a macro is not a missing member**, and this is C's ordinary way of renaming a
         // field: neovim writes `#define b_fnum handle` *inside* `struct file_buffer`, so `buf->b_fnum` is
@@ -1377,22 +1390,12 @@ fn member_markdown(
         );
     };
 
-    match session
-        .index()
-        .fact_ref_matching(&member.file, &member.fact)
-    {
-        Some(reference) => {
-            let definition = ProjectDefinition {
-                file: reference.file,
-                fact: reference,
-            };
-            declaration_markdown_with(session, view, &definition, Some(&member.fact), None)
-        }
-        None => format!(
-            "`{written}` has no member `{}`\n\n`{object}` is a `{written}`.",
-            access.member
-        ),
-    }
+    let definition = ProjectDefinition {
+        file: member.fact.file,
+        fact: member.fact,
+    };
+    let displayed = session.index().member_display_fact(member);
+    declaration_markdown_with(session, view, &definition, displayed.as_ref(), None)
 }
 
 /// **Every declaration of one name**, as one popup — what a hover says about an overloaded function.
@@ -2264,12 +2267,13 @@ fn declaration_markdown_with(
         && let Known::Yes(list) = session.members_of(view, class)
         && let Some(the_member) = list.members.iter().find(|member| {
             member.depth == 0
-                && member.fact.name == fact.name
-                && member.fact.kind == DeclKind::Function
+                && session.index().member_name(member) == fact.name
+                && session.index().member_kind(member) == Some(DeclKind::Function)
         })
-        && the_member.fact.returns.is_some()
+        && let Some(displayed) = session.index().member_display_fact(the_member)
+        && displayed.returns.is_some()
     {
-        *fact = the_member.fact.clone();
+        *fact = displayed;
     }
 
     let mut out = String::new();

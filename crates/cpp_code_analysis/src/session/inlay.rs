@@ -578,12 +578,15 @@ fn callable_object_parameter_names(
     };
     let mut best: Option<Vec<Option<String>>> = None;
     for member in &list.members {
-        if member.fact.name != "operator()" {
+        let Some(fact) = index.member_fact(member) else {
+            continue;
+        };
+        if fact.name != "operator()" {
             continue;
         }
         let Some(names) = parameter_names_of_fact(
-            &member.fact,
-            index.parameter_facts_of(&member.file, &member.fact),
+            fact,
+            index.parameter_facts_of(index.member_path(member)?, fact),
         ) else {
             continue;
         };

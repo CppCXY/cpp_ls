@@ -19,6 +19,7 @@ use super::name_completions_at;
 use super::{IncludeVisibility, ProjectIndex};
 use crate::CompilerConfig;
 use crate::CookedFile;
+use crate::DeclFact;
 use crate::DeclKind;
 use crate::FileIndexer;
 use crate::MacroDefinitions;
@@ -37,7 +38,7 @@ use cpp_parser::CppSyntaxTree;
 use cpp_parser::LexerConfig;
 use cpp_parser::ParserConfig;
 use cpp_parser::lex;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// **A member named like its class does not hide the class** — the reader's report "`LSPHandle` was read as the
 /// constructor itself rather than the class", as a test at the layer that broke it.
@@ -82,7 +83,7 @@ fn index(files: &[(&str, &str)]) -> ProjectIndex {
         // tests are about is the graph that results — not the search that produced it.
         let mut summary = summarize(Path::new(path), source, SummaryKey::new(0, 0));
         for include in &mut summary.includes {
-            include.resolved = Some(std::path::PathBuf::from(format!("/p/{}", include.spelling)));
+            include.resolved = Some(PathBuf::from(format!("/p/{}", include.spelling)));
         }
         index.insert(summary);
     }
@@ -91,7 +92,7 @@ fn index(files: &[(&str, &str)]) -> ProjectIndex {
 }
 
 /// The declaration a definition answer resolves to, through the index that issued it.
-fn the_fact<'a>(index: &'a ProjectIndex, definition: &ProjectDefinition) -> &'a crate::DeclFact {
+fn the_fact<'a>(index: &'a ProjectIndex, definition: &ProjectDefinition) -> &'a DeclFact {
     index
         .definition_fact(definition)
         .expect("the answer resolves through the index")
@@ -336,7 +337,7 @@ fn a_declaration_a_macro_makes_is_found_once_the_file_is_cooked() {
     for (path, source) in files {
         let mut summary = summarize(Path::new(path), source, SummaryKey::new(0, 0));
         for include in &mut summary.includes {
-            include.resolved = Some(std::path::PathBuf::from(format!("/p/{}", include.spelling)));
+            include.resolved = Some(PathBuf::from(format!("/p/{}", include.spelling)));
         }
         let _ = source;
         index.insert(summary);
@@ -1009,7 +1010,7 @@ fn reindexing_a_file_removes_the_edges_its_old_text_had() {
         SummaryKey::new(1, 0),
     );
     for include in &mut edited.includes {
-        include.resolved = Some(std::path::PathBuf::from(format!("/p/{}", include.spelling)));
+        include.resolved = Some(PathBuf::from(format!("/p/{}", include.spelling)));
     }
     index.insert(edited);
 
@@ -1077,7 +1078,7 @@ fn analysed_while_typing(
 
     let mut summary = summarize(Path::new(from), source, SummaryKey::new(0, 0));
     for include in &mut summary.includes {
-        include.resolved = Some(std::path::PathBuf::from(format!("/p/{}", include.spelling)));
+        include.resolved = Some(PathBuf::from(format!("/p/{}", include.spelling)));
     }
     index.insert(summary);
 
@@ -1368,7 +1369,7 @@ fn member_of(
     from: &str,
     source: &str,
     needle: &str,
-) -> Known<ProjectMember> {
+) -> Known<ResolvedMember> {
     let (index, tree) = analysed(files, from, source);
     let root = tree.get_red_root();
     let scopes = build_scopes(&root, &NoMacroBodies);
@@ -1382,24 +1383,14 @@ fn member_of(
         at(source, needle),
     ) {
         Known::Yes(found) => {
-            let fact = index
-                .definition_fact(&found)
-                .expect("the answer resolves through the index")
-                .clone();
-            let file = index
-                .path_of(found.file)
-                .expect("the answer names a file the index holds")
-                .to_path_buf();
-            Known::Yes(ProjectMember {
-                file,
-                fact,
+            let row = ProjectMember {
+                fact: found.fact,
                 substitution: None,
-                source_type_of_id: crate::index::types::TypeId::NONE,
-                source_returns_id: crate::index::types::TypeId::NONE,
                 declared_in: String::new(),
                 depth: 0,
                 ambiguous: false,
-            })
+            };
+            Known::Yes(ResolvedMember::resolve(&index, row))
         }
         Known::Unknown(reason) => Known::Unknown(reason),
         Known::No => Known::No,
@@ -2196,22 +2187,87 @@ fn a_local_declaration_still_wins_when_the_header_also_has_the_name() {
 // staleness test at the end is the reason none of it is stored.
 // -------------------------------------------------------------------------------------------
 
+/// **A member row as these tests read it**: the reference row plus the declaration and file the index resolves it to.
+///
+/// A [`ProjectMember`] no longer owns its `DeclFact` or its path — it names them — so a test that asserts on the
+/// declaration resolves it through the index that issued the row, exactly as a consumer does. The resolved fields
+/// keep the assertions in this file about what they were always about: the declaration the row names.
+#[derive(Debug)]
+struct ResolvedMember {
+    fact: DeclFact,
+    file: PathBuf,
+    declared_in: String,
+    depth: usize,
+    ambiguous: bool,
+}
+
+impl ResolvedMember {
+    fn resolve(index: &ProjectIndex, row: ProjectMember) -> ResolvedMember {
+        let fact = index
+            .member_display_fact(&row)
+            .expect("a member row names a declaration the index holds");
+        let file = index
+            .member_path(&row)
+            .expect("a member row names a file the index holds")
+            .to_path_buf();
+        ResolvedMember {
+            fact,
+            file,
+            declared_in: row.declared_in.clone(),
+            depth: row.depth,
+            ambiguous: row.ambiguous,
+        }
+    }
+}
+
+/// A [`MemberList`] with every row resolved — see [`ResolvedMember`].
+#[derive(Debug)]
+struct ResolvedList {
+    members: Vec<ResolvedMember>,
+    unlisted: Vec<super::UnlistedBase>,
+}
+
+impl ResolvedList {
+    fn resolve(index: &ProjectIndex, list: MemberList) -> ResolvedList {
+        ResolvedList {
+            members: list
+                .members
+                .into_iter()
+                .map(|row| ResolvedMember::resolve(index, row))
+                .collect(),
+            unlisted: list.unlisted,
+        }
+    }
+
+    fn own(&self) -> impl Iterator<Item = &ResolvedMember> {
+        self.members.iter().filter(|member| member.depth == 0)
+    }
+
+    fn at_depth(&self, depth: usize) -> impl Iterator<Item = &ResolvedMember> {
+        self.members.iter().filter(move |member| member.depth == depth)
+    }
+}
+
 /// The members of `class`, with the file analysed and indexed the way a real query has them.
 fn members_of_class(
     files: &[(&str, &str)],
     from: &str,
     source: &str,
     class: &str,
-) -> Known<MemberList> {
+) -> Known<ResolvedList> {
     let (index, tree) = analysed(files, from, source);
     let root = tree.get_red_root();
     let scopes = build_scopes(&root, &NoMacroBodies);
 
-    members_of(&index, &scopes, &root, Path::new(from), class)
+    match members_of(&index, &scopes, &root, Path::new(from), class) {
+        Known::Yes(list) => Known::Yes(ResolvedList::resolve(&index, list)),
+        Known::Unknown(reason) => Known::Unknown(reason),
+        Known::No => Known::No,
+    }
 }
 
 /// The member names, in the order the query produced them.
-fn names(list: &MemberList) -> Vec<&str> {
+fn names(list: &ResolvedList) -> Vec<&str> {
     list.members
         .iter()
         .map(|member| member.fact.name.as_str())
@@ -2485,7 +2541,7 @@ fn a_name_two_bases_declare_is_listed_twice_and_marked_ambiguous() {
 
     assert_eq!(names(&list), ["own", "value", "value"]);
 
-    let values: Vec<&ProjectMember> = list
+    let values: Vec<&ResolvedMember> = list
         .members
         .iter()
         .filter(|member| member.fact.name == "value")
@@ -2526,7 +2582,7 @@ fn a_destructor_hides_nothing_in_a_base_because_its_spelling_is_its_own() {
         panic!("`Derived` is declared in this file: {found:?}");
     };
 
-    let destructors: Vec<&ProjectMember> = list
+    let destructors: Vec<&ResolvedMember> = list
         .members
         .iter()
         .filter(|member| member.fact.name.starts_with('~'))
@@ -2722,6 +2778,7 @@ fn a_member_list_crosses_a_header_and_keeps_the_base_tagged() {
     let Known::Yes(list) = found else {
         panic!("`Derived` is declared in the buffer: {found:?}");
     };
+    let list = ResolvedList::resolve(&index, list);
 
     assert_eq!(names(&list), ["d", "size"]);
     assert_eq!(list.members[1].file, Path::new("/p/base.h"));
@@ -2874,7 +2931,7 @@ fn a_member_added_to_a_base_appears_without_reindexing_the_derived_class() {
         Known::Yes(list) => list
             .members
             .iter()
-            .map(|member| member.fact.name.to_string())
+            .map(|member| index.member_name(member).to_string())
             .collect::<Vec<_>>(),
         other => panic!("`A` is declared in an included header: {other:?}"),
     };
@@ -2884,7 +2941,7 @@ fn a_member_added_to_a_base_appears_without_reindexing_the_derived_class() {
     // `b.h` and nothing else. `a.h` keeps the summary it was built with, which is the whole point.
     let mut rebuilt = summarize(Path::new("/p/b.h"), after, SummaryKey::new(1, 0));
     for include in &mut rebuilt.includes {
-        include.resolved = Some(std::path::PathBuf::from(format!("/p/{}", include.spelling)));
+        include.resolved = Some(PathBuf::from(format!("/p/{}", include.spelling)));
     }
     index.insert(rebuilt);
 
@@ -2929,25 +2986,51 @@ fn after(source: &str, needle: &str) -> usize {
         + needle.len()
 }
 
+/// A [`MemberCompletions`] with every offered row resolved — see [`ResolvedMember`].
+#[derive(Debug)]
+struct ResolvedCompletions {
+    class: String,
+    members: ResolvedList,
+    member_range: cpp_parser::SourceRange,
+    prefix: String,
+    hidden_by_access: usize,
+}
+
+impl ResolvedCompletions {
+    fn resolve(index: &ProjectIndex, completions: MemberCompletions) -> ResolvedCompletions {
+        ResolvedCompletions {
+            class: completions.class,
+            members: ResolvedList::resolve(index, completions.members),
+            member_range: completions.member_range,
+            prefix: completions.prefix,
+            hidden_by_access: completions.hidden_by_access,
+        }
+    }
+}
+
 /// The members offered at the cursor just past `needle`.
 fn completions_at(
     files: &[(&str, &str)],
     from: &str,
     source: &str,
     needle: &str,
-) -> Known<MemberCompletions> {
+) -> Known<ResolvedCompletions> {
     let (index, tree) = analysed_while_typing(files, from, source);
     let root = tree.get_red_root();
     let scopes = build_scopes(&root, &NoMacroBodies);
 
-    member_completions_at(
+    match member_completions_at(
         &index,
         &mut |_: &Path| None,
         &scopes,
         &root,
         Path::new(from),
         after(source, needle),
-    )
+    ) {
+        Known::Yes(completions) => Known::Yes(ResolvedCompletions::resolve(&index, completions)),
+        Known::Unknown(reason) => Known::Unknown(reason),
+        Known::No => Known::No,
+    }
 }
 
 /// **A `private` member is not offered from outside the class**, and is offered from inside it.
@@ -3268,6 +3351,7 @@ fn the_members_offered_cross_a_header() {
     let Known::Yes(completions) = found else {
         panic!("the class is in the included header: {found:?}");
     };
+    let completions = ResolvedCompletions::resolve(&index, completions);
     assert_eq!(completions.class, "Widget");
     assert_eq!(
         completions.members.members[0].file,
@@ -4296,7 +4380,7 @@ fn a_body_edit_keeps_the_completion_snapshot() {
     let after = "#include \"widget.h\"\nvoid f() { int b = 2; }\n";
     let mut summary = summarize(Path::new(main), before, SummaryKey::new(0, 0));
     for include in &mut summary.includes {
-        include.resolved = Some(std::path::PathBuf::from("/p/widget.h"));
+        include.resolved = Some(PathBuf::from("/p/widget.h"));
     }
     index.insert(header);
     index.insert(summary);
@@ -4314,7 +4398,7 @@ fn a_body_edit_keeps_the_completion_snapshot() {
     index.forget(Path::new(main));
     let mut edited = summarize(Path::new(main), after, SummaryKey::new(0, 1));
     for include in &mut edited.includes {
-        include.resolved = Some(std::path::PathBuf::from("/p/widget.h"));
+        include.resolved = Some(PathBuf::from("/p/widget.h"));
     }
     index.insert(edited);
     let second = index.completion_visible_declarations(Path::new(main));

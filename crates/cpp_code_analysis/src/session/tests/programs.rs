@@ -1194,7 +1194,7 @@ pub(crate) fn a_buffer_is_the_text_the_analysis_reads() {
         Known::Yes(members) => {
             let names: Vec<&str> = members
                 .own()
-                .map(|member| member.fact.name.as_str())
+                .map(|member| session.index().member_name(member))
                 .collect();
             assert_eq!(
                 names,

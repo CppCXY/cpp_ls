@@ -78,6 +78,12 @@ struct FactRef {
 - A fact arena is append-only for the lifetime of the index entry. A re-read replaces the whole
   file entry, so old `FactRef`s never observe a mixture of old and new facts.
 
+A row built from a view the index has not read yet — a buffer between the client's edit and the pump's
+re-read — has no file arena to point into. The index mints an entry for it in its view-fact table
+(`ProjectIndex::intern_a_view_fact`), so the row still names a real `FactRef`: the rule is the same one,
+"constructors mint references through the index, never guess ids", applied to a fact that exists only in that
+view.
+
 `FileId` is minted by the session's VFS. The index does not mint comparable IDs on its own.
 
 ### 2.2 Persisted facts
@@ -183,12 +189,18 @@ No spelling is parsed.
 ```rust
 struct MemberSubstitution {
     bindings: Vec<(SmolStr, ComputedType)>,
+    /// One written instantiation per substitution applied to the row, oldest first. A `DeclFact` still carries its
+    /// parameter list and type spellings as text until the type lowering lands, so the display edge applies this
+    /// pairing to those spellings instead of rewriting the fact.
+    stages: Vec<MemberSubstitutionStage>,
 }
 ```
 
 - A substitution belongs to one row, not to a whole `MemberList`.
 - `MemberList` merging/`extend` preserves each row's substitution.
-- Composition of two substitutions is a new `MemberSubstitution`; facts are never rewritten.
+- Composition of two substitutions is a new `MemberSubstitution`; facts are never rewritten. The composed
+  `bindings` take the newest meaning for a name both mention, and the stages stay in the order the rewrites ran —
+  the older instantiation first.
 - `MemberSubstitution` lives in the request (`SemanticModel` cache) or in a `Arc` owned by the row.
   It never enters a summary or the cache.
 

@@ -387,7 +387,7 @@ int f() {
                 .members
                 .members
                 .iter()
-                .map(|member| member.fact.name.to_string())
+                .map(|member| session.index().member_name(member).to_string())
                 .collect();
             assert!(
                 names.contains(&"size".to_string()) && names.contains(&"scaled".to_string()),
@@ -2075,7 +2075,10 @@ int f() {
             "members of Money: {:?}",
             list.members
                 .iter()
-                .map(|member| (member.fact.name.to_string(), member.fact.returns.clone()))
+                .map(|member| (
+                    session.index().member_name(member).to_string(),
+                    session.index().member_returns_spelling(member),
+                ))
                 .collect::<Vec<_>>()
         ),
         other => println!("members of Money: {other:?}"),
@@ -2132,7 +2135,7 @@ int g(void) { return plain.d; }
             );
             list.members
                 .iter()
-                .map(|member| member.fact.name.to_string())
+                .map(|member| session.index().member_name(member).to_string())
                 .collect::<Vec<_>>()
         }
         other => panic!("`{class}` has a member list: {other:?}"),
@@ -2204,7 +2207,7 @@ int f(void) { exarg_T eap; return eap.addr_count; }
         Known::Yes(list) => list
             .members
             .iter()
-            .map(|member| member.fact.name.to_string())
+            .map(|member| session.index().member_name(member).to_string())
             .collect::<Vec<_>>(),
         other => panic!("`{class}` has a member list: {other:?}"),
     };
@@ -2256,7 +2259,7 @@ struct line {
         Known::Yes(list) => list
             .members
             .iter()
-            .map(|member| member.fact.name.to_string())
+            .map(|member| session.index().member_name(member).to_string())
             .collect::<Vec<_>>(),
         other => panic!("`line` has a member list: {other:?}"),
     };
@@ -2294,7 +2297,7 @@ fn an_unnamed_struct_type_is_keyed_by_the_variable_it_declares() {
         Known::Yes(list) => list
             .members
             .iter()
-            .map(|member| member.fact.name.to_string())
+            .map(|member| session.index().member_name(member).to_string())
             .collect::<Vec<_>>(),
         other => panic!("`bits` has a member list: {other:?}"),
     };
@@ -2468,7 +2471,7 @@ int f() {
         Known::Yes(list) => list
             .members
             .iter()
-            .map(|member| member.fact.name.to_string())
+            .map(|member| session.index().member_name(member).to_string())
             .collect::<Vec<_>>(),
         other => panic!("`{class}` has a member list: {other:?}"),
     };
@@ -2527,7 +2530,7 @@ int f() {
         Known::Yes(list) => list
             .members
             .iter()
-            .map(|member| member.fact.name.to_string())
+            .map(|member| session.index().member_name(member).to_string())
             .collect::<Vec<_>>(),
         other => panic!("`Box<int>` has a member list: {other:?}"),
     };
@@ -3854,7 +3857,7 @@ struct User : traits<int> { };
     let names: Vec<&str> = list
         .members
         .iter()
-        .map(|member| member.fact.name.as_str())
+        .map(|member| session.index().member_name(member))
         .collect();
     assert!(
         names.contains(&"size_type"),
@@ -3898,7 +3901,7 @@ struct User : traits<int> { };
     let names: Vec<&str> = list
         .members
         .iter()
-        .map(|member| member.fact.name.as_str())
+        .map(|member| session.index().member_name(member))
         .collect();
     assert!(
         names.contains(&"size_type"),
@@ -4292,11 +4295,11 @@ void f() {
         panic!("a class this file declares answers a member list: {bare:?}");
     };
     assert!(
-        bare.members.iter().any(|member| member.fact.name == "own"),
+        bare.members.iter().any(|member| session.index().member_name(member) == "own"),
         "the class's own members are listed: {:?}",
         bare.members
             .iter()
-            .map(|member| member.fact.name.to_string())
+            .map(|member| session.index().member_name(member).to_string())
             .collect::<Vec<_>>()
     );
     assert_eq!(
@@ -4364,12 +4367,12 @@ fn a_partial_specializations_members_are_not_the_primary_templates() {
     let begins: Vec<(String, usize)> = members
         .members
         .iter()
-        .filter(|member| member.fact.name == "begin")
-        .map(|member| {
-            (
-                member.file.display().to_string(),
-                member.fact.range.start_offset,
-            )
+        .filter(|member| session.index().member_name(member) == "begin")
+        .filter_map(|member| {
+            Some((
+                session.index().member_path(member)?.display().to_string(),
+                session.index().member_fact(member)?.range.start_offset,
+            ))
         })
         .collect();
     assert_eq!(
@@ -4412,7 +4415,7 @@ struct Hashed {
     let names: Vec<String> = members
         .members
         .iter()
-        .map(|member| member.fact.name.to_string())
+        .map(|member| session.index().member_name(member).to_string())
         .collect();
     assert!(
         names.iter().any(|name| name == "operator()"),

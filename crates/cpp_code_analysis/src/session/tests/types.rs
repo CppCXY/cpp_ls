@@ -282,7 +282,7 @@ pub(crate) fn a_member_list_is_reached_through_an_alias_written_absolutely() {
         .members
         .members
         .iter()
-        .map(|member| member.fact.name.as_str())
+        .map(|member| session.index().member_name(member))
         .collect();
     names.sort_unstable();
     names.dedup();
@@ -489,7 +489,7 @@ pub(crate) fn a_trait_alias_selects_the_specialization_its_arguments_name() {
         .members
         .members
         .iter()
-        .map(|member| member.fact.name.as_str())
+        .map(|member| session.index().member_name(member))
         .collect();
     assert_eq!(
         completions.class, "Item",
@@ -752,7 +752,7 @@ pub(crate) fn an_arrow_through_a_member_template_reaches_the_element_type() {
         .members
         .members
         .iter()
-        .map(|member| member.fact.name.as_str())
+        .map(|member| session.index().member_name(member))
         .collect();
     assert_eq!(
         completions.class, "Item",
@@ -821,7 +821,7 @@ pub(crate) fn an_arrow_through_a_base_named_by_a_member_alias_in_another_file() 
         .members
         .members
         .iter()
-        .map(|member| member.fact.name.as_str())
+        .map(|member| session.index().member_name(member))
         .collect();
     assert_eq!(
         completions.class, "Item",
@@ -1016,7 +1016,7 @@ pub(crate) fn a_member_through_an_operator_arrow_is_the_pointees() {
         .members
         .members
         .iter()
-        .map(|member| member.fact.name.as_str())
+        .map(|member| session.index().member_name(member))
         .collect();
     assert_eq!(names, ["Generate"], "and not the handle's own list");
 }

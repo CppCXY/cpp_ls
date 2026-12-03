@@ -311,13 +311,11 @@ fn the_members_type<F: FileProvider + Clone>(
     let member = listed
         .members
         .iter()
-        .find(|member| member.fact.name == *access.member)?;
-    member
-        .fact
-        .returns
-        .as_deref()
-        .map(str::to_string)
-        .or_else(|| member.fact.type_of.clone().map(|ty| ty.to_string()))
+        .find(|member| session.index().member_name(member) == access.member.as_str())?;
+    session
+        .index()
+        .member_returns_spelling(member)
+        .or_else(|| session.index().member_type_spelling(member))
 }
 #[cfg(test)]
 mod tests {

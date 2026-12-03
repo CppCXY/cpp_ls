@@ -2293,22 +2293,23 @@ pub(crate) fn operator_returns_of_with_arguments(
         .members
         .iter()
         .filter(|member| {
-            let name: String = member
-                .fact
-                .name
+            let name: String = index
+                .member_name(member)
                 .chars()
                 .filter(|character| !character.is_whitespace())
                 .collect();
             name == wanted || name == symbol
         })
         .min_by_key(|member| {
-            member.fact.modifiers.contains(DeclModifiers::CONST) != object_is_const
+            index
+                .member_modifiers(member)
+                .is_some_and(|modifiers| modifiers.contains(DeclModifiers::CONST))
+                != object_is_const
         })?;
-    let returns = found
-        .fact
-        .returns
-        .clone()
-        .or(found.fact.returns_in_the_class().map(Arc::from))?;
+    let found_fact = index.member_fact(found)?;
+    let returns = index
+        .member_returns_spelling(found)
+        .or_else(|| found_fact.returns_in_the_class().map(str::to_string))?;
 
     // **An operator inherited from a base answers in the base's spelling.** `template <class T> struct Base { T*
     // operator->(); }; template <class T> struct Ptr : Base<T> {};` — `Ptr<S>`'s arrow is `Base<S>::operator->`,
@@ -2438,21 +2439,33 @@ fn a_member_with_that_arity(
         .members
         .iter()
         .filter(|member| {
-            let name: String = member
-                .fact
-                .name
+            let name: String = index
+                .member_name(member)
                 .chars()
                 .filter(|character| !character.is_whitespace())
                 .collect();
             (name == wanted || name == symbol)
-                && arity.is_none_or(|wanted| a_facts_parameter_count(&member.fact) == Some(wanted))
+                && arity.is_none_or(|wanted| {
+                    index
+                        .member_fact(member)
+                        .is_some_and(|fact| a_facts_parameter_count(fact) == Some(wanted))
+                })
         })
         // **The one whose qualifier agrees, and the first one when none does** — `false` sorts before `true`, so an
         // agreeing declaration wins and a class with only the other qualifier keeps the answer it had.
         .min_by_key(|member| {
-            member.fact.modifiers.contains(DeclModifiers::CONST) != object_is_const
+            index
+                .member_modifiers(member)
+                .is_some_and(|modifiers| modifiers.contains(DeclModifiers::CONST))
+                != object_is_const
         })?;
-    Some((found.fact.clone(), found.declared_in.clone()))
+    // **The displayed form of the row**, so the caller reads the return type *this instantiation* has: a member
+    // inherited from `enable_shared_from_this<Node>` says `Node *`, not the base's `T *`. The row keeps its
+    // `FactRef`; this is the one copy the computation edge is allowed to make of a substituted declaration.
+    Some((
+        index.member_display_fact(found)?,
+        found.declared_in.clone(),
+    ))
 }
 
 /// **What a member whose return type is `auto` returns**, read from its body.

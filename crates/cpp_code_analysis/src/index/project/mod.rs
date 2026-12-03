@@ -559,6 +559,51 @@ pub struct ProjectIndex {
     /// entry per contributor, and a closure here is over a thousand files, so hashing their includes and macro facts
     /// on every query would cost more than the walk it is validating.
     walk_inputs: HashMap<String, u64>,
+    /// **Facts a query synthesized and the index interned for it** — the arena [`FactRef::SYNTHETIC_READING`] names.
+    ///
+    /// A [`FactRef`] has to name an arena entry, and a row a query *made up* — Unreal's generated `Super`/`ThisClass`
+    /// members are the one case — has no file reading behind it. Interning it here is what keeps the rule "constructors
+    /// mint references through the index, never guess ids" true for those rows too. Append-only; tiny in practice
+    /// because only a configured Unreal project generates such members.
+    synthetic_facts: std::sync::Mutex<Vec<&'static DeclFact>>,
+    /// **Files a query has synthesized facts for but the index has not read** — the buffer a completion is asked
+    /// about between the client's edit and the pump's read, or a view a test built without indexing.
+    ///
+    /// Such a file has no entry in `sequence`/`order`, so it has no [`crate::FileId`] the normal path can name. Rather
+    /// than drop its members — which is what "a reference row needs an arena" would otherwise mean — the index mints
+    /// an id for it and keeps the path here, so [`ProjectIndex::path_of`] and [`ProjectIndex::member_path`] can name
+    /// it. The ids are allocated downward from the top of the range, away from the summary numbering, and the path is
+    /// leaked only so that `path_of` can hand out a borrow; a session has a handful of open buffers, not thousands.
+    view_paths: std::sync::Mutex<ViewFactPaths>,
+}
+
+/// The lazily minted file ids and their paths — see [`ProjectIndex::view_paths`].
+#[derive(Debug, Default)]
+struct ViewFactPaths {
+    next: u32,
+    by_path: HashMap<String, u32>,
+    by_id: HashMap<u32, &'static Path>,
+}
+
+impl ViewFactPaths {
+    /// The id this path was given, minting one the first time it is asked for.
+    fn id_of(&mut self, path: &Path) -> u32 {
+        let key = normalize(path);
+        if let Some(id) = self.by_path.get(&key) {
+            return *id;
+        }
+        if self.next == 0 {
+            // The summary numbering starts at zero and grows; this starts at the top and shrinks. `u32::MAX` is not
+            // used so a future sentinel has room.
+            self.next = u32::MAX - 1;
+        }
+        let id = self.next;
+        self.next = id.saturating_sub(1);
+        let leaked: &'static Path = Box::leak(path.to_path_buf().into_boxed_path());
+        self.by_path.insert(key, id);
+        self.by_id.insert(id, leaked);
+        id
+    }
 }
 
 /// One entry of [`ProjectIndex::member_lists`]: the members, and **what the answer was made of**.

@@ -2224,12 +2224,16 @@ int main()
         match session.members_of(&view, "std::vector<int>") {
             Known::Yes(list) => {
                 for member in &list.members {
+                    let fact = session
+                        .index()
+                        .member_fact(member)
+                        .expect("the row names a declaration the index holds");
                     eprintln!(
                         "PROBE {:?} kind {:?} params {:?} type_of {:?}",
-                        member.fact.name,
-                        member.fact.kind,
-                        member.fact.parameter_list(),
-                        member.fact.type_of
+                        fact.name,
+                        fact.kind,
+                        fact.parameter_list(),
+                        fact.type_of
                     );
                 }
             }
