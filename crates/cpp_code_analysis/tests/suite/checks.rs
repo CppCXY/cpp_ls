@@ -2097,14 +2097,13 @@ void f() {
     );
 }
 
-/// **A named parameter is not checked, and that is a gap rather than a rule.**
+/// **A named parameter is checked like an unnamed one**, because the type is read from the parameter's own node.
 ///
-/// `parameter_spellings_of` returns the parameter as the file wrote it — `int width` — and `parse_type_spelling` reads a
-/// *type*, so the comparison sees a spelling it cannot parse and says nothing. Measured: the same call is reported when
-/// the parameter is unnamed (`void resize(int)`) and silent when it is named, which is the shape every real codebase
-/// writes. `sema::overload::parameters_in` already strips the name (`a_type_without_its_name`), so the fix is to read the
-/// spellings through it — recorded here rather than asserted, because changing it makes this check fire on code it has
-/// never judged before, which is a census to run first.
+/// The check used to read the declaration's parameter *text* — `int width` — and parse it as a type, so it saw a
+/// spelling it could not read and said nothing: the same call was reported when the parameter was unnamed
+/// (`void resize(int)`) and silent when it was named, which is the shape every real codebase writes. The type is now
+/// lowered from the `CppParam` — the specifier sequence plus the declarator, with the name a separate part of the tree
+/// — so a parameter's name cannot reach the type at all.
 #[test]
 fn a_named_parameter_is_checked_too() {
     let source = "\

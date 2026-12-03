@@ -41,10 +41,12 @@ use crate::BindingKind;
 use crate::DeclKind;
 use crate::Known;
 use crate::file;
+use crate::index::types::ComputedType;
 use crate::sema;
 use cpp_parser::CppAstNode;
 use cpp_parser::CppCallExpr;
 use cpp_parser::CppDeclaration;
+use cpp_parser::CppParam;
 use cpp_parser::CppParamList;
 use cpp_parser::CppTokenKind;
 use cpp_parser::source_range;
@@ -63,9 +65,10 @@ struct Callee {
     written: usize,
     /// The declaration ends in `...`, so any number of arguments above `required` is allowed.
     variadic: bool,
-    /// **The parameter types**, in order, with the parameter names dropped — what the overload resolver ranks a call
-    /// against. `f(int)` and `f(const char*)` are `["int"]` and `["const char*"]`; `f(int n)` is `["int"]`.
-    parameters: Vec<String>,
+    /// **The parameter types**, in order, structurally — what the overload resolver ranks a call against. A parameter
+    /// is lowered from its own node (`f(int n)` is `int`) or resolved from its fact; no name is stripped from text and
+    /// no spelling is parsed.
+    parameters: Vec<ComputedType>,
 }
 
 impl Check for ArgumentCount {
@@ -171,14 +174,14 @@ impl Check for ArgumentCount {
             let declared = match declared.as_slice() {
                 [only] => only,
                 several => {
-                    // The engine answers with a parsed `Type` and the file it came from; the resolver ranks spellings,
-                    // which is the same information in the form both the file half and the index half of this check
-                    // have. An `Unknown` travels with its reason rather than becoming "no type".
-                    let types: Vec<Known<String>> = call
+                    // The engine answers with a parsed `Type` and the file it came from; the resolver ranks
+                    // structures, which is the same information in the form both the file half and the index half of
+                    // this check have. An `Unknown` travels with its reason rather than becoming "no type".
+                    let types: Vec<Known<ComputedType>> = call
                         .get_args()
                         .iter()
                         .map(|argument| match context.type_of(argument.syntax()) {
-                            Known::Yes((a_type, _)) => Known::Yes(a_type.to_string()),
+                            Known::Yes((a_type, _)) => Known::Yes(ComputedType::from(&a_type)),
                             Known::No => Known::No,
                             Known::Unknown(reason) => Known::Unknown(reason),
                         })
@@ -189,7 +192,12 @@ impl Check for ArgumentCount {
                             sema::overload::Candidate::new(
                                 callee.parameters.clone(),
                                 callee.variadic,
-                                callee.parameters.join(", "),
+                                callee
+                                    .parameters
+                                    .iter()
+                                    .map(ToString::to_string)
+                                    .collect::<Vec<_>>()
+                                    .join(", "),
                             )
                         })
                         .collect();
@@ -253,7 +261,7 @@ fn callees_in_this_file(
         let mut written = 0usize;
         let mut required = 0usize;
         let mut variadic = false;
-        let mut spellings: Vec<String> = Vec::new();
+        let mut parameters_written: Vec<ComputedType> = Vec::new();
         for parameter in parameters.children() {
             // **Read from the tokens**, not from the parameter's text: a `...` is a token, an `=` is a different
             // token, and a default value that happens to hold an `=` — `int n = a == b` — is a string of tokens
@@ -275,12 +283,17 @@ fn callees_in_this_file(
             if !kinds.contains(&CppTokenKind::Assign) {
                 required += 1;
             }
-            // **The parameter's own text.** `spelling_of` is for the declarator and expression nodes a declaration's
-            // name is read from, and answers `None` for a parameter node — measured: two overloads of `f` with
-            // different arities produced two candidates whose parameter lists were both **empty**, so the dedupe below
-            // kept one of them and every call was judged against it. `text()` is the node's own source text.
-            let written_as = parameter.text().to_string();
-            spellings.push(sema::overload::a_type_without_its_name(&written_as));
+            // **The parameter's own type, lowered from its node.** `type_of_a_parameter` reads the specifier sequence
+            // and the declarator the tree already separates, so the name is not part of the type and no spelling is
+            // parsed — `int count`, `const Widget& w` and `char *text` are `int`, `const Widget&` and `char*`.
+            let lowered = CppParam::cast(parameter.clone())
+                .and_then(|parameter| sema::types::type_of_a_parameter(&parameter));
+            parameters_written.push(lowered.map_or_else(
+                // The honest reading of a parameter this layer cannot shape: its own text as the type's *name*, which
+                // ranks `Unranked` rather than wrong. See `type_of_declaration`'s note on the same fallback.
+                || ComputedType::named(parameter.text().to_string(), Vec::new()),
+                |written| ComputedType::from(&written),
+            ));
         }
 
         // **A `...` is a token of the list, not a parameter *node*.** `int count, ...` has one child (`int count`) and
@@ -300,21 +313,27 @@ fn callees_in_this_file(
         // corpus, `f(void)` called as `f()` produced **two** findings on one line — *"takes 1 argument(s) and this
         // call passes fewer"* from here, and *"is not declared"* from another reader. The rule is the language's: a
         // parameter list of exactly one unnamed `void` declares nothing.
-        if written == 1 && spellings.len() == 1 && spellings[0].trim() == "void" {
+        if written == 1
+            && parameters_written.len() == 1
+            && matches!(&parameters_written[0], ComputedType::Builtin(name) if name == "void")
+        {
             written = 0;
             required = 0;
-            spellings.clear();
+            parameters_written.clear();
         }
 
         // A declaration and its definition name the same function; the same list twice is one candidate, not an
         // ambiguous call to something nobody overloaded.
         let declared = callees.entry(name).or_default();
-        if !declared.iter().any(|known| known.parameters == spellings) {
+        if !declared
+            .iter()
+            .any(|known| known.parameters == parameters_written)
+        {
             declared.push(Callee {
                 required,
                 written,
                 variadic,
-                parameters: spellings,
+                parameters: parameters_written,
             });
         }
     }
@@ -400,8 +419,8 @@ fn callees_from_the_index(context: &CheckContext<'_>, name: &str) -> Vec<Callee>
         // **The index is the only stored parameter representation** — a summary's table, a cooked reading's, or the
         // synthetic arena. There is no build-time copy on the fact to fall back to.
         let facts = context.index().parameter_facts_of(&file, fact);
-        let Some(callee) = the_callee_in_facts(facts, context.index().types(), parameters)
-            .or_else(|| the_callee_in_text(parameters))
+        let Some(callee) =
+            the_callee_in_facts(facts, context.index().types(), has_an_ellipsis(parameters))
         else {
             continue;
         };
@@ -412,55 +431,47 @@ fn callees_from_the_index(context: &CheckContext<'_>, name: &str) -> Vec<Callee>
     callees
 }
 
-/// **The last-resort text candidate** for a fact whose parameter type handles are not in this index. This is a
-/// top-level comma walk, not a parser; the indexed path above is the ordinary one.
-fn the_callee_in_text(parameter_list: &str) -> Option<Callee> {
-    let (spellings, variadic) = sema::overload::parameters_in(parameter_list);
-    let written = spellings.len();
-    let required = written.saturating_sub(parameter_list.matches('=').count());
-    Some(Callee {
-        required,
-        written,
-        variadic,
-        parameters: spellings,
-    })
-}
-
-/// **One candidate out of the CST parameter facts.** Type spellings come from the type store; nothing is parsed.
+/// **One candidate out of the CST parameter facts.** The types come from the fact's [`DeclaredType`] — resolved
+/// structurally, never parsed — and a parameter whose type this reading could not record drops the candidate rather
+/// than guessing at it.
+///
+/// `variadic` is the list-level `...`: a C-style ellipsis is a token of the parameter list rather than a parameter, so
+/// no fact carries it; the caller reads it from the declaration's recorded list.
+///
+/// [`DeclaredType`]: crate::cache::summary::DeclaredType
 fn the_callee_in_facts(
     facts: &[crate::index::params::ParameterFact],
     types: &crate::index::types::TypeStore,
-    parameter_list: &str,
+    mut variadic: bool,
 ) -> Option<Callee> {
     let mut written = 0usize;
     let mut required = 0usize;
-    let mut variadic = has_an_ellipsis(parameter_list);
-    let mut spellings: Vec<String> = Vec::new();
+    let mut parameters: Vec<ComputedType> = Vec::new();
     for parameter in facts {
         if parameter.pack {
             variadic = true;
             continue;
         }
-        let spelling = types.spelling(parameter.type_of)?;
-        if spelling.trim().is_empty() {
-            return None;
-        }
+        let type_of = parameter.type_of.as_computed(types)?;
         written += 1;
         if parameter.default_value.is_none() {
             required += 1;
         }
-        spellings.push(spelling.to_string());
+        parameters.push(type_of);
     }
-    if written == 1 && spellings.len() == 1 && spellings[0].trim() == "void" {
+    if written == 1
+        && parameters.len() == 1
+        && matches!(&parameters[0], ComputedType::Builtin(name) if name == "void")
+    {
         written = 0;
         required = 0;
-        spellings.clear();
+        parameters.clear();
     }
     Some(Callee {
         required,
         written,
         variadic,
-        parameters: spellings,
+        parameters,
     })
 }
 
@@ -589,7 +600,9 @@ fn judge_a_member_call(
                 continue;
             };
             let facts = context.index().parameter_facts_of(file, fact);
-            if let Some(callee) = the_callee_in_facts(facts, context.index().types(), parameters) {
+            if let Some(callee) =
+                the_callee_in_facts(facts, context.index().types(), has_an_ellipsis(parameters))
+            {
                 members.push(callee);
             }
         }
@@ -604,11 +617,10 @@ fn judge_a_member_call(
             .filter(|member| context.index().member_name(member) == access.member)
             .filter_map(|member| {
                 let fact = context.index().member_fact(member)?;
-                let parameters = context.index().member_parameter_list(member)?;
+                let parameters = fact.parameter_list()?;
                 let file = context.index().member_path(member)?;
                 let facts = context.index().parameter_facts_of(file, fact);
-                the_callee_in_facts(facts, context.index().types(), &parameters)
-                    .or_else(|| the_callee_in_text(&parameters))
+                the_callee_in_facts(facts, context.index().types(), has_an_ellipsis(parameters))
             })
             .collect();
     }

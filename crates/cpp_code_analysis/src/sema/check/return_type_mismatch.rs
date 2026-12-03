@@ -28,10 +28,11 @@
 
 use super::a_class_can_be_built_from;
 use super::a_literal_zero;
+use super::function_head;
 use super::is_a_function_definition;
-use super::return_type_written_by;
 use super::the_returns_in;
 use super::{Check, CheckContext, DiagnosticCode};
+use crate::DeclKind;
 use crate::Known;
 use crate::sema;
 use cpp_parser::CppAstNode;
@@ -51,17 +52,34 @@ impl Check for ReturnTypeMismatch {
             .filter(is_a_function_definition)
             .collect::<Vec<_>>()
         {
-            let Some(declared) = return_type_written_by(&function) else {
+            // **The type the declaration's fact recorded**, not the text before the name: `static int f()` is
+            // `int` and `explicit S(int)` is no return type at all, and the fact is the layer that already decided
+            // both — it holds a [`DeclaredType`](crate::cache::summary::DeclaredType) resolved once when the file
+            // was read. The node's name range finds the fact, in the file's own coordinates.
+            let Some(head) = function_head(&function) else {
                 continue;
             };
-            // A placeholder is a deduction question, not a conversion one.
-            if declared == "auto" || declared == "decltype(auto)" {
+            let Some(fact) = context
+                .fact_declared_at(head.name_range)
+                .filter(|fact| fact.kind == DeclKind::Function)
+            else {
+                continue;
+            };
+            let Some(computed) = context.index().computed_returns_of(fact) else {
+                continue;
+            };
+            // A placeholder is a deduction question, not a conversion one — asked of the **type's variants**, so
+            // `auto&` is the same answer as `auto`.
+            if computed.is_a_placeholder() {
                 continue;
             }
-            // **The return type, parsed once at this boundary.** It is the `Type` both the `return;` test and the
-            // conversion question take, and the C tag (`struct point`) is the written metadata the parsed type
-            // cannot carry — read here, from the same spelling.
-            let declared_type = sema::types::parse_type_spelling(&declared);
+            // **The return type as the conversion question takes it**, and the spelling the message quotes. The two
+            // come from the same fact; the C tag (`struct point`) is the written metadata a `Type` cannot carry.
+            let declared = context
+                .index()
+                .returns_spelling_of(fact)
+                .map_or_else(|| computed.to_string(), |written| written.to_string());
+            let declared_type = computed.to_sema_type();
             let declared_tag = sema::convert::tagged_record_in(&declared);
 
             for returned in the_returns_in(&function) {
@@ -102,7 +120,7 @@ impl Check for ReturnTypeMismatch {
                             );
                         }
                     }
-                    Some(_) if declared == "void" => {
+                    Some(_) if declared_type.is_void() => {
                         // A value from a `void` function is legal when the expression is itself `void` — which is
                         // the common shape `return f();` — and this layer does not distinguish them.
                     }
@@ -123,10 +141,11 @@ impl Check for ReturnTypeMismatch {
                             continue;
                         };
                         // **C's string-literal rule** — see
-                        // [`CheckContext::a_string_literal_in_a_char_pointer_position`].
+                        // [`CheckContext::a_string_literal_in_a_char_pointer_position`]. The target is the fact's
+                        // **type**, asked structurally.
                         if context.a_string_literal_in_a_char_pointer_position(
                             expression.syntax(),
-                            &declared,
+                            &declared_type,
                         ) {
                             continue;
                         }

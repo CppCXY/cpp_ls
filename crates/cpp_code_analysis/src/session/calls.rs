@@ -406,9 +406,13 @@ fn the_nearest_class_keyword(before: &str) -> Option<&str> {
 }
 
 impl<F: FileProvider + Clone> Session<F> {
-    /// **The declarations a call at this offset can reach** — indices into `parameter_lists`.
+    /// **The declarations a call at this offset can reach** — indices into `parameters`.
     /// The same resolution the argument checks and the signature popup use, asked over the declarations a caller already
     /// holds: a hover has the facts of the name under the cursor and needs to know which of them the call can mean.
+    ///
+    /// `parameters` are each declaration's **resolved** parameter types
+    /// ([`sema::overload::DeclaredParameters`], from [`Session::declared_parameters_of`]) — the resolver never sees a
+    /// parameter list's text.
     ///
     /// ```text
     ///   one index     the resolution decided (`Choice::One`)
@@ -422,11 +426,11 @@ impl<F: FileProvider + Clone> Session<F> {
         &self,
         view: &FileView,
         offset: ReadingOffset,
-        parameter_lists: &[Option<String>],
+        parameters: &[sema::overload::DeclaredParameters],
         template_parameters: &[Vec<String>],
     ) -> Option<Vec<usize>> {
         let (types, candidates) =
-            self.the_candidates_of_a_call(view, offset, parameter_lists, template_parameters)?;
+            self.the_candidates_of_a_call(view, offset, parameters, template_parameters)?;
         match sema::overload::choose(&types, &candidates) {
             sema::overload::Choice::One(chosen) => Some(vec![chosen]),
             // **Nothing decides between them**, so the viable set is the answer: every one of them can accept this call,
@@ -444,15 +448,35 @@ impl<F: FileProvider + Clone> Session<F> {
         &self,
         view: &FileView,
         offset: ReadingOffset,
-        parameter_lists: &[Option<String>],
+        parameters: &[sema::overload::DeclaredParameters],
         template_parameters: &[Vec<String>],
     ) -> Option<usize> {
         let (types, candidates) =
-            self.the_candidates_of_a_call(view, offset, parameter_lists, template_parameters)?;
+            self.the_candidates_of_a_call(view, offset, parameters, template_parameters)?;
         match sema::overload::choose(&types, &candidates) {
             sema::overload::Choice::One(chosen) => Some(chosen),
             _ => None,
         }
+    }
+
+    /// **A declaration's parameters as the resolver takes them** — the structured types materialized from its facts,
+    /// and the list-level `...` the fact recorded. The one step every caller of the two methods above needs, in one
+    /// place.
+    ///
+    /// The list-level ellipsis is read from the declaration's recorded parameter list because no field stores it: the
+    /// fact's `pack` bit describes a *parameter*, and a C-style `...` is a token of the list rather than a parameter.
+    /// That is the one property this boundary still takes from the display spelling; the types themselves never
+    /// pass through text.
+    pub fn declared_parameters_of(
+        &self,
+        file: &Path,
+        fact: &DeclFact,
+    ) -> sema::overload::DeclaredParameters {
+        let index = self.store.index();
+        sema::overload::DeclaredParameters::new(
+            index.parameter_types_of(file, fact),
+            fact.parameter_list().is_some_and(|list| list.contains("...")),
+        )
     }
 
     /// **The declarations and the argument types of the call at `offset`** — the one walk the two questions above share.
@@ -460,17 +484,20 @@ impl<F: FileProvider + Clone> Session<F> {
         &self,
         view: &FileView,
         offset: ReadingOffset,
-        parameter_lists: &[Option<String>],
+        parameters: &[sema::overload::DeclaredParameters],
         template_parameters: &[Vec<String>],
-    ) -> Option<(Vec<Known<String>>, Vec<sema::overload::Candidate>)> {
+    ) -> Option<(
+        Vec<Known<crate::index::types::ComputedType>>,
+        Vec<sema::overload::Candidate>,
+    )> {
         let token = token_at(&view.root, offset.get())?;
         let call = token
             .parent_ancestors()
             .find(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::CallExpr)?;
         let arguments = sema::call_syntax::arguments_of(&call)?;
 
-        // The engine answers with a parsed `Type` and the file it came from; the resolver ranks spellings, which is the
-        // same information the facts carry.
+        // The engine answers with a parsed `Type` and the file it came from; the resolver ranks structures, which is
+        // the same information the facts carry, so the conversion here is representation rather than a parse.
         let session: &Session<F> = self;
         let index: &ProjectIndex = session.store.index();
         let resolver =
@@ -483,23 +510,22 @@ impl<F: FileProvider + Clone> Session<F> {
             &view.path,
             resolver,
         );
-        let types: Vec<Known<String>> = arguments
+        let types: Vec<Known<crate::index::types::ComputedType>> = arguments
             .iter()
             .map(|argument| match model.type_of(argument) {
-                Known::Yes((a_type, _)) => Known::Yes(a_type.to_string()),
+                Known::Yes((a_type, _)) => Known::Yes(crate::index::types::ComputedType::from(
+                    &a_type,
+                )),
                 Known::No => Known::No,
                 Known::Unknown(reason) => Known::Unknown(reason),
             })
             .collect();
 
-        let candidates: Vec<sema::overload::Candidate> = parameter_lists
+        let candidates: Vec<sema::overload::Candidate> = parameters
             .iter()
             .enumerate()
-            .map(|(at, parameters)| {
-                let (declared, variadic) = parameters
-                    .as_deref()
-                    .map(sema::overload::parameters_in)
-                    .unwrap_or_default();
+            .map(|(at, declared)| {
+                let declared = declared.types.clone();
                 // **A template candidate is ranked as what the call instantiates**, when the caller
                 // could read its header: `take(T*)` and `take(T)` say nothing about an `int*`, and
                 // deduced they say `int*` and `int`.
@@ -509,19 +535,22 @@ impl<F: FileProvider + Clone> Session<F> {
                 let declared_for_ordering = declared.clone();
                 let (types, is_a_template) =
                     match sema::deduction::deduce(&names, &declared, &types) {
-                        Some(arguments) => (
+                        Some(deduced) => (
                             declared
                                 .iter()
-                                .map(|spelling| {
-                                    sema::types::substituted_spelling(spelling, &names, &arguments)
+                                .map(|type_of| {
+                                    sema::deduction::substituted(type_of, &names, &deduced)
                                 })
                                 .collect(),
                             true,
                         ),
                         None => (declared, !names.is_empty()),
                     };
-                let candidate =
-                    sema::overload::Candidate::new(types, variadic, format!("declaration {at}"));
+                let candidate = sema::overload::Candidate::new(
+                    types,
+                    parameters[at].variadic,
+                    format!("declaration {at}"),
+                );
                 if is_a_template {
                     candidate.with_declaration(declared_for_ordering, names.clone())
                 } else {
@@ -588,7 +617,9 @@ impl<F: FileProvider + Clone> Session<F> {
     /// **The template arguments a call fixes**, for a declaration the caller already holds.
     ///
     /// Deduction needs the call's argument types, which is what a `SemanticModel` is for; the names come from the
-    /// declaration's own text ([`crate::sema::deduction::template_parameters_before`]) and the parameters from its fact.
+    /// declaration's own text ([`crate::sema::deduction::template_parameters_before`]) and the parameters are the
+    /// **types** the declaration's facts resolved (`ProjectIndex::parameter_types_of`), because the deduction compares
+    /// structures.
     /// `None` when the declaration is not a template, when the offset is not on a call, or when the call does not fix
     /// every parameter — the three answers for which nothing should be shown as an instantiation.
     pub fn the_deduced_arguments(
@@ -596,8 +627,8 @@ impl<F: FileProvider + Clone> Session<F> {
         view: &FileView,
         offset: ReadingOffset,
         template_parameters: &[String],
-        parameters: &[String],
-    ) -> Option<Vec<String>> {
+        parameters: &[crate::index::types::ComputedType],
+    ) -> Option<Vec<crate::index::types::ComputedType>> {
         if template_parameters.is_empty() {
             return None;
         }
@@ -619,10 +650,12 @@ impl<F: FileProvider + Clone> Session<F> {
             &view.path,
             resolver,
         );
-        let types: Vec<Known<String>> = arguments
+        let types: Vec<Known<crate::index::types::ComputedType>> = arguments
             .iter()
             .map(|argument| match model.type_of(argument) {
-                Known::Yes((a_type, _)) => Known::Yes(a_type.to_string()),
+                Known::Yes((a_type, _)) => Known::Yes(crate::index::types::ComputedType::from(
+                    &a_type,
+                )),
                 Known::No => Known::No,
                 Known::Unknown(reason) => Known::Unknown(reason),
             })

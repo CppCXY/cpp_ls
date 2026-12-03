@@ -318,7 +318,9 @@ pub(super) fn types_this_declaration_uses(
         spellings.push(returns.to_string());
     }
     for parameter in index.parameter_facts_of(file, fact) {
-        if let Some(spelling) = index.types().spelling(parameter.type_of)
+        // **The display spelling, read at this edge.** The check asks what *words* a declaration writes, which is a
+        // question about text; the parameter's type itself is structured and is never parsed here.
+        if let Some(spelling) = index.parameter_spelling(parameter)
             && !spelling.trim().is_empty()
         {
             spellings.push(spelling.to_string());

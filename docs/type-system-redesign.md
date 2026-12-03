@@ -265,9 +265,15 @@ struct ParameterFact {
     declaration: SyntaxId,
     default_value: Option<SyntaxId>,
     pack: bool,
-    type_of: TypeId,
+    type_of: DeclaredType,
 }
 ```
+
+A parameter's type is the same [`DeclaredType`](#3-declfact) a fact's own types use: a summary's or a cooked
+reading's parameter holds `Stored` (lowered from its own `CppParam` node at construction), and a parameter a query
+synthesized from a view holds `Computed` — no `TypeId` is invented and no second store is minted.
+`ProjectIndex::parameter_type` is the resolver both kinds share; it answers a `ComputedType`, and nothing below it
+parses a parameter list.
 
 `FileSummary.parameters: ParamsStore`; `DeclFact.parameters: ParamsId`.
 `DeclDetail.parameter_facts` is deleted. The builder produces the `ParamsStore` and the fact builder

@@ -146,7 +146,7 @@ impl DeclModifiers {
 /// global store, and [`DeclaredType::Computed`] is a value for which no `TypeId` exists at all.
 ///
 /// [`TypeStore`]: crate::index::types::TypeStore
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum DeclaredType {
     /// The declaration states no type, or none this reading could reach.
     #[default]

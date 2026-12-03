@@ -15,9 +15,18 @@
 //!   one function of that name in this file       a name that denotes an **overload set** is a call whose meaning
 //!                                               is the language's resolution, and a check with a rule of its own
 //!                                               would be wrong about every overload it did not pick
-//!   the parameters come from **this file's tree**    see [`super::parameter_spellings_of`] for what reading
-//!                                               `DeclFact::parameters` instead cost — 119 findings on 200 MSVC headers
+//!   the parameters come from the declaration's **type**, not from `DeclFact::parameters`
+//!                                               that field is the *template* parameter list; reading it reported
+//!                                               119 findings on 200 MSVC headers
 //! ```
+//!
+//! **Every candidate parameter is a structured type.** A function this file defines has its parameter lowered from the
+//! `CppParam` node; a declaration the index holds resolves the type from its [`ParameterFact`]s, and a member applies
+//! its instantiation's substitution and its class's aliases structurally — so nothing below this boundary parses a
+//! spelling. The written form survives for two display-only jobs: the message quotes it, and C's tag metadata
+//! (`struct point`) is read from it, since a `Type` cannot say whether its name was tagged.
+//!
+//! [`ParameterFact`]: crate::index::params::ParameterFact
 //!
 //! **A member call is the exception, and it is the ordinary case in the standard library.** A member's parameters
 //! come from the index (`members_of`, with the class's arguments substituted), and the library writes every
@@ -40,16 +49,19 @@ use super::callee_name_of;
 use super::is_a_function_definition;
 use super::member_access_above;
 use super::name_declared_by;
-use super::parameter_spellings_of;
 use crate::DeclKind;
 use crate::Known;
 use crate::sema;
 use cpp_parser::CppAstNode;
 use cpp_parser::CppCallExpr;
+use cpp_parser::CppDeclaration;
 use cpp_parser::CppNamespaceDecl;
+use cpp_parser::CppParam;
+use cpp_parser::CppParamList;
 use cpp_parser::CppSyntaxNode;
 use cpp_parser::source_range;
 use cpp_parser::subtree_text_spaced;
+use std::path::Path;
 
 use super::{Check, CheckContext, DiagnosticCode};
 
@@ -81,16 +93,10 @@ impl Check for ParamTypeCheck {
             let Some(name) = name_declared_by(&function) else {
                 continue;
             };
-            // **The name is not part of the type**, and `parameter_spellings_of` answers the type itself:
-            // `CppParam::get_type_text` composes it from the specifier sequence and the declarator's pointer, reference and
-            // array parts, so there is no name to strip. (This used to strip one from a spelling, which reported the same
-            // call when the parameter was unnamed and stayed silent when it was named.)
-            // **Read once, here.** The declaration layer records parameters as spellings; this is the boundary where
-            // they become the parsed types the conversion question takes, so the conversion itself never parses.
-            let parameters: Vec<CandidateParameter> = parameter_spellings_of(&function)
-                .into_iter()
-                .map(|written| CandidateParameter::from_spelling(&written))
-                .collect();
+            // **Read once, here.** The parameter's type is lowered from its own node — the tree separates the type
+            // from the name, so there is nothing to strip — and the conversion question takes the value, so the
+            // conversion never parses. `written` is what the finding quotes and where C's tag metadata is read.
+            let parameters: Vec<CandidateParameter> = candidates_of_a_function(&function);
             let namespaces = enclosing_namespaces(&function);
             match by_name.entry(name) {
                 std::collections::hash_map::Entry::Occupied(mut e) => {
@@ -118,10 +124,11 @@ impl Check for ParamTypeCheck {
             };
 
             // **A member call is checked against the member.** `members_of` has already substituted the class's
-            // arguments into its members — `push_back(T value)` on a `std::vector<int>` is `(int value)` — and
-            // `parameters_in` strips the parameter name, so the comparison is the same one the free-function path
-            // makes. Without this, a member call was skipped by the `by_name` lookup below: a member of a class is a
-            // **declaration**, and that table is built from this file's function **definitions**.
+            // arguments into its members — `push_back(T value)` on a `std::vector<int>` is `(int value)` — and the
+            // row's substitution is applied to the parameter's **type** here, so the comparison is the same one the
+            // free-function path makes. Without this, a member call was skipped by the `by_name` lookup below: a
+            // member of a class is a **declaration**, and that table is built from this file's function
+            // **definitions**.
             if let Some(access) = member_access_above(&callee) {
                 let parameters = member_parameter_lists(context, &access);
                 if !parameters.is_empty() {
@@ -194,8 +201,9 @@ impl Check for ParamTypeCheck {
 /// overload resolution, and a check with a rule of its own would be wrong about every candidate it did not pick)
 /// but the rule [`check_the_arguments`] applies: a finding needs **every** candidate to disagree.
 ///
-/// `parameters_in` strips each parameter's name, so what comes back is comparable with a type spelling. A member
-/// with no parameter list — a field — is not a candidate: it is not a call.
+/// The parameters come from the member's **facts** — the same list `parameter_facts_of` resolves through a summary,
+/// a cooked reading or the synthetic arena — and each type is resolved structurally. A member with no parameter list —
+/// a field — is not a candidate: it is not a call.
 fn member_parameter_lists(
     context: &CheckContext<'_>,
     access: &sema::resolve::MemberAccess,
@@ -209,28 +217,49 @@ fn member_parameter_lists(
     else {
         return Vec::new();
     };
+    let index = context.index();
     list.members
         .iter()
         .filter(|member| context.model.member_name(member) == access.member)
-        .filter_map(|member| context.model.member_parameter_list(member))
-        .map(|written| {
-            sema::overload::parameters_in(&written)
-                .0
+        .filter_map(|member| {
+            let fact = index.member_fact(member)?;
+            let file = index.member_path(member)?;
+            let parameters: Vec<CandidateParameter> = index
+                .parameter_facts_of(file, fact)
                 .iter()
-                .map(|parameter| CandidateParameter::from_spelling(parameter))
-                .collect()
+                .filter_map(|parameter| CandidateParameter::from_a_member(index, member, fact, parameter))
+                .collect();
+            (!parameters.is_empty()).then_some(parameters)
         })
         .collect()
 }
 
+/// **The candidates a function definition's own parameter nodes give** — the file's own text, read once.
+fn candidates_of_a_function(function: &CppSyntaxNode) -> Vec<CandidateParameter> {
+    let Some(parameters) = CppDeclaration::cast(function.clone())
+        .and_then(|declaration| declaration.get_param_list())
+    else {
+        return Vec::new();
+    };
+    candidates_of_a_list(&parameters)
+}
+
+/// **Every candidate parameter of one CST list**, lowered from each `CppParam` node.
+fn candidates_of_a_list(parameters: &CppParamList) -> Vec<CandidateParameter> {
+    parameters
+        .children::<CppParam>()
+        .filter_map(|parameter| CandidateParameter::from_a_node(&parameter))
+        .collect()
+}
+
 /// **One candidate parameter, read once at this boundary** — the spelling the declaring file wrote (the finding
-/// quotes it, and C's string-literal rule reads it) and the [`Type`](sema::types::Type) the conversion question
-/// takes.
+/// quotes it, and C's tag metadata reads it) and the [`Type`](sema::types::Type) the conversion question takes.
 ///
-/// The declaration layer records parameters as spellings (`DeclFact::parameter_list`), so this is where a candidate
-/// crosses from text into structure. Parsing happens **once per candidate**, before any argument is compared, rather
-/// than once per comparison; the conversion core never parses. `tagged_record` is the C tag the spelling carries
-/// (`struct point`), the one piece of written metadata a `Type` cannot keep.
+/// The type is **lowered structurally**: from the parameter's own `CppParam` when the tree is in hand, or from the
+/// [`crate::index::params::ParameterFact`] a summary or a cooked reading filed — which holds a
+/// [`DeclaredType`](crate::cache::summary::DeclaredType) and resolves through the one store. No spelling is parsed:
+/// `written` exists for the message and for the C tag (`struct point`), the one piece of written evidence a `Type`
+/// cannot carry.
 #[derive(Clone)]
 struct CandidateParameter {
     written: String,
@@ -239,13 +268,63 @@ struct CandidateParameter {
 }
 
 impl CandidateParameter {
-    /// **From the spelling a declaration records** — parsed exactly once.
-    fn from_spelling(written: &str) -> Self {
-        Self {
+    /// **From a parameter node this file's own tree holds** — the type is lowered from the same node the spelling is
+    /// printed from, so the two cannot disagree about what was declared.
+    fn from_a_node(parameter: &CppParam) -> Option<Self> {
+        let type_of = sema::types::type_of_a_parameter(parameter)?;
+        let written = parameter.get_type_text();
+        Some(Self {
+            tagged_record: sema::convert::tagged_record_in(&written).map(str::to_string),
+            written,
+            type_of,
+        })
+    }
+
+    /// **From a parameter fact** — a summary's, a cooked reading's, or the synthetic arena's. The fact's type is
+    /// resolved by [`crate::ProjectIndex::parameter_type`] and the spelling by
+    /// [`crate::ProjectIndex::parameter_spelling`], both read-only; the C tag is the metadata read from that spelling.
+    fn from_fact(
+        index: &crate::ProjectIndex,
+        parameter: &crate::index::params::ParameterFact,
+    ) -> Option<Self> {
+        let type_of = index.parameter_type(parameter)?.to_sema_type();
+        let written = index.parameter_spelling(parameter)?;
+        Some(Self {
+            tagged_record: sema::convert::tagged_record_in(&written).map(str::to_string),
             written: written.to_string(),
-            type_of: sema::types::parse_type_spelling(written),
-            tagged_record: sema::convert::tagged_record_in(written).map(str::to_string),
+            type_of,
+        })
+    }
+
+    /// **From a member row**, which may carry its class's instantiation.
+    ///
+    /// `std::vector<int>::push_back` declares `T value`, and what the call faces is `int` — so the substitution the row
+    /// carries is applied **structurally** to the type ([`crate::index::types::ComputedType::substituted`]) and, for
+    /// the message and the C tag only, to the spelling as text. That is the computation twin of
+    /// [`crate::ProjectIndex::member_parameter_list`], which the display layer already had.
+    fn from_a_member(
+        index: &crate::ProjectIndex,
+        member: &crate::ProjectMember,
+        fact: &crate::DeclFact,
+        parameter: &crate::index::params::ParameterFact,
+    ) -> Option<Self> {
+        let mut type_of = index.parameter_type(parameter)?;
+        let mut written = index.parameter_spelling(parameter)?;
+        if let Some(substitution) = &member.substitution {
+            // **The class's own aliases first, then its parameters** — the order the textual rewrite runs in.
+            // `void push_back(const value_type&)` with `using value_type = _Tp;` becomes `const _Tp&` and then
+            // `const int&`, and the conversion question is asked of that.
+            for (name, target) in &substitution.alias_bindings {
+                type_of = type_of.replacing(name, &target.substituted(&substitution.bindings));
+            }
+            type_of = type_of.substituted(&substitution.bindings);
+            written = smol_str::SmolStr::new(substitution.applied_to_spelling(&written, fact));
         }
+        Some(Self {
+            tagged_record: sema::convert::tagged_record_in(&written).map(str::to_string),
+            written: written.to_string(),
+            type_of: type_of.to_sema_type(),
+        })
     }
 
     /// **From a type the model already holds** — the function-pointer signature's parameters.
@@ -314,9 +393,8 @@ fn check_the_arguments(
             }
             // **C's string-literal rule** — the same one the other two rules ask, see
             // [`CheckContext::a_string_literal_in_a_char_pointer_position`]: a literal is `char[]` in C, so a
-            // `char *` parameter takes it exactly.
-            if context
-                .a_string_literal_in_a_char_pointer_position(argument.syntax(), &parameter.written)
+            // `char *` parameter takes it exactly. The target is the candidate's **type**, asked structurally.
+            if context.a_string_literal_in_a_char_pointer_position(argument.syntax(), &parameter.type_of)
             {
                 every_candidate_disagrees = false;
                 break;
@@ -408,38 +486,54 @@ fn the_index_declares_one(
     // **The file's own summary first, then the index.** The summary holds what this file declares; `definitions` answers for
     // the rest of the project. A name declared once in either is one parameter list; several is an overload set, which this
     // check declines to resolve.
-    let mut written: Vec<String> = context
+    //
+    // **The parameter facts, not the parameter list's text.** A summary's fact resolves through this file's own
+    // arena; an index definition's through the file that filed it. Two declarations of one name are compared by their
+    // facts, so "the same signature twice" is still one candidate and two different signatures are an overload set.
+    let index = context.index();
+    let mut found: Vec<(&Path, &crate::DeclFact)> = context
         .summary
         .declarations
         .iter()
         .filter(|fact| fact.kind == DeclKind::Function && fact.name == name)
-        .filter_map(|fact| fact.parameter_list().map(str::to_string))
+        .filter(|fact| !index.parameter_facts_of(context.path, fact).is_empty())
+        .map(|fact| (context.path, fact))
         .collect();
-    if written.is_empty()
-        && let Known::Yes(definitions) = context.index().definitions(name, context.path)
+    if found.is_empty()
+        && let Known::Yes(definitions) = index.definitions(name, context.path)
     {
-        written = definitions
-            .found
-            .iter()
-            .filter_map(|definition| {
-                let fact = context.index().definition_fact(definition)?;
-                (fact.kind == DeclKind::Function)
-                    .then(|| fact.parameter_list().map(str::to_string))
-                    .flatten()
-            })
-            .collect();
+        for definition in &definitions.found {
+            let Some(fact) = index.definition_fact(definition) else {
+                continue;
+            };
+            if fact.kind != DeclKind::Function {
+                continue;
+            }
+            let Some(file) = index.definition_path(definition) else {
+                continue;
+            };
+            if index.parameter_facts_of(file, fact).is_empty() {
+                continue;
+            }
+            found.push((file, fact));
+        }
     }
-    written.dedup();
-    if written.len() != 1 {
+    // **One signature, however many declarations state it.** A declaration and its definition name one function, and
+    // their facts may be two objects describing the same list.
+    let mut lists: Vec<&[crate::index::params::ParameterFact]> = Vec::new();
+    for (file, fact) in &found {
+        let facts = index.parameter_facts_of(file, fact);
+        if !lists.contains(&facts) {
+            lists.push(facts);
+        }
+    }
+    if lists.len() != 1 {
         return None;
     }
-    // **Read once, at this boundary** — the same crossing from the recorded spelling to the conversion's input as
-    // the file's own parameters. `parameters_in` strips each parameter's name.
     Some(
-        sema::overload::parameters_in(&written[0])
-            .0
+        lists[0]
             .iter()
-            .map(|parameter| CandidateParameter::from_spelling(parameter))
+            .filter_map(|parameter| CandidateParameter::from_fact(index, parameter))
             .collect(),
     )
 }

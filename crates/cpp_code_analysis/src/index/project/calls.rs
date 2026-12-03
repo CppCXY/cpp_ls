@@ -758,8 +758,20 @@ pub(crate) fn the_return_the_overloads_agree_on(
                     None => continue,
                 },
             };
+            // **The declaration's parameters, structurally** — or `None` when this reading recorded no list at all
+            // (a declaration the fact layer could not reach), which is the one answer that has no vote. The *presence*
+            // of the list is the display field's job; its **content** is resolved as types.
+            let file = index.definition_path(candidate).unwrap_or(path);
+            let variadic = candidate_fact
+                .parameter_list()
+                .is_some_and(|list| list.contains("..."));
+            let parameters = candidate_fact
+                .parameter_list()
+                .is_some()
+                .then(|| index.parameter_types_of(file, candidate_fact));
             if !a_candidate_that_can_be_called_this_way(
-                candidate_fact.parameter_list(),
+                parameters.as_deref(),
+                variadic,
                 argument_types,
                 how_many_arguments,
             ) {
@@ -804,27 +816,30 @@ pub(crate) fn the_return_the_overloads_agree_on(
     None
 }
 
-/// **Can a call with this many arguments, of these types, reach this parameter list?**
+/// **Can a call with this many arguments, of these types, reach this candidate?**
 ///
 /// Arity first — a **parameter pack** accepts any count from its position on — and then each parameter in turn, when the
 /// arguments could be typed at all. A call that wrote its template arguments (`std::get<int>(either)`) has no
 /// `argument_types` to compare, and its arity is still known: the counts are checked, the conversions are not.
+///
+/// `parameters` are the declaration's **structured** types and `variadic` is the list-level `...`; a declaration with
+/// no recorded list has no vote. The conversion question converts the parameter structurally (no spelling, no parse)
+/// and passes no C tag: the tag rule only applies when the caller knows the language is C, and this one does not.
 pub(crate) fn a_candidate_that_can_be_called_this_way(
-    parameter_list: Option<&str>,
+    parameters: Option<&[crate::index::types::ComputedType]>,
+    variadic: bool,
     argument_types: &[Type],
     how_many_arguments: usize,
 ) -> bool {
-    let Some(parameter_list) = parameter_list else {
-        // **A declaration with no recorded list has no vote.** It cannot be refused either, so it is skipped rather
-        // than kept: `std::make_unique` has a `void`-returning declaration with no parameter list recorded, and keeping
-        // it made every set holding such a declaration disagree with the concrete answers around it.
+    // **A declaration with nothing recorded has no vote.** It cannot be refused either, so it is skipped rather
+    // than kept: `std::make_unique` has a `void`-returning declaration with no parameter list recorded, and keeping
+    // it made every set holding such a declaration disagree with the concrete answers around it.
+    let Some(parameters) = parameters else {
         return false;
     };
-    let parameters = sema::overload::parameters_in(parameter_list).0;
-    // **A pack is recognised from the written list**, because `parameters_in` strips the `...`: `(_Types&&... _Args)`
-    // comes back as one parameter, `_Types&&`, and reading that as an exact arity dropped every variadic candidate
-    // — measured, `std::make_unique<Closing>()` answered nothing while two of its three overloads agree on the type.
-    let a_pack = parameter_list.contains("...");
+    // **A pack is recognised from the declaration's own flag**, because the element type is what the list holds: a
+    // pack accepts any count from its position on.
+    let a_pack = variadic;
     if a_pack {
         let fixed = parameters.len().saturating_sub(1);
         if how_many_arguments < fixed {
@@ -842,14 +857,10 @@ pub(crate) fn a_candidate_that_can_be_called_this_way(
         .iter()
         .zip(argument_types)
         .all(|(parameter, argument)| {
-            // **The parameter crosses from spelling to type once, here** — the declaration layer records parameters
-            // as text (`parameters_in` split them for the arity check), and the conversion question takes `Type`s.
-            // Doing it in this closure parses each parameter exactly once per candidate rather than once per
-            // comparison, and the C tag (`struct point`) is read from the same spelling as boundary metadata.
-            let target = parse_type_spelling(parameter);
-            let tagged_record = sema::convert::tagged_record_in(parameter);
-            !sema::convert::conversion_to(argument, &target, tagged_record, None, |_| None)
-                .is_refused()
+            // **The parameter is a `ComputedType` already** — the declaration layer lowered it from its parameter node
+            // and the fact resolved it structurally. Nothing here parses, and the conversion question takes the value.
+            let target = parameter.to_sema_type();
+            !sema::convert::conversion_to(argument, &target, None, None, |_| None).is_refused()
         })
 }
 
@@ -1050,20 +1061,24 @@ pub(crate) fn declaration_of_a_callee(
             Some(&written_arguments),
         );
         // **A `const` object can only call a `const` member**: a candidate it could not call is not a candidate.
-        let callable: Vec<(DeclFact, PathBuf)> = declared
+        // Each survivor arrived with its parameters resolved — from the arena that issued its fact, or from the view
+        // that synthesized it — so the ranking is handed structures rather than the declaration's spelling.
+        let callable: Vec<CandidateDeclaration> = declared
             .into_iter()
-            .filter(|(fact, _)| !object.is_const() || fact.modifiers.contains(DeclModifiers::CONST))
+            .filter(|candidate| {
+                !object.is_const() || candidate.fact.modifiers.contains(DeclModifiers::CONST)
+            })
             .collect();
         if callable.len() > 1
             && let Some(call) = the_call_around(callee)
             && let Some(types) =
                 the_types_of_the_arguments(memo, index, declaring, scopes, root, path, &call)
-            && let Some(chosen) = the_one_the_arguments_select(index, &types, &callable, &[])
-            && let Some((fact, file)) = callable.get(chosen)
+            && let Some(chosen) = the_one_the_arguments_select(&types, &callable, &[])
+            && let Some(candidate) = callable.get(chosen)
         {
             return Known::Yes(NamedDeclaration::Indexed(
-                fact.clone(),
-                file.clone(),
+                candidate.fact.clone(),
+                candidate.file.clone(),
                 bindings,
             ));
         }
@@ -1095,31 +1110,36 @@ pub(crate) fn declaration_of_a_callee(
         && let Some(types) =
             the_types_of_the_arguments(memo, index, declaring, scopes, root, path, &call)
     {
-        let candidates: Vec<(DeclFact, PathBuf)> = bindings
+        // **The candidates are this buffer's own binding facts**, so their parameter lists are the ones the synthesizer
+        // returned beside the fact — no summary owns them and no store was written for them. They are handed to the
+        // ranking directly, `ComputedType`s from the same structural lowering every other fact gets.
+        let candidates: Vec<CandidateDeclaration> = bindings
             .iter()
             .map(|binding| {
-                (
-                    fact_from_binding_with(
-                        sema::declarations::shapes_from(shapes, root),
-                        root,
-                        "",
-                        binding,
-                    )
-                    .fact,
-                    path.to_path_buf(),
+                let synthesized = fact_from_binding_with(
+                    sema::declarations::shapes_from(shapes, root),
+                    root,
+                    "",
+                    binding,
+                );
+                CandidateDeclaration::with_parameters(
+                    path,
+                    synthesized.fact,
+                    &synthesized.parameters,
+                    index,
                 )
             })
             .collect();
-        let explicit_arguments: Vec<String> = call
+        let explicit_arguments: Vec<crate::index::types::ComputedType> = call
             .children()
             .next()
             .map(|callee| written_template_arguments(&callee))
             .unwrap_or_default()
             .iter()
-            .map(Type::to_string)
+            .map(crate::index::types::ComputedType::from)
             .collect();
         if let Some(chosen) =
-            the_one_the_arguments_select(index, &types, &candidates, &explicit_arguments)
+            the_one_the_arguments_select(&types, &candidates, &explicit_arguments)
             && let Some(binding) = bindings.get(chosen)
         {
             return Known::Yes(NamedDeclaration::Here(binding.clone()));
@@ -1400,25 +1420,26 @@ pub(crate) fn the_declaration_the_arguments_pick(
     if definitions.found.len() < 2 {
         return None;
     }
-    let candidates: Vec<(DeclFact, PathBuf)> = definitions
+    let candidates: Vec<CandidateDeclaration> = definitions
         .found
         .iter()
         .filter_map(|definition| {
             let (fact, file) = index.definition_parts(definition)?;
-            Some((fact.clone(), file.to_path_buf()))
+            Some(CandidateDeclaration::resolved(index, file, fact))
         })
         .collect();
     let types = the_types_of_the_arguments(memo, index, declaring, scopes, root, path, call)?;
-    let explicit_arguments: Vec<String> = call
+    let explicit_arguments: Vec<crate::index::types::ComputedType> = call
         .children()
         .next()
         .map(|callee| written_template_arguments(&callee))
         .unwrap_or_default()
         .iter()
-        .map(Type::to_string)
+        .map(crate::index::types::ComputedType::from)
         .collect();
-    let chosen = the_one_the_arguments_select(index, &types, &candidates, &explicit_arguments)?;
-    candidates.get(chosen).cloned()
+    let chosen = the_one_the_arguments_select(&types, &candidates, &explicit_arguments)?;
+    let candidate = candidates.get(chosen)?;
+    Some((candidate.fact.clone(), candidate.file.clone()))
 }
 
 /// **A call's callee without the template arguments the call wrote** — the spelling the index keys a name on.
@@ -1451,7 +1472,8 @@ pub(crate) fn the_name_without_its_arguments(written: &str) -> &str {
     }
     written
 }
-/// **The types of a call's arguments**, as spellings — `Unknown` for an argument whose type the engine cannot read.
+/// **The types of a call's arguments**, as the computation layer works on them — `Unknown` for an argument whose type
+/// the engine cannot read. The engine's answer is a `Type`; this converts the representation and parses nothing.
 pub(crate) fn the_types_of_the_arguments(
     memo: &TypeMemo,
     index: &ProjectIndex,
@@ -1460,7 +1482,7 @@ pub(crate) fn the_types_of_the_arguments(
     root: &CppSyntaxNode,
     path: &Path,
     call: &CppSyntaxNode,
-) -> Option<Vec<Known<String>>> {
+) -> Option<Vec<Known<crate::index::types::ComputedType>>> {
     let arguments = sema::call_syntax::arguments_of(call)?;
     Some(
         arguments
@@ -1477,13 +1499,63 @@ pub(crate) fn the_types_of_the_arguments(
                     argument,
                     0,
                 ) {
-                    Known::Yes((type_of, _)) => Known::Yes(type_of.to_string()),
+                    Known::Yes((type_of, _)) => Known::Yes(
+                        crate::index::types::ComputedType::from(&type_of),
+                    ),
                     Known::No => Known::No,
                     Known::Unknown(reason) => Known::Unknown(reason),
                 }
             })
             .collect(),
     )
+}
+
+/// **A declaration an overload ranking compares**, with its parameters already resolved.
+///
+/// A resolver that took only `(DeclFact, PathBuf)` had to resolve each candidate's parameters itself, through the
+/// index — which cannot answer for a fact built from a buffer's own scopes (its list is in the synthetic arena, not in
+/// a summary). The caller that holds that fact has the parameter list in hand
+/// ([`crate::index::project::SynthesizedFact`]), so it hands the resolved value over with the rest.
+#[derive(Clone)]
+pub(crate) struct CandidateDeclaration {
+    pub(crate) fact: DeclFact,
+    pub(crate) file: PathBuf,
+    pub(crate) parameters: sema::overload::DeclaredParameters,
+}
+
+impl CandidateDeclaration {
+    /// **A candidate whose parameters the index can resolve** — the ordinary case: a declaration a summary or a
+    /// cooked reading filed.
+    pub(crate) fn resolved(index: &ProjectIndex, file: &Path, fact: &DeclFact) -> Self {
+        CandidateDeclaration {
+            fact: fact.clone(),
+            file: file.to_path_buf(),
+            parameters: sema::overload::DeclaredParameters::new(
+                index.parameter_types_of(file, fact),
+                fact.parameter_list().is_some_and(|list| list.contains("...")),
+            ),
+        }
+    }
+
+    /// **A candidate whose parameters the caller already has** — a fact built from a view, whose list no store owns.
+    pub(crate) fn with_parameters(
+        file: &Path,
+        fact: DeclFact,
+        parameters: &[crate::index::params::ParameterFact],
+        index: &ProjectIndex,
+    ) -> Self {
+        let types = parameters
+            .iter()
+            .filter_map(|parameter| index.parameter_type(parameter))
+            .collect();
+        let variadic = fact.parameter_list().is_some_and(|list| list.contains("..."))
+            || parameters.iter().any(|parameter| parameter.pack);
+        CandidateDeclaration {
+            fact,
+            file: file.to_path_buf(),
+            parameters: sema::overload::DeclaredParameters::new(types, variadic),
+        }
+    }
 }
 
 /// **Which of these declarations the arguments select**, as an index into `candidates`.
@@ -1499,17 +1571,16 @@ pub(crate) fn the_types_of_the_arguments(
 /// are (or none is definite), the tie stands and the caller keeps its `Ambiguous`: a tie between two candidates of the
 /// same width is a real one.
 pub(crate) fn the_one_the_arguments_select(
-    index: &ProjectIndex,
-    types: &[Known<String>],
-    candidates: &[(DeclFact, PathBuf)],
-    explicit_arguments: &[String],
+    types: &[Known<crate::index::types::ComputedType>],
+    candidates: &[CandidateDeclaration],
+    explicit_arguments: &[crate::index::types::ComputedType],
 ) -> Option<usize> {
     // **A deleted declaration cannot be the meaning of a call this layer reports.** `std::make_unique` has a third
     // overload `= delete`d so that arrays are rejected ([memory.syn]); it ties with the real one on every argument, and
     // keeping it in the running is what made `auto unique = std::make_unique<Resource>(1);` ambiguous and left the
     // variable with no type. `usable` holds the original indices, in the order the ranking sees them.
     let usable: Vec<usize> = (0..candidates.len())
-        .filter(|at| !candidates[*at].0.modifiers.contains(DeclModifiers::DELETED))
+        .filter(|at| !candidates[*at].fact.modifiers.contains(DeclModifiers::DELETED))
         .collect();
     if usable.is_empty() {
         // Every candidate is deleted: the call is ill-formed whichever one it means, and "no answer" is the honest
@@ -1519,13 +1590,18 @@ pub(crate) fn the_one_the_arguments_select(
     let built: Vec<sema::overload::Candidate> = usable
         .iter()
         .enumerate()
-        .map(|(at, &index)| {
-            let (fact, _) = &candidates[index];
-            let (declared, variadic) = fact
-                .parameter_list()
-                .map(sema::overload::parameters_in)
-                .unwrap_or_default();
-            let names: Vec<String> = fact.parameters().iter().map(ToString::to_string).collect();
+        .map(|(at, &candidate_at)| {
+            let candidate = &candidates[candidate_at];
+            // **The declaration's parameters as structures**, handed over by the caller: a summary's fact resolved
+            // them through the one store, a view fact carries its own. Nothing here parses a parameter list.
+            let declared = candidate.parameters.types.clone();
+            let variadic = candidate.parameters.variadic;
+            let names: Vec<String> = candidate
+                .fact
+                .parameters()
+                .iter()
+                .map(ToString::to_string)
+                .collect();
             let declared_for_ordering = declared.clone();
             // **The deduction starts from what the call wrote.** `std::make_unique<Resource>(1)` states `_Tp` as
             // `Resource`; without that seed the candidate's every parameter stayed unbound and it ranked `Unranked`.
@@ -1538,10 +1614,8 @@ pub(crate) fn the_one_the_arguments_select(
                 Some(deduced) => (
                     declared
                         .iter()
-                        .map(|spelling| {
-                            sema::types::substituted_spelling(spelling, &names, &deduced)
-                        })
-                        .collect::<Vec<String>>(),
+                        .map(|type_of| sema::deduction::substituted(type_of, &names, &deduced))
+                        .collect::<Vec<_>>(),
                     true,
                 ),
                 None => (declared, !names.is_empty()),
@@ -1552,10 +1626,7 @@ pub(crate) fn the_one_the_arguments_select(
                 format!("declaration {at}"),
             );
             if substituted.1 {
-                candidate.with_declaration(
-                    declared_for_ordering,
-                    names.iter().map(ToString::to_string).collect(),
-                )
+                candidate.with_declaration(declared_for_ordering, names)
             } else {
                 candidate
             }
@@ -1569,34 +1640,20 @@ pub(crate) fn the_one_the_arguments_select(
         sema::overload::Choice::One(at) => usable.get(at).copied(),
         sema::overload::Choice::Ambiguous => {
             let written = types.iter().find_map(|argument| match argument {
-                Known::Yes(spelling) => the_character_width(spelling),
+                Known::Yes(argument) => the_character_width(argument),
                 _ => None,
             })?;
             let definite: Vec<usize> = usable
                 .iter()
                 .filter(|at| {
-                    let (fact, file) = &candidates[**at];
-                    {
-                        let facts = index.parameter_facts_of(file, fact);
-                        let parameters = if facts.is_empty() {
-                            fact.parameter_list()
-                                .map(|list| sema::overload::parameters_in(list).0)
-                                .unwrap_or_default()
-                        } else {
-                            sema::overload::parameters_in_facts(
-                                facts,
-                                index.types(),
-                                fact.parameter_list()
-                                    .is_some_and(|list| list.contains("...")),
-                            )
-                            .0
-                        };
-                        parameters
-                            .into_iter()
-                            .next()
-                            .and_then(|first| the_character_width(&first))
-                            == Some(written)
-                    }
+                    // **The candidate's first parameter, structurally** — the tie-break asks which character family
+                    // its *types* name, not how the declaration spell them.
+                    candidates[**at]
+                        .parameters
+                        .types
+                        .first()
+                        .and_then(the_character_width)
+                        == Some(written)
                 })
                 .copied()
                 .collect();
@@ -1608,23 +1665,59 @@ pub(crate) fn the_one_the_arguments_select(
         sema::overload::Choice::None => None,
     }
 }
-/// **Is this spelling written for wide characters, narrow ones, or neither?** — the tie-break
+/// **Is this type written for wide characters, narrow ones, or neither?** — the tie-break
 /// [`the_declaration_the_arguments_pick`] uses, and nothing else does.
 ///
-/// `wchar_t` contains `char` and `wstring` contains `string`, so the wide spellings are asked first. `None` for a
-/// spelling that says neither (`int`, `pair<A, B>`), which keeps such a candidate in the running.
-pub(crate) fn the_character_width(spelling: &str) -> Option<bool> {
-    if spelling.contains("wchar_t")
-        || spelling.contains("wstring")
-        || spelling.contains("wformat")
-        || spelling.contains("wint_t")
+/// `wchar_t` contains `char` and `wstring` contains `string`, so the wide names are asked first. The question is asked
+/// of the **type's names**, structurally: `std::wstring` answers wide because its class name says so, and `int` answers
+/// nothing, which keeps such a candidate in the running.
+pub(crate) fn the_character_width(type_of: &crate::index::types::ComputedType) -> Option<bool> {
+    let mut wide = false;
+    let mut narrow = false;
+    let mut pending = vec![type_of];
+    while let Some(current) = pending.pop() {
+        match current {
+            crate::index::types::ComputedType::Builtin(name)
+            | crate::index::types::ComputedType::TemplateParameter(name) => {
+                width_of_a_name(name, &mut wide, &mut narrow);
+            }
+            crate::index::types::ComputedType::Named(named) => {
+                width_of_a_name(&named.name, &mut wide, &mut narrow);
+                pending.extend(named.arguments.iter());
+            }
+            crate::index::types::ComputedType::Pointer(to)
+            | crate::index::types::ComputedType::Pack(to) => pending.push(to),
+            crate::index::types::ComputedType::Reference { to, .. }
+            | crate::index::types::ComputedType::Array { of: to, .. } => pending.push(to),
+            crate::index::types::ComputedType::Function(function) => {
+                pending.push(&function.returns);
+                pending.extend(function.parameters.iter());
+            }
+            crate::index::types::ComputedType::Qualified(qualified) => pending.push(&qualified.of),
+            crate::index::types::ComputedType::Auto
+            | crate::index::types::ComputedType::DecltypeAuto => {}
+        }
+    }
+    if wide {
+        Some(true)
+    } else if narrow {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// Record the character family one name mentions — the wide spellings first, because `wchar_t` contains `char`.
+fn width_of_a_name(name: &str, wide: &mut bool, narrow: &mut bool) {
+    if name.contains("wchar_t")
+        || name.contains("wstring")
+        || name.contains("wformat")
+        || name.contains("wint_t")
     {
-        return Some(true);
+        *wide = true;
+    } else if name.contains("char") || name.contains("string") {
+        *narrow = true;
     }
-    if spelling.contains("char") || spelling.contains("string") {
-        return Some(false);
-    }
-    None
 }
 /// **Every declaration of one member name in the object's class** — the member-call half of [`callees_of_a_call`].
 ///

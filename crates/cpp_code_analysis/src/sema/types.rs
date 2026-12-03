@@ -2031,6 +2031,32 @@ pub fn type_of_declaration_named(
     wrapped
 }
 
+/// **The structured type a parameter declares** — `int n` → `int`, `const std::string& name` → `const std::string&`,
+/// `T&& rest` → `T&&`, `char *text` → `char*`.
+///
+/// The parameter's own node is the anchor: a `CppParam` is a specifier sequence plus a declarator, exactly the two
+/// halves [`type_of_declaration`] reads, and the declarator's operators (`*`, `&`, `&&`, `[]`, `(int)`) are applied
+/// around the name by that reader. The parameter's **name is not part of the type**, so nothing has to be stripped
+/// from a spelling — the tree already separates the two.
+///
+/// `declares_an_object` is `true`: a `ParamList` at the name's own level is what the declarator wraps, not a
+/// function's parameter list — see [`type_of_declaration_named`] for the object/function distinction.
+///
+/// `None` for a parameter with no specifier sequence at all (an unreadable one), or one whose base type has the empty
+/// spelling — this layer's way of saying "a type nobody can name". A caller that gets `None` records
+/// [`DeclaredType::None`](crate::cache::summary::DeclaredType) rather than inventing a spelling.
+pub fn type_of_a_parameter(parameter: &CppParam) -> Option<Type> {
+    let specifiers = parameter.get_decl_specifiers()?;
+    let declarator = parameter.get_declarator();
+    let written = type_of_declaration(
+        specifiers.syntax(),
+        declarator.as_ref().map(CppAstNode::syntax),
+        source_range(parameter.get_range()),
+        true,
+    );
+    (!written.to_string().trim().is_empty()).then_some(written)
+}
+
 /// **The structured type a type-id writes** — `T`, `char`, `int*`, `const std::string&`, `int[4]`, `int(int)`.
 ///
 /// A type-id is where the grammar puts a type that is not a declaration's own: a template argument

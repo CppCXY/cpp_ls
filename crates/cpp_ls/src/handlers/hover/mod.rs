@@ -1228,9 +1228,19 @@ fn member_markdown(
     // `parameter_list` spellings.
     let call_selected: Option<Vec<usize>> = (candidates.len() > 1)
         .then(|| {
-            let parameter_lists: Vec<Option<String>> = candidates
+            // **Each candidate's parameters, structurally** — resolved through the index, so the resolver is handed
+            // types rather than the declaration's spelling.
+            let parameters: Vec<sema::overload::DeclaredParameters> = candidates
                 .iter()
-                .map(|candidate| session.index().member_parameter_list(candidate))
+                .map(|candidate| {
+                    let Some(fact) = session.index().member_fact(candidate) else {
+                        return sema::overload::DeclaredParameters::default();
+                    };
+                    let Some(file) = session.index().member_path(candidate) else {
+                        return sema::overload::DeclaredParameters::default();
+                    };
+                    session.declared_parameters_of(file, fact)
+                })
                 .collect();
             let template_parameters: Vec<Vec<String>> = candidates
                 .iter()
@@ -1254,7 +1264,7 @@ fn member_markdown(
             session.the_declarations_a_call_means(
                 view,
                 file::coordinates::ReadingOffset::new(access.member_range.start_offset),
-                &parameter_lists,
+                &parameters,
                 &template_parameters,
             )
         })
@@ -1427,14 +1437,20 @@ fn overloads_markdown(
     // declarations of `basic_string::append`, several of which cannot accept one argument at all — a page about a call
     // that cannot be that call.
     let call_selected: Option<Vec<usize>> = view.and_then(|view| {
-        let parameter_lists: Vec<Option<String>> = found
+        // **The declarations' parameters, structurally.** The resolver takes types, so each declaration's facts are
+        // resolved once through the index — `declared_parameters_of` also says whether the list ends in `...` — and
+        // nothing here reads a parameter list's text.
+        let parameters: Vec<sema::overload::DeclaredParameters> = found
             .found
             .iter()
             .map(|declaration| {
-                session
-                    .definition_fact(declaration)
-                    .and_then(|fact| fact.parameter_list())
-                    .map(str::to_string)
+                let Some(fact) = session.definition_fact(declaration) else {
+                    return sema::overload::DeclaredParameters::default();
+                };
+                let Some(file) = session.definition_path(declaration) else {
+                    return sema::overload::DeclaredParameters::default();
+                };
+                session.declared_parameters_of(&file, fact)
             })
             .collect();
         // One `text` read per declaration, and the files are held afterwards.
@@ -1463,7 +1479,7 @@ fn overloads_markdown(
         let selected = session.the_declarations_a_call_means(
             view,
             offset,
-            &parameter_lists,
+            &parameters,
             &template_parameters,
         )?;
         (!selected.is_empty()).then_some(selected)
@@ -1523,19 +1539,20 @@ fn overloads_markdown(
         {
             // **The instantiated spelling, when the call fixes it.** `take(T* value)` is what the declaration says and
             // `take(int* value)` is what this call means; a reader who sees only the first cannot tell that the analysis
-            // deduced anything. The substitution is whole-word (`types::substituted_spelling`), so `T` does not reach
-            // into `Trait`.
+            // deduced anything. The deduction is structural — the declaration's parameter **types**, resolved from its
+            // facts, and the call's argument types — and only the substituted line is text, because the card prints it.
             let names = sema::deduction::template_parameters_before(
                 &text,
                 declaration_fact.name_range.start_offset,
             );
-            let (parameters, _) = declaration_fact
-                .parameter_list()
-                .map(sema::overload::parameters_in)
-                .unwrap_or_default();
+            let parameters = session
+                .index()
+                .parameter_types_of(&declaration_file, declaration_fact);
             if let Some(arguments) =
                 session.the_deduced_arguments(view, offset, &names, &parameters)
             {
+                let arguments: Vec<String> =
+                    arguments.iter().map(ToString::to_string).collect();
                 line = sema::types::substituted_spelling(&line, &names, &arguments);
             }
         }

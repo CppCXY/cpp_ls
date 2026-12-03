@@ -84,6 +84,24 @@ impl ComputedType {
         }
     }
 
+    /// **The name this type is made of, seen through every operator a name lookup does not care about** — `Fn&&`,
+    /// `const Fn*` and `Fn[4]` all answer `Fn`; a builtin answers its spelling.
+    ///
+    /// The question a caller asks when it has a *spelling* in mind (`this parameter names the callee's `Fn`) but a
+    /// structured type in hand: comparing the name is a string comparison, while deciding where the name is is a
+    /// structural walk — this method, which is the one place that walk lives.
+    pub fn bare_name(&self) -> Option<&str> {
+        match self {
+            ComputedType::Builtin(name) | ComputedType::TemplateParameter(name) => Some(name.as_str()),
+            ComputedType::Named(named) => Some(named.name.as_str()),
+            ComputedType::Pointer(to) | ComputedType::Pack(to) => to.bare_name(),
+            ComputedType::Reference { to, .. } => to.bare_name(),
+            ComputedType::Array { of, .. } => of.bare_name(),
+            ComputedType::Qualified(qualified) => qualified.of.bare_name(),
+            ComputedType::Auto | ComputedType::DecltypeAuto | ComputedType::Function(_) => None,
+        }
+    }
+
     /// The template arguments written on the type, looking through a reference or a qualifier.
     pub fn arguments(&self) -> &[ComputedType] {
         match self {
@@ -212,6 +230,60 @@ impl ComputedType {
                     of: Arc::new(qualified.of.to_sema_type()),
                     qualifiers,
                 }
+            }
+        }
+    }
+
+    /// **This type with one name in it replaced** — the structural twin of
+    /// [`crate::sema::types::Type::replacing`], and the computation layer's step for a class's own **aliases**.
+    ///
+    /// A member of `std::vector` is declared `void push_back(const value_type&)` with `using value_type = _Tp;` in
+    /// the class, so substituting `_Tp` by `int` alone leaves the word `value_type`. This replaces that name — bare,
+    /// with no arguments of its own — wherever it stands, and leaves the operators around it where they are, which is
+    /// the same rule the `Type` version follows.
+    pub fn replacing(&self, name: &str, with: &ComputedType) -> ComputedType {
+        match self {
+            ComputedType::Named(found) if found.arguments.is_empty() && found.name == name => {
+                with.clone()
+            }
+            ComputedType::Named(found) => ComputedType::named(
+                found.name.clone(),
+                found
+                    .arguments
+                    .iter()
+                    .map(|argument| argument.replacing(name, with))
+                    .collect(),
+            ),
+            ComputedType::Builtin(_)
+            | ComputedType::TemplateParameter(_)
+            | ComputedType::Auto
+            | ComputedType::DecltypeAuto => self.clone(),
+            ComputedType::Pointer(to) => {
+                ComputedType::Pointer(Arc::new(to.replacing(name, with)))
+            }
+            ComputedType::Reference { to, rvalue } => ComputedType::Reference {
+                to: Arc::new(to.replacing(name, with)),
+                rvalue: *rvalue,
+            },
+            ComputedType::Array { of, extent } => ComputedType::Array {
+                of: Arc::new(of.replacing(name, with)),
+                extent: *extent,
+            },
+            ComputedType::Function(function) => ComputedType::Function(Arc::new(FunctionType {
+                returns: Arc::new(function.returns.replacing(name, with)),
+                parameters: function
+                    .parameters
+                    .iter()
+                    .map(|parameter| parameter.replacing(name, with))
+                    .collect(),
+            })),
+            ComputedType::Pack(of) => ComputedType::Pack(Arc::new(of.replacing(name, with))),
+            ComputedType::Qualified(qualified) => {
+                ComputedType::Qualified(Arc::new(QualifiedType {
+                    of: Arc::new(qualified.of.replacing(name, with)),
+                    is_const: qualified.is_const,
+                    is_volatile: qualified.is_volatile,
+                }))
             }
         }
     }

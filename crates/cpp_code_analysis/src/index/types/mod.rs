@@ -270,13 +270,18 @@ impl TypeStore {
         self.intern_type_written_as(written, None)
     }
 
-    /// [`TypeStore::intern_type`] with **the source text kept as the node's display spelling**.
+    /// [`TypeStore::intern_type`] with **the source spelling kept as the node's display spelling**.
     ///
     /// A file writes `const char *` and a hover is owed those characters; rendering the parsed shape instead answers
     /// `const char*`. The structure is the same either way, and only the top node's spelling is kept — children are
     /// reached from the source spelling when it is printed, so the canonical spelling of each child is what a
     /// synthesized child would show anyway.
-    fn intern_type_written_as(&mut self, written: &Type, source: Option<&str>) -> TypeId {
+    ///
+    /// `source` is a **spelling, never a parse**: a construction edge that already has the structured [`Type`] — a
+    /// parameter read from its own `CppParam`, for instance — passes the written form it printed from the same node so
+    /// that a display consumer quotes the file, while computation reads the structure. No consumer below this edge
+    /// parses the spelling back.
+    pub fn intern_type_written_as(&mut self, written: &Type, source: Option<&str>) -> TypeId {
         let spelling = source.map_or_else(|| written.to_string(), str::to_string);
         let kind = match written {
             Type::Builtin { spelling } if spelling.trim() == "auto" => TypeKind::Auto,

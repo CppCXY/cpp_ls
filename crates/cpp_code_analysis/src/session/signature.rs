@@ -32,7 +32,9 @@ use crate::sema;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-use cpp_parser::{CppDocComment, CppSyntaxElement, CppSyntaxKind, CppSyntaxNode, CppTokenKind};
+use cpp_parser::{
+    CppAstNode, CppDocComment, CppSyntaxElement, CppSyntaxKind, CppSyntaxNode, CppTokenKind,
+};
 
 use crate::index::project::{Callee, callees_of_a_call};
 use crate::sema::call_syntax::{arguments_of, parameter_list_of};
@@ -150,10 +152,11 @@ where
     let mut parsed: std::collections::HashMap<PathBuf, Option<FileView>> =
         std::collections::HashMap::new();
     let mut signatures = Vec::new();
-    // **The parameter spellings the ranking should see**, aligned with `signatures`. For a plain function they are the
-    // declaration's own; for a template they are **substituted** once the call's argument types are known, which is
-    // what makes `f(T)` and `f(int)` the same candidate for `f(1)`.
-    let mut rankable: Vec<(Vec<String>, Vec<String>)> = Vec::new();
+    // **The parameter types the ranking should see**, aligned with `signatures`. For a plain function they are read
+    // from the declaration's own parameter nodes; for a template they are **substituted** once the call's argument
+    // types are known, which is what makes `f(T)` and `f(int)` the same candidate for `f(1)`. The label beside each
+    // signature stays text, because the popup prints it.
+    let mut rankable: Vec<(Vec<crate::index::types::ComputedType>, Vec<String>)> = Vec::new();
 
     for candidate in candidates {
         // The file being edited is already parsed; every other file is parsed once and kept for the rest of this
@@ -222,30 +225,29 @@ where
             // span is what a client bolds, and its text is collapsed only at this display boundary.
             let mut label = format!("{spelling}(");
             let mut parameters: Vec<(Range<usize>, String)> = Vec::new();
-            let written: Vec<String> = parameters_of(&list)
-                .into_iter()
-                .map(|(parameter, _)| {
-                    let mut text = parameter.text().to_string();
-                    text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-                    text
-                })
-                .collect();
-            for (at, text) in written.iter().enumerate() {
+            // **The structured parameter types, from the same nodes the label is made of.** A parameter this layer
+            // cannot shape keeps its written form as the type's *name* — `type_of_declaration`'s own honest reading —
+            // so its arity is still counted and its ranking is `Unranked` rather than wrong.
+            let mut plain: Vec<crate::index::types::ComputedType> = Vec::new();
+            for (at, (parameter, _)) in parameters_of(&list).into_iter().enumerate() {
+                let mut text = parameter.text().to_string();
+                text = text.split_whitespace().collect::<Vec<_>>().join(" ");
                 if at > 0 {
                     label.push_str(", ");
                 }
                 let start = label.len();
-                label.push_str(text);
+                label.push_str(&text);
                 parameters.push((start..label.len(), text.clone()));
-            }
+                let written = cpp_parser::CppParam::cast(parameter)
+                    .and_then(|parameter| sema::types::type_of_a_parameter(&parameter));
+                plain.push(written.map_or_else(
+                    || crate::index::types::ComputedType::named(text, Vec::new()),
+                    |written| crate::index::types::ComputedType::from(&written),
+                ));            }
             label.push(')');
 
-            // The declaration's own parameter texts, names dropped, and the template header it owns — the last read
+            // The declaration's own parameter types, and the template header it owns — the last read
             // from the text before the declaration, which is a heuristic and is stated as one below.
-            let plain: Vec<String> = parameters
-                .iter()
-                .map(|(_, text)| sema::overload::a_type_without_its_name(text))
-                .collect();
             let templates = sema::deduction::template_parameters_before(
                 &declared_in.source,
                 source.name_offset,
@@ -293,18 +295,21 @@ where
         // Every node of this file's own text, traversed once: `inlay::arguments_of` is the crate's answer to "where are
         // this call's arguments", and the `SemanticModel` is what types them.
         let arguments = arguments_of(&call).unwrap_or_default();
-        let types: Vec<Known<String>> = arguments
+        let types: Vec<Known<crate::index::types::ComputedType>> = arguments
             .iter()
             .map(|argument| match model.type_of(argument) {
-                Known::Yes((a_type, _)) => Known::Yes(a_type.to_string()),
+                Known::Yes((a_type, _)) => Known::Yes(crate::index::types::ComputedType::from(
+                    &a_type,
+                )),
                 Known::No => Known::No,
                 Known::Unknown(reason) => Known::Unknown(reason),
             })
             .collect();
         // **Deduce, then substitute, then rank.** A template candidate whose arguments the call fixes is ranked as the
-        // function it instantiates; one whose arguments the call does not fix keeps its declared spellings, and the
+        // function it instantiates; one whose arguments the call does not fix keeps its declared types, and the
         // resolver reads those as `Match::Unranked` — which is the quiet direction, and the right one: a template this
-        // analysis cannot deduce is a template whose ranking it does not know.
+        // analysis cannot deduce is a template whose ranking it does not know. Both the deduction and the substitution
+        // are structural; the label is the only text involved.
         let ranked: Vec<sema::overload::Candidate> = signatures
             .iter()
             .enumerate()
@@ -312,10 +317,10 @@ where
                 let (plain, templates) = rankable.get(at).cloned().unwrap_or_default();
                 let plain_for_ordering = plain.clone();
                 let parameters = match sema::deduction::deduce(&templates, &plain, &types) {
-                    Some(arguments) => plain
+                    Some(deduced) => plain
                         .iter()
-                        .map(|spelling| {
-                            sema::types::substituted_spelling(spelling, &templates, &arguments)
+                        .map(|type_of| {
+                            sema::deduction::substituted(type_of, &templates, &deduced)
                         })
                         .collect(),
                     None => plain,
@@ -743,7 +748,9 @@ fn constructors_in_the_index(
         let mut label = format!("{class}(");
         let mut parameters: Vec<(Range<usize>, String)> = Vec::new();
         for (at, parameter) in facts.iter().enumerate() {
-            let Some(spelling) = index.types().spelling(parameter.type_of) else {
+            // **The display spelling, at the popup's own boundary.** The type is resolved structurally by
+            // [`crate::ProjectIndex::parameter_spelling`]; this label is the one place the text is written.
+            let Some(spelling) = index.parameter_spelling(parameter) else {
                 parameters.clear();
                 break;
             };

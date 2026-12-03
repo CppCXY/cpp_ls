@@ -369,16 +369,9 @@ fn a_cached_summary_remaps_its_type_ids_on_insert() {
     let parameter = second
         .parameter_facts_of(path, function)
         .first()
-        .map(|parameter| parameter.type_of)
+        .and_then(|parameter| second.parameter_type(parameter))
         .expect("a parameter");
-    assert_eq!(
-        second
-            .types()
-            .type_ref(parameter)
-            .expect("the imported parameter")
-            .display(),
-        "double"
-    );
+    assert_eq!(parameter.to_string(), "double");
 }
 
 #[test]
@@ -414,18 +407,16 @@ fn a_function_detail_interns_its_parameter_types() {
     assert_eq!(parameters.len(), 2, "both parameters are CST facts");
     assert_eq!(
         index
-            .types()
-            .type_ref(parameters[0].type_of)
+            .parameter_type(&parameters[0])
             .expect("the parameter type was lowered")
-            .display(),
+            .to_string(),
         "double"
     );
     assert_eq!(
         index
-            .types()
-            .type_ref(parameters[1].type_of)
+            .parameter_type(&parameters[1])
             .expect("the parameter type was lowered")
-            .display(),
+            .to_string(),
         "const char*"
     );
     assert_eq!(parameters[0].name.as_deref(), Some("value"));
@@ -434,17 +425,11 @@ fn a_function_detail_interns_its_parameter_types() {
     let types: Vec<_> = index
         .parameter_facts_of(path, function)
         .iter()
-        .map(|parameter| parameter.type_of)
+        .filter_map(|parameter| index.parameter_type(parameter))
         .collect();
-    assert_eq!(types.len(), 2, "both parameters got a handle");
-    assert_eq!(
-        index.types().type_ref(types[0]).unwrap().display(),
-        "double"
-    );
-    assert_eq!(
-        index.types().type_ref(types[1]).unwrap().display(),
-        "const char*"
-    );
+    assert_eq!(types.len(), 2, "both parameters resolve to a type");
+    assert_eq!(types[0].to_string(), "double");
+    assert_eq!(types[1].to_string(), "const char*");
 }
 
 /// **A repeated type is one node, not one per declaration.** This is the memory contract of the store: a header
@@ -4807,10 +4792,9 @@ fn a_cooked_facts_parameters_resolve_through_its_own_reading() {
     );
     assert_eq!(
         index
-            .types()
-            .type_ref(parameters[0].type_of)
+            .parameter_type(&parameters[0])
             .expect("the parameter's type was imported with the reading")
-            .display(),
+            .to_string(),
         "double"
     );
 }

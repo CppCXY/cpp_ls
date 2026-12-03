@@ -532,6 +532,14 @@ pub struct MemberSubstitution {
     /// The class template's parameter names paired with the structured arguments, in declaration order, newest
     /// instantiation first on a duplicate name.
     pub bindings: Vec<(SmolStr, ComputedType)>,
+    /// **The class's own aliases, as types** — `value_type` → `_Tp` → (after `bindings`) `int`.
+    ///
+    /// A member is declared `void push_back(const value_type&)` with `using value_type = _Tp;` in the class, so the
+    /// structured substitution above alone leaves the *name* `value_type` standing. This is the structured twin of
+    /// [`MemberSubstitutionStage::alias_names`]/[`MemberSubstitutionStage::alias_targets`], which the display layer
+    /// has always applied as text: the target is parsed once where the alias list is collected, and
+    /// [`ComputedType::replacing`] applies it without touching a spelling.
+    pub alias_bindings: Vec<(SmolStr, ComputedType)>,
     /// One written substitution per instantiation applied to the row, oldest first.
     pub stages: Vec<MemberSubstitutionStage>,
 }

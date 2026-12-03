@@ -12,8 +12,12 @@ use crate::ScopeTree;
 use crate::index::types::ComputedType;
 use crate::sema;
 use crate::summary;
+use crate::summary::DeclaredType;
+use cpp_parser::CppAstNode;
+use cpp_parser::CppParam;
 use cpp_parser::CppSyntaxNode;
 use smol_str::SmolStr;
+use std::sync::Arc;
 
 pub(crate) fn direct_member(
     shapes: &sema::declarations::ShapeTable,
@@ -247,13 +251,14 @@ pub(crate) fn arguments_in_a_spelling(written: &str) -> Option<Vec<String>> {
 
 /// **A fact a query synthesized from a view, with the parameter list no summary table owns.**
 ///
-/// A view fact is built from a buffer's own tree, and there is no [`crate::FileSummary`] behind it — so its parameters
-/// have nowhere to be interned. The index's synthetic arena carries them beside the fact, keyed by the [`FactRef`] the
-/// interning call returns; [`ProjectIndex::parameter_facts_of`] resolves them from there. This is the view-side
-/// counterpart of `FileSummary::parameters`, **not** a second `ParamsStore`: there is no id space, no interning, and
-/// every parameter's `type_of` is [`crate::index::types::TypeId::NONE`] because a view path has no type store to lower
-/// into. The two halves travel together for the same reason the summary's facts and its table do — a fact whose list
-/// was dropped must not keep a handle that names nothing.
+/// A view fact is built from a buffer's own tree, and there is no [`crate::FileSummary`] behind it — so its
+/// parameters have nowhere to be interned. The index's synthetic arena carries them beside the fact, keyed by the
+/// [`FactRef`] the interning call returns; [`ProjectIndex::parameter_facts_of`] resolves them from there. This is
+/// the view-side counterpart of `FileSummary::parameters`, **not** a second `ParamsStore`: there is no id space and no
+/// interning. Each parameter's type is [`crate::cache::summary::DeclaredType::Computed`] — the value the builder
+/// lowered from its own `CppParam`, because a view path has no store to intern into and inventing a `TypeId` from a
+/// second store would alias the one global store. The two halves travel together for the same reason the summary's
+/// facts and its table do — a fact whose list was dropped must not keep a handle that names nothing.
 pub(crate) struct SynthesizedFact {
     pub fact: DeclFact,
     pub parameters: Box<[crate::index::params::ParameterFact]>,
@@ -350,11 +355,24 @@ pub(crate) fn fact_from_binding_with(
     let type_of = computed(written_type_of);
     let returns = computed(written_returns.clone());
     // **The parameter list, read once and kept beside the fact.** A view has no `ParamsStore`, so the list cannot be
-    // interned here; the index's synthetic arena owns it once the fact is interned (see [`SynthesizedFact`]). Its
-    // parameter types stay [`crate::index::types::TypeId::NONE`]: lowering them needs the file's `TypeStore`, and a
-    // view path has none — the display and name readers of these facts do not need a type.
-    let parameters = sema::declarations::declared_parameter_facts_with(shapes, binding)
-        .into_boxed_slice();
+    // interned here; the index's synthetic arena owns it once the fact is interned (see [`SynthesizedFact`]). Each
+    // parameter's type is lowered **from its own `CppParam` node** into the computation layer — the same structural
+    // read the summary's builder makes, with the declaration's template parameters applied — and stored as
+    // [`DeclaredType::Computed`]: no `TypeId` is invented and no spelling is parsed.
+    let parameters = {
+        let mut parameters = sema::declarations::declared_parameter_facts_with(shapes, binding);
+        for parameter in &mut parameters {
+            if let Some(node) = parameter.declaration.to_node_from_root(root)
+                && let Some(cpp) = CppParam::cast(node)
+                && let Some(written) = sema::types::type_of_a_parameter(&cpp)
+            {
+                let written = sema::types::with_template_parameters(written, &template_parameters);
+                parameter.type_of =
+                    DeclaredType::Computed(Arc::new(ComputedType::from(&written)));
+            }
+        }
+        parameters.into_boxed_slice()
+    };
     let fact = DeclFact {
         enumerator: binding.kind == BindingKind::Enumerator,
         split_by_a_directive: sema::declarations::split_by_a_directive_with(shapes, binding),

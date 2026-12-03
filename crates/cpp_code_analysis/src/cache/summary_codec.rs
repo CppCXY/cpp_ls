@@ -1149,7 +1149,16 @@ fn put_parameter_facts(out: &mut Vec<u8>, facts: &[crate::index::params::Paramet
             None => put_u8(out, 0),
         }
         put_u8(out, u8::from(fact.pack));
-        put_u32(out, fact.type_of.raw());
+        // **Only a stored handle is written.** A parameter fact filed in a summary or a cooked reading holds
+        // `DeclaredType::Stored`; `Computed` is a query-synthesized value with no `TypeId` to invent, and `None` is
+        // the empty answer — both are the `NONE` sentinel on disk, which is also what an older reader expects here.
+        put_u32(
+            out,
+            fact.type_of
+                .stored_id()
+                .unwrap_or(TypeId::NONE)
+                .raw(),
+        );
     }
 }
 
@@ -1180,7 +1189,8 @@ fn get_parameter_facts(
             _ => return Err(DecodeError::BadDiscriminant),
         };
         let pack = reader.u8()? != 0;
-        let type_of = TypeId::from_raw(reader.u32()?);
+        // The on-disk form is the handle, or `NONE`; a record never carries a computed value (see `put_parameter_facts`).
+        let type_of = DeclaredType::from_stored(TypeId::from_raw(reader.u32()?));
         facts.push(crate::index::params::ParameterFact {
             name,
             declaration,
@@ -2380,7 +2390,7 @@ fn a_cooked_reading_round_trips() {
                     .expect("a syntax id"),
                 default_value: None,
                 pack: false,
-                type_of: TypeId::from_raw(0),
+                type_of: DeclaredType::Stored(TypeId::from_raw(0)),
             },
         ]
         .into_boxed_slice()]),

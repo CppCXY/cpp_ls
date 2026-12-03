@@ -112,6 +112,14 @@ pub struct BuiltFacts {
 /// view, an outline) has nowhere to keep them. Leaving the local handles on those facts would let a query resolve an
 /// index into a store that was dropped — another store's `TypeId(3)` — so the type handles are bound here, once, into
 /// the computation layer, and the parameter handle is cleared.
+///
+/// **A cleared parameter handle is not a lost list.** The declaration is still the file's: the summary that owns it
+/// files the list, and [`crate::ProjectIndex::parameter_facts_of`] answers a handle-less copy through that reading by
+/// the declaration's own name and ranges. A caller that reads the facts directly — a member rank, a parameter check —
+/// uses the same resolver, or the [`SynthesizedFact`]'s list when it has just built the fact
+/// ([`crate::index::project::fact_from_binding_with`]).
+///
+/// [`SynthesizedFact`]: crate::index::project::SynthesizedFact
 pub fn facts_with_their_types(built: BuiltFacts) -> Vec<DeclFact> {
     let BuiltFacts {
         mut facts, types, ..
@@ -4142,18 +4150,25 @@ fn fact_for(
     // scope it reports untrustworthy. A file whose macros are all inside conditions, or inside bodies, invokes none
     // at file level and keeps the file scope it earned.
 
-    // **The parameter list as CST facts, interned before the fact exists.** The lowering of each parameter's type is
-    // done here, at the construction edge, so that the fact carries a `ParamsId` and the arena carries the list — no
-    // second copy of the list survives on the fact (see `DeclDetail`). The declaration's template parameters are
-    // passed to the interner so a parameter written `T&&` is stored as a parameter rather than as a class called `T`
-    // — see [`TypeStore::intern_a_declared_type`].
+    // **The parameter list as CST facts, interned before the fact exists.** Each parameter's type is lowered from its
+    // own `CppParam` node — the specifier sequence and the declarator the tree already separates — so the parameter's
+    // name is never part of the type and no spelling is parsed. The declaration's template parameters are applied to
+    // the structured type, so a parameter written `T&&` is stored as a parameter rather than as a class called `T` (the
+    // structural form of [`sema::types::with_template_parameters`]). The spelling printed from the same node is kept as
+    // the store node's display value only: every consumer resolves
+    // [`crate::ProjectIndex::parameter_type`], which reads the structure.
     let parameter_facts = {
         let mut declared = declared_parameter_facts_with(shapes, binding);
         for parameter in &mut declared {
             if let Some(node) = parameter.declaration.to_node_from_root(root)
                 && let Some(cpp) = CppParam::cast(node)
+                && let Some(written) = sema::types::type_of_a_parameter(&cpp)
             {
-                parameter.type_of = types.intern_a_declared_type(&cpp.get_type_text(), &parameters);
+                let written = sema::types::with_template_parameters(written, &parameters);
+                let source = cpp.get_type_text();
+                parameter.type_of = DeclaredType::Stored(
+                    types.intern_type_written_as(&written, Some(source.trim())),
+                );
             }
         }
         parameter_arena.intern(declared)

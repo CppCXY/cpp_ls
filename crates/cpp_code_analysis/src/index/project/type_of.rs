@@ -2159,26 +2159,27 @@ pub(crate) fn operator_returns_of_with_arguments(
                 Some(&written_arguments),
             );
             // **A `const` object can only call a `const` member**, which is the same rule the arity preference below
-            // applies — a candidate it could not call is not a candidate. A non-const object may call both.
-            let callable: Vec<(DeclFact, PathBuf)> = declared
+            // applies — a candidate it could not call is not a candidate. A non-const object may call both. Each
+            // candidate arrived with its parameters resolved, so the ranking is handed structures.
+            let callable: Vec<CandidateDeclaration> = declared
                 .into_iter()
-                .filter(|(fact, _)| {
-                    !object_is_const || fact.modifiers.contains(DeclModifiers::CONST)
+                .filter(|candidate| {
+                    !object_is_const || candidate.fact.modifiers.contains(DeclModifiers::CONST)
                 })
                 .collect();
 
             if callable.len() < 2 {
                 return None;
             }
-            let types: Vec<Known<String>> = argument_types
+            let types: Vec<Known<ComputedType>> = argument_types
                 .iter()
-                .map(|argument| Known::Yes(argument.to_string()))
+                .map(|argument| Known::Yes(ComputedType::from(argument)))
                 .collect();
-            let at = the_one_the_arguments_select(index, &types, &callable, &[])?;
+            let at = the_one_the_arguments_select(&types, &callable, &[])?;
             // The shape the rest of this function uses: the fact, and where its body is as a **spelling** — the
             // declaration found by name carries the class it was declared in there, while a candidate carries the file.
-            let (fact, file) = callable.get(at)?;
-            Some((fact.clone(), file.display().to_string()))
+            let candidate = callable.get(at)?;
+            Some((candidate.fact.clone(), candidate.file.display().to_string()))
         })
         .flatten();
     let mut matching = match (ranked, arity) {

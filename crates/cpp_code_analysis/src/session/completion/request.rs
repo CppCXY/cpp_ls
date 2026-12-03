@@ -841,21 +841,16 @@ impl<F: FileProvider + Clone> Session<F> {
         if fact.kind != DeclKind::Function || fact.parameters().is_empty() {
             return None;
         }
-        // **The inserted summary already has parameter types.** Parse the written list only for a fact that predates
-        // the store; a stored handle is materialized read-only, so a template-argument hint costs no parse and no
-        // write to the type store.
+        // **The inserted summary already has parameter types.** A fact's parameter resolves to the computation layer
+        // through [`crate::ProjectIndex::parameter_type`] — a stored handle materialized read-only, so a
+        // template-argument hint costs no parse and no write to the type store — and the hint quotes it.
         let parameter_types: Vec<String> = self
             .store
             .index()
             .parameter_facts_of(&fact_file, fact)
             .iter()
-            .filter_map(|parameter| {
-                self.store
-                    .index()
-                    .types()
-                    .materialize(parameter.type_of)
-                    .map(|computed| computed.to_string())
-            })
+            .filter_map(|parameter| self.store.index().parameter_type(parameter))
+            .map(|computed| computed.to_string())
             .collect();
         if parameter_types.is_empty() {
             return None;
@@ -1025,32 +1020,22 @@ impl<F: FileProvider + Clone> Session<F> {
                 let Some(fact) = index.member_fact(member) else {
                     return false;
                 };
-                let Some(list) = index.member_parameter_list(member) else {
-                    return false;
-                };
-                let facts = index.parameter_facts_of(
-                    index.member_path(member).unwrap_or(Path::new("")),
-                    fact,
+                // **The parameter's own type, structurally.** A member's list is a fact like any other; the type
+                // resolves through the one store, and the name a template parameter is compared against is the type's
+                // bare name — no spelling is parsed and no text is split into words.
+                let file = index.member_path(member).unwrap_or(Path::new(""));
+                let (parameters, _) = sema::overload::parameters_in_facts(
+                    index.parameter_facts_of(file, fact),
+                    index.types(),
+                    false,
                 );
-                let types = if facts.is_empty() {
-                    sema::overload::parameters_in(&list).0
-                } else {
-                    sema::overload::parameters_in_facts(facts, index.types(), list.contains("...")).0
-                };
-                let Some(written) = types.get(at) else {
+                let Some(parameter) = parameters.get(at) else {
                     return false;
                 };
-                // **The type is the first word** — `parameters_in` keeps the parameter's name (`"Fn &&fn"`), and
-                // `const` may stand in front of the type rather than after it.
-                let mut words = written.split_whitespace();
-                let mut first = words.next().unwrap_or_default();
-                if first == "const" {
-                    first = words.next().unwrap_or_default();
-                }
-                let core = first.trim_end_matches(['&', '*']);
-                fact.parameters()
-                    .iter()
-                    .any(|parameter| parameter == core)
+                let Some(core) = parameter.bare_name() else {
+                    return false;
+                };
+                fact.parameters().iter().any(|name| name == core)
             })
             // Rule 1: a `const` object reaches only the `const` members.
             .filter(|member| {

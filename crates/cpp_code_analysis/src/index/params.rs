@@ -4,9 +4,15 @@
 //! declarator, its default-value initializer and whether it is a pack. This module turns those nodes into storage
 //! facts; no query may parse a parameter list again.
 //!
-//! The type of a parameter is a [`TypeId`] in the target schema. Until the CST type-lowering lands it is
-//! [`TypeId::NONE`]; the field is deliberately an ID rather than a spelling, so adding the lowering is not a schema
-//! change to every consumer.
+//! **The type is a [`DeclaredType`], the same enum a [`DeclFact`](crate::DeclFact)'s own types use.** A parameter a
+//! summary or a cooked reading filed holds [`DeclaredType::Stored`] — a handle into the one global
+//! [`TypeStore`](crate::index::types::TypeStore), lowered from the parameter's own `CppParam` node by
+//! [`crate::sema::declarations`] at construction. A parameter fact a query synthesized from a view has no arena to
+//! intern into, so it holds [`DeclaredType::Computed`], the value the builder already has. There is **no spelling
+//! field**: [`crate::ProjectIndex::parameter_type`] resolves either kind to a
+//! [`ComputedType`](crate::index::types::ComputedType), and nothing re-parses a type on the way.
+//!
+//! [`DeclFact`]: crate::DeclFact
 use cpp_parser::CppAstNode;
 use cpp_parser::CppInitializer;
 use cpp_parser::CppParam;
@@ -16,6 +22,7 @@ use cpp_parser::CppTokenKind;
 use smol_str::SmolStr;
 
 use super::types::TypeId;
+use crate::cache::summary::DeclaredType;
 use rustc_hash::FxHashMap;
 use std::mem::size_of;
 
@@ -30,8 +37,9 @@ pub struct ParameterFact {
     pub default_value: Option<CppSyntaxId>,
     /// A parameter pack / ellipsis parameter.
     pub pack: bool,
-    /// Filled by the CST type lowering; `NONE` until that phase lands.
-    pub type_of: TypeId,
+    /// **The type this parameter is declared with** — see [`DeclaredType`]. A summary's fact holds a handle into the
+    /// one global store; a view fact holds the computed value, because a view has no store to intern into.
+    pub type_of: DeclaredType,
 }
 
 /// **Read every parameter from a real `CppParamList`.** This is the only reader a fact builder calls.
@@ -124,17 +132,26 @@ impl ParamsStore {
 
     /// **Rewrite the parameter type handles after a summary's type table is imported.** The keys are the local
     /// `TypeId` values the summary was encoded with.
+    ///
+    /// Only [`DeclaredType::Stored`] moves: a view fact's [`DeclaredType::Computed`] names no arena, and
+    /// [`DeclaredType::None`] is not a handle at all.
     pub fn remap_types(&mut self, mapping: &FxHashMap<u32, TypeId>) {
         for facts in &mut self.entries {
             for fact in facts.iter_mut() {
-                if let Some(store_id) = mapping.get(&fact.type_of.raw()) {
-                    fact.type_of = *store_id;
+                if let DeclaredType::Stored(id) = fact.type_of
+                    && let Some(store_id) = mapping.get(&id.raw())
+                {
+                    fact.type_of = DeclaredType::Stored(*store_id);
                 }
             }
         }
     }
 
     /// **Import another store's local handles**, deduplicating against this one.
+    ///
+    /// A [`DeclaredType::Stored`] handle travels as it is: it is valid only after the type table it names has been
+    /// imported into the one global store, which is [`ParamsStore::remap_types`]'s job and happens at the same edge
+    /// that imports a summary's or a reading's types.
     pub fn import(&mut self, from: &ParamsStore) -> FxHashMap<ParamsId, ParamsId> {
         let mut mapping = FxHashMap::default();
         for (at, facts) in from.entries.iter().enumerate() {
@@ -169,7 +186,10 @@ fn fact_of(parameter: CppParam) -> ParameterFact {
             .descendants_with_tokens()
             .filter_map(|element| element.into_token())
             .any(|token| CppTokenKind::from(token.kind()) == CppTokenKind::Ellipsis),
-        type_of: TypeId::NONE,
+        // **No type yet.** Lowering it needs a `TypeStore` (or the computation layer, for a view), so the two
+        // builders that own one fill this in — see `crate::sema::declarations::fact_for` and
+        // `crate::index::project::fact_from_binding_with`. This reader is the CST half only.
+        type_of: DeclaredType::None,
     }
 }
 
@@ -206,11 +226,10 @@ mod tests {
         );
         assert_eq!(facts[2].name.as_deref(), Some("rest"));
         assert!(facts[2].pack);
-        assert_eq!(
-            facts[2].type_of,
-            TypeId::NONE,
-            "until the type lowering lands"
-        );
+        // **The CST reader states no type** — lowering needs a store (or the computation layer, for a view), and both
+        // builders that own one fill it in. See `sema::declarations::fact_for` and `fact_from_binding_with`; the
+        // structural lowering itself is pinned by `tests/params.rs` and by `sema::overload`'s own tests.
+        assert_eq!(facts[2].type_of, DeclaredType::None);
     }
 
     #[test]

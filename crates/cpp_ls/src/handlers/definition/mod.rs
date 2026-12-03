@@ -444,14 +444,19 @@ fn chosen_definition(
     if found.found.len() < 2 {
         return None;
     }
-    let parameter_lists: Vec<Option<String>> = found
+    // **Each declaration's parameters, structurally** — the facts resolved once through the index, which is also
+    // where the list-level `...` comes from. The resolver never sees a parameter list's text.
+    let parameters: Vec<sema::overload::DeclaredParameters> = found
         .found
         .iter()
         .map(|declaration| {
-            session
-                .definition_fact(declaration)
-                .and_then(|fact| fact.parameter_list())
-                .map(str::to_string)
+            let Some(fact) = session.definition_fact(declaration) else {
+                return sema::overload::DeclaredParameters::default();
+            };
+            let Some(file) = session.definition_path(declaration) else {
+                return sema::overload::DeclaredParameters::default();
+            };
+            session.declared_parameters_of(&file, fact)
         })
         .collect();
     let template_parameters: Vec<Vec<String>> = found
@@ -472,7 +477,7 @@ fn chosen_definition(
                 .unwrap_or_default()
         })
         .collect();
-    session.the_declaration_a_call_means(view, offset, &parameter_lists, &template_parameters)
+    session.the_declaration_a_call_means(view, offset, &parameters, &template_parameters)
 }
 
 #[cfg(test)]

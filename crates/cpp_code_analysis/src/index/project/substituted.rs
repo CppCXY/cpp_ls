@@ -257,6 +257,10 @@ fn substituted_members_with(
     // there is deliberately no `parameters.is_empty()` test here: the alias that matters most has one.
     let mut alias_names: Vec<SmolStr> = Vec::new();
     let mut alias_targets: Vec<SmolStr> = Vec::new();
+    // **The aliases as types too**, so a structured substitution can expand `value_type` the way the written one
+    // always could. The target is the alias fact's own `type_of`, resolved through the one store — `T` inside it was
+    // already marked a template parameter when the fact was built, so nothing is parsed here.
+    let mut alias_bindings: Vec<(SmolStr, ComputedType)> = Vec::new();
     for member in list.members.iter().filter(|member| member.depth == 0) {
         let Some(fact) = index.member_fact(member) else {
             continue;
@@ -274,6 +278,9 @@ fn substituted_members_with(
         }
         alias_names.push(fact.name.clone());
         alias_targets.push(SmolStr::new(target));
+        if let Some(target_type) = index.computed_type_of(fact) {
+            alias_bindings.push((fact.name.clone(), target_type));
+        }
     }
 
     // **The per-member substitution context** — the class's parameters paired with this use's arguments, plus the
@@ -314,7 +321,7 @@ fn substituted_members_with(
         Some(class) => names
             .iter()
             .zip(class.arguments().iter())
-            .map(|(name, argument)| (name.clone(), argument.clone()))
+            .map(|(name, argument)| (name.clone(), an_argument_as_a_type(argument)))
             .collect(),
         None => {
             let mut bindings = Vec::with_capacity(names.len());
@@ -338,12 +345,13 @@ fn substituted_members_with(
                 };
                 let parsed = parse_type_spelling(&written);
                 let parsed = sema::types::with_template_parameters(parsed, &names);
-                bindings.push((name.clone(), ComputedType::from(&parsed)));
+                bindings.push((name.clone(), an_argument_as_a_type(&ComputedType::from(&parsed))));
             }
             bindings
         }
     };
     let substitution = MemberSubstitution {
+        alias_bindings,
         bindings,
         stages: vec![stage],
     };
@@ -361,11 +369,29 @@ fn substituted_members_with(
     Known::Yes(list)
 }
 
+/// **One structured template argument as the type it names.**
+///
+/// `read_template_arguments` answers [`ComputedType::Named`] for an argument the tree gave no typed node — in some
+/// shapes `std::vector<int>` reaches this layer with `int` as a token, and reading it as a *class* named `int` makes
+/// every substitution through it a target the conversion relation cannot classify (`push_back("x")` on a
+/// `std::vector<int>` stayed silent). A builtin's spelling written where a type goes is that builtin type.
+fn an_argument_as_a_type(argument: &ComputedType) -> ComputedType {
+    match argument {
+        ComputedType::Named(named)
+            if named.arguments.is_empty() && sema::types::is_a_builtin(&named.name) =>
+        {
+            ComputedType::Builtin(named.name.clone())
+        }
+        other => other.clone(),
+    }
+}
+
 impl MemberSubstitution {
     /// **One instantiation's written substitution** — the stage a row with a single substitution carries.
     pub fn of(stage: MemberSubstitutionStage) -> MemberSubstitution {
         MemberSubstitution {
             bindings: Vec::new(),
+            alias_bindings: Vec::new(),
             stages: vec![stage],
         }
     }
@@ -380,9 +406,20 @@ impl MemberSubstitution {
             }
             bindings.push((name.clone(), value.substituted(&new.bindings)));
         }
+        let mut alias_bindings: Vec<(SmolStr, ComputedType)> = new.alias_bindings.clone();
+        for (name, value) in &existing.alias_bindings {
+            if alias_bindings.iter().any(|(taken, _)| taken == name) {
+                continue;
+            }
+            alias_bindings.push((name.clone(), value.substituted(&new.bindings)));
+        }
         let mut stages = existing.stages.clone();
         stages.extend(new.stages.iter().cloned());
-        MemberSubstitution { bindings, stages }
+        MemberSubstitution {
+            bindings,
+            alias_bindings,
+            stages,
+        }
     }
 
     /// **A written spelling with this instantiation applied**, stage by stage — aliases first, then the parameters,

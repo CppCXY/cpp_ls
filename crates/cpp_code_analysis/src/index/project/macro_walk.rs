@@ -416,13 +416,28 @@ impl ProjectIndex {
         if let Some(parameters) = self.synthetic_parameter_facts(fact) {
             return parameters;
         }
-        // `NONE` is the whole answer — no list was ever written — and returning here is what keeps a zero-parameter
-        // function from being matched to another declaration's list below.
-        if fact.parameters.is_none() {
-            return &[];
-        }
         let key = normalize(file);
-        let Some(summary) = self.summaries.get(&key) else {
+        let summary = self.summaries.get(&key);
+        // **`NONE` means "this fact names no table"** — a copy a query built from a buffer's scopes
+        // ([`crate::sema::declarations::facts_with_their_types`] clears the handle, because the store it named does
+        // not travel with the copy). The declaration itself is the file's, so the file's own reading is asked for the
+        // list: the identity is `name` + `name_range`, the same one the last step below uses. Only when there is no
+        // such declaration does the empty answer stand.
+        if fact.parameters.is_none() {
+            let Some(summary) = summary else {
+                return &[];
+            };
+            return summary
+                .declarations
+                .iter()
+                .find(|candidate| {
+                    candidate.name == fact.name
+                        && candidate.name_range == fact.name_range
+                        && candidate.kind == fact.kind
+                })
+                .map_or(&[], |candidate| summary.parameter_facts(candidate));
+        }
+        let Some(summary) = summary else {
             return &[];
         };
         if summary
@@ -1104,6 +1119,49 @@ impl ProjectIndex {
     /// [`ProjectIndex::computed_type_of`].
     pub fn computed_returns_of(&self, fact: &DeclFact) -> Option<ComputedType> {
         fact.returns.as_computed(&self.types)
+    }
+
+    /// **One parameter's type as computation sees it.** A summary's or a cooked reading's parameter holds
+    /// [`DeclaredType::Stored`] and is materialized from the one global store; a view-synthesized parameter holds
+    /// [`DeclaredType::Computed`] and is cloned. Neither path interns anything, and **no spelling is parsed** —
+    /// this is the resolver every consumer of a [`ParameterFact`] asks instead of reading
+    /// [`DeclFact::parameter_list`](crate::DeclFact::parameter_list).
+    pub fn parameter_type(
+        &self,
+        parameter: &ParameterFact,
+    ) -> Option<ComputedType> {
+        parameter.type_of.as_computed(&self.types)
+    }
+
+    /// **Every parameter of a fact's list, as computation sees it** — [`ProjectIndex::parameter_type`] for each. A
+    /// parameter whose type this reading could not lower (an unreadable one) is left out, which is the same answer the
+    /// spelling-level reader gave for a parameter whose type had no name.
+    pub fn parameter_types_of(&self, file: &Path, fact: &DeclFact) -> Vec<ComputedType> {
+        self.parameter_facts_of(file, fact)
+            .iter()
+            .filter_map(|parameter| self.parameter_type(parameter))
+            .collect()
+    }
+
+    /// **The spelling of one parameter's type**, for the display edge — a message quotes it and C's tag metadata
+    /// (`struct point`) is read from it; **nothing parses it**. A synthesized parameter prints its computed value; a
+    /// stored one answers the spelling the store recorded (the file's own words).
+    pub fn parameter_spelling(
+        &self,
+        parameter: &ParameterFact,
+    ) -> Option<smol_str::SmolStr> {
+        if let Some(computed) = parameter.type_of.computed() {
+            return Some(smol_str::SmolStr::new(computed.to_string()));
+        }
+        let id = parameter.type_of.stored_id()?;
+        self.types
+            .spelling(id)
+            .map(smol_str::SmolStr::new)
+            .or_else(|| {
+                self.types
+                    .materialize(id)
+                    .map(|computed| smol_str::SmolStr::new(computed.to_string()))
+            })
     }
 
     /// **Import every type a summary carries into the index's one store**, once, before the summary is filed.

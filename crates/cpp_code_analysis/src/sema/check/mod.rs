@@ -510,15 +510,16 @@ impl<'a> CheckContext<'a> {
     /// Only a **literal** expression counts: a `const char *` *variable* dropped into a `char *` is a
     /// discarded qualifier in C too, and the compilers warn about it (`-Wdiscarded-qualifiers`).
     ///
-    /// Measured on redis 8.x: eleven `assign-type-check`, eight `return-type-mismatch` and one `param-type-check`
-    /// finding, every one of them this pair — `char *cset = "…";` is how that code was written (`docs/c-support.md`
-    /// §8).
+    /// The target is asked **structurally** — [`is_a_char_pointer`] reads the type's own variants, so `char const *`
+    /// and `const char*` are one question and no spelling is scanned. Measured on redis 8.x: eleven
+    /// `assign-type-check`, eight `return-type-mismatch` and one `param-type-check` finding, every one of them this
+    /// pair — `char *cset = "…";` is how that code was written (`docs/c-support.md` §8).
     pub fn a_string_literal_in_a_char_pointer_position(
         &self,
         expression: &CppSyntaxNode,
-        written: &str,
+        target: &sema::types::Type,
     ) -> bool {
-        self.is_c() && is_a_string_literal(expression) && is_a_char_pointer_spelling(written)
+        self.is_c() && is_a_string_literal(expression) && is_a_char_pointer(target)
     }
     /// **The comment and literal ranges of the file as written**, for the rules that read the *text* rather than the tree.
     ///
@@ -582,6 +583,21 @@ impl<'a> CheckContext<'a> {
             .file_offset_of_end(file::coordinates::ReadingOffset::new(range.end_offset()))
             .unwrap_or(start);
         SourceRange::new(start.get(), end.get().saturating_sub(start.get()))
+    }
+
+    /// **The summary fact for a name this file's own tree writes** — the answer a check needs when it has the
+    /// function's *node* and wants what the fact layer recorded (its return `DeclaredType`, its parameters).
+    ///
+    /// The name's range is mapped into the file's own coordinates first ([`CheckContext::in_the_file`]), because the
+    /// tree the checks walk is the rendering, where a macro expansion shifts every offset after it. A function whose
+    /// name a macro produced has no fact of its own, and answers `None` — the caller says nothing rather than
+    /// guessing at a declaration it does not have.
+    pub fn fact_declared_at(&self, name_range: SourceRange) -> Option<&DeclFact> {
+        let in_the_file = self.in_the_file(name_range);
+        self.summary.declarations.iter().find(|fact| {
+            fact.name_range.start_offset == in_the_file.start_offset
+                && fact.name_range.end_offset() == in_the_file.end_offset()
+        })
     }
 
     /// The one place a finding becomes a [`Finding`] — see [`CheckContext::add`].
@@ -1537,24 +1553,6 @@ pub fn name_declared_by(function: &CppSyntaxNode) -> Option<String> {
     Some(function_head(function)?.name)
 }
 
-/// **A function's parameters as the declaration spells them** — `int count`, `const Widget& w`, `...`.
-///
-/// Read from the **tree** and never from [`DeclFact::parameters`](crate::DeclFact::parameters), which is the
-/// template parameter list: the check this one replaces read that field and reported 119 findings on 200 MSVC
-/// headers, every one of them a function whose real parameters were in the tree all along.
-pub fn parameter_spellings_of(function: &CppSyntaxNode) -> Vec<String> {
-    use cpp_parser::{CppAstNode, CppDeclaration, CppParam};
-    let Some(parameters) =
-        CppDeclaration::cast(function.clone()).and_then(|declaration| declaration.get_param_list())
-    else {
-        return Vec::new();
-    };
-    parameters
-        .children::<CppParam>()
-        .map(|parameter| parameter.get_type_text())
-        .filter(|spelling| !spelling.is_empty())
-        .collect()
-}
 /// **Can a value of this type build an object of that class?** — asked of the **index**, never of a tree.
 ///
 /// ```text
@@ -1602,23 +1600,31 @@ fn is_a_string_literal(expression: &CppSyntaxNode) -> bool {
         })
 }
 
-/// **Is this spelling `char *`**, once the top-level qualifiers and the whitespace are off? `const char *` converts
-/// already, and `unsigned char *` is a different target that a string literal does not convert to in any language.
-fn is_a_char_pointer_spelling(written: &str) -> bool {
-    let mut spelling = String::new();
-    for word in written.split_whitespace() {
-        if matches!(word, "const" | "volatile") {
-            continue;
-        }
-        spelling.push_str(word);
-    }
+/// **Is this type `char *`**, once the top-level qualifiers are off? `const char *` converts already, and
+/// `unsigned char *` is a different target that a string literal does not convert to in any language.
+///
+/// Asked of the **variants**, not of a spelling: a qualifier is a wrapper here, so `char const *` and `const char*`
+/// are the same structure, and a type this layer cannot see through is not a `char *`.
+///
+/// **`void *` is the same question in C.** A literal is `char[]` there — `char *` converts to `void *` — while the
+/// type layer spells the literal `const char *` in both languages. Without this arm
+/// `static void takes(void *); takes("text");` was refused as a discarded qualifier the C program does not have, on a
+/// file whose whole point is that a `void *` takes any object pointer (`probes/void_star.c`).
+fn is_a_char_pointer(type_of: &sema::types::Type) -> bool {
+    use sema::types::Type;
+    let type_of = match type_of {
+        Type::Qualified { of, .. } => &**of,
+        other => other,
+    };
     // A reference or an array is not a pointer target: `char *&` and `char[]` are different questions.
-    //
-    // **`void *` is the same question in C.** A literal is `char[]` there — `char *` converts to `void *` — while
-    // the type layer spells the literal `const char *` in both languages. Without this arm
-    // `static void takes(void *); takes("text");` was refused as a discarded qualifier the C program does not
-    // have, on a file whose whole point is that a `void *` takes any object pointer (`probes/void_star.c`).
-    spelling == "char*" || spelling == "void*"
+    let Type::Pointer { to } = type_of else {
+        return false;
+    };
+    let pointee = match &**to {
+        Type::Qualified { of, .. } => &**of,
+        other => other,
+    };
+    matches!(pointee, Type::Builtin { spelling } if spelling == "char" || spelling == "void")
 }
 
 /// **A type written back as a spelling** — for a message, and only for the shapes a call's parameter list holds.
@@ -1740,12 +1746,18 @@ pub fn a_class_can_be_built_from(
         if !is_a_constructor {
             continue;
         }
-        let Some(parameters) = fact.parameter_list() else {
+        // **The constructor's parameters, structurally.** A constructor with no recorded list decides nothing (the
+        // reading could not reach it), and its *facts* are what say so now — no parameter list is parsed.
+        let Some(file) = context.index().path_of(reference.file) else {
             continue;
         };
+        let parameters = context.index().parameter_facts_of(file, fact);
+        if parameters.is_empty() {
+            continue;
+        }
         constructors += 1;
 
-        match parameters_that_could_accept(parameters, value) {
+        match parameters_that_could_accept(context.index(), parameters, value) {
             // One constructor that could take the value is enough for this rule to have nothing to say.
             Some(true) => return Some(true),
             // A parameter written in a way that decides nothing: the class may still be buildable.
@@ -1761,41 +1773,32 @@ pub fn a_class_can_be_built_from(
     Some(false)
 }
 
-/// **Whether one written parameter list holds a parameter that could accept this value** — see
+/// **Whether one constructor's parameter facts hold a parameter that could accept this value** — see
 /// [`a_class_can_be_built_from`] for the rule and why it is this narrow.
-fn parameters_that_could_accept(written: &str, value: &sema::types::Type) -> Option<bool> {
+///
+/// The facts give the two things the old spelling walk had to cut out of text: the **types** (resolved structurally)
+/// and the **defaults** (`ParameterFact::default_value`), so the arity and the classification are read from the
+/// declaration rather than guessed from commas and `=`.
+fn parameters_that_could_accept(
+    index: &ProjectIndex,
+    parameters: &[crate::index::params::ParameterFact],
+    value: &sema::types::Type,
+) -> Option<bool> {
     // The value has to be something this can classify. A class-to-class conversion is a question about two
     // declarations, and this is asked with one of them in hand.
     if !value.is_arithmetic() {
         return None;
     }
 
-    let inner = written.trim().trim_start_matches('(').trim_end_matches(')');
-    let mut depth = 0i32;
-    let mut parameters: Vec<String> = Vec::new();
-    let mut current = String::new();
-    for character in inner.chars() {
-        match character {
-            '<' | '(' | '[' => depth += 1,
-            '>' | ')' | ']' => depth -= 1,
-            // **A comma at depth zero separates parameters** — the whole reason this is counted rather than split:
-            // `std::pair<int, int>` is one parameter with a comma in it.
-            ',' if depth == 0 => {
-                parameters.push(std::mem::take(&mut current));
-                continue;
-            }
-            _ => {}
-        }
-        current.push(character);
-    }
-    parameters.push(current);
-
     // **One value fills one parameter.** A constructor written with two parameters cannot be built from one value,
     // unless one of them has a default — `basic_string(size_type _Count, _Elem _Ch)` takes two, `_Ty(int, int = 0)`
     // takes one. Without this, `struct S { S(int, int); }; S s = 123;` was read as buildable because `int` accepts an
     // `int`, which is the arity question answered by the wrong rule.
     if parameters.len() > 1 {
-        return if parameters.iter().any(|parameter| parameter.contains('=')) {
+        return if parameters
+            .iter()
+            .any(|parameter| parameter.default_value.is_some())
+        {
             None
         } else {
             Some(false)
@@ -1804,7 +1807,8 @@ fn parameters_that_could_accept(written: &str, value: &sema::types::Type) -> Opt
 
     let mut any = false;
     for parameter in parameters {
-        let Some(classified) = could_take_an_arithmetic_value(&parameter) else {
+        let type_of = index.parameter_type(parameter)?;
+        let Some(classified) = could_take_an_arithmetic_value(&type_of) else {
             // A parameter this cannot classify decides nothing — a template parameter, an unknown name.
             return None;
         };
@@ -1816,30 +1820,12 @@ fn parameters_that_could_accept(written: &str, value: &sema::types::Type) -> Opt
     any.then_some(false)
 }
 
-/// **Could a parameter written like this accept an arithmetic value?**
+/// **Could a parameter of this type accept an arithmetic value?**
 ///
-/// `None` for a parameter that decides nothing: a template parameter (`_Ty`, `T`, `class _Elem`), an `auto`, or a
-/// name that is neither an arithmetic type nor a pointer to one.
-fn could_take_an_arithmetic_value(parameter: &str) -> Option<bool> {
-    let mut written = parameter.trim();
-
-    // Drop a default argument: `int n = 0` is an `int`, and the `=` and everything after it is not the type.
-    if let Some(at) = written.find('=') {
-        written = written[..at].trim();
-    }
-    if written.is_empty() || written == "..." || written.ends_with("...") {
-        // `...` takes anything, which is a parameter that could accept the value.
-        return Some(written == "..." || written.ends_with("..."));
-    }
-
-    // The type is everything before the name: `const Widget& w` and `const Widget&` are the same type.
-    let words: Vec<&str> = written.split_whitespace().collect();
-    let (type_words, _name) = match words.as_slice() {
-        [] => return None,
-        [only] => (vec![*only], ""),
-        [rest @ .., last] => (rest.to_vec(), *last),
-    };
-    let type_written = type_words.join(" ");
+/// `None` for a parameter that decides nothing: a template parameter (`_Ty`, `T`), an `auto`, or a type this layer
+/// cannot see through. `Some(false)` for a class by value and for a pointer, which no number converts to.
+fn could_take_an_arithmetic_value(type_of: &crate::index::types::ComputedType) -> Option<bool> {
+    use crate::index::types::ComputedType;
 
     let arithmetic = |word: &str| {
         let word = word.trim_start_matches("const").trim();
@@ -1869,46 +1855,58 @@ fn could_take_an_arithmetic_value(parameter: &str) -> Option<bool> {
                 | "std::uint64_t"
         )
     };
+    // **A template parameter takes whatever it is instantiated with** — `_Ty`, `_Elem`, `T`. Answered `None` because
+    // the call decides it, not this check.
+    let looks_like_a_template_parameter = |name: &str| {
+        name.starts_with('_')
+            || name == "T"
+            || name.len() == 1
+            || name.starts_with("class ")
+            || name.starts_with("typename ")
+    };
 
-    // A pointer or reference **to something that is not arithmetic** cannot be built from a number:
-    // `MyString(const char*)` is the constructor `std::string` has and `1231` does not fit it.
-    let behind_the_operator = type_written
-        .split(['*', '&'])
-        .next()
-        .unwrap_or_default()
-        .trim()
-        .trim_start_matches("const")
-        .trim();
-    let is_a_pointer_or_reference = type_written.contains('*') || type_written.contains('&');
-
-    if is_a_pointer_or_reference {
-        // **A pointer is not an arithmetic value; a reference to one is.** `const int&` binds an `int`, so the reference case
-        // asks about the type behind it — but `const char*` is a pointer, and an `int` does not convert to it. The first
-        // version asked the same question for both, which is how `std::string(const char*)` came back "this constructor can
-        // take `123131`" and the whole class case answered `Some(true)`.
-        if type_written.contains('*') {
-            return Some(false);
+    Some(match type_of {
+        ComputedType::Builtin(name) => arithmetic(name),
+        // **A name with no arguments is a class by value** — `MyString(Widget)` cannot take a number — unless it is
+        // one of the standard arithmetic spellings (`size_t`, `int64_t`), which are names rather than builtins.
+        ComputedType::Named(named) if named.arguments.is_empty() => {
+            if arithmetic(&named.name) {
+                true
+            } else if looks_like_a_template_parameter(&named.name) {
+                return None;
+            } else {
+                false
+            }
         }
-        return Some(arithmetic(behind_the_operator));
-    }
-
-    let bare = type_written.trim_start_matches("const").trim();
-    if arithmetic(bare) {
-        return Some(true);
-    }
-
-    // **A template parameter takes whatever it is instantiated with** — `_Ty`, `_Elem`, `class _Ty`, `typename T`.
-    let looks_like_a_template_parameter = bare.starts_with('_')
-        || bare == "T"
-        || bare.len() == 1
-        || bare.starts_with("class ")
-        || bare.starts_with("typename ");
-    if looks_like_a_template_parameter {
-        return None;
-    }
-
-    // **A name with no `*` or `&` and no `(` is a class by value** — `MyString(Widget)` cannot take a number.
-    Some(false)
+        ComputedType::Named(_) => false,
+        ComputedType::TemplateParameter(_)
+        | ComputedType::Auto
+        | ComputedType::DecltypeAuto => return None,
+        // **A pointer is not an arithmetic value; a reference to one is.** `const int&` binds an `int`, so the reference
+        // case asks about the type behind it — but `const char*` is a pointer, and an `int` does not convert to it.
+        ComputedType::Pointer(_) => false,
+        ComputedType::Reference { to, .. } => match &**to {
+            ComputedType::Builtin(name) => arithmetic(name),
+            ComputedType::Named(named) if named.arguments.is_empty() => {
+                if arithmetic(&named.name) {
+                    true
+                } else if looks_like_a_template_parameter(&named.name) {
+                    return None;
+                } else {
+                    false
+                }
+            }
+            ComputedType::Qualified(qualified) => {
+                return could_take_an_arithmetic_value(&qualified.of);
+            }
+            _ => return None,
+        },
+        ComputedType::Qualified(qualified) => {
+            return could_take_an_arithmetic_value(&qualified.of);
+        }
+        ComputedType::Array { .. } | ComputedType::Function(_) => false,
+        ComputedType::Pack(of) => return could_take_an_arithmetic_value(of),
+    })
 }
 
 /// **Run every check, in the order a consumer should show them**, and answer what they found.
