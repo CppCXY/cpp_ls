@@ -1097,7 +1097,8 @@ pub(crate) fn declaration_of_a_callee(
                         root,
                         "",
                         binding,
-                    ),
+                    )
+                    .fact,
                     path.to_path_buf(),
                 )
             })

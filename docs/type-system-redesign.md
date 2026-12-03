@@ -273,6 +273,15 @@ struct ParameterFact {
 `DeclDetail.parameter_facts` is deleted. The builder produces the `ParamsStore` and the fact builder
 receives it; no build-time duplicate is retained.
 
+The other two owners of a `ParamsId` follow the same rule. A cooked reading carries its own
+`CookedFile.parameters: ParamsStore` beside its own `TypeTable`, imported at `insert_cooked`, because the
+rendering's facts name handles in the rendering's table. A fact a query synthesized — a buffer's member
+before the pump has read it, a generated member — has no summary and therefore no store; the index's
+synthetic fact arena carries its `ParameterFact` list beside the fact, keyed by the `FactRef` it minted, and
+that is a list rather than a second `ParamsStore` because there is no id space for it to collide with.
+`ProjectIndex::parameter_facts_of`/`parameter_facts_at` are the only resolvers; between them they ask the
+synthetic arena, the owning summary, and the cooked reading.
+
 ## 7. Constants and constraints
 
 `constant.rs` evaluates a CST token sequence (`value_of_tokens`). A macro body, which is not a CST

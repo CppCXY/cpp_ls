@@ -1300,6 +1300,8 @@ impl<F: FileProvider> SummaryStore<F> {
             // **The same local table the summary holds.** Both records index the same handles; each is imported into
             // the index's one store at its own insertion edge, and hash-consing makes the two imports agree.
             types: indexed.summary.types.clone(),
+            // **And the same local parameter table**, for the same reason: `DeclFact::parameters` is a handle into it.
+            parameters: indexed.summary.parameters.clone(),
             macros: indexed.summary.macros.clone(),
             diagnostics: indexed.diagnostics,
             unplaced: indexed.unplaced,

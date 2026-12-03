@@ -95,17 +95,23 @@ use cpp_parser::{CppSyntaxNode, SourceRange};
 pub struct BuiltFacts {
     pub facts: Vec<DeclFact>,
     pub guards: SummaryGuards,
+    /// **The parameter facts the declarations' `ParamsId`s name.** The builder interns a declaration's parameter list
+    /// here *before* the fact is pushed, so this table is the only stored parameter representation — there is no
+    /// build-time copy left on [`crate::summary::DeclDetail`]. A caller that files the facts inserts this table as the
+    /// summary's `ParamsStore` (see [`crate::FileIndexer::index_tree`]); one that only reads the facts drops it and
+    /// clears the handles ([`facts_with_their_types`]).
     pub parameters: crate::index::params::ParamsStore,
     pub types: crate::index::types::TypeStore,
 }
 
 /// **A freshly built fact set for a caller that keeps no store**: each type handle is materialized and kept as the
-/// fact's computed value, and the handle is cleared.
+/// fact's computed value, and the handles are cleared.
 ///
-/// [`build_facts`] returns a **local** `TypeStore`; a caller that files the facts in a summary hands the table to the
-/// index, but a caller that only reads the facts (a hover completed from a buffer's view, an outline) has nowhere to
-/// keep it. Leaving the local handles on those facts would let a query resolve an index into a store that was
-/// dropped — another store's `TypeId(3)` — so they are bound here, once, into the computation layer.
+/// [`build_facts`] returns a **local** `TypeStore` and a local `ParamsStore`; a caller that files the facts in a
+/// summary hands the tables to the index, but a caller that only reads the facts (a hover completed from a buffer's
+/// view, an outline) has nowhere to keep them. Leaving the local handles on those facts would let a query resolve an
+/// index into a store that was dropped — another store's `TypeId(3)` — so the type handles are bound here, once, into
+/// the computation layer, and the parameter handle is cleared.
 pub fn facts_with_their_types(built: BuiltFacts) -> Vec<DeclFact> {
     let BuiltFacts {
         mut facts, types, ..
@@ -123,6 +129,11 @@ pub fn facts_with_their_types(built: BuiltFacts) -> Vec<DeclFact> {
             .map_or(DeclaredType::None, |computed| {
                 DeclaredType::Computed(std::sync::Arc::new(computed))
             });
+        // **The parameter handle does not travel either.** The list it names lives in the builder's `ParamsStore`, and
+        // clearing the handle is what keeps a caller from resolving a local id through an arena that was dropped —
+        // the same reason the two type handles above are materialized. A caller that needs a declaration's parameters
+        // asks the index (`ProjectIndex::parameter_facts_of`), which resolves through the summary that owns them.
+        fact.parameters = crate::index::params::ParamsId::NONE;
     }
     facts
 }
@@ -138,34 +149,7 @@ pub fn build_facts(
     // half of the standard library's facts are those locals (measured on `import std;`: 29 067 of 61 337).
     keep_locals: bool,
 ) -> BuiltFacts {
-    let file = DeclarationFacts::new(scopes, preprocessing, root, errors, keep_locals);
-    let (mut facts, guards, mut types) = file.build();
-    let mut parameters = crate::index::params::ParamsStore::new();
-    for fact in &mut facts {
-        // The declaration's template parameters, so a parameter written `T&&` is stored as a parameter rather than a
-        // class called `T` — see [`TypeStore::intern_a_declared_type`].
-        let template_parameters = fact.parameters().to_vec();
-        let Some(detail) = fact.detail.as_mut() else {
-            continue;
-        };
-        for parameter in &mut detail.parameter_facts {
-            if let Some(node) = parameter.declaration.to_node_from_root(root)
-                && let Some(cpp) = CppParam::cast(node)
-            {
-                parameter.type_of =
-                    types.intern_a_declared_type(&cpp.get_type_text(), &template_parameters);
-            }
-        }
-        if !detail.parameter_facts.is_empty() {
-            fact.parameters = parameters.intern(detail.parameter_facts.to_vec());
-        }
-    }
-    BuiltFacts {
-        facts,
-        guards,
-        parameters,
-        types,
-    }
+    DeclarationFacts::new(scopes, preprocessing, root, errors, keep_locals).build()
 }
 
 /// The type a variable-like declaration was written with, as it is spelled before the name.
@@ -3595,7 +3579,9 @@ pub fn parameter_list_at(root: &CppSyntaxNode, offset: usize) -> Option<String> 
 }
 
 /// **Parameters as CST facts**, from the declarator the shape table already found. This is the only builder a fact
-/// uses; [`DeclDetail::parameter_list`] is display fallback.
+/// uses: the summary writer interns the list into the summary's `ParamsStore` (see [`fact_for`]), and the view-fact
+/// synthesizer hands it to the index's synthetic arena (see [`crate::ProjectIndex::intern_a_view_fact`]).
+/// [`DeclDetail::parameter_list`] is the display spelling, not a copy of these.
 pub(crate) fn declared_parameter_facts_with(
     shapes: &DeclarationShapes,
     binding: &Binding,
@@ -3960,6 +3946,11 @@ fn fact_for(
     // interned **once**, here, at the construction edge — never on a query. `ProjectIndex::insert_at` imports this
     // table into the one global store and rewrites the handles; a query then materializes without parsing anything.
     types: &mut crate::index::types::TypeStore,
+    // **The summary's local parameter arena.** Each parameter's type is interned into `types` and the list itself into
+    // this table, *before* the fact is pushed — so the fact carries only a `ParamsId`, and no build-time copy of the
+    // list survives on the declaration. The table is returned beside the facts and becomes the summary's
+    // `ParamsStore`; see [`BuiltFacts::parameters`].
+    parameter_arena: &mut crate::index::params::ParamsStore,
     // than the macro table, because the answer is the same for every declaration in the file and asking per
 ) -> Option<DeclFact> {
     // A binding whose name has no identifier is a destructor, an operator, or a conversion function. Its
@@ -4151,6 +4142,23 @@ fn fact_for(
     // scope it reports untrustworthy. A file whose macros are all inside conditions, or inside bodies, invokes none
     // at file level and keeps the file scope it earned.
 
+    // **The parameter list as CST facts, interned before the fact exists.** The lowering of each parameter's type is
+    // done here, at the construction edge, so that the fact carries a `ParamsId` and the arena carries the list — no
+    // second copy of the list survives on the fact (see `DeclDetail`). The declaration's template parameters are
+    // passed to the interner so a parameter written `T&&` is stored as a parameter rather than as a class called `T`
+    // — see [`TypeStore::intern_a_declared_type`].
+    let parameter_facts = {
+        let mut declared = declared_parameter_facts_with(shapes, binding);
+        for parameter in &mut declared {
+            if let Some(node) = parameter.declaration.to_node_from_root(root)
+                && let Some(cpp) = CppParam::cast(node)
+            {
+                parameter.type_of = types.intern_a_declared_type(&cpp.get_type_text(), &parameters);
+            }
+        }
+        parameter_arena.intern(declared)
+    };
+
     // **The type handles, interned at the construction edge.** The two spellings above are the only place this fact
     // ever sees the text of a type; storing a handle here is what lets every later query materialize a
     // `ComputedType` without parsing. An empty spelling means "no type to name", which is the handle `NONE` — the
@@ -4194,7 +4202,7 @@ fn fact_for(
         local,
         type_of: DeclaredType::from_stored(type_of_id),
         returns: DeclaredType::from_stored(returns_id),
-        parameters: crate::index::params::ParamsId::NONE,
+        parameters: parameter_facts,
         split_by_a_directive,
         detail: summary::DeclDetail::in_a_box(summary::DeclDetail {
             in_namespace: in_namespace.map(Into::into),
@@ -4209,7 +4217,6 @@ fn fact_for(
             parameter_defaults: parameter_defaults.into_iter().map(SmolStr::from).collect(),
             pattern: pattern.map(Into::into),
             parameter_list: parameter_list.map(Into::into),
-            parameter_facts: declared_parameter_facts_with(shapes, binding).into_boxed_slice(),
         }),
         access,
         exported,
@@ -4830,6 +4837,10 @@ struct DeclarationFacts<'a> {
     /// with the facts so that [`crate::FileIndexer::index_tree`] can put it in the summary and the index can import
     /// it once, at insertion.
     types: crate::index::types::TypeStore,
+    /// **The summary's local parameter arena**, filled by [`fact_for`] as each declaration's parameters are interned.
+    /// Returned beside the facts for the same reason the type table is, and this is the only place the parameter list
+    /// is stored — a fact holds a `ParamsId`, never the list itself.
+    parameters: crate::index::params::ParamsStore,
     // **Are the declarations inside function bodies wanted?** See `build_facts`: a per-file reading needs them,
     // a program's reading does not, and nearly half of the standard library's facts are locals.
     keep_locals: bool,
@@ -4853,10 +4864,11 @@ impl<'a> DeclarationFacts<'a> {
             guards: SummaryGuards::default(),
             facts: Vec::new(),
             types: crate::index::types::TypeStore::new(),
+            parameters: crate::index::params::ParamsStore::new(),
         }
     }
 
-    fn build(self) -> (Vec<DeclFact>, SummaryGuards, crate::index::types::TypeStore) {
+    fn build(self) -> BuiltFacts {
         // Destructured so that the walk below holds the inputs and the outputs as separate bindings: the loop
         // pushes into `facts` while reading `shapes` and `declarations`, which a `&mut self` method could not do.
         let DeclarationFacts {
@@ -4869,6 +4881,7 @@ impl<'a> DeclarationFacts<'a> {
             mut guards,
             mut facts,
             mut types,
+            mut parameters,
         } = self;
 
         // per declaration copies the whole file each time.
@@ -4948,6 +4961,7 @@ impl<'a> DeclarationFacts<'a> {
                     in_namespace.clone(),
                     &declarations,
                     &mut types,
+                    &mut parameters,
                 ) {
                     facts.push(fact);
                 }
@@ -4989,7 +5003,7 @@ impl<'a> DeclarationFacts<'a> {
         } else {
             Vec::new()
         };
-        for (binding, scope, parameters) in qualified {
+        for (binding, scope, parameter_list) in qualified {
             // **The walker may already have filed this declaration, with no scope.** A definition written in the
             // declarator — `std::vector<LuaTokenError> &LuaLexer::GetErrors() { … }` — is bound by the scope walker as a
             // plain function of this file, because the class is in a header the file only includes: its fact came out
@@ -5017,12 +5031,13 @@ impl<'a> DeclarationFacts<'a> {
                 None,
                 &declarations,
                 &mut types,
+                &mut parameters,
             ) {
                 // **The walker answered `None` for a definition's list**, because the shape it reads the declarator
                 // from has no name (a qualified definition's name is in the specifier sequence). The pass read the
                 // list from the declaration itself, so the fact a call site's signature is built from is complete.
                 if fact.parameter_list().is_none() {
-                    fact.detail_mut().parameter_list = parameters.map(Into::into);
+                    fact.detail_mut().parameter_list = parameter_list.map(Into::into);
                 }
                 by_offset
                     .entry(fact.name_range.start_offset)
@@ -5067,7 +5082,12 @@ impl<'a> DeclarationFacts<'a> {
         // **What the four halves of `build_facts` cost**, in the order they run: the one line that says whether the
         // next optimisation belongs in the scope walk, in `fact_for`, or in the sweeps.
 
-        (facts, guards, types)
+        BuiltFacts {
+            facts,
+            guards,
+            parameters,
+            types,
+        }
     }
 }
 

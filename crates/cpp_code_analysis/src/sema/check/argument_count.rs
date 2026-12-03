@@ -397,12 +397,9 @@ fn callees_from_the_index(context: &CheckContext<'_>, name: &str) -> Vec<Callee>
         let Some(parameters) = fact.parameter_list() else {
             continue;
         };
-        let indexed = context.index().parameter_facts_of(&file, fact);
-        let facts = if indexed.is_empty() {
-            fact.parameter_facts()
-        } else {
-            indexed
-        };
+        // **The index is the only stored parameter representation** — a summary's table, a cooked reading's, or the
+        // synthetic arena. There is no build-time copy on the fact to fall back to.
+        let facts = context.index().parameter_facts_of(&file, fact);
         let Some(callee) = the_callee_in_facts(facts, context.index().types(), parameters)
             .or_else(|| the_callee_in_text(parameters))
         else {
@@ -609,12 +606,7 @@ fn judge_a_member_call(
                 let fact = context.index().member_fact(member)?;
                 let parameters = context.index().member_parameter_list(member)?;
                 let file = context.index().member_path(member)?;
-                let indexed = context.index().parameter_facts_of(file, fact);
-                let facts = if indexed.is_empty() {
-                    fact.parameter_facts()
-                } else {
-                    indexed
-                };
+                let facts = context.index().parameter_facts_of(file, fact);
                 the_callee_in_facts(facts, context.index().types(), &parameters)
                     .or_else(|| the_callee_in_text(&parameters))
             })

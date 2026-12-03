@@ -584,10 +584,10 @@ fn callable_object_parameter_names(
         if fact.name != "operator()" {
             continue;
         }
-        let Some(names) = parameter_names_of_fact(
+        let Some(names) = parameter_names_of_fact(index.parameter_facts_of(
+            index.member_path(member)?,
             fact,
-            index.parameter_facts_of(index.member_path(member)?, fact),
-        ) else {
+        )) else {
             continue;
         };
         if names.len() != passed {
@@ -702,8 +702,7 @@ fn constructor_parameter_names(
         let Some(file) = index.definition_path(declaration) else {
             continue;
         };
-        let Some(names) = parameter_names_of_fact(fact, index.parameter_facts_of(file, fact))
-        else {
+        let Some(names) = parameter_names_of_fact(index.parameter_facts_of(file, fact)) else {
             continue;
         };
         if names.len() < passed {

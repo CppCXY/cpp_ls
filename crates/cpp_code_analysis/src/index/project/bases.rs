@@ -46,7 +46,8 @@ pub(crate) fn direct_member(
                 root,
                 class,
                 binding,
-            ),
+            )
+            .fact,
             path.to_path_buf(),
         ));
     }
@@ -244,6 +245,20 @@ pub(crate) fn arguments_in_a_spelling(written: &str) -> Option<Vec<String>> {
     (!out.is_empty()).then_some(out)
 }
 
+/// **A fact a query synthesized from a view, with the parameter list no summary table owns.**
+///
+/// A view fact is built from a buffer's own tree, and there is no [`crate::FileSummary`] behind it — so its parameters
+/// have nowhere to be interned. The index's synthetic arena carries them beside the fact, keyed by the [`FactRef`] the
+/// interning call returns; [`ProjectIndex::parameter_facts_of`] resolves them from there. This is the view-side
+/// counterpart of `FileSummary::parameters`, **not** a second `ParamsStore`: there is no id space, no interning, and
+/// every parameter's `type_of` is [`crate::index::types::TypeId::NONE`] because a view path has no type store to lower
+/// into. The two halves travel together for the same reason the summary's facts and its table do — a fact whose list
+/// was dropped must not keep a handle that names nothing.
+pub(crate) struct SynthesizedFact {
+    pub fact: DeclFact,
+    pub parameters: Box<[crate::index::params::ParameterFact]>,
+}
+
 /// One binding as a [`DeclFact`], under the qualified name of the scope it was written in.
 ///
 /// The single reader of a binding's fact-shaped fields, shared by the single-member query and the member-list
@@ -266,7 +281,11 @@ pub(crate) fn arguments_in_a_spelling(written: &str) -> Option<Vec<String>> {
 /// and a consumer showing a member list has nothing to gain from either, which is why neither was worth
 /// threading the tree through every query for. The same applies to the facts [`member_across_files`] returns
 /// from this path.
-pub(crate) fn fact_from_binding(root: &CppSyntaxNode, class: &str, binding: &Binding) -> DeclFact {
+pub(crate) fn fact_from_binding(
+    root: &CppSyntaxNode,
+    class: &str,
+    binding: &Binding,
+) -> SynthesizedFact {
     fact_from_binding_with(
         &sema::declarations::DeclarationShapes::of(root),
         root,
@@ -284,12 +303,20 @@ pub(crate) fn fact_from_binding(root: &CppSyntaxNode, class: &str, binding: &Bin
 /// and the answers are a lookup each. Passing the table in makes the whole list cost one pass — the same defect, and
 /// the same fix, that [`DeclarationShapes`](crate::sema::declarations::DeclarationShapes) records for the index
 /// builder.
+///
+/// # Why the parameters are returned beside the fact
+///
+/// The fact's `parameters` field is a [`crate::index::params::ParamsId`], which is only meaningful with the
+/// [`crate::index::params::ParamsStore`] that issued it. A view has no summary, so there is no such store — the list
+/// is returned here and the index puts it in its synthetic arena when the fact is interned
+/// ([`ProjectIndex::intern_a_view_fact`]). A caller that only reads the fact (a type query, a member lookup) drops
+/// the list; it is the member list and the completion that intern the fact, and they are the callers that keep it.
 pub(crate) fn fact_from_binding_with(
     shapes: &sema::declarations::DeclarationShapes,
     root: &CppSyntaxNode,
     class: &str,
     binding: &Binding,
-) -> DeclFact {
+) -> SynthesizedFact {
     let _ = root;
     // **The two types this path can state, and the one place their spellings exist.** This builder has no
     // `TypeStore` — it runs on the query side, against a buffer — so it converts the written spelling **once** into
@@ -322,7 +349,13 @@ pub(crate) fn fact_from_binding_with(
     };
     let type_of = computed(written_type_of);
     let returns = computed(written_returns.clone());
-    DeclFact {
+    // **The parameter list, read once and kept beside the fact.** A view has no `ParamsStore`, so the list cannot be
+    // interned here; the index's synthetic arena owns it once the fact is interned (see [`SynthesizedFact`]). Its
+    // parameter types stay [`crate::index::types::TypeId::NONE`]: lowering them needs the file's `TypeStore`, and a
+    // view path has none — the display and name readers of these facts do not need a type.
+    let parameters = sema::declarations::declared_parameter_facts_with(shapes, binding)
+        .into_boxed_slice();
+    let fact = DeclFact {
         enumerator: binding.kind == BindingKind::Enumerator,
         split_by_a_directive: sema::declarations::split_by_a_directive_with(shapes, binding),
         // **The spelling, the same one the index stores** — `operator[]`, `~Widget`, `operator int`.
@@ -374,6 +407,9 @@ pub(crate) fn fact_from_binding_with(
         // has a return type in one answer and none in the other. Measured: `make_sized` printed `std::array<int, Size>` from
         // `facts` and "a function" from the hover.
         returns,
+        // **`NONE` because no store here issued an id for the list.** The list travels with the fact and the index
+        // files it in the synthetic arena; `ProjectIndex::parameter_facts_of` resolves it from there. See
+        // [`SynthesizedFact`].
         parameters: crate::index::params::ParamsId::NONE,
         // **The same residue the index records**, because a member query is exactly the reader that has the class:
         // `parameters` and the class's file are both in hand here. See [`crate::DeclFact::returns_in_the_class`].
@@ -430,8 +466,6 @@ pub(crate) fn fact_from_binding_with(
                 }
                 _ => None,
             },
-            parameter_facts: sema::declarations::declared_parameter_facts_with(shapes, binding)
-                .into_boxed_slice(),
         }),
         // **Who may name it**, read the same way and for the same reason: a member list built from the buffer is
         // what a completion after `.` offers, and a `private:` member must not be in it. See [DeclFact::access].
@@ -446,7 +480,8 @@ pub(crate) fn fact_from_binding_with(
         name_range: binding.name_range,
         clean: true,
         guard: FactGuard::Unconditional,
-    }
+    };
+    SynthesizedFact { fact, parameters }
 }
 
 /// **Is this base spelling one of the class's own template parameters?** — the filter [`members_of`] applies.

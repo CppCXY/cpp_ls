@@ -4551,3 +4551,89 @@ fn declaration_accounting_separates_boxed_details() {
         "the boxed detail has a measured cost: {accounting:?}"
     );
 }
+
+/// **A view fact's parameters resolve through the index before the file has a summary.**
+///
+/// A buffer between an edit and the pump's read has no `FileSummary`, so there is no `ParamsStore` to intern a member
+/// function's parameters into. The index's synthetic arena carries the list beside the fact, and this pins the two
+/// questions a consumer asks: by fact ([`ProjectIndex::parameter_facts_of`]) and by offset
+/// ([`ProjectIndex::parameter_facts_at`]). The fact's own `ParamsId` is `NONE` — that is the mechanism, not a gap: a
+/// second store would collide with the summary's.
+#[test]
+fn a_view_facts_parameters_resolve_through_the_synthetic_arena() {
+    let source = "struct Widget {\n    void resize(int width, int height);\n};\n";
+    let tree = CppParser::parse(source, ParserConfig::default());
+    let root = tree.get_red_root();
+    let scopes = build_scopes(&root, &NoMacroBodies);
+    let index = ProjectIndex::new();
+    let path = Path::new("/p/view.cpp");
+
+    let Known::Yes(listed) = members_of(&index, &scopes, &root, path, "Widget") else {
+        panic!("a class in the buffer lists its members");
+    };
+    let member = listed
+        .members
+        .iter()
+        .find(|member| index.member_name(member) == "resize")
+        .expect("the function is a member");
+    let fact = index.member_fact(member).expect("the row names an arena entry");
+    assert_eq!(
+        fact.parameters,
+        crate::index::params::ParamsId::NONE,
+        "a view fact has no summary table to name"
+    );
+
+    let parameters = index.parameter_facts_of(path, fact);
+    assert_eq!(parameters.len(), 2, "both parameters came back");
+    assert_eq!(parameters[0].name.as_deref(), Some("width"));
+    assert_eq!(parameters[1].name.as_deref(), Some("height"));
+    assert_eq!(
+        index
+            .parameter_facts_at(path, fact.name_range.start_offset)
+            .len(),
+        2,
+        "and the offset question answers from the same arena"
+    );
+    // **A clone of the interned fact answers too** — a completion holds `member_fact(...).clone()`.
+    let copied = fact.clone();
+    let parameters = index.parameter_facts_of(path, &copied);
+    assert_eq!(parameters.len(), 2);
+    assert_eq!(parameters[0].name.as_deref(), Some("width"));
+}
+
+/// **A cooked fact's `ParamsId` names its reading's own parameter table**, not the summary's.
+///
+/// The two readings of this file declare one `f` at the same place with different parameters — the rendering is what
+/// a compiler sees, and a macro may well change the list. Resolving the cooked fact against the summary's table would
+/// answer `other`; the reading's table answers `value`, which is the whole point of the table travelling with it.
+#[test]
+fn a_cooked_facts_parameters_resolve_through_its_own_reading() {
+    let path = "/p/params_cooked.cpp";
+    let mut index = index(&[(path, "int f(int other);\n")]);
+    let cooked = cooked_reading_of(path, "int f(double value);\n");
+    index.insert_cooked(Path::new(path), cooked);
+
+    let reading = index
+        .cooked_reading(Path::new(path))
+        .expect("the reading is filed");
+    let fact = reading
+        .declarations
+        .iter()
+        .find(|fact| fact.name == "f")
+        .expect("the function is in the reading");
+    let parameters = index.parameter_facts_of(Path::new(path), fact);
+    assert_eq!(parameters.len(), 1);
+    assert_eq!(
+        parameters[0].name.as_deref(),
+        Some("value"),
+        "the reading's table answers, not the summary's `other`"
+    );
+    assert_eq!(
+        index
+            .types()
+            .type_ref(parameters[0].type_of)
+            .expect("the parameter's type was imported with the reading")
+            .display(),
+        "double"
+    );
+}

@@ -299,6 +299,14 @@ const MAGIC: &[u8; 8] = b"CPPLSSUM";
 /// same two `u32`s in the same places — a stored handle as itself, a computed or absent type as `NONE` — and the
 /// reader maps `NONE` back to `DeclaredType::None`. An entry written before the enum therefore decodes into the same
 /// facts it always did, so [`CODEC_VERSION`] stays where it is.
+///
+/// # Removing `DeclDetail::parameter_facts`, and why the number still did not move
+///
+/// That field was a **build-time** duplicate of the summary's parameter table: [`put_declaration`] never wrote it and
+/// the decoder never read it, so deleting it changes the in-memory shape of a fact and not one byte of the record.
+/// Parameter facts travel exactly where they always travelled — in the summary's `ParamsStore`, written by
+/// [`put_params_store`] — and a decoded detail has no build-time copy (it never did). A **cooked reading** is a
+/// different record with its own table, which is new, so [`COOKED_VERSION`] moved to 8.
 pub const CODEC_VERSION: u32 = 44;
 
 /// Write a summary as bytes.
@@ -1512,7 +1520,6 @@ mod tests {
                         // partial specialization from its primary template. `None` is covered by the facts below.
                         pattern: Some("Widget<_Ty, _Alloc>".into()),
                         parameter_list: Some("(int, int)".into()),
-                        parameter_facts: Box::default(),
                         // The `Some` branch, which is the one only a **local** ever has — see
                         // [`DeclFact::in_namespace`]. The two facts below cover `None`.
                         in_namespace: Some("std::ranges".into()),
@@ -1547,7 +1554,6 @@ mod tests {
                     // answer, and `None` would be "nobody looked".
                     detail: summary::DeclDetail::in_a_box(summary::DeclDetail {
                         parameter_list: Some("()".into()),
-                        parameter_facts: Box::default(),
                         ..Default::default()
                     }),
                 },
@@ -2012,7 +2018,6 @@ fn get_declaration(reader: &mut Reader<'_>) -> Result<DeclFact, DecodeError> {
             parameter_defaults,
             pattern: pattern.map(Into::into),
             parameter_list: parameter_list.map(Into::into),
-            parameter_facts: Box::default(),
         }),
     })
 }
@@ -2083,7 +2088,12 @@ const COOKED_MAGIC: &[u8; 8] = b"CPPLSCKR";
 /// [`crate::ProjectIndex::insert_cooked`]). A record from the first version of this layout could hold a filed
 /// reading's handles beside its pre-filing table — two ID spaces in one record — so it is refused rather than resolved
 /// through the wrong nodes. The layout is unchanged; only records this decoder cannot trust are made unreachable.
-const COOKED_VERSION: u32 = 7;
+///
+/// 8: the reading carries its **local parameter table**, because `DeclFact::parameters` is now the only stored
+/// parameter representation (the build-time copy on `DeclDetail` was deleted). A record written before this has facts
+/// whose parameter handles name a table it never wrote, so it is refused rather than resolved through an unrelated
+/// arena — the same rule version 6 introduced for types.
+const COOKED_VERSION: u32 = 8;
 
 /// **The record has its rendering with it** — see [`COOKED_VERSION`].
 const COOKED_HAS_A_RENDERING: u8 = 1;
@@ -2156,6 +2166,11 @@ fn put_cooked_body(out: &mut Vec<u8>, reading: &CookedFile) {
     // `ProjectIndex::insert_cooked` imports this table into the index's one store. A reading with no types writes an
     // empty table, which is what a decoded reading from a caller that built one by hand has too.
     put_type_table(out, &reading.types);
+    // **And its parameter table**, for exactly the same reason: a `DeclFact::parameters` handle is local to the
+    // reading that issued it, so the table has to travel with the declarations or a warm start would resolve the
+    // handles through an unrelated arena. Written after the type table because the decoder reads it there; both are
+    // imported at [`ProjectIndex::insert_cooked`].
+    put_params_store(out, &reading.parameters);
 }
 
 /// **One token of a rendering, with where it came from.** The origin is the half a `view` needs for navigation:
@@ -2238,11 +2253,14 @@ pub fn decode_the_cooked_record(
         });
     }
     let unplaced = reader.u32()? as usize;
-    // The reading's local type table, written by [`put_cooked_body`] before the optional rendering.
+    // The reading's local type table, written by [`put_cooked_body`] before the optional rendering, then its
+    // parameter table.
     let types = get_type_table(&mut reader)?;
+    let parameters = get_params_store(&mut reader)?;
     let reading = CookedFile {
         declarations,
         types,
+        parameters,
         macros,
         diagnostics,
         unplaced,
@@ -2353,6 +2371,19 @@ fn a_cooked_reading_round_trips() {
                 },
             ],
         },
+        // **The reading's own parameter table**, the sibling of the type table: a fact's `ParamsId` is local to the
+        // reading, so the table travels with the record and `ProjectIndex::insert_cooked` imports it.
+        parameters: crate::index::params::ParamsStore::from_entries(vec![vec![
+            crate::index::params::ParameterFact {
+                name: Some("value".into()),
+                declaration: cpp_parser::CppSyntaxId::from_raw_parts(0, 0, 1)
+                    .expect("a syntax id"),
+                default_value: None,
+                pack: false,
+                type_of: TypeId::from_raw(0),
+            },
+        ]
+        .into_boxed_slice()]),
         declarations: vec![
             DeclFact {
                 enumerator: false,
@@ -2382,7 +2413,6 @@ fn a_cooked_reading_round_trips() {
                     requires_clause: Some("sizeof(T) > 0".into()),
                     parameter_defaults: Vec::new(),
                     parameter_list: None,
-                    parameter_facts: Box::default(),
                     pattern: Some("Widget<T>".into()),
                     in_namespace: Some("std".into()),
                     reflection: Some(summary::ReflectionFact {
@@ -2398,7 +2428,7 @@ fn a_cooked_reading_round_trips() {
                 kind: DeclKind::Function,
                 type_of: DeclaredType::Stored(TypeId::from_raw(0)),
                 returns: DeclaredType::Stored(TypeId::from_raw(1)),
-                parameters: crate::index::params::ParamsId::NONE,
+                parameters: crate::index::params::ParamsId::from_raw(0),
                 range: SourceRange::new(40, 30),
                 name_range: SourceRange::new(44, 1),
                 local: true,
@@ -2419,7 +2449,6 @@ fn a_cooked_reading_round_trips() {
                     requires_clause: None,
                     parameter_defaults: vec!["0".into()],
                     parameter_list: Some("(int a)".into()),
-                    parameter_facts: Box::default(),
                     pattern: None,
                     in_namespace: None,
                     reflection: None,
@@ -2478,6 +2507,18 @@ fn a_cooked_reading_round_trips() {
     // **The handles and the table travel together.** A decoded fact's ID is the reading's own, and the table that
     // gives it meaning came back too — that is what `ProjectIndex::insert_cooked` imports.
     assert_eq!(back.types, reading.types);
+    assert_eq!(
+        back.parameters, reading.parameters,
+        "the parameter table travels with the facts that name it"
+    );
+    assert_eq!(
+        back.parameters
+            .parameters(back.declarations[1].parameters)
+            .first()
+            .and_then(|parameter| parameter.name.as_deref()),
+        Some("value"),
+        "and the decoded fact's handle still names its entry"
+    );
     assert_eq!(
         back.declarations[1].type_of_id(),
         Some(TypeId::from_raw(0)),

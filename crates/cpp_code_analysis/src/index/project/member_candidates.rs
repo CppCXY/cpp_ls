@@ -64,7 +64,8 @@ pub(crate) fn member_candidates(
                         root,
                         class,
                         binding,
-                    ),
+                    )
+                    .fact,
                     path.to_path_buf(),
                 )
             })

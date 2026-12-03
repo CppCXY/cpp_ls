@@ -327,7 +327,9 @@ pub struct DeclFact {
     /// [`DeclaredType::None`] for a return type the file does not state — `auto make() { … }` is deduced, and
     /// `auto` is not a class anything can be looked up in.
     pub returns: DeclaredType,
-    /// The parameter-list handle in the summary's/global `ParamsStore`; `NONE` when there is no list.
+    /// The parameter-list handle in the arena that owns this fact — a summary's or a cooked reading's `ParamsStore`;
+    /// `NONE` when there is no list. A synthesized fact has no store, and its list is carried by the index's
+    /// synthetic arena instead (see [`crate::ProjectIndex::parameter_facts_of`]).
     pub parameters: ParamsId,
     /// **Does the file's own text state this declaration's type across a directive?**
     ///
@@ -475,8 +477,6 @@ pub struct DeclDetail {
     pub pattern: Option<SmolStr>,
     /// The parameter list as the file spells it, parentheses included.
     pub parameter_list: Option<SmolStr>,
-    /// Build-time CST parameter facts; the inserted summary moves them to `ParamsStore` and clears this box.
-    pub parameter_facts: Box<[ParameterFact]>,
 }
 
 impl DeclDetail {
@@ -503,7 +503,6 @@ impl DeclDetail {
             && self.parameter_defaults.is_empty()
             && self.pattern.is_none()
             && self.parameter_list.is_none()
-            && self.parameter_facts.is_empty()
     }
 }
 
@@ -526,7 +525,6 @@ impl DeclDetail {
             + strings_bytes(&self.parameters)
             + strings_bytes(&self.constraints)
             + strings_bytes(&self.parameter_defaults)
-            + self.parameter_facts.len() * size_of::<ParameterFact>()
             + self.reflection.as_ref().map_or(0, |reflection| {
                 on_the_heap(&reflection.macro_name)
                     + reflection.specifiers.len() * size_of::<SmolStr>()
@@ -658,11 +656,6 @@ impl DeclFact {
 
     pub fn pattern(&self) -> Option<&str> {
         self.detail().and_then(|detail| detail.pattern.as_deref())
-    }
-
-    /// Build-time CST parameter facts; empty on a fact whose summary moved them to `ParamsStore`.
-    pub fn parameter_facts(&self) -> &[ParameterFact] {
-        self.detail().map_or(&[], |detail| &detail.parameter_facts)
     }
 
     pub fn parameter_list(&self) -> Option<&str> {

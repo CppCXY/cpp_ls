@@ -2069,15 +2069,18 @@ pub(crate) fn direct_members(
                 .map(|binding| {
                     // **The arena entry, never a guessed id.** A binding is a place in the scope tree, and the fact
                     // it describes belongs to the file's reading — the index is the only thing that can say which
-                    // arena entry that is.
-                    let fact = fact_from_binding_with(shapes, root, class, binding);
-                    match index.fact_ref_matching(path, &fact) {
+                    // arena entry that is. The synthesized parameters travel only when the fact has no arena (the
+                    // buffer the index has not read yet); see [`ProjectIndex::intern_a_view_fact`].
+                    let synthesized = fact_from_binding_with(shapes, root, class, binding);
+                    match index.fact_ref_matching(path, &synthesized.fact) {
                         Some(reference) => reference,
                         // **The buffer the index has not read yet.** A member row has to name an arena entry, and a
                         // file between an edit and the pump's read has no summary; the index mints a view id and
                         // interns the fact rather than dropping the member. See
                         // [`ProjectIndex::intern_a_view_fact`].
-                        None => index.intern_a_view_fact(path, fact),
+                        None => {
+                            index.intern_a_view_fact(path, synthesized.fact, synthesized.parameters)
+                        }
                     }
                 })
                 .collect(),
@@ -2109,10 +2112,12 @@ pub(crate) fn direct_members(
             data.bindings
                 .iter()
                 .map(|binding| {
-                    let fact = fact_from_binding_with(shapes, root, &qualified, binding);
-                    match index.fact_ref_matching(path, &fact) {
+                    let synthesized = fact_from_binding_with(shapes, root, &qualified, binding);
+                    match index.fact_ref_matching(path, &synthesized.fact) {
                         Some(reference) => reference,
-                        None => index.intern_a_view_fact(path, fact),
+                        None => {
+                            index.intern_a_view_fact(path, synthesized.fact, synthesized.parameters)
+                        }
                     }
                 })
                 .collect(),

@@ -99,7 +99,14 @@ impl ParamsStore {
     }
 
     pub fn parameters(&self, id: ParamsId) -> &[ParameterFact] {
-        self.entries.get(id.index()).map_or(&[], |facts| facts)
+        self.get(id).unwrap_or(&[])
+    }
+
+    /// **The entry an id names, or `None`** — what a resolver that must tell "this store has no such list" from
+    /// "this list is empty" asks. A store only ever interns a non-empty list (`NONE` is the empty answer), so the
+    /// two are genuinely different questions: an id outside the table belongs to another arena.
+    pub fn get(&self, id: ParamsId) -> Option<&[ParameterFact]> {
+        self.entries.get(id.index()).map(|facts| facts.as_ref())
     }
 
     pub fn entries(&self) -> &[Box<[ParameterFact]>] {

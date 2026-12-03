@@ -117,6 +117,16 @@ pub struct CookedFile {
     /// with it so the ID can be rewritten once at insertion. A reading built by hand (a test, a caller with facts and
     /// no parse) leaves it empty and uses the facts' synthetic computed types instead.
     pub types: crate::index::types::TypeTable,
+    /// **The reading's local parameter table**, indexed by [`DeclFact::parameters`] — the same contract
+    /// [`CookedFile::types`] has, and for the same reason: a rendering is parsed into *its own* summary, so its facts
+    /// name `ParamsId`s in that summary's store, and that store has to travel with the declarations or the handles
+    /// would be resolved against an unrelated table. [`crate::ProjectIndex::insert_cooked`] imports and remaps this
+    /// table once, exactly as it does the type table.
+    ///
+    /// This is not a second global store: a fact of a cooked reading is resolved by the reading that filed it (see
+    /// [`crate::ProjectIndex::parameter_facts_of`]), and a reading built by hand may leave the table empty — its
+    /// facts then resolve through the file's summary entry for the same declaration.
+    pub parameters: crate::index::params::ParamsStore,
     /// **The macros the rendering was read with** — and this is the half that answers a question the file's own
     /// reading cannot.
     ///
@@ -151,6 +161,7 @@ impl CookedFile {
         CookedFile {
             declarations,
             types: crate::index::types::TypeTable::default(),
+            parameters: crate::index::params::ParamsStore::default(),
             macros: Vec::new(),
             diagnostics: Vec::new(),
             unplaced: 0,
@@ -166,6 +177,7 @@ impl CookedFile {
                 .map(DeclFact::heap_bytes)
                 .sum::<usize>()
             + self.types.heap_bytes()
+            + self.parameters.accounting()
             + self.macros.iter().map(MacroFact::heap_bytes).sum::<usize>()
             + self.diagnostics.len() * size_of::<CookedDiagnostic>()
     }
@@ -183,6 +195,7 @@ impl From<IndexedRendering> for CookedFile {
         CookedFile {
             declarations: indexed.summary.declarations,
             types: indexed.summary.types,
+            parameters: indexed.summary.parameters,
             macros: indexed.summary.macros,
             diagnostics: indexed.diagnostics,
             unplaced: indexed.unplaced,
@@ -573,10 +586,21 @@ pub struct ProjectIndex {
     /// **Facts a query synthesized and the index interned for it** — the arena [`FactRef::SYNTHETIC_READING`] names.
     ///
     /// A [`FactRef`] has to name an arena entry, and a row a query *made up* — Unreal's generated `Super`/`ThisClass`
-    /// members are the one case — has no file reading behind it. Interning it here is what keeps the rule "constructors
-    /// mint references through the index, never guess ids" true for those rows too. Append-only; tiny in practice
-    /// because only a configured Unreal project generates such members.
-    synthetic_facts: std::sync::Mutex<Vec<&'static DeclFact>>,
+    /// members are one case, a buffer's members before the pump has read it the other — has no file reading behind
+    /// it. Interning it here is what keeps the rule "constructors mint references through the index, never guess ids"
+    /// true for those rows too. Append-only; tiny in practice, because equal facts for one file share an entry.
+    ///
+    /// # Why each entry carries a parameter list
+    ///
+    /// A fact's `parameters` is a `ParamsId` in the [`crate::index::params::ParamsStore`] that issued it, and a
+    /// synthesized fact has no such table: a view has no summary, and a generated member belongs to a class whose
+    /// table is the summary's. So the list travels **beside the fact**, in this arena, and
+    /// [`ProjectIndex::parameter_facts_of`] resolves it by the fact's identity. This is deliberately not a second
+    /// `ParamsStore`: there is no id space to collide with the summary's, and nothing is interned beyond the list a
+    /// synthesized declaration already had to build. The parameters are leaked with the fact because `fact()` and
+    /// `parameter_facts_of()` answer with borrows; equal facts are deduplicated, so the arena grows with the
+    /// project's synthesized declarations, not with the number of queries.
+    synthetic_facts: std::sync::Mutex<Vec<SyntheticFactEntry>>,
     /// **Files a query has synthesized facts for but the index has not read** — the buffer a completion is asked
     /// about between the client's edit and the pump's read, or a view a test built without indexing.
     ///
@@ -615,6 +639,22 @@ impl ViewFactPaths {
         self.by_id.insert(id, leaked);
         id
     }
+
+    /// The id this path **was** given, without minting one — what a read-only query needs.
+    fn get(&self, path: &Path) -> Option<u32> {
+        self.by_path.get(&normalize(path)).copied()
+    }
+}
+
+/// One entry of the synthetic fact arena — a fact a query built, and the parameter list that has no `ParamsStore`.
+///
+/// The list belongs to the entry rather than to the fact because `DeclFact` carries a handle, not an owned list; see
+/// [`ProjectIndex`]'s `synthetic_facts` field for why this is an arena and not a second store.
+#[derive(Debug)]
+struct SyntheticFactEntry {
+    file: crate::FileId,
+    fact: &'static DeclFact,
+    parameters: &'static [crate::index::params::ParameterFact],
 }
 
 /// One entry of [`ProjectIndex::member_lists`]: the members, and **what the answer was made of**.

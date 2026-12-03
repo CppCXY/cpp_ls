@@ -539,8 +539,10 @@ pub fn name_completions_at(
             // [`crate::FileId`] in the synthetic arena, so [`ProjectIndex::path_of`] still spells the file the macro
             // was written in; a file it has never read (a test fixture) goes through the view table.
             let reference = match index.file_id_of(written_in) {
-                Some(file) => index.intern_synthetic_fact(file, declaration),
-                None => index.intern_a_view_fact(written_in, declaration),
+                // A macro has no parameter facts: its `(…)` is the function-like hint above, not a CST parameter
+                // list. The synthetic arena therefore carries an empty list beside it.
+                Some(file) => index.intern_synthetic_fact(file, declaration, Box::default()),
+                None => index.intern_a_view_fact(written_in, declaration, Box::default()),
             };
             let ours = written_in == summary.path.as_path();
             names.push(OfferedName {
@@ -1145,7 +1147,8 @@ pub(crate) fn bindings_of(
     bindings
         .iter()
         .filter_map(|binding| {
-            let mut fact = fact_from_binding(root, spelling, binding);
+            let synthesized = fact_from_binding(root, spelling, binding);
+            let mut fact = synthesized.fact;
             fact.local = local;
             // **In a body, only what is declared above the cursor is in scope.** A *scope* holds every binding
             // written in its braces, so a list built from the scope contains `int c = a + b;` at a cursor three
@@ -1158,11 +1161,11 @@ pub(crate) fn bindings_of(
             // **The arena entry, never a guessed id.** A binding is a place in the scope tree, and the fact it
             // describes already exists in the file's reading whenever the buffer has been read; the match is what
             // turns the shape into the reference. A file between an edit and the pump's read — or a fixture no
-            // index has ever seen — has no arena entry, so the index interns the fact in its view table instead of
-            // dropping the name. See [`ProjectIndex::intern_a_view_fact`].
+            // index has ever seen — has no arena entry, so the index interns the fact (with its parameters) in its
+            // view table instead of dropping the name. See [`ProjectIndex::intern_a_view_fact`].
             let reference = match index.fact_ref_matching(path, &fact) {
                 Some(reference) => reference,
-                None => index.intern_a_view_fact(path, fact),
+                None => index.intern_a_view_fact(path, fact, synthesized.parameters),
             };
             Some(Candidate::new(reference, NameProvenance::Scope))
         })

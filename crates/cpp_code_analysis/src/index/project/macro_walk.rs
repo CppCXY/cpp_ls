@@ -385,30 +385,99 @@ impl ProjectIndex {
         &self.types
     }
 
-    /// The index's parameter arena; facts reach it by `DeclFact::parameters` after the side table lands.
+    /// **The index-wide parameter arena**, append-only like [`ProjectIndex::types`]. It is not the resolver for a
+    /// stored fact: a fact's `ParamsId` is local to the arena that issued it, and
+    /// [`ProjectIndex::parameter_facts_of`] is the query that finds that arena — a summary's table, a cooked
+    /// reading's, or the synthetic arena a view fact was interned into.
     pub fn parameters(&self) -> &ParamsStore {
         &self.parameters
     }
 
-    /// **The parameter facts a fact names, through the summary that owns its local `ParamsId`.** No text fallback.
+    /// **The parameter facts a fact names**, resolved through the arena that owns its `ParamsId` — the summary that
+    /// filed the fact, the cooked reading it came from, or the synthetic arena a view query interned it in. No text
+    /// fallback.
+    ///
+    /// # Which arena, and why in this order
+    ///
+    /// A `ParamsId` is local to one [`ParamsStore`], so the fact has to be resolved through the table that issued it:
+    ///
+    /// * **The synthetic arena first.** A synthesized fact may name a file the index *has* read (Unreal's generated
+    ///   members do), and its handle is `NONE` or belongs to another arena — asking the summary first would resolve it
+    ///   against the wrong table. The fact is matched by pointer identity, then by equality, because a caller may hold
+    ///   a clone (`member_display_fact`, a completion's chosen fact).
+    /// * **A pointer-identical summary fact** resolves through the summary's own store. This is the ordinary case.
+    /// * **A cooked fact** resolves through its reading's `CookedFile::parameters`; a reading built by hand may carry
+    ///   no table, and the last step is the file's own summary entry for the same declaration (same `name` and
+    ///   `name_range`) — the two readings are about one declaration.
+    /// * **A copy of a summary fact** reaches the same final step, because it is not pointer-identical.
     pub fn parameter_facts_of(&self, file: &Path, fact: &DeclFact) -> &[ParameterFact] {
-        let Some(summary) = self.summaries.get(&normalize(file)) else {
+        // **A synthesized fact answers from its own entry.** See `ProjectIndex::synthetic_facts` for why the list is
+        // beside the fact rather than in a store.
+        if let Some(parameters) = self.synthetic_parameter_facts(fact) {
+            return parameters;
+        }
+        // `NONE` is the whole answer — no list was ever written — and returning here is what keeps a zero-parameter
+        // function from being matched to another declaration's list below.
+        if fact.parameters.is_none() {
+            return &[];
+        }
+        let key = normalize(file);
+        let Some(summary) = self.summaries.get(&key) else {
             return &[];
         };
-        let direct = summary.parameter_facts(fact);
-        if !direct.is_empty() {
-            return direct;
+        if summary
+            .declarations
+            .iter()
+            .any(|candidate| std::ptr::eq(candidate, fact))
+        {
+            return summary.parameter_facts(fact);
         }
-        // **A cooked fact carries its own reading's local id.** The source summary is a different arena, so find the
-        // declaration the two readings are both about by its name range and use *that* handle. A macro-only
-        // declaration is absent from the source summary and stays empty; the caller then falls back to its text path.
+        // **A cooked fact carries a handle into the rendering's own table.** That table is the reading's, so it is
+        // asked first; a reading built by hand (or one read back from a record before the table travelled with it)
+        // leaves the handle unresolved, and the summary's entry for the same declaration is the fallback.
+        if let Some(readings) = self.cooked.get(&key) {
+            for (_, reading) in readings.every() {
+                if reading
+                    .declarations
+                    .iter()
+                    .any(|candidate| std::ptr::eq(candidate, fact))
+                    && let Some(parameters) = reading.parameters.get(fact.parameters)
+                {
+                    return parameters;
+                }
+            }
+        }
         summary
             .declarations
             .iter()
-            .find(|candidate| {
-                candidate.name == fact.name && candidate.name_range == fact.name_range
-            })
+            .find(|candidate| candidate.name == fact.name && candidate.name_range == fact.name_range)
             .map_or(&[], |candidate| summary.parameter_facts(candidate))
+    }
+
+    /// **The parameters a synthesized fact's arena entry carries**, when this fact is one of them.
+    ///
+    /// Pointer identity is the precise answer and the one the constructors produce; equality is for a caller holding
+    /// a clone of an interned fact (a display copy). Both answer with a `&'static` slice the arena leaked when it
+    /// filed the fact, so the answer outlives the lock.
+    fn synthetic_parameter_facts(&self, fact: &DeclFact) -> Option<&[ParameterFact]> {
+        let arena = self.synthetic_facts.lock().ok()?;
+        if let Some(entry) = arena.iter().find(|entry| std::ptr::eq(entry.fact, fact)) {
+            return Some(entry.parameters);
+        }
+        arena
+            .iter()
+            .find(|entry| *entry.fact == *fact)
+            .map(|entry| entry.parameters)
+    }
+
+    /// **The id a view fact's file was given, without minting one** — the read-only half of
+    /// [`ProjectIndex::view_paths`], paired with the summary sequence so one lookup answers for both kinds of file.
+    fn view_file_id(&self, path: &Path) -> Option<u32> {
+        let key = normalize(path);
+        if let Some(id) = self.sequence.get(&key) {
+            return Some(*id);
+        }
+        self.view_paths.lock().ok()?.get(path)
     }
 
     /// **The runtime file id the index assigned this path.** The numbering is the index's insertion sequence; a
@@ -630,7 +699,7 @@ impl ProjectIndex {
                 .lock()
                 .ok()?
                 .get(reference.fact.index())
-                .copied();
+                .map(|entry| entry.fact);
         }
         let path = self.order.get(&(reference.file.index() as u32))?;
         let key = normalize(Path::new(path));
@@ -652,23 +721,39 @@ impl ProjectIndex {
     ///
     /// The reference names `file` so that a consumer showing "where this member is declared" still names the file the
     /// row belongs to, but the fact itself is not in that file's reading — it is a generated member, and the arena is
-    /// the only place it exists. Equal facts share one entry, so a query that regenerates the same member on every
-    /// keystroke does not grow the arena.
-    pub fn intern_synthetic_fact(&self, file: crate::FileId, fact: DeclFact) -> FactRef {
+    /// the only place it exists. Equal facts **for one file** share one entry, so a query that regenerates the same
+    /// member on every keystroke does not grow the arena.
+    ///
+    /// `parameters` is the declaration's parameter list: a synthesized fact has no `ParamsStore` to name, so the arena
+    /// carries the list beside the fact and [`ProjectIndex::parameter_facts_of`] resolves it from here. A caller with
+    /// no list (a macro, a generated member) passes the empty one.
+    pub fn intern_synthetic_fact(
+        &self,
+        file: crate::FileId,
+        fact: DeclFact,
+        parameters: Box<[ParameterFact]>,
+    ) -> FactRef {
         let mut arena = self
             .synthetic_facts
             .lock()
             .expect("the synthetic fact arena is not poisoned");
-        let at = match arena.iter().position(|held| **held == fact) {
+        let at = match arena.iter().position(|held| {
+            held.file == file && *held.fact == fact && held.parameters == &*parameters
+        }) {
             Some(at) => at,
             None => {
-                // **Leaked on purpose**, and bounded: `fact()` answers with a borrow, so the arena has to hand out
-                // references that outlive the lock. The alternative — an owned answer for one arena and a borrowed
-                // one for the others — would make every consumer carry a `Cow` for a case only a generated member
-                // reaches. Equal facts are deduplicated above, so this grows with the project's generated members,
-                // not with its queries.
-                let leaked: &'static DeclFact = Box::leak(Box::new(fact));
-                arena.push(leaked);
+                // **Leaked on purpose**, and bounded: `fact()` and `parameter_facts_of` answer with borrows, so the
+                // arena has to hand out references that outlive the lock. The alternative — an owned answer for one
+                // arena and a borrowed one for the others — would make every consumer carry a `Cow` for a case only
+                // a generated member reaches. Equal facts are deduplicated above, so this grows with the project's
+                // synthesized declarations, not with its queries.
+                let leaked_fact: &'static DeclFact = Box::leak(Box::new(fact));
+                let leaked_parameters: &'static [ParameterFact] = Box::leak(parameters);
+                arena.push(SyntheticFactEntry {
+                    file,
+                    fact: leaked_fact,
+                    parameters: leaked_parameters,
+                });
                 arena.len() - 1
             }
         };
@@ -684,10 +769,16 @@ impl ProjectIndex {
     ///
     /// Such a file has no summary, so it has no ordinary [`crate::FileId`]; the index mints one in the view table
     /// ([`ProjectIndex::view_paths`]) and keeps the path with it, so the row still answers "which file" and "which
-    /// declaration". The fact is stored in the synthetic arena. A file the index *has* read goes through
+    /// declaration". The fact and its parameter list are stored in the synthetic arena — a view has no `ParamsStore`
+    /// to intern the list into. A file the index *has* read goes through
     /// [`ProjectIndex::fact_ref_matching`] instead — this is the fallback that keeps a buffer's members from
     /// disappearing before its summary exists.
-    pub fn intern_a_view_fact(&self, path: &Path, fact: DeclFact) -> FactRef {
+    pub fn intern_a_view_fact(
+        &self,
+        path: &Path,
+        fact: DeclFact,
+        parameters: Box<[ParameterFact]>,
+    ) -> FactRef {
         let file = {
             let mut paths = self
                 .view_paths
@@ -695,7 +786,7 @@ impl ProjectIndex {
                 .expect("the view fact table is not poisoned");
             crate::FileId::new(paths.id_of(path))
         };
-        self.intern_synthetic_fact(file, fact)
+        self.intern_synthetic_fact(file, fact, parameters)
     }
 
     /// **The declaration a [`ProjectDefinition`] answers with.**
@@ -864,17 +955,45 @@ impl ProjectIndex {
         }
     }
 
-    /// **The parameter facts of the declaration whose name starts at `offset`**, through its source summary. This is
-    /// what a fact-only signature fallback uses when it has a file and an offset rather than a `DeclFact`.
+    /// **The parameter facts of the declaration whose name starts at `offset`**, through whichever arena holds the
+    /// file's reading: its summary, the synthetic arena a view query interned into, or a cooked reading. This is what
+    /// a fact-only signature fallback uses when it has a file and an offset rather than a `DeclFact`.
+    ///
+    /// The summary is asked first because it is the file's own reading — a cooked declaration at the same offset is
+    /// the same declaration, and the summary's parameters are the answer either way. The synthetic arena is asked for
+    /// a file no summary covers (a buffer between an edit and the pump's read), and a cooked reading answers the
+    /// declarations only it holds (a name a macro produced, which the file's own reading never sees).
     pub fn parameter_facts_at(&self, file: &Path, offset: usize) -> &[ParameterFact] {
-        let Some(summary) = self.summaries.get(&normalize(file)) else {
-            return &[];
-        };
-        summary
-            .declarations
-            .iter()
-            .find(|fact| fact.name_range.start_offset == offset)
-            .map_or(&[], |fact| summary.parameter_facts(fact))
+        let key = normalize(file);
+        if let Some(summary) = self.summaries.get(&key)
+            && let Some(fact) = summary
+                .declarations
+                .iter()
+                .find(|fact| fact.name_range.start_offset == offset)
+        {
+            return summary.parameter_facts(fact);
+        }
+        if let Some(id) = self.view_file_id(file)
+            && let Ok(arena) = self.synthetic_facts.lock()
+            && let Some(entry) = arena.iter().find(|entry| {
+                entry.file.index() as u32 == id && entry.fact.name_range.start_offset == offset
+            })
+        {
+            return entry.parameters;
+        }
+        if let Some(readings) = self.cooked.get(&key) {
+            for (_, reading) in readings.every() {
+                if let Some(fact) = reading
+                    .declarations
+                    .iter()
+                    .find(|fact| fact.name_range.start_offset == offset)
+                    && let Some(parameters) = reading.parameters.get(fact.parameters)
+                {
+                    return parameters;
+                }
+            }
+        }
+        &[]
     }
 
     /// **The written type spelling of a fact**, for a display consumer — an owned string produced at this edge.
@@ -935,8 +1054,10 @@ impl ProjectIndex {
     ///
     /// A summary built from syntax carries a local `TypeTable` — the IDs its facts hold are indices into that table,
     /// not into this store. Importing rewrites them to this store's IDs, so a stored fact's handle can be resolved by
-    /// [`ProjectIndex::computed_type_of`] with no second store and no spelling in between. A summary read back from
-    /// the cache takes the same path; a synthesized fact carries no ID and is untouched.
+    /// [`ProjectIndex::computed_type_of`] with no second store and no spelling in between. The summary's parameter
+    /// table holds handles into the same table, so [`ParamsStore::remap_types`] is the other half of the same step —
+    /// and it is the only half now that a declaration no longer carries parameter facts of its own. A summary read
+    /// back from the cache takes the same path; a synthesized fact carries no ID and is untouched.
     fn intern_the_types_of(&mut self, summary: &mut FileSummary) {
         if !summary.types.is_empty() {
             let mapping = self.types.import(&summary.types);
@@ -951,13 +1072,6 @@ impl ProjectIndex {
                     && let Some(store_id) = mapping.get(&(id.index() as u32))
                 {
                     *id = *store_id;
-                }
-                if let Some(detail) = fact.detail.as_mut() {
-                    for parameter in &mut detail.parameter_facts {
-                        if let Some(store_id) = mapping.get(&parameter.type_of.raw()) {
-                            parameter.type_of = *store_id;
-                        }
-                    }
                 }
             }
         }
@@ -979,6 +1093,10 @@ impl ProjectIndex {
     fn intern_the_types_of_a_reading(&mut self, reading: &mut CookedFile) {
         if !reading.types.is_empty() {
             let mapping = self.types.import(&reading.types);
+            // **The parameter table's handles are local to the same table**, so they are rewritten by the same
+            // mapping the declarations' handles are. Doing it here is what lets a cooked fact's `ParamsId` resolve
+            // against its own reading later (see [`ProjectIndex::parameter_facts_of`]).
+            reading.parameters.remap_types(&mapping);
             for fact in &mut reading.declarations {
                 if let DeclaredType::Stored(id) = &mut fact.type_of
                     && let Some(store_id) = mapping.get(&(id.index() as u32))
@@ -989,13 +1107,6 @@ impl ProjectIndex {
                     && let Some(store_id) = mapping.get(&(id.index() as u32))
                 {
                     *id = *store_id;
-                }
-                if let Some(detail) = fact.detail.as_mut() {
-                    for parameter in &mut detail.parameter_facts {
-                        if let Some(store_id) = mapping.get(&parameter.type_of.raw()) {
-                            parameter.type_of = *store_id;
-                        }
-                    }
                 }
             }
         }

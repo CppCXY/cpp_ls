@@ -1482,8 +1482,9 @@ impl<F: FileProvider + Clone> Session<F> {
             // A generated member is not a member of a **namespace**: it belongs to the class it was generated for.
             fact.scope = Some(class_name.as_str().into());
             // **The index mints the reference**, in the arena it keeps for facts a query synthesized: the row must
-            // name a real arena entry even though no file declares this member.
-            let reference = index.intern_synthetic_fact(declared.file, fact);
+            // name a real arena entry even though no file declares this member. A generated member has no parameter
+            // list of its own, so the arena carries the empty one beside it.
+            let reference = index.intern_synthetic_fact(declared.file, fact, Box::default());
             list.members.push(index::ProjectMember {
                 fact: reference,
                 substitution: None,

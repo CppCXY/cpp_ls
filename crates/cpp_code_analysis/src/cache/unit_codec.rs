@@ -54,7 +54,11 @@ const MAGIC: [u8; 4] = *b"UNIT";
 /// 6: the per-file records a program read writes come from [`crate::ProjectIndex::insert_cooked`]'s rewritten table.
 /// A unit record from the first version of this layout could pair filed handles with a pre-filing table, so it is
 /// refused rather than resolved through the wrong nodes.
-pub const UNIT_CODEC_VERSION: u32 = 6;
+///
+/// 7: each file's record now carries its **parameter table** through the summary-shaped body — the field the
+/// cooked-reading codec gained in its version 8. A record written before it has facts whose `ParamsId`s name a table
+/// it never wrote, so it is refused rather than resolved through an unrelated arena.
+pub const UNIT_CODEC_VERSION: u32 = 7;
 
 #[derive(Debug)]
 pub enum DecodeError {
@@ -458,6 +462,7 @@ pub fn decode_indexed_unit(bytes: &[u8]) -> Result<IndexedUnit, DecodeError> {
             CookedFile {
                 declarations: summary.declarations,
                 types: summary.types,
+                parameters: summary.parameters,
                 macros: summary.macros,
                 diagnostics,
                 unplaced,
@@ -496,7 +501,7 @@ fn as_a_summary(path: &Path, cooked: &CookedFile) -> FileSummary {
         key: SummaryKey::new(0, 0),
         declarations: cooked.declarations.clone(),
         types: cooked.types.clone(),
-        parameters: crate::index::params::ParamsStore::default(),
+        parameters: cooked.parameters.clone(),
         macros: cooked.macros.clone(),
         includes: Vec::new(),
         guards: SummaryGuards::default(),
@@ -521,6 +526,7 @@ mod index_tests {
                 CookedFile {
                     declarations: Vec::new(),
                     types: crate::index::types::TypeTable::default(),
+                    parameters: crate::index::params::ParamsStore::default(),
                     macros: Vec::new(),
                     diagnostics: vec![CookedDiagnostic {
                         range: SourceRange::new(3, 4),

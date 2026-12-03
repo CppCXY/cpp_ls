@@ -2027,7 +2027,6 @@ fn doc_comments(
                     .map(ToString::to_string)
                     .collect();
                 if let Some(found) = sema::call_syntax::parameter_names_of_fact(
-                    fact,
                     index.parameter_facts_of(path, fact),
                 ) {
                     names.extend(found.into_iter().flatten());

@@ -1095,10 +1095,10 @@ impl<F: FileProvider + Clone> Session<F> {
         let chosen_file = index.member_path(chosen)?.to_path_buf();
 
         // Rule 4: the parameter's name, and the body's call of it.
-        let name = sema::call_syntax::parameter_names_of_fact(
+        let name = sema::call_syntax::parameter_names_of_fact(index.parameter_facts_of(
+            &chosen_file,
             &chosen_fact,
-            index.parameter_facts_of(&chosen_file, &chosen_fact),
-        )?
+        ))?
         .get(at)
         .cloned()
         .flatten()?;
