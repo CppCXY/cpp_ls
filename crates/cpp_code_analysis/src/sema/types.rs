@@ -1097,8 +1097,8 @@ impl TypeBindings {
 /// Because two layers of this crate do not have the syntax, and cannot get it cheaply:
 ///
 /// ```text
-/// a declaration the index holds      `DeclFact::type_of` is a `String` on disk, and a query that needs the class
-///                                     it names has no tree to walk — the declaring file is not even open
+/// a declaration the index holds      `DeclFact::type_of_id` is a handle into the global type store; the class it
+///                                     names is materialized without a tree, because the declaring file need not be open
 /// a type written as a template arg    `std::map<std::string, int>` arrives as text inside a name node
 /// ```
 ///
@@ -1121,6 +1121,135 @@ impl TypeBindings {
 /// assigned to a type and not which class it is, and this layer models no assignment. A spelling whose parts this
 /// parser splits differently from how it was written still answers the same class — see the tests, which pin the
 /// round trip for the shapes a fact actually records.
+/// **`auto` and `decltype(auto)` are placeholders, not names.**
+///
+/// [`parse_type_spelling`] has no context for them: `auto` is not one of the language's builtin words it knows, so a
+/// spelling `auto&` becomes a reference to a class *named* `auto`. The storage layer has kinds for the placeholders
+/// ([`crate::index::types::TypeKind::Auto`]), and `auto` is never a class a file can declare, so the name is rewritten
+/// here before a fact's type is interned. This is the same normalization [`crate::index::types::TypeStore::intern_type`]
+/// applies to a parser-built `Type::Builtin { spelling: "auto" }`.
+pub fn without_placeholders_written_as_names(written: Type) -> Type {
+    match written {
+        Type::Named { name, arguments } if arguments.is_empty() && name.trim() == "auto" => {
+            Type::builtin("auto")
+        }
+        Type::Named { name, arguments }
+            if arguments.is_empty() && name.trim() == "decltype(auto)" =>
+        {
+            Type::builtin("decltype(auto)")
+        }
+        // **`decltype(auto)` reads as a function type to the spelling parser** — it ends in `)`, and
+        // `split_trailing_parameters` sees `decltype` with one parameter, `auto`. It is the other placeholder, not a
+        // function, so the shape the parser produced is put back.
+        Type::Function {
+            returns,
+            parameters,
+        } if parameters.len() == 1
+            && matches!(&*returns, Type::Builtin { spelling } if spelling.trim() == "decltype")
+            && matches!(&parameters[0], Type::Builtin { spelling } if spelling.trim() == "auto") =>
+        {
+            Type::builtin("decltype(auto)")
+        }
+        Type::Named { name, arguments } => Type::Named {
+            name,
+            arguments: arguments
+                .into_iter()
+                .map(without_placeholders_written_as_names)
+                .collect(),
+        },
+        Type::Pointer { to } => Type::Pointer {
+            to: Arc::new(without_placeholders_written_as_names((*to).clone())),
+        },
+        Type::Reference { to, rvalue } => Type::Reference {
+            to: Arc::new(without_placeholders_written_as_names((*to).clone())),
+            rvalue,
+        },
+        Type::Array { of, extent } => Type::Array {
+            of: Arc::new(without_placeholders_written_as_names((*of).clone())),
+            extent,
+        },
+        Type::Function {
+            returns,
+            parameters,
+        } => Type::Function {
+            returns: Arc::new(without_placeholders_written_as_names((*returns).clone())),
+            parameters: parameters
+                .into_iter()
+                .map(without_placeholders_written_as_names)
+                .collect(),
+        },
+        Type::Pack { of } => Type::Pack {
+            of: Arc::new(without_placeholders_written_as_names((*of).clone())),
+        },
+        Type::Qualified { of, qualifiers } => Type::Qualified {
+            of: Arc::new(without_placeholders_written_as_names((*of).clone())),
+            qualifiers,
+        },
+        builtin @ (Type::Builtin { .. } | Type::TemplateParameter { .. }) => builtin,
+    }
+}
+
+/// **A parsed type with the declaration's template parameters marked as such.**
+///
+/// [`parse_type_spelling`] reads a spelling with no scope around it, so a bare `T` comes back as a class *named* `T`.
+/// A stored member type written `T&` has to substitute when a member list instantiates the class, and
+/// [`Type::substituted`] only replaces [`Type::TemplateParameter`] — so the names the declaration itself lists are
+/// rewritten here, before the type is interned or converted to [`crate::index::types::ComputedType`].
+///
+/// This is a **construction-edge** step: the input is the written spelling of one declaration, and its parameter list
+/// is in hand. A name with arguments (`T<int>`) is left alone, because a type parameter takes no arguments unless the
+/// parameter is a template-template parameter, which this layer does not model.
+pub fn with_template_parameters<N: AsRef<str>>(written: Type, parameters: &[N]) -> Type {
+    let names_a_parameter =
+        |name: &str| !parameters.is_empty() && parameters.iter().any(|one| one.as_ref() == name);
+    match written {
+        Type::Named { name, arguments } if arguments.is_empty() && names_a_parameter(&name) => {
+            Type::TemplateParameter { name }
+        }
+        Type::Named { name, arguments } => Type::Named {
+            name,
+            arguments: arguments
+                .into_iter()
+                .map(|argument| with_template_parameters(argument, parameters))
+                .collect(),
+        },
+        Type::Pointer { to } => Type::Pointer {
+            to: Arc::new(with_template_parameters_of(&to, parameters)),
+        },
+        Type::Reference { to, rvalue } => Type::Reference {
+            to: Arc::new(with_template_parameters_of(&to, parameters)),
+            rvalue,
+        },
+        Type::Array { of, extent } => Type::Array {
+            of: Arc::new(with_template_parameters_of(&of, parameters)),
+            extent,
+        },
+        Type::Function {
+            returns,
+            parameters: written_parameters,
+        } => Type::Function {
+            returns: Arc::new(with_template_parameters_of(&returns, parameters)),
+            parameters: written_parameters
+                .into_iter()
+                .map(|parameter| with_template_parameters(parameter, parameters))
+                .collect(),
+        },
+        Type::Pack { of } => Type::Pack {
+            of: Arc::new(with_template_parameters_of(&of, parameters)),
+        },
+        Type::Qualified { of, qualifiers } => Type::Qualified {
+            of: Arc::new(with_template_parameters_of(&of, parameters)),
+            qualifiers,
+        },
+        builtin @ (Type::Builtin { .. } | Type::TemplateParameter { .. }) => builtin,
+    }
+}
+
+/// [`with_template_parameters`] through a shared child.
+fn with_template_parameters_of<N: AsRef<str>>(written: &Type, parameters: &[N]) -> Type {
+    with_template_parameters(written.clone(), parameters)
+}
+
 pub fn parse_type_spelling(written: &str) -> Type {
     // **A calling convention is not part of the type.** `void JNICALL` is a `void`-returning function with a
     // convention, and the compiler reads the word and not a type. Measured on sqlite`s JNI binding, where the

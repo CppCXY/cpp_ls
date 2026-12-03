@@ -265,7 +265,7 @@ pub(crate) fn a_spelling_through_the_aliases_in(
         // **The substitution is everything in scope**, which is what makes a name three classes back meaningful:
         // `vector`'s `_Tp_alloc_type` is `_Base::_Tp_alloc_type`, and `_Base` is its parameter — while the `Alloc` a
         // nested class writes was paired two levels up. See [`substituted_through`].
-        let target = substituted_through(target, &parameters, &defaults, &arguments, environment);
+        let target = substituted_through(&target, &parameters, &defaults, &arguments, environment);
         if target == core {
             return written.to_string();
         }
@@ -411,7 +411,7 @@ pub(crate) fn a_spelling_through_the_aliases_in(
     // Measured on `Mark.cpp`: without this, the walk stopped at `__gnu_cxx::__alloc_traits<…>::template
     // rebind<MarkEvent>::other` — the spelling the report calls "极其夸张" — because `rebind<MarkEvent>` was never a
     // name any lookup was asked about.
-    if fact.kind == DeclKind::Type && fact.type_of.is_none() && !member_arguments.is_empty() {
+    if fact.kind == DeclKind::Type && !fact.has_type_of() && !member_arguments.is_empty() {
         let resolved_arguments: Vec<String> = member_arguments
             .iter()
             .map(|argument| {
@@ -444,7 +444,7 @@ pub(crate) fn a_spelling_through_the_aliases_in(
     // chain ended at `Alloc>::template rebind<Tp>::other`. The environment covers a third: a name the *enclosing*
     // class of a nested one wrote.
     let target = substituted_through(
-        target,
+        &target,
         &pattern_parameters,
         &inner_defaults,
         &pattern_arguments,
@@ -756,7 +756,7 @@ pub(crate) fn the_class_an_arrow_points_at(
     )?;
     // **Before `arrow` is partially moved below** — its parameters say whether an answer is one of them.
     let arrows_parameters = arrow.parameters().to_vec();
-    let returns = arrow.returns?;
+    let returns = index.returns_spelling_of(&arrow)?.to_string();
 
     if arguments.is_empty() {
         return None;
@@ -824,7 +824,7 @@ pub(crate) fn the_class_an_arrow_points_at(
                 || index
                     .files_declaring(bare, path)
                     .iter()
-                    .any(|found| found.fact.kind == DeclKind::Type && found.fact.type_of.is_none())
+                    .any(|found| found.fact.kind == DeclKind::Type && !found.fact.has_type_of())
         };
         let walked = the_element_type_of(index, scopes, root, path, class, &bare, &arguments);
         target = match walked {
@@ -940,7 +940,7 @@ pub(crate) fn the_element_type_of(
         let Some(written) = index.type_spelling_of(fact) else {
             continue;
         };
-        let substituted = sema::types::substituted_spelling(written, &parameters, arguments);
+        let substituted = sema::types::substituted_spelling(&written, &parameters, arguments);
         let target = base_type_name(&substituted).to_string();
 
         // A parameter name is not an answer: it means the declaration named something this call cannot substitute.

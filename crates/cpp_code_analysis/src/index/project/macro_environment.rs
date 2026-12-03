@@ -376,7 +376,7 @@ impl IndexedKind {
             // answered `struct Pair`. Measured on `test_cpp/src/templates.cpp:166`.
             template: found.kind == DeclKind::Variable && !found.parameters().is_empty(),
             constructor: found.kind == DeclKind::Function
-                && found.returns.is_none()
+                && !found.has_returns()
                 && found
                     .scope
                     .as_deref()
@@ -519,10 +519,10 @@ pub struct ProjectMember {
 ///
 /// The structured half is `bindings`, which the computation layer applies to a [`ComputedType`] with
 /// [`ComputedType::substituted`]. `stages` is the same pairing as each instantiation wrote it — the parameter names,
-/// their defaults, the arguments the use wrote, and the class's own aliases — because a `DeclFact` keeps its parameter
-/// list and type spellings as text until the type lowering lands, and the display layer has to substitute *those*
-/// spellings too. Keeping it here is what lets the fact stay immutable: a substituted view is a row with this context
-/// attached, not a rewritten declaration.
+/// their defaults, the arguments the use wrote, and the class's own aliases — because a member fact's *display* still
+/// goes through the written form: the parameter list and the fact's spelling are substituted as text at that edge, and
+/// the stages are what that rewrite runs with. Keeping it here is what lets the fact stay immutable: a substituted
+/// view is a row with this context attached, not a rewritten declaration.
 ///
 /// A substitution may be **composed** of several stages: a member inherited from a base was first substituted with the
 /// base clause's arguments, and the derived use's arguments are applied after that. The stages are kept in that order,
@@ -671,10 +671,10 @@ fn fact_from_a_binding(binding: Binding, scope: Option<String>, local: bool) -> 
         // No type, no return type and no bases, because the binding it comes from carries none of them: they are
         // facts about the file's text, and the file they belong to has the summary that holds them. This shaped fact
         // is never answered with — [`ProjectDefinition`] answers with the reference to the arena entry.
-        type_of: None,
         type_of_id: TypeId::NONE,
-        returns: None,
+        synthetic_type_of: None,
         returns_id: TypeId::NONE,
+        synthetic_returns: None,
         parameters: crate::index::params::ParamsId::NONE,
         split_by_a_directive: false,
         // Same reason as `constraints` above: a clause is the declaration's text, and this shape is a match key.
@@ -910,8 +910,10 @@ pub(crate) fn the_same_declaration(one: &DeclFact, other: &DeclFact) -> bool {
         && one.scope == other.scope
         && one.local == other.local
         && one.kind == other.kind
-        && one.type_of == other.type_of
-        && one.returns == other.returns
+        && one.type_of_id == other.type_of_id
+        && one.synthetic_type_of == other.synthetic_type_of
+        && one.returns_id == other.returns_id
+        && one.synthetic_returns == other.synthetic_returns
         && one.bases() == other.bases()
         && one.parameters() == other.parameters()
         && one.parameter_list() == other.parameter_list()
@@ -948,7 +950,7 @@ pub(crate) fn the_same_declaration_in_one_file(
     match one.fact.kind {
         // A variable, and an alias (which this model records as a `Type` with a spelling): the type tells two of
         // them apart, and an absent one is silence rather than agreement.
-        DeclKind::Variable | DeclKind::Type => one.fact.type_of.is_some(),
+        DeclKind::Variable | DeclKind::Type => one.fact.has_type_of(),
         // A function: the parameter list, which is the field that separates overloads and the one this model reads
         // out of the declarator. `parameters` — the *template* parameter names — is not evidence about a function:
         // an ordinary function has none, so requiring it here would refuse to merge anything.

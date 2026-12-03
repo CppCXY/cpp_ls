@@ -92,14 +92,16 @@ fn declaration_shape(summary: &FileSummary) -> u64 {
     the_walk_inputs_of(summary).hash(&mut hasher);
     for fact in summary.declarations.iter().filter(|fact| !fact.local) {
         format!(
-            "{:?}|{:?}|{:?}|{}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
+            "{:?}|{:?}|{:?}|{}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
             fact.enumerator,
             fact.name,
             fact.scope,
             fact.local,
             fact.kind,
-            fact.type_of,
-            fact.returns,
+            fact.type_of_id,
+            fact.synthetic_type_of,
+            fact.returns_id,
+            fact.synthetic_returns,
             fact.parameters(),
             fact.bases(),
             fact.pattern(),
@@ -116,14 +118,16 @@ fn cooked_declaration_shape(declarations: &[DeclFact]) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     for fact in declarations.iter().filter(|fact| !fact.local) {
         format!(
-            "{:?}|{:?}|{:?}|{}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
+            "{:?}|{:?}|{:?}|{}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
             fact.enumerator,
             fact.name,
             fact.scope,
             fact.local,
             fact.kind,
-            fact.type_of,
-            fact.returns,
+            fact.type_of_id,
+            fact.synthetic_type_of,
+            fact.returns_id,
+            fact.synthetic_returns,
             fact.parameters(),
             fact.bases(),
             fact.pattern(),
@@ -565,8 +569,10 @@ impl ProjectIndex {
                 && candidate.kind == fact.kind
                 && candidate.scope == fact.scope
                 && candidate.parameter_list() == fact.parameter_list()
-                && candidate.type_of == fact.type_of
-                && candidate.returns == fact.returns
+                && candidate.type_of_id == fact.type_of_id
+                && candidate.synthetic_type_of == fact.synthetic_type_of
+                && candidate.returns_id == fact.returns_id
+                && candidate.synthetic_returns == fact.synthetic_returns
                 && candidate.requires_clause() == fact.requires_clause()
                 && candidate.parameters() == fact.parameters()
                 && candidate.modifiers == fact.modifiers
@@ -793,22 +799,23 @@ impl ProjectIndex {
         Some(self.substituted_spelling_of(member, fact, &written))
     }
 
-    /// **[`Self::member_type_spelling`] in the computation layer**: the stored handle materialized, then this row's
-    /// instantiation applied structurally. No spelling is parsed and no `TypeId` is interned.
+    /// **[`Self::member_type_spelling`] in the computation layer**: the fact's type — a stored handle materialized,
+    /// or a synthesized fact's own computed value — then this row's instantiation applied structurally. No spelling
+    /// is parsed and no `TypeId` is interned.
     pub fn member_computed_type(&self, member: &ProjectMember) -> Option<ComputedType> {
         let fact = self.member_fact(member)?;
-        let base = self.types.materialize(fact.type_of_id()?)?;
+        let base = self.computed_type_of(fact)?;
         Some(match &member.substitution {
             Some(substitution) => base.substituted(&substitution.bindings),
             None => base,
         })
     }
 
-    /// **[`Self::member_returns_spelling`] in the computation layer** — the return type's stored handle with this
-    /// row's instantiation applied structurally.
+    /// **[`Self::member_returns_spelling`] in the computation layer** — the return type, stored or synthesized, with
+    /// this row's instantiation applied structurally.
     pub fn member_computed_returns(&self, member: &ProjectMember) -> Option<ComputedType> {
         let fact = self.member_fact(member)?;
-        let base = self.types.materialize(fact.returns_id()?)?;
+        let base = self.computed_returns_of(fact)?;
         Some(match &member.substitution {
             Some(substitution) => base.substituted(&substitution.bindings),
             None => base,
@@ -822,17 +829,25 @@ impl ProjectIndex {
     /// answer and never stored in a row, a list or a cache — the row keeps its [`FactRef`] and its substitution, and
     /// the stored declaration is never rewritten. A consumer that only prints a name or a kind should use the
     /// `member_*` accessors instead.
+    ///
+    /// **The copy carries computed types, never spellings.** The substitution is applied structurally to the fact's
+    /// `ComputedType` (stored or synthesized), and the result is attached as this copy's synthetic field, so a
+    /// consumer printing it goes through the same display edge as any other fact. No `TypeId` is minted and no
+    /// spelling is parsed.
     pub fn member_display_fact(&self, member: &ProjectMember) -> Option<DeclFact> {
         let fact = self.member_fact(member)?;
         if member.substitution.is_none() {
             return Some(fact.clone());
         }
         let mut shown = fact.clone();
-        shown.type_of = self.member_type_spelling(member).map(Into::into);
-        shown.returns = self.member_returns_spelling(member).map(Into::into);
-        // The handles describe the *unsubstituted* spelling and would lie beside a rewritten one.
         shown.type_of_id = TypeId::NONE;
+        shown.synthetic_type_of = self
+            .member_computed_type(member)
+            .map(Arc::new);
         shown.returns_id = TypeId::NONE;
+        shown.synthetic_returns = self
+            .member_computed_returns(member)
+            .map(Arc::new);
         if let Some(parameters) = self.member_parameter_list(member) {
             shown.detail_mut().parameter_list = Some(parameters.into());
         }
@@ -866,34 +881,73 @@ impl ProjectIndex {
             .map_or(&[], |fact| summary.parameter_facts(fact))
     }
 
-    /// **The written type spelling of a fact**, from its handle when the store has one and from the transition
-    /// string otherwise. Queries that need the spelling for an alias substitution or a display can start here, so
-    /// deleting the string field later does not require revisiting them.
-    pub fn type_spelling_of<'a>(&'a self, fact: &'a DeclFact) -> Option<&'a str> {
-        fact.type_of
-            .as_deref()
-            .or_else(|| fact.type_of_id().and_then(|id| self.types.spelling(id)))
+    /// **The written type spelling of a fact**, for a display consumer — an owned string produced at this edge.
+    ///
+    /// A synthesized fact answers its `ComputedType` printed; a stored fact answers the spelling the store recorded
+    /// for its handle (the file's own words), because that is the display form a reader is owed. If the store has a
+    /// node with no recorded spelling — a node a substitution synthesized — the materialized value is printed instead.
+    /// **Nothing is parsed here**, and no spelling is stored on the fact; a computation consumer that needs the type
+    /// itself asks [`ProjectIndex::computed_type_of`].
+    pub fn type_spelling_of(&self, fact: &DeclFact) -> Option<smol_str::SmolStr> {
+        if let Some(computed) = &fact.synthetic_type_of {
+            return Some(smol_str::SmolStr::new(computed.to_string()));
+        }
+        let id = fact.type_of_id()?;
+        let spelled = self
+            .types
+            .spelling(id)
+            .map(smol_str::SmolStr::new)
+            .or_else(|| {
+                self.types
+                    .materialize(id)
+                    .map(|computed| smol_str::SmolStr::new(computed.to_string()))
+            })?;
+        Some(spelled)
     }
 
     /// The written return spelling of a fact, by the same rule as [`ProjectIndex::type_spelling_of`].
-    pub fn returns_spelling_of<'a>(&'a self, fact: &'a DeclFact) -> Option<&'a str> {
-        fact.returns
-            .as_deref()
-            .or_else(|| fact.returns_id().and_then(|id| self.types.spelling(id)))
+    pub fn returns_spelling_of(&self, fact: &DeclFact) -> Option<smol_str::SmolStr> {
+        if let Some(computed) = &fact.synthetic_returns {
+            return Some(smol_str::SmolStr::new(computed.to_string()));
+        }
+        let id = fact.returns_id()?;
+        let spelled = self
+            .types
+            .spelling(id)
+            .map(smol_str::SmolStr::new)
+            .or_else(|| {
+                self.types
+                    .materialize(id)
+                    .map(|computed| smol_str::SmolStr::new(computed.to_string()))
+            })?;
+        Some(spelled)
     }
 
-    /// **The computation-side type of a declaration's `type_of`**, when the fact has a storage handle. This is the
-    /// read-side bridge from [`DeclFact::type_of_id`] to [`ComputedType`]; it never interns.
+    /// **The computation-side type of a declaration's `type_of`.** A synthesized fact carries its value directly;
+    /// an ordinary fact's handle is materialized from the one global store. Neither path interns anything.
     pub fn computed_type_of(&self, fact: &DeclFact) -> Option<ComputedType> {
+        if let Some(computed) = &fact.synthetic_type_of {
+            return Some((**computed).clone());
+        }
         self.types.materialize(fact.type_of_id()?)
     }
 
-    /// **Intern every type spelling a summary carries, once**, before the summary is filed. Saves the string fields
-    /// from being parsed by every later query; a fact that already has a handle (a summary re-inserted from a store)
-    /// keeps it.
+    /// **The computation-side return type of a declaration**, by the same rule as
+    /// [`ProjectIndex::computed_type_of`].
+    pub fn computed_returns_of(&self, fact: &DeclFact) -> Option<ComputedType> {
+        if let Some(computed) = &fact.synthetic_returns {
+            return Some((**computed).clone());
+        }
+        self.types.materialize(fact.returns_id()?)
+    }
+
+    /// **Import every type a summary carries into the index's one store**, once, before the summary is filed.
+    ///
+    /// A summary built from syntax carries a local `TypeTable` — the IDs its facts hold are indices into that table,
+    /// not into this store. Importing rewrites them to this store's IDs, so a stored fact's handle can be resolved by
+    /// [`ProjectIndex::computed_type_of`] with no second store and no spelling in between. A summary read back from
+    /// the cache takes the same path; a synthesized fact carries no ID and is untouched.
     fn intern_the_types_of(&mut self, summary: &mut FileSummary) {
-        // **A summary read from the cache already has local handles.** Import its table first, rewrite the local
-        // IDs to this store's IDs, then fill only the facts the old format left without one.
         if !summary.types.is_empty() {
             let mapping = self.types.import(&summary.types);
             summary.parameters.remap_types(&mapping);
@@ -920,12 +974,51 @@ impl ProjectIndex {
         let ids: Vec<_> = summary
             .declarations
             .iter()
-            .flat_map(|fact| {
-                let ids = vec![fact.type_of_id, fact.returns_id];
-                ids
-            })
+            .flat_map(|fact| [fact.type_of_id, fact.returns_id])
             .collect();
         summary.types = self.types.export(ids);
+    }
+
+    /// **Import a cooked reading's types into the index's one store**, rewriting the facts' local IDs to store IDs.
+    ///
+    /// A cooked reading is built from a syntax pass of a whole translation unit, so its facts carry indices into
+    /// that pass's `TypeTable` exactly as a summary's do. The table travels with the reading (in memory and in the
+    /// cache record) and is imported here, at the moment the reading is filed — the same edge that binds a
+    /// summary's handles, so there is still one store that ever resolves a stored [`TypeId`].
+    fn intern_the_types_of_a_reading(&mut self, reading: &mut CookedFile) {
+        if !reading.types.is_empty() {
+            let mapping = self.types.import(&reading.types);
+            for fact in &mut reading.declarations {
+                if !fact.type_of_id.is_none()
+                    && let Some(store_id) = mapping.get(&(fact.type_of_id.index() as u32))
+                {
+                    fact.type_of_id = *store_id;
+                }
+                if !fact.returns_id.is_none()
+                    && let Some(store_id) = mapping.get(&(fact.returns_id.index() as u32))
+                {
+                    fact.returns_id = *store_id;
+                }
+                if let Some(detail) = fact.detail.as_mut() {
+                    for parameter in &mut detail.parameter_facts {
+                        if let Some(store_id) = mapping.get(&parameter.type_of.raw()) {
+                            parameter.type_of = *store_id;
+                        }
+                    }
+                }
+            }
+        }
+        // **The reading's table is rewritten alongside the handles**, exactly as a summary's is. Without this the
+        // stored reading would hold store handles beside a table in another ID space: harmless while nothing encoded
+        // it, but `Session::persist_cooked` writes the *live* reading, and the next session would decode that pair and
+        // resolve every handle through the wrong nodes. A re-import of this store-ID table is a no-op (hash-consing
+        // answers the same IDs), so a reading that is filed twice keeps meaning the same types.
+        let ids: Vec<_> = reading
+            .declarations
+            .iter()
+            .flat_map(|fact| [fact.type_of_id, fact.returns_id])
+            .collect();
+        reading.types = self.types.export(ids);
     }
 
     /// Add or replace one file's summary.
@@ -1373,9 +1466,12 @@ impl ProjectIndex {
         &mut self,
         path: &Path,
         program: Option<u64>,
-        reading: CookedFile,
+        mut reading: CookedFile,
     ) {
         let path = normalize(path);
+        // **Its type handles are local to the reading until here.** Import the table into the index's one store and
+        // rewrite the facts' IDs, exactly as a summary's handles are bound on insertion.
+        self.intern_the_types_of_a_reading(&mut reading);
 
         // **An empty reading never displaces one with declarations.** A render that declines — a provisional unit, a
         // program whose closure is not in hand — produces a `CookedFile` with nothing in it, and filing it under the
@@ -4259,7 +4355,7 @@ impl ProjectIndex {
                 if alias.fact.kind != DeclKind::Type {
                     return None;
                 }
-                let target = parse_type_spelling(self.type_spelling_of(alias.fact)?);
+                let target = self.computed_type_of(alias.fact)?;
                 let class = target.class_name()?;
 
                 let qualified = if class.contains("::") {

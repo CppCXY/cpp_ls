@@ -60,7 +60,8 @@ impl Check for AbstractClassInstantiated {
             .iter()
             .filter(|fact| fact.kind == DeclKind::Variable)
             .filter_map(|fact| {
-                let class = a_class_name(context.index().type_spelling_of(fact)?)?;
+                let spelled = context.index().type_spelling_of(fact)?;
+                let class = a_class_name(&spelled)?;
                 Some((class, fact.name.to_string(), fact.name_range))
             })
             .collect();

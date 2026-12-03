@@ -690,6 +690,7 @@ impl<'a, F: FileProvider> FileIndexer<'a, F> {
 
         file_what_was_found(
             summary.declarations,
+            &summary.types,
             &tree,
             stream,
             &mut files,
@@ -1654,6 +1655,7 @@ fn is_one_parenthesised_group(tokens: &[cpp_parser::CppTokenKind]) -> bool {
 /// gone there is one parse of one stream, and every fact from it belongs to the file the fact was written in.
 fn file_what_was_found(
     declarations: Vec<DeclFact>,
+    types: &TypeTable,
     tree: &CppSyntaxTree,
     stream: &RenderedUnit,
     files: &mut [(PathBuf, CookedFile)],
@@ -1688,6 +1690,20 @@ fn file_what_was_found(
         }
     }
 
+    // **Each file's own slice of the unit's type table.** A declaration's handle indexes the *unit's* local table,
+    // because every file was read by the one parse; the table travels with the reading so that
+    // `ProjectIndex::insert_cooked` can rewrite the handles once, at the insertion edge (`CookedFile::types`). A
+    // per-file export keeps one header's record from carrying every other file's types, and `TypeTable::export`
+    // pulls in each node's children, so a fact's handle is resolvable from its own file's table alone.
+    for (_, cooked) in files.iter_mut() {
+        let ids: Vec<_> = cooked
+            .declarations
+            .iter()
+            .flat_map(|fact| [fact.type_of_id, fact.returns_id])
+            .collect();
+        cooked.types = types.export(ids);
+    }
+
     // **A stream's parse error is the program's, not a file's — so it is counted, not placed.**
     //
     // The loop that stood here asked `stream.written_span(range)` and pushed the answer into the file the error's
@@ -1700,7 +1716,7 @@ fn file_what_was_found(
     // The count is not lost: [`crate::IndexedUnit::errors`] is the stream's own count, and a consumer that wants to
     // say "this program did not parse" has it. What is *not* published is a place for it, because the place the
     // stream gives does not name one.
-    let _ = (tree, files, unplaced);
+    let _ = tree;
 }
 
 /// Give `#include "local.h"` the token the parser gives it: a header name — **the shared implementation lives in

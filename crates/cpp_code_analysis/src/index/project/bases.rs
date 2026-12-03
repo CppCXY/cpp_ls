@@ -9,7 +9,7 @@ use crate::BindingKind;
 use crate::DeclKind;
 use crate::ScopeKind;
 use crate::ScopeTree;
-use crate::index::types::TypeId;
+use crate::index::types::{ComputedType, TypeId};
 use crate::sema;
 use crate::summary;
 use cpp_parser::CppSyntaxNode;
@@ -291,6 +291,37 @@ pub(crate) fn fact_from_binding_with(
     binding: &Binding,
 ) -> DeclFact {
     let _ = root;
+    // **The two types this path can state, and the one place their spellings exist.** This builder has no
+    // `TypeStore` — it runs on the query side, against a buffer — so it converts the written spelling **once** into
+    // the computation layer and stores the value on the fact. No second store is minted, no `TypeId` is invented, and
+    // no consumer parses the spelling again.
+    let written_type_of = sema::declarations::declared_type_of_with(shapes, binding).or_else(|| {
+        // **A member whose type is an unnamed class body**, named the way the index names it — see
+        // [crate::sema::declarations::an_unnamed_class_body_named]. The two paths that build a fact must
+        // agree, and this one is what a member query against the open file uses.
+        sema::declarations::an_unnamed_class_body_named(
+            Some(class),
+            &binding.name.text(),
+            shapes,
+            binding,
+        )
+    });
+    let written_returns = sema::declarations::declared_returns_of_in(shapes, root, binding)
+        .or_else(|| sema::declarations::declared_returns_of_with(shapes, binding));
+    // **The class's and the member's template parameters**, so a type written `T&` is a parameter rather than a
+    // class named `T`, and a member list that instantiates the class substitutes it. Read once: it is both this
+    // path's substitution key (through the computed types) and the fact's `parameters` field.
+    let template_parameters = sema::declarations::declared_template_parameters_with(shapes, binding);
+    let computed = |written: Option<String>| {
+        written.map(|written| {
+            let parsed = parse_type_spelling(&written);
+            let parsed = sema::types::without_placeholders_written_as_names(parsed);
+            let parsed = sema::types::with_template_parameters(parsed, &template_parameters);
+            Arc::new(ComputedType::from(&parsed))
+        })
+    };
+    let synthetic_type_of = computed(written_type_of);
+    let synthetic_returns = computed(written_returns.clone());
     DeclFact {
         enumerator: binding.kind == BindingKind::Enumerator,
         split_by_a_directive: sema::declarations::split_by_a_directive_with(shapes, binding),
@@ -332,34 +363,19 @@ pub(crate) fn fact_from_binding_with(
             as u16,
         // **Read by the index path too**, when a member query leaves the file: the annotation is a fact like any other,
         // and a hover on a `UPROPERTY` member should find its specifiers wherever the member is declared.
-        type_of: sema::declarations::declared_type_of_with(shapes, binding)
-            .or_else(|| {
-                // **A member whose type is an unnamed class body**, named the way the index names it — see
-                // [crate::sema::declarations::an_unnamed_class_body_named]. The two paths that build a fact must
-                // agree, and this one is what a member query against the open file uses.
-                sema::declarations::an_unnamed_class_body_named(
-                    Some(class),
-                    &binding.name.text(),
-                    shapes,
-                    binding,
-                )
-            })
-            .map(|written| Arc::from(written.as_str())),
+        //
+        // The type is a computation-side value: this fact is synthesized from a buffer, so it has no arena to intern
+        // into. See the prelude above for the one parse.
+        type_of_id: TypeId::NONE,
+        synthetic_type_of,
         // Answered here as well, because **members** are exactly where a call happens: `fac.build().size` needs the
-        // return type of a member function that the file being edited declares. See [`DeclFact::returns`].
+        // return type of a member function that the file being edited declares.
         // **The deduction, when the file wrote no return type.** `declared_returns_of_in` answers only what is written, and
         // `auto` is not — the index's fact deduces through `declared_returns_of`, so this one must too, or the same function
         // has a return type in one answer and none in the other. Measured: `make_sized` printed `std::array<int, Size>` from
         // `facts` and "a function" from the hover.
-        // **No table is built for the fallback.** declared_returns_of_in already answers the deduction
-        // (deduced_returns_of); what it refuses is the unusable operator spelling, which the _with form still
-        // returns — the wrapper declared_returns_of would build a whole declaration table to say the same thing,
-        // and that fallback was measured at 1 000 builds for one 901-line diagnostic pass.
-        type_of_id: TypeId::NONE,
-        returns: sema::declarations::declared_returns_of_in(shapes, root, binding)
-            .or_else(|| sema::declarations::declared_returns_of_with(shapes, binding))
-            .map(|written| Arc::from(written.as_str())),
         returns_id: TypeId::NONE,
+        synthetic_returns,
         parameters: crate::index::params::ParamsId::NONE,
         // **The same residue the index records**, because a member query is exactly the reader that has the class:
         // `parameters` and the class's file are both in hand here. See [`crate::DeclFact::returns_in_the_class`].
@@ -371,9 +387,7 @@ pub(crate) fn fact_from_binding_with(
             // for members and a member is never a local. See [`DeclFact::in_namespace`].
             in_namespace: None,
             returns_in_the_class: {
-                let returns = sema::declarations::declared_returns_of_in(shapes, root, binding)
-                    .or_else(|| sema::declarations::declared_returns_of_with(shapes, binding));
-                if returns.is_some() {
+                if written_returns.is_some() {
                     None
                 } else {
                     sema::declarations::the_returns_the_class_has_to_resolve(shapes, root, binding)
@@ -391,10 +405,7 @@ pub(crate) fn fact_from_binding_with(
             // produced it. These were empty here, with the argument that substitution is the caller's step.
             // Substitution still is — what these carry is the *names* to substitute and the class's written
             // **pattern**, and a caller that has the use's arguments cannot pair them without them.
-            parameters: sema::declarations::declared_template_parameters_with(shapes, binding)
-                .into_iter()
-                .map(SmolStr::from)
-                .collect(),
+            parameters: template_parameters.iter().cloned().map(SmolStr::from).collect(),
             constraints: Vec::new(),
             // **The clause the declaration writes**, from the same shape table the modifiers come from — the two
             // paths that build a fact must say the same thing.
@@ -743,7 +754,7 @@ pub(crate) fn class_of_the_enclosing_definition(
 /// would also match `ns::Widget`, and [`matches`] honours it for exactly that reason. It is not a distinction for
 /// this walk, because the walk does not ask "which name space"; it asks for the qualified spelling the index keys
 /// on, and a global declaration's spelling is its bare name. Keeping the prefix made `::Widget w;` — the type
-/// spelling a consumer hands over verbatim from `DeclFact.type_of` — fail to find a class sitting in the buffer.
+/// spelling a consumer hands over verbatim from `DeclFact.type_of_id` — fail to find a class sitting in the buffer.
 /// **Where the `<` is that opens a template argument list running to the end of `written`.**
 ///
 /// `None` for a spelling with no such group — `outer<int>::handle_type` ends with `type`, so its `<` belongs to a

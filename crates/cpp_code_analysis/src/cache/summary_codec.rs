@@ -283,7 +283,15 @@ const MAGIC: &[u8; 8] = b"CPPLSSUM";
 /// A declaration fact gained its **enumerator** byte, written last — see [`DeclFact::enumerator`]. A fact
 /// decoded from an older summary is not wrong about its other fields; it simply answers `false`, which is the
 /// answer that made an anonymous enum's members look like variables.
-pub const CODEC_VERSION: u32 = 43;
+///
+/// # Version 44
+///
+/// **A declaration fact's type is one handle per field, with no spelling beside it.** The record used to write
+/// `type_of`/`returns` as optional strings *and* their handles; the strings are gone from [`DeclFact`], and the
+/// spelling lives only in the summary's type table (or, for a cooked reading, in that record's own table). An entry
+/// written before this has two string fields where this decoder expects the second handle, so the whole record is
+/// unreachable — which is what a version bump is for.
+pub const CODEC_VERSION: u32 = 44;
 
 /// Write a summary as bytes.
 ///
@@ -304,7 +312,7 @@ pub fn encode(summary: &FileSummary) -> Vec<u8> {
 
     put_u32(&mut out, summary.declarations.len() as u32);
     for fact in &summary.declarations {
-        put_declaration(&mut out, fact, false);
+        put_declaration(&mut out, fact);
     }
 
     put_u32(&mut out, summary.macros.len() as u32);
@@ -803,7 +811,7 @@ pub fn decode(bytes: &[u8]) -> Result<FileSummary, DecodeError> {
         return Err(DecodeError::TrailingBytes);
     }
 
-    let mut summary = FileSummary {
+    Ok(FileSummary {
         path,
         key,
         declarations,
@@ -815,27 +823,7 @@ pub fn decode(bytes: &[u8]) -> Result<FileSummary, DecodeError> {
         macro_readings,
         use_filter,
         modules,
-    };
-    restore_type_spellings(&mut summary);
-    Ok(summary)
-}
-
-/// **Fill the facts' transition strings from the table the encoder wrote once.** A fact with a stored handle did not
-/// carry its spelling in the record; the table entry did. This keeps the in-memory shape the rest of the crate reads
-/// while the cache format stops duplicating the same string per declaration.
-fn restore_type_spellings(summary: &mut FileSummary) {
-    for fact in &mut summary.declarations {
-        if fact.type_of.is_none()
-            && let Some(spelling) = summary.types.spelling_for(fact.type_of_id.raw())
-        {
-            fact.type_of = Some(std::sync::Arc::from(spelling));
-        }
-        if fact.returns.is_none()
-            && let Some(spelling) = summary.types.spelling_for(fact.returns_id.raw())
-        {
-            fact.returns = Some(std::sync::Arc::from(spelling));
-        }
-    }
+    })
 }
 
 /// Why a byte stream is not a summary.
@@ -1469,11 +1457,11 @@ mod tests {
                     kind: DeclKind::Type,
                     modifiers: DeclModifiers::default(),
                     // A class declares no type in `type_of`'s sense, so the `None` branch is covered here.
-                    type_of: None,
                     type_of_id: TypeId::NONE,
+                    synthetic_type_of: None,
                     // A class returns nothing either, so `None` — and the second fact below covers the other value.
-                    returns: None,
                     returns_id: TypeId::NONE,
+                    synthetic_returns: None,
                     parameters: crate::index::params::ParamsId::NONE,
                     // A member of a class, with the level its class body gave it — the one field a completion
                     // filters on, so the round trip has to carry a *some* as well as the `None`s below.
@@ -1533,10 +1521,11 @@ mod tests {
                     modifiers: DeclModifiers::default(),
                     // A function declares no `type_of` — the name has no type — and its `returns` is what a *call*
                     // has. Both halves of that distinction are in this fixture on purpose.
-                    type_of: None,
                     type_of_id: TypeId::NONE,
-                    returns: Some("ns::Container<int>".into()),
-                    returns_id: TypeId::NONE,
+                    synthetic_type_of: None,
+                    // The table's second node, so a fact's handle is part of what the round trip carries.
+                    returns_id: TypeId::from_raw(1),
+                    synthetic_returns: None,
                     parameters: crate::index::params::ParamsId::NONE,
                     // No access level — a free function is not a member — and not exported: the `false` side of
                     // both fields, which the class above covers the other way round.
@@ -1565,10 +1554,10 @@ mod tests {
                     scope: None,
                     kind: DeclKind::Other,
                     modifiers: DeclModifiers::default(),
-                    type_of: None,
                     type_of_id: TypeId::NONE,
-                    returns: None,
+                    synthetic_type_of: None,
                     returns_id: TypeId::NONE,
+                    synthetic_returns: None,
                     parameters: crate::index::params::ParamsId::NONE,
                     access: None,
                     exported: false,
@@ -1824,26 +1813,13 @@ mod tests {
 /// **One writer, two records, on purpose.** A cooked reading's declarations are the same `DeclFact`s a summary
 /// holds; a second copy of these eighty lines would be a second place to add the next field to, and the failure it
 /// would produce is silent — a field written by one record and not the other, decoding as whatever follows it.
-fn put_declaration(out: &mut Vec<u8>, fact: &DeclFact, skip_stored_spellings: bool) {
+fn put_declaration(out: &mut Vec<u8>, fact: &DeclFact) {
     put_str(out, &fact.name);
     put_opt_str(out, fact.scope.as_deref());
     put_u8(out, decl_kind_code(fact.kind));
-    // **The type table already carries the spelling.** When the fact has a stored handle and this record includes
-    // the table, writing the string again is a duplicate the reader can reconstruct; a fact without a handle (a
-    // parser-built summary) still writes its spelling.
-    let type_of = if skip_stored_spellings && !fact.type_of_id.is_none() {
-        None
-    } else {
-        fact.type_of.as_deref()
-    };
-    put_opt_str(out, type_of);
+    // **One handle per type, and no spelling** — the record's type table carries every spelling, and a fact that
+    // was synthesized has no handle to write (`NONE`) because it carries its computed type in memory only.
     put_u32(out, fact.type_of_id.raw());
-    let returns = if skip_stored_spellings && !fact.returns_id.is_none() {
-        None
-    } else {
-        fact.returns.as_deref()
-    };
-    put_opt_str(out, returns);
     put_u32(out, fact.returns_id.raw());
     put_u32(out, fact.parameters.raw());
     // **The spelling `returns` refused** — see [`DeclFact::returns_in_the_class`]. Written beside it because the two
@@ -1930,9 +1906,7 @@ fn get_declaration(reader: &mut Reader<'_>) -> Result<DeclFact, DecodeError> {
     let name = SmolStr::from(reader.string()?);
     let scope = reader.optional_string()?.map(SmolStr::from);
     let kind = decl_kind_from(reader.u8()?)?;
-    let type_of = reader.optional_string()?.map(std::sync::Arc::from);
     let type_of_id = TypeId::from_raw(reader.u32()?);
-    let returns = reader.optional_string()?;
     let returns_id = TypeId::from_raw(reader.u32()?);
     let parameters_id = crate::index::params::ParamsId::from_raw(reader.u32()?);
     let returns_in_the_class = reader.optional_string()?;
@@ -1980,10 +1954,10 @@ fn get_declaration(reader: &mut Reader<'_>) -> Result<DeclFact, DecodeError> {
         kind,
         modifiers,
         frees,
-        type_of,
         type_of_id,
-        returns: returns.map(std::sync::Arc::from),
+        synthetic_type_of: None,
         returns_id,
+        synthetic_returns: None,
         parameters: parameters_id,
         split_by_a_directive,
         range,
@@ -2066,7 +2040,16 @@ const COOKED_MAGIC: &[u8; 8] = b"CPPLSCKR";
 ///
 /// 5: the **exact subset** of those spans. A file can have nine branches decided by definitions and one decided by an
 /// assumption; the count alone can only suppress all ten, while the subset is what a client may paint.
-const COOKED_VERSION: u32 = 5;
+///
+/// 6: the reading carries its **local type table**, because a declaration fact's type is now a handle with no
+/// spelling beside it (see [`CODEC_VERSION`] 44). A record written before this has strings where this decoder reads
+/// the table, so it is refused rather than misread.
+///
+/// 7: a reading's handles are **store handles** once it has been filed, and the table is rewritten with them (see
+/// [`crate::ProjectIndex::insert_cooked`]). A record from the first version of this layout could hold a filed
+/// reading's handles beside its pre-filing table — two ID spaces in one record — so it is refused rather than resolved
+/// through the wrong nodes. The layout is unchanged; only records this decoder cannot trust are made unreachable.
+const COOKED_VERSION: u32 = 7;
 
 /// **The record has its rendering with it** — see [`COOKED_VERSION`].
 const COOKED_HAS_A_RENDERING: u8 = 1;
@@ -2123,7 +2106,7 @@ pub fn encode_the_cooked_record(
 fn put_cooked_body(out: &mut Vec<u8>, reading: &CookedFile) {
     put_u32(out, reading.declarations.len() as u32);
     for fact in &reading.declarations {
-        put_declaration(out, fact, false);
+        put_declaration(out, fact);
     }
     put_u32(out, reading.macros.len() as u32);
     for fact in &reading.macros {
@@ -2135,6 +2118,10 @@ fn put_cooked_body(out: &mut Vec<u8>, reading: &CookedFile) {
         put_str(out, &diagnostic.message);
     }
     put_u32(out, reading.unplaced as u32);
+    // **The reading's local type table**, for the same reason a summary writes one: the facts hold handles, and
+    // `ProjectIndex::insert_cooked` imports this table into the index's one store. A reading with no types writes an
+    // empty table, which is what a decoded reading from a caller that built one by hand has too.
+    put_type_table(out, &reading.types);
 }
 
 /// **One token of a rendering, with where it came from.** The origin is the half a `view` needs for navigation:
@@ -2217,8 +2204,11 @@ pub fn decode_the_cooked_record(
         });
     }
     let unplaced = reader.u32()? as usize;
+    // The reading's local type table, written by [`put_cooked_body`] before the optional rendering.
+    let types = get_type_table(&mut reader)?;
     let reading = CookedFile {
         declarations,
+        types,
         macros,
         diagnostics,
         unplaced,
@@ -2313,16 +2303,32 @@ fn get_origin(reader: &mut Reader<'_>) -> Result<preprocess::expand::Origin, Dec
 #[test]
 fn a_cooked_reading_round_trips() {
     let reading = CookedFile {
+        // **The reading's own type table** — the same contract a summary has: a fact holds a handle, and the table
+        // that gives it meaning travels with the record so `ProjectIndex::insert_cooked` can import it once.
+        types: TypeTable {
+            entries: vec![
+                EncodedType {
+                    id: 0,
+                    spelling: Some("int".to_string()),
+                    kind: EncodedTypeKind::Builtin("int".to_string()),
+                },
+                EncodedType {
+                    id: 1,
+                    spelling: Some("void".to_string()),
+                    kind: EncodedTypeKind::Builtin("void".to_string()),
+                },
+            ],
+        },
         declarations: vec![
             DeclFact {
                 enumerator: false,
                 name: "Widget".into(),
                 scope: Some("std".into()),
                 kind: DeclKind::Type,
-                type_of: None,
                 type_of_id: TypeId::NONE,
-                returns: None,
+                synthetic_type_of: None,
                 returns_id: TypeId::NONE,
+                synthetic_returns: None,
                 parameters: crate::index::params::ParamsId::NONE,
                 range: SourceRange::new(10, 20),
                 name_range: SourceRange::new(16, 6),
@@ -2358,10 +2364,10 @@ fn a_cooked_reading_round_trips() {
                 name: "f".into(),
                 scope: None,
                 kind: DeclKind::Function,
-                type_of: Some("int".into()),
-                type_of_id: TypeId::NONE,
-                returns: Some("void".into()),
-                returns_id: TypeId::NONE,
+                type_of_id: TypeId::from_raw(0),
+                synthetic_type_of: None,
+                returns_id: TypeId::from_raw(1),
+                synthetic_returns: None,
                 parameters: crate::index::params::ParamsId::NONE,
                 range: SourceRange::new(40, 30),
                 name_range: SourceRange::new(44, 1),
@@ -2439,6 +2445,20 @@ fn a_cooked_reading_round_trips() {
     assert_eq!(back.diagnostics.len(), 1);
     assert_eq!(back.diagnostics[0].message, "expected `;`");
     assert_eq!(back.unplaced, 2);
+    // **The handles and the table travel together.** A decoded fact's ID is the reading's own, and the table that
+    // gives it meaning came back too — that is what `ProjectIndex::insert_cooked` imports.
+    assert_eq!(back.types, reading.types);
+    assert_eq!(
+        back.declarations[1].type_of_id(),
+        Some(TypeId::from_raw(0)),
+        "the decoded fact kept its handle"
+    );
+    assert_eq!(
+        back.types
+            .spelling_for(back.declarations[1].returns_id().unwrap().raw()),
+        Some("void"),
+        "and the table still spells the node it points at"
+    );
 
     // **The format's own guards**, which is what the magic and the version are for: a record from another
     // producer, or from a different layout, must be refused rather than decoded into facts nobody wrote.

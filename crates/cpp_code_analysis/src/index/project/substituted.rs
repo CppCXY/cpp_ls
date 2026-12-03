@@ -123,7 +123,7 @@ pub(crate) fn the_alias_behind(
 
     let target = index.type_spelling_of(found)?;
     let arguments = sema::builtins::split_arguments(inside);
-    let substituted = sema::types::substituted_spelling(target, found.parameters(), &arguments);
+    let substituted = sema::types::substituted_spelling(&target, found.parameters(), &arguments);
 
     // `typename enable_if<_Test, _Ty>::type` — the last `::` separates the class from the member it names.
     let substituted = substituted
@@ -210,10 +210,10 @@ fn substituted_members_with(
                 .files_declaring(class, from)
                 .into_iter()
                 .find(|declared| {
-                    declared.fact.kind == DeclKind::Type
-                        && index.type_spelling_of(declared.fact).is_some()
+                    declared.fact.kind == DeclKind::Type && declared.fact.has_type_of()
                 })
-                .and_then(|declared| index.type_spelling_of(declared.fact).map(str::to_string))?;
+                .and_then(|declared| index.computed_type_of(declared.fact))
+                .map(|computed| computed.to_string())?;
             split_template_arguments(&target)
         }) else {
             return Known::Yes(list);
@@ -248,7 +248,7 @@ fn substituted_members_with(
     // `_Tp → int` alone leaves the word `value_type`, which nothing in this layer can compare: measured on
     // `std::vector<int> anotherVec; anotherVec.push_back("123131");`, the target stayed `const value_type&`,
     // `convertible_to(const char[7], const value_type&)` answered `Unknown`, and a check that cannot compare says
-    // nothing — the report. An alias's target is in its own fact (`DeclFact::type_of` is the target for an alias,
+    // nothing — the report. An alias's target is in its own fact (`DeclFact::type_of_id` is the target for an alias,
     // see `declared_alias_target`), and the aliases of *this* class are already in the list being substituted,
     // which is why no second lookup is needed.
     //
@@ -306,13 +306,43 @@ fn substituted_members_with(
         return Known::Yes(list);
     }
 
-    let bindings: Vec<(SmolStr, ComputedType)> = prepared_type.map_or_else(Vec::new, |class| {
-        names
+    // `bindings` is the structured half (`_Tp` -> `int` as a `ComputedType`), which the computation layer applies
+    // without a spelling. It is built from the same pairing the stage records: the class's parameter names with the
+    // use's written arguments, and the declaration's defaults for the slots the use left out. Each argument is a
+    // *use-site spelling*, so it is parsed once here — the construction edge — and never on a query.
+    let bindings: Vec<(SmolStr, ComputedType)> = match prepared_type {
+        Some(class) => names
             .iter()
             .zip(class.arguments().iter())
             .map(|(name, argument)| (name.clone(), argument.clone()))
-            .collect()
-    });
+            .collect(),
+        None => {
+            let mut bindings = Vec::with_capacity(names.len());
+            for (at, name) in names.iter().enumerate() {
+                let written = arguments
+                    .get(at)
+                    .map(|argument| argument.trim())
+                    .filter(|argument| !argument.is_empty())
+                    .map(str::to_string)
+                    .or_else(|| {
+                        defaults
+                            .get(at)
+                            .map(|default| default.trim())
+                            .filter(|default| !default.is_empty() && *default != name.as_str())
+                            .map(|default| {
+                                sema::types::substituted_spelling(default, &names, &arguments)
+                            })
+                    });
+                let Some(written) = written else {
+                    continue;
+                };
+                let parsed = parse_type_spelling(&written);
+                let parsed = sema::types::with_template_parameters(parsed, &names);
+                bindings.push((name.clone(), ComputedType::from(&parsed)));
+            }
+            bindings
+        }
+    };
     let substitution = MemberSubstitution {
         bindings,
         stages: vec![stage],
@@ -604,7 +634,7 @@ pub(crate) fn an_element_type_through_the_members(
         let Some(written) = index.type_spelling_of(fact) else {
             continue;
         };
-        let substituted = sema::types::substituted_spelling(written, parameters, arguments);
+        let substituted = sema::types::substituted_spelling(&written, parameters, arguments);
         let target = base_type_name(&substituted).to_string();
 
         if !target.is_empty()
@@ -626,7 +656,7 @@ pub(crate) fn an_element_type_through_the_members(
         let Some(target) = index.type_spelling_of(fact) else {
             continue;
         };
-        if base_type_name(target) == base_type_name(class) {
+        if base_type_name(&target) == base_type_name(class) {
             continue;
         }
         // **The target is written inside the class's own namespace and carries the class's arguments**: `_Mybase` is

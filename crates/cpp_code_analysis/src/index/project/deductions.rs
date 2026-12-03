@@ -600,42 +600,35 @@ fn the_alternatives_a_visit_hands(
     else {
         return None;
     };
-    let written = type_of.to_string();
     // **An alias is followed**, because `Shape` is what the use wrote and `std::variant<…>` is what it means. The
-    // target comes from the declaration's own `type_of`, **arguments included** — `resolve_aliases` answers the class
-    // name alone, which is right for a member lookup and loses exactly what this rule needs.
-    let mut resolved = written;
+    // target comes from the declaration's own `ComputedType`, **arguments included** — `resolve_aliases` answers the
+    // class name alone, which is right for a member lookup and loses exactly what this rule needs. Nothing is parsed
+    // on the way: the use's type is converted once, and each alias's target is materialized.
+    let mut resolved = crate::index::types::ComputedType::from(&type_of);
     for _ in 0..4 {
-        let parsed = parse_type_spelling(&resolved);
-        let Some(name) = parsed.class_name() else {
+        let Some(name) = resolved.class_name().map(str::to_string) else {
             break;
         };
         if name == "std::variant" || name == "variant" {
             break;
         }
         let target = index
-            .files_declaring(name, path)
+            .files_declaring(&name, path)
             .into_iter()
             .find(|declared| {
-                declared.fact.kind == DeclKind::Type
-                    && index.type_spelling_of(declared.fact).is_some()
+                declared.fact.kind == DeclKind::Type && declared.fact.has_type_of()
             })
-            .and_then(|declared| index.type_spelling_of(declared.fact).map(str::to_string));
+            .and_then(|declared| index.computed_type_of(declared.fact));
         match target {
             Some(target) if target != resolved => resolved = target,
             _ => break,
         }
     }
-    let parsed = parse_type_spelling(&resolved);
-    let class = parsed.class_name()?;
+    let class = resolved.class_name()?;
     if !(class == "std::variant" || class == "variant") {
         return None;
     }
-    let alternatives: Vec<String> = parsed
-        .arguments()
-        .iter()
-        .map(|one| one.to_string())
-        .collect();
+    let alternatives: Vec<String> = resolved.arguments().iter().map(ToString::to_string).collect();
     (!alternatives.is_empty()).then_some(alternatives)
 }
 
@@ -1367,21 +1360,18 @@ pub(crate) fn is_a_placeholder(written: &str) -> bool {
     )
 }
 
-pub(crate) fn what_a_call_has_in(fact: &DeclFact) -> Option<Type> {
+pub(crate) fn what_a_call_has_in(index: &ProjectIndex, fact: &DeclFact) -> Option<Type> {
     match fact.kind {
         // `Widget()` is a temporary of `Widget`, so a call of a class has the class. `DeclKind::Type` is exactly
         // "this declaration declares a class-like type", which is the case a call whose callee is a *type* lands in.
         DeclKind::Type => Some(Type::named(fact.qualified_name())),
-        // **A placeholder is not a return type.** `auto copy_of() const { return value_; }` records `auto` as the spelling
-        // the file wrote, and parsing it answers a type *called* `auto` — which reads like an answer and is not one. `None`
-        // here is what lets the caller deduce from the body, which is the same thing the same-file arm already does; the
-        // body is read from the declaring file at the fact's offset **translated into that file's rendering**, which is
-        // where this path used to land on a neighbouring declaration instead.
-        _ => fact
-            .returns
-            .as_deref()
-            .filter(|written| !is_a_placeholder(written))
-            .map(parse_type_spelling),
+        // **A placeholder is not a return type.** `auto copy_of() const { return value_; }` records `auto`, and
+        // converting it answers a type *called* `auto` — which reads like an answer and is not one. `None` here is what
+        // lets the caller deduce from the body, which is the same thing the same-file arm already does.
+        _ => index
+            .computed_returns_of(fact)
+            .filter(|returns| !returns.is_a_placeholder())
+            .map(|returns| returns.to_sema_type()),
     }
 }
 

@@ -47,7 +47,14 @@ use crate::summary::{RenderedUnit, UnitMessage, UnitSpan};
 const MAGIC: [u8; 4] = *b"UNIT";
 
 /// Bumped when the layout changes; an older record is then unreachable rather than misread.
-pub const UNIT_CODEC_VERSION: u32 = 4;
+///
+/// 5: each file's facts are encoded through the summary codec's declaration record, which no longer carries a type
+/// spelling — the reading's local type table is written in the summary-shaped body instead.
+///
+/// 6: the per-file records a program read writes come from [`crate::ProjectIndex::insert_cooked`]'s rewritten table.
+/// A unit record from the first version of this layout could pair filed handles with a pre-filing table, so it is
+/// refused rather than resolved through the wrong nodes.
+pub const UNIT_CODEC_VERSION: u32 = 6;
 
 #[derive(Debug)]
 pub enum DecodeError {
@@ -450,12 +457,12 @@ pub fn decode_indexed_unit(bytes: &[u8]) -> Result<IndexedUnit, DecodeError> {
             path,
             CookedFile {
                 declarations: summary.declarations,
+                types: summary.types,
                 macros: summary.macros,
                 diagnostics,
                 unplaced,
             },
-        ));
-    }
+        ));    }
 
     let unplaced = reader.u32()? as usize;
     let tokens = reader.u32()? as usize;
@@ -488,7 +495,7 @@ fn as_a_summary(path: &Path, cooked: &CookedFile) -> FileSummary {
         path: path.to_path_buf(),
         key: SummaryKey::new(0, 0),
         declarations: cooked.declarations.clone(),
-        types: crate::index::types::TypeTable::default(),
+        types: cooked.types.clone(),
         parameters: crate::index::params::ParamsStore::default(),
         macros: cooked.macros.clone(),
         includes: Vec::new(),
@@ -513,6 +520,7 @@ mod index_tests {
                 PathBuf::from("/p/a.h"),
                 CookedFile {
                     declarations: Vec::new(),
+                    types: crate::index::types::TypeTable::default(),
                     macros: Vec::new(),
                     diagnostics: vec![CookedDiagnostic {
                         range: SourceRange::new(3, 4),

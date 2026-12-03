@@ -99,6 +99,32 @@ pub struct BuiltFacts {
     pub types: crate::index::types::TypeStore,
 }
 
+/// **A freshly built fact set for a caller that keeps no store**: each type handle is materialized and kept as the
+/// fact's computed value, and the handle is cleared.
+///
+/// [`build_facts`] returns a **local** `TypeStore`; a caller that files the facts in a summary hands the table to the
+/// index, but a caller that only reads the facts (a hover completed from a buffer's view, an outline) has nowhere to
+/// keep it. Leaving the local handles on those facts would let a query resolve an index into a store that was
+/// dropped — another store's `TypeId(3)` — so they are bound here, once, into the computation layer.
+pub fn facts_with_their_types(built: BuiltFacts) -> Vec<DeclFact> {
+    let BuiltFacts {
+        mut facts, types, ..
+    } = built;
+    for fact in &mut facts {
+        fact.synthetic_type_of = fact
+            .type_of_id()
+            .and_then(|id| types.materialize(id))
+            .map(std::sync::Arc::new);
+        fact.synthetic_returns = fact
+            .returns_id()
+            .and_then(|id| types.materialize(id))
+            .map(std::sync::Arc::new);
+        fact.type_of_id = TypeId::NONE;
+        fact.returns_id = TypeId::NONE;
+    }
+    facts
+}
+
 pub fn build_facts(
     scopes: &ScopeTree,
     preprocessing: &FilePreprocessing,
@@ -111,20 +137,12 @@ pub fn build_facts(
     keep_locals: bool,
 ) -> BuiltFacts {
     let file = DeclarationFacts::new(scopes, preprocessing, root, errors, keep_locals);
-    let (mut facts, guards) = file.build();
+    let (mut facts, guards, mut types) = file.build();
     let mut parameters = crate::index::params::ParamsStore::new();
-    let mut types = crate::index::types::TypeStore::new();
     for fact in &mut facts {
-        if let Some(type_of) = fact.type_of.as_deref()
-            && !type_of.trim().is_empty()
-        {
-            fact.type_of_id = types.intern_spelling(type_of);
-        }
-        if let Some(returns) = fact.returns.as_deref()
-            && !returns.trim().is_empty()
-        {
-            fact.returns_id = types.intern_spelling(returns);
-        }
+        // The declaration's template parameters, so a parameter written `T&&` is stored as a parameter rather than a
+        // class called `T` — see [`TypeStore::intern_a_declared_type`].
+        let template_parameters = fact.parameters().to_vec();
         let Some(detail) = fact.detail.as_mut() else {
             continue;
         };
@@ -132,7 +150,8 @@ pub fn build_facts(
             if let Some(node) = parameter.declaration.to_node_from_root(root)
                 && let Some(cpp) = CppParam::cast(node)
             {
-                parameter.type_of = types.intern_spelling(&cpp.get_type_text());
+                parameter.type_of =
+                    types.intern_a_declared_type(&cpp.get_type_text(), &template_parameters);
             }
         }
         if !detail.parameter_facts.is_empty() {
@@ -171,7 +190,7 @@ pub fn build_facts(
 /// that the two cannot come to disagree about what `static const Widget` declares.
 ///
 /// `None` for a declaration that declares no type: a class, a namespace, a function, an alias. See
-/// [`DeclFact::type_of`].
+/// [`DeclFact::type_of_id`].
 pub fn declared_type_of(root: &CppSyntaxNode, binding: &Binding) -> Option<String> {
     declared_type_of_with(&DeclarationShapes::of(root), binding)
 }
@@ -1401,7 +1420,7 @@ fn declared_namespace_alias_target_with(root: &CppSyntaxNode, binding: &Binding)
 /// whose answer goes into the *same* field as the first: a fact's `type_of` is "the type this declaration is
 /// about", which for a variable is the type it has and for an alias is the type it **points at**. An alias
 /// declares no members of its own, so a consumer that reads a name written as `std::string` has to be able to get
-/// from it to `std::basic_string`, and this is where that spelling comes from. See [`DeclFact::type_of`] for the
+/// from it to `std::basic_string`, and this is where that spelling comes from. See [`DeclFact::type_of_id`] for the
 /// rule that tells the two apart.
 ///
 /// # The two spellings a C++ alias comes in
@@ -3935,6 +3954,10 @@ fn fact_for(
     // scope in the file per declaration.
     in_namespace: Option<String>,
     declarations: &Declarations<'_>,
+    // **The summary's local type table.** A fact stores a handle, so the two spellings this declaration states are
+    // interned **once**, here, at the construction edge — never on a query. `ProjectIndex::insert_at` imports this
+    // table into the one global store and rewrites the handles; a query then materializes without parsing anything.
+    types: &mut crate::index::types::TypeStore,
     // than the macro table, because the answer is the same for every declaration in the file and asking per
 ) -> Option<DeclFact> {
     // A binding whose name has no identifier is a destructor, an operator, or a conversion function. Its
@@ -4126,6 +4149,25 @@ fn fact_for(
     // scope it reports untrustworthy. A file whose macros are all inside conditions, or inside bodies, invokes none
     // at file level and keeps the file scope it earned.
 
+    // **The type handles, interned at the construction edge.** The two spellings above are the only place this fact
+    // ever sees the text of a type; storing a handle here is what lets every later query materialize a
+    // `ComputedType` without parsing. An empty spelling means "no type to name", which is the handle `NONE` — the
+    // same answer as a declaration that declares no type.
+    let type_of_id = type_of.as_deref().map_or(TypeId::NONE, |spelling| {
+        if spelling.trim().is_empty() {
+            TypeId::NONE
+        } else {
+            types.intern_a_declared_type(spelling, &parameters)
+        }
+    });
+    let returns_id = returns.as_deref().map_or(TypeId::NONE, |spelling| {
+        if spelling.trim().is_empty() {
+            TypeId::NONE
+        } else {
+            types.intern_a_declared_type(spelling, &parameters)
+        }
+    });
+
     Some(DeclFact {
         kind: DeclKind::from_binding_kind(binding.kind),
         // **Read off the binding, which is the only layer that knows it** — `DeclKind` folds an enumerator into a
@@ -4148,10 +4190,10 @@ fn fact_for(
         // answer a *shape* cannot give, because `void f() { int x; }` and `void f() { }` differ by a declaration
         // that is not in a scope at all. See [`ScopeTree::declares_a_local`].
         local,
-        type_of: type_of.map(std::sync::Arc::from),
-        type_of_id: TypeId::NONE,
-        returns: returns.map(std::sync::Arc::from),
-        returns_id: TypeId::NONE,
+        type_of_id,
+        synthetic_type_of: None,
+        returns_id,
+        synthetic_returns: None,
         parameters: crate::index::params::ParamsId::NONE,
         split_by_a_directive,
         detail: summary::DeclDetail::in_a_box(summary::DeclDetail {
@@ -4784,6 +4826,10 @@ struct DeclarationFacts<'a> {
     guards: SummaryGuards,
     /// Every fact, in the order the scopes hold them — sorted by offset once, before the guard sweep.
     facts: Vec<DeclFact>,
+    /// **The summary's local type table**, filled by [`fact_for`] as each fact's spellings are interned. Returned
+    /// with the facts so that [`crate::FileIndexer::index_tree`] can put it in the summary and the index can import
+    /// it once, at insertion.
+    types: crate::index::types::TypeStore,
     // **Are the declarations inside function bodies wanted?** See `build_facts`: a per-file reading needs them,
     // a program's reading does not, and nearly half of the standard library's facts are locals.
     keep_locals: bool,
@@ -4806,11 +4852,12 @@ impl<'a> DeclarationFacts<'a> {
             declarations: Declarations::of(root, errors),
             guards: SummaryGuards::default(),
             facts: Vec::new(),
+            types: crate::index::types::TypeStore::new(),
         }
     }
 
-    fn build(self) -> (Vec<DeclFact>, SummaryGuards) {
-        // Destructured so that the walk below holds the inputs and the two outputs as separate bindings: the loop
+    fn build(self) -> (Vec<DeclFact>, SummaryGuards, crate::index::types::TypeStore) {
+        // Destructured so that the walk below holds the inputs and the outputs as separate bindings: the loop
         // pushes into `facts` while reading `shapes` and `declarations`, which a `&mut self` method could not do.
         let DeclarationFacts {
             keep_locals,
@@ -4821,6 +4868,7 @@ impl<'a> DeclarationFacts<'a> {
             declarations,
             mut guards,
             mut facts,
+            mut types,
         } = self;
 
         // per declaration copies the whole file each time.
@@ -4899,6 +4947,7 @@ impl<'a> DeclarationFacts<'a> {
                     local,
                     in_namespace.clone(),
                     &declarations,
+                    &mut types,
                 ) {
                     facts.push(fact);
                 }
@@ -4967,6 +5016,7 @@ impl<'a> DeclarationFacts<'a> {
                 false,
                 None,
                 &declarations,
+                &mut types,
             ) {
                 // **The walker answered `None` for a definition's list**, because the shape it reads the declarator
                 // from has no name (a qualified definition's name is in the specifier sequence). The pass read the
@@ -5017,7 +5067,7 @@ impl<'a> DeclarationFacts<'a> {
         // **What the four halves of `build_facts` cost**, in the order they run: the one line that says whether the
         // next optimisation belongs in the scope walk, in `fact_for`, or in the sweeps.
 
-        (facts, guards)
+        (facts, guards, types)
     }
 }
 
@@ -5810,7 +5860,7 @@ pub fn scope_of<'a>(scopes: &'a ScopeTree, fact: &DeclFact) -> Option<(ScopeId, 
 ///
 /// A parameter and a class of the same spelling are indistinguishable **in the type's text**, and
 /// [`crate::sema::types::Type::depends_on_a_parameter`] answers only for a type that was *told* which names are
-/// parameters. Nothing tells it for a member of a class template: [`DeclFact::type_of`] is the `Display`
+/// parameters. Nothing tells it for a member of a class template: [`DeclFact::type_of_id`] is the `Display`
 /// rendering of a `Type` — `_Alloc` and `_Alloc::value_type` render exactly as a class of that name would — so
 /// the question "is this type one only instantiation can finish" **cannot be asked of the summary at all**.
 ///
@@ -5899,7 +5949,6 @@ pub fn split_by_a_directive_with(shapes: &DeclarationShapes, binding: &Binding) 
 
 #[cfg(test)]
 mod tests {
-    use super::tests;
     use super::{build_facts, by_name, template_parameters_for};
     use crate::NoMacroBodies;
     use crate::preprocess::preprocess;
@@ -5952,7 +6001,7 @@ mod tests {
     /// **A parameter of an enclosing template is visible to everything inside it, and to nothing outside.**
     ///
     /// This is the predicate that keeps "not known yet" apart from "not here", and it has to be asked of the
-    /// **scope tree** rather than of the type: [`DeclFact::type_of`] is the `Display` rendering of a `Type`, so
+    /// **scope tree** rather than of the type: [`DeclFact::type_of_id`] is the `Display` rendering of a `Type`, so
     /// `_Alloc` and a class named `_Alloc` are the same text, and `_Alloc::value_type` is a name no lookup can
     /// ever answer.
     ///
@@ -6235,15 +6284,14 @@ mod tests {
                       typedef basic_string<char> B;\n\
                       typedef void (*F)(int);\n\
                       typedef int int32_t;\n";
-        let (facts, _) = facts(source);
+        let (facts, _, types) = facts_and_types(source);
 
         let type_of = |name: &str| {
-            facts
+            let fact = facts
                 .iter()
                 .find(|fact| fact.name == name)
-                .unwrap_or_else(|| panic!("{name} must be a fact"))
-                .type_of
-                .clone()
+                .unwrap_or_else(|| panic!("{name} must be a fact"));
+            type_spelling_of(&types, fact)
         };
 
         assert_eq!(type_of("A").as_deref(), Some("basic_string<char>"));
@@ -6321,7 +6369,7 @@ mod tests {
             .find(|fact| fact.name == "Widget")
             .expect("the class is a fact");
 
-        assert_eq!(widget.type_of, None);
+        assert!(!widget.has_type_of());
         assert_eq!(widget.kind, DeclKind::Type);
     }
 
@@ -6388,6 +6436,18 @@ int Box<int>::Inner::deep = 0;
     }
 
     fn facts(source: &str) -> (Vec<DeclFact>, summary::SummaryGuards) {
+        let (facts, guards, _) = facts_and_types(source);
+        (facts, guards)
+    }
+
+    /// The same facts, with the local type table their handles index — what a test that prints a fact's type needs.
+    fn facts_and_types(
+        source: &str,
+    ) -> (
+        Vec<DeclFact>,
+        summary::SummaryGuards,
+        crate::index::types::TypeStore,
+    ) {
         let tree = CppParser::parse(source, ParserConfig::default());
         assert_eq!(tree.get_errors(), [], "the input must parse cleanly");
 
@@ -6399,7 +6459,36 @@ int Box<int>::Inner::deep = 0;
             &[],
             true,
         );
-        (built.facts, built.guards)
+        (built.facts, built.guards, built.types)
+    }
+
+    /// **A fact's written type or return spelling**, from the local table — the display edge a consumer uses.
+    fn type_spelling_of(
+        types: &crate::index::types::TypeStore,
+        fact: &DeclFact,
+    ) -> Option<String> {
+        spelled_at_the_edge(types, fact.type_of_id())
+    }
+
+    fn returns_spelling_of(
+        types: &crate::index::types::TypeStore,
+        fact: &DeclFact,
+    ) -> Option<String> {
+        spelled_at_the_edge(types, fact.returns_id())
+    }
+
+    fn spelled_at_the_edge(
+        types: &crate::index::types::TypeStore,
+        id: Option<crate::index::types::TypeId>,
+    ) -> Option<String> {
+        let id = id?;
+        Some(
+            types
+                .spelling(id)
+                .map(str::to_string)
+                .or_else(|| types.materialize(id).map(|computed| computed.to_string()))
+                .unwrap_or_default(),
+        )
     }
 
     /// **The memory report's detail numbers are computed from the box, not from the struct's width.** A function's
@@ -6879,7 +6968,7 @@ void f(int value);
     fn a_function_records_what_it_returns_and_nothing_else_does() {
         // The other half of `type_of`, and the two are deliberately exclusive: `make` is not a `Widget` — a member
         // access on the *name* has nothing to look in — while a call of it has one.
-        let (facts, _) = facts(
+        let (facts, _, types) = facts_and_types(
             "Widget make();\n\
              Widget w;\n\
              struct C { Widget member(); };\n\
@@ -6899,21 +6988,27 @@ void f(int value);
                 .find(|fact| fact.name == name)
                 .unwrap_or_else(|| panic!("`{name}` is declared in the fixture"))
         };
+        let type_of = |name: &str| type_spelling_of(&types, of(name));
+        let returns_of = |name: &str| returns_spelling_of(&types, of(name));
 
         // **A function returning a function pointer** — `int (*maker(int a))(int b);` returns `int (*)(int)`, and the
         // declarator's own spelling says so (see `a_parenthesised_return_type`). Measured before: `returns int`.
-        let (returning, _) = {
+        let (returning, _, returning_types) = {
             let source = "int (*maker(int a))(int b);\nvoid (*signal(int, void (*)(int)))(int);\n";
-            tests::facts(source)
+            facts_and_types(source)
         };
         for (name, expected) in [("maker", "int (*)(int b)"), ("signal", "void (*)(int)")] {
             let fact = returning
                 .iter()
                 .find(|fact| fact.name == name)
                 .unwrap_or_else(|| panic!("`{name}` is declared in the fixture"));
-            assert_eq!(fact.returns.as_deref(), Some(expected), "`{name}` returns");
+            assert_eq!(
+                returns_spelling_of(&returning_types, fact).as_deref(),
+                Some(expected),
+                "`{name}` returns"
+            );
         }
-        assert_eq!(of("make").returns.as_deref(), Some("Widget"));
+        assert_eq!(returns_of("make").as_deref(), Some("Widget"));
         // **A parenthesized name keeps the return type's operators.** Lua's C API writes
         // `LUALIB_API const char *(luaL_tolstring) (lua_State *L, …)`; the text before the name is `*(`, which the
         // operator filter refused, so the fact said `const char` — and every call was then reported as returning a
@@ -6921,33 +7016,33 @@ void f(int value);
         // `int (*through_pointer)(int)` has the same two characters and is the *other* shape: there the `*` is the
         // declarator's, so only a `(` **after** the operators is a parenthesized name.
         assert_eq!(
-            of("paren_name").returns.as_deref(),
+            returns_of("paren_name").as_deref(),
             Some("const char *"),
             "a parenthesized declarator name is not a function pointer"
         );
         assert_eq!(
-            of("through_pointer").type_of.as_deref(),
+            type_of("through_pointer").as_deref(),
             Some("int (*)(int)"),
             "…and a pointer to function keeps its own shape"
         );
         assert_eq!(
-            of("make").type_of,
+            type_of("make"),
             None,
             "a function has no type of its own"
         );
         assert_eq!(
-            of("w").type_of.as_deref(),
+            type_of("w").as_deref(),
             Some("Widget"),
             "…and a variable returns nothing"
         );
-        assert_eq!(of("w").returns, None);
+        assert_eq!(returns_of("w"), None);
         assert_eq!(
-            of("decorated").returns.as_deref(),
+            returns_of("decorated").as_deref(),
             Some("Widget"),
             "declaration specifiers are stripped, as they are from `type_of`"
         );
         assert_eq!(
-            of("trailing").returns.as_deref(),
+            returns_of("trailing").as_deref(),
             Some("Widget"),
             "a trailing return type wins — it is the one the file stated, and the specifiers say `auto`"
         );
@@ -6957,23 +7052,23 @@ void f(int value);
         // line. Refusing the second is what left the hover without a return type and a caller without an input to
         // substitute into (reported, fig 5).
         assert_eq!(
-            of("deduced").returns.as_deref(),
+            returns_of("deduced").as_deref(),
             Some("Widget"),
             "a construction in a `return` states the type it returns"
         );
         assert_eq!(
-            of("unclearable").returns,
+            returns_of("unclearable"),
             None,
             "a return this layer cannot type is still refused rather than guessed"
         );
-        assert_eq!(of("plain").returns.as_deref(), Some("void"));
+        assert_eq!(returns_of("plain").as_deref(), Some("void"));
         // **A calling convention sits inside the pointer**, so the text before the name is `*__cdecl` and the
         // operator filter used to refuse it — recording `char` for MinGW's own `char *__cdecl strchr(…)`. Every
         // caller then read `strchr` as returning a `char`, and redis's `char *pch = strrchr(path, '/')` was reported
         // as a conversion that does not exist (`docs/c-support.md` §8). The operators now come from the tree, where
         // the convention is a word beside the `*` rather than part of it.
         assert_eq!(
-            of("conventional").returns.as_deref(),
+            returns_of("conventional").as_deref(),
             Some("char *"),
             "a pointer whose calling convention stands before the name is still a pointer"
         );

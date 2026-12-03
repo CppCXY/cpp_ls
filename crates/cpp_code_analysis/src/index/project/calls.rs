@@ -1776,41 +1776,34 @@ pub(crate) fn a_members_answer_as_a_type(
         let Some(name) = class_type.class_name().map(str::to_string) else {
             return returns.to_string();
         };
+        // **The alias's target is the declaration's computed type**, materialized rather than parsed.
         let Some(target) = index
             .files_declaring(&name, path)
             .into_iter()
-            .find(|declared| {
-                declared.fact.kind == DeclKind::Type
-                    && index.type_spelling_of(declared.fact).is_some()
-            })
-            .and_then(|declared| index.type_spelling_of(declared.fact).map(str::to_string))
+            .find(|declared| declared.fact.kind == DeclKind::Type && declared.fact.has_type_of())
+            .and_then(|declared| index.computed_type_of(declared.fact))
         else {
             break;
         };
-        let resolved = parse_type_spelling(&target);
-        let Some(resolved_name) = resolved.class_name() else {
+        let Some(resolved_name) = target.class_name().map(str::to_string) else {
             break;
         };
         // **The target is written unqualified**, and the class it names is looked up by the index's own spelling:
         // `basic_string` in `<string>` is `std::basic_string`, and asking a member question about the bare name found
         // no class at all — the substitution then answered `reference`, the alias's *name*, which is no type either.
-        let qualified = qualified_from_the_index(index, path, resolved_name)
-            .unwrap_or_else(|| resolved_name.to_string());
+        let qualified = qualified_from_the_index(index, path, &resolved_name)
+            .unwrap_or_else(|| resolved_name.clone());
         if qualified == name {
             break;
         }
-        let arguments: Vec<String> = resolved
-            .arguments()
-            .iter()
-            .map(|argument| argument.to_string())
-            .collect();
         // **The qualifier is written on the use, so it is put back on the target** — see the same step in
         // [`operator_returns_of_with_arguments`]: a `const std::string&` resolved to `basic_string<char, …>`
         // unqualified and the member choice then treated the object as non-const.
-        let resolved = parse_type_spelling(&match arguments.is_empty() {
-            true => qualified,
-            false => format!("{qualified}<{}>", arguments.join(", ")),
-        });
+        let resolved = crate::index::types::ComputedType::named(
+            qualified,
+            target.arguments().to_vec(),
+        )
+        .to_sema_type();
         class_type = match class_type.is_const() && !resolved.is_const() {
             true => Type::Qualified {
                 of: Arc::new(resolved),
@@ -1867,7 +1860,7 @@ pub(crate) fn a_members_answer_as_a_type(
         return substituted;
     };
     let target =
-        sema::types::substituted_spelling_with_defaults(target, &parameters, &defaults, &arguments);
+        sema::types::substituted_spelling_with_defaults(&target, &parameters, &defaults, &arguments);
     // **And the target is a *name* too**, so it is followed before it is answered: `pointer` is `_Val*` in the class
     // that declares it, and `_Alloc_traits::reference` is whatever that alias names. Answering the spelling instead
     // is what made `map::find(text)->second` look `second` up in `_Rb_tree_iterator` rather than in its `pair`.
@@ -1959,7 +1952,7 @@ fn a_reference_resolved_through_its_value_type(
     };
     let written = index.type_spelling_of(&fact)?;
     let value_type =
-        sema::types::substituted_spelling_with_defaults(written, parameters, defaults, arguments);
+        sema::types::substituted_spelling_with_defaults(&written, parameters, defaults, arguments);
     if value_type.trim().is_empty() || value_type.contains("::value_type") {
         return None;
     }

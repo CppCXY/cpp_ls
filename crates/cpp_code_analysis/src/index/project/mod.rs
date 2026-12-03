@@ -109,6 +109,14 @@ pub const DEFAULT_COOKED_BUDGET_BYTES: usize = 256 * 1024 * 1024;
 pub struct CookedFile {
     /// The declarations the rendering read as, every range mapped back into the file.
     pub declarations: Vec<DeclFact>,
+    /// **The local type table the declarations' handles index**, imported into the index's one global
+    /// [`crate::index::types::TypeStore`] when the reading is filed — see
+    /// [`crate::ProjectIndex::insert_cooked`].
+    ///
+    /// The same contract a [`crate::FileSummary`]'s table has: a fact holds a local [`TypeId`], and the table travels
+    /// with it so the ID can be rewritten once at insertion. A reading built by hand (a test, a caller with facts and
+    /// no parse) leaves it empty and uses the facts' synthetic computed types instead.
+    pub types: crate::index::types::TypeTable,
     /// **The macros the rendering was read with** — and this is the half that answers a question the file's own
     /// reading cannot.
     ///
@@ -142,6 +150,7 @@ impl CookedFile {
     pub fn declarations(declarations: Vec<DeclFact>) -> Self {
         CookedFile {
             declarations,
+            types: crate::index::types::TypeTable::default(),
             macros: Vec::new(),
             diagnostics: Vec::new(),
             unplaced: 0,
@@ -156,14 +165,15 @@ impl CookedFile {
                 .iter()
                 .map(DeclFact::heap_bytes)
                 .sum::<usize>()
+            + self.types.heap_bytes()
             + self.macros.iter().map(MacroFact::heap_bytes).sum::<usize>()
             + self.diagnostics.len() * size_of::<CookedDiagnostic>()
     }
 }
 
 impl From<IndexedRendering> for CookedFile {
-    /// What the index keeps of a rendering's reading: the declarations, **the macros it was read with**, the errors
-    /// this file can show, and the count of the ones it cannot.
+    /// What the index keeps of a rendering's reading: the declarations, **the type table their handles index**, the
+    /// macros it was read with, the errors this file can show, and the count of the ones it cannot.
     ///
     /// The summary itself is still not kept, and the reason stands: a rendering's **directives and includes** are
     /// empty, because that text was spelled out by this crate rather than by the file, and keeping them would invite
@@ -172,6 +182,7 @@ impl From<IndexedRendering> for CookedFile {
     fn from(indexed: IndexedRendering) -> Self {
         CookedFile {
             declarations: indexed.summary.declarations,
+            types: indexed.summary.types,
             macros: indexed.summary.macros,
             diagnostics: indexed.diagnostics,
             unplaced: indexed.unplaced,

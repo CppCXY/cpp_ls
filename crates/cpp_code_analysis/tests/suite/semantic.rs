@@ -1015,7 +1015,7 @@ fn a_template_parameter_takes_the_type_of_the_argument() {
     let deduced = |name: &str| -> String {
         let fact = facts
             .iter()
-            .find(|fact| fact.name == name && fact.type_of.as_deref() == Some("auto"))
+            .find(|fact| fact.name == name && session.index().type_spelling_of(fact).as_deref() == Some("auto"))
             .unwrap_or_else(|| panic!("`{name}` is an `auto` the file writes"));
         let offset = fact.name_range.start_offset;
         match session.type_at(&view, file::coordinates::ReadingOffset::new(offset)) {
@@ -1067,13 +1067,13 @@ fn an_auto_is_deduced_from_its_initializer() {
     let deduced = |name: &str| -> String {
         let fact = facts
             .iter()
-            .find(|fact| fact.name == name && fact.type_of.as_deref() == Some("auto"))
+            .find(|fact| fact.name == name && session.index().type_spelling_of(fact).as_deref() == Some("auto"))
             .unwrap_or_else(|| {
                 panic!(
                     "`{name}` is declared `auto`: {:?}",
                     facts
                         .iter()
-                        .map(|f| (&f.name, &f.type_of))
+                        .map(|f| (&f.name, session.index().type_spelling_of(f)))
                         .collect::<Vec<_>>()
                 )
             });
@@ -1114,7 +1114,7 @@ fn an_auto_is_deduced_from_its_initializer() {
         let name = "no_initializer";
         let fact = facts
             .iter()
-            .find(|fact| fact.name == name && fact.type_of.as_deref() == Some("auto"))
+            .find(|fact| fact.name == name && session.index().type_spelling_of(fact).as_deref() == Some("auto"))
             .unwrap_or_else(|| panic!("`{name}` is declared `auto`"));
 
         assert!(
@@ -1319,13 +1319,13 @@ fn an_auto_written_through_a_macro_is_still_deduced() {
     ] {
         let fact = facts
             .iter()
-            .find(|fact| fact.name == name && fact.type_of.as_deref() == Some("auto"))
+            .find(|fact| fact.name == name && session.index().type_spelling_of(fact).as_deref() == Some("auto"))
             .unwrap_or_else(|| {
                 panic!(
                     "`{name}` is declared `auto`: {:?}",
                     facts
                         .iter()
-                        .map(|fact| (&fact.name, &fact.type_of))
+                        .map(|fact| (&fact.name, session.index().type_spelling_of(fact)))
                         .collect::<Vec<_>>()
                 )
             });
@@ -1487,10 +1487,8 @@ fn a_function_with_no_written_return_type_states_one_in_its_body() {
             .summaries()
             .flat_map(|summary| summary.declarations.iter())
             .find(|fact| fact.name == name)
-            .unwrap_or_else(|| panic!("`{name}` is declared"))
-            .returns
-            .as_deref()
-            .map(str::to_string)
+            .and_then(|fact| session.index().returns_spelling_of(fact))
+            .map(|spelled| spelled.to_string())
     };
 
     assert_eq!(
@@ -1568,7 +1566,7 @@ fn a_conditional_has_the_type_its_arms_agree_on() {
     let deduced = |name: &str| -> String {
         let fact = facts
             .iter()
-            .find(|fact| fact.name == name && fact.type_of.as_deref() == Some("auto"))
+            .find(|fact| fact.name == name && session.index().type_spelling_of(fact).as_deref() == Some("auto"))
             .unwrap_or_else(|| panic!("`{name}` is an `auto` the file writes"));
         match session.type_at(
             &view,
@@ -1584,7 +1582,10 @@ fn a_conditional_has_the_type_its_arms_agree_on() {
 
     let mixed = facts
         .iter()
-        .find(|fact| fact.name == "from_mixed" && fact.type_of.as_deref() == Some("auto"))
+        .find(|fact| {
+            fact.name == "from_mixed"
+                && session.index().type_spelling_of(fact).as_deref() == Some("auto")
+        })
         .expect("`from_mixed` is an `auto` the file writes");
     assert!(
         !matches!(
@@ -2010,23 +2011,31 @@ fn a_return_type_a_directive_splits_is_the_branch_this_compilation_takes() {
         .index()
         .cooked_reading(std::path::Path::new("/p/a.cpp"))
         .expect("the file was read in its program");
-    let found: Vec<(&str, Option<&str>)> = cooked
+    let found: Vec<(&str, Option<String>)> = cooked
         .declarations
         .iter()
         .filter(|fact| matches!(fact.kind, DeclKind::Function))
-        .map(|fact| (&*fact.name, fact.returns.as_deref()))
+        .map(|fact| {
+            (
+                &*fact.name,
+                session
+                    .index()
+                    .returns_spelling_of(fact)
+                    .map(|spelled| spelled.to_string()),
+            )
+        })
         .collect();
     println!("returns: {found:?}");
     assert!(
         found
             .iter()
-            .any(|(name, returns)| *name == "make" && *returns == Some("void")),
+            .any(|(name, returns)| *name == "make" && returns.as_deref() == Some("void")),
         "the `#else` branch is the one this configuration compiles, and one answer is named: {found:?}"
     );
     assert!(
         found
             .iter()
-            .any(|(name, returns)| *name == "plain" && *returns == Some("int")),
+            .any(|(name, returns)| *name == "plain" && returns.as_deref() == Some("int")),
         "and an unsplit one keeps its type: {found:?}"
     );
 }
@@ -2261,7 +2270,7 @@ void f() {
         .find(|fact| fact.name == "lock" && fact.kind == DeclKind::Variable)
         .unwrap_or_else(|| panic!("`lock` is a variable: {:?}", summary.declarations));
     assert_eq!(
-        declared.type_of.as_deref(),
+        session.index().type_spelling_of(declared).as_deref(),
         Some("std::unique_lock<M>"),
         "the initialiser is not part of the type"
     );

@@ -89,7 +89,7 @@ fn a_declaration_a_macro_unlocks_in_a_header_is_visible_from_the_unit_that_inclu
         .expect("the answer resolves through the index");
     assert_eq!(fact.name.as_str(), "dollar_vcol");
     assert_eq!(
-        fact.type_of.as_deref(),
+        session.index().type_spelling_of(fact).as_deref(),
         Some("colnr_T"),
         "the type the header writes"
     );

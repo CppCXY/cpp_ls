@@ -128,7 +128,8 @@ pub use align::{
 pub use completion::{
     BUILTIN_TYPES, CompletionContext, CompletionItem, CompletionSet, DIRECTIVES, DirectiveName,
     Header, HeaderIndex, HeaderKind, ItemKind, KEYWORDS, Keyword, KeywordUse, SNIPPETS,
-    SharedHeaders, Snippet, completion_at, context_at, detail_of, header_index, why_no_members,
+    SharedHeaders, Snippet, completion_at, context_at, detail_of_with_types, header_index,
+    why_no_members,
 };
 pub use cooked::{FileMacros, Over, ParsedDefinitions, configuration_from_environment_and};
 pub use file::token;
@@ -136,7 +137,9 @@ pub use include::{config, graph, msvc, paths, system_headers, toolchain};
 pub use macros::{MacroBindings, UnitSources};
 pub use preprocess::{condition, cooked, directive, expand, guards, macros};
 pub use sema::check::{CheckConfig, CheckContext, DiagnosticCode, Finding};
-pub use sema::declarations::{build_facts, by_name, declared_type_of, scope_of};
+pub use sema::declarations::{
+    build_facts, by_name, declared_type_of, facts_with_their_types, scope_of,
+};
 pub use sema::{check, module_info, modules, parser_symbols, scopes, symbol};
 // `tu_cache` is gone: a built `TranslationUnit` is not persisted any more — see `Session::translation_unit_of`.
 

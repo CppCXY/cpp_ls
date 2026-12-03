@@ -70,20 +70,20 @@ fn kind_of(kind: DeclKind) -> &'static str {
 }
 
 /// The fields of a fact a reader asks about, in one line.
-fn a_fact_and_what_it_says(fact: &DeclFact) -> String {
-    format!("{:<28} {}", fact.name, what_it_says(fact))
+fn a_fact_and_what_it_says(session: &Session<DiskFiles>, fact: &DeclFact) -> String {
+    format!("{:<28} {}", fact.name, what_it_says(session, fact))
 }
 
 /// The same, without the name — for a caller that prints the name in a column of its own.
-fn what_it_says(fact: &DeclFact) -> String {
+fn what_it_says(session: &Session<DiskFiles>, fact: &DeclFact) -> String {
     let mut said = kind_of(fact.kind).to_string();
     if let Some(scope) = &fact.scope {
         said.push_str(&format!(" in {scope}"));
     }
-    if let Some(type_of) = &fact.type_of {
+    if let Some(type_of) = session.index().type_spelling_of(fact) {
         said.push_str(&format!(" type `{type_of}`"));
     }
-    if let Some(returns) = &fact.returns {
+    if let Some(returns) = session.index().returns_spelling_of(fact) {
         said.push_str(&format!(" returns `{returns}`"));
     }
     if let Some(parameters) = fact.parameter_list() {
@@ -116,8 +116,8 @@ fn declaration_value(session: &Session<DiskFiles>, definition: &ProjectDefinitio
         "name": fact.name,
         "kind": kind_of(fact.kind),
         "scope": fact.scope,
-        "type_of": fact.type_of,
-        "returns": fact.returns,
+        "type_of": session.index().type_spelling_of(fact).map(|spelled| spelled.to_string()),
+        "returns": session.index().returns_spelling_of(fact).map(|spelled| spelled.to_string()),
         "parameter_list": fact.parameter_list(),
         "parameters": fact.parameters(),
         "requires_clause": fact.requires_clause(),
@@ -220,7 +220,7 @@ pub fn what_it_names(opened: &Opened, place: &Place) -> Result<Answer, String> {
             text.push_str(&format!(
                 "  picked   {:<40} {}\n",
                 where_a_declaration(session, definition),
-                fact.map_or_else(|| "(unresolved)".to_string(), a_fact_and_what_it_says)
+                fact.map_or_else(|| "(unresolved)".to_string(), |fact| a_fact_and_what_it_says(session, fact))
             ));
         }
         Known::Unknown(reason) => text.push_str(&format!("  picked   unknown — {reason:?}\n")),
@@ -234,7 +234,7 @@ pub fn what_it_names(opened: &Opened, place: &Place) -> Result<Answer, String> {
                     where_a_declaration(session, definition),
                     session
                         .definition_fact(definition)
-                        .map_or_else(|| "(unresolved)".to_string(), a_fact_and_what_it_says)
+                        .map_or_else(|| "(unresolved)".to_string(), |fact| a_fact_and_what_it_says(session, fact))
                 ));
             }
             if found.found.is_empty() {
@@ -339,7 +339,7 @@ fn a_member_and_where_it_is(session: &Session<DiskFiles>, member: &ProjectMember
     format!(
         "{:<28} {:<40} (declared in `{}`) {name}:{where_is}",
         shown.name,
-        what_it_says(&shown),
+        what_it_says(session, &shown),
         member.declared_in
     )
 }
@@ -475,7 +475,7 @@ pub fn the_facts(opened: &Opened, filters: &FactFilters<'_>) -> Result<Answer, S
             "  {}:{}  {}\n",
             line_col(&opened.text, fact.name_range.start_offset).0,
             line_col(&opened.text, fact.name_range.start_offset).1,
-            a_fact_and_what_it_says(fact)
+            a_fact_and_what_it_says(&opened.session, fact)
         ));
     }
     let value = json!({
@@ -486,8 +486,8 @@ pub fn the_facts(opened: &Opened, filters: &FactFilters<'_>) -> Result<Answer, S
             "name": fact.name,
             "kind": kind_of(fact.kind),
             "scope": fact.scope,
-            "type_of": fact.type_of,
-            "returns": fact.returns,
+            "type_of": opened.session.index().type_spelling_of(fact).map(|spelled| spelled.to_string()),
+            "returns": opened.session.index().returns_spelling_of(fact).map(|spelled| spelled.to_string()),
             "parameter_list": fact.parameter_list(),
             "parameters": fact.parameters(),
             "requires_clause": fact.requires_clause(),

@@ -268,7 +268,7 @@ impl<F: FileProvider + Clone> Session<F> {
             smol_str::SmolStr,
             String,
         >(
-            target,
+            &target,
             alias_fact.parameters(),
             alias_fact.parameter_defaults(),
             &[],
@@ -386,7 +386,7 @@ impl<F: FileProvider + Clone> Session<F> {
         // `basic_json<>` → `basic_json`, and the target is qualified by the scope the alias was declared in unless it
         // already names one (`using simple = ::ns::basic<>;`).
         if let Some(target) = index.type_spelling_of(found_fact) {
-            let base = target.split('<').next().unwrap_or(target).trim();
+            let base = target.split('<').next().unwrap_or(target.as_str()).trim();
             if !base.is_empty() && base != found_fact.name.as_str() {
                 let scope = found_fact.scope.as_deref().unwrap_or("");
                 let qualified = if base.contains("::") || scope.is_empty() {
@@ -407,7 +407,7 @@ impl<F: FileProvider + Clone> Session<F> {
     /// **Is the object this name denotes `const`?** — the one question a member access's overload set depends on, and
     /// the one a *type's spelling* cannot answer.
     ///
-    /// [`crate::DeclFact::type_of`] is a name for lookup and drops the declaration's specifiers on purpose (`static
+    /// [`crate::DeclFact::type_of_id`] is an interned handle, and it drops the declaration's specifiers on purpose (`static
     /// const Widget` records `Widget`, so that a lookup by name finds the class), and [`Session::type_at`]'s answer
     /// follows it: measured on `test_cpp/src/containers.cpp:57`, inside
     /// `bool operator()(std::string const& left, std::string const& right)`, `type_at` answers **`std::string&`** for

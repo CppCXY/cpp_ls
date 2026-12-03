@@ -956,13 +956,33 @@ impl<F: FileProvider + Clone> Session<F> {
                 built
             }
         };
-        summary
+        // **The fact is synthesized for the caller**, so its types cannot stay as handles into this temporary
+        // summary's local table: the table does not travel with it. The table's written spelling is the one thing the
+        // caller can still read, so each is converted **once, here**, into the computation layer — the construction
+        // edge this path is — and the fact keeps the computed value instead. No store is minted and no handle leaks
+        // out of the summary.
+        let mut fact = summary
             .declarations
             .iter()
             .find(|fact| {
                 fact.name == name && fact.scope.as_deref() == scope && !fact.split_by_a_directive
-            })
-            .cloned()
+            })?
+            .clone();
+        let template_parameters = fact.parameters().to_vec();
+        let computed = |id: Option<crate::index::types::TypeId>| {
+            id.and_then(|id| summary.types.spelling_for(id.raw()))
+                .map(|written| {
+                    let parsed = sema::types::parse_type_spelling(written);
+                    let parsed = sema::types::without_placeholders_written_as_names(parsed);
+                    let parsed = sema::types::with_template_parameters(parsed, &template_parameters);
+                    Arc::new(index::types::ComputedType::from(&parsed))
+                })
+        };
+        fact.synthetic_type_of = computed(fact.type_of_id());
+        fact.synthetic_returns = computed(fact.returns_id());
+        fact.type_of_id = crate::index::types::TypeId::NONE;
+        fact.returns_id = crate::index::types::TypeId::NONE;
+        Some(fact)
     }
 
     /// Cook every **open** file — what the indexing loop does when its queue drains.

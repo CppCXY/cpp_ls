@@ -105,20 +105,28 @@ fn an_anonymous_structs_variable_is_not_a_void() {
         .index()
         .summary(std::path::Path::new("/p/a.cpp"))
         .expect("indexed");
-    let facts: Vec<(&str, Option<&str>)> = summary
+    let index = session.index();
+    let facts: Vec<(&str, Option<String>)> = summary
         .declarations
         .iter()
         .filter(|fact| fact.name == "priority" || fact.name == "left" || fact.name == "right")
-        .map(|fact| (&*fact.name, fact.type_of.as_deref()))
+        .map(|fact| {
+            (
+                &*fact.name,
+                index.type_spelling_of(fact).map(|spelled| spelled.to_string()),
+            )
+        })
         .collect();
     println!("facts: {facts:?}");
 
     assert!(
-        !facts.iter().any(|(_, type_of)| *type_of == Some("void")),
+        !facts
+            .iter()
+            .any(|(_, type_of)| type_of.as_deref() == Some("void")),
         "nothing here is a `void`: {facts:?}"
     );
     assert!(
-        facts.contains(&("left", Some("unsigned char"))),
+        facts.contains(&("left", Some("unsigned char".to_string()))),
         "and the members keep their own types: {facts:?}"
     );
 }
@@ -146,7 +154,7 @@ fn a_template_id_keeps_the_spelling_that_was_written() {
         .expect("the variable is a fact");
 
     assert_eq!(
-        table.type_of.as_deref(),
+        session.index().type_spelling_of(table).as_deref(),
         Some("std::map<int, long, int>"),
         "the type the file wrote"
     );
@@ -187,19 +195,20 @@ fn an_alias_of_a_qualified_type_is_not_a_void() {
         .iter()
         .find(|fact| fact.name == "reference" && fact.scope.as_deref() == Some("V"))
         .expect("the alias is a fact");
-    println!("V::reference type_of {:?}", alias.type_of);
+    let wrote = session
+        .index()
+        .type_spelling_of(alias)
+        .map(|spelled| spelled.to_string());
+    println!("V::reference type_of {wrote:?}");
     assert!(
-        alias.type_of.as_deref() != Some("void"),
-        "an alias's type is never `void`: {:?}",
-        alias.type_of
+        wrote.as_deref() != Some("void"),
+        "an alias's type is never `void`: {wrote:?}"
     );
     assert!(
-        alias
-            .type_of
+        wrote
             .as_deref()
             .is_some_and(|written| written.contains("Base<T>::reference")),
-        "the type the typedef wrote: {:?}",
-        alias.type_of
+        "the type the typedef wrote: {wrote:?}"
     );
 }
 
@@ -795,7 +804,7 @@ fn a_returned_local_states_its_type() {
         .definition_fact(&known)
         .expect("the answer resolves through the index");
     assert_eq!(
-        fact.returns.as_deref(),
+        session.index().returns_spelling_of(fact).as_deref(),
         Some("std::vector<int>"),
         "the local's declaration states the type the function returns"
     );
@@ -1079,7 +1088,7 @@ struct Hashed {
     );
     assert_eq!(operator.scope.as_deref(), Some("Hashed"));
     assert_eq!(
-        operator.returns.as_deref(),
+        session.index().returns_spelling_of(operator).as_deref(),
         Some("std::size_t"),
         "and the return type is the return type"
     );

@@ -2233,7 +2233,7 @@ int main()
                         fact.name,
                         fact.kind,
                         fact.parameter_list(),
-                        fact.type_of
+                        session.index().type_spelling_of(fact)
                     );
                 }
             }

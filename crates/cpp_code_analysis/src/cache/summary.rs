@@ -33,7 +33,7 @@ use crate::cache;
 use crate::condition;
 use crate::index;
 use crate::index::params::{ParameterFact, ParamsId, ParamsStore};
-use crate::index::types::{TypeId, TypeTable};
+use crate::index::types::{ComputedType, TypeId, TypeTable};
 use crate::macros;
 use crate::paths;
 use crate::preprocess;
@@ -221,7 +221,7 @@ pub struct DeclFact {
     /// so the fact of a callee in another file may not exist yet. A second pass could close it, and until then this
     /// answers the case that matters — the helper whose whole job is to free.
     pub frees: u16,
-    /// The type a variable-like declaration was written with, as the file spells it.
+    /// **The type a variable-like declaration was written with**, in the index's interned [`TypeStore`].
     ///
     /// The first field in a fact that is not simply "what the file says about this name" but "what the file says
     /// about the *type* of it", and it exists for one query: `widget.size` is answered by finding `Widget` and
@@ -229,43 +229,41 @@ pub struct DeclFact {
     ///
     /// Three limits, all deliberate:
     ///
-    /// * **As written, not resolved.** `Widget`, `ns::Widget` and `std::vector<int>` are stored as spelled, so a
-    ///   consumer resolves them with the qualified-name machinery that already exists — and gets `Unknown` where
-    ///   that machinery cannot go, rather than a guess.
+    /// * **A store handle, not a spelling.** [`TypeStore`] keeps the source spelling beside the structure, so a
+    ///   display edge can print what the file wrote and a computation edge can materialize a
+    ///   [`ComputedType`] without parsing anything.
     /// * **Only for variables, fields and parameters.** A class or a function declares no type in this sense: a
     ///   class *is* one and a function *returns* one, and those spellings live in a different part of the syntax.
-    ///   `None` is the honest answer for them.
+    ///   [`TypeId::NONE`] is the honest answer for them.
     /// * **Declaration specifiers are stripped.** `static const Widget` records `Widget`, because a specifier is
     ///   not part of the type's name and a lookup by name is what this is for. `unsigned long` survives, because
     ///   there the words *are* the type.
-    pub type_of: Option<std::sync::Arc<str>>,
-    /// **The same type in the index's interned store** — [`TypeId::NONE`] until the summary is inserted.
     ///
-    /// The string remains the transition field: a summary is built from syntax, and the store does not exist while
-    /// the parser is producing it. `ProjectIndex::insert_at` interns the spelling once and fills this handle; a
-    /// consumer that has the store uses it instead of parsing the string again.
+    /// [`TypeStore`]: crate::index::types::TypeStore
     pub type_of_id: TypeId,
-    /// The type a **function** returns, as the file spells it.
+    /// **A type that exists only in the computation layer**, for a fact that was *synthesized* — a view fact built
+    /// from a buffer the index has not read, a generated member, a substituted display copy.
     ///
-    /// The other half of [`DeclFact::type_of`], and separate from it for the reason that field's documentation
-    /// gives: a class *is* a type and a function *returns* one, so `Widget make();` has no `type_of` — `make` is
-    /// not a `Widget` and has no members — while its `returns` is what the *call* `make()` has. Collapsing the two
-    /// would make `make.size` resolve as if the function were the object.
+    /// Such a fact has no [`TypeId`] to store: minting one would need a second `TypeStore`, and an ID from a second
+    /// store would silently alias the global one. It carries the computed value itself instead, parsed **once** at
+    /// the construction edge; every query reads it through [`crate::ProjectIndex::computed_type_of`], which checks
+    /// this field before materializing [`DeclFact::type_of_id`]. `None` for an ordinary stored fact, and
+    /// [`DeclFact::type_of_id`] is [`TypeId::NONE`] whenever this is `Some`.
+    pub synthetic_type_of: Option<std::sync::Arc<ComputedType>>,
+    /// The type a **function** returns, in the index's interned store; see [`DeclFact::type_of_id`].
     ///
-    /// It exists for one query: `make().size` is answered by finding what `make` returns and then `size` inside
-    /// that, and nothing else in a fact says how to get from a call to a type.
-    ///
-    /// Same limits as `type_of`: **as written**, so a consumer resolves it with the qualified-name machinery and
-    /// gets `Unknown` where that cannot go; declaration specifiers stripped (`static inline Widget make()` records
-    /// `Widget`); `None` for everything that is not a function.
+    /// Separate from `type_of` for the reason that field's documentation gives: a class *is* a type and a
+    /// function *returns* one, so `Widget make();` has no `type_of` — `make` is not a `Widget` and has no
+    /// members — while its `returns` is what the *call* `make()` has. Collapsing the two would make `make.size`
+    /// resolve as if the function were the object.
     ///
     /// A **trailing return type wins**, and it is the reason this cannot be read out of the specifier sequence
     /// alone: `auto make() -> Widget` spells the type after the parameter list, so the specifiers say `auto`.
-    /// `None` for a return type the file does not state — `auto make() { … }` is deduced, and `auto` is not a
-    /// class anything can be looked up in.
-    pub returns: Option<std::sync::Arc<str>>,
-    /// The same return type in the index's interned store; see [`DeclFact::type_of_id`].
+    /// [`TypeId::NONE`] for a return type the file does not state — `auto make() { … }` is deduced, and `auto` is
+    /// not a class anything can be looked up in.
     pub returns_id: TypeId,
+    /// The computation-layer return type of a **synthesized** fact; see [`DeclFact::synthetic_type_of`].
+    pub synthetic_returns: Option<std::sync::Arc<ComputedType>>,
     /// The parameter-list handle in the summary's/global `ParamsStore`; `NONE` when there is no list.
     pub parameters: ParamsId,
     /// **Does the file's own text state this declaration's type across a directive?**
@@ -273,7 +271,7 @@ pub struct DeclFact {
     /// `bits/stl_bvector.h` writes `emplace_back`'s return type as `#if __cplusplus > 201402L … reference … #else
     /// void … #endif`, and the written reading — which cannot know which branch is live, because that needs the
     /// compiler configuration a summary is deliberately not keyed by — has no single type to report: [`DeclFact::returns`]
-    /// and [`DeclFact::type_of`] are `None` for such a declaration instead of one branch's answer.
+    /// and [`DeclFact::type_of_id`] are [`TypeId::NONE`] for such a declaration instead of one branch's answer.
     ///
     /// This flag is how a consumer tells that apart from `auto` (also `None`, and nothing to ask) and from a
     /// declaration that simply states no type. A consumer holding a **rendering** — the reading where the directive is
@@ -484,11 +482,6 @@ fn on_the_heap_smol_option(text: &Option<SmolStr>) -> usize {
     text.as_ref().map_or(0, on_the_heap)
 }
 
-/// The bytes an optional shared string owns outside the `Option` that holds it.
-fn on_the_heap_shared_option(text: &Option<std::sync::Arc<str>>) -> usize {
-    text.as_ref().map_or(0, |text| text.len())
-}
-
 /// **The facts in one file, and how much of their storage is in [`DeclFact::detail`]** — the measurement a memory
 /// decision about the box needs.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -510,14 +503,37 @@ impl DeclarationAccounting {
 }
 
 impl DeclFact {
-    /// The interned form of [`DeclFact::type_of`], when the summary has been inserted into an index.
+    /// The interned form of [`DeclFact::type_of_id`], when the summary has been inserted into an index.
     pub fn type_of_id(&self) -> Option<TypeId> {
         (!self.type_of_id.is_none()).then_some(self.type_of_id)
     }
 
-    /// The interned form of [`DeclFact::returns`], when the summary has been inserted into an index.
+    /// The interned form of [`DeclFact::returns_id`], when the summary has been inserted into an index.
     pub fn returns_id(&self) -> Option<TypeId> {
         (!self.returns_id.is_none()).then_some(self.returns_id)
+    }
+
+    /// **Does this fact carry a type at all** — stored or computed? A consumer deciding "is this a typedef"
+    /// asks this; one that wants the type itself asks [`crate::ProjectIndex::computed_type_of`].
+    pub fn has_type_of(&self) -> bool {
+        self.type_of_id().is_some() || self.synthetic_type_of.is_some()
+    }
+
+    /// Does this fact carry a return type, by the same rule as [`DeclFact::has_type_of`]?
+    pub fn has_returns(&self) -> bool {
+        self.returns_id().is_some() || self.synthetic_returns.is_some()
+    }
+
+    /// **Take another fact's computed types**, for a display copy that was rebuilt from a second reading.
+    ///
+    /// The copy has no arena of its own, so it cannot keep the other fact's handles: they would index a table that
+    /// does not travel with it. It keeps the computed values instead, and clears the handles — the same shape a
+    /// synthesized fact has.
+    pub fn use_the_types_of(&mut self, other: &DeclFact) {
+        self.type_of_id = TypeId::NONE;
+        self.synthetic_type_of = other.synthetic_type_of.clone();
+        self.returns_id = TypeId::NONE;
+        self.synthetic_returns = other.synthetic_returns.clone();
     }
 
     /// The boxed half's cost, or zero for the common fact that has no box.
@@ -1424,8 +1440,14 @@ impl DeclFact {
         size_of::<DeclFact>()
             + on_the_heap(&self.name)
             + on_the_heap_smol_option(&self.scope)
-            + on_the_heap_shared_option(&self.type_of)
-            + on_the_heap_shared_option(&self.returns)
+            + self
+                .synthetic_type_of
+                .as_ref()
+                .map_or(0, |computed| computed.heap_bytes())
+            + self
+                .synthetic_returns
+                .as_ref()
+                .map_or(0, |computed| computed.heap_bytes())
             + self.detail_bytes()
     }
 }
@@ -1468,8 +1490,9 @@ mod fact_size_tests {
 
     #[test]
     fn a_declaration_fact_stays_within_its_transition_budget() {
-        // **The four handles and the two shared strings are the transition shape.** The strings leave in Phase 4;
-        // until then the shared `Arc<str>` keeps the fact well below two hundred bytes without cloning their payloads.
+        // **Two handles and two optional computed values are the current shape.** A stored fact pays eight bytes per
+        // handle; a synthesized fact pays a pointer to a shared `ComputedType` instead. Both are far below two hundred
+        // bytes, and the boxed detail is what keeps the common fact narrow.
         assert!(
             size_of::<DeclFact>() <= 176,
             "DeclFact is {} bytes",

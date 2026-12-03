@@ -78,7 +78,7 @@ fn its_type_cannot_have_a_destructor(context: &CheckContext<'_>, fact: &DeclFact
     context
         .index()
         .type_spelling_of(fact)
-        .is_some_and(undefined_name::is_a_builtin_spelling)
+        .is_some_and(|spelled| undefined_name::is_a_builtin_spelling(&spelled))
 }
 /// A name that is not worth asking about: a keyword-shaped spelling, or nothing at all.
 fn is_a_candidate(name: &str) -> bool {

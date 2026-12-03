@@ -214,17 +214,6 @@ fn without_comments(text: &str) -> String {
 }
 
 /// **The declaration's own line**, without a template head — what an overload list prints per declaration.
-/// Transition wrapper for callers without a `TypeStore`; remove with the string fields.
-pub fn a_line(fact: &DeclFact, syntax: Option<&CppDeclaration>, value: Option<i64>) -> String {
-    a_line_with(
-        fact,
-        syntax,
-        value,
-        &|fact| fact.type_of.as_deref().map(str::to_string),
-        &|fact| fact.returns.as_deref().map(str::to_string),
-    )
-}
-
 pub fn a_line_with(
     fact: &DeclFact,
     syntax: Option<&CppDeclaration>,
@@ -1052,14 +1041,15 @@ mod tests {
         assert_eq!(tree.get_errors(), [], "the fixture must parse cleanly");
         let root = tree.get_red_root();
         let scopes = sema::scopes::build_scopes(&root, &NoMacroBodies);
-        let facts = sema::declarations::build_facts(
+        let built = sema::declarations::build_facts(
             &scopes,
             &preprocess(source, tree.get_tokens()),
             &root,
             &[],
             true,
-        )
-        .facts;
+        );
+        let facts = built.facts;
+        let types = built.types;
         let fact = facts
             .iter()
             .find(|fact| fact.name == name)
@@ -1072,8 +1062,16 @@ mod tests {
             fact,
             declaration.as_ref(),
             None,
-            &|fact| fact.type_of.as_deref().map(str::to_string),
-            &|fact| fact.returns.as_deref().map(str::to_string),
+            &|fact: &DeclFact| {
+                fact.type_of_id()
+                    .and_then(|id| types.materialize(id))
+                    .map(|computed| computed.to_string())
+            },
+            &|fact: &DeclFact| {
+                fact.returns_id()
+                    .and_then(|id| types.materialize(id))
+                    .map(|computed| computed.to_string())
+            },
         )
     }
 
@@ -1127,7 +1125,7 @@ mod tests {
     /// **An alias is a `using` line**, whatever the file wrote it as — the target rendered by the type writer.
     ///
     /// A typedef of a class is the exception: its recorded target is its own name, and the source's `typedef` line is
-    /// rendered instead so the body is not lost — see [`a_line`].
+    /// rendered instead so the body is not lost — see [`a_line_with`].
     #[test]
     fn an_alias_is_a_using_line() {
         assert_eq!(

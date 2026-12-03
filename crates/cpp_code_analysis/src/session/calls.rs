@@ -9,6 +9,7 @@ use crate::DeclModifiers;
 use crate::Known;
 use crate::ProjectIndex;
 use crate::build_facts;
+use crate::facts_with_their_types;
 use crate::index;
 use crate::outline_of;
 use crate::preprocess;
@@ -102,7 +103,7 @@ fn a_scalar_layout(size: usize, alignment: usize) -> sema::layout::ClassLayout {
 
 /// **Split a trailing `[dimension]` from a type spelling**, or `None` when the spelling does not end in one.
 ///
-/// The declarator's name is already gone — `DeclFact::type_of` holds a type, not a declaration — so the last bracket
+/// The declarator's name is already gone — `DeclFact::type_of_id` holds a type, not a declaration — so the last bracket
 /// is the outermost array. A parenthesised declarator (`int (*table[3])(int)`) does not end in `]` and is left to the
 /// steps that can read it; a flexible array's dimension is empty, which the caller reads as zero extent.
 fn split_an_array_dimension(spelling: &str) -> Option<(&str, &str)> {
@@ -548,7 +549,7 @@ impl<F: FileProvider + Clone> Session<F> {
             .iter()
             .map(|error| source_range(error.range))
             .collect();
-        build_facts(&view.scopes, &preprocessing, &view.root, &errors, true).facts
+        facts_with_their_types(build_facts(&view.scopes, &preprocessing, &view.root, &errors, true))
     }
 
     /// **The declaration's own node**, for a fact that names one — the syntax a rendering needs.
@@ -806,6 +807,22 @@ impl<F: FileProvider + Clone> Session<F> {
                 .cmp(&right.fact.file)
                 .then(at(left).cmp(&at(right)))
         });
+        // **The written type of a member built from the buffer's own bindings.** Such a fact carries a
+        // `ComputedType` rather than a handle, and a rendered array whose extent is a macro or an enumerator prints as
+        // `int[]` — the dimension is an *expression*, not part of the type. Layout sizes that expression (needs its
+        // width), so it reads the member's writing back out of the view's tree, once per request. A fact from the
+        // index keeps the file's spelling in its store, so this is only for the asking file's own members.
+        let written_types = as_written.as_ref().and_then(|_| {
+            list.members
+                .iter()
+                .any(|member| {
+                    index.member_fact(member).is_some_and(|fact| {
+                        fact.synthetic_type_of.is_some()
+                            && index.member_path(member) == Some(view.path.as_path())
+                    })
+                })
+                .then(|| sema::declarations::DeclarationShapes::of(&view.root))
+        });
         for member in own {
             let Some(fact) = index.member_fact(member) else {
                 continue;
@@ -818,6 +835,23 @@ impl<F: FileProvider + Clone> Session<F> {
             let Some(type_of) = index.member_type_spelling(member) else {
                 unknown.push(fact.name.to_string());
                 continue;
+            };
+            // **The spelling the file wrote**, for a member of the asking file — see `written_types`.
+            let type_of = match (&written_types, fact.synthetic_type_of.is_some()) {
+                (Some(shapes), true) if index.member_path(member) == Some(view.path.as_path()) => {
+                    sema::resolve::definition_at(
+                        &view.scopes,
+                        &view.root,
+                        fact.name_range.start_offset,
+                    )
+                    .value()
+                    .filter(|binding| binding.name.text() == fact.name.as_str())
+                    .and_then(|binding| {
+                        sema::declarations::declared_type_of_with(shapes, &binding)
+                    })
+                    .unwrap_or(type_of)
+                }
+                _ => type_of,
             };
             // **A bitfield's width is in the file's text, not in its fact.** It is read at the member's own file
             // offset, which is why the class was read out of its summary above: a member fact that came from a cooked
@@ -998,7 +1032,8 @@ impl<F: FileProvider + Clone> Session<F> {
         if alias_fact.kind != DeclKind::Type {
             return None;
         }
-        let target = self.store.index().type_spelling_of(alias_fact)?.trim();
+        let target = self.store.index().type_spelling_of(alias_fact)?;
+        let target = target.trim();
         if target.is_empty() || target == head.trim() {
             return None;
         }
@@ -1240,10 +1275,10 @@ impl<F: FileProvider + Clone> Session<F> {
         if let Known::Yes(aliased) = self.store.index().definition(spelled, &view.path)
             && let Some(aliased_fact) = self.store.index().definition_fact(&aliased)
             && let Some(target) = self.store.index().type_spelling_of(aliased_fact)
-            && target != spelled
+            && target.as_str() != spelled
             && depth <= 8
         {
-            return self.the_size_of_a_type_in(view, target, depth + 1, instantiation);
+            return self.the_size_of_a_type_in(view, &target, depth + 1, instantiation);
         }
         let Known::Yes(nested) = self.the_layout_of_a_class_with(view, spelled, &[], depth + 1)
         else {
@@ -1364,7 +1399,7 @@ impl<F: FileProvider + Clone> Session<F> {
             return None;
         }
         let target = sema::types::substituted_spelling_with_defaults(
-            written,
+            &written,
             known.parameters(),
             known.parameter_defaults(),
             arguments,
@@ -1434,7 +1469,18 @@ impl<F: FileProvider + Clone> Session<F> {
             let mut fact = class_fact.clone();
             fact.name = name.into();
             fact.kind = DeclKind::Type;
-            fact.type_of = Some(type_of.into());
+            // **A generated member's type is synthesized, so it is computed, not interned.** There is no file arena
+            // for this member to point into and no second store to mint a `TypeId` from; the spelling the generator
+            // wrote is parsed **once, here**, and the value is stored on the fact. Every later reader materializes it
+            // through `ProjectIndex::computed_type_of`.
+            fact.type_of_id = crate::index::types::TypeId::NONE;
+            fact.synthetic_type_of = Some(Arc::new(
+                crate::index::types::ComputedType::from(
+                    &crate::sema::types::parse_type_spelling(&type_of),
+                ),
+            ));
+            fact.returns_id = crate::index::types::TypeId::NONE;
+            fact.synthetic_returns = None;
             // A generated member is not a member of a **namespace**: it belongs to the class it was generated for.
             fact.scope = Some(class_name.as_str().into());
             // **The index mints the reference**, in the arena it keeps for facts a query synthesized: the row must
@@ -1595,7 +1641,7 @@ impl<F: FileProvider + Clone> Session<F> {
             .iter()
             .map(|error| source_range(error.range))
             .collect();
-        let facts = build_facts(&view.scopes, &preprocessing, &view.root, &errors, true).facts;
+        let facts = facts_with_their_types(build_facts(&view.scopes, &preprocessing, &view.root, &errors, true));
 
         outline_of(&facts)
     }

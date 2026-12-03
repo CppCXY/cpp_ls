@@ -166,7 +166,10 @@ fn item_of<F: FileProvider + Clone>(
         position_in_file(held, fact.name_range.start_offset)?,
         position_in_file(held, fact.name_range.end_offset())?,
     );
-    let detail = match (&fact.returns, &fact.parameter_list()) {
+    // **The return spelling is printed from the index's store** (or from the fact's synthesized value), at the
+    // display edge; nothing is parsed.
+    let returns = session.index().returns_spelling_of(fact);
+    let detail = match (&returns, &fact.parameter_list()) {
         (Some(returns), Some(parameters)) => Some(format!("{returns} {}{parameters}", fact.name)),
         (None, Some(parameters)) => Some(format!("{}{parameters}", fact.name)),
         _ => None,

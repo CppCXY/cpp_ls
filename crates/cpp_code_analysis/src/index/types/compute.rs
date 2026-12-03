@@ -109,6 +109,58 @@ impl ComputedType {
         }
     }
 
+    /// **Is this the `auto` placeholder**, however it was written around — `auto`, `auto&`, `const auto*`?
+    ///
+    /// A placeholder is not a type a query can answer with: `auto copy_of() const { … }` records `auto`, and what the
+    /// call has is what its body returns. See [`crate::sema::types::is_a_deduced_type`], the spelling-level twin.
+    pub fn is_a_placeholder(&self) -> bool {
+        match self {
+            ComputedType::Auto | ComputedType::DecltypeAuto => true,
+            ComputedType::Pointer(to) | ComputedType::Pack(to) => to.is_a_placeholder(),
+            ComputedType::Reference { to, .. } => to.is_a_placeholder(),
+            ComputedType::Qualified(qualified) => qualified.of.is_a_placeholder(),
+            _ => false,
+        }
+    }
+
+    /// **What this value costs outside its own slot**, for the session's memory report: the boxed node, the names
+    /// that fell out of a `SmolStr`, and the children (each of which may be shared through an `Arc`).
+    ///
+    /// An estimate in the same style as [`crate::MemoryReport`]: live bytes, not the allocator's high-water mark.
+    pub fn heap_bytes(&self) -> usize {
+        use std::mem::size_of;
+        let text = |name: &SmolStr| name.len();
+        size_of::<ComputedType>()
+            + match self {
+                ComputedType::Builtin(name) | ComputedType::TemplateParameter(name) => text(name),
+                ComputedType::Named(named) => {
+                    size_of::<NamedType>()
+                        + text(&named.name)
+                        + named
+                            .arguments
+                            .iter()
+                            .map(ComputedType::heap_bytes)
+                            .sum::<usize>()
+                }
+                ComputedType::Auto | ComputedType::DecltypeAuto => 0,
+                ComputedType::Pointer(to) | ComputedType::Pack(to) => to.heap_bytes(),
+                ComputedType::Reference { to, .. } => to.heap_bytes(),
+                ComputedType::Array { of, .. } => of.heap_bytes(),
+                ComputedType::Function(function) => {
+                    size_of::<FunctionType>()
+                        + function.returns.heap_bytes()
+                        + function
+                            .parameters
+                            .iter()
+                            .map(ComputedType::heap_bytes)
+                            .sum::<usize>()
+                }
+                ComputedType::Qualified(qualified) => {
+                    size_of::<QualifiedType>() + qualified.of.heap_bytes()
+                }
+            }
+    }
+
     /// **The parser-facing form**, for the transition period. This is a conversion, not a parse: the structure is
     /// already known and only its representation changes. Queries should prefer the `ComputedType` methods; this
     /// exists because the current type engine still speaks `sema::types::Type`.

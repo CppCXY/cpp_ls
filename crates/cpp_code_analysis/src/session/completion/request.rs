@@ -898,7 +898,7 @@ impl<F: FileProvider + Clone> Session<F> {
                                 self.store
                                     .index()
                                     .returns_spelling_of(fact)
-                                    .map(str::to_string)
+                                    .map(|spelled| spelled.to_string())
                             })
                     })
                     .or_else(|| {
@@ -907,7 +907,7 @@ impl<F: FileProvider + Clone> Session<F> {
                             self.store
                                 .index()
                                 .returns_spelling_of(fact)
-                                .map(str::to_string)
+                                .map(|spelled| spelled.to_string())
                         })
                     })
             },

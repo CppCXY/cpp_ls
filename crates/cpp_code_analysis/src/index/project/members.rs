@@ -126,8 +126,8 @@ pub(crate) fn member_across_files_with(
     // **No template substitution here**, and the boundary is worth stating: this query answers "where is this
     // member declared", which is a *place* rather than a type. The pairing that finishes a member of a class
     // template is applied by the callers that ask for its type — see [`NamedDeclaration::type_of`] — and applying
-    // it here as well would have to rewrite the fact's own spelling, which is what
-    // `DeclFact::type_of` is documented to be *as the file wrote it*.
+    // it here as well would have to rewrite the fact's own declaration, while the store keeps the spelling the
+    // file wrote beside the handle.
     let found = member_fact(
         shapes,
         index,
@@ -344,13 +344,7 @@ pub(crate) fn a_namespace_aliass_target(
     }
     let written = index
         .computed_type_of(found_fact)
-        .map(|computed| computed.to_string())
-        .or_else(|| {
-            found_fact
-                .type_of
-                .clone()
-                .map(|written| written.to_string())
-        })?;
+        .map(|computed| computed.to_string())?;
     if written.contains("::") || written.is_empty() {
         return Some(written);
     }
@@ -625,12 +619,11 @@ pub(crate) fn the_pointee_of_a_handle(
     ) else {
         return None;
     };
-    // **The fact's stored handle is converted, not parsed.** `parse_type_spelling` remains the fallback for a
-    // binding-built fact that predates the store; a fact from the index carries the structure already.
+    // **The fact's type is materialized, not parsed.** A fact from the index carries its handle (or a synthesized
+    // value); there is no spelling in between.
     let written_type = index
         .computed_type_of(&fact)
-        .map(|computed| computed.to_sema_type())
-        .or_else(|| index.type_spelling_of(&fact).map(parse_type_spelling))?;
+        .map(|computed| computed.to_sema_type())?;
     let bindings = member_bindings(index, scopes, root, path, class, arguments);
     let finished = bindings.applied_to(&written_type);
     // **A nested spelling is followed**, which is the ordinary shape in the standard library: `shared_ptr` inherits
@@ -1288,7 +1281,7 @@ pub(crate) fn members_of_inner(
     // …>` kept `A`, so the trait matched no specialization and the wrong branch was taken.
     let with_arguments = class.to_string();
     // The spelling is normalized once, at the entry, for the same reason a base's is: a consumer feeding this from
-    // `DeclFact.type_of` hands over what the file wrote — `const Widget&`, `::Widget`, `Base<int>` — and every one
+    // `DeclFact.type_of_id` hands over what the file wrote — `const Widget&`, `::Widget`, `Base<int>` — and every one
     // of those parts is about the type's shape rather than about which class declares the members. Normalizing
     // here also means `declared_in` is a qualified spelling from the first level on, and levels cannot disagree.
     //
@@ -1931,7 +1924,7 @@ pub(crate) fn the_classes_a_base_clause_names(
             else {
                 return Vec::new();
             };
-            let Some(target) = index.type_spelling_of(fact.fact).map(str::to_string) else {
+            let Some(target) = index.type_spelling_of(fact.fact) else {
                 return Vec::new();
             };
             let substituted = sema::types::substituted_spelling(&target, &parameters, &arguments);
@@ -1950,7 +1943,7 @@ pub(crate) fn the_classes_a_base_clause_names(
         if let Some(alias) = declared.iter().find(|declared| {
             declared.fact.kind == DeclKind::Type && index.type_spelling_of(declared.fact).is_some()
         }) {
-            let Some(target) = index.type_spelling_of(alias.fact).map(str::to_string) else {
+            let Some(target) = index.type_spelling_of(alias.fact) else {
                 return Vec::new();
             };
             let substituted =

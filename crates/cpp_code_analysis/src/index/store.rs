@@ -1297,6 +1297,9 @@ impl<F: FileProvider> SummaryStore<F> {
         // cooked reading (what a program saw, filed as L2). `CookedFile::from` says which four things those are.
         let cooked = CookedFile {
             declarations: indexed.summary.declarations.clone(),
+            // **The same local table the summary holds.** Both records index the same handles; each is imported into
+            // the index's one store at its own insertion edge, and hash-consing makes the two imports agree.
+            types: indexed.summary.types.clone(),
             macros: indexed.summary.macros.clone(),
             diagnostics: indexed.diagnostics,
             unplaced: indexed.unplaced,

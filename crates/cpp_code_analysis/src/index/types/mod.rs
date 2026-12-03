@@ -267,7 +267,17 @@ impl TypeStore {
     /// **Convert the parser's type into the store.** Every child is interned first, so the graph is a DAG rather
     /// than a tree with repeated spellings.
     pub fn intern_type(&mut self, written: &Type) -> TypeId {
-        let spelling = written.to_string();
+        self.intern_type_written_as(written, None)
+    }
+
+    /// [`TypeStore::intern_type`] with **the source text kept as the node's display spelling**.
+    ///
+    /// A file writes `const char *` and a hover is owed those characters; rendering the parsed shape instead answers
+    /// `const char*`. The structure is the same either way, and only the top node's spelling is kept — children are
+    /// reached from the source spelling when it is printed, so the canonical spelling of each child is what a
+    /// synthesized child would show anyway.
+    fn intern_type_written_as(&mut self, written: &Type, source: Option<&str>) -> TypeId {
+        let spelling = source.map_or_else(|| written.to_string(), str::to_string);
         let kind = match written {
             Type::Builtin { spelling } if spelling.trim() == "auto" => TypeKind::Auto,
             Type::Builtin { spelling } if spelling.trim() == "decltype(auto)" => {
@@ -343,10 +353,29 @@ impl TypeStore {
     }
 
     /// **The entry point for a spelling that came from outside the syntax** — a cache record, a CLI argument, a
-    /// test. Parsing remains one call, at this boundary; consumers below use [`TypeId`].
+    /// test. Parsing remains one call, at this boundary; consumers below use [`TypeId`]. The spelling itself is kept
+    /// as the node's display value, so a caller that recorded `const char *` is shown those characters.
     pub fn intern_spelling(&mut self, spelling: &str) -> TypeId {
         let parsed = crate::sema::types::parse_type_spelling(spelling);
-        self.intern_type(&parsed)
+        let parsed = crate::sema::types::without_placeholders_written_as_names(parsed);
+        self.intern_type_written_as(&parsed, Some(spelling))
+    }
+
+    /// **Intern a type a declaration wrote**, with the declaration's own template parameter names marked as
+    /// [`TypeKind::TemplateParameter`], and the written spelling kept for display.
+    ///
+    /// The spelling is the file's, so this is a construction-edge parse — the one place the fact builder hands a
+    /// written type to the store. `parameters` is the fact's own template-parameter list: without it a member written
+    /// `T&` would be stored as a class *named* `T`, and instantiating the class would never substitute it.
+    pub fn intern_a_declared_type<N: AsRef<str>>(
+        &mut self,
+        spelling: &str,
+        parameters: &[N],
+    ) -> TypeId {
+        let parsed = crate::sema::types::parse_type_spelling(spelling);
+        let parsed = crate::sema::types::without_placeholders_written_as_names(parsed);
+        let parsed = crate::sema::types::with_template_parameters(parsed, parameters);
+        self.intern_type_written_as(&parsed, Some(spelling))
     }
 
     /// The node a handle names, or `None` for a handle from a different store.
@@ -661,6 +690,50 @@ impl TypeTable {
             .and_then(|entry| entry.spelling.as_deref())
     }
 
+    /// **A self-contained table for the nodes reachable from `ids`.** Children are pulled in, so a decoder importing
+    /// the result can resolve every handle a fact holds; IDs keep their local values, because the importer builds its
+    /// own map from them.
+    ///
+    /// Used when one parse's table is split across the files it read: a cooked reading travels and is cached per
+    /// file, so each file's record carries only its own facts' types.
+    pub fn export(&self, ids: impl IntoIterator<Item = TypeId>) -> TypeTable {
+        let by_id: FxHashMap<u32, &EncodedType> =
+            self.entries.iter().map(|entry| (entry.id, entry)).collect();
+        let mut seen = FxHashMap::<u32, ()>::default();
+        let mut pending: Vec<u32> = ids.into_iter().map(TypeId::raw).collect();
+        let mut entries = Vec::new();
+        while let Some(id) = pending.pop() {
+            if id == TypeId::NONE.raw() || seen.insert(id, ()).is_some() {
+                continue;
+            }
+            let Some(entry) = by_id.get(&id) else {
+                continue;
+            };
+            match &entry.kind {
+                EncodedTypeKind::Named { arguments, .. } => pending.extend(arguments.iter().copied()),
+                EncodedTypeKind::Pointer(to)
+                | EncodedTypeKind::Pack(to)
+                | EncodedTypeKind::Qualified { of: to, .. }
+                | EncodedTypeKind::Reference { to, .. }
+                | EncodedTypeKind::Array { of: to, .. } => pending.push(*to),
+                EncodedTypeKind::Function {
+                    returns,
+                    parameters,
+                } => {
+                    pending.push(*returns);
+                    pending.extend(parameters.iter().copied());
+                }
+                EncodedTypeKind::Builtin(_)
+                | EncodedTypeKind::TemplateParameter(_)
+                | EncodedTypeKind::Auto
+                | EncodedTypeKind::DecltypeAuto => {}
+            }
+            entries.push((*entry).clone());
+        }
+        entries.sort_by_key(|entry| entry.id);
+        TypeTable { entries }
+    }
+
     /// The encoded table's heap cost: entries, spelling strings, named and function argument vectors.
     pub fn heap_bytes(&self) -> usize {
         self.entries.len() * size_of::<EncodedType>()
@@ -855,6 +928,42 @@ mod tests {
         assert_eq!(computed.to_string(), "std::vector<const Widget*>");
         assert_eq!(computed.class_name(), Some("std::vector"));
         assert_eq!(store.len(), before, "materializing interned nothing");
+    }
+
+    #[test]
+    fn a_type_table_exports_the_nodes_one_fact_needs() {
+        // The unit read parses every file as one program and then splits the facts per file; each file's record has
+        // to carry the nodes its own handles reach, children included, and nothing else.
+        let mut store = TypeStore::new();
+        let int = store.intern_spelling("int");
+        let vector = store.intern_spelling("std::vector<int>");
+        let full = store.export([vector]);
+        assert_eq!(full.entries.len(), 2, "the node and its argument");
+
+        let subset = full.export([vector]);
+        assert_eq!(
+            subset.entries.len(),
+            2,
+            "a subset by a parent still brings its children"
+        );
+        let only_the_argument = full.export([int]);
+        assert_eq!(only_the_argument.entries.len(), 1);
+        assert_eq!(only_the_argument.entries[0].id, int.raw());
+    }
+
+    #[test]
+    fn a_declared_template_parameter_is_stored_as_one() {
+        // A fact's type is written by a declaration that also lists its template parameters; without that list a
+        // member's `const T&` is a class called `T` and instantiating the class would never substitute it.
+        let mut store = TypeStore::new();
+        let written = store.intern_a_declared_type("const T&", &[SmolStr::new("T")]);
+        let computed = store.materialize(written).expect("materialized");
+        assert_eq!(computed.to_string(), "const T&");
+        let substituted = computed.substituted(&[(
+            SmolStr::new("T"),
+            ComputedType::Builtin(SmolStr::new("int")),
+        )]);
+        assert_eq!(substituted.to_string(), "const int&");
     }
 
     #[test]

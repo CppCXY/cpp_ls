@@ -358,8 +358,8 @@ fn kind_of(kind: DeclKind) -> ItemKind {
 /// function whose declarator the reading could not reach. It says "this function takes something", which is less
 /// than the truth and not more.
 /// **The row's detail, preferring the stored type handles.** A completion is built from a summary that has been
-/// inserted, so its type/return IDs are available; the spelling is the fallback for a binding-built fact and for
-/// fields whose structure the old record still carries.
+/// inserted, so its type/return IDs are available; a synthesized fact (a generated member, a display copy) carries its
+/// computed value instead. Both are printed here, at the display edge — nothing is parsed.
 pub fn detail_of_with_types(fact: &DeclFact, types: Option<&TypeStore>) -> Option<String> {
     let displayed = |id| {
         types.and_then(|types| {
@@ -369,18 +369,17 @@ pub fn detail_of_with_types(fact: &DeclFact, types: Option<&TypeStore>) -> Optio
                 .or_else(|| types.materialize(id).map(|computed| computed.to_string()))
         })
     };
-    // **The written spelling wins when it exists**, because it is what the reader sees in the declaration; the stored
-    // handle is the fallback for a record whose string field is gone. (The two must agree structurally, but `T *` and
-    // `T*` are different display forms and the completion row keeps the file's.)
+    // **The written spelling wins when it exists**, because it is what the reader sees in the declaration; a synthetic
+    // value is printed as its computed type.
     let returns = fact
-        .returns
-        .clone()
+        .synthetic_returns
+        .as_ref()
         .map(|returns| returns.to_string())
         .or_else(|| fact.returns_id().and_then(displayed));
     let type_of = fact
-        .type_of
-        .clone()
-        .map(|ty| ty.to_string())
+        .synthetic_type_of
+        .as_ref()
+        .map(|type_of| type_of.to_string())
         .or_else(|| fact.type_of_id().and_then(displayed));
     match fact.kind {
         DeclKind::Function => match (returns, fact.parameter_list()) {
@@ -390,22 +389,6 @@ pub fn detail_of_with_types(fact: &DeclFact, types: Option<&TypeStore>) -> Optio
             (None, None) => None,
         },
         DeclKind::Variable => type_of,
-        DeclKind::Type if !fact.bases().is_empty() => {
-            Some(format!(": {}", fact.bases().join(", ")))
-        }
-        _ => None,
-    }
-}
-
-pub fn detail_of(fact: &DeclFact) -> Option<String> {
-    match fact.kind {
-        DeclKind::Function => match (&fact.returns, &fact.parameter_list()) {
-            (Some(returns), Some(parameters)) => Some(format!("{returns} {parameters}")),
-            (Some(returns), None) => Some(format!("{returns} (…)")),
-            (None, Some(parameters)) => Some(parameters.to_string()),
-            (None, None) => None,
-        },
-        DeclKind::Variable => fact.type_of.clone().map(|ty| ty.to_string()),
         DeclKind::Type if !fact.bases().is_empty() => {
             Some(format!(": {}", fact.bases().join(", ")))
         }
@@ -2594,7 +2577,10 @@ mod tests {
     /// fallback that silently stops working.
     #[test]
     fn a_functions_detail_line_is_what_it_takes() {
-        let fact = |returns: Option<&str>, parameter_list: Option<&str>| DeclFact {
+        use crate::index::types::ComputedType;
+
+        let builtin = |name: &str| ComputedType::Builtin(name.into());
+        let fact = |returns: Option<ComputedType>, parameter_list: Option<&str>| DeclFact {
             enumerator: false,
             frees: 0,
             name: "format".into(),
@@ -2602,10 +2588,10 @@ mod tests {
             local: false,
             kind: DeclKind::Function,
             modifiers: DeclModifiers::VIRTUAL,
-            type_of: None,
             type_of_id: TypeId::NONE,
-            returns: returns.map(Arc::from),
+            synthetic_type_of: None,
             returns_id: TypeId::NONE,
+            synthetic_returns: returns.map(Arc::new),
             parameters: ParamsId::NONE,
             range: SourceRange::new(0, 0),
             name_range: SourceRange::new(0, 0),
@@ -2622,20 +2608,24 @@ mod tests {
             }),
         };
         assert_eq!(
-            detail_of(&fact(Some("string"), Some("()"))).as_deref(),
+            detail_of_with_types(&fact(Some(builtin("string")), Some("()")), None).as_deref(),
             Some("string ()"),
             "a function that takes nothing says so — that is an answer, not an absence"
         );
         assert_eq!(
-            detail_of(&fact(Some("string"), None)).as_deref(),
+            detail_of_with_types(&fact(Some(builtin("string")), None), None).as_deref(),
             Some("string (…)"),
             "and with no list recorded, the old spelling is still the honest one"
         );
         assert_eq!(
-            detail_of(&fact(None, Some("(int)"))).as_deref(),
+            detail_of_with_types(&fact(None, Some("(int)")), None).as_deref(),
             Some("(int)"),
             "a constructor has no return type, and its parameters are then the whole description"
         );
-        assert_eq!(detail_of(&fact(None, None)), None, "nothing to say");
+        assert_eq!(
+            detail_of_with_types(&fact(None, None), None),
+            None,
+            "nothing to say"
+        );
     }
 }

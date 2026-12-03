@@ -160,9 +160,11 @@ fn a_cached_summary_remaps_its_type_ids_on_insert() {
         .find(|fact| fact.name == "items")
         .expect("the vector");
     assert_eq!(
-        restored.type_of.as_deref(),
+        restored
+            .type_of_id()
+            .and_then(|id| decoded.types.spelling_for(id.raw())),
         Some("std::vector<int>"),
-        "the decoder restores the spelling from the type table"
+        "the decoder restores the spelling from the type table through the fact's handle"
     );
 
     let mut second = ProjectIndex::new();
@@ -1543,7 +1545,7 @@ fn a_function_pointer_typedef_records_the_whole_type() {
         panic!("the alias is a fact")
     };
     assert_eq!(
-        the_fact(&index, &fact).type_of.as_deref(),
+        index.type_spelling_of(the_fact(&index, &fact)).as_deref(),
         Some("void (*)(int)"),
         "specifiers plus declarator minus the name"
     );
@@ -1555,7 +1557,7 @@ fn a_function_pointer_typedef_records_the_whole_type() {
         panic!("the alias is a fact")
     };
     assert_eq!(
-        the_fact(&index, &fact).type_of.as_deref(),
+        index.type_spelling_of(the_fact(&index, &fact)).as_deref(),
         Some("basic_string<char>")
     );
 
@@ -1574,14 +1576,14 @@ fn a_complex_type_keeps_the_adjective_in_its_spelling() {
         panic!("`z` is a declaration")
     };
     assert_eq!(
-        the_fact(&index, &z).type_of.as_deref(),
+        index.type_spelling_of(the_fact(&index, &z)).as_deref(),
         Some("_Complex double")
     );
     let Known::Yes(w) = index.definition("w", Path::new("/p/a.c")) else {
         panic!("`w` is a declaration")
     };
     assert_eq!(
-        the_fact(&index, &w).type_of.as_deref(),
+        index.type_spelling_of(the_fact(&index, &w)).as_deref(),
         Some("double _Complex")
     );
 }
@@ -1605,7 +1607,7 @@ fn a_gnu_label_declaration_binds_labels_not_variables() {
             DeclKind::Other,
             "`{name}` is a label, not a variable"
         );
-        assert_eq!(fact.type_of, None, "a label writes no type");
+        assert!(!fact.has_type_of(), "a label writes no type");
     }
 }
 
@@ -1745,7 +1747,7 @@ fn a_member_access_on_a_call_is_the_callees_return_type() {
         panic!("`make()` returns a `Widget`, so `size` is its member: {found:?}");
     };
     assert_eq!(definition.fact.name, "size");
-    assert_eq!(definition.fact.type_of.as_deref(), Some("int"));
+    assert_eq!(definition.type_of.as_deref(), Some("int"));
 
     // The other reading of the same tokens: `Widget()` is a **temporary** of the class rather than a call of
     // anything, and the declaration is what says which one this is.
@@ -2195,6 +2197,9 @@ fn a_local_declaration_still_wins_when_the_header_also_has_the_name() {
 #[derive(Debug)]
 struct ResolvedMember {
     fact: DeclFact,
+    /// **The display form of the fact's type**, produced here at the test's own display edge: the stored handle is
+    /// printed by the index, a substituted display copy's computed value is printed directly.
+    type_of: Option<String>,
     file: PathBuf,
     declared_in: String,
     depth: usize,
@@ -2206,12 +2211,16 @@ impl ResolvedMember {
         let fact = index
             .member_display_fact(&row)
             .expect("a member row names a declaration the index holds");
+        let type_of = index
+            .type_spelling_of(&fact)
+            .map(|spelled| spelled.to_string());
         let file = index
             .member_path(&row)
             .expect("a member row names a file the index holds")
             .to_path_buf();
         ResolvedMember {
             fact,
+            type_of,
             file,
             declared_in: row.declared_in.clone(),
             depth: row.depth,
@@ -2461,7 +2470,7 @@ fn a_class_lists_the_members_written_in_it() {
     assert!(!size.ambiguous);
     assert_eq!(size.file, Path::new("/p/a.cpp"));
     assert_eq!(
-        size.fact.type_of.as_deref(),
+        size.type_of.as_deref(),
         Some("int"),
         "the type a completion shows beside the name"
     );
@@ -2498,7 +2507,7 @@ fn a_derived_class_lists_its_own_members_before_the_ones_it_inherits() {
     );
     assert_eq!(list.members[1].depth, 1);
     assert_eq!(
-        list.members[1].fact.type_of.as_deref(),
+        list.members[1].type_of.as_deref(),
         Some("int"),
         "and it carries its own declaration's type"
     );
@@ -2523,7 +2532,7 @@ fn a_member_the_class_redeclares_hides_the_one_in_its_base() {
         "one `size`, and it is the derived class's"
     );
     assert_eq!(list.members[0].declared_in, "Derived");
-    assert_eq!(list.members[0].fact.type_of.as_deref(), Some("double"));
+    assert_eq!(list.members[0].type_of.as_deref(), Some("double"));
 }
 
 #[test]
@@ -2707,7 +2716,7 @@ fn a_template_class_lists_the_members_it_was_written_with() {
 
     assert_eq!(names(&list), ["count", "value"]);
     assert_eq!(
-        list.members[1].fact.type_of.as_deref(),
+        list.members[1].type_of.as_deref(),
         Some("T"),
         "the parameter as written, not an instantiated type"
     );
@@ -2804,7 +2813,7 @@ fn a_base_that_resolves_to_a_template_is_listed_without_instantiating_it() {
 
     assert_eq!(names(&list), ["d", "size"]);
     assert_eq!(
-        list.members[1].fact.type_of.as_deref(),
+        list.members[1].type_of.as_deref(),
         Some("int"),
         "the base's parameter is substituted: {list:?}"
     );
@@ -2885,7 +2894,7 @@ fn a_base_of_a_class_in_a_namespace_is_looked_up_in_that_namespace() {
 #[test]
 fn a_type_spelled_from_the_global_name_space_lists_the_same_members() {
     // `::Widget w;` is a declaration whose type spelling carries the leading `::`, and a consumer feeding this
-    // query from `DeclFact.type_of` therefore hands it `::Widget`. The index keys a global declaration under
+    // query from `DeclFact.type_of_id` therefore hands it `::Widget`. The index keys a global declaration under
     // its bare name — a file-scope declaration has no scope prefix — so the prefix has to come off before the
     // walk, or a class that is plainly in the buffer answers `Unknown(NotDeclaredHere("::Widget"))`.
     let source = "struct Widget {\n  int size;\n};\nvoid f() {\n  ::Widget w;\n}\n";

@@ -39,6 +39,7 @@ use cpp_code_analysis::HeaderTarget;
 use cpp_code_analysis::IncludeForm;
 use cpp_code_analysis::MacroFact;
 use cpp_code_analysis::ProjectDefinitions;
+use cpp_code_analysis::ProjectIndex;
 use cpp_code_analysis::ProjectMember;
 use cpp_code_analysis::WrittenAttribute;
 use cpp_code_analysis::doc;
@@ -830,7 +831,7 @@ fn hover_of_the_program(
             // is on rather than leaving the reader with a card about a different name.
             if let Some(fact) = session.definition_fact(&found)
                 && fact.kind == DeclKind::Type
-                && fact.type_of.is_some()
+                && fact.has_type_of()
                 && let Some((member, alias)) = a_member_of_a_template_alias(view, offset)
             {
                 card.push_str(&format!(
@@ -1025,14 +1026,15 @@ fn dependent_alias_member_markdown(
     let alias = definitions.found.iter().find(|definition| {
         session
             .definition_fact(definition)
-            .is_some_and(|fact| fact.kind == DeclKind::Type && fact.type_of.is_some())
+            .is_some_and(|fact| fact.kind == DeclKind::Type && fact.has_type_of())
     })?;
     let alias_fact = session.definition_fact(alias)?;
 
     // **The instantiated half.** `Viewer = Wrapper<U>` with the default substituted gives `Wrapper<T>`; an alias
     // chain such as `Text<U>::StrV` is followed by the index's alias walk before the member is asked. The declaration
     // is then `Wrapper::Type`, which the index can answer without a C++ evaluator.
-    let target = alias_fact.type_of.as_deref().unwrap_or("its target");
+    let target_spelling = session.index().type_spelling_of(alias_fact);
+    let target = target_spelling.as_deref().unwrap_or("its target");
     let parameters: Vec<String> = alias_fact
         .parameters()
         .iter()
@@ -1329,7 +1331,7 @@ fn member_markdown(
             let Some(fact) = session.index().member_display_fact(candidate) else {
                 continue;
             };
-            out.push_str(&a_line(&fact));
+            out.push_str(&a_line(session, &fact));
             out.push('\n');
         }
         out.push_str("```\n\n");
@@ -1509,10 +1511,12 @@ fn overloads_markdown(
                 fact.scope.as_deref(),
             )
         {
-            fact.returns = read.returns;
-            fact.type_of = read.type_of;
+            // **The rendering's facts are synthesized**, so they carry computed types rather than handles into a
+            // table this copy could not resolve. Adopting them clears the stale handles — see
+            // [`DeclFact::use_the_types_of`].
+            fact.use_the_types_of(&read);
         }
-        let mut line = a_line(&fact);
+        let mut line = a_line(session, &fact);
         if is_the_one
             && let Some(view) = view
             && let Some(text) = session.text(&declaration_file)
@@ -1771,9 +1775,60 @@ fn is_a_specifier_word(word: &str) -> bool {
 /// **The declaration's line, rebuilt** — the renderer's single-line form, for a card or an overload list.
 ///
 /// The type writer and the parameter parser live in [`cpp_code_analysis::sema::render`], so a line printed in a list and
-/// the same line printed above a card are the same line, generated the same way.
-fn a_line(fact: &DeclFact) -> String {
-    sema::render::a_line(fact, None, None)
+/// the same line printed above a card are the same line, generated the same way. The two type spellings are asked of
+/// the index: a stored fact's handle is printed from the store, a synthesized fact's computed value is printed directly.
+fn a_line(session: &Session<DiskFiles>, fact: &DeclFact) -> String {
+    let index = session.index();
+    sema::render::a_line_with(
+        fact,
+        None,
+        None,
+        &|fact| index.type_spelling_of(fact).map(|spelled| spelled.to_string()),
+        &|fact| {
+            index
+                .returns_spelling_of(fact)
+                .map(|spelled| spelled.to_string())
+        },
+    )
+}
+
+/// **A fact's type as the card prints it** — the stored handle printed from the index's store, or the synthesized
+/// value printed directly. This is the display edge; nothing is parsed.
+fn shown_type_of(index: &ProjectIndex, fact: &DeclFact) -> Option<String> {
+    index
+        .type_spelling_of(fact)
+        .map(|spelled| spelled.to_string())
+}
+
+/// [`shown_type_of`] for a function's return type.
+fn shown_returns_of(index: &ProjectIndex, fact: &DeclFact) -> Option<String> {
+    index
+        .returns_spelling_of(fact)
+        .map(|spelled| spelled.to_string())
+}
+
+/// **Replace a display copy's type with a spelling produced here** — a deduced type, a macro-stripped one, a type with
+/// the declaration's qualifiers put back.
+///
+/// The copy is synthesized for one card and has no arena to hold a handle, so the spelling is parsed **once, at this
+/// edge**, into the computation-layer value the rest of the path reads. No store is minted for it.
+fn set_the_written_type(fact: &mut DeclFact, written: String) {
+    fact.type_of_id = cpp_code_analysis::index::types::TypeId::NONE;
+    fact.synthetic_type_of = Some(std::sync::Arc::new(
+        cpp_code_analysis::index::types::ComputedType::from(
+            &sema::types::parse_type_spelling(&written),
+        ),
+    ));
+}
+
+/// [`set_the_written_type`] for a function's return type.
+fn set_the_written_returns(fact: &mut DeclFact, written: String) {
+    fact.returns_id = cpp_code_analysis::index::types::TypeId::NONE;
+    fact.synthetic_returns = Some(std::sync::Arc::new(
+        cpp_code_analysis::index::types::ComputedType::from(
+            &sema::types::parse_type_spelling(&written),
+        ),
+    ));
 }
 
 pub(crate) fn markdown(value: String) -> Hover {
@@ -2136,8 +2191,8 @@ fn declaration_markdown_with(
         // whose `Box<int>` arguments had already been substituted through it. Measured: `members_of("Box<int>")`
         // answered `returns: Some("std::optional<int>")`, and the card printed `std::optional<V>` because of this
         // `||`. A conjunction asks exactly the question the comment asks — "does this fact have nothing at all".
-        && found_fact.type_of.is_none()
-        && found_fact.returns.is_none()
+        && !found_fact.has_type_of()
+        && !found_fact.has_returns()
         && found_fact.parameter_list().is_none()
         && found_fact.reflection().is_none()
     {
@@ -2178,8 +2233,8 @@ fn declaration_markdown_with(
     // `clean` and its guard, and read "a type template over `_Ty`, `_Alloc`" beside two warnings about a conditional
     // block and a parse recovery that the cooked reading does not have (measured: `vector` cooked reports **0**
     // errors). A class is exactly the fact the index holds best; nothing here can complete it.
-    if corrected.type_of.is_none()
-        && corrected.returns.is_none()
+    if !corrected.has_type_of()
+        && !corrected.has_returns()
         && corrected.parameter_list().is_none()
         && !(corrected.definition && matches!(corrected.kind, DeclKind::Type | DeclKind::Namespace))
         && let Some(the_view) = if found_file == view.path {
@@ -2205,8 +2260,9 @@ fn declaration_markdown_with(
     //
     // The spelling replaces the written one **whole**: the deduced type already carries the `&` (or `&&`) that the
     // declarator writes, so nothing is appended beside it and nothing of `auto` is kept.
+    let written_type = shown_type_of(session.index(), &corrected);
     if matches!(corrected.kind, DeclKind::Variable)
-        && corrected.type_of.as_deref().is_none_or(|written| {
+        && written_type.as_deref().is_none_or(|written| {
             sema::types::is_a_deduced_type(written) || is_a_structured_binding_type(written)
         })
         && is_the_viewed_file(view, &found_file)
@@ -2217,19 +2273,18 @@ fn declaration_markdown_with(
     {
         // **The reference belongs to the binding, not to the element type.** `type_at` decomposes the pattern to the
         // element (`const std::string`); the `&` in `const auto& [key, value]` is still what the name denotes.
-        let reference =
-            structured_binding_reference(corrected.type_of.as_deref().unwrap_or_default());
+        let reference = structured_binding_reference(written_type.as_deref().unwrap_or_default());
         let deduced = if reference.is_empty() || deduced.type_of.ends_with('&') {
             deduced.type_of
         } else {
             format!("{}{reference}", deduced.type_of)
         };
-        corrected.type_of = Some(deduced.into());
+        set_the_written_type(&mut corrected, deduced);
     }
-    if let Some(returns) = corrected.returns.clone()
+    if let Some(returns) = shown_returns_of(session.index(), &corrected)
         && let Some(better) = the_type_the_macros_leave(session, &found_file, &corrected, &returns)
     {
-        corrected.returns = Some(better.into());
+        set_the_written_returns(&mut corrected, better);
     }
     // **The annotation the file writes, when the index has not recorded it yet.** `UCLASS(Blueprintable)` is read into
     // the fact from the file's text, and the summary that holds it is built by the pump — a hover can arrive first.
@@ -2271,7 +2326,7 @@ fn declaration_markdown_with(
                 && session.index().member_kind(member) == Some(DeclKind::Function)
         })
         && let Some(displayed) = session.index().member_display_fact(the_member)
-        && displayed.returns.is_some()
+        && displayed.has_returns()
     {
         *fact = displayed;
     }
@@ -2382,14 +2437,12 @@ fn declaration_markdown_with(
     if matches!(fact.kind, DeclKind::Variable)
         && let Some(qualifiers) = Some(sema::render::the_qualifiers_of_node(node.as_ref()))
             .filter(|qualifiers| !qualifiers.is_empty())
-        && let Some(written) = fact
-            .type_of
-            .clone()
+        && let Some(written) = shown_type_of(session.index(), fact)
             .filter(|written| !written.trim().is_empty())
         && !written.starts_with("const")
         && !written.starts_with("volatile")
     {
-        fact.type_of = Some(format!("{qualifiers}{written}").into());
+        set_the_written_type(fact, format!("{qualifiers}{written}"));
     }
     let the_declaration = node.as_ref().and_then(|node| {
         use cpp_parser::CppAstNode as _;
@@ -2404,12 +2457,17 @@ fn declaration_markdown_with(
         fact,
         the_declaration.as_ref(),
         constant_value,
-        &|fact| session.index().type_spelling_of(fact).map(str::to_string),
+        &|fact| {
+            session
+                .index()
+                .type_spelling_of(fact)
+                .map(|spelled| spelled.to_string())
+        },
         &|fact| {
             session
                 .index()
                 .returns_spelling_of(fact)
-                .map(str::to_string)
+                .map(|spelled| spelled.to_string())
         },
     );
     if !attributes.is_empty() {
@@ -2453,7 +2511,15 @@ fn declaration_markdown_with(
             qualified,
             fact.scope.as_deref().unwrap_or("(an anonymous enum)")
         )),
-        None => out.push_str(&format!("\n`{}` — {}\n", qualified, kind_words(fact))),
+        None => {
+            let written_type = shown_type_of(session.index(), fact);
+            let written_returns = shown_returns_of(session.index(), fact);
+            out.push_str(&format!(
+                "\n`{}` — {}\n",
+                qualified,
+                kind_words(fact, written_type.as_deref(), written_returns.as_deref())
+            ));
+        }
     }
 
     // **A variable whose type is deduced from an initializer that could not be typed** — say why, rather than
@@ -2461,9 +2527,9 @@ fn declaration_markdown_with(
     // exactly this: the card said "a variable" and nothing else, and the reason the analysis had — `std::format` is
     // declared more than once in what this file can see, with nothing choosing between the declarations — was never
     // shown. The sentence is the analysis's own (`UnknownReason::describe`), not a second opinion.
+    let written_type = shown_type_of(session.index(), fact);
     if matches!(fact.kind, DeclKind::Variable)
-        && fact
-            .type_of
+        && written_type
             .as_deref()
             .is_none_or(|written| written == "auto")
         && is_the_viewed_file(view, &found_file)
@@ -3012,7 +3078,11 @@ fn an_integer(text: &str) -> Option<i64> {
     i64::from_str_radix(digits, radix).ok()
 }
 
-fn kind_words(fact: &DeclFact) -> String {
+fn kind_words(
+    fact: &DeclFact,
+    written_type: Option<&str>,
+    written_returns: Option<&str>,
+) -> String {
     let kind = match fact.kind {
         DeclKind::Type => "a type",
         DeclKind::Function => "a function",
@@ -3062,10 +3132,10 @@ fn kind_words(fact: &DeclFact) -> String {
     // `a_type` parses the spelling and prints it from the model, so the qualifiers, the references and the arguments
     // come out the way every other type in the card does. `const char * const` → `const char*` is the same normalization
     // the card has had since the renderer landed.
-    match (&fact.type_of, &fact.returns) {
+    match (written_type, written_returns) {
         // **A typedef of a class records its own name as its type**, so "a type of type `T`" said nothing that the
         // code block does not say better. The alias's target is only prose when it is a different spelling.
-        (Some(written), _) if written.trim() != fact.name => {
+        (Some(written), _) if written.trim() != fact.name.as_str() => {
             words.push_str(&format!(" of type `{}`", sema::render::a_type(written)))
         }
         (Some(_), _) => {}
@@ -3418,24 +3488,32 @@ mod tests {
             })
             .expect("the declaration")
             .clone();
+        let written_returns = session
+            .index()
+            .returns_spelling_of(&fact)
+            .map(|spelled| spelled.to_string());
         let corrected = the_type_the_macros_leave(
             &session,
             std::path::Path::new("/p/wincon.h"),
             &fact,
-            fact.returns.as_deref().unwrap_or_default(),
+            written_returns.as_deref().unwrap_or_default(),
         );
         assert_eq!(
             corrected.as_deref(),
             Some("WINBOOL"),
-            "the two macro names drop out and the type that is left is `WINBOOL` (the fact said {:?})",
-            fact.returns
+            "the two macro names drop out and the type that is left is `WINBOOL` (the fact said {written_returns:?})"
         );
 
         // **And a name that is not a macro is left alone.** `std::size_t` has no definers, so the card keeps the
-        // fact's spelling rather than reconstructing anything.
+        // fact's spelling rather than reconstructing anything. The fixture is a display copy, which has no arena, so
+        // its return type is the computed value — exactly the shape `set_the_written_returns` produces.
         let other = DeclFact {
-            enumerator: false,
-            returns: Some("std::size_t".into()),
+            returns_id: cpp_code_analysis::index::types::TypeId::NONE,
+            synthetic_returns: Some(std::sync::Arc::new(
+                cpp_code_analysis::index::types::ComputedType::from(
+                    &sema::types::parse_type_spelling("std::size_t"),
+                ),
+            )),
             ..fact.clone()
         };
         assert_eq!(

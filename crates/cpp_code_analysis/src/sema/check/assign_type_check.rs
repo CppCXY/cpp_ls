@@ -99,7 +99,7 @@ impl Check for AssignTypeCheck {
         let declarations = context
             .declarations(DeclarationSource::Cooked)
             .unwrap_or_default();
-        let mut declared: HashMap<&str, Option<&str>> = HashMap::new();
+        let mut declared: HashMap<&str, Option<smol_str::SmolStr>> = HashMap::new();
         for fact in declarations {
             if fact.kind != DeclKind::Variable {
                 continue;
@@ -107,7 +107,7 @@ impl Check for AssignTypeCheck {
             let Some(written) = context.index().type_spelling_of(fact) else {
                 continue;
             };
-            let written = (!is_a_deduced_auto(written)).then_some(written);
+            let written = (!is_a_deduced_auto(&written)).then_some(written);
             match declared.entry(fact.name.as_str()) {
                 std::collections::hash_map::Entry::Vacant(entry) => {
                     entry.insert(written);
@@ -183,7 +183,7 @@ impl Check for AssignTypeCheck {
             else {
                 continue;
             };
-            let Some(Some(written)) = declared.get(name.as_str()).copied() else {
+            let Some(Some(written)) = declared.get(name.as_str()).cloned() else {
                 continue;
             };
 
@@ -211,7 +211,7 @@ impl Check for AssignTypeCheck {
             // `LineSpace line_space_after_if_statement = LineSpace(LineSpaceType::Keep);` produced ten findings. The
             // initialiser is a call to the type's **own name**, and what the type engine answers for that call is not
             // the type it constructs — so there is nothing here for this rule to compare.
-            if constructs_the_written_type(&expression, written) {
+            if constructs_the_written_type(&expression, &written) {
                 continue;
             }
 
@@ -227,7 +227,7 @@ impl Check for AssignTypeCheck {
                 continue;
             }
 
-            report_if_it_does_not_convert(context, &expression, written, &name, "initialised");
+            report_if_it_does_not_convert(context, &expression, &written, &name, "initialised");
         }
 
         // **And the assignments**: `x = expr;`. Which object it is comes from the left-hand side being **a name and
@@ -269,11 +269,11 @@ impl Check for AssignTypeCheck {
             else {
                 continue;
             };
-            let Some(Some(written)) = declared.get(name.as_str()).copied() else {
+            let Some(Some(written)) = declared.get(name.as_str()).cloned() else {
                 continue;
             };
 
-            report_if_it_does_not_convert(context, right.syntax(), written, &name, "assigned");
+            report_if_it_does_not_convert(context, right.syntax(), &written, &name, "assigned");
         }
 
         // **A designated initialiser names the member it initialises**, so the question is *that member's* type:

@@ -153,7 +153,7 @@ pub fn member_completions_at(
         index
             .files_declaring(bare, path)
             .iter()
-            .any(|found| found.fact.kind == DeclKind::Type && found.fact.type_of.is_none())
+            .any(|found| found.fact.kind == DeclKind::Type && !found.fact.has_type_of())
     };
     let class = match access.arrow {
         true => completion::the_class_after_the_operator(index, scopes, root, path, &written, true)
@@ -515,8 +515,10 @@ pub fn name_completions_at(
             declaration.kind = DeclKind::MacroLike;
             // Nothing of the template's *declaration* survives: a macro has no type, no return type, no
             // parameters of its own and no bases, and a `#define` is never local.
-            declaration.type_of = None;
-            declaration.returns = None;
+            declaration.type_of_id = crate::index::types::TypeId::NONE;
+            declaration.synthetic_type_of = None;
+            declaration.returns_id = crate::index::types::TypeId::NONE;
+            declaration.synthetic_returns = None;
             declaration.detail_mut().bases.clear();
             declaration.detail_mut().parameters.clear();
             declaration.local = false;

@@ -1731,13 +1731,17 @@ fn a_macro_is_not_shown_with_a_signature() {
         .iter()
         .find(|item| item.label == "FULL_NAME_FORMAT")
         .expect("the macro is offered");
+    let returns = item
+        .fact
+        .as_ref()
+        .and_then(|fact| session.index().returns_spelling_of(fact));
     println!(
         "item: kind={:?} detail={:?} fact={:?}",
         item.kind,
         item.detail,
         item.fact
             .as_ref()
-            .map(|fact| (&fact.kind, &fact.returns, fact.parameter_list()))
+            .map(|fact| (&fact.kind, &returns, fact.parameter_list()))
     );
     assert_eq!(
         item.detail,
@@ -1745,7 +1749,7 @@ fn a_macro_is_not_shown_with_a_signature() {
         "a macro has no returns and no parameters: {:?}",
         item.fact
             .as_ref()
-            .map(|fact| (&fact.kind, &fact.returns, fact.parameter_list()))
+            .map(|fact| (&fact.kind, &returns, fact.parameter_list()))
     );
 
     // **And its identity is the macro's own position.** The item a client resolves is a `(file, offset)` pair taken

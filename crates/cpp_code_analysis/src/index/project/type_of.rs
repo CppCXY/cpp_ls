@@ -16,6 +16,7 @@ use crate::ScopeTree;
 use crate::cache;
 use crate::completion;
 use crate::file;
+use crate::index::types::{ComputedType, QualifiedType};
 use crate::sema;
 use crate::symbol;
 use cpp_parser::CppSyntaxNode;
@@ -53,15 +54,13 @@ pub(crate) const MAX_TYPE_DEPTH: usize = 24;
 /// **How many inference answers the index keeps** — see `ProjectIndex::type_answers`.
 pub(crate) const MAX_TYPE_ANSWERS: usize = 8192;
 
-/// **The parser-facing type of a fact, from its stored handle when it has one.** This is the transition bridge for
-/// the inference engine: a fact inserted into an index carries a `TypeId`, which is converted without parsing; a
-/// binding-built fact has no store and still uses the spelling parser. The helper is the single place that decides
-/// which path a fact takes, so the two cannot disagree about a type.
+/// **The parser-facing type of a fact**, from its stored handle or its synthetic computed value. This is the
+/// transition bridge for the inference engine: the fact's type is materialized once (no spelling, no store write) and
+/// converted structurally to the shape the engine speaks. There is no spelling parse on this path.
 pub(crate) fn the_type_of_a_fact(index: &ProjectIndex, fact: &DeclFact) -> Option<Type> {
     index
         .computed_type_of(fact)
         .map(|computed| computed.to_sema_type())
-        .or_else(|| index.type_spelling_of(fact).map(parse_type_spelling))
 }
 
 /// **What an inference answer is a function of**, as one number: the file, the expression's range, its kind and its text.
@@ -439,17 +438,14 @@ pub(crate) fn type_of_expression_inner(
         if kind == CppTokenKind::UserDefinedLiteral {
             // **An unknown answer says what is unknown**: the literal, with its suffix, rather than the whole
             // expression, because the suffix is the part that did not resolve.
-            let a_user_defined_literal_is =
-                |returns: String| Known::Yes((parse_type_spelling(&returns), path.to_path_buf()));
             if let Some(suffix) = a_user_defined_literals_suffix(&written_as)
                 && let Some(declared) = index
                     .files_declaring(&format!("operator\"\"{suffix}"), path)
                     .into_iter()
                     .find(|declared| declared.fact.kind == DeclKind::Function)
-                && let Some(returns) = index.returns_spelling_of(declared.fact)
-                && !returns.trim().is_empty()
+                && let Some(returns) = index.computed_returns_of(declared.fact)
             {
-                return a_user_defined_literal_is(returns.to_string());
+                return Known::Yes((returns.to_sema_type(), path.to_path_buf()));
             }
             return Known::Unknown(UnknownReason::UnknownType(Box::from(written)));
         }
@@ -1554,7 +1550,7 @@ pub(crate) fn type_of_expression_inner(
 
         // No `type_of`: the declaration is a function (or a class). For a function being **called**, the answer is
         // what the call has; for one merely named, there is no type and saying so is the honest answer.
-        if being_called && let Some(returns) = what_a_call_has_in(&fact) {
+        if being_called && let Some(returns) = what_a_call_has_in(index, &fact) {
             return Known::Yes(finish_a_nested_name(
                 index,
                 scopes,
@@ -1591,11 +1587,20 @@ pub(crate) fn agreeing_type(
 ) -> Option<(DeclFact, PathBuf)> {
     let candidates = index.files_declaring(name, path);
     let mut agreeing: Option<(DeclFact, PathBuf)> = None;
+    // **The candidate's type, computed.** A class candidate's type is the class itself — see the note below — and
+    // every other candidate's is materialized from its fact. Comparing the computed values keeps this a question
+    // about types rather than about two spellings that may differ only in whitespace.
+    let the_type = |fact: &DeclFact| -> Option<ComputedType> {
+        match fact.kind {
+            DeclKind::Type => Some(ComputedType::named(fact.qualified_name(), Vec::new())),
+            _ => index.computed_type_of(fact),
+        }
+    };
 
     for found in &candidates {
         // **A class's type is the class**, and reading `type_of` alone said otherwise.
         //
-        // `DeclFact::type_of` is what a declaration wrote *as a type of something else* — a variable's type, an
+        // `DeclFact::type_of_id` is what a declaration wrote *as a type of something else* — a variable's type, an
         // alias's target — and a class has none, so the `?` below returned `None` for the whole list the moment one
         // candidate was a class. Measured on the report that started this: `std::vector` is declared thirteen times
         // (the primary template, `vector<bool>`, the deduction guides), every one of them a class, and
@@ -1605,16 +1610,11 @@ pub(crate) fn agreeing_type(
         //
         // A class candidate therefore agrees with every other class candidate **of the same qualified name**, which
         // is what makes `std::vector` and its partial specialisations one answer rather than thirteen.
-        let type_of = match found.fact.kind {
-            DeclKind::Type => found.fact.qualified_name(),
-            _ => index.type_spelling_of(found.fact)?.to_string(),
-        };
+        let type_of = the_type(found.fact)?;
 
         match &agreeing {
             None => agreeing = Some((found.fact.clone(), found.file.clone())),
-            Some((first, _)) if index.type_spelling_of(first) == Some(type_of.as_str()) => {}
-            Some((first, _))
-                if first.kind == DeclKind::Type && first.qualified_name() == type_of => {}
+            Some((first, _)) if the_type(first).as_ref() == Some(&type_of) => {}
             Some(_) => return None,
         }
     }
@@ -1659,11 +1659,25 @@ pub(crate) fn declared_class(
         && let Known::Yes(found) = index.definition(head.trim(), declaring)
         && let Some(found) = index.definition_fact(&found)
         && found.kind == DeclKind::Type
-        && let Some(target) = index.type_spelling_of(found)
+        && let Some(target) = index.computed_type_of(found)
     {
+        // **The arguments are source text and are parsed here, once** — they are what the *use* wrote, not a stored
+        // type being turned back into one. The target is the alias's own `ComputedType`, substituted structurally, so
+        // nothing of the declaration's type goes through a spelling.
         let written = sema::builtins::split_arguments(inside);
-        let target = sema::types::substituted_spelling(target, found.parameters(), &written);
-        if let Some(named) = parse_type_spelling(&target).class_name() {
+        let bindings: Vec<(smol_str::SmolStr, ComputedType)> = found
+            .parameters()
+            .iter()
+            .zip(written.iter())
+            .map(|(parameter, argument)| {
+                (
+                    parameter.clone(),
+                    ComputedType::from(&parse_type_spelling(argument)),
+                )
+            })
+            .collect();
+        let target = target.substituted(&bindings);
+        if let Some(named) = target.class_name() {
             return Some(named.to_string());
         }
     }
@@ -1960,34 +1974,46 @@ pub(crate) fn operator_returns_of_with_arguments(
     let first = declared
         .iter()
         .find(|declared| declared.fact.kind == DeclKind::Type)?;
-    if let Some(target) = index.type_spelling_of(first.fact) {
+    if let Some(target) = index.computed_type_of(first.fact) {
         // **An alias is not a class, and its operator is the target's.** `nlohmann::json` is `using json =
         // basic_json<>;`, and the eight `operator[]` overloads the report needs are `basic_json`'s — stopping here is
         // what answered `UnknownType("json[\"data\"]")` while `members_of("nlohmann::json")`, which follows the alias,
         // listed 242 members.
         //
-        // **One step, read out of the declaration's own `type_of`** — no file is read and no search is made, which is
-        // the cost the note below was written for: what that measurement paid for was a *search* for `std::size_t`'s
-        // operators, not the one substitution that turns an alias into the class it names. The recursion ends at a
-        // class (its declaration carries no `type_of`), and a name that resolves to itself ends it here.
-        let alias_arguments: Vec<String> =
-            class_type.arguments().iter().map(Type::to_string).collect();
-        let target =
-            sema::types::substituted_spelling(target, first.fact.parameters(), &alias_arguments);
-        let target_type = parse_type_spelling(&target);
+        // **One step, read out of the declaration's own computed type** — no file is read and no search is made, which
+        // is the cost the note below was written for: what that measurement paid for was a *search* for
+        // `std::size_t`'s operators, not the one substitution that turns an alias into the class it names. The
+        // recursion ends at a class (its declaration carries no type of its own), and a name that resolves to itself
+        // ends it here.
+        //
+        // The substitution is structural: the alias's arguments are the use's own `Type`s, converted to the
+        // computation layer — no spelling of the declaration's target is parsed.
+        let bindings: Vec<(smol_str::SmolStr, ComputedType)> = first
+            .fact
+            .parameters()
+            .iter()
+            .zip(class_type.arguments())
+            .map(|(parameter, argument)| (parameter.clone(), ComputedType::from(argument)))
+            .collect();
+        let target = if bindings.is_empty() {
+            target
+        } else {
+            target.substituted(&bindings)
+        };
         // **The alias's target does not carry the object's qualifier, and the recursion needs it.** `const
         // std::string& s` resolved to `basic_string<char, …>` — unqualified — so the recursive call saw a non-const
         // object and chose the non-const `operator[]`: `s[0]` answered `char&` where the compiler answers
         // `const char&`. A qualifier is written on the *use*, so it is put back on the target.
-        let target_type = if class_type.is_const() && !target_type.is_const() {
-            Type::Qualified {
-                of: Arc::new(target_type),
-                qualifiers: sema::types::Qualifiers::CONST,
-            }
+        let target = if class_type.is_const() && !target.is_const() {
+            ComputedType::Qualified(Arc::new(QualifiedType {
+                of: Arc::new(target),
+                is_const: true,
+                is_volatile: false,
+            }))
         } else {
-            target_type
+            target
         };
-        if target_type
+        if target
             .class_name()
             .is_some_and(|named| named != class.as_str())
         {
@@ -2003,21 +2029,21 @@ pub(crate) fn operator_returns_of_with_arguments(
             // unqualified one is kept as the fallback — an alias whose target is a class at file scope has no such
             // qualifier, and qualifying it would find nothing.
             let qualified = match (
-                class
-                    .rsplit_once("::")
-                    .map(|(qualifier, _)| qualifier.to_string()),
-                target_type.class_name(),
+                class.rsplit_once("::").map(|(qualifier, _)| qualifier),
+                target.class_name(),
             ) {
-                (Some(qualifier), Some(bare)) if !bare.contains("::") => {
-                    let mut named = target_type.clone();
-                    if let Type::Named { name, .. } = &mut named {
-                        *name = format!("{qualifier}::{bare}");
-                    }
-                    Some(named)
-                }
+                (Some(qualifier), Some(bare)) if !bare.contains("::") => match &target {
+                    ComputedType::Named(named) => Some(ComputedType::named(
+                        format!("{qualifier}::{bare}"),
+                        named.arguments.to_vec(),
+                    )),
+                    // A qualified target (a `const` alias, a pointer) has no bare class name to re-qualify; the
+                    // unqualified candidate below is still tried.
+                    _ => None,
+                },
                 _ => None,
             };
-            for candidate in qualified.iter().chain(std::iter::once(&target_type)) {
+            for candidate in qualified.iter().chain(std::iter::once(&target)) {
                 if candidate
                     .class_name()
                     .is_some_and(|named| named == class.as_str())
@@ -2030,7 +2056,7 @@ pub(crate) fn operator_returns_of_with_arguments(
                     scopes,
                     root,
                     path,
-                    candidate,
+                    &candidate.to_sema_type(),
                     operator,
                     argument_types,
                     argument_count,
@@ -2361,10 +2387,10 @@ fn the_members_return(
     argument_types: &[Type],
 ) -> Option<String> {
     let _ = (index, scopes, root, path);
-    let returns = fact
-        .returns
-        .clone()
-        .or(fact.returns_in_the_class().map(Arc::from));
+    let returns = index
+        .returns_spelling_of(fact)
+        .map(|spelled| spelled.to_string())
+        .or_else(|| fact.returns_in_the_class().map(str::to_string));
     if returns.as_deref().is_none_or(is_a_placeholder)
         && let Some(deduced) = deduced_returns_of_the_member(
             declaring,
@@ -2679,7 +2705,7 @@ pub(crate) fn a_base_operators_return(
             name,
             None,
         )
-        && let Some(target) = index.type_spelling_of(&alias).map(str::to_string)
+        && let Some(target) = index.type_spelling_of(&alias)
     {
         let substituted = sema::types::substituted_spelling(&target, &parameters, &arguments);
         return Some(format!("{substituted}{suffix}"));
@@ -2911,8 +2937,13 @@ impl NamedDeclaration {
     /// The type this declaration was written with.
     ///
     /// `None` for a function — `make` is not a `Widget` and has no members — which is the distinction
-    /// [`DeclFact::type_of`] documents.
-    pub(crate) fn type_of(&self, root: &CppSyntaxNode, scopes: &ScopeTree) -> Option<Type> {
+    /// [`DeclFact::type_of_id`] documents.
+    pub(crate) fn type_of(
+        &self,
+        index: &ProjectIndex,
+        root: &CppSyntaxNode,
+        scopes: &ScopeTree,
+    ) -> Option<Type> {
         match self {
             // **Read from the syntax**, which is where a type is written: the specifier sequence and the
             // declarator, handed to the one reader that knows how to assemble them. For a declaration in this
@@ -2991,14 +3022,13 @@ impl NamedDeclaration {
                     _ => Some(written),
                 }
             }
-            // **Read from the spelling**, which is all the index has: a fact is a `String` on disk and the file
-            // it came from is not open. `parse_type_spelling` is the bridge, and `class_name` the one field of
-            // it that a member query needs.
+            // **Read from the fact's computed type**, stored or synthesized. A fact is what the index has; the type
+            // is materialized without parsing and finished with the lookup's own bindings.
             NamedDeclaration::Indexed(fact, _, bindings) => {
                 let _ = scopes;
-                fact.type_of
-                    .as_deref()
-                    .map(|written| bindings.applied_to(&parse_type_spelling(written)))
+                index
+                    .computed_type_of(fact)
+                    .map(|computed| bindings.applied_to(&computed.to_sema_type()))
             }
         }
     }
@@ -3118,7 +3148,7 @@ impl NamedDeclaration {
                 // `_Get_unwrapped` finally agree.
                 let name = fact.name.to_string();
                 let offset = fact.name_range.start_offset;
-                let returns = match what_a_call_has_in(fact) {
+                let returns = match what_a_call_has_in(index, fact) {
                     Some(returns) => returns,
                     None => {
                         let substitutions = sema::types::TypeSubstitutions::new(
@@ -3573,7 +3603,10 @@ pub(crate) fn a_trait_alias_resolved(
     ) else {
         return None;
     };
-    let target = index.type_spelling_of(&fact)?;
+    // **The target is materialized, not parsed.** The use's arguments and the declaration's defaults are *source*
+    // spellings, so those are read once here; the declaration's own target is structure from the store, substituted
+    // structurally. A default is written in the declaration's parameter names, so it is substituted before being read.
+    let target = index.computed_type_of(&fact)?;
     let arguments: Vec<String> = parse_type_spelling(&class)
         .arguments()
         .iter()
@@ -3583,9 +3616,27 @@ pub(crate) fn a_trait_alias_resolved(
     let class_name = bare.class_name()?;
     let parameters = index.template_parameters_for(class_name, path, &arguments);
     let defaults = index.template_parameter_defaults_for(class_name, path, &arguments);
-    let resolved =
-        sema::types::substituted_spelling_with_defaults(target, &parameters, &defaults, &arguments);
-    Some(parse_type_spelling(&resolved))
+    let mut bindings: Vec<(smol_str::SmolStr, ComputedType)> = Vec::new();
+    for (at, parameter) in parameters.iter().enumerate() {
+        let argument = arguments
+            .get(at)
+            .filter(|argument| !argument.is_empty())
+            .cloned();
+        let default = defaults
+            .get(at)
+            .map(|default| default.trim())
+            .filter(|default| !default.is_empty() && *default != parameter.as_str())
+            .map(|default| {
+                sema::types::substituted_spelling(default, &parameters, &arguments)
+            });
+        if let Some(written) = argument.or(default) {
+            bindings.push((
+                smol_str::SmolStr::new(parameter.as_str()),
+                ComputedType::from(&parse_type_spelling(&written)),
+            ));
+        }
+    }
+    Some(target.substituted(&bindings).to_sema_type())
 }
 /// The type a declaration was written with — or, where it wrote `auto`, the type its **initializer** has.
 ///
@@ -3629,7 +3680,7 @@ pub(crate) fn declared_type(
     // `type_of: None` and this answered nothing: measured, `auto colour = Colour::Red;` in a `.cpp` whose enum is in the
     // header had no type at all, while the same declaration in one file worked.
     if let NamedDeclaration::Indexed(fact, _, _) = named
-        && fact.type_of.is_none()
+        && !fact.has_type_of()
         // **An enumerator only.** `DeclKind` has no enumerator — it is a `Variable` in the enum's scope — and a
         // *function* has the same (`type_of: None`, scope = a class). Without this guard `shared_from_this` declared in
         // `Base` answered the type `Base`, which is the class it is a member of, not what it is.
@@ -3643,7 +3694,7 @@ pub(crate) fn declared_type(
         return Known::Yes(Type::named(scope));
     }
 
-    let declaration = named.type_of(root, scopes);
+    let declaration = named.type_of(index, root, scopes);
     let Some(declaration) = declaration else {
         return Known::No;
     };

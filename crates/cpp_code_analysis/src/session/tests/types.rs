@@ -587,25 +587,34 @@ pub(crate) fn an_out_of_line_definition_records_the_type_it_writes() {
     let path = std::path::PathBuf::from("/p/a.cpp");
 
     let summary = session.index().summary(&path).expect("the file is read");
+    let index = session.index();
     for (name, expected) in [
         ("Reserved", "std::map<int, int>"),
         ("GetLine", "std::size_t"),
     ] {
-        let written: Vec<Option<&str>> = summary
+        let written: Vec<Option<smol_str::SmolStr>> = summary
             .declarations
             .iter()
             .filter(|fact| fact.name == name)
-            .map(|fact| fact.type_of.as_deref().or(fact.returns.as_deref()))
+            .map(|fact| {
+                index
+                    .type_spelling_of(fact)
+                    .or_else(|| index.returns_spelling_of(fact))
+            })
             .collect();
         assert!(
-            written.contains(&Some(expected)),
+            written
+                .iter()
+                .flatten()
+                .any(|found| found.as_str() == expected),
             "`{name}` declares `{expected}`, and one of its facts must say so: {written:?}"
         );
         let qualified = format!("::{name}");
         assert!(
             !written
                 .iter()
-                .any(|found| found.is_some_and(|found| found.ends_with(&qualified))),
+                .flatten()
+                .any(|found| found.ends_with(&qualified)),
             "and none of them may record the declarator's own qualified name (`…{qualified}`): {written:?}"
         );
     }
