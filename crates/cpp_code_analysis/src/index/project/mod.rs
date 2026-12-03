@@ -48,7 +48,7 @@ use crate::file::paths::normalize_path;
 use crate::include::graph::Marked;
 use crate::preprocess::directive::IncludeForm;
 use crate::sema::types::{Type, TypeBindings, parse_type_spelling};
-use crate::summary::{DeclFact, DeclKind, FactGuard, FileSummary, MacroFact};
+use crate::summary::{DeclFact, DeclKind, DeclaredType, FactGuard, FileSummary, MacroFact};
 use crate::symbol::{Known, UnknownReason};
 
 #[cfg(test)]

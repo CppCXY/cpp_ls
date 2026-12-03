@@ -108,7 +108,7 @@ fn the_file<'a>(index: &'a ProjectIndex, definition: &ProjectDefinition) -> &'a 
 /// **The index interns a summary's type spellings once**, and two declarations of one type share the handle.
 ///
 /// The string fields are still the source a query may read during the transition; this test pins the store's side
-/// of the contract: insert fills `type_of_id`, and `int` is one node rather than one per declaration.
+/// of the contract: insert fills `type_of`, and `int` is one node rather than one per declaration.
 #[test]
 fn the_index_interns_the_types_a_summary_declares_once() {
     let mut index = ProjectIndex::new();
@@ -2894,7 +2894,7 @@ fn a_base_of_a_class_in_a_namespace_is_looked_up_in_that_namespace() {
 #[test]
 fn a_type_spelled_from_the_global_name_space_lists_the_same_members() {
     // `::Widget w;` is a declaration whose type spelling carries the leading `::`, and a consumer feeding this
-    // query from `DeclFact.type_of_id` therefore hands it `::Widget`. The index keys a global declaration under
+    // query from `DeclFact.type_of` therefore hands it `::Widget`. The index keys a global declaration under
     // its bare name — a file-scope declaration has no scope prefix — so the prefix has to come off before the
     // walk, or a class that is plainly in the buffer answers `Unknown(NotDeclaredHere("::Widget"))`.
     let source = "struct Widget {\n  int size;\n};\nvoid f() {\n  ::Widget w;\n}\n";

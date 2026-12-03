@@ -103,7 +103,7 @@ fn a_scalar_layout(size: usize, alignment: usize) -> sema::layout::ClassLayout {
 
 /// **Split a trailing `[dimension]` from a type spelling**, or `None` when the spelling does not end in one.
 ///
-/// The declarator's name is already gone — `DeclFact::type_of_id` holds a type, not a declaration — so the last bracket
+/// The declarator's name is already gone — `DeclFact::type_of` holds a type, not a declaration — so the last bracket
 /// is the outermost array. A parenthesised declarator (`int (*table[3])(int)`) does not end in `]` and is left to the
 /// steps that can read it; a flexible array's dimension is empty, which the caller reads as zero extent.
 fn split_an_array_dimension(spelling: &str) -> Option<(&str, &str)> {
@@ -817,7 +817,7 @@ impl<F: FileProvider + Clone> Session<F> {
                 .iter()
                 .any(|member| {
                     index.member_fact(member).is_some_and(|fact| {
-                        fact.synthetic_type_of.is_some()
+                        fact.type_of.computed().is_some()
                             && index.member_path(member) == Some(view.path.as_path())
                     })
                 })
@@ -837,7 +837,7 @@ impl<F: FileProvider + Clone> Session<F> {
                 continue;
             };
             // **The spelling the file wrote**, for a member of the asking file — see `written_types`.
-            let type_of = match (&written_types, fact.synthetic_type_of.is_some()) {
+            let type_of = match (&written_types, fact.type_of.computed().is_some()) {
                 (Some(shapes), true) if index.member_path(member) == Some(view.path.as_path()) => {
                     sema::resolve::definition_at(
                         &view.scopes,
@@ -1473,14 +1473,12 @@ impl<F: FileProvider + Clone> Session<F> {
             // for this member to point into and no second store to mint a `TypeId` from; the spelling the generator
             // wrote is parsed **once, here**, and the value is stored on the fact. Every later reader materializes it
             // through `ProjectIndex::computed_type_of`.
-            fact.type_of_id = crate::index::types::TypeId::NONE;
-            fact.synthetic_type_of = Some(Arc::new(
+            fact.type_of = crate::DeclaredType::Computed(Arc::new(
                 crate::index::types::ComputedType::from(
                     &crate::sema::types::parse_type_spelling(&type_of),
                 ),
             ));
-            fact.returns_id = crate::index::types::TypeId::NONE;
-            fact.synthetic_returns = None;
+            fact.returns = crate::DeclaredType::None;
             // A generated member is not a member of a **namespace**: it belongs to the class it was generated for.
             fact.scope = Some(class_name.as_str().into());
             // **The index mints the reference**, in the arena it keeps for facts a query synthesized: the row must

@@ -796,7 +796,7 @@ pub(crate) fn a_class_name_without_spaces(name: &str) -> String {
 ///
 /// # How an alias is recognised
 ///
-/// In the buffer, by the binding's kind, which is exact. Through the index, by the rule [`DeclFact::type_of_id`]
+/// In the buffer, by the binding's kind, which is exact. Through the index, by the rule [`DeclFact::type_of`]
 /// documents: a **type** fact with a `type_of` is an alias, and a class is a type fact without one. That is the
 /// whole of the test, and it is one test rather than a new field on purpose — the field was already there for
 /// variables, and what an alias *has* is a type in the same sense: the one it points at.

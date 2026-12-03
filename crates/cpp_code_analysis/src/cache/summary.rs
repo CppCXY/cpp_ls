@@ -133,6 +133,77 @@ impl DeclModifiers {
         self.0 == 0
     }
 }
+
+/// **The type a declaration carries** — the one value that answers "stored, synthesized, or absent?".
+///
+/// A [`DeclFact`] moves between arenas. A fact filed in a summary holds a [`TypeId`] into the one global
+/// [`TypeStore`], while a fact a query synthesized — a view fact built from a buffer the index has not read, a
+/// generated member, a substituted display copy — has no arena to intern into. Storing an `Option<TypeId>` and an
+/// `Option<Arc<ComputedType>>` side by side made that a pair of fields that had to agree with each other; this enum
+/// is the choice itself.
+///
+/// There is **no second `TypeStore` and no arena tag**: [`DeclaredType::Stored`] is always a handle into the one
+/// global store, and [`DeclaredType::Computed`] is a value for which no `TypeId` exists at all.
+///
+/// [`TypeStore`]: crate::index::types::TypeStore
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum DeclaredType {
+    /// The declaration states no type, or none this reading could reach.
+    #[default]
+    None,
+    /// A handle into the one global [`TypeStore`]; valid only after the summary or reading is filed in an index.
+    Stored(TypeId),
+    /// A query-synthesized type. No [`TypeId`] exists for it and none is invented: an ID from a second store would
+    /// silently alias the global one.
+    Computed(std::sync::Arc<ComputedType>),
+}
+
+impl DeclaredType {
+    /// Is there no type at all — neither stored nor computed?
+    pub fn is_none(&self) -> bool {
+        matches!(self, Self::None)
+    }
+
+    /// The handle this value holds, when it is stored.
+    pub fn stored_id(&self) -> Option<TypeId> {
+        match self {
+            Self::Stored(id) => Some(*id),
+            _ => None,
+        }
+    }
+
+    /// The synthesized value this type holds, when it is computed.
+    pub fn computed(&self) -> Option<&std::sync::Arc<ComputedType>> {
+        match self {
+            Self::Computed(computed) => Some(computed),
+            _ => None,
+        }
+    }
+
+    /// **The type as the computation layer works on it.** A stored handle is materialized from `store` — the one
+    /// global store, never a local one — and a synthesized value is cloned. Nothing is parsed.
+    pub fn as_computed(&self, store: &index::types::TypeStore) -> Option<ComputedType> {
+        match self {
+            Self::None => None,
+            Self::Stored(id) => store.materialize(*id),
+            Self::Computed(computed) => Some((**computed).clone()),
+        }
+    }
+
+    /// Does this value carry a type at all, stored or computed?
+    pub fn has_value(&self) -> bool {
+        !self.is_none()
+    }
+
+    /// A stored handle, or [`DeclaredType::None`] for the [`TypeId::NONE`] sentinel.
+    ///
+    /// A summary built from syntax marks "no type" with the sentinel, so the builder funnels the two through here
+    /// rather than letting a `Stored(NONE)` into the vocabulary.
+    pub(crate) fn from_stored(id: TypeId) -> Self {
+        if id.is_none() { Self::None } else { Self::Stored(id) }
+    }
+}
+
 /// A declaration the file writes: enough to find it, name it, and say what kind of thing it is.
 ///
 /// Deliberately not a syntax tree and not a type: the fields are the ones a *query* needs — where to jump, what to
@@ -221,7 +292,7 @@ pub struct DeclFact {
     /// so the fact of a callee in another file may not exist yet. A second pass could close it, and until then this
     /// answers the case that matters — the helper whose whole job is to free.
     pub frees: u16,
-    /// **The type a variable-like declaration was written with**, in the index's interned [`TypeStore`].
+    /// **The type a variable-like declaration was written with** — see [`DeclaredType`].
     ///
     /// The first field in a fact that is not simply "what the file says about this name" but "what the file says
     /// about the *type* of it", and it exists for one query: `widget.size` is answered by finding `Widget` and
@@ -229,28 +300,22 @@ pub struct DeclFact {
     ///
     /// Three limits, all deliberate:
     ///
-    /// * **A store handle, not a spelling.** [`TypeStore`] keeps the source spelling beside the structure, so a
-    ///   display edge can print what the file wrote and a computation edge can materialize a
-    ///   [`ComputedType`] without parsing anything.
+    /// * **A value, not a spelling.** A stored fact holds a [`DeclaredType::Stored`] handle into the one global
+    ///   [`TypeStore`], which keeps the source spelling beside the structure, so a display edge can print what the
+    ///   file wrote and a computation edge can materialize a [`ComputedType`] without parsing anything. A fact a
+    ///   query synthesized — a view fact built from a buffer the index has not read, a generated member, a
+    ///   substituted display copy — carries a [`DeclaredType::Computed`] value instead: minting a `TypeId` for it
+    ///   would need a second store, and an ID from a second store would silently alias the global one.
     /// * **Only for variables, fields and parameters.** A class or a function declares no type in this sense: a
     ///   class *is* one and a function *returns* one, and those spellings live in a different part of the syntax.
-    ///   [`TypeId::NONE`] is the honest answer for them.
+    ///   [`DeclaredType::None`] is the honest answer for them.
     /// * **Declaration specifiers are stripped.** `static const Widget` records `Widget`, because a specifier is
     ///   not part of the type's name and a lookup by name is what this is for. `unsigned long` survives, because
     ///   there the words *are* the type.
     ///
     /// [`TypeStore`]: crate::index::types::TypeStore
-    pub type_of_id: TypeId,
-    /// **A type that exists only in the computation layer**, for a fact that was *synthesized* — a view fact built
-    /// from a buffer the index has not read, a generated member, a substituted display copy.
-    ///
-    /// Such a fact has no [`TypeId`] to store: minting one would need a second `TypeStore`, and an ID from a second
-    /// store would silently alias the global one. It carries the computed value itself instead, parsed **once** at
-    /// the construction edge; every query reads it through [`crate::ProjectIndex::computed_type_of`], which checks
-    /// this field before materializing [`DeclFact::type_of_id`]. `None` for an ordinary stored fact, and
-    /// [`DeclFact::type_of_id`] is [`TypeId::NONE`] whenever this is `Some`.
-    pub synthetic_type_of: Option<std::sync::Arc<ComputedType>>,
-    /// The type a **function** returns, in the index's interned store; see [`DeclFact::type_of_id`].
+    pub type_of: DeclaredType,
+    /// The type a **function** returns, by the same rule as [`DeclFact::type_of`] — see [`DeclaredType`].
     ///
     /// Separate from `type_of` for the reason that field's documentation gives: a class *is* a type and a
     /// function *returns* one, so `Widget make();` has no `type_of` — `make` is not a `Widget` and has no
@@ -259,11 +324,9 @@ pub struct DeclFact {
     ///
     /// A **trailing return type wins**, and it is the reason this cannot be read out of the specifier sequence
     /// alone: `auto make() -> Widget` spells the type after the parameter list, so the specifiers say `auto`.
-    /// [`TypeId::NONE`] for a return type the file does not state — `auto make() { … }` is deduced, and `auto` is
-    /// not a class anything can be looked up in.
-    pub returns_id: TypeId,
-    /// The computation-layer return type of a **synthesized** fact; see [`DeclFact::synthetic_type_of`].
-    pub synthetic_returns: Option<std::sync::Arc<ComputedType>>,
+    /// [`DeclaredType::None`] for a return type the file does not state — `auto make() { … }` is deduced, and
+    /// `auto` is not a class anything can be looked up in.
+    pub returns: DeclaredType,
     /// The parameter-list handle in the summary's/global `ParamsStore`; `NONE` when there is no list.
     pub parameters: ParamsId,
     /// **Does the file's own text state this declaration's type across a directive?**
@@ -271,7 +334,7 @@ pub struct DeclFact {
     /// `bits/stl_bvector.h` writes `emplace_back`'s return type as `#if __cplusplus > 201402L … reference … #else
     /// void … #endif`, and the written reading — which cannot know which branch is live, because that needs the
     /// compiler configuration a summary is deliberately not keyed by — has no single type to report: [`DeclFact::returns`]
-    /// and [`DeclFact::type_of_id`] are [`TypeId::NONE`] for such a declaration instead of one branch's answer.
+    /// and [`DeclFact::type_of`] are [`DeclaredType::None`] for such a declaration instead of one branch's answer.
     ///
     /// This flag is how a consumer tells that apart from `auto` (also `None`, and nothing to ask) and from a
     /// declaration that simply states no type. A consumer holding a **rendering** — the reading where the directive is
@@ -503,37 +566,43 @@ impl DeclarationAccounting {
 }
 
 impl DeclFact {
-    /// The interned form of [`DeclFact::type_of_id`], when the summary has been inserted into an index.
+    /// The interned form of [`DeclFact::type_of`], when the summary has been inserted into an index.
     pub fn type_of_id(&self) -> Option<TypeId> {
-        (!self.type_of_id.is_none()).then_some(self.type_of_id)
+        self.type_of.stored_id()
     }
 
-    /// The interned form of [`DeclFact::returns_id`], when the summary has been inserted into an index.
+    /// The interned form of [`DeclFact::returns`], when the summary has been inserted into an index.
     pub fn returns_id(&self) -> Option<TypeId> {
-        (!self.returns_id.is_none()).then_some(self.returns_id)
+        self.returns.stored_id()
     }
 
     /// **Does this fact carry a type at all** — stored or computed? A consumer deciding "is this a typedef"
     /// asks this; one that wants the type itself asks [`crate::ProjectIndex::computed_type_of`].
     pub fn has_type_of(&self) -> bool {
-        self.type_of_id().is_some() || self.synthetic_type_of.is_some()
+        self.type_of.has_value()
     }
 
     /// Does this fact carry a return type, by the same rule as [`DeclFact::has_type_of`]?
     pub fn has_returns(&self) -> bool {
-        self.returns_id().is_some() || self.synthetic_returns.is_some()
+        self.returns.has_value()
     }
 
     /// **Take another fact's computed types**, for a display copy that was rebuilt from a second reading.
     ///
     /// The copy has no arena of its own, so it cannot keep the other fact's handles: they would index a table that
-    /// does not travel with it. It keeps the computed values instead, and clears the handles — the same shape a
-    /// synthesized fact has.
+    /// does not travel with it. It keeps the computed values instead, and an ordinary stored type becomes
+    /// [`DeclaredType::None`] — the same shape a synthesized fact has.
     pub fn use_the_types_of(&mut self, other: &DeclFact) {
-        self.type_of_id = TypeId::NONE;
-        self.synthetic_type_of = other.synthetic_type_of.clone();
-        self.returns_id = TypeId::NONE;
-        self.synthetic_returns = other.synthetic_returns.clone();
+        self.type_of = other
+            .type_of
+            .computed()
+            .cloned()
+            .map_or(DeclaredType::None, DeclaredType::Computed);
+        self.returns = other
+            .returns
+            .computed()
+            .cloned()
+            .map_or(DeclaredType::None, DeclaredType::Computed);
     }
 
     /// The boxed half's cost, or zero for the common fact that has no box.
@@ -1441,12 +1510,12 @@ impl DeclFact {
             + on_the_heap(&self.name)
             + on_the_heap_smol_option(&self.scope)
             + self
-                .synthetic_type_of
-                .as_ref()
+                .type_of
+                .computed()
                 .map_or(0, |computed| computed.heap_bytes())
             + self
-                .synthetic_returns
-                .as_ref()
+                .returns
+                .computed()
                 .map_or(0, |computed| computed.heap_bytes())
             + self.detail_bytes()
     }
@@ -1490,13 +1559,65 @@ mod fact_size_tests {
 
     #[test]
     fn a_declaration_fact_stays_within_its_transition_budget() {
-        // **Two handles and two optional computed values are the current shape.** A stored fact pays eight bytes per
-        // handle; a synthesized fact pays a pointer to a shared `ComputedType` instead. Both are far below two hundred
-        // bytes, and the boxed detail is what keeps the common fact narrow.
+        // **Two declared-type values are the current shape.** One enum answers stored, synthesized and absent in the
+        // same width: a stored fact's handle and a synthesized fact's shared `ComputedType` are the same slot. Both
+        // are far below two hundred bytes, and the boxed detail is what keeps the common fact narrow.
         assert!(
             size_of::<DeclFact>() <= 176,
             "DeclFact is {} bytes",
             size_of::<DeclFact>()
+        );
+    }
+}
+
+#[cfg(test)]
+mod declared_type_tests {
+    use super::{ComputedType, DeclaredType};
+    use crate::index::types::{TypeId, TypeStore};
+
+    /// **One enum, three answers** — the accessors a consumer uses to tell stored, computed and absent apart, and
+    /// `as_computed` as the single materialization edge.
+    #[test]
+    fn the_three_states_are_distinguishable() {
+        let mut store = TypeStore::new();
+        let id = store.intern_spelling("int");
+
+        let stored = DeclaredType::Stored(id);
+        assert!(!stored.is_none());
+        assert!(stored.has_value());
+        assert_eq!(stored.stored_id(), Some(id));
+        assert!(stored.computed().is_none());
+        assert_eq!(
+            stored.as_computed(&store).map(|computed| computed.to_string()),
+            Some("int".to_string()),
+            "a stored handle is materialized through the store it names"
+        );
+
+        let computed = DeclaredType::Computed(std::sync::Arc::new(ComputedType::Builtin(
+            "unsigned long".into(),
+        )));
+        assert!(!computed.is_none());
+        assert!(computed.has_value());
+        assert_eq!(computed.stored_id(), None);
+        assert!(computed.computed().is_some());
+        assert_eq!(
+            computed.as_computed(&store).map(|computed| computed.to_string()),
+            Some("unsigned long".to_string()),
+            "a computed value is already materialized and is cloned, not interned"
+        );
+
+        let absent = DeclaredType::None;
+        assert!(absent.is_none());
+        assert!(!absent.has_value());
+        assert_eq!(absent.stored_id(), None);
+        assert!(absent.computed().is_none());
+        assert!(absent.as_computed(&store).is_none());
+        assert_eq!(DeclaredType::default(), DeclaredType::None);
+
+        assert_eq!(
+            DeclaredType::from_stored(TypeId::NONE),
+            DeclaredType::None,
+            "the sentinel is an absence, never `Stored(NONE)`"
         );
     }
 }

@@ -407,7 +407,7 @@ impl<F: FileProvider + Clone> Session<F> {
     /// **Is the object this name denotes `const`?** — the one question a member access's overload set depends on, and
     /// the one a *type's spelling* cannot answer.
     ///
-    /// [`crate::DeclFact::type_of_id`] is an interned handle, and it drops the declaration's specifiers on purpose (`static
+    /// [`crate::DeclFact::type_of`] is an interned handle, and it drops the declaration's specifiers on purpose (`static
     /// const Widget` records `Widget`, so that a lookup by name finds the class), and [`Session::type_at`]'s answer
     /// follows it: measured on `test_cpp/src/containers.cpp:57`, inside
     /// `bool operator()(std::string const& left, std::string const& right)`, `type_at` answers **`std::string&`** for

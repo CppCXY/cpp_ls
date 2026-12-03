@@ -248,7 +248,7 @@ fn substituted_members_with(
     // `_Tp → int` alone leaves the word `value_type`, which nothing in this layer can compare: measured on
     // `std::vector<int> anotherVec; anotherVec.push_back("123131");`, the target stayed `const value_type&`,
     // `convertible_to(const char[7], const value_type&)` answered `Unknown`, and a check that cannot compare says
-    // nothing — the report. An alias's target is in its own fact (`DeclFact::type_of_id` is the target for an alias,
+    // nothing — the report. An alias's target is in its own fact (`DeclFact::type_of` is the target for an alias,
     // see `declared_alias_target`), and the aliases of *this* class are already in the list being substituted,
     // which is why no second lookup is needed.
     //

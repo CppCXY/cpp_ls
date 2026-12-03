@@ -14,7 +14,7 @@ use crate::Visibility;
 use crate::cache;
 use crate::index;
 use crate::index::params::{ParameterFact, ParamsStore};
-use crate::index::types::{ComputedType, TypeId};
+use crate::index::types::ComputedType;
 use crate::summary::DeclarationAccounting;
 use cpp_parser::CppSyntaxNode;
 
@@ -92,16 +92,14 @@ fn declaration_shape(summary: &FileSummary) -> u64 {
     the_walk_inputs_of(summary).hash(&mut hasher);
     for fact in summary.declarations.iter().filter(|fact| !fact.local) {
         format!(
-            "{:?}|{:?}|{:?}|{}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
+            "{:?}|{:?}|{:?}|{}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
             fact.enumerator,
             fact.name,
             fact.scope,
             fact.local,
             fact.kind,
-            fact.type_of_id,
-            fact.synthetic_type_of,
-            fact.returns_id,
-            fact.synthetic_returns,
+            fact.type_of,
+            fact.returns,
             fact.parameters(),
             fact.bases(),
             fact.pattern(),
@@ -118,16 +116,14 @@ fn cooked_declaration_shape(declarations: &[DeclFact]) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     for fact in declarations.iter().filter(|fact| !fact.local) {
         format!(
-            "{:?}|{:?}|{:?}|{}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
+            "{:?}|{:?}|{:?}|{}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
             fact.enumerator,
             fact.name,
             fact.scope,
             fact.local,
             fact.kind,
-            fact.type_of_id,
-            fact.synthetic_type_of,
-            fact.returns_id,
-            fact.synthetic_returns,
+            fact.type_of,
+            fact.returns,
             fact.parameters(),
             fact.bases(),
             fact.pattern(),
@@ -569,10 +565,8 @@ impl ProjectIndex {
                 && candidate.kind == fact.kind
                 && candidate.scope == fact.scope
                 && candidate.parameter_list() == fact.parameter_list()
-                && candidate.type_of_id == fact.type_of_id
-                && candidate.synthetic_type_of == fact.synthetic_type_of
-                && candidate.returns_id == fact.returns_id
-                && candidate.synthetic_returns == fact.synthetic_returns
+                && candidate.type_of == fact.type_of
+                && candidate.returns == fact.returns
                 && candidate.requires_clause() == fact.requires_clause()
                 && candidate.parameters() == fact.parameters()
                 && candidate.modifiers == fact.modifiers
@@ -831,8 +825,8 @@ impl ProjectIndex {
     /// `member_*` accessors instead.
     ///
     /// **The copy carries computed types, never spellings.** The substitution is applied structurally to the fact's
-    /// `ComputedType` (stored or synthesized), and the result is attached as this copy's synthetic field, so a
-    /// consumer printing it goes through the same display edge as any other fact. No `TypeId` is minted and no
+    /// `ComputedType` (stored or synthesized), and the result is attached as this copy's [`DeclaredType::Computed`],
+    /// so a consumer printing it goes through the same display edge as any other fact. No `TypeId` is minted and no
     /// spelling is parsed.
     pub fn member_display_fact(&self, member: &ProjectMember) -> Option<DeclFact> {
         let fact = self.member_fact(member)?;
@@ -840,14 +834,16 @@ impl ProjectIndex {
             return Some(fact.clone());
         }
         let mut shown = fact.clone();
-        shown.type_of_id = TypeId::NONE;
-        shown.synthetic_type_of = self
+        shown.type_of = self
             .member_computed_type(member)
-            .map(Arc::new);
-        shown.returns_id = TypeId::NONE;
-        shown.synthetic_returns = self
+            .map_or(DeclaredType::None, |computed| {
+                DeclaredType::Computed(Arc::new(computed))
+            });
+        shown.returns = self
             .member_computed_returns(member)
-            .map(Arc::new);
+            .map_or(DeclaredType::None, |computed| {
+                DeclaredType::Computed(Arc::new(computed))
+            });
         if let Some(parameters) = self.member_parameter_list(member) {
             shown.detail_mut().parameter_list = Some(parameters.into());
         }
@@ -889,10 +885,10 @@ impl ProjectIndex {
     /// **Nothing is parsed here**, and no spelling is stored on the fact; a computation consumer that needs the type
     /// itself asks [`ProjectIndex::computed_type_of`].
     pub fn type_spelling_of(&self, fact: &DeclFact) -> Option<smol_str::SmolStr> {
-        if let Some(computed) = &fact.synthetic_type_of {
+        if let Some(computed) = fact.type_of.computed() {
             return Some(smol_str::SmolStr::new(computed.to_string()));
         }
-        let id = fact.type_of_id()?;
+        let id = fact.type_of.stored_id()?;
         let spelled = self
             .types
             .spelling(id)
@@ -907,10 +903,10 @@ impl ProjectIndex {
 
     /// The written return spelling of a fact, by the same rule as [`ProjectIndex::type_spelling_of`].
     pub fn returns_spelling_of(&self, fact: &DeclFact) -> Option<smol_str::SmolStr> {
-        if let Some(computed) = &fact.synthetic_returns {
+        if let Some(computed) = fact.returns.computed() {
             return Some(smol_str::SmolStr::new(computed.to_string()));
         }
-        let id = fact.returns_id()?;
+        let id = fact.returns.stored_id()?;
         let spelled = self
             .types
             .spelling(id)
@@ -926,19 +922,13 @@ impl ProjectIndex {
     /// **The computation-side type of a declaration's `type_of`.** A synthesized fact carries its value directly;
     /// an ordinary fact's handle is materialized from the one global store. Neither path interns anything.
     pub fn computed_type_of(&self, fact: &DeclFact) -> Option<ComputedType> {
-        if let Some(computed) = &fact.synthetic_type_of {
-            return Some((**computed).clone());
-        }
-        self.types.materialize(fact.type_of_id()?)
+        fact.type_of.as_computed(&self.types)
     }
 
     /// **The computation-side return type of a declaration**, by the same rule as
     /// [`ProjectIndex::computed_type_of`].
     pub fn computed_returns_of(&self, fact: &DeclFact) -> Option<ComputedType> {
-        if let Some(computed) = &fact.synthetic_returns {
-            return Some((**computed).clone());
-        }
-        self.types.materialize(fact.returns_id()?)
+        fact.returns.as_computed(&self.types)
     }
 
     /// **Import every type a summary carries into the index's one store**, once, before the summary is filed.
@@ -952,15 +942,15 @@ impl ProjectIndex {
             let mapping = self.types.import(&summary.types);
             summary.parameters.remap_types(&mapping);
             for fact in &mut summary.declarations {
-                if !fact.type_of_id.is_none()
-                    && let Some(store_id) = mapping.get(&(fact.type_of_id.index() as u32))
+                if let DeclaredType::Stored(id) = &mut fact.type_of
+                    && let Some(store_id) = mapping.get(&(id.index() as u32))
                 {
-                    fact.type_of_id = *store_id;
+                    *id = *store_id;
                 }
-                if !fact.returns_id.is_none()
-                    && let Some(store_id) = mapping.get(&(fact.returns_id.index() as u32))
+                if let DeclaredType::Stored(id) = &mut fact.returns
+                    && let Some(store_id) = mapping.get(&(id.index() as u32))
                 {
-                    fact.returns_id = *store_id;
+                    *id = *store_id;
                 }
                 if let Some(detail) = fact.detail.as_mut() {
                     for parameter in &mut detail.parameter_facts {
@@ -974,7 +964,8 @@ impl ProjectIndex {
         let ids: Vec<_> = summary
             .declarations
             .iter()
-            .flat_map(|fact| [fact.type_of_id, fact.returns_id])
+            .flat_map(|fact| [fact.type_of.stored_id(), fact.returns.stored_id()])
+            .flatten()
             .collect();
         summary.types = self.types.export(ids);
     }
@@ -989,15 +980,15 @@ impl ProjectIndex {
         if !reading.types.is_empty() {
             let mapping = self.types.import(&reading.types);
             for fact in &mut reading.declarations {
-                if !fact.type_of_id.is_none()
-                    && let Some(store_id) = mapping.get(&(fact.type_of_id.index() as u32))
+                if let DeclaredType::Stored(id) = &mut fact.type_of
+                    && let Some(store_id) = mapping.get(&(id.index() as u32))
                 {
-                    fact.type_of_id = *store_id;
+                    *id = *store_id;
                 }
-                if !fact.returns_id.is_none()
-                    && let Some(store_id) = mapping.get(&(fact.returns_id.index() as u32))
+                if let DeclaredType::Stored(id) = &mut fact.returns
+                    && let Some(store_id) = mapping.get(&(id.index() as u32))
                 {
-                    fact.returns_id = *store_id;
+                    *id = *store_id;
                 }
                 if let Some(detail) = fact.detail.as_mut() {
                     for parameter in &mut detail.parameter_facts {
@@ -1016,7 +1007,8 @@ impl ProjectIndex {
         let ids: Vec<_> = reading
             .declarations
             .iter()
-            .flat_map(|fact| [fact.type_of_id, fact.returns_id])
+            .flat_map(|fact| [fact.type_of.stored_id(), fact.returns.stored_id()])
+            .flatten()
             .collect();
         reading.types = self.types.export(ids);
     }

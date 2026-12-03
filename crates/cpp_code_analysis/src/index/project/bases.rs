@@ -9,7 +9,7 @@ use crate::BindingKind;
 use crate::DeclKind;
 use crate::ScopeKind;
 use crate::ScopeTree;
-use crate::index::types::{ComputedType, TypeId};
+use crate::index::types::ComputedType;
 use crate::sema;
 use crate::summary;
 use cpp_parser::CppSyntaxNode;
@@ -313,15 +313,15 @@ pub(crate) fn fact_from_binding_with(
     // path's substitution key (through the computed types) and the fact's `parameters` field.
     let template_parameters = sema::declarations::declared_template_parameters_with(shapes, binding);
     let computed = |written: Option<String>| {
-        written.map(|written| {
+        written.map_or(DeclaredType::None, |written| {
             let parsed = parse_type_spelling(&written);
             let parsed = sema::types::without_placeholders_written_as_names(parsed);
             let parsed = sema::types::with_template_parameters(parsed, &template_parameters);
-            Arc::new(ComputedType::from(&parsed))
+            DeclaredType::Computed(Arc::new(ComputedType::from(&parsed)))
         })
     };
-    let synthetic_type_of = computed(written_type_of);
-    let synthetic_returns = computed(written_returns.clone());
+    let type_of = computed(written_type_of);
+    let returns = computed(written_returns.clone());
     DeclFact {
         enumerator: binding.kind == BindingKind::Enumerator,
         split_by_a_directive: sema::declarations::split_by_a_directive_with(shapes, binding),
@@ -366,16 +366,14 @@ pub(crate) fn fact_from_binding_with(
         //
         // The type is a computation-side value: this fact is synthesized from a buffer, so it has no arena to intern
         // into. See the prelude above for the one parse.
-        type_of_id: TypeId::NONE,
-        synthetic_type_of,
+        type_of,
         // Answered here as well, because **members** are exactly where a call happens: `fac.build().size` needs the
         // return type of a member function that the file being edited declares.
         // **The deduction, when the file wrote no return type.** `declared_returns_of_in` answers only what is written, and
         // `auto` is not — the index's fact deduces through `declared_returns_of`, so this one must too, or the same function
         // has a return type in one answer and none in the other. Measured: `make_sized` printed `std::array<int, Size>` from
         // `facts` and "a function" from the hover.
-        returns_id: TypeId::NONE,
-        synthetic_returns,
+        returns,
         parameters: crate::index::params::ParamsId::NONE,
         // **The same residue the index records**, because a member query is exactly the reader that has the class:
         // `parameters` and the class's file are both in hand here. See [`crate::DeclFact::returns_in_the_class`].
@@ -754,7 +752,7 @@ pub(crate) fn class_of_the_enclosing_definition(
 /// would also match `ns::Widget`, and [`matches`] honours it for exactly that reason. It is not a distinction for
 /// this walk, because the walk does not ask "which name space"; it asks for the qualified spelling the index keys
 /// on, and a global declaration's spelling is its bare name. Keeping the prefix made `::Widget w;` — the type
-/// spelling a consumer hands over verbatim from `DeclFact.type_of_id` — fail to find a class sitting in the buffer.
+/// spelling a consumer hands over verbatim from `DeclFact.type_of` — fail to find a class sitting in the buffer.
 /// **Where the `<` is that opens a template argument list running to the end of `written`.**
 ///
 /// `None` for a spelling with no such group — `outer<int>::handle_type` ends with `type`, so its `<` belongs to a

@@ -978,10 +978,10 @@ impl<F: FileProvider + Clone> Session<F> {
                     Arc::new(index::types::ComputedType::from(&parsed))
                 })
         };
-        fact.synthetic_type_of = computed(fact.type_of_id());
-        fact.synthetic_returns = computed(fact.returns_id());
-        fact.type_of_id = crate::index::types::TypeId::NONE;
-        fact.returns_id = crate::index::types::TypeId::NONE;
+        fact.type_of = computed(fact.type_of.stored_id())
+            .map_or(crate::DeclaredType::None, crate::DeclaredType::Computed);
+        fact.returns = computed(fact.returns.stored_id())
+            .map_or(crate::DeclaredType::None, crate::DeclaredType::Computed);
         Some(fact)
     }
 

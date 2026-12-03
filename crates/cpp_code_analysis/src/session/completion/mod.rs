@@ -88,7 +88,7 @@ pub use table::{
 };
 
 use crate::sema::symbol::{Known, ScopeKind, ScopeTree};
-use crate::summary::{DeclFact, DeclKind};
+use crate::summary::{DeclFact, DeclKind, DeclaredType};
 use crate::{ProjectIndex, ProjectMember};
 
 /// What an item is, in the vocabulary every consumer understands.
@@ -371,16 +371,16 @@ pub fn detail_of_with_types(fact: &DeclFact, types: Option<&TypeStore>) -> Optio
     };
     // **The written spelling wins when it exists**, because it is what the reader sees in the declaration; a synthetic
     // value is printed as its computed type.
-    let returns = fact
-        .synthetic_returns
-        .as_ref()
-        .map(|returns| returns.to_string())
-        .or_else(|| fact.returns_id().and_then(displayed));
-    let type_of = fact
-        .synthetic_type_of
-        .as_ref()
-        .map(|type_of| type_of.to_string())
-        .or_else(|| fact.type_of_id().and_then(displayed));
+    let returns = match &fact.returns {
+        DeclaredType::Computed(returns) => Some(returns.to_string()),
+        DeclaredType::Stored(id) => displayed(*id),
+        DeclaredType::None => None,
+    };
+    let type_of = match &fact.type_of {
+        DeclaredType::Computed(type_of) => Some(type_of.to_string()),
+        DeclaredType::Stored(id) => displayed(*id),
+        DeclaredType::None => None,
+    };
     match fact.kind {
         DeclKind::Function => match (returns, fact.parameter_list()) {
             (Some(returns), Some(parameters)) => Some(format!("{returns} {parameters}")),
@@ -2524,7 +2524,6 @@ mod tests {
     use crate::DeclModifiers;
     use crate::FactGuard;
     use crate::index::params::ParamsId;
-    use crate::index::types::TypeId;
     use crate::summary;
 
     /// **A name that does not answer what was typed is dropped, not ranked low.** The rule itself lives in
@@ -2588,10 +2587,10 @@ mod tests {
             local: false,
             kind: DeclKind::Function,
             modifiers: DeclModifiers::VIRTUAL,
-            type_of_id: TypeId::NONE,
-            synthetic_type_of: None,
-            returns_id: TypeId::NONE,
-            synthetic_returns: returns.map(Arc::new),
+            type_of: DeclaredType::None,
+            returns: returns.map_or(DeclaredType::None, |returns| {
+                DeclaredType::Computed(Arc::new(returns))
+            }),
             parameters: ParamsId::NONE,
             range: SourceRange::new(0, 0),
             name_range: SourceRange::new(0, 0),

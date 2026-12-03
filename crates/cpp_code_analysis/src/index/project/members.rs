@@ -1281,7 +1281,7 @@ pub(crate) fn members_of_inner(
     // …>` kept `A`, so the trait matched no specialization and the wrong branch was taken.
     let with_arguments = class.to_string();
     // The spelling is normalized once, at the entry, for the same reason a base's is: a consumer feeding this from
-    // `DeclFact.type_of_id` hands over what the file wrote — `const Widget&`, `::Widget`, `Base<int>` — and every one
+    // `DeclFact.type_of` hands over what the file wrote — `const Widget&`, `::Widget`, `Base<int>` — and every one
     // of those parts is about the type's shape rather than about which class declares the members. Normalizing
     // here also means `declared_in` is a qualified spelling from the first level on, and levels cannot disagree.
     //

@@ -1097,7 +1097,7 @@ impl TypeBindings {
 /// Because two layers of this crate do not have the syntax, and cannot get it cheaply:
 ///
 /// ```text
-/// a declaration the index holds      `DeclFact::type_of_id` is a handle into the global type store; the class it
+/// a declaration the index holds      `DeclFact::type_of` is a handle into the global type store; the class it
 ///                                     names is materialized without a tree, because the declaring file need not be open
 /// a type written as a template arg    `std::map<std::string, int>` arrives as text inside a name node
 /// ```

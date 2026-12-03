@@ -1600,7 +1600,7 @@ pub(crate) fn agreeing_type(
     for found in &candidates {
         // **A class's type is the class**, and reading `type_of` alone said otherwise.
         //
-        // `DeclFact::type_of_id` is what a declaration wrote *as a type of something else* — a variable's type, an
+        // `DeclFact::type_of` is what a declaration wrote *as a type of something else* — a variable's type, an
         // alias's target — and a class has none, so the `?` below returned `None` for the whole list the moment one
         // candidate was a class. Measured on the report that started this: `std::vector` is declared thirteen times
         // (the primary template, `vector<bool>`, the deduction guides), every one of them a class, and
@@ -2937,7 +2937,7 @@ impl NamedDeclaration {
     /// The type this declaration was written with.
     ///
     /// `None` for a function — `make` is not a `Widget` and has no members — which is the distinction
-    /// [`DeclFact::type_of_id`] documents.
+    /// [`DeclFact::type_of`] documents.
     pub(crate) fn type_of(
         &self,
         index: &ProjectIndex,

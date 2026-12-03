@@ -41,7 +41,7 @@ use crate::index::CookedFile;
 use crate::preprocess::directive::IncludeForm;
 use crate::summary::CookedDiagnostic;
 use crate::summary::{
-    Access, ConditionalRegion, DeclFact, DeclKind, FactGuard, FileSummary, GuardBranch,
+    Access, ConditionalRegion, DeclFact, DeclKind, DeclaredType, FactGuard, FileSummary, GuardBranch,
     IncludeFact, MacroFact, MacroKind, MacroScopeReading, ModuleReading, SummaryGuards,
     TranslationUnit, TuEvent, TuFrame,
 };
@@ -291,6 +291,14 @@ const MAGIC: &[u8; 8] = b"CPPLSSUM";
 /// spelling lives only in the summary's type table (or, for a cooked reading, in that record's own table). An entry
 /// written before this has two string fields where this decoder expects the second handle, so the whole record is
 /// unreachable — which is what a version bump is for.
+///
+/// # The `DeclaredType` enum, and why the number did not move again
+///
+/// The two handles became one enum-valued field per type ([`DeclaredType`]), because a synthesized fact carries a
+/// `ComputedType` where an ordinary one carries a `TypeId`. **The bytes did not move**: the writer still emits the
+/// same two `u32`s in the same places — a stored handle as itself, a computed or absent type as `NONE` — and the
+/// reader maps `NONE` back to `DeclaredType::None`. An entry written before the enum therefore decodes into the same
+/// facts it always did, so [`CODEC_VERSION`] stays where it is.
 pub const CODEC_VERSION: u32 = 44;
 
 /// Write a summary as bytes.
@@ -1409,8 +1417,8 @@ mod tests {
     use crate::summary;
     use crate::summary::MacroKind;
     use crate::summary::{
-        ConditionalRegion, DeclFact, DeclKind, FactGuard, FileSummary, GuardBranch, IncludeFact,
-        MacroFact, MacroScopeReading, SummaryGuards,
+        ConditionalRegion, DeclFact, DeclKind, DeclaredType, FactGuard, FileSummary, GuardBranch,
+        IncludeFact, MacroFact, MacroScopeReading, SummaryGuards,
     };
     use cpp_parser::{MacroBody, SourceRange};
     use smol_str::SmolStr;
@@ -1457,11 +1465,9 @@ mod tests {
                     kind: DeclKind::Type,
                     modifiers: DeclModifiers::default(),
                     // A class declares no type in `type_of`'s sense, so the `None` branch is covered here.
-                    type_of_id: TypeId::NONE,
-                    synthetic_type_of: None,
+                    type_of: DeclaredType::None,
                     // A class returns nothing either, so `None` — and the second fact below covers the other value.
-                    returns_id: TypeId::NONE,
-                    synthetic_returns: None,
+                    returns: DeclaredType::None,
                     parameters: crate::index::params::ParamsId::NONE,
                     // A member of a class, with the level its class body gave it — the one field a completion
                     // filters on, so the round trip has to carry a *some* as well as the `None`s below.
@@ -1521,11 +1527,9 @@ mod tests {
                     modifiers: DeclModifiers::default(),
                     // A function declares no `type_of` — the name has no type — and its `returns` is what a *call*
                     // has. Both halves of that distinction are in this fixture on purpose.
-                    type_of_id: TypeId::NONE,
-                    synthetic_type_of: None,
+                    type_of: DeclaredType::None,
                     // The table's second node, so a fact's handle is part of what the round trip carries.
-                    returns_id: TypeId::from_raw(1),
-                    synthetic_returns: None,
+                    returns: DeclaredType::Stored(TypeId::from_raw(1)),
                     parameters: crate::index::params::ParamsId::NONE,
                     // No access level — a free function is not a member — and not exported: the `false` side of
                     // both fields, which the class above covers the other way round.
@@ -1554,10 +1558,8 @@ mod tests {
                     scope: None,
                     kind: DeclKind::Other,
                     modifiers: DeclModifiers::default(),
-                    type_of_id: TypeId::NONE,
-                    synthetic_type_of: None,
-                    returns_id: TypeId::NONE,
-                    synthetic_returns: None,
+                    type_of: DeclaredType::None,
+                    returns: DeclaredType::None,
                     parameters: crate::index::params::ParamsId::NONE,
                     access: None,
                     exported: false,
@@ -1698,6 +1700,31 @@ mod tests {
     }
 
     #[test]
+    fn a_synthesized_type_is_not_persisted() {
+        // A `Computed` type has no handle into the record's type table, so the codec writes `NONE` for it — the same
+        // bytes an absent type writes. Decoding it back therefore answers `None`, and the fact keeps no
+        // `Stored(NONE)` in the process.
+        let mut original = every_field();
+        original.declarations[1].type_of = DeclaredType::Computed(std::sync::Arc::new(
+            crate::index::types::ComputedType::Builtin("int".into()),
+        ));
+        original.declarations[1].returns = DeclaredType::Computed(std::sync::Arc::new(
+            crate::index::types::ComputedType::Builtin("void".into()),
+        ));
+
+        let decoded =
+            decode(&encode(&original)).expect("the bytes this module wrote must be readable by it");
+
+        assert_eq!(decoded.declarations[1].type_of, DeclaredType::None);
+        assert_eq!(decoded.declarations[1].returns, DeclaredType::None);
+        assert_eq!(
+            decoded.declarations[1].type_of_id(),
+            None,
+            "a decoded fact never holds the `NONE` sentinel as a stored handle"
+        );
+    }
+
+    #[test]
     fn an_empty_summary_round_trips() {
         let original = FileSummary::empty("/p/empty.h", SummaryKey::new(0, 0));
         let decoded = decode(&encode(&original)).expect("an empty summary is still a summary");
@@ -1817,10 +1844,10 @@ fn put_declaration(out: &mut Vec<u8>, fact: &DeclFact) {
     put_str(out, &fact.name);
     put_opt_str(out, fact.scope.as_deref());
     put_u8(out, decl_kind_code(fact.kind));
-    // **One handle per type, and no spelling** — the record's type table carries every spelling, and a fact that
-    // was synthesized has no handle to write (`NONE`) because it carries its computed type in memory only.
-    put_u32(out, fact.type_of_id.raw());
-    put_u32(out, fact.returns_id.raw());
+    // **One stored handle per type, and no spelling** — the record's type table carries every spelling, and a fact
+    // that was synthesized has no handle to write (`NONE`) because it carries its computed type in memory only.
+    put_u32(out, fact.type_of.stored_id().unwrap_or(TypeId::NONE).raw());
+    put_u32(out, fact.returns.stored_id().unwrap_or(TypeId::NONE).raw());
     put_u32(out, fact.parameters.raw());
     // **The spelling `returns` refused** — see [`DeclFact::returns_in_the_class`]. Written beside it because the two
     // are one answer with two audiences, and a reader that wants the class-aware half must not have to guess.
@@ -1899,6 +1926,15 @@ fn put_macro(out: &mut Vec<u8>, fact: &MacroFact) {
     put_u8(out, u8::from(fact.settles_the_name));
 }
 
+/// A fact's type as the codec can carry it: a stored handle, or [`DeclaredType::None`].
+///
+/// A synthesized type is **not persisted** — it belongs to the query that built the fact and has no `TypeId` — so
+/// [`DeclaredType::Computed`] writes the same `NONE` an absent type does. Neither is the sentinel ever wrapped: a
+/// decoded fact holds `Stored` only for a real handle, which keeps `Stored(NONE)` out of the vocabulary.
+fn declared_type_from_raw(raw: u32) -> DeclaredType {
+    DeclaredType::from_stored(TypeId::from_raw(raw))
+}
+
 /// Read one declaration fact — the reader half of [`put_declaration`].
 fn get_declaration(reader: &mut Reader<'_>) -> Result<DeclFact, DecodeError> {
     // **Read in the order the bytes are written, then assemble** — the rare fields are boxed as a group (see
@@ -1906,8 +1942,8 @@ fn get_declaration(reader: &mut Reader<'_>) -> Result<DeclFact, DecodeError> {
     let name = SmolStr::from(reader.string()?);
     let scope = reader.optional_string()?.map(SmolStr::from);
     let kind = decl_kind_from(reader.u8()?)?;
-    let type_of_id = TypeId::from_raw(reader.u32()?);
-    let returns_id = TypeId::from_raw(reader.u32()?);
+    let type_of = declared_type_from_raw(reader.u32()?);
+    let returns = declared_type_from_raw(reader.u32()?);
     let parameters_id = crate::index::params::ParamsId::from_raw(reader.u32()?);
     let returns_in_the_class = reader.optional_string()?;
     let bases = get_strings(reader)?;
@@ -1954,10 +1990,8 @@ fn get_declaration(reader: &mut Reader<'_>) -> Result<DeclFact, DecodeError> {
         kind,
         modifiers,
         frees,
-        type_of_id,
-        synthetic_type_of: None,
-        returns_id,
-        synthetic_returns: None,
+        type_of,
+        returns,
         parameters: parameters_id,
         split_by_a_directive,
         range,
@@ -2325,10 +2359,8 @@ fn a_cooked_reading_round_trips() {
                 name: "Widget".into(),
                 scope: Some("std".into()),
                 kind: DeclKind::Type,
-                type_of_id: TypeId::NONE,
-                synthetic_type_of: None,
-                returns_id: TypeId::NONE,
-                synthetic_returns: None,
+                type_of: DeclaredType::None,
+                returns: DeclaredType::None,
                 parameters: crate::index::params::ParamsId::NONE,
                 range: SourceRange::new(10, 20),
                 name_range: SourceRange::new(16, 6),
@@ -2364,10 +2396,8 @@ fn a_cooked_reading_round_trips() {
                 name: "f".into(),
                 scope: None,
                 kind: DeclKind::Function,
-                type_of_id: TypeId::from_raw(0),
-                synthetic_type_of: None,
-                returns_id: TypeId::from_raw(1),
-                synthetic_returns: None,
+                type_of: DeclaredType::Stored(TypeId::from_raw(0)),
+                returns: DeclaredType::Stored(TypeId::from_raw(1)),
                 parameters: crate::index::params::ParamsId::NONE,
                 range: SourceRange::new(40, 30),
                 name_range: SourceRange::new(44, 1),

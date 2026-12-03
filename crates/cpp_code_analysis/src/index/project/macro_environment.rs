@@ -7,7 +7,7 @@ use crate::Binding;
 use crate::BindingKind;
 use crate::DeclKind;
 use crate::DeclModifiers;
-use crate::index::types::{ComputedType, TypeId};
+use crate::index::types::ComputedType;
 use smol_str::SmolStr;
 use std::sync::Arc;
 
@@ -671,10 +671,8 @@ fn fact_from_a_binding(binding: Binding, scope: Option<String>, local: bool) -> 
         // No type, no return type and no bases, because the binding it comes from carries none of them: they are
         // facts about the file's text, and the file they belong to has the summary that holds them. This shaped fact
         // is never answered with — [`ProjectDefinition`] answers with the reference to the arena entry.
-        type_of_id: TypeId::NONE,
-        synthetic_type_of: None,
-        returns_id: TypeId::NONE,
-        synthetic_returns: None,
+        type_of: DeclaredType::None,
+        returns: DeclaredType::None,
         parameters: crate::index::params::ParamsId::NONE,
         split_by_a_directive: false,
         // Same reason as `constraints` above: a clause is the declaration's text, and this shape is a match key.
@@ -910,10 +908,8 @@ pub(crate) fn the_same_declaration(one: &DeclFact, other: &DeclFact) -> bool {
         && one.scope == other.scope
         && one.local == other.local
         && one.kind == other.kind
-        && one.type_of_id == other.type_of_id
-        && one.synthetic_type_of == other.synthetic_type_of
-        && one.returns_id == other.returns_id
-        && one.synthetic_returns == other.synthetic_returns
+        && one.type_of == other.type_of
+        && one.returns == other.returns
         && one.bases() == other.bases()
         && one.parameters() == other.parameters()
         && one.parameter_list() == other.parameter_list()

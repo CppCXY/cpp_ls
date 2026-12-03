@@ -18,7 +18,7 @@
 //!
 //! Only **types a declaration spells**: the declared type of a variable, a field or a return value, and the types in a
 //! parameter list. That is where a missing include bites, and it is a position the file's own facts already record
-//! (`DeclFact::type_of_id`, `DeclFact::parameter_list`) — so the rule costs no tree walk.
+//! (`DeclFact::type_of`, `DeclFact::parameter_list`) — so the rule costs no tree walk.
 //!
 //! ```text
 //!   reported      Widget w;            a type in a declaration

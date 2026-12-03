@@ -60,8 +60,8 @@ use crate::preprocess::FilePreprocessing;
 use crate::preprocess::directive::{Directive, DirectiveKind, SpannedDirective};
 use crate::sema::symbol::{Binding, BindingKind, ScopeId, ScopeKind, ScopeTree};
 use crate::summary::{
-    Access, ConditionalRegion, DeclFact, DeclKind, FactGuard, GuardBranch, MacroFact, MacroKind,
-    SummaryGuards,
+    Access, ConditionalRegion, DeclFact, DeclKind, DeclaredType, FactGuard, GuardBranch, MacroFact,
+    MacroKind, SummaryGuards,
 };
 use cpp_parser::CppAstNode;
 use cpp_parser::CppSyntaxKind;
@@ -111,16 +111,18 @@ pub fn facts_with_their_types(built: BuiltFacts) -> Vec<DeclFact> {
         mut facts, types, ..
     } = built;
     for fact in &mut facts {
-        fact.synthetic_type_of = fact
-            .type_of_id()
-            .and_then(|id| types.materialize(id))
-            .map(std::sync::Arc::new);
-        fact.synthetic_returns = fact
-            .returns_id()
-            .and_then(|id| types.materialize(id))
-            .map(std::sync::Arc::new);
-        fact.type_of_id = TypeId::NONE;
-        fact.returns_id = TypeId::NONE;
+        fact.type_of = fact
+            .type_of
+            .as_computed(&types)
+            .map_or(DeclaredType::None, |computed| {
+                DeclaredType::Computed(std::sync::Arc::new(computed))
+            });
+        fact.returns = fact
+            .returns
+            .as_computed(&types)
+            .map_or(DeclaredType::None, |computed| {
+                DeclaredType::Computed(std::sync::Arc::new(computed))
+            });
     }
     facts
 }
@@ -190,7 +192,7 @@ pub fn build_facts(
 /// that the two cannot come to disagree about what `static const Widget` declares.
 ///
 /// `None` for a declaration that declares no type: a class, a namespace, a function, an alias. See
-/// [`DeclFact::type_of_id`].
+/// [`DeclFact::type_of`].
 pub fn declared_type_of(root: &CppSyntaxNode, binding: &Binding) -> Option<String> {
     declared_type_of_with(&DeclarationShapes::of(root), binding)
 }
@@ -1420,7 +1422,7 @@ fn declared_namespace_alias_target_with(root: &CppSyntaxNode, binding: &Binding)
 /// whose answer goes into the *same* field as the first: a fact's `type_of` is "the type this declaration is
 /// about", which for a variable is the type it has and for an alias is the type it **points at**. An alias
 /// declares no members of its own, so a consumer that reads a name written as `std::string` has to be able to get
-/// from it to `std::basic_string`, and this is where that spelling comes from. See [`DeclFact::type_of_id`] for the
+/// from it to `std::basic_string`, and this is where that spelling comes from. See [`DeclFact::type_of`] for the
 /// rule that tells the two apart.
 ///
 /// # The two spellings a C++ alias comes in
@@ -4190,10 +4192,8 @@ fn fact_for(
         // answer a *shape* cannot give, because `void f() { int x; }` and `void f() { }` differ by a declaration
         // that is not in a scope at all. See [`ScopeTree::declares_a_local`].
         local,
-        type_of_id,
-        synthetic_type_of: None,
-        returns_id,
-        synthetic_returns: None,
+        type_of: DeclaredType::from_stored(type_of_id),
+        returns: DeclaredType::from_stored(returns_id),
         parameters: crate::index::params::ParamsId::NONE,
         split_by_a_directive,
         detail: summary::DeclDetail::in_a_box(summary::DeclDetail {
@@ -5860,7 +5860,7 @@ pub fn scope_of<'a>(scopes: &'a ScopeTree, fact: &DeclFact) -> Option<(ScopeId, 
 ///
 /// A parameter and a class of the same spelling are indistinguishable **in the type's text**, and
 /// [`crate::sema::types::Type::depends_on_a_parameter`] answers only for a type that was *told* which names are
-/// parameters. Nothing tells it for a member of a class template: [`DeclFact::type_of_id`] is the `Display`
+/// parameters. Nothing tells it for a member of a class template: [`DeclFact::type_of`] is the `Display`
 /// rendering of a `Type` — `_Alloc` and `_Alloc::value_type` render exactly as a class of that name would — so
 /// the question "is this type one only instantiation can finish" **cannot be asked of the summary at all**.
 ///
@@ -6001,7 +6001,7 @@ mod tests {
     /// **A parameter of an enclosing template is visible to everything inside it, and to nothing outside.**
     ///
     /// This is the predicate that keeps "not known yet" apart from "not here", and it has to be asked of the
-    /// **scope tree** rather than of the type: [`DeclFact::type_of_id`] is the `Display` rendering of a `Type`, so
+    /// **scope tree** rather than of the type: [`DeclFact::type_of`] is the `Display` rendering of a `Type`, so
     /// `_Alloc` and a class named `_Alloc` are the same text, and `_Alloc::value_type` is a name no lookup can
     /// ever answer.
     ///

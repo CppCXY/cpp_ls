@@ -107,8 +107,8 @@ struct DeclFact {
     name: SmolStr,
     kind: DeclKind,
     scope: Option<SmolStr>,
-    type_of: Option<TypeId>,
-    returns: Option<TypeId>,
+    type_of: DeclaredType,
+    returns: DeclaredType,
     parameters: ParamsId,
     template_parameters: Box<[SmolStr]>,
     parameter_defaults: Box<[SmolStr]>,
@@ -120,16 +120,29 @@ struct DeclFact {
 }
 ```
 
-There is no `type_of: Option<Arc<str>>` and no `returns: Option<Arc<str>>`.
+The two type fields are one enum, because a fact holds either kind of answer:
+
+```rust
+enum DeclaredType {
+    None,
+    Stored(TypeId),              // valid only in the one global TypeStore
+    Computed(Arc<ComputedType>), // a query-synthesized value; NO TypeId exists
+}
+```
+
+There is no `type_of: Option<Arc<str>>` and no `returns: Option<Arc<str>>`. There is also **no second
+`TypeStore` and no arena tag**: `Stored` is always a handle into the one global store, and `Computed` is a
+value for which no `TypeId` is invented — an ID from a second store would silently alias the global one.
 
 A type that is needed for display is materialized:
 
 ```rust
-index.types().computed(fact.type_of?)   // -> ComputedType
+index.computed_type_of(fact)   // -> Option<ComputedType>
 ```
 
-A fact with no written type has `None`. A fact from a temporary/view arena also resolves through
-that arena's `TypeStore`; it never gets a local store.
+A fact with no written type has `DeclaredType::None`. A fact built from a temporary/view arena or synthesized
+by a query carries `DeclaredType::Computed` — the value the query already has — rather than a handle into a
+store that does not travel with it; it never gets a local store.
 
 ## 4. `ProjectMember`
 

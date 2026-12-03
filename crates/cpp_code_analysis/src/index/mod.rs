@@ -1699,7 +1699,8 @@ fn file_what_was_found(
         let ids: Vec<_> = cooked
             .declarations
             .iter()
-            .flat_map(|fact| [fact.type_of_id, fact.returns_id])
+            .flat_map(|fact| [fact.type_of.stored_id(), fact.returns.stored_id()])
+            .flatten()
             .collect();
         cooked.types = types.export(ids);
     }

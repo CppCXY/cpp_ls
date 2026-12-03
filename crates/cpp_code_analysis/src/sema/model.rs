@@ -54,6 +54,7 @@ use cpp_parser::CppSyntaxNode;
 use crate::index::project::{self, MemberList, ProjectIndex};
 use crate::index::types::{ComputedType, TypeId};
 use crate::sema::types::Type;
+use crate::summary::DeclaredType;
 use crate::{Known, ScopeTree};
 
 /// **A file, the index, and a way to read another file** — see the module documentation.
@@ -172,7 +173,11 @@ impl<'a> SemanticModel<'a> {
     /// instantiation bindings applied structurally. No spelling is parsed and no new `TypeId` is interned.
     pub fn computed_type_of_member(&self, member: &crate::ProjectMember) -> Option<ComputedType> {
         let fact = self.index.member_fact(member)?;
-        let base = self.computed_type(fact.type_of_id()?)?;
+        let base = match &fact.type_of {
+            DeclaredType::Stored(id) => self.computed_type(*id)?,
+            DeclaredType::Computed(computed) => (**computed).clone(),
+            DeclaredType::None => return None,
+        };
         Some(match &member.substitution {
             Some(substitution) => base.substituted(&substitution.bindings),
             None => base,
@@ -183,7 +188,11 @@ impl<'a> SemanticModel<'a> {
     /// half, for the member functions whose declared type is the one they return.
     pub fn member_returns(&self, member: &crate::ProjectMember) -> Option<ComputedType> {
         let fact = self.index.member_fact(member)?;
-        let base = self.computed_type(fact.returns_id()?)?;
+        let base = match &fact.returns {
+            DeclaredType::Stored(id) => self.computed_type(*id)?,
+            DeclaredType::Computed(computed) => (**computed).clone(),
+            DeclaredType::None => return None,
+        };
         Some(match &member.substitution {
             Some(substitution) => base.substituted(&substitution.bindings),
             None => base,

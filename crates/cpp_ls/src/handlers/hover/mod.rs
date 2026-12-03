@@ -48,8 +48,8 @@ use cpp_code_analysis::normalize_path;
 use cpp_code_analysis::sema;
 use cpp_code_analysis::session;
 use cpp_code_analysis::{
-    DeclFact, DeclKind, DiskFiles, FactGuard, FileView, Known, ProjectDefinition, ProjectMacro,
-    Session, UnknownReason,
+    DeclFact, DeclKind, DeclaredType, DiskFiles, FactGuard, FileView, Known, ProjectDefinition,
+    ProjectMacro, Session, UnknownReason,
 };
 use cpp_parser::CppDeclaration;
 use cpp_parser::CppDocComment;
@@ -1813,8 +1813,7 @@ fn shown_returns_of(index: &ProjectIndex, fact: &DeclFact) -> Option<String> {
 /// The copy is synthesized for one card and has no arena to hold a handle, so the spelling is parsed **once, at this
 /// edge**, into the computation-layer value the rest of the path reads. No store is minted for it.
 fn set_the_written_type(fact: &mut DeclFact, written: String) {
-    fact.type_of_id = cpp_code_analysis::index::types::TypeId::NONE;
-    fact.synthetic_type_of = Some(std::sync::Arc::new(
+    fact.type_of = DeclaredType::Computed(std::sync::Arc::new(
         cpp_code_analysis::index::types::ComputedType::from(
             &sema::types::parse_type_spelling(&written),
         ),
@@ -1823,8 +1822,7 @@ fn set_the_written_type(fact: &mut DeclFact, written: String) {
 
 /// [`set_the_written_type`] for a function's return type.
 fn set_the_written_returns(fact: &mut DeclFact, written: String) {
-    fact.returns_id = cpp_code_analysis::index::types::TypeId::NONE;
-    fact.synthetic_returns = Some(std::sync::Arc::new(
+    fact.returns = DeclaredType::Computed(std::sync::Arc::new(
         cpp_code_analysis::index::types::ComputedType::from(
             &sema::types::parse_type_spelling(&written),
         ),
@@ -3508,8 +3506,7 @@ mod tests {
         // fact's spelling rather than reconstructing anything. The fixture is a display copy, which has no arena, so
         // its return type is the computed value — exactly the shape `set_the_written_returns` produces.
         let other = DeclFact {
-            returns_id: cpp_code_analysis::index::types::TypeId::NONE,
-            synthetic_returns: Some(std::sync::Arc::new(
+            returns: DeclaredType::Computed(std::sync::Arc::new(
                 cpp_code_analysis::index::types::ComputedType::from(
                     &sema::types::parse_type_spelling("std::size_t"),
                 ),

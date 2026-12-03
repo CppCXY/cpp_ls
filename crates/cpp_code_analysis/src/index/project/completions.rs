@@ -515,10 +515,8 @@ pub fn name_completions_at(
             declaration.kind = DeclKind::MacroLike;
             // Nothing of the template's *declaration* survives: a macro has no type, no return type, no
             // parameters of its own and no bases, and a `#define` is never local.
-            declaration.type_of_id = crate::index::types::TypeId::NONE;
-            declaration.synthetic_type_of = None;
-            declaration.returns_id = crate::index::types::TypeId::NONE;
-            declaration.synthetic_returns = None;
+            declaration.type_of = DeclaredType::None;
+            declaration.returns = DeclaredType::None;
             declaration.detail_mut().bases.clear();
             declaration.detail_mut().parameters.clear();
             declaration.local = false;
