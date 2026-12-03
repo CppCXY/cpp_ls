@@ -110,7 +110,7 @@ fn offered_at(offset: usize) -> Option<Vec<String>> {
             found
                 .names
                 .iter()
-                .map(|offered| offered.fact.name.to_string())
+                .map(|offered| session.index().offered_name(offered).to_string())
                 .collect(),
         ),
         _ => None,
@@ -165,7 +165,7 @@ fn a_local_is_offered_while_it_is_being_typed() {
     let local = found
         .names
         .iter()
-        .find(|offered| offered.fact.name == "local_variable")
+        .find(|offered| session.index().offered_name(offered) == "local_variable")
         .expect("the local is offered");
     assert_eq!(local.depth, 0, "from the scope the cursor is in");
 }
@@ -359,11 +359,11 @@ fn a_header_s_macro_ranks_after_a_keyword_and_names_its_own_file() {
     let macro_name = offered
         .names
         .iter()
-        .find(|name| name.fact.name == "FROM_THE_HEADER")
+        .find(|name| session.index().offered_name(name) == "FROM_THE_HEADER")
         .expect("the header's macro is offered");
     assert_eq!(
-        macro_name.file,
-        std::path::PathBuf::from("/p/h.h"),
+        session.index().offered_path(macro_name),
+        Some(std::path::Path::new("/p/h.h")),
         "a macro's identity is the file that wrote it, or the item resolves against a stranger"
     );
 }
@@ -521,7 +521,7 @@ int f() {
         Known::Yes(found) => found
             .names
             .iter()
-            .map(|offered| offered.fact.name.to_string())
+            .map(|offered| session.index().offered_name(offered).to_string())
             .collect::<Vec<_>>(),
         other => panic!("a blank cursor in a body is answerable: {other:?}"),
     };
@@ -655,8 +655,8 @@ fn the_nearest_declaration_comes_first() {
             Known::Yes(found) => found
                 .names
                 .iter()
-                .filter(|name| name.fact.name.starts_with("from_"))
-                .map(|name| format!("{}: {:?}", name.fact.name, name.from))
+                .filter(|name| session.index().offered_name(name).starts_with("from_"))
+                .map(|name| format!("{}: {:?}", session.index().offered_name(name), name.from))
                 .collect(),
             other => panic!("{other:?}"),
         };
@@ -1605,7 +1605,7 @@ fn a_constructors_parameters_are_in_scope() {
             Known::Yes(found) => found
                 .names
                 .iter()
-                .map(|offered| offered.fact.name.to_string())
+                .map(|offered| session.index().offered_name(offered).to_string())
                 .collect::<Vec<_>>(),
             other => panic!("{what} should be answerable, got {other:?}"),
         };

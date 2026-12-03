@@ -3560,30 +3560,38 @@ fn a_jump_on_a_member_that_is_not_written_yet_has_nothing_to_jump_to() {
 // -------------------------------------------------------------------------------------------
 
 /// The names offered at the cursor just past `needle`.
+///
+/// The **index comes back with the answer**: an [`OfferedName`] names a declaration rather than carrying one, so
+/// resolving a name's spelling is a question for the index it was asked of.
 fn names_at(
     files: &[(&str, &str)],
     from: &str,
     source: &str,
     needle: &str,
-) -> Known<NameCompletions> {
+) -> (ProjectIndex, Known<NameCompletions>) {
     let (index, tree) = analysed_while_typing(files, from, source);
     let root = tree.get_red_root();
     let scopes = build_scopes(&root, &NoMacroBodies);
 
-    name_completions_at(
+    let found = name_completions_at(
         &index,
         &scopes,
         &root,
         Path::new(from),
         after(source, needle),
-    )
+    );
+    (index, found)
 }
 
 /// The names offered at the **first offset of the body** of `source` — where nothing is written yet.
 ///
 /// The position with no prefix, which is a different question from [`names_at`]'s and cannot be spelled as one:
 /// a needle is what a test looks for, and "the cursor is at the start of a line" is not a spelling.
-fn names_at_blank(files: &[(&str, &str)], from: &str, source: &str) -> Known<NameCompletions> {
+fn names_at_blank(
+    files: &[(&str, &str)],
+    from: &str,
+    source: &str,
+) -> (ProjectIndex, Known<NameCompletions>) {
     let (index, tree) = analysed_while_typing(files, from, source);
     let root = tree.get_red_root();
     let scopes = build_scopes(&root, &NoMacroBodies);
@@ -3593,17 +3601,18 @@ fn names_at_blank(files: &[(&str, &str)], from: &str, source: &str) -> Known<Nam
         .and_then(|body| source[body..].find('{').map(|brace| body + brace + 1))
         .expect("the fixture has a body");
 
-    name_completions_at(&index, &scopes, &root, Path::new(from), at)
+    let found = name_completions_at(&index, &scopes, &root, Path::new(from), at);
+    (index, found)
 }
 
 /// The names in an answer, in the order the query put them.
 #[track_caller]
-fn offered(found: &Known<NameCompletions>) -> Vec<String> {
+fn offered(index: &ProjectIndex, found: &Known<NameCompletions>) -> Vec<String> {
     match found {
         Known::Yes(completions) => completions
             .names
             .iter()
-            .map(|name| name.fact.name.to_string())
+            .map(|name| index.offered_name(name).to_string())
             .collect(),
         other => panic!("expected names: {other:?}"),
     }
@@ -3638,8 +3647,8 @@ fn a_name_in_a_late_file_of_a_namespace_is_still_offered() {
         ("/p/a.cpp", source),
     ];
 
-    let found = names_at(&files, "/p/a.cpp", source, "ns::");
-    let names = offered(&found);
+    let (index, found) = names_at(&files, "/p/a.cpp", source, "ns::");
+    let names = offered(&index, &found);
 
     assert!(
         names.iter().any(|name| name == "zebra"),
@@ -3669,8 +3678,8 @@ fn the_members_of_a_class_template_reached_through_an_alias_are_offered() {
     let source = "#include \"basic.h\"\nvoid f() {\n  ns::String::\n}\n";
     let files = [("/p/basic.h", header), ("/p/a.cpp", source)];
 
-    let found = names_at(&files, "/p/a.cpp", source, "ns::String::");
-    let names = offered(&found);
+    let (index, found) = names_at(&files, "/p/a.cpp", source, "ns::String::");
+    let names = offered(&index, &found);
 
     assert!(
         names.iter().any(|name| name == "size") && names.iter().any(|name| name == "data"),
@@ -3682,10 +3691,10 @@ fn the_members_of_a_class_template_reached_through_an_alias_are_offered() {
 fn a_qualified_scope_offers_the_names_written_in_it() {
     let source =
         "namespace ns {\n  struct Widget { };\n  int helper();\n}\nvoid f() {\n  ns::\n}\n";
-    let found = names_at(&[], "/p/a.cpp", source, "ns::");
+    let (index, found) = names_at(&[], "/p/a.cpp", source, "ns::");
 
     assert_eq!(
-        offered(&found),
+        offered(&index, &found),
         ["Widget", "helper"],
         "sorted within the scope"
     );
@@ -3707,7 +3716,8 @@ fn a_half_typed_name_keeps_the_prefix_and_replaces_the_whole_segment() {
     // The two halves of one edit, as in the member query: the range covers what the client replaces (`Wid`),
     // and the prefix is what it filters by — the part before the cursor.
     let source = "namespace ns {\n  struct Widget { };\n}\nvoid f() {\n  ns::Wid\n}\n";
-    let Known::Yes(completions) = names_at(&[], "/p/a.cpp", source, "ns::Wid") else {
+    let (_, found) = names_at(&[], "/p/a.cpp", source, "ns::Wid");
+    let Known::Yes(completions) = found else {
         panic!("the cursor is on the name being typed");
     };
 
@@ -3728,10 +3738,10 @@ fn a_class_scope_offers_its_members_and_the_ones_its_bases_declare() {
     let source = "struct Base {\n  typedef int size_type;\n};\n\
                   struct Derived : Base {\n  typedef int value_type;\n};\n\
                   void f() {\n  Derived::\n}\n";
-    let found = names_at(&[], "/p/a.cpp", source, "Derived::");
+    let (index, found) = names_at(&[], "/p/a.cpp", source, "Derived::");
 
     assert_eq!(
-        offered(&found),
+        offered(&index, &found),
         ["value_type", "size_type"],
         "the class's own names first, then the ones a base declares"
     );
@@ -3757,15 +3767,15 @@ fn a_global_scope_offers_only_what_is_declared_at_file_scope() {
     // and namespace included, because those are written there.
     let source =
         "int global;\nnamespace ns {\n  int inner;\n}\nvoid f() {\n  int local;\n  ::\n}\n";
-    let found = names_at(&[], "/p/a.cpp", source, "::");
+    let (index, found) = names_at(&[], "/p/a.cpp", source, "::");
 
-    assert_eq!(offered(&found), ["f", "global", "ns"]);
+    assert_eq!(offered(&index, &found), ["f", "global", "ns"]);
     let Known::Yes(completions) = found else {
         unreachable!("asserted above")
     };
     assert_eq!(completions.scope, "::", "the global name space, as spelled");
 
-    let names = offered(&Known::Yes(completions.clone()));
+    let names = offered(&index, &Known::Yes(completions.clone()));
     assert!(
         !names.contains(&"inner".to_string()) && !names.contains(&"local".to_string()),
         "a namespace member and a local are not in the global name space: {names:?}"
@@ -3778,10 +3788,10 @@ fn a_bare_name_offers_the_scopes_the_cursor_is_inside_innermost_first() {
     // then the namespace's, then the file's.
     let source = "int at_file_scope;\nnamespace ns {\n  int in_a_namespace;\n  struct C {\n    int member;\n    \
                   void g() {\n      int local;\n      loc\n    }\n  };\n}\n";
-    let found = names_at(&[], "/p/a.cpp", source, "loc");
+    let (index, found) = names_at(&[], "/p/a.cpp", source, "loc");
 
     assert_eq!(
-        offered(&found),
+        offered(&index, &found),
         [
             // depth 0: the body the cursor is in
             "local",
@@ -3821,9 +3831,9 @@ fn another_files_local_is_not_offered_by_a_bare_name() {
     let header = "/p/widget.h";
     let declaration = "void g() {\n  int __first = 0;\n  int helper;\n}\nint global_name;\n";
     let source = "#include \"widget.h\"\nvoid f() {\n  int mine;\n  min\n}\n";
-    let found = names_at(&[(header, declaration)], "/p/main.cpp", source, "min");
+    let (index, found) = names_at(&[(header, declaration)], "/p/main.cpp", source, "min");
 
-    let names = offered(&found);
+    let names = offered(&index, &found);
     assert!(
         names.contains(&"mine".to_string()),
         "the local of *this* file is offered, from its own scopes: {names:?}"
@@ -3837,8 +3847,8 @@ fn another_files_local_is_not_offered_by_a_bare_name() {
     // ranking: `global_name` cannot be completed from `min`, and a client would drop it. So the same question
     // is asked once more at the **blank** position the feature exists for, which is where the file-scope name
     // has to appear — asking it at `min` would be asserting two things at once.
-    let at_a_blank = names_at_blank(&[(header, declaration)], "/p/main.cpp", source);
-    let names = offered(&at_a_blank);
+    let (index, at_a_blank) = names_at_blank(&[(header, declaration)], "/p/main.cpp", source);
+    let names = offered(&index, &at_a_blank);
     assert!(
         names.contains(&"global_name".to_string()),
         "…while a file-scope name in the same header is offered where nothing is typed: {names:?}"
@@ -3851,14 +3861,14 @@ fn a_namespace_is_merged_across_the_buffer_and_the_header() {
     // answer — the difference from a class, which is defined once and listed from one place.
     let source =
         "#include \"ns.h\"\nnamespace ns {\n  int in_the_buffer;\n}\nvoid f() {\n  ns::\n}\n";
-    let found = names_at(
+    let (index, found) = names_at(
         &[("/p/ns.h", "namespace ns {\n  int in_the_header;\n}\n")],
         "/p/main.cpp",
         source,
         "ns::",
     );
 
-    assert_eq!(offered(&found), ["in_the_buffer", "in_the_header"]);
+    assert_eq!(offered(&index, &found), ["in_the_buffer", "in_the_header"]);
 }
 
 #[test]
@@ -3866,7 +3876,7 @@ fn a_scope_nothing_declares_is_not_an_empty_list() {
     // "Declared and empty" and "no such scope" are different answers, and the second one is what stops a
     // consumer from reporting that the user is looking at a namespace with nothing in it.
     let source = "void f() {\n  nowhere::\n}\n";
-    let found = names_at(&[], "/p/a.cpp", source, "nowhere::");
+    let (_, found) = names_at(&[], "/p/a.cpp", source, "nowhere::");
 
     assert!(
         matches!(found, Known::Unknown(UnknownReason::NotDeclaredHere(_))),
@@ -3887,7 +3897,7 @@ fn a_cursor_where_a_name_can_be_written_offers_the_visible_names() {
     // The cursor is just past the name `Widget` — the position a client reports when the user puts the cursor
     // on the identifier and presses the completion key.
     let source = "struct Widget { int size; };\nvoid f() {\n  Widget w;\n}\n";
-    let found = names_at(&[], "/p/a.cpp", source, "Widget");
+    let (index, found) = names_at(&[], "/p/a.cpp", source, "Widget");
 
     let Known::Yes(found) = found else {
         panic!("a name can be written here: {found:?}");
@@ -3895,7 +3905,7 @@ fn a_cursor_where_a_name_can_be_written_offers_the_visible_names() {
     let names: Vec<&str> = found
         .names
         .iter()
-        .map(|offered| offered.fact.name.as_str())
+        .map(|offered| index.offered_name(offered))
         .collect();
     assert!(
         names.contains(&"Widget") && names.contains(&"f"),

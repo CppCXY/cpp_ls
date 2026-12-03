@@ -660,6 +660,10 @@ struct CachedMacroState {
 pub(crate) struct OwnedVisibleDeclaration {
     pub file: PathBuf,
     pub fact: DeclFact,
+    /// The arena entry the owned `fact` was copied from — what a [`crate::OfferedName`] row points at. Carried
+    /// beside the copy for the same reason [`VisibleDeclaration::reference`] is: a fact is resolved through the
+    /// index, never found again by comparing its fields.
+    pub reference: FactRef,
     pub visibility: IncludeVisibility,
 }
 

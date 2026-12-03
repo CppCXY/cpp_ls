@@ -221,6 +221,7 @@ impl ProjectIndex {
             names.push(OwnedVisibleDeclaration {
                 file: declaration.file,
                 fact: declaration.fact.clone(),
+                reference: declaration.reference,
                 visibility: declaration.visibility,
             });
         }
@@ -595,6 +596,27 @@ impl ProjectIndex {
         })
     }
 
+    /// **The reference to one declaration in a file's own summary**, by the position it occupies in that summary's
+    /// declaration list — reading `0`, because a summary is its file's first fact arena.
+    ///
+    /// The caller already holds the summary (a completion's root names are read from it), so this is the precise way
+    /// to name one entry without scanning the arena for it: the index checks that the filed summary is still the
+    /// one at `path` and that the position is in range, and answers `None` for a stale summary or a position past
+    /// its end — never a guess.
+    pub fn summary_fact_ref(&self, path: &Path, at: usize) -> Option<FactRef> {
+        let file = self.file_id_of(path)?;
+        let key = normalize(path);
+        let summary = self.summaries.get(&key)?;
+        if at >= summary.declarations.len() {
+            return None;
+        }
+        Some(FactRef {
+            file,
+            reading: 0,
+            fact: DeclFactId::from_index(at),
+        })
+    }
+
     /// **Resolve a `FactRef` to the immutable declaration.** The path is recovered from the index's sequence,
     /// never from the fact itself.
     pub fn fact(&self, reference: FactRef) -> Option<&DeclFact> {
@@ -703,6 +725,29 @@ impl ProjectIndex {
     /// **The file a member row was declared in**, as the spelling the index files it under.
     pub fn member_path(&self, member: &ProjectMember) -> Option<&Path> {
         self.path_of(member.fact.file)
+    }
+
+    /// **The declaration an offered name names.** The row stores a [`FactRef`]; this is its resolver.
+    pub fn offered_fact(&self, name: &OfferedName) -> Option<&DeclFact> {
+        self.fact(name.fact)
+    }
+
+    /// **The file an offered name was written in**, as the spelling the index files it under — the path half of the
+    /// `(file, offset)` identity a completion item hands back to the client.
+    pub fn offered_path(&self, name: &OfferedName) -> Option<&Path> {
+        self.path_of(name.file)
+    }
+
+    /// **An offered name's spelling**, or `""` for a row the index cannot resolve — a state a constructor that mints
+    /// through the index cannot produce. Borrowed rather than copied: ranking and hiding read it per row.
+    pub fn offered_name<'a>(&'a self, name: &OfferedName) -> &'a str {
+        self.offered_fact(name)
+            .map_or("", |fact| fact.name.as_str())
+    }
+
+    /// **An offered name's kind**, resolved through the index.
+    pub fn offered_kind(&self, name: &OfferedName) -> Option<DeclKind> {
+        Some(self.offered_fact(name)?.kind)
     }
 
     /// **A member's name**, or `""` for a row whose fact the index cannot resolve — which is a state a constructor

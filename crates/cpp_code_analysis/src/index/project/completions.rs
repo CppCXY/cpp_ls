@@ -213,10 +213,18 @@ pub(crate) fn written_before_the_cursor(
 }
 
 /// One name a completion can offer: where it is declared, and how far out it was found.
+///
+/// A **reference row**, like [`ProjectMember`] and [`ProjectDefinition`]: the declaration belongs to some arena the
+/// index owns, and this names it with the index's own [`FactRef`]. A consumer resolves it through
+/// [`ProjectIndex::offered_fact`] and spells its file with [`ProjectIndex::offered_path`]; nothing here is a
+/// `PathBuf` or an owned [`DeclFact`], so the list can be built, sorted and moved without copying declarations.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OfferedName {
-    pub file: PathBuf,
-    pub fact: DeclFact,
+    /// The file the declaration was written in — the other half of the identity a client echoes back to
+    /// `completionItem/resolve`. [`ProjectIndex::offered_path`] spells it.
+    pub file: crate::FileId,
+    /// The immutable declaration this row names. Resolve it through [`ProjectIndex::offered_fact`].
+    pub fact: FactRef,
     /// How many scopes out from the cursor the declaration was found: `0` is a name declared in the scope the
     /// cursor is in — a local, or the scope the `::` named — and larger numbers are enclosing scopes, which C++
     /// only considers once the inner ones have been searched. The order of [`NameCompletions::names`].
@@ -252,6 +260,24 @@ pub enum NameProvenance {
     DirectInclude,
     /// A file reached only through another file — the standard library's own headers, mostly.
     IndirectInclude,
+}
+
+impl OfferedName {
+    /// **One offer for a declaration a visibility walk found.** The walk already carries the exact arena entry
+    /// (`VisibleDeclaration::reference`), so this mints nothing and materializes nothing: a row built here always
+    /// names a fact [`ProjectIndex::offered_fact`] can resolve.
+    pub(crate) fn of_a_visible_declaration(
+        declaration: &VisibleDeclaration<'_>,
+        depth: usize,
+        from: NameProvenance,
+    ) -> OfferedName {
+        OfferedName {
+            file: declaration.reference.file,
+            fact: declaration.reference,
+            depth,
+            from,
+        }
+    }
 }
 
 /// What a completion **in a name** should offer: the scope that was listed, and its names.
@@ -508,10 +534,18 @@ pub fn name_completions_at(
             // **A function-like macro is offered with its parenthesis**, which is the only hint a completion item can carry
             // about how it is used: `MAX(` tells the reader the name takes arguments, and `MAX` alone does not.
             declaration.detail_mut().parameter_list = function_like.then(|| "(".into());
+            // **A macro is a fact no arena holds**, so there is no pointer to point at: the index interns the
+            // synthesized declaration and answers with the reference. A file the index has read gets an ordinary
+            // [`crate::FileId`] in the synthetic arena, so [`ProjectIndex::path_of`] still spells the file the macro
+            // was written in; a file it has never read (a test fixture) goes through the view table.
+            let reference = match index.file_id_of(written_in) {
+                Some(file) => index.intern_synthetic_fact(file, declaration),
+                None => index.intern_a_view_fact(written_in, declaration),
+            };
             let ours = written_in == summary.path.as_path();
             names.push(OfferedName {
-                file: written_in.to_path_buf(),
-                fact: declaration,
+                file: reference.file,
+                fact: reference,
                 depth: 0,
                 from: match ours {
                     true => NameProvenance::ThisFile,
@@ -575,12 +609,8 @@ pub(crate) fn visible_names(
     if let Some(class) = the_class_a_definition_belongs_to(root, offset)
         && let Known::Yes(members) = names_of_a_class(index, scopes, root, path, &class)
     {
-        names.extend(offered(members, 0));
+        names.extend(offered(index, members, 0));
     }
-
-    // The file the cursor is in, as the store spells paths, so that the declaration-order filter can tell this
-    // file's offsets from another file's.
-    let in_this_file = normalize(path);
 
     for (depth, scope) in chain.iter().copied().enumerate() {
         let Some(data) = scopes.scope(scope) else {
@@ -603,7 +633,7 @@ pub(crate) fn visible_names(
                 Known::Unknown(reason) => return Known::Unknown(reason),
                 Known::No => Vec::new(),
             };
-            names.extend(offered(members, depth));
+            names.extend(offered(index, members, depth));
             continue;
         }
 
@@ -616,20 +646,25 @@ pub(crate) fn visible_names(
             ScopeKind::Block | ScopeKind::Function | ScopeKind::Lambda
         );
         names.extend(offered(
-            // **In a body, only what is declared above the cursor is in scope.** A *scope* holds every binding
-            // written in its braces, so a list built from the scope contains `int c = a + b;` at a cursor three
-            // lines above it — a name that cannot be written there, because the language has not declared it yet.
-            // It is the same rule a reader applies without thinking, and the one a user reported: "在我下面声明的
-            // 变量不应该补全出来".
+            index,
+            // **In a body, only what is declared above the cursor is in scope.** The filter is applied where the
+            // fact is built, in the tree's own coordinates — see [`bindings_of`] and [`declared_above`]. It is the
+            // same rule a reader applies without thinking, and the one a user reported: "在我下面声明的变量不应该补全
+            // 出来".
             //
             // Only bodies: a class's members and a namespace's names are visible in **declaration order
             // independent** fashion (`class C { void f() { x = 1; } int x; };` is legal), so the filter would be
             // wrong there. Nothing is lost by the narrower rule — a body is exactly where the *textual* order is
             // the language's rule.
-            bindings_of(root, path, &data.bindings, None, body)
-                .into_iter()
-                .filter(|candidate| !body || declared_above(candidate, offset, &in_this_file))
-                .collect(),
+            bindings_of(
+                index,
+                root,
+                path,
+                &data.bindings,
+                None,
+                body,
+                body.then_some(offset),
+            ),
             depth,
         ));
 
@@ -637,6 +672,7 @@ pub(crate) fn visible_names(
         // that mentions it, so the buffer's list is never the whole answer.
         if let Some(prefix) = scopes.qualification_prefix_of(scope) {
             names.extend(offered(
+                index,
                 declarations_in(&prefix, index, path, written),
                 depth,
             ));
@@ -657,7 +693,7 @@ pub(crate) fn visible_names(
         in_completion,
     ));
 
-    sort_and_hide(&mut names);
+    sort_and_hide(index, &mut names);
 
     Known::Yes(names)
 }
@@ -677,10 +713,11 @@ pub(crate) fn global_offers(
     in_completion: bool,
 ) -> Vec<OfferedName> {
     let mut names = offered(
+        index,
         global_names(index, scopes, root, path, written, in_completion),
         depth,
     );
-    sort_and_hide(&mut names);
+    sort_and_hide(index, &mut names);
     names
 }
 
@@ -776,7 +813,7 @@ pub(crate) fn names_in_a_scope_at(
                 Known::Unknown(reason) => return Known::Unknown(reason),
                 Known::No => Vec::new(),
             };
-            names.extend(offered(members, 0));
+            names.extend(offered(index, members, 0));
         }
         // A namespace can be reopened, so the buffer's names and the project's are both part of the answer.
         Some(_) => {
@@ -785,11 +822,24 @@ pub(crate) fn names_in_a_scope_at(
                 // applies to a name beginning with an underscore is the *global* name space's, and the spelling
                 // here is the namespace's own.
                 names.extend(offered(
-                    bindings_of(root, path, &data.bindings, Some(spelling), false),
+                    index,
+                    bindings_of(
+                        index,
+                        root,
+                        path,
+                        &data.bindings,
+                        Some(spelling),
+                        false,
+                        None,
+                    ),
                     0,
                 ));
             }
-            names.extend(offered(declarations_in(spelling, index, path, written), 0));
+            names.extend(offered(
+                index,
+                declarations_in(spelling, index, path, written),
+                0,
+            ));
 
             // **A namespace alias is a scope with no members of its own**, and its target is where the names are.
             // `namespace views = ranges::views;` gives `std::views` an empty namespace scope — the walker needs one
@@ -857,7 +907,7 @@ pub(crate) fn names_in_a_scope_at(
                 let named = named.as_ref();
 
                 match names_of_a_class(index, scopes, root, path, named) {
-                    Known::Yes(members) => names.extend(offered(members, 0)),
+                    Known::Yes(members) => names.extend(offered(index, members, 0)),
                     Known::Unknown(reason) => return Known::Unknown(reason),
                     Known::No => {}
                 }
@@ -907,12 +957,12 @@ pub(crate) fn names_in_a_scope_at(
                         _ => Known::Unknown(UnknownReason::NotDeclaredHere(Box::from(spelling))),
                     };
                 }
-                names.extend(offered(found, 0));
+                names.extend(offered(index, found, 0));
             }
         }
     }
 
-    sort_and_hide(&mut names);
+    sort_and_hide(index, &mut names);
     Known::Yes(names)
 }
 
@@ -978,35 +1028,34 @@ pub(crate) fn the_target_in_its_own_scope(scopes: &ScopeTree, alias: &str, targe
 /// `class C { void f() { x = 1; } int x; };` is perfectly legal — so filtering those by position would remove names
 /// a reader can legitimately write.
 ///
-/// # The one thing it will not judge
+/// # Why it takes a fact rather than a row
 ///
-/// A binding from **another file**: its range is an offset into that file, so comparing it with this file's cursor
-/// compares two different rulers. Those are kept — the conservative direction, and the same one the rest of this
-/// module takes: a name that is in scope and not offered is a missing answer, while a name that is not in scope yet
-/// and *is* offered is one the reader sees as a mistake.
-///
-/// In practice every binding here is the buffer's own — `build_scopes` walks one file's tree, and a name reached
-/// through an include is a [`NameProvenance::DirectInclude`] fact from the index rather than a binding — so this is
-/// the guard that keeps the rule from being wrong if that ever changes.
-pub(crate) fn declared_above(candidate: &Candidate, offset: usize, in_this_file: &str) -> bool {
-    if candidate.file != Path::new(in_this_file) {
-        return true;
-    }
-
-    let at = candidate.fact.name_range.start_offset;
+/// The two offsets have to be in **one coordinate system**. A completion is asked at a **rendering** offset (the
+/// tree the query walks is the compiler's reading, where a macro is expanded), and the fact this compares is built
+/// from that same tree — so the filter runs before the row mints its reference, while the shape is still in the
+/// rendering's coordinates. An arena fact's offsets are the *file's*, and comparing those with the cursor's would
+/// compare two different rulers. Every binding passed here comes from the buffer's own tree, so there is no
+/// other-file case to guard against: a name reached through an include is a [`NameProvenance::DirectInclude`] fact
+/// from the index rather than a binding.
+pub(crate) fn declared_above(fact: &DeclFact, offset: usize) -> bool {
+    let at = fact.name_range.start_offset;
 
     // A zero-length range at the start of the file is what a recovery produces, and it is not a position.
     at == 0 || at < offset
 }
 
-/// One name on its way to being offered: where it was declared, how far inside one answer it was, and how near the
+/// One name on its way to being offered: the declaration it names, how far inside one answer it was, and how near the
 /// cursor that is.
 ///
 /// Named rather than a tuple because there are four of them now and two of the four are `usize`; a call site that
 /// had to remember which was which is how a ranking ends up ordered by the wrong number.
+///
+/// Like [`OfferedName`], a reference row: constructing one mints the [`FactRef`] through the index, never beside it.
 pub(crate) struct Candidate {
-    pub(crate) file: PathBuf,
-    pub(crate) fact: DeclFact,
+    /// The file the declaration is in; always [`FactRef::file`] of the reference, and carried beside it so a
+    /// consumer never has to know the shape of a fact reference to ask "which file".
+    pub(crate) file: crate::FileId,
+    pub(crate) fact: FactRef,
     /// How far *inside* one answer the name was found — a base class's member is one step further than the class's
     /// own — which is added to the depth of the scope the answer came from.
     pub(crate) steps: usize,
@@ -1014,9 +1063,11 @@ pub(crate) struct Candidate {
 }
 
 impl Candidate {
-    pub(crate) fn new(file: PathBuf, fact: DeclFact, from: NameProvenance) -> Candidate {
+    /// A candidate for an arena entry the caller minted **through the index** — the file is taken from the
+    /// reference itself, so the two halves cannot disagree.
+    pub(crate) fn new(fact: FactRef, from: NameProvenance) -> Candidate {
         Candidate {
-            file,
+            file: fact.file,
             fact,
             steps: 0,
             from,
@@ -1077,20 +1128,43 @@ pub(crate) const POPULAR_NAME: usize = 4096;
 /// and is offered. Filling this in wrong is not visible anywhere else: the fact's `local` field is only read by
 /// [`is_reserved_to_the_implementation`] on this path, and a local marked global silently disappears from the list.
 pub(crate) fn bindings_of(
+    index: &ProjectIndex,
     root: &CppSyntaxNode,
     path: &Path,
     bindings: &[Binding],
     scope: Option<&str>,
     local: bool,
+    // **In a body, only what is declared above the cursor is in scope** — see [`declared_above`], which is applied
+    // here rather than by the caller because the comparison has to happen while the fact is still in the tree's
+    // coordinates. `None` for a class, a namespace and the file scope, where textual order is not the language's
+    // rule.
+    above: Option<usize>,
 ) -> Vec<Candidate> {
     let spelling = scope.unwrap_or_default();
 
     bindings
         .iter()
-        .map(|binding| {
+        .filter_map(|binding| {
             let mut fact = fact_from_binding(root, spelling, binding);
             fact.local = local;
-            Candidate::new(path.to_path_buf(), fact, NameProvenance::Scope)
+            // **In a body, only what is declared above the cursor is in scope.** A *scope* holds every binding
+            // written in its braces, so a list built from the scope contains `int c = a + b;` at a cursor three
+            // lines above it — a name that cannot be written there, because the language has not declared it yet.
+            // It is the same rule a reader applies without thinking, and the one a user reported: "在我下面声明的
+            // 变量不应该补全出来". See [`declared_above`] for why the comparison happens here.
+            if above.is_some_and(|offset| !declared_above(&fact, offset)) {
+                return None;
+            }
+            // **The arena entry, never a guessed id.** A binding is a place in the scope tree, and the fact it
+            // describes already exists in the file's reading whenever the buffer has been read; the match is what
+            // turns the shape into the reference. A file between an edit and the pump's read — or a fixture no
+            // index has ever seen — has no arena entry, so the index interns the fact in its view table instead of
+            // dropping the name. See [`ProjectIndex::intern_a_view_fact`].
+            let reference = match index.fact_ref_matching(path, &fact) {
+                Some(reference) => reference,
+                None => index.intern_a_view_fact(path, fact),
+            };
+            Some(Candidate::new(reference, NameProvenance::Scope))
         })
         .collect()
 }
@@ -1109,7 +1183,7 @@ pub(crate) fn global_names(
         .and_then(|root_scope| scopes.scope(root_scope))
         // `false`: this **is** the global name space — the one scope where a name beginning with an underscore is
         // reserved to the implementation, which is why `Session::name_completions` does not offer `_Arg` or `_cprintf`.
-        .map(|data| bindings_of(root, path, &data.bindings, None, false))
+        .map(|data| bindings_of(index, root, path, &data.bindings, None, false, None))
         .unwrap_or_default();
 
     // **The buffer's own file-scope names are the file's**, even though they live in the global name space: the
@@ -1154,9 +1228,10 @@ pub(crate) fn declarations_in_scope(
             .declarations_in_where(spelling, visible_from, accepts)
             .into_iter()
             .map(|declaration| {
+                // The walk hands back the arena entry it borrowed the fact from, so the row points at a real
+                // declaration rather than a copy — see [`VisibleDeclaration::reference`].
                 Candidate::new(
-                    declaration.file.clone(),
-                    declaration.fact.clone(),
+                    declaration.reference,
                     provenance_of(
                         index,
                         visible_from,
@@ -1189,8 +1264,7 @@ pub(crate) fn declarations_in_scope(
                     continue;
                 }
                 found.push(Candidate::new(
-                    declaration.file.clone(),
-                    declaration.fact.clone(),
+                    declaration.reference,
                     provenance_of(
                         index,
                         visible_from,
@@ -1200,13 +1274,16 @@ pub(crate) fn declarations_in_scope(
                 ));
             }
             if let Some(summary) = index.summary(visible_from) {
-                for fact in &summary.declarations {
-                    if fact.scope.is_none() && !fact.local && accepts(fact) {
-                        found.push(Candidate::new(
-                            summary.path.clone(),
-                            fact.clone(),
-                            NameProvenance::ThisFile,
-                        ));
+                // **The root's own names are in its summary's arena, reading `0`.** The position is what names the
+                // entry, and the index is what confirms the summary is still the one it was read from — see
+                // [`ProjectIndex::summary_fact_ref`].
+                for (at, fact) in summary.declarations.iter().enumerate() {
+                    if fact.scope.is_none()
+                        && !fact.local
+                        && accepts(fact)
+                        && let Some(reference) = index.summary_fact_ref(&summary.path, at)
+                    {
+                        found.push(Candidate::new(reference, NameProvenance::ThisFile));
                     }
                 }
             }
@@ -1226,8 +1303,7 @@ pub(crate) fn declarations_in_scope(
             .into_iter()
             .map(|declaration| {
                 Candidate::new(
-                    declaration.file.clone(),
-                    declaration.fact.clone(),
+                    declaration.reference,
                     provenance_of(
                         index,
                         visible_from,
@@ -1324,18 +1400,16 @@ pub(crate) fn names_of_a_class(
             members
                 .members
                 .into_iter()
-                .filter_map(|member| {
+                .map(|member| {
                     // A class's own members are reachable from a cursor inside the class without a qualifier, and
                     // they are ranked as what they are — the nearest thing there is, beside a local. Which is why
                     // the provenance is `Scope` and the *depth* carries the inheritance: see `Score::LOCAL`.
                     //
-                    // The candidate type still owns its `DeclFact` (it outlives the index borrow while the list is
-                    // sorted), so the row is materialized here, at the edge.
-                    let fact = index.member_fact(&member)?.clone();
-                    let file = index.member_path(&member)?.to_path_buf();
-                    let mut candidate = Candidate::new(file, fact, NameProvenance::Scope);
+                    // **A member row is already a reference row**, so the candidate is its `FactRef` — the two
+                    // layers agree on the same declaration without materializing it.
+                    let mut candidate = Candidate::new(member.fact, NameProvenance::Scope);
                     candidate.steps = member.depth;
-                    Some(candidate)
+                    candidate
                 })
                 .collect(),
         ),
@@ -1350,16 +1424,27 @@ pub(crate) fn names_of_a_class(
 /// [`Candidate::steps`] is how far *inside* one answer the name was — a base class's members are one step further
 /// than the class's own — and the two are added because they mean the same thing to a consumer: how far the lookup
 /// had to walk before it found this name, which is the order C++ walks in too.
-pub(crate) fn offered(found: Vec<Candidate>, depth: usize) -> Vec<OfferedName> {
+///
+/// The facts are resolved through `index` here, at the one edge every candidate passes through, so a row that
+/// reaches a consumer always names an arena entry the index can answer for.
+pub(crate) fn offered(
+    index: &ProjectIndex,
+    found: Vec<Candidate>,
+    depth: usize,
+) -> Vec<OfferedName> {
     found
         .into_iter()
-        .filter(|candidate| !candidate.fact.name.is_empty())
-        .filter(|candidate| !is_reserved_to_the_implementation(&candidate.fact))
-        .map(|candidate| OfferedName {
-            file: candidate.file,
-            fact: candidate.fact,
-            depth: depth.saturating_add(candidate.steps),
-            from: candidate.from,
+        .filter_map(|candidate| {
+            let fact = index.fact(candidate.fact)?;
+            if fact.name.is_empty() || is_reserved_to_the_implementation(fact) {
+                return None;
+            }
+            Some(OfferedName {
+                file: candidate.file,
+                fact: candidate.fact,
+                depth: depth.saturating_add(candidate.steps),
+                from: candidate.from,
+            })
         })
         .collect()
 }
@@ -1414,15 +1499,20 @@ pub(crate) fn is_reserved_to_the_implementation(fact: &DeclFact) -> bool {
 /// The hiding is what makes a *list* an answer rather than a pile: a local `count` and a header's `count` are two
 /// declarations of one name, and C++ reaches only the first. Both would be wrong to show — one of them is not what
 /// the user gets if they pick it — and the inner one is the one they get.
-pub(crate) fn sort_and_hide(names: &mut Vec<OfferedName>) {
+pub(crate) fn sort_and_hide(index: &ProjectIndex, names: &mut Vec<OfferedName>) {
     // Stable, so that two declarations of one name at one depth keep the order they were found in: that is an
     // overload, and reordering it would be inventing a preference.
-    names.sort_by(|one, other| {
-        one.depth
-            .cmp(&other.depth)
-            .then_with(|| one.fact.name.cmp(&other.fact.name))
-    });
+    //
+    // The key is taken **once per row** rather than once per comparison: resolving a `FactRef` walks a map and
+    // normalizes a path, and a named scope can hold thousands of rows. A keyed vector rather than
+    // `sort_by_cached_key` because that one is not documented as stable, and stability is part of the answer.
+    let mut keyed: Vec<((usize, &str), OfferedName)> = names
+        .drain(..)
+        .map(|name| ((name.depth, index.offered_name(&name)), name))
+        .collect();
+    keyed.sort_by(|left, right| left.0.cmp(&right.0));
+    names.extend(keyed.into_iter().map(|(_, name)| name));
 
     let mut seen: HashSet<String> = HashSet::new();
-    names.retain(|name| seen.insert(name.fact.name.to_string()));
+    names.retain(|name| seen.insert(index.offered_name(name).to_string()));
 }

@@ -1639,11 +1639,14 @@ fn names(
             names: index
                 .declarations_in(&resolved, path)
                 .into_iter()
-                .map(|declaration| OfferedName {
-                    fact: declaration.fact.clone(),
-                    file: declaration.file.clone(),
-                    depth: 0,
-                    from: index::project::NameProvenance::Scope,
+                .map(|declaration| {
+                    // The walk already carries the exact arena entry, so the row is minted from it rather than
+                    // from a copy of the declaration.
+                    OfferedName::of_a_visible_declaration(
+                        &declaration,
+                        0,
+                        index::project::NameProvenance::Scope,
+                    )
                 })
                 .collect(),
         })
@@ -1675,21 +1678,28 @@ fn names(
             let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
 
             for offered in &listed.names {
+                // **The row names a declaration; the index is what resolves it.** Every access below is that one
+                // resolution used at the display edge — a row whose fact cannot be resolved is not offered, which a
+                // constructor that minted it through the index cannot produce.
+                let (Some(fact), Some(file)) =
+                    (index.offered_fact(offered), index.offered_path(offered))
+                else {
+                    continue;
+                };
                 // **A name the implementation owns is not offered to a reader who is not typing one.** This is what
                 // kept the `std::` list full of `_Adl_verify_range`, `_Add_alloc_size`, `_Allocate_at_least_helper` —
                 // reported with a screenshot from an editor. See [`reserved_for_the_implementation`].
-                if reserved_for_the_implementation(&offered.fact.name, &listed_prefix) {
+                if reserved_for_the_implementation(&fact.name, &listed_prefix) {
                     continue;
                 }
                 // The query hides what an inner scope hides. What it cannot hide is one spelling listed twice by
                 // *two files* — a namespace two headers reopen, a declaration and its redeclaration — and the list
                 // is a list of things to type.
-                if !seen.insert(offered.fact.name.as_str()) {
+                if !seen.insert(fact.name.as_str()) {
                     continue;
                 }
 
-                let mut item =
-                    CompletionItem::declared(&offered.fact, &offered.file, Some(index.types()));
+                let mut item = CompletionItem::declared(fact, file, Some(index.types()));
                 item.replace = replace;
 
                 // **What is being typed is the tail of the name.** Inside `std::` the reader writes `str` and means
@@ -1697,7 +1707,7 @@ fn names(
                 // substring), but a qualified detail is what makes the *ordering* stable when two scopes declare
                 // one name.
                 if !listed.scope.is_empty() {
-                    item.filter = Some(format!("{}::{}", listed.scope, offered.fact.name));
+                    item.filter = Some(format!("{}::{}", listed.scope, fact.name));
                 }
 
                 // **Matched against what the client would filter on**, which is `filter` when the item has one and the
@@ -1712,7 +1722,7 @@ fn names(
                 }
 
                 scored.push(Scored {
-                    score: name_score(offered),
+                    score: name_score(index, offered),
                     matched,
                     item,
                 });
@@ -2456,7 +2466,9 @@ impl Score {
 }
 
 /// The score of a name the scope walk produced: **how far from the cursor its file is**, plus what it declares.
-fn name_score(offered: &OfferedName) -> Score {
+///
+/// The kind and the spelling come from the index, because the row names a declaration rather than carrying one.
+fn name_score(index: &ProjectIndex, offered: &OfferedName) -> Score {
     use crate::index::project::NameProvenance;
 
     let tier = match offered.from {
@@ -2470,12 +2482,9 @@ fn name_score(offered: &OfferedName) -> Score {
 
     // A destructor is spelled `~D` and a conversion function is not reachable by its spelling either. Both are
     // listed — they are real declarations — but after everything a reader could be typing the start of.
-    let penalty = Score::kind_penalty(offered.fact.kind)
-        + if offered.fact.name.starts_with('~') {
-            20
-        } else {
-            0
-        };
+    let name = index.offered_name(offered);
+    let penalty = Score::kind_penalty(index.offered_kind(offered).unwrap_or(DeclKind::Other))
+        + if name.starts_with('~') { 20 } else { 0 };
 
     Score::new(tier, penalty)
 }
