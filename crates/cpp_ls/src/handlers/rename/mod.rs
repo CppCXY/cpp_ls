@@ -200,7 +200,11 @@ pub fn workspace_edit_of_renaming_a_symbol<F: FileProvider + Clone>(
         Known::Yes(defined) => defined,
         _ => return None,
     };
-    if defined.found.iter().any(|definition| definition.fact.local) {
+    if defined.found.iter().any(|definition| {
+        session
+            .definition_fact(definition)
+            .is_some_and(|fact| fact.local)
+    }) {
         let locals = sema::declarations::local_references_of(&view.scopes, &view.root);
         // **The cursor's own name starts where the entry says**, not where the client's column does: a cursor lands
         // *inside* an identifier (`more` at column 9 is its second letter), while `local_references_of` records the

@@ -227,7 +227,9 @@ impl<F: FileProvider + Clone> Session<F> {
                     .definition(spelling, &view.path)
                     .value()
                     .and_then(|found| {
-                        semantic::kind_of_index(index::project::IndexedKind::of(&found.fact))
+                        self.store.index().definition_fact(&found).and_then(|fact| {
+                            semantic::kind_of_index(index::project::IndexedKind::of(fact))
+                        })
                     })
                     // **A macro is a name too**, and the index holds no *declaration* for one: `[`MAX`]` names a
                     // `#define`, which is a fact about text. The environment the file is compiled in is the same
@@ -281,9 +283,9 @@ impl<F: FileProvider + Clone> Session<F> {
                             .definition(spelling, &view.path)
                             .value()
                             .and_then(|found| {
-                                semantic::kind_of_index(index::project::IndexedKind::of(
-                                    &found.fact,
-                                ))
+                                self.store.index().definition_fact(&found).and_then(|fact| {
+                                    semantic::kind_of_index(index::project::IndexedKind::of(fact))
+                                })
                             })
                     };
                     let Some(kind) = kind else {

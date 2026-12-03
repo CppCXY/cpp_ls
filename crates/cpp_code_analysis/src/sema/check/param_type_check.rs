@@ -379,8 +379,12 @@ fn the_index_declares_one(context: &CheckContext<'_>, name: &str) -> Option<Vec<
         written = definitions
             .found
             .iter()
-            .filter(|definition| definition.fact.kind == DeclKind::Function)
-            .filter_map(|definition| definition.fact.parameter_list().map(str::to_string))
+            .filter_map(|definition| {
+                let fact = context.index().definition_fact(definition)?;
+                (fact.kind == DeclKind::Function)
+                    .then(|| fact.parameter_list().map(str::to_string))
+                    .flatten()
+            })
             .collect();
     }
     written.dedup();

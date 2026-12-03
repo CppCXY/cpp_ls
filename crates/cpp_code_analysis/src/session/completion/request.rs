@@ -723,8 +723,26 @@ impl<F: FileProvider + Clone> Session<F> {
         view: &FileView,
         offset: ReadingOffset,
     ) -> Option<ProjectDefinition> {
+        let member = self.member_row_of_the_enclosing_class(view, offset)?;
+        let reference = self
+            .store
+            .index()
+            .fact_ref_matching(&member.file, &member.fact)?;
+        Some(ProjectDefinition {
+            file: reference.file,
+            fact: reference,
+        })
+    }
+
+    /// **The same member as a row**, for a display consumer that wants the *substituted* fact — the card shows
+    /// `Node *` for a base's `T *`, and a [`ProjectDefinition`] is a reference to the declaration's own arena entry.
+    pub fn member_row_of_the_enclosing_class(
+        &self,
+        view: &FileView,
+        offset: ReadingOffset,
+    ) -> Option<crate::ProjectMember> {
         let callee = sema::resolve::name_node_at(&view.root, offset.get())?;
-        index::project::a_member_of_the_enclosing_class(
+        index::project::a_member_row_of_the_enclosing_class(
             self.store.index(),
             &view.scopes,
             &view.root,
@@ -810,17 +828,18 @@ impl<F: FileProvider + Clone> Session<F> {
         else {
             return None;
         };
-        // **A binding is a place to jump to, not the declaration's facts.** `definition` answers the call's name from
-        // the file's own scope tree, and a binding records no parameter list or template parameters — the index's fact
-        // is the one that does. The same split the hover's card already makes.
-        let fact_file = found.file.clone();
+        // **A definition answer is a reference, not the declaration's facts.** `definition` answers the call's name
+        // from the file's own scope tree; the arena fact is the one that carries the parameter list and template
+        // parameters. The same split the hover's card already makes.
+        let fact_file = self.definition_path(&found)?;
+        let found_fact = self.definition_fact(&found)?;
         let fact = match self
             .store
             .index()
-            .definition(&found.fact.qualified_name(), &view.path)
+            .definition(&found_fact.qualified_name(), &view.path)
         {
-            Known::Yes(indexed) => indexed.fact,
-            _ => found.fact,
+            Known::Yes(indexed) => self.definition_fact(&indexed).unwrap_or(found_fact),
+            _ => found_fact,
         };
         if fact.kind != DeclKind::Function || fact.parameters().is_empty() {
             return None;
@@ -831,7 +850,7 @@ impl<F: FileProvider + Clone> Session<F> {
         let parameter_types: Vec<String> = self
             .store
             .index()
-            .parameter_facts_of(&fact_file, &fact)
+            .parameter_facts_of(&fact_file, fact)
             .iter()
             .filter_map(|parameter| {
                 self.store
@@ -866,30 +885,31 @@ impl<F: FileProvider + Clone> Session<F> {
             |at| {
                 let local = self.definition(view, ReadingOffset::new(at)).value();
                 let indexed = local.as_ref().and_then(|found| {
+                    let fact = self.definition_fact(found)?;
                     self.store
                         .index()
-                        .definition(&found.fact.qualified_name(), &view.path)
+                        .definition(&fact.qualified_name(), &view.path)
                         .value()
                 });
                 indexed
                     .and_then(|found| {
-                        found
-                            .fact
-                            .returns_id()
+                        let fact = self.definition_fact(&found)?;
+                        fact.returns_id()
                             .and_then(|id| self.store.index().types().materialize(id))
                             .map(|computed| computed.to_string())
                             .or_else(|| {
                                 self.store
                                     .index()
-                                    .returns_spelling_of(&found.fact)
+                                    .returns_spelling_of(fact)
                                     .map(str::to_string)
                             })
                     })
                     .or_else(|| {
                         local.and_then(|found| {
+                            let fact = self.definition_fact(&found)?;
                             self.store
                                 .index()
-                                .returns_spelling_of(&found.fact)
+                                .returns_spelling_of(fact)
                                 .map(str::to_string)
                         })
                     })

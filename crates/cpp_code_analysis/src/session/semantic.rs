@@ -867,11 +867,14 @@ fn member_kinds(
 
         // The same mapping the index answer goes through — see [`kind_of_index`] — so `push_back` is a method and
         // not a function, which is the difference between the colour a member gets and the one a free function does.
-        let kind = match found.fact.kind {
-            DeclKind::Function if found.fact.scope.is_some() => NameKind::Method,
+        let Some(fact) = index.definition_fact(&found) else {
+            continue;
+        };
+        let kind = match fact.kind {
+            DeclKind::Function if fact.scope.is_some() => NameKind::Method,
             DeclKind::Function => NameKind::Function,
             // **A variable with a scope is a field**, by the same reading as a function with a scope being a method.
-            DeclKind::Variable if found.fact.scope.is_some() => NameKind::Property,
+            DeclKind::Variable if fact.scope.is_some() => NameKind::Property,
             DeclKind::Variable => NameKind::Variable,
             DeclKind::Type => NameKind::Type,
             DeclKind::Namespace => NameKind::Namespace,
@@ -1057,10 +1060,13 @@ fn denotes_a_function_pointer(index: &ProjectIndex, declaring: &Path, written: &
         let Known::Yes(found) = index.definition(&spelling, declaring) else {
             return false;
         };
-        if found.fact.kind != DeclKind::Type {
+        let Some(found) = index.definition_fact(&found) else {
+            return false;
+        };
+        if found.kind != DeclKind::Type {
             return false;
         }
-        let Some(target) = index.type_spelling_of(&found.fact) else {
+        let Some(target) = index.type_spelling_of(found) else {
             return false;
         };
         let target = target.to_string();

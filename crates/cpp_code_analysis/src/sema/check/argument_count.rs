@@ -531,10 +531,12 @@ fn names_a_type(context: &CheckContext<'_>, name: &str) -> bool {
     let Known::Yes(definitions) = context.index().definitions(name, context.path) else {
         return false;
     };
-    definitions
-        .found
-        .iter()
-        .any(|definition| definition.fact.kind != DeclKind::Function)
+    definitions.found.iter().any(|definition| {
+        context
+            .index()
+            .definition_fact(definition)
+            .is_some_and(|fact| fact.kind != DeclKind::Function)
+    })
 }
 
 /// **A member call, judged against the member it names.**

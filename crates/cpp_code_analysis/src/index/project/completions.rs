@@ -710,13 +710,16 @@ pub(crate) fn a_spelling_names_a_type(index: &ProjectIndex, spelling: &str, path
     };
     let mut any_type = false;
     for declaration in &found.found {
-        if declaration.fact.kind == DeclKind::Type {
+        let Some(fact) = index.definition_fact(declaration) else {
+            return false;
+        };
+        if fact.kind == DeclKind::Type {
             any_type = true;
             continue;
         }
         // Everything else has to be *inside* the type: a constructor, a destructor, or a nested name of the same
         // spelling. A namespace's own facts fail this, which is what keeps `ns::` on the namespace route.
-        if declaration.fact.scope.as_deref() != Some(spelling) {
+        if fact.scope.as_deref() != Some(spelling) {
             return false;
         }
     }
@@ -871,11 +874,12 @@ pub(crate) fn names_in_a_scope_at(
                     // `std`) and then as written, because which of the two is right depends on the alias's scope.
                     if depth < 4
                         && let Known::Yes(alias) = index.definition(spelling, path)
-                        && alias.fact.kind == DeclKind::Namespace
-                        && let Some(target) = index.type_spelling_of(&alias.fact)
+                        && let Some(alias_fact) = index.definition_fact(&alias)
+                        && alias_fact.kind == DeclKind::Namespace
+                        && let Some(target) = index.type_spelling_of(alias_fact)
                     {
                         let mut candidates: Vec<String> = Vec::new();
-                        if let Some(scope) = alias.fact.scope.as_deref() {
+                        if let Some(scope) = alias_fact.scope.as_deref() {
                             candidates.push(format!("{scope}::{target}"));
                         }
                         candidates.push(target.trim_start_matches("::").to_string());
@@ -892,7 +896,11 @@ pub(crate) fn names_in_a_scope_at(
                     // Empty is either "declared and empty" or "no such scope", and the difference is the *name* —
                     // the same distinction `direct_members` makes, for the same reason.
                     return match index.definition(spelling, path) {
-                        Known::Yes(found) if found.fact.qualified_name() == spelling => {
+                        Known::Yes(found)
+                            if index
+                                .definition_fact(&found)
+                                .is_some_and(|fact| fact.qualified_name() == spelling) =>
+                        {
                             Known::Yes(Vec::new())
                         }
                         Known::Unknown(reason) => Known::Unknown(reason),

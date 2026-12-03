@@ -73,7 +73,11 @@ impl Check for FinalHierarchy {
                 let Known::Yes(declared) = context.index().definition(base, context.path) else {
                     continue;
                 };
-                if !declared.fact.modifiers.contains(DeclModifiers::FINAL) {
+                if !context
+                    .index()
+                    .definition_fact(&declared)
+                    .is_some_and(|fact| fact.modifiers.contains(DeclModifiers::FINAL))
+                {
                     continue;
                 }
                 context.add_in_the_file(

@@ -239,6 +239,11 @@ fn the_declaration_is_really_a_call(context: &CheckContext<'_>, range: SourceRan
     let name = first.text().to_string();
     matches!(
         context.model.index().definition(name.as_str(), context.path),
-        Known::Yes(found) if found.fact.kind == DeclKind::Function
+        Known::Yes(found)
+            if context
+                .model
+                .index()
+                .definition_fact(&found)
+                .is_some_and(|fact| fact.kind == DeclKind::Function)
     )
 }

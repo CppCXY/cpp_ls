@@ -211,11 +211,15 @@ pub(crate) fn a_forward_declaration_does_not_shadow_the_definition() {
         .definition("Widget", Path::new("/p/use.cpp"))
     {
         Known::Yes(found) => {
+            let fact = session
+                .index()
+                .definition_fact(&found)
+                .expect("the answer resolves through the index");
             assert_eq!(
-                found.fact.range.start_offset, definition,
+                fact.range.start_offset, definition,
                 "the answer is the definition, not the forward declaration written above it"
             );
-            assert!(found.fact.definition, "and the fact says so");
+            assert!(fact.definition, "and the fact says so");
         }
         other => panic!("`Widget` is defined in the header: {other:?}"),
     }
@@ -242,11 +246,16 @@ pub(crate) fn a_forward_declaration_does_not_shadow_the_definition() {
         .index()
         .definition("Gadget", Path::new("/p/use.cpp"))
     {
-        Known::Yes(found) => assert!(
-            found.file.ends_with("gadget.h") && !found.file.ends_with("gadget_forward.h"),
-            "the definition wins over the forward declaration in another file: {:?}",
-            found.file
-        ),
+        Known::Yes(found) => {
+            let path = session
+                .index()
+                .definition_path(&found)
+                .expect("the answer names a file the index holds");
+            assert!(
+                path.ends_with("gadget.h") && !path.ends_with("gadget_forward.h"),
+                "the definition wins over the forward declaration in another file: {path:?}"
+            );
+        }
         other => panic!("`Gadget` is defined in a header this file includes: {other:?}"),
     }
 }
@@ -285,19 +294,17 @@ pub(crate) fn a_class_template_resolves_to_its_primary_definition() {
         .definition("vector", Path::new("/p/use.cpp"))
     {
         Known::Yes(found) => {
-            assert!(
-                found.fact.definition,
-                "a definition, not a forward declaration"
-            );
+            let fact = session
+                .index()
+                .definition_fact(&found)
+                .expect("the answer resolves through the index");
+            assert!(fact.definition, "a definition, not a forward declaration");
             assert_eq!(
-                found.fact.pattern(),
+                fact.pattern(),
                 None,
                 "the primary template, not `vector<bool>`"
             );
-            assert_eq!(
-                found.fact.range.start_offset, primary,
-                "and its own declaration"
-            );
+            assert_eq!(fact.range.start_offset, primary, "and its own declaration");
         }
         other => panic!("`vector` has a primary definition in this closure: {other:?}"),
     }
@@ -535,8 +542,18 @@ pub(crate) fn a_name_a_macro_writes_is_in_the_index_once_its_header_was_cooked()
         .expect("the call is in the text");
     match editor.definition(&view, ReadingOffset::new(at)) {
         Known::Yes(found) => {
-            assert_eq!(found.file, Path::new("/p/lib.h"));
-            assert_eq!(found.fact.name, "lib_open");
+            assert_eq!(
+                editor.index().definition_path(&found),
+                Some(Path::new("/p/lib.h"))
+            );
+            assert_eq!(
+                editor
+                    .index()
+                    .definition_fact(&found)
+                    .expect("the answer resolves through the index")
+                    .name,
+                "lib_open"
+            );
         }
         other => panic!("the macro's declaration is not in the index: {other:?}"),
     }

@@ -1428,8 +1428,12 @@ fn a_scope_a_macro_body_opens_holds_the_declarations_behind_it() {
         .definition("std::vector", std::path::Path::new("/p/main.cpp"))
     {
         Known::Yes(found) => {
-            assert_eq!(found.fact.name, "vector");
-            assert_eq!(found.fact.qualified_name(), "std::vector");
+            let fact = store
+                .index()
+                .definition_fact(&found)
+                .expect("the answer resolves through the index");
+            assert_eq!(fact.name, "vector");
+            assert_eq!(fact.qualified_name(), "std::vector");
         }
         other => panic!("`std::vector` must resolve through the scope a body opened: {other:?}"),
     }
@@ -1635,7 +1639,14 @@ fn a_function_behind_an_export_macro_is_in_the_namespace_the_macro_opened() {
         .index()
         .definition("std::format", std::path::Path::new("/q/main.cpp"))
     {
-        Known::Yes(found) => assert_eq!(found.fact.qualified_name(), "std::format"),
+        Known::Yes(found) => assert_eq!(
+            store
+                .index()
+                .definition_fact(&found)
+                .expect("the answer resolves through the index")
+                .qualified_name(),
+            "std::format"
+        ),
         other => {
             panic!("`std::format` must resolve for the same reason `std::vector` does: {other:?}")
         }
@@ -1812,7 +1823,13 @@ fn a_member_of_an_aliased_class_resolves_through_the_alias() {
     );
 
     match index.definition("std::string::size_type", main) {
-        Known::Yes(found) => assert_eq!(found.fact.name, "size_type"),
+        Known::Yes(found) => assert_eq!(
+            index
+                .definition_fact(&found)
+                .expect("the answer resolves through the index")
+                .name,
+            "size_type"
+        ),
         other => panic!("a member spelled through an alias must resolve through it: {other:?}"),
     }
 

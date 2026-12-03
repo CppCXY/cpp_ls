@@ -99,11 +99,16 @@ fn where_at(session: &Session<MemoryFiles>, path: &str, needle: &str) -> String 
         return "no needle".to_string();
     };
     match session.definition(&view, ReadingOffset::new(at)) {
-        Known::Yes(found) => format!(
-            "{}::{}",
-            found.fact.scope.as_deref().unwrap_or("(none)"),
-            found.fact.name
-        ),
+        Known::Yes(found) => {
+            let fact = session
+                .definition_fact(&found)
+                .unwrap_or_else(|| panic!("the answer resolves through the index: {found:?}"));
+            format!(
+                "{}::{}",
+                fact.scope.as_deref().unwrap_or("(none)"),
+                fact.name
+            )
+        }
         Known::Unknown(reason) => format!("unknown: {reason:?}"),
         Known::No => "no".to_string(),
     }

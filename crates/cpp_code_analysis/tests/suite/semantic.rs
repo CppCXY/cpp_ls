@@ -453,7 +453,13 @@ fn a_written_type_resolves_a_member_the_class_inherits() {
     let view = session.view("/p/a.cpp").expect("the file is held");
 
     match session.definition_of_a_written_type(&view, "std::allocator_traits::pointer", None, 0) {
-        Known::Yes(found) => assert_eq!(found.fact.name, "pointer"),
+        Known::Yes(found) => assert_eq!(
+            session
+                .definition_fact(&found)
+                .expect("the answer resolves through the index")
+                .name,
+            "pointer"
+        ),
         other => panic!(
             "`pointer` is inherited from `_Normal` and has to be found through it: {other:?}"
         ),
@@ -498,7 +504,13 @@ fn a_local_type_is_looked_up_from_the_namespace_around_it() {
     let at = "namespace app {\nstruct Widget { int size; };\nvoid f() { ".len();
 
     match session.definition_of_a_written_type(&view, "Widget", None, at) {
-        Known::Yes(found) => assert_eq!(found.fact.qualified_name(), "app::Widget"),
+        Known::Yes(found) => assert_eq!(
+            session
+                .definition_fact(&found)
+                .expect("the answer resolves through the index")
+                .qualified_name(),
+            "app::Widget"
+        ),
         other => panic!("a local `Widget` in `namespace app` names `app::Widget`: {other:?}"),
     }
 
@@ -599,7 +611,13 @@ fn a_local_fact_carries_a_namespace_the_file_only_opens_with_a_macro() {
         local.in_namespace(),
         local.range.start_offset,
     ) {
-        Known::Yes(found) => assert_eq!(found.fact.qualified_name(), "app::Widget"),
+        Known::Yes(found) => assert_eq!(
+            session
+                .definition_fact(&found)
+                .expect("the answer resolves through the index")
+                .qualified_name(),
+            "app::Widget"
+        ),
         other => panic!("`Widget` written in `app` names `app::Widget`: {other:?}"),
     }
 }
@@ -1809,7 +1827,12 @@ fn a_template_parameter_is_not_a_declaration_at_file_scope() {
             found
                 .found
                 .iter()
-                .map(|entry| entry.fact.qualified_name())
+                .map(|entry| {
+                    session
+                        .definition_fact(entry)
+                        .expect("the answer resolves through the index")
+                        .qualified_name()
+                })
                 .collect::<Vec<_>>()
         ),
         Known::No => panic!("`definitions` answers `Known`, not `No`"),

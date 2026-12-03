@@ -168,7 +168,9 @@ fn the_promise_of_a_name(context: &CheckContext<'_>, spelling: &str, depth: usiz
     let Known::Yes(known) = context.index().definition(spelled, context.path) else {
         return Promise::NotKnown;
     };
-    let fact = &known.fact;
+    let Some(fact) = context.index().definition_fact(&known) else {
+        return Promise::NotKnown;
+    };
     // A class, a struct, an enum — something with a size, which is a value.
     if fact.kind != DeclKind::Type {
         return Promise::AValue;

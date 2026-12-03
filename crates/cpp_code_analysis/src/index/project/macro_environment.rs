@@ -30,9 +30,19 @@ impl DeclFactId {
 
 /// **A declaration reference that survives a moved member list**: the file's runtime id and the local fact id.
 /// It never owns the `DeclFact` and it never stores a path.
+///
+/// # The reading is part of the arena's identity
+///
+/// A file has **more than one fact arena**: its summary (`reading == 0`) and one arena per cooked reading — the file
+/// cooked on its own (`1`) and cooked inside a program (`2 + its position`), see `Readings`. The readings are what make
+/// `DECLARE_HANDLE(HWND)` a declaration and what let two translation units read one header differently, so a reference
+/// that could not name one would resolve to a different fact than the query found. `reading` names the arena; `fact`
+/// is local to it, exactly as [`DeclFactId`] documents.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FactRef {
     pub file: crate::FileId,
+    /// `0` is the file's summary; `1..` is a cooked reading (see `Readings`).
+    pub reading: u32,
     pub fact: DeclFactId,
 }
 
@@ -265,6 +275,8 @@ impl MacroCandidate {
 pub struct VisibleDeclaration<'a> {
     pub file: PathBuf,
     pub fact: &'a DeclFact,
+    /// The reference to the exact arena entry this fact was borrowed from — the summary's or one cooked reading's.
+    pub(crate) reference: FactRef,
     pub visibility: IncludeVisibility,
 }
 
@@ -274,6 +286,8 @@ pub struct VisibleDeclaration<'a> {
 pub(crate) struct ProjectDeclaration {
     pub(crate) file: PathBuf,
     pub(crate) fact: DeclFact,
+    /// The arena entry the owned `fact` was copied from — what a [`ProjectDefinition`] answers with.
+    pub(crate) reference: FactRef,
     pub(crate) start_offset: usize,
 }
 
@@ -282,6 +296,7 @@ impl ProjectDeclaration {
         ProjectDeclaration {
             file: found.file.clone(),
             fact: found.fact.clone(),
+            reference: found.reference,
             start_offset: found.fact.name_range.start_offset,
         }
     }
@@ -363,12 +378,14 @@ impl IndexedKind {
 }
 
 /// The answer to a cross-file definition question.
+///
+/// A **reference**, not a copy of the declaration: an answer is a location in a file the index holds, and the
+/// declaration itself belongs to that file's fact arena. [`ProjectIndex::definition_fact`] resolves it and
+/// [`ProjectIndex::definition_path`] spells the file; a consumer that needs a field of the fact reads it there.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectDefinition {
-    pub file: PathBuf,
-    /// The declaration, cloned out of the index so that an answer does not borrow the project for as long as a
-    /// consumer wants to hold it — a language server hands the location to a client and moves on.
-    pub fact: DeclFact,
+    pub file: crate::FileId,
+    pub fact: FactRef,
 }
 
 /// **Every declaration a name refers to** — the plural answer to "where is this declared".
@@ -509,12 +526,15 @@ impl ProjectDefinition {
     ///
     /// [`crate::sema::resolve::definition_at`] answers with a [`Binding`], which carries a `Name` rather than a plain
     /// string and no qualified scope — so the two answers are made to look alike here, in one place, rather than
-    /// at every call site.
+    /// at every call site. The binding's shape is then **matched back to the arena entry** the file's reading already
+    /// holds: this type answers with a [`FactRef`], and a fact that exists only inside a binding has no arena entry to
+    /// point at. `None` is that case — a buffer the index has not read yet — and the caller answers `Unknown`.
     ///
     /// `scope` is what the *caller* knows and this does not: the qualified name a member access or a qualifier
     /// went through (`Widget` for `widget.size`, `ns` for `ns::Widget`), or `None` for a name written bare. It is
     /// passed rather than derived because deriving it here would mean re-reading the cursor, and left empty it
-    /// would make `widget.size` and a free `size` indistinguishable to a consumer showing the answer.
+    /// would make `widget.size` and a free `size` indistinguishable to a consumer showing the answer. It is part of
+    /// the **match key**, not of the answer: the resolved fact carries the scope the summary recorded.
     ///
     /// `local` is passed for the same reason, one step further out: whether the name can be reached from another
     /// file is a fact about the **scope chain** the binding was made in, and a `Binding` carries a [`crate::ScopeId`]
@@ -522,51 +542,69 @@ impl ProjectDefinition {
     ///
     /// [`Binding`]: crate::Binding
     /// [`ScopeTree::declares_a_local`]: crate::ScopeTree::declares_a_local
-    pub fn from_binding(path: &Path, binding: Binding, scope: Option<String>, local: bool) -> Self {
-        ProjectDefinition {
-            file: path.to_path_buf(),
-            fact: DeclFact {
-                enumerator: binding.kind == BindingKind::Enumerator,
-                // The same bits the index fills — see `DeclModifiers`.
-                modifiers: DeclModifiers::default(),
-                // The effects belong to the summary the index writes, and this answer is a *place to jump to*: a
-                // caller that wants `frees` asks the fact, which is the same rule `in_namespace` below follows.
-                frees: 0,
-                detail: None,
-                name: binding.name.identifier_text().unwrap_or_default().into(),
-                scope: scope.map(SmolStr::from),
-                local,
-                // `None` for the same reason `type_of` below is: this answer is a **place to jump to**, built
-                // from a binding, and the namespaces around a body are a fact about the file's text that lives in
-                // its summary. See [`DeclFact::in_namespace`].
-                kind: DeclKind::from_binding_kind(binding.kind),
-                // Unknown here, and harmlessly so: this answer is a **place to jump to**, never a candidate a member
-                // query picks between definitions. See [`DeclFact::definition`].
-                definition: false,
-                // No type, no return type and no bases, because this answer is a *place to jump to* and the binding
-                // it comes from carries none of them: they are facts about the file's text, and the file they
-                // belong to has the summary that holds them. A consumer asking what a name *is* asks the index,
-                // not this answer.
-                type_of: None,
-                type_of_id: TypeId::NONE,
-                returns: None,
-                returns_id: TypeId::NONE,
-                parameters: crate::index::params::ParamsId::NONE,
-                split_by_a_directive: false,
-                // Same reason as `constraints` above: a clause is the declaration's text, and this is a place to jump to.
-                // Nor a pattern: this fact is a place to jump to, and the class it names is already the one the
-                // caller asked about. See [`DeclFact::pattern`].
-                access: None,
-                exported: false,
-                range: binding.range,
-                name_range: binding.name_range,
-                // And no answer about diagnostics either, for the same reason `guard` has none: the binding came
-                // from the buffer's own scopes, which are built from a node rather than from a tree with a
-                // diagnostic list. See [`fact_from_binding`].
-                clean: true,
-                guard: FactGuard::Unconditional,
-            },
+    pub fn from_binding(
+        index: &ProjectIndex,
+        path: &Path,
+        binding: Binding,
+        scope: Option<String>,
+        local: bool,
+        // The **file** offset for an offset in the tree the binding came from — the identity for a tree of the
+        // file's own text, and the view's reading→file map for a rendering. The arena's ranges are file
+        // coordinates, so a binding built from a rendering is placed before it is matched.
+        to_file: &dyn Fn(usize) -> Option<usize>,
+    ) -> Option<Self> {
+        let mut shaped = fact_from_a_binding(binding, scope, local);
+        if let Some(start) = to_file(shaped.name_range.start_offset) {
+            shaped.name_range = SourceRange::new(start, shaped.name_range.length);
         }
+        if let Some(start) = to_file(shaped.range.start_offset) {
+            shaped.range = SourceRange::new(start, shaped.range.length);
+        }
+        let reference = index.fact_ref_matching(path, &shaped)?;
+        Some(ProjectDefinition {
+            file: reference.file,
+            fact: reference,
+        })
+    }
+}
+
+/// The shape a binding answers with, for matching against the fact an arena holds.
+fn fact_from_a_binding(binding: Binding, scope: Option<String>, local: bool) -> DeclFact {
+    DeclFact {
+        enumerator: binding.kind == BindingKind::Enumerator,
+        // The same bits the index fills — see `DeclModifiers`.
+        modifiers: DeclModifiers::default(),
+        // The effects belong to the summary the index writes, and a binding carries none of them: they are facts
+        // about the file's text, and the file it belongs to has the summary that holds them.
+        frees: 0,
+        detail: None,
+        name: binding.name.identifier_text().unwrap_or_default().into(),
+        scope: scope.map(SmolStr::from),
+        local,
+        // A gap for the same reason `type_of` below is: a binding is a place in a scope chain, and the namespaces
+        // around a body are a fact about the file's text that lives in its summary. See [`DeclFact::in_namespace`].
+        kind: DeclKind::from_binding_kind(binding.kind),
+        // Unknown here, and harmlessly so: the match key below does not read it. See [`DeclFact::definition`].
+        definition: false,
+        // No type, no return type and no bases, because the binding it comes from carries none of them: they are
+        // facts about the file's text, and the file they belong to has the summary that holds them. This shaped fact
+        // is never answered with — [`ProjectDefinition`] answers with the reference to the arena entry.
+        type_of: None,
+        type_of_id: TypeId::NONE,
+        returns: None,
+        returns_id: TypeId::NONE,
+        parameters: crate::index::params::ParamsId::NONE,
+        split_by_a_directive: false,
+        // Same reason as `constraints` above: a clause is the declaration's text, and this shape is a match key.
+        // Nor a pattern: the class it names is already the one the caller asked about. See [`DeclFact::pattern`].
+        access: None,
+        exported: false,
+        range: binding.range,
+        name_range: binding.name_range,
+        // And no answer about diagnostics either, for the same reason `guard` has none: the binding came from the
+        // buffer's own scopes, which are built from a node rather than from a tree with a diagnostic list.
+        clean: true,
+        guard: FactGuard::Unconditional,
     }
 }
 

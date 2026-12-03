@@ -107,11 +107,13 @@ pub fn item_at<F: FileProvider + Clone>(
     let Known::Yes(defined) = session.definitions(view, offset) else {
         return None;
     };
-    defined
-        .found
-        .iter()
-        .find(|found| found.fact.kind == DeclKind::Type)
-        .and_then(|found| item_of_a_class(session, &found.file, &found.fact))
+    let definition = defined.found.iter().find(|found| {
+        session
+            .definition_fact(found)
+            .is_some_and(|fact| fact.kind == DeclKind::Type)
+    })?;
+    let (file, fact) = session.definition_parts(definition)?;
+    item_of_a_class(session, &file, fact)
 }
 
 /// **The class's own base list, resolved** — `supertypes` of the class `name` written in `file`.
@@ -123,19 +125,23 @@ pub fn supertypes_of<F: FileProvider + Clone>(
     let Known::Yes(class) = session.index().definition(name, file) else {
         return Vec::new();
     };
+    let Some((class_file, class_fact)) = session.definition_parts(&class) else {
+        return Vec::new();
+    };
     let mut found: Vec<TypeHierarchyItem> = Vec::new();
     // **The bases as the class wrote them**, then each resolved from the class's own file — where the names are
     // visible. A base that does not resolve whole is tried as its last segment: see the module documentation.
-    for base in class.fact.bases() {
-        let resolved = match session.index().definition(base, &class.file) {
+    for base in class_fact.bases() {
+        let resolved = match session.index().definition(base, &class_file) {
             Known::Yes(found) => Some(found),
-            _ => match session.index().definition(last_segment(base), &class.file) {
+            _ => match session.index().definition(last_segment(base), &class_file) {
                 Known::Yes(found) => Some(found),
                 _ => None,
             },
         };
         if let Some(resolved) = resolved
-            && let Some(item) = item_of_a_class(session, &resolved.file, &resolved.fact)
+            && let Some((file, fact)) = session.definition_parts(&resolved)
+            && let Some(item) = item_of_a_class(session, &file, fact)
         {
             found.push(item);
         }

@@ -923,8 +923,9 @@ impl<F: FileProvider + Clone> Session<F> {
             if let Some(value) = self.the_constant_a_declaration_writes(&found) {
                 return Some(value);
             }
-            if let Some(value) =
-                self.constant_value_of_a_declaration(&found.file, found.fact.name_range, &view.path)
+            if let Some((file, fact)) = self.definition_parts(&found)
+                && let Some(value) =
+                    self.constant_value_of_a_declaration(&file, fact.name_range, &view.path)
                 && value >= 0
             {
                 return Some(value as usize);
@@ -942,8 +943,9 @@ impl<F: FileProvider + Clone> Session<F> {
     /// is the declaration's own; no `=` there means an enumerator that inherits its value, which this leaves to the
     /// folder rather than counting by hand.
     fn the_constant_a_declaration_writes(&self, found: &ProjectDefinition) -> Option<usize> {
-        let text = self.text(&found.file)?;
-        let after = text.get(found.fact.name_range.end_offset()..)?;
+        let (file, fact) = self.definition_parts(found)?;
+        let text = self.text(file)?;
+        let after = text.get(fact.name_range.end_offset()..)?;
         let boundary = after.find([',', ';', '}', '{'])?;
         let declaration = &after[..boundary];
         let equals = declaration.find('=')?;
@@ -982,10 +984,11 @@ impl<F: FileProvider + Clone> Session<F> {
         let Known::Yes(alias) = self.store.index().definition(head, &view.path) else {
             return None;
         };
-        if alias.fact.kind != DeclKind::Type {
+        let alias_fact = self.store.index().definition_fact(&alias)?;
+        if alias_fact.kind != DeclKind::Type {
             return None;
         }
-        let target = self.store.index().type_spelling_of(&alias.fact)?.trim();
+        let target = self.store.index().type_spelling_of(alias_fact)?.trim();
         if target.is_empty() || target == head.trim() {
             return None;
         }
@@ -1031,8 +1034,9 @@ impl<F: FileProvider + Clone> Session<F> {
             .index()
             .definition(written_type, asked_from)
             .value()?;
-        let text = self.files.read(&found.file)?;
-        let summary = self.store.index().summary(&found.file)?;
+        let path = self.definition_path(&found)?;
+        let text = self.text(&path)?;
+        let summary = self.store.index().summary(&path)?;
         let simple = written_type.rsplit("::").next().unwrap_or(written_type);
         let class = summary.declarations.iter().find(|fact| {
             fact.name == simple && fact.kind == DeclKind::Type && fact.parameter_list().is_none()
@@ -1224,7 +1228,8 @@ impl<F: FileProvider + Clone> Session<F> {
         // `pos_T b_op_start`, `handle_T handle`, `memline_T b_ml` — so without this the layout of most real structs
         // is "not computed". The alias's own fact holds the spelling it expands to.
         if let Known::Yes(aliased) = self.store.index().definition(spelled, &view.path)
-            && let Some(target) = self.store.index().type_spelling_of(&aliased.fact)
+            && let Some(aliased_fact) = self.store.index().definition_fact(&aliased)
+            && let Some(target) = self.store.index().type_spelling_of(aliased_fact)
             && target != spelled
             && depth <= 8
         {
@@ -1342,14 +1347,15 @@ impl<F: FileProvider + Clone> Session<F> {
         path: &Path,
     ) -> Option<String> {
         let known = self.store.index().definition(head, path).value()?;
-        let written = self.store.index().type_spelling_of(&known.fact)?;
-        if known.fact.parameters().is_empty() {
+        let known = self.store.index().definition_fact(&known)?;
+        let written = self.store.index().type_spelling_of(known)?;
+        if known.parameters().is_empty() {
             return None;
         }
         let target = sema::types::substituted_spelling_with_defaults(
             written,
-            known.fact.parameters(),
-            known.fact.parameter_defaults(),
+            known.parameters(),
+            known.parameter_defaults(),
             arguments,
         );
         (target != head).then_some(target)
@@ -1398,9 +1404,12 @@ impl<F: FileProvider + Clone> Session<F> {
         let Known::Yes(declared) = self.store.index().definition(written_type, path) else {
             return Known::Yes(list);
         };
+        let Some((declared_in, declared_fact)) = self.definition_parts(&declared) else {
+            return Known::Yes(list);
+        };
         // The synthetic members point at the class's own declaration: that is where the macro that generates them is
         // written, and it is the honest place for a hover to open.
-        let class_fact = declared.fact.clone();
+        let class_fact = declared_fact.clone();
         let class_name = class_fact.name.to_string();
         for (name, type_of) in project::ue::generated_members(
             &class_name,
@@ -1417,7 +1426,7 @@ impl<F: FileProvider + Clone> Session<F> {
             // A generated member is not a member of a **namespace**: it belongs to the class it was generated for.
             fact.scope = Some(class_name.as_str().into());
             list.members.push(index::ProjectMember {
-                file: declared.file.clone(),
+                file: declared_in.clone(),
                 fact,
                 substitution: None,
                 source_type_of_id: crate::index::types::TypeId::NONE,
@@ -1541,9 +1550,12 @@ impl<F: FileProvider + Clone> Session<F> {
             return Known::Unknown(UnknownReason::Ambiguous(Box::from(written)));
         }
 
+        let Some(reference) = self.store.index().fact_ref_matching(&only.file, &only.fact) else {
+            return direct;
+        };
         Known::Yes(ProjectDefinition {
-            file: only.file.clone(),
-            fact: only.fact.clone(),
+            file: reference.file,
+            fact: reference,
         })
     }
 

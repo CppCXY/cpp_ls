@@ -200,11 +200,16 @@ fn a_c_enumerator_from_an_included_header_is_visible() {
         .expect("the name is in the rendering");
     match session.definition(&view, reading) {
         Known::Yes(found) => {
-            assert_eq!(found.fact.name, "EVENT_BUFADD");
+            let fact = session
+                .definition_fact(&found)
+                .expect("the answer resolves through the index");
+            let file = session
+                .definition_path(&found)
+                .expect("the answer names a file the index holds");
+            assert_eq!(fact.name, "EVENT_BUFADD");
             assert!(
-                found.file.ends_with("events.h"),
-                "the enumerator's declaration is the header's: {:?}",
-                found.file
+                file.ends_with("events.h"),
+                "the enumerator's declaration is the header's: {file:?}"
             );
         }
         other => panic!("the enumerator was not found: {other:?}"),

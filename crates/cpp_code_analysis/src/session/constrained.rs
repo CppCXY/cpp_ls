@@ -132,10 +132,13 @@ impl<F: FileProvider + Clone> Session<F> {
         let Some(found) = self.store.index().definition(concept, path).value() else {
             return Vec::new();
         };
-        let Some(view) = self.view_of_the_file(&found.file) else {
+        let Some((file, fact)) = self.definition_parts(&found) else {
             return Vec::new();
         };
-        let Some(token) = token_at(&view.root, found.fact.name_range.start_offset) else {
+        let Some(view) = self.view_of_the_file(&file) else {
+            return Vec::new();
+        };
+        let Some(token) = token_at(&view.root, fact.name_range.start_offset) else {
             return Vec::new();
         };
         let Some(concept_node) = token
@@ -205,10 +208,13 @@ impl<F: FileProvider + Clone> Session<F> {
         let Some(found) = self.store.index().definition(concept, path).value() else {
             return;
         };
-        let Some(view) = self.view_of_the_file(&found.file) else {
+        let Some((file, fact)) = self.definition_parts(&found) else {
             return;
         };
-        let Some(token) = token_at(&view.root, found.fact.name_range.start_offset) else {
+        let Some(view) = self.view_of_the_file(&file) else {
+            return;
+        };
+        let Some(token) = token_at(&view.root, fact.name_range.start_offset) else {
             return;
         };
         let Some(concept_node) = token
@@ -255,7 +261,7 @@ impl<F: FileProvider + Clone> Session<F> {
         }
 
         for other in the_concepts_a_body_names(&concept_node) {
-            self.collect_the_members_of_a_concept(&other, &found.file, depth + 1, visited, names);
+            self.collect_the_members_of_a_concept(&other, &file, depth + 1, visited, names);
         }
     }
 }

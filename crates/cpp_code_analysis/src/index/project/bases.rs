@@ -130,7 +130,9 @@ pub(crate) fn direct_member(
     // out of line can have been filed under a spelling the class's own scope is not (`C::f` for a definition
     // written outside `C`), and that is exactly what this lookup is for.
     match index.definition(&format!("{class}::{member}"), path) {
-        Known::Yes(found) => Some((found.fact, found.file)),
+        Known::Yes(found) => index
+            .definition_parts(&found)
+            .map(|(fact, file)| (fact.clone(), file.to_path_buf())),
         Known::Unknown(_) | Known::No => None,
     }
 }
@@ -558,7 +560,10 @@ pub(crate) fn bases_of_inner(
         Known::Yes(found) => {
             let mut bases: Vec<String> = Vec::new();
             for declaration in &found.found {
-                for base in lookup_names(declaration.fact.bases()) {
+                let Some(fact) = index.definition_fact(declaration) else {
+                    continue;
+                };
+                for base in lookup_names(fact.bases()) {
                     if !bases.contains(&base) {
                         bases.push(base);
                     }

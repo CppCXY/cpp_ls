@@ -916,22 +916,19 @@ pub(crate) fn alias_target_of(
     // that cannot be read, it is a name that has to be asked for in the plural.
     match index.definitions(class, path) {
         Known::Yes(found) => found.found.iter().find_map(|declaration| {
-            (declaration.fact.kind == DeclKind::Type)
-                .then(|| index.type_spelling_of(&declaration.fact))
+            let fact = index.definition_fact(declaration)?;
+            (fact.kind == DeclKind::Type)
+                .then(|| index.type_spelling_of(fact))
                 .flatten()
                 .map(|target| target.to_string())
                 .map(|target| {
                     (
                         sema::types::substituted_spelling(
                             &target,
-                            declaration.fact.parameters(),
+                            fact.parameters(),
                             &written_arguments,
                         ),
-                        declaration
-                            .fact
-                            .scope
-                            .clone()
-                            .map(|scope| scope.to_string()),
+                        fact.scope.clone().map(|scope| scope.to_string()),
                     )
                 })
         }),
@@ -1022,10 +1019,13 @@ pub(crate) fn through_a_namespace_alias(
             let Some(found) = index.definition(&prefix, path).value() else {
                 continue;
             };
-            if found.fact.kind != DeclKind::Namespace {
+            let Some(found_fact) = index.definition_fact(&found) else {
+                continue;
+            };
+            if found_fact.kind != DeclKind::Namespace {
                 continue;
             }
-            let Some(target) = index.type_spelling_of(&found.fact) else {
+            let Some(target) = index.type_spelling_of(found_fact) else {
                 continue;
             };
             if target == prefix {
@@ -1034,7 +1034,7 @@ pub(crate) fn through_a_namespace_alias(
             let qualified = if target.contains("::") {
                 target.to_string()
             } else {
-                match &found.fact.scope {
+                match &found_fact.scope {
                     Some(scope) => format!("{scope}::{target}"),
                     None => target.to_string(),
                 }

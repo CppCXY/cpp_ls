@@ -787,8 +787,11 @@ fn a_returned_local_states_its_type() {
         .definition("make", path)
         .value()
         .unwrap_or_else(|| panic!("`make` is in the index"));
+    let fact = session
+        .definition_fact(&known)
+        .expect("the answer resolves through the index");
     assert_eq!(
-        known.fact.returns.as_deref(),
+        fact.returns.as_deref(),
         Some("std::vector<int>"),
         "the local's declaration states the type the function returns"
     );
@@ -835,7 +838,10 @@ fn a_qualified_name_is_resolved_through_a_namespace_alias() {
         panic!("the alias names a declaration: {known:?}");
     };
     assert_eq!(
-        found.fact.qualified_name(),
+        session
+            .definition_fact(&found)
+            .expect("the answer resolves through the index")
+            .qualified_name(),
         "std::ranges::views::filter",
         "the answer is the target's declaration, under the scope that actually declares it"
     );

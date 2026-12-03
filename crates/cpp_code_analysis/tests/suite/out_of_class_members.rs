@@ -47,10 +47,15 @@ fn where_at(session: &Session<MemoryFiles>, path: &str, needle: &str) -> String 
         .reading_offset_of(FileOffset::new(at))
         .expect("the file offset is in the reading");
     match session.definition(&view, ReadingOffset::new(reading.get())) {
-        Known::Yes(found) => match &found.fact.scope {
-            Some(scope) => format!("{scope}::{}", found.fact.name),
-            None => found.fact.name.to_string(),
-        },
+        Known::Yes(found) => {
+            let Some(fact) = session.definition_fact(&found) else {
+                return "unknown: the answer does not resolve".to_string();
+            };
+            match &fact.scope {
+                Some(scope) => format!("{scope}::{}", fact.name),
+                None => fact.name.to_string(),
+            }
+        }
         Known::Unknown(reason) => format!("unknown: {reason:?}"),
         Known::No => "no".to_string(),
     }

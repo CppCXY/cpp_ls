@@ -1158,7 +1158,9 @@ using ContainerOf = Container<int, int>;
             WatchFilter::new("/p"),
             CompilerConfig::default(),
         );
+        session.add_project_files([std::path::PathBuf::from("/p/a.cpp")]);
         session.load("/p/a.cpp");
+        session.index_everything();
         (session, std::path::PathBuf::from("/p/a.cpp"))
     }
 

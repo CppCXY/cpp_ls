@@ -145,7 +145,16 @@ pub(crate) fn member_across_files_with(
         return Known::Unknown(reason);
     };
 
-    Known::Yes(ProjectDefinition { file, fact })
+    let Some(reference) = index.fact_ref_matching(&file, &fact) else {
+        return Known::Unknown(UnknownReason::NotDeclaredHere(Box::from(format!(
+            "{class}::{}",
+            access.member
+        ))));
+    };
+    Known::Yes(ProjectDefinition {
+        file: reference.file,
+        fact: reference,
+    })
 }
 
 /// **The class a member access is asked of** — the type's own class, or the class it points at.
@@ -186,21 +195,17 @@ pub(crate) fn the_braced_initialiser_of(
         .find(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::InitListExpr)
 }
 
-/// **A member of the class the cursor is inside** — the second half of C++'s unqualified name lookup.
-///
-/// Only a bare identifier is considered: `std::make` is qualified, and a qualified name is not looked up among a class's
-/// members. The member list is the query that answers (`members_of` walks the bases and substitutes the class's
-/// arguments), which is why a member inherited through a template base comes back with a finished type.
-pub(crate) fn a_member_of_the_enclosing_class(
+/// **A member row of the class the cursor is inside** — the second half of C++'s unqualified name lookup. The row
+/// keeps the substituted fact (`Node *` for a base's `T *`), which a definition reference cannot: a
+/// [`ProjectDefinition`] points at the declaration's own arena entry.
+pub(crate) fn a_member_row_of_the_enclosing_class(
     index: &ProjectIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
     callee: &CppSyntaxNode,
-    // **What the caller does with it.** The card wants the declaration and can show a type the header wrote with the
-    // base's parameter in it; the type engine cannot use one, and a wrong type is worse than a refusal.
     a_finished_type_only: bool,
-) -> Option<ProjectDefinition> {
+) -> Option<ProjectMember> {
     let name = callee.text().to_string();
     let name = name.trim();
     let bare = !name.is_empty()
@@ -250,10 +255,7 @@ pub(crate) fn a_member_of_the_enclosing_class(
     }
     // **No class argument pairing here**: `members_of` has already substituted the class's arguments through its
     // members, so the fact's types are the ones a reader of this class sees.
-    Some(ProjectDefinition {
-        file: member.file.clone(),
-        fact: member.fact.clone(),
-    })
+    Some(member.clone())
 }
 
 /// **The values of a braced list, flat** — `{1, 2.5}` and `std::pair{1, 2.5}` are the same values.
@@ -291,7 +293,9 @@ pub(crate) fn a_type_the_expression_names(
         return Some(spelled.to_string());
     }
     let names_a_type = match index.definition(spelled, path) {
-        Known::Yes(found) => found.fact.kind == DeclKind::Type,
+        Known::Yes(found) => index
+            .definition_fact(&found)
+            .is_some_and(|fact| fact.kind == DeclKind::Type),
         // **A name is a type when one of its declarations is one.** `std::string` is an alias (a `Type`) and also has a
         // constructor named `string`, so the name query answers `Ambiguous`; requiring *every* candidate to be a type
         // refused the head of `std::string{"three"}` and, with it, the whole `std::tuple{1, 2.5, std::string{"three"}}`
@@ -301,10 +305,11 @@ pub(crate) fn a_type_the_expression_names(
             .definitions(spelled, path)
             .value()
             .is_some_and(|found| {
-                found
-                    .found
-                    .iter()
-                    .any(|declaration| declaration.fact.kind == DeclKind::Type)
+                found.found.iter().any(|declaration| {
+                    index
+                        .definition_fact(declaration)
+                        .is_some_and(|fact| fact.kind == DeclKind::Type)
+                })
             }),
         // **An inline namespace is not part of the name a reader writes.** `std::string` is
         // `using string = basic_string<char>;` inside `std::__cxx11`, so its qualified name is `std::__cxx11::string` and
@@ -315,10 +320,11 @@ pub(crate) fn a_type_the_expression_names(
             let bare = spelled.rsplit("::").next().unwrap_or(spelled);
             bare != spelled
                 && index.definitions(bare, path).value().is_some_and(|found| {
-                    found
-                        .found
-                        .iter()
-                        .any(|declaration| declaration.fact.kind == DeclKind::Type)
+                    found.found.iter().any(|declaration| {
+                        index
+                            .definition_fact(declaration)
+                            .is_some_and(|fact| fact.kind == DeclKind::Type)
+                    })
                 })
         }
     };
@@ -337,15 +343,15 @@ pub(crate) fn a_namespace_aliass_target(
     class: &str,
 ) -> Option<String> {
     let found = index.definition(class, path).value()?;
-    if found.fact.kind != DeclKind::Namespace {
+    let found_fact = index.definition_fact(&found)?;
+    if found_fact.kind != DeclKind::Namespace {
         return None;
     }
     let written = index
-        .computed_type_of(&found.fact)
+        .computed_type_of(found_fact)
         .map(|computed| computed.to_string())
         .or_else(|| {
-            found
-                .fact
+            found_fact
                 .type_of
                 .clone()
                 .map(|written| written.to_string())
@@ -353,7 +359,7 @@ pub(crate) fn a_namespace_aliass_target(
     if written.contains("::") || written.is_empty() {
         return Some(written);
     }
-    match &found.fact.scope {
+    match &found_fact.scope {
         Some(scope) => Some(format!("{scope}::{written}")),
         None => Some(written),
     }
@@ -494,14 +500,17 @@ pub(crate) fn the_arguments_a_braced_initialisation_deduces(
         .definitions(name, path)
         .value()
         .and_then(|found| {
-            found
-                .found
-                .into_iter()
-                .find(|declaration| !declaration.fact.parameters().is_empty())
+            found.found.into_iter().find(|declaration| {
+                index
+                    .definition_fact(declaration)
+                    .is_some_and(|fact| !fact.parameters().is_empty())
+            })
         })
         .or_else(|| index.definition(name, path).value());
     let class_as_written = match &declared {
-        Some(declaration) => declaration.fact.qualified_name(),
+        Some(declaration) => index
+            .definition_fact(declaration)
+            .map_or_else(|| name.clone(), |fact| fact.qualified_name()),
         None => name.clone(),
     };
 
@@ -532,8 +541,15 @@ pub(crate) fn the_arguments_a_braced_initialisation_deduces(
         return None;
     };
     let parameters = match declared {
-        Some(declaration) if !declaration.fact.parameters().is_empty() => {
-            declaration.fact.parameters().to_vec()
+        Some(declaration)
+            if index
+                .definition_fact(&declaration)
+                .is_some_and(|fact| !fact.parameters().is_empty()) =>
+        {
+            index
+                .definition_fact(&declaration)
+                .map(|fact| fact.parameters().to_vec())
+                .unwrap_or_default()
         }
         _ => listed
             .members
@@ -1757,19 +1773,24 @@ fn the_file_of_a_class_body(index: &ProjectIndex, path: &Path, class: &str) -> O
     let mut types: Vec<&ProjectDefinition> = decl
         .found
         .iter()
-        .filter(|one| one.fact.kind == DeclKind::Type)
+        .filter(|one| {
+            index
+                .definition_fact(one)
+                .is_some_and(|fact| fact.kind == DeclKind::Type)
+        })
         .collect();
     if types.is_empty() {
         return None;
     }
     // A definition beats a declaration, and the general template beats a specialization.
     types.sort_by_key(|one| {
+        let fact = index.definition_fact(one);
         (
-            !one.fact.definition,
-            std::cmp::Reverse(one.fact.parameters().len()),
+            !fact.is_some_and(|fact| fact.definition),
+            std::cmp::Reverse(fact.map_or(0, |fact| fact.parameters().len())),
         )
     });
-    Some(normalize(&types[0].file))
+    index.definition_path(types[0]).map(normalize)
 }
 
 /// [`direct_members`]' answer, **restricted to the class body the spelling names** — see [`the_file_of_a_class_body`].
@@ -1896,8 +1917,8 @@ pub(crate) fn the_classes_a_base_clause_names(
             let scope = index
                 .definition(bare, path)
                 .value()
-                .map(|found| found.fact.qualified_name())
-                .unwrap_or_else(|| head.clone());
+                .and_then(|found| index.definition_fact(&found))
+                .map_or_else(|| head.clone(), |fact| fact.qualified_name());
             let Some(fact) = index
                 .declarations_in(&scope, path)
                 .into_iter()
@@ -2143,18 +2164,20 @@ pub(crate) fn direct_members(
     // `NotDeclaredHere`, which is why a retry that skipped this step changed nothing at all. The arguments are what
     // [`super::member_bindings`] pairs with the class's parameters *after* the class is found; they are not part of
     // its name.
-    if let Known::Yes(resolved) = index.definition(without_arguments(class), path) {
-        let qualified = resolved.fact.qualified_name();
-        if qualified != *class {
-            let found = index.declarations_in(&qualified, path);
-            if !found.is_empty() {
-                return Known::Yes(
-                    found
-                        .into_iter()
-                        .map(|declaration| (declaration.file.clone(), declaration.fact.clone()))
-                        .collect(),
-                );
-            }
+    if let Known::Yes(resolved) = index.definition(without_arguments(class), path)
+        && let Some(qualified) = index
+            .definition_fact(&resolved)
+            .map(|fact| fact.qualified_name())
+        && qualified != *class
+    {
+        let found = index.declarations_in(&qualified, path);
+        if !found.is_empty() {
+            return Known::Yes(
+                found
+                    .into_iter()
+                    .map(|declaration| (declaration.file.clone(), declaration.fact.clone()))
+                    .collect(),
+            );
         }
     }
 
@@ -2170,7 +2193,13 @@ pub(crate) fn direct_members(
     // the truthful answer is "that class, and it has nothing written directly in it": the members are one
     // level out, which is what the base walk above is for.
     match index.definition(class, path) {
-        Known::Yes(found) if found.fact.qualified_name() == *class => Known::Yes(Vec::new()),
+        Known::Yes(found)
+            if index
+                .definition_fact(&found)
+                .is_some_and(|fact| fact.qualified_name() == *class) =>
+        {
+            Known::Yes(Vec::new())
+        }
         // **One class written twice is not two classes.** A class template that is forward-declared and then
         // defined is two declarations and one entity — `std::shared_ptr` is declared in `bits/shared_ptr.h` and
         // defined in `shared_ptr.h` — and the letter of "ambiguous" answered *"that class has nothing written in
@@ -2187,8 +2216,10 @@ pub(crate) fn direct_members(
                 let names: BTreeSet<String> = found
                     .found
                     .iter()
-                    .filter(|declaration| declaration.fact.kind == DeclKind::Type)
-                    .map(|declaration| declaration.fact.qualified_name())
+                    .filter_map(|declaration| {
+                        let fact = index.definition_fact(declaration)?;
+                        (fact.kind == DeclKind::Type).then(|| fact.qualified_name())
+                    })
                     .collect();
                 if let [qualified] = names.iter().collect::<Vec<_>>().as_slice() {
                     let found = index.declarations_in(qualified, path);

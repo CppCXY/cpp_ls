@@ -162,7 +162,12 @@ pub async fn on_goto_definition_handler(
         // project declare `_diagnosticStyle` — so a cursor inside one of them was offered all three. The cursor's own
         // class decides which is meant; see `references::narrowed_to_the_cursors_class`, which is the same rule Find
         // References applies and the reason the two answer consistently.
-        let found = handlers::references::narrowed_to_the_cursors_class(&view, offset.get(), found);
+        let found = handlers::references::narrowed_to_the_cursors_class(
+            &view,
+            offset.get(),
+            found,
+            session.index(),
+        );
 
         // **A declaration is not a definition, and this request is the one for definitions.** `class vector<bool,
         // _Alloc>;` forward-declares the specialization `<vector>` then defines it, and both are candidates for the
@@ -180,11 +185,13 @@ pub async fn on_goto_definition_handler(
 
         let mut ordered: Vec<(bool, Location)> = Vec::new();
         for (at, declaration) in found.found.iter().enumerate() {
-            let Some(uri) = path_to_uri(&declaration.file) else {
+            let Some((file, fact)) = session.definition_parts(declaration) else {
                 continue;
             };
-            let range =
-                name_range(session, &declaration.file, &declaration.fact).unwrap_or_default();
+            let Some(uri) = path_to_uri(&file) else {
+                continue;
+            };
+            let range = name_range(session, &file, fact).unwrap_or_default();
             ordered.push((Some(at) == chosen, Location { uri, range }));
         }
         // Stable, so everything that is not the chosen one keeps the order the index answered in.
@@ -246,13 +253,14 @@ fn definition_of_a_documentation_link<F: FileProvider + Clone>(
     // parentheses nor the bang is part of the name.
     let spelling = target.spelled_for_a_lookup();
     if let Known::Yes(found) = session.index().definition(spelling, &view.path) {
-        let uri = path_to_uri(&found.file)?;
-        let declaring = session.files().held(&found.file)?;
+        let (file, fact) = session.definition_parts(&found)?;
+        let uri = path_to_uri(&file)?;
+        let declaring = session.files().held(&file)?;
         return Some(Location {
             uri,
             range: Range::new(
-                position_in_file(declaring, found.fact.name_range.start_offset)?,
-                position_in_file(declaring, found.fact.name_range.end_offset())?,
+                position_in_file(declaring, fact.name_range.start_offset)?,
+                position_in_file(declaring, fact.name_range.end_offset())?,
             ),
         });
     }
@@ -328,9 +336,22 @@ fn definitions_where_there_are_bodies<F: FileProvider + Clone>(
         .found
         .iter()
         .map(|declaration| {
-            is_written_as_a_definition(session, &declaration.file, &declaration.fact)
+            session
+                .definition_parts(declaration)
+                .is_some_and(|(file, fact)| is_written_as_a_definition(session, &file, fact))
         })
         .collect();
+
+    let describe =
+        |declaration: &ProjectDefinition| -> Option<(std::path::PathBuf, Option<String>, String)> {
+            let file = session.definition_path(declaration)?;
+            let fact = session.definition_fact(declaration)?;
+            Some((
+                file,
+                fact.scope.clone().map(|scope| scope.to_string()),
+                fact.name.to_string(),
+            ))
+        };
 
     // The groups that have one, and the ones that do not are left whole.
     let groups_with_a_body: std::collections::HashSet<(
@@ -342,17 +363,7 @@ fn definitions_where_there_are_bodies<F: FileProvider + Clone>(
         .iter()
         .zip(&written_as_a_definition)
         .filter(|(_, definition)| **definition)
-        .map(|(declaration, _)| {
-            (
-                declaration.file.clone(),
-                declaration
-                    .fact
-                    .scope
-                    .clone()
-                    .map(|scope| scope.to_string()),
-                declaration.fact.name.to_string(),
-            )
-        })
+        .filter_map(|(declaration, _)| describe(declaration))
         .collect();
     if groups_with_a_body.is_empty() {
         return found;
@@ -363,16 +374,8 @@ fn definitions_where_there_are_bodies<F: FileProvider + Clone>(
         .into_iter()
         .zip(written_as_a_definition)
         .filter(|(declaration, definition)| {
-            let group = (
-                declaration.file.clone(),
-                declaration
-                    .fact
-                    .scope
-                    .clone()
-                    .map(|scope| scope.to_string()),
-                declaration.fact.name.to_string(),
-            );
-            !groups_with_a_body.contains(&group) || *definition
+            describe(declaration)
+                .is_none_or(|group| !groups_with_a_body.contains(&group) || *definition)
         })
         .map(|(declaration, _)| declaration)
         .collect();
@@ -444,19 +447,27 @@ fn chosen_definition(
     let parameter_lists: Vec<Option<String>> = found
         .found
         .iter()
-        .map(|declaration| declaration.fact.parameter_list().map(str::to_string))
+        .map(|declaration| {
+            session
+                .definition_fact(declaration)
+                .and_then(|fact| fact.parameter_list())
+                .map(str::to_string)
+        })
         .collect();
     let template_parameters: Vec<Vec<String>> = found
         .found
         .iter()
         .map(|declaration| {
+            let Some(fact) = session.definition_fact(declaration) else {
+                return Vec::new();
+            };
+            let Some(file) = session.definition_path(declaration) else {
+                return Vec::new();
+            };
             session
-                .text(&declaration.file)
+                .text(file)
                 .map(|text| {
-                    sema::deduction::template_parameters_before(
-                        &text,
-                        declaration.fact.name_range.start_offset,
-                    )
+                    sema::deduction::template_parameters_before(&text, fact.name_range.start_offset)
                 })
                 .unwrap_or_default()
         })
@@ -559,10 +570,10 @@ class Promised;
         let written: Vec<String> = kept
             .found
             .iter()
-            .map(|declaration| {
-                let text = session.text(&declaration.file).expect("held");
-                text[declaration.fact.range.start_offset..declaration.fact.range.end_offset()]
-                    .to_string()
+            .filter_map(|declaration| {
+                let (file, fact) = session.definition_parts(declaration)?;
+                let text = session.text(&file).expect("held");
+                Some(text[fact.range.start_offset..fact.range.end_offset()].to_string())
             })
             .collect();
         assert_eq!(

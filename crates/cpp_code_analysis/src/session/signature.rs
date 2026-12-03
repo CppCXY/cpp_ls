@@ -718,19 +718,25 @@ fn constructors_in_the_index(
     };
     let mut constructors = Vec::new();
     for declaration in &found.found {
-        if declaration.fact.name != class {
+        let Some(fact) = index.definition_fact(declaration) else {
+            continue;
+        };
+        let Some(file) = index.definition_path(declaration) else {
+            continue;
+        };
+        if fact.name != class {
             continue;
         }
-        if declaration.fact.kind != DeclKind::Function {
+        if fact.kind != DeclKind::Function {
             continue;
         }
-        let Some(scope) = declaration.fact.scope.as_deref() else {
+        let Some(scope) = fact.scope.as_deref() else {
             continue;
         };
         if scope.rsplit("::").next().map(str::trim) != Some(class) {
             continue;
         }
-        let facts = index.parameter_facts_of(&declaration.file, &declaration.fact);
+        let facts = index.parameter_facts_of(file, fact);
         if facts.is_empty() {
             continue;
         }
@@ -761,8 +767,8 @@ fn constructors_in_the_index(
             parameters,
             label,
             active_parameter: active,
-            declared_in: declaration.file.clone(),
-            declared_at: declaration.fact.name_range.start_offset,
+            declared_in: file.to_path_buf(),
+            declared_at: fact.name_range.start_offset,
             documentation: None,
         });
     }

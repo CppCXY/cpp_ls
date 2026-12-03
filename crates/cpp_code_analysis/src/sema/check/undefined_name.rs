@@ -352,13 +352,17 @@ fn the_declaration_is_a_value(context: &CheckContext<'_>, name: &str, at: usize)
     // declaration in a header. Only a definite answer is used: an unread header may declare the function this calls.
     match context.model.index().definitions(name, context.path) {
         Known::Yes(found) => {
+            let index = context.model.index();
             let mut is_a_value = false;
             for declaration in found
                 .found
                 .iter()
-                .filter(|entry| entry.file != context.path)
+                .filter(|entry| index.path_of(entry.file) != Some(context.path))
             {
-                if declaration.fact.kind == DeclKind::Function {
+                if index
+                    .definition_fact(declaration)
+                    .is_some_and(|fact| fact.kind == DeclKind::Function)
+                {
                     return false;
                 }
                 is_a_value = true;
@@ -657,10 +661,9 @@ fn a_declaration_is_visible(context: &CheckContext<'_>, name: &str, at: usize) -
     // is the scope tree's answer above, in the rendering's coordinates — the index records the file's own offsets,
     // and the two are not comparable one by one once a directive has been expanded.
     match context.model.index().definitions(name, context.path) {
-        Known::Yes(found) => found
-            .found
-            .iter()
-            .any(|declaration| declaration.file != context.path),
+        Known::Yes(found) => found.found.iter().any(|declaration| {
+            context.model.index().path_of(declaration.file) != Some(context.path)
+        }),
         // **"Not declared here" is the answer this rule exists for**, and it is an `Unknown` — the index does not
         // claim absence unless it was asked and found nothing. Every other reason is a name this layer cannot speak
         // about: ambiguous (declared twice), behind an unread include, in a module the project does not contain —

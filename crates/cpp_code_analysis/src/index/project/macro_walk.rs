@@ -151,10 +151,10 @@ impl ProjectIndex {
         let path = normalize(Path::new(path));
         if let Ok(mut answers) = self.definition_answers.lock() {
             answers.retain(|_, answer| match answer {
-                Known::Yes(definitions) => definitions
-                    .found
-                    .iter()
-                    .all(|declaration| normalize(&declaration.file) != path),
+                Known::Yes(definitions) => definitions.found.iter().all(|declaration| {
+                    self.path_of(declaration.file)
+                        .is_none_or(|file| normalize(file) != path)
+                }),
                 _ => true,
             });
         }
@@ -418,29 +418,174 @@ impl ProjectIndex {
             .map(crate::FileId::new)
     }
 
+    /// **The path the index assigned this file id**, in the spelling every other query keys on.
+    ///
+    /// The inverse of [`ProjectIndex::file_id_of`], and the only way a consumer of a [`ProjectDefinition`] can name the
+    /// file it points into: an answer stores a [`crate::FileId`], never a `PathBuf`.
+    ///
+    /// The **filed spelling** comes from the summary, not from the normalized key the maps search by — a client was
+    /// given the path the project listed, and the two differ by case and separator on Windows. A file that has been
+    /// forgotten keeps only the normalized key, and its facts no longer resolve anyway.
+    pub fn path_of(&self, file: crate::FileId) -> Option<&Path> {
+        let key = self.order.get(&(file.index() as u32))?;
+        match self.summaries.get(key) {
+            Some(summary) => Some(summary.path.as_path()),
+            None => Some(Path::new(key.as_str())),
+        }
+    }
+
     /// **The reference to one declaration in its arena.** `None` when the fact is not in the summary filed at
-    /// `path` (a view-built fact has no arena entry yet).
+    /// `path` or in any cooked reading of it — see [`ProjectIndex::fact_ref_matching`] for the same question asked of
+    /// a fact the caller copied rather than borrowed.
     pub fn fact_ref(&self, path: &Path, fact: &DeclFact) -> Option<FactRef> {
         let file = self.file_id_of(path)?;
-        let summary = self.summaries.get(&normalize(path))?;
-        let at = summary
-            .declarations
-            .iter()
-            .position(|candidate| std::ptr::eq(candidate, fact))?;
-        Some(FactRef {
-            file,
-            fact: DeclFactId::from_index(at),
-        })
+        let key = normalize(path);
+        if let Some(summary) = self.summaries.get(&key)
+            && let Some(at) = summary
+                .declarations
+                .iter()
+                .position(|candidate| std::ptr::eq(candidate, fact))
+        {
+            return Some(FactRef {
+                file,
+                reading: 0,
+                fact: DeclFactId::from_index(at),
+            });
+        }
+        let readings = self.cooked.get(&key)?;
+        for (reading, cooked) in readings.every() {
+            if let Some(at) = cooked
+                .declarations
+                .iter()
+                .position(|candidate| std::ptr::eq(candidate, fact))
+            {
+                return Some(FactRef {
+                    file,
+                    reading,
+                    fact: DeclFactId::from_index(at),
+                });
+            }
+        }
+        None
+    }
+
+    /// **The reference to one declaration the caller owns a copy of** — what a constructor that has a `DeclFact` and a
+    /// path (a binding-derived shape, a member row, a view-built fact) uses instead of fabricating an id.
+    ///
+    /// The match runs in four narrowing steps, so that the exact arena entry a copy came from is found before a
+    /// declaration that merely sits at the same place: pointer identity, then full equality, then the identity a
+    /// declaration is named by (`name`, `name_range`, `kind`, `scope`), then the two positional fields alone. The
+    /// last step is what matches a binding-derived shape, which records no scope when the caller did not know one.
+    pub fn fact_ref_matching(&self, path: &Path, fact: &DeclFact) -> Option<FactRef> {
+        let file = self.file_id_of(path)?;
+        let key = normalize(path);
+        // **The summary first**, because it is the arena that outlives a cook — a file cooked again replaces its
+        // readings in place, while the summary is what a query without a program falls back to.
+        let summary = self.summaries.get(&key);
+        let readings: Vec<(u32, &[DeclFact])> = self
+            .cooked
+            .get(&key)
+            .map(|readings| {
+                readings
+                    .every()
+                    .map(|(reading, cooked)| (reading, cooked.declarations.as_slice()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let arenas = || {
+            summary
+                .map(|summary| (0u32, summary.declarations.as_slice()))
+                .into_iter()
+                .chain(readings.iter().copied())
+        };
+
+        for (reading, facts) in arenas() {
+            if let Some(at) = facts
+                .iter()
+                .position(|candidate| std::ptr::eq(candidate, fact))
+            {
+                return Some(FactRef {
+                    file,
+                    reading,
+                    fact: DeclFactId::from_index(at),
+                });
+            }
+        }
+        for (reading, facts) in arenas() {
+            if let Some(at) = facts.iter().position(|candidate| candidate == fact) {
+                return Some(FactRef {
+                    file,
+                    reading,
+                    fact: DeclFactId::from_index(at),
+                });
+            }
+        }
+        let named = |candidate: &DeclFact| {
+            candidate.name == fact.name
+                && candidate.name_range == fact.name_range
+                && candidate.kind == fact.kind
+                && candidate.scope == fact.scope
+        };
+        for (reading, facts) in arenas() {
+            if let Some(at) = facts.iter().position(named) {
+                return Some(FactRef {
+                    file,
+                    reading,
+                    fact: DeclFactId::from_index(at),
+                });
+            }
+        }
+        let at_the_site = |candidate: &DeclFact| {
+            candidate.name == fact.name && candidate.name_range == fact.name_range
+        };
+        for (reading, facts) in arenas() {
+            if let Some(at) = facts.iter().position(at_the_site) {
+                return Some(FactRef {
+                    file,
+                    reading,
+                    fact: DeclFactId::from_index(at),
+                });
+            }
+        }
+        None
     }
 
     /// **Resolve a `FactRef` to the immutable declaration.** The path is recovered from the index's sequence,
     /// never from the fact itself.
     pub fn fact(&self, reference: FactRef) -> Option<&DeclFact> {
         let path = self.order.get(&(reference.file.index() as u32))?;
-        self.summaries
-            .get(&normalize(Path::new(path)))?
+        let key = normalize(Path::new(path));
+        if reference.reading == 0 {
+            return self
+                .summaries
+                .get(&key)?
+                .declarations
+                .get(reference.fact.index());
+        }
+        self.cooked
+            .get(&key)?
+            .reading(reference.reading)?
             .declarations
             .get(reference.fact.index())
+    }
+
+    /// **The declaration a [`ProjectDefinition`] answers with.**
+    pub fn definition_fact(&self, definition: &ProjectDefinition) -> Option<&DeclFact> {
+        self.fact(definition.fact)
+    }
+
+    /// **The file a [`ProjectDefinition`] points into.**
+    pub fn definition_path(&self, definition: &ProjectDefinition) -> Option<&Path> {
+        self.path_of(definition.file)
+    }
+
+    /// **Both halves at once** — the pair the older owned answer carried, for a consumer that needs the fact and the
+    /// path together (a fact's ranges are only meaningful in its own file's coordinates).
+    pub fn definition_parts(&self, definition: &ProjectDefinition) -> Option<(&DeclFact, &Path)> {
+        Some((
+            self.definition_fact(definition)?,
+            self.definition_path(definition)?,
+        ))
     }
 
     /// **The parameter facts of the declaration whose name starts at `offset`**, through its source summary. This is
@@ -2308,20 +2453,29 @@ impl ProjectIndex {
                 None => (summary.declarations.as_slice(), 0),
             };
 
-            let candidates: Box<dyn Iterator<Item = &DeclFact> + '_> = match group {
-                None => Box::new(facts.iter()),
+            let candidates: Box<dyn Iterator<Item = (usize, &DeclFact)> + '_> = match group {
+                None => Box::new(facts.iter().enumerate()),
                 Some(group) => Box::new(
                     group
                         .iter()
                         .filter(|posting| posting.reading == reading)
-                        .filter_map(|posting| facts.get(posting.index())),
+                        .filter_map(|posting| {
+                            facts
+                                .get(posting.index())
+                                .map(|fact| (posting.index(), fact))
+                        }),
                 ),
             };
 
-            for fact in candidates.filter(|fact| contributes(fact)) {
+            for (at, fact) in candidates.filter(|(_, fact)| contributes(fact)) {
                 found.push(VisibleDeclaration {
                     file: summary.path.clone(),
                     fact,
+                    reference: FactRef {
+                        file: crate::FileId::new(file),
+                        reading,
+                        fact: DeclFactId::from_index(at),
+                    },
                     visibility,
                 });
             }
@@ -3129,9 +3283,11 @@ impl ProjectIndex {
             // Dropping the synonyms is not a guess about which declaration is meant: after the drop either exactly
             // one entity remains (the answer) or the name really does have several, and `Ambiguous` stays honest.
             Known::Yes(mut found) => {
-                found
-                    .found
-                    .retain(|declaration| declaration.fact.kind != DeclKind::Other);
+                found.found.retain(|declaration| {
+                    !self
+                        .definition_fact(declaration)
+                        .is_some_and(|fact| fact.kind == DeclKind::Other)
+                });
                 // **Which *entity* the spelling names.** A class template asked without arguments is the fact with no
                 // pattern; `vector<bool>` is a partial specialization with one. Mixing the two is what made a hover on
                 // `std::vector` answer `Ambiguous` with four candidates listed: two forward declarations, the primary
@@ -3141,7 +3297,10 @@ impl ProjectIndex {
                         .found
                         .iter()
                         .enumerate()
-                        .filter(|(_, declaration)| declaration.fact.pattern().is_none())
+                        .filter(|(_, declaration)| {
+                            self.definition_fact(declaration)
+                                .is_some_and(|fact| fact.pattern().is_none())
+                        })
                         .map(|(at, _)| at)
                         .collect();
                     if plain.is_empty() {
@@ -3159,7 +3318,10 @@ impl ProjectIndex {
                 let definitions: Vec<usize> = group
                     .iter()
                     .copied()
-                    .filter(|at| found.found[*at].fact.definition)
+                    .filter(|at| {
+                        self.definition_fact(&found.found[*at])
+                            .is_some_and(|fact| fact.definition)
+                    })
                     .collect();
                 if definitions.len() == 1 {
                     return Known::Yes(found.found.remove(definitions[0]));
@@ -3373,8 +3535,8 @@ impl ProjectIndex {
             found: certain
                 .into_iter()
                 .map(|found| ProjectDefinition {
-                    file: found.file,
-                    fact: found.fact,
+                    file: found.reference.file,
+                    fact: found.reference,
                 })
                 .collect(),
             conditional,
@@ -3436,7 +3598,10 @@ impl ProjectIndex {
             .is_some_and(|extension| extension == "c");
 
         for declaration in found.found {
-            let Some(scope) = declaration.fact.scope.clone() else {
+            let Some(fact) = self.definition_fact(&declaration) else {
+                continue;
+            };
+            let Some(scope) = fact.scope.clone() else {
                 // File scope: exactly where a bare name looks.
                 kept.push(declaration);
                 continue;
@@ -3451,7 +3616,7 @@ impl ProjectIndex {
                 }
             };
 
-            if !a_class || (c_file && declaration.fact.enumerator) {
+            if !a_class || (c_file && fact.enumerator) {
                 kept.push(declaration);
             }
         }

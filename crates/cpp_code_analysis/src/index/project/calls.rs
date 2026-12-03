@@ -44,7 +44,7 @@ pub(crate) fn declaration_of_expression(
             // A finished type only: a member of a template base whose arguments the member list could not read is
             // refused rather than answered with the parameter's spelling.
             if let Some(member) =
-                a_member_of_the_enclosing_class(index, scopes, root, path, expression, true)
+                a_member_row_of_the_enclosing_class(index, scopes, root, path, expression, true)
             {
                 return Known::Yes(NamedDeclaration::Indexed(
                     member.fact,
@@ -103,7 +103,9 @@ pub(crate) fn declaration_of_expression(
             let mut was_ambiguous = false;
             for candidate in candidates {
                 let found: Option<(DeclFact, PathBuf)> = match index.definition(candidate, path) {
-                    Known::Yes(found) => Some((found.fact, found.file)),
+                    Known::Yes(found) => index
+                        .definition_parts(&found)
+                        .map(|(fact, file)| (fact.clone(), file.to_path_buf())),
                     // **Several declarations of one name, and one type between them.** A name query answers
                     // `Ambiguous` when more than one declaration is visible, and that is right for "where is this
                     // declared" — but the question here is *what type it has*, and a type is not ambiguous when
@@ -647,14 +649,17 @@ pub(crate) fn a_callee_that_names_a_type(
         None => spelled,
     };
     let names_a_type = match index.definition(bare, path) {
-        Known::Yes(found) => found.fact.kind == DeclKind::Type,
+        Known::Yes(found) => index
+            .definition_fact(&found)
+            .is_some_and(|fact| fact.kind == DeclKind::Type),
         Known::Unknown(UnknownReason::Ambiguous(_)) => {
             index.definitions(bare, path).value().is_some_and(|found| {
                 !found.found.is_empty()
-                    && found
-                        .found
-                        .iter()
-                        .all(|declaration| declaration.fact.kind == DeclKind::Type)
+                    && found.found.iter().all(|declaration| {
+                        index
+                            .definition_fact(declaration)
+                            .is_some_and(|fact| fact.kind == DeclKind::Type)
+                    })
             })
         }
         Known::Unknown(_) | Known::No => false,
@@ -717,16 +722,19 @@ pub(crate) fn the_return_the_overloads_agree_on(
         };
         let mut agreed: Option<String> = None;
         let mut any = false;
-        for candidate in found
-            .found
-            .iter()
-            .filter(|declaration| declaration.fact.kind == DeclKind::Function)
-        {
+        for candidate in found.found.iter().filter(|declaration| {
+            index
+                .definition_fact(declaration)
+                .is_some_and(|fact| fact.kind == DeclKind::Function)
+        }) {
+            let Some(candidate_fact) = index.definition_fact(candidate) else {
+                continue;
+            };
             // **A deleted function is not a candidate** — [dcl.fct.def.delete]: it participates in overload resolution
             // only to make the call ill-formed. `std::make_unique` declares
             // `template <class T, class... Args> void make_unique(Args&&...) = delete;` to stop `make_unique<T[]>(…)`,
             // and keeping it made the set disagree with the two real overloads around it.
-            if candidate.fact.modifiers.contains(DeclModifiers::DELETED) {
+            if candidate_fact.modifiers.contains(DeclModifiers::DELETED) {
                 continue;
             }
             // **A function the summary has no return type for may still have one in its body.** The summary types a
@@ -734,7 +742,7 @@ pub(crate) fn the_return_the_overloads_agree_on(
             // make_thing(); }` and `auto field(W w) { return w.member; }` have no `returns` at all, and every call to
             // them was untyped. Here the declaring file's own view and scopes are in reach, so the expression is
             // typed with the machinery a use in that file gets. See [`the_return_the_body_gives_back`].
-            let written: String = match index.returns_spelling_of(&candidate.fact) {
+            let written: String = match index.returns_spelling_of(candidate_fact) {
                 Some(written) => written.to_string(),
                 None => match the_return_the_body_gives_back(
                     memo, index, declaring, scopes, root, path, depth, candidate,
@@ -744,14 +752,14 @@ pub(crate) fn the_return_the_overloads_agree_on(
                 },
             };
             if !a_candidate_that_can_be_called_this_way(
-                candidate.fact.parameter_list(),
+                candidate_fact.parameter_list(),
                 argument_types,
                 how_many_arguments,
             ) {
                 continue;
             }
             let substituted = if written_arguments.is_empty()
-                || candidate.fact.parameters().is_empty()
+                || candidate_fact.parameters().is_empty()
             {
                 written.clone()
             } else {
@@ -759,15 +767,15 @@ pub(crate) fn the_return_the_overloads_agree_on(
                     .iter()
                     .map(|one| one.to_string())
                     .collect();
-                sema::types::substituted_spelling(&written, candidate.fact.parameters(), &arguments)
+                sema::types::substituted_spelling(&written, candidate_fact.parameters(), &arguments)
             };
             // **A spelling that still names one of the candidate's own parameters could not be substituted** —
             // `variant_alternative_t<int, variant<_Types...>>` keeps `_Types` — and comparing it with a concrete
             // answer would make every set holding such an overload disagree for a reason that is not about the type.
-            let still_unsubstituted =
-                candidate.fact.parameters().iter().any(|parameter| {
-                    !parameter.is_empty() && substituted.contains(parameter.as_str())
-                });
+            let still_unsubstituted = candidate_fact
+                .parameters()
+                .iter()
+                .any(|parameter| !parameter.is_empty() && substituted.contains(parameter.as_str()));
             if still_unsubstituted {
                 continue;
             }
@@ -1118,7 +1126,7 @@ pub(crate) fn declaration_of_a_callee(
         sema::resolve::definition_at(scopes, root, end_of_the_written_name(callee)),
         Known::No | Known::Unknown(UnknownReason::NotDeclaredHere(_))
     ) && let Some(member) =
-        a_member_of_the_enclosing_class(index, scopes, root, path, callee, true)
+        a_member_row_of_the_enclosing_class(index, scopes, root, path, callee, true)
     {
         return Known::Yes(NamedDeclaration::Indexed(
             member.fact,
@@ -1146,11 +1154,18 @@ pub(crate) fn declaration_of_a_callee(
                     match sema::resolve::definition_at(scopes, root, start + bare.len()) {
                         Known::Yes(binding) => Known::Yes(NamedDeclaration::Here(binding)),
                         _ => match index.definition(&bare, path) {
-                            Known::Yes(found) => Known::Yes(NamedDeclaration::Indexed(
-                                found.fact,
-                                found.file,
-                                TypeBindings::new(Vec::new(), Vec::new()),
-                            )),
+                            Known::Yes(found) => Known::Yes(match index.definition_parts(&found) {
+                                Some((fact, file)) => NamedDeclaration::Indexed(
+                                    fact.clone(),
+                                    file.to_path_buf(),
+                                    TypeBindings::new(Vec::new(), Vec::new()),
+                                ),
+                                None => {
+                                    return Known::Unknown(UnknownReason::NotDeclaredHere(
+                                        Box::from(bare),
+                                    ));
+                                }
+                            }),
                             Known::Unknown(reason) => Known::Unknown(reason),
                             Known::No => Known::No,
                         },
@@ -1305,10 +1320,13 @@ pub(crate) fn callees_of_a_call(
                 found
                     .found
                     .iter()
-                    .map(|declaration| Callee {
-                        file: declaration.file.clone(),
-                        name_offset: declaration.fact.name_range.start_offset,
-                        parameters: declaration.fact.parameter_list().map(str::to_string),
+                    .filter_map(|declaration| {
+                        let (fact, file) = index.definition_parts(declaration)?;
+                        Some(Callee {
+                            file: file.to_path_buf(),
+                            name_offset: fact.name_range.start_offset,
+                            parameters: fact.parameter_list().map(str::to_string),
+                        })
                     })
                     .collect(),
             ),
@@ -1366,7 +1384,10 @@ pub(crate) fn the_declaration_the_arguments_pick(
     let candidates: Vec<(DeclFact, PathBuf)> = definitions
         .found
         .iter()
-        .map(|definition| (definition.fact.clone(), definition.file.clone()))
+        .filter_map(|definition| {
+            let (fact, file) = index.definition_parts(definition)?;
+            Some((fact.clone(), file.to_path_buf()))
+        })
         .collect();
     let types = the_types_of_the_arguments(memo, index, declaring, scopes, root, path, call)?;
     let explicit_arguments: Vec<String> = call

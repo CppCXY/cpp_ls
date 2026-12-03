@@ -114,14 +114,14 @@ pub(crate) fn the_alias_behind(
     let Known::Yes(found) = index.definition(head.trim(), declaring) else {
         return None;
     };
-    if found.fact.kind != DeclKind::Type {
+    let found = index.definition_fact(&found)?;
+    if found.kind != DeclKind::Type {
         return None;
     }
 
-    let target = index.type_spelling_of(&found.fact)?;
+    let target = index.type_spelling_of(found)?;
     let arguments = sema::builtins::split_arguments(inside);
-    let substituted =
-        sema::types::substituted_spelling(target, found.fact.parameters(), &arguments);
+    let substituted = sema::types::substituted_spelling(target, found.parameters(), &arguments);
 
     // `typename enable_if<_Test, _Ty>::type` — the last `::` separates the class from the member it names.
     let substituted = substituted
@@ -780,13 +780,13 @@ pub(crate) fn the_return_the_body_gives_back(
     // took the same sample from **75.6 s to 26.7 s**, the number it had before the deduction existed. A `return` this
     // layer reads is therefore one in the file the cursor is in; a wrapper in a header stays unknown, which is the
     // answer it gave before.
-    if candidate.file != path {
+    if index.definition_path(candidate) != Some(path) {
         return None;
     }
     let the_root = root;
     let the_scopes = scopes;
     let the_path = path;
-    let in_the_reading = candidate.fact.name_range.start_offset;
+    let in_the_reading = index.definition_fact(candidate)?.name_range.start_offset;
 
     let token = token_at(the_root, in_the_reading)?;
     let declaration = token

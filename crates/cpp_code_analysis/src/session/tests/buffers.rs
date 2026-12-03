@@ -36,7 +36,7 @@ pub(crate) fn a_buffer_that_has_never_been_saved_is_a_file_like_any_other() {
         .find("Widget w")
         .expect("the use is in the text");
     assert!(
-        matches!(session.definition(&view, ReadingOffset::new(at)), Known::Yes(found) if found.file == Path::new("/p/widget.h")),
+        matches!(session.definition(&view, ReadingOffset::new(at)), Known::Yes(found) if session.index().definition_path(&found) == Some(Path::new("/p/widget.h"))),
         "a buffer no file has answers as the declaration's file"
     );
 }
@@ -446,7 +446,7 @@ pub(crate) fn a_name_in_a_file_that_has_not_been_read_is_unknown_and_the_queue_s
 
     assert!(session.is_idle());
     assert!(
-        matches!(session.definition(&view, ReadingOffset::new(at)), Known::Yes(found) if found.file == Path::new("/p/widget.h")),
+        matches!(session.definition(&view, ReadingOffset::new(at)), Known::Yes(found) if session.index().definition_path(&found) == Some(Path::new("/p/widget.h"))),
         "the same question, answered once the file has been read"
     );
 }
@@ -500,7 +500,7 @@ pub(crate) fn a_view_is_the_buffer_parsed_and_maps_a_position_onto_an_offset() {
 
     // And the file's own scope answers the query, with no index involved at all.
     assert!(
-        matches!(session.definition(&view, ReadingOffset::new(at)), Known::Yes(found) if found.file == Path::new("/p/a.cpp")),
+        matches!(session.definition(&view, ReadingOffset::new(at)), Known::Yes(found) if session.index().definition_path(&found) == Some(Path::new("/p/a.cpp"))),
         "a local declaration is resolved by the file's scopes"
     );
 

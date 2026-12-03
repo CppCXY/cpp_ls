@@ -2702,7 +2702,7 @@ std::string f() {
     // **The rendering's text**, because a fact's range is a range there — the include closure is inlined into it.
     let rendering = view.root.text().to_string();
     let declaration_at = |which: usize| -> usize {
-        rendering
+        source
             .match_indices("describe(T value)")
             .nth(which)
             .map(|(at, _)| at)
@@ -2721,7 +2721,11 @@ std::string f() {
         other => panic!("`describe(1.5)` resolves: {other:?}"),
     };
     assert_eq!(
-        one.fact.name_range.start_offset,
+        session
+            .definition_fact(&one)
+            .expect("the answer resolves through the index")
+            .name_range
+            .start_offset,
         declaration_at(1),
         "the condition picks the floating-point overload"
     );
@@ -2737,7 +2741,11 @@ std::string f() {
         other => panic!("`describe(41)` resolves: {other:?}"),
     };
     assert_eq!(
-        integral.fact.name_range.start_offset,
+        session
+            .definition_fact(&integral)
+            .expect("the answer resolves through the index")
+            .name_range
+            .start_offset,
         declaration_at(0),
         "the condition picks the integral overload"
     );
@@ -2972,7 +2980,7 @@ std::string f() {
     let view = session.view("/p/a.cpp").expect("the file is held");
     let rendering = view.root.text().to_string();
     let declaration_at = |which: usize| -> usize {
-        rendering
+        source
             .match_indices("describe(T value)")
             .nth(which)
             .map(|(at, _)| at)
@@ -2989,7 +2997,11 @@ std::string f() {
         other => panic!("`describe(1.5)` resolves: {other:?}"),
     };
     assert_eq!(
-        one.fact.name_range.start_offset,
+        session
+            .definition_fact(&one)
+            .expect("the answer resolves through the index")
+            .name_range
+            .start_offset,
         declaration_at(1),
         "the template parameter's condition picks the floating-point overload"
     );
@@ -3028,7 +3040,7 @@ std::string f() {
     let view = session.view("/p/a.cpp").expect("the file is held");
     let rendering = view.root.text().to_string();
     let declaration_at = |which: usize| -> usize {
-        rendering
+        source
             .match_indices("describe(T value)")
             .nth(which)
             .map(|(at, _)| at)
@@ -3045,7 +3057,11 @@ std::string f() {
         other => panic!("`describe(1.5)` resolves: {other:?}"),
     };
     assert_eq!(
-        one.fact.name_range.start_offset,
+        session
+            .definition_fact(&one)
+            .expect("the answer resolves through the index")
+            .name_range
+            .start_offset,
         declaration_at(1),
         "the `requires` clause picks the floating-point overload"
     );
@@ -3061,7 +3077,11 @@ std::string f() {
         other => panic!("`describe(41)` resolves: {other:?}"),
     };
     assert_eq!(
-        integral.fact.name_range.start_offset,
+        session
+            .definition_fact(&integral)
+            .expect("the answer resolves through the index")
+            .name_range
+            .start_offset,
         declaration_at(0),
         "and the integral overload for an int"
     );
@@ -3108,7 +3128,7 @@ std::string f() {
     let view = session.view("/p/a.cpp").expect("the file is held");
     let rendering = view.root.text().to_string();
     let declaration_at = |which: usize| -> usize {
-        rendering
+        source
             .match_indices("describe(T value)")
             .nth(which)
             .map(|(at, _)| at)
@@ -3125,7 +3145,11 @@ std::string f() {
         other => panic!("`describe(1.5)` resolves: {other:?}"),
     };
     assert_eq!(
-        one.fact.name_range.start_offset,
+        session
+            .definition_fact(&one)
+            .expect("the answer resolves through the index")
+            .name_range
+            .start_offset,
         declaration_at(1),
         "the concept picks the floating-point overload"
     );
@@ -3166,7 +3190,7 @@ std::string f() {
     let view = session.view("/p/a.cpp").expect("the file is held");
     let rendering = view.root.text().to_string();
     let declaration_at = |which: usize| -> usize {
-        rendering
+        source
             .match_indices("describe(T value)")
             .nth(which)
             .map(|(at, _)| at)
@@ -3186,7 +3210,11 @@ std::string f() {
         other => panic!("`describe(1.5)` resolves: {other:?}"),
     };
     assert_eq!(
-        floating.fact.name_range.start_offset,
+        session
+            .definition_fact(&floating)
+            .expect("the answer resolves through the index")
+            .name_range
+            .start_offset,
         declaration_at(1),
         "the composed concept is false for a double"
     );
@@ -3201,7 +3229,11 @@ std::string f() {
         other => panic!("`describe(-3)` resolves: {other:?}"),
     };
     assert_eq!(
-        signed.fact.name_range.start_offset,
+        session
+            .definition_fact(&signed)
+            .expect("the answer resolves through the index")
+            .name_range
+            .start_offset,
         declaration_at(0),
         "and true for a signed int"
     );

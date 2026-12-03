@@ -66,11 +66,11 @@ fn a_member_named_like_its_class_does_not_hide_the_class() {
         panic!("the class must resolve, not fall to its constructor: {found:?}");
     };
     assert_eq!(
-        definition.fact.kind,
+        the_fact(&index, &definition).kind,
         DeclKind::Type,
         "the name `LSPHandle` resolved to {:?} in {}",
-        definition.fact.kind,
-        definition.file.display()
+        the_fact(&index, &definition).kind,
+        the_file(&index, &definition).display()
     );
 }
 
@@ -88,6 +88,20 @@ fn index(files: &[(&str, &str)]) -> ProjectIndex {
     }
 
     index
+}
+
+/// The declaration a definition answer resolves to, through the index that issued it.
+fn the_fact<'a>(index: &'a ProjectIndex, definition: &ProjectDefinition) -> &'a crate::DeclFact {
+    index
+        .definition_fact(definition)
+        .expect("the answer resolves through the index")
+}
+
+/// The file a definition answer points into, in the index's spelling.
+fn the_file<'a>(index: &'a ProjectIndex, definition: &ProjectDefinition) -> &'a Path {
+    index
+        .definition_path(definition)
+        .expect("the answer names a file the index holds")
 }
 
 /// **The index interns a summary's type spellings once**, and two declarations of one type share the handle.
@@ -296,8 +310,8 @@ fn a_declaration_in_an_included_header_is_found() {
         panic!("the class in the included header must be found: {found:?}");
     };
 
-    assert_eq!(definition.file, Path::new("/p/widget.h"));
-    assert_eq!(definition.fact.name, "Widget");
+    assert_eq!(the_file(&index, &definition), Path::new("/p/widget.h"));
+    assert_eq!(the_fact(&index, &definition).name, "Widget");
 }
 
 /// **A name only a compiler can see is a name the index answers for — once the file is cooked.**
@@ -375,8 +389,9 @@ fn a_declaration_a_macro_makes_is_found_once_the_file_is_cooked() {
     let Known::Yes(definition) = after else {
         panic!("the cooked reading declares it: {after:?}");
     };
-    assert_eq!(definition.file, api);
-    let written = &source[definition.fact.range.start_offset..definition.fact.range.end_offset()];
+    assert_eq!(the_file(&index, &definition), api);
+    let written = &source[the_fact(&index, &definition).range.start_offset
+        ..the_fact(&index, &definition).range.end_offset()];
     assert!(
         written.contains("DECLARE_HANDLE"),
         "the declaration is reported at the invocation: {written:?}"
@@ -576,7 +591,7 @@ fn visibility_follows_a_chain_of_includes() {
     let Known::Yes(definition) = found else {
         panic!("a transitively included declaration is visible: {found:?}");
     };
-    assert_eq!(definition.file, Path::new("/p/deep.h"));
+    assert_eq!(the_file(&index, &definition), Path::new("/p/deep.h"));
 }
 
 #[test]
@@ -595,7 +610,7 @@ fn the_files_own_declaration_wins_over_an_included_one() {
     let Known::Yes(definition) = found else {
         panic!("the local declaration wins: {found:?}");
     };
-    assert_eq!(definition.file, Path::new("/p/main.cpp"));
+    assert_eq!(the_file(&index, &definition), Path::new("/p/main.cpp"));
 }
 
 #[test]
@@ -637,12 +652,12 @@ fn two_declarations_of_one_name_are_a_list_for_a_consumer_that_shows_one() {
     assert_eq!(found.found.len(), 2);
     assert_eq!(found.conditional, 0);
     assert_eq!(
-        found.found[0].file,
+        the_file(&index, &found.found[0]),
         Path::new("/p/one.h"),
         "the order is imposed (by file, then offset), so a client's peek list cannot reorder itself between \
          two identical requests"
     );
-    assert_eq!(found.found[1].file, Path::new("/p/two.h"));
+    assert_eq!(the_file(&index, &found.found[1]), Path::new("/p/two.h"));
 }
 
 /// **A bare name does not reach into a class** — the scope half of the key a name lookup needs.
@@ -681,10 +696,10 @@ fn a_bare_name_does_not_reach_a_class_member() {
         found
             .found
             .iter()
-            .map(|definition| definition.file.display().to_string())
+            .map(|definition| the_file(&index, definition).display().to_string())
             .collect::<Vec<_>>()
     );
-    assert_eq!(found.found[0].file, Path::new("/p/stdio.h"));
+    assert_eq!(the_file(&index, &found.found[0]), Path::new("/p/stdio.h"));
 
     // **The unfiltered list is what a member fallback wants**, and the member is in it.
     //
@@ -839,7 +854,7 @@ fn a_declaration_behind_a_conditional_include_is_counted_not_offered() {
     };
 
     assert_eq!(found.found.len(), 1);
-    assert_eq!(found.found[0].file, Path::new("/p/one.h"));
+    assert_eq!(the_file(&index, &found.found[0]), Path::new("/p/one.h"));
     assert_eq!(
         found.conditional, 1,
         "and the one that might also be there is counted, so the answer does not claim there is nothing else"
@@ -886,8 +901,8 @@ fn a_qualified_name_prefers_the_declaration_that_matches_it() {
         panic!("the qualified name must select one of them: {found:?}");
     };
 
-    assert_eq!(definition.file, Path::new("/p/a.h"));
-    assert_eq!(definition.fact.qualified_name(), "a::Widget");
+    assert_eq!(the_file(&index, &definition), Path::new("/p/a.h"));
+    assert_eq!(the_fact(&index, &definition).qualified_name(), "a::Widget");
 }
 
 #[test]
@@ -926,7 +941,7 @@ fn an_unconditional_include_beats_a_guarded_one() {
     let Known::Yes(definition) = found else {
         panic!("the unconditional path wins: {found:?}");
     };
-    assert_eq!(definition.file, Path::new("/p/real.h"));
+    assert_eq!(the_file(&index, &definition), Path::new("/p/real.h"));
 }
 
 #[test]
@@ -938,7 +953,7 @@ fn a_file_that_includes_nothing_sees_only_itself() {
         let Known::Yes(definition) = found else {
             panic!("{path} must find its own count: {found:?}");
         };
-        assert_eq!(definition.file, Path::new(path));
+        assert_eq!(the_file(&index, &definition), Path::new(path));
     }
 }
 
@@ -954,7 +969,7 @@ fn a_cycle_of_includes_does_not_hang_the_visibility_walk() {
     let Known::Yes(definition) = found else {
         panic!("a cycle must not stop a name being found: {found:?}");
     };
-    assert_eq!(definition.file, Path::new("/p/b.h"));
+    assert_eq!(the_file(&index, &definition), Path::new("/p/b.h"));
 }
 
 #[test]
@@ -1085,14 +1100,15 @@ fn a_local_declaration_is_answered_without_looking_in_the_index() {
         &root,
         Path::new("/p/main.cpp"),
         at(source, "count = 1;"),
+        &|at: usize| Some(at),
     );
 
     let Known::Yes(definition) = found else {
         panic!("the local must win: {found:?}");
     };
-    assert_eq!(definition.file, Path::new("/p/main.cpp"));
+    assert_eq!(the_file(&index, &definition), Path::new("/p/main.cpp"));
     assert!(
-        definition.fact.range.start_offset > at(source, "void f"),
+        the_fact(&index, &definition).range.start_offset > at(source, "void f"),
         "the jump goes to the local, not to the header"
     );
 }
@@ -1132,6 +1148,7 @@ fn another_files_local_is_never_the_answer() {
         &root,
         Path::new("/p/main.cpp"),
         at(source, "helper();"),
+        &|at: usize| Some(at),
     );
 
     assert!(
@@ -1163,13 +1180,14 @@ fn another_files_local_is_never_the_answer() {
         &root,
         Path::new("/p/main.cpp"),
         at(source, "Widget w;"),
+        &|at: usize| Some(at),
     );
 
     let Known::Yes(definition) = found else {
         panic!("`Widget` is at file scope in the header: {found:?}");
     };
-    assert_eq!(definition.file, Path::new("/p/widget.h"));
-    assert!(!definition.fact.local);
+    assert_eq!(the_file(&index, &definition), Path::new("/p/widget.h"));
+    assert!(!the_fact(&index, &definition).local);
 }
 
 #[test]
@@ -1201,9 +1219,9 @@ fn a_call_resolves_through_the_return_type_of_a_header() {
     let Known::Yes(definition) = found else {
         panic!("`w.inner()` returns an `Inner`, which declares `size`: {found:?}");
     };
-    assert_eq!(definition.fact.name, "size");
+    assert_eq!(the_fact(&index, &definition).name, "size");
     assert_eq!(
-        definition.file,
+        the_file(&index, &definition),
         Path::new("/p/widget.h"),
         "the member is in the header, like everything else on this chain"
     );
@@ -1227,13 +1245,14 @@ fn a_name_only_a_header_declares_is_found_through_the_index() {
         &root,
         Path::new("/p/main.cpp"),
         at(source, "Widget w;"),
+        &|at: usize| Some(at),
     );
 
     let Known::Yes(definition) = found else {
         panic!("the header's class must be found: {found:?}");
     };
-    assert_eq!(definition.file, Path::new("/p/widget.h"));
-    assert_eq!(definition.fact.name, "Widget");
+    assert_eq!(the_file(&index, &definition), Path::new("/p/widget.h"));
+    assert_eq!(the_fact(&index, &definition).name, "Widget");
 }
 
 #[test]
@@ -1257,13 +1276,14 @@ fn a_qualified_name_resolves_into_an_included_header() {
         &root,
         Path::new("/p/main.cpp"),
         at(source, "Widget w;"),
+        &|at: usize| Some(at),
     );
 
     let Known::Yes(definition) = found else {
         panic!("the header's `a::Widget` must be found: {found:?}");
     };
-    assert_eq!(definition.file, Path::new("/p/a.h"));
-    assert_eq!(definition.fact.qualified_name(), "a::Widget");
+    assert_eq!(the_file(&index, &definition), Path::new("/p/a.h"));
+    assert_eq!(the_fact(&index, &definition).qualified_name(), "a::Widget");
 }
 
 #[test]
@@ -1287,6 +1307,7 @@ fn a_qualified_name_is_not_answered_by_a_same_named_declaration_elsewhere() {
         &root,
         Path::new("/p/main.cpp"),
         at(source, "Widget w;"),
+        &|at: usize| Some(at),
     );
 
     assert!(
@@ -1318,13 +1339,14 @@ fn a_global_spelling_does_not_match_a_namespaced_declaration() {
         &root,
         Path::new("/p/main.cpp"),
         at(source, "Widget w;"),
+        &|at: usize| Some(at),
     );
 
     let Known::Yes(definition) = found else {
         panic!("the global `Widget` is the one asked for: {found:?}");
     };
-    assert_eq!(definition.fact.scope, None);
-    assert_eq!(definition.fact.name, "Widget");
+    assert_eq!(the_fact(&index, &definition).scope, None);
+    assert_eq!(the_fact(&index, &definition).name, "Widget");
 }
 
 // -------------------------------------------------------------------------------------------
@@ -1337,24 +1359,51 @@ fn a_global_spelling_does_not_match_a_namespaced_declaration() {
 // -------------------------------------------------------------------------------------------
 
 /// The member a `needle` position names, with the file analysed and indexed the way a real query has it.
+///
+/// The answer comes back as a [`ProjectMember`] rather than a [`ProjectDefinition`] because that is the shape these
+/// tests read: the definition is a reference now, and the fact and path are resolved through the index that issued
+/// it — which is the same step a consumer makes.
 fn member_of(
     files: &[(&str, &str)],
     from: &str,
     source: &str,
     needle: &str,
-) -> Known<ProjectDefinition> {
+) -> Known<ProjectMember> {
     let (index, tree) = analysed(files, from, source);
     let root = tree.get_red_root();
     let scopes = build_scopes(&root, &NoMacroBodies);
 
-    member_across_files(
+    match member_across_files(
         &index,
         &mut |_: &Path| None,
         &scopes,
         &root,
         Path::new(from),
         at(source, needle),
-    )
+    ) {
+        Known::Yes(found) => {
+            let fact = index
+                .definition_fact(&found)
+                .expect("the answer resolves through the index")
+                .clone();
+            let file = index
+                .path_of(found.file)
+                .expect("the answer names a file the index holds")
+                .to_path_buf();
+            Known::Yes(ProjectMember {
+                file,
+                fact,
+                substitution: None,
+                source_type_of_id: crate::index::types::TypeId::NONE,
+                source_returns_id: crate::index::types::TypeId::NONE,
+                declared_in: String::new(),
+                depth: 0,
+                ambiguous: false,
+            })
+        }
+        Known::Unknown(reason) => Known::Unknown(reason),
+        Known::No => Known::No,
+    }
 }
 
 // -------------------------------------------------------------------------------------------
@@ -1503,7 +1552,7 @@ fn a_function_pointer_typedef_records_the_whole_type() {
         panic!("the alias is a fact")
     };
     assert_eq!(
-        fact.fact.type_of.as_deref(),
+        the_fact(&index, &fact).type_of.as_deref(),
         Some("void (*)(int)"),
         "specifiers plus declarator minus the name"
     );
@@ -1514,7 +1563,10 @@ fn a_function_pointer_typedef_records_the_whole_type() {
     let Known::Yes(fact) = index.definition("String", Path::new("/p/b.cpp")) else {
         panic!("the alias is a fact")
     };
-    assert_eq!(fact.fact.type_of.as_deref(), Some("basic_string<char>"));
+    assert_eq!(
+        the_fact(&index, &fact).type_of.as_deref(),
+        Some("basic_string<char>")
+    );
 
     let _ = (root, tree);
 }
@@ -1530,11 +1582,17 @@ fn a_complex_type_keeps_the_adjective_in_its_spelling() {
     let Known::Yes(z) = index.definition("z", Path::new("/p/a.c")) else {
         panic!("`z` is a declaration")
     };
-    assert_eq!(z.fact.type_of.as_deref(), Some("_Complex double"));
+    assert_eq!(
+        the_fact(&index, &z).type_of.as_deref(),
+        Some("_Complex double")
+    );
     let Known::Yes(w) = index.definition("w", Path::new("/p/a.c")) else {
         panic!("`w` is a declaration")
     };
-    assert_eq!(w.fact.type_of.as_deref(), Some("double _Complex"));
+    assert_eq!(
+        the_fact(&index, &w).type_of.as_deref(),
+        Some("double _Complex")
+    );
 }
 
 #[test]
@@ -1650,8 +1708,8 @@ fn a_member_access_reaches_a_class_in_an_included_header() {
     let Known::Yes(member) = found else {
         panic!("the member declared in the header is the answer: {found:?}");
     };
-    assert_eq!(member.file, Path::new("/p/widget.h"));
-    assert_eq!(member.fact.name, "size");
+    assert_eq!(the_file(&index, &member), Path::new("/p/widget.h"));
+    assert_eq!(the_fact(&index, &member).name, "size");
 }
 
 #[test]
@@ -2056,8 +2114,8 @@ fn a_member_inherited_across_a_header_resolves() {
     let Known::Yes(member) = found else {
         panic!("the inherited member is declared in the header: {found:?}");
     };
-    assert_eq!(member.file, Path::new("/p/base.h"));
-    assert_eq!(member.fact.name, "size");
+    assert_eq!(the_file(&index, &member), Path::new("/p/base.h"));
+    assert_eq!(the_fact(&index, &member).name, "size");
 }
 
 #[test]
@@ -2121,12 +2179,13 @@ fn a_local_declaration_still_wins_when_the_header_also_has_the_name() {
         &root,
         Path::new("/p/main.cpp"),
         at(source, "count = 1;"),
+        &|at: usize| Some(at),
     );
 
     let Known::Yes(definition) = found else {
         panic!("the file's own declaration wins: {found:?}");
     };
-    assert_eq!(definition.file, Path::new("/p/main.cpp"));
+    assert_eq!(the_file(&index, &definition), Path::new("/p/main.cpp"));
 }
 
 // -------------------------------------------------------------------------------------------
@@ -2236,17 +2295,18 @@ fn an_elaborated_type_specifier_does_not_declare_the_tag() {
         &root,
         Path::new("/p/bits.c"),
         at(source, "struct bits make_bits") + 7,
+        &|at: usize| Some(at),
     );
 
     let Known::Yes(definition) = found else {
         panic!("`struct bits` names the header's type: {found:?}");
     };
     assert_eq!(
-        definition.file,
+        the_file(&index, &definition),
         Path::new("/p/corpus.h"),
         "the jump goes to the definition, not to this file's `make_bits`"
     );
-    assert_eq!(definition.fact.name, "bits");
+    assert_eq!(the_fact(&index, &definition).name, "bits");
 }
 
 #[test]
@@ -2266,17 +2326,18 @@ fn an_elaborated_enum_specifier_does_not_declare_the_tag() {
         &root,
         Path::new("/p/bits.c"),
         at(source, "enum Color pick") + 5,
+        &|at: usize| Some(at),
     );
 
     let Known::Yes(definition) = found else {
         panic!("`enum Color` names the header's enumeration: {found:?}");
     };
     assert_eq!(
-        definition.file,
+        the_file(&index, &definition),
         Path::new("/p/corpus.h"),
         "the jump goes to the definition, not to this file's `pick`"
     );
-    assert_eq!(definition.fact.name, "Color");
+    assert_eq!(the_fact(&index, &definition).name, "Color");
 }
 
 #[test]

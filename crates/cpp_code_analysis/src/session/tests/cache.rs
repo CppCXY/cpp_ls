@@ -87,7 +87,13 @@ pub(crate) fn a_rendering_is_not_left_in_the_cache_for_the_next_session() {
     let found = session.index().definition("Live", Path::new("/p/api.h"));
     match found {
         Known::Yes(found) => assert_eq!(
-            found.fact.range.start_offset, alone,
+            session
+                .index()
+                .definition_fact(&found)
+                .expect("the answer resolves through the index")
+                .range
+                .start_offset,
+            alone,
             "and a query answers the branch this file has when nothing defines `FROM_THE_SOURCE`"
         ),
         Known::Unknown(UnknownReason::Ambiguous(_)) => {}

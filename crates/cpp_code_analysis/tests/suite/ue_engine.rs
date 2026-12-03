@@ -329,15 +329,21 @@ public:
     else {
         panic!("`Super::BeginPlay` resolves");
     };
-    assert_eq!(base.fact.name, "BeginPlay", "{:?}", base.fact);
+    let base_fact = session
+        .definition_fact(&base)
+        .expect("the answer resolves through the index");
+    let base_file = session
+        .definition_path(&base)
+        .expect("the answer names a file the index holds");
+    assert_eq!(base_fact.name, "BeginPlay", "{base_fact:?}");
     // The index spells a path in its own (lowercased) form on Windows.
     assert!(
-        base.file
+        base_file
             .to_string_lossy()
+            .replace('\\', "/")
             .to_ascii_lowercase()
             .ends_with("gameframework/actor.h"),
-        "the base's own declaration: {:?}",
-        base.file
+        "the base's own declaration: {base_file:?}"
     );
 
     let this_at = source.find("ThisClass* Self").expect("the class itself");
@@ -345,14 +351,20 @@ public:
     else {
         panic!("`ThisClass` resolves");
     };
-    assert_eq!(own.fact.name, "AMyActor", "{:?}", own.fact);
+    let own_fact = session
+        .definition_fact(&own)
+        .expect("the answer resolves through the index");
+    let own_file = session
+        .definition_path(&own)
+        .expect("the answer names a file the index holds");
+    assert_eq!(own_fact.name, "AMyActor", "{own_fact:?}");
     assert!(
-        own.file
+        own_file
             .to_string_lossy()
+            .replace('\\', "/")
             .to_ascii_lowercase()
             .ends_with("myactor.h"),
-        "{:?}",
-        own.file
+        "{own_file:?}"
     );
 }
 

@@ -1657,11 +1657,12 @@ pub(crate) fn declared_class(
     if let Some((head, rest)) = class.split_once('<')
         && let Some(inside) = rest.trim_end().strip_suffix('>')
         && let Known::Yes(found) = index.definition(head.trim(), declaring)
-        && found.fact.kind == DeclKind::Type
-        && let Some(target) = index.type_spelling_of(&found.fact)
+        && let Some(found) = index.definition_fact(&found)
+        && found.kind == DeclKind::Type
+        && let Some(target) = index.type_spelling_of(found)
     {
         let written = sema::builtins::split_arguments(inside);
-        let target = sema::types::substituted_spelling(target, found.fact.parameters(), &written);
+        let target = sema::types::substituted_spelling(target, found.parameters(), &written);
         if let Some(named) = parse_type_spelling(&target).class_name() {
             return Some(named.to_string());
         }
@@ -1669,7 +1670,7 @@ pub(crate) fn declared_class(
 
     match index.definition(class, declaring) {
         Known::Yes(found) => {
-            let qualified = found.fact.qualified_name();
+            let qualified = index.definition_fact(&found)?.qualified_name();
             (qualified != class).then_some(qualified)
         }
         Known::Unknown(_) | Known::No => None,
@@ -3488,10 +3489,11 @@ pub(crate) fn names_a_namespace(index: &ProjectIndex, path: &Path, spelling: &st
         .value()
         .is_some_and(|found| {
             !found.found.is_empty()
-                && found
-                    .found
-                    .iter()
-                    .all(|one| one.fact.kind == DeclKind::Namespace)
+                && found.found.iter().all(|one| {
+                    index
+                        .definition_fact(one)
+                        .is_some_and(|fact| fact.kind == DeclKind::Namespace)
+                })
         })
 }
 
@@ -3621,7 +3623,9 @@ pub(crate) fn declared_type(
         && fact.kind == DeclKind::Variable
         && let Some(scope) = fact.scope.as_deref()
         && let Known::Yes(enclosing) = index.definition(scope, path)
-        && enclosing.fact.kind == DeclKind::Type
+        && index
+            .definition_fact(&enclosing)
+            .is_some_and(|fact| fact.kind == DeclKind::Type)
     {
         return Known::Yes(Type::named(scope));
     }

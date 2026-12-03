@@ -108,7 +108,11 @@ pub(crate) fn member_candidates(
     // Nothing is scoped to that class: a member defined out of line can be filed under `C::f`, which is what this
     // last lookup is for.
     match index.definition(&format!("{class}::{member}"), path) {
-        Known::Yes(found) => vec![(found.fact, found.file)],
+        Known::Yes(found) => index
+            .definition_parts(&found)
+            .map(|(fact, file)| (fact.clone(), file.to_path_buf()))
+            .into_iter()
+            .collect(),
         Known::Unknown(_) | Known::No => Vec::new(),
     }
 }

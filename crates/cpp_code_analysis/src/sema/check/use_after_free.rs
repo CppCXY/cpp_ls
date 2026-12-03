@@ -317,8 +317,10 @@ fn the_frees_of(context: &CheckContext<'_>, callee: &CppSyntaxNode) -> Option<u6
             Some(scope) if !scope.is_empty() => format!("{scope}::{name}"),
             _ => name,
         };
-        if let Known::Yes(found) = context.index().definition(&spelling, context.path) {
-            return Some(u64::from(found.fact.frees));
+        if let Known::Yes(found) = context.index().definition(&spelling, context.path)
+            && let Some(fact) = context.index().definition_fact(&found)
+        {
+            return Some(u64::from(fact.frees));
         }
     }
     // **The spelling alone**, for a helper the reading cannot resolve. Only a free function: a member call's name is
@@ -328,7 +330,10 @@ fn the_frees_of(context: &CheckContext<'_>, callee: &CppSyntaxNode) -> Option<u6
     }
     let name = callee_name_of(&CppExpr::cast(callee.clone())?)?;
     match context.index().definition(&name, context.path) {
-        Known::Yes(found) => Some(u64::from(found.fact.frees)),
+        Known::Yes(found) => context
+            .index()
+            .definition_fact(&found)
+            .map(|fact| u64::from(fact.frees)),
         _ => None,
     }
 }

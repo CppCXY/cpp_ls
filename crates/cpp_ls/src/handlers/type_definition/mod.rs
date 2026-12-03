@@ -170,10 +170,13 @@ pub fn type_definitions_of<F: FileProvider + Clone>(
     };
     let mut found = Vec::new();
     for definition in &defined.found {
-        if !matches!(definition.fact.kind, DeclKind::Type) {
+        let Some((file, fact)) = session.definition_parts(definition) else {
+            continue;
+        };
+        if !matches!(fact.kind, DeclKind::Type) {
             continue;
         }
-        if let Some(location) = location_of(session, &definition.file, definition.fact.name_range) {
+        if let Some(location) = location_of(session, &file, fact.name_range) {
             found.push(location);
         }
     }
@@ -199,10 +202,13 @@ fn declarations_of_a_type<F: FileProvider + Clone>(
         return None;
     };
     for definition in &defined.found {
-        if !matches!(definition.fact.kind, DeclKind::Type) {
+        let Some((file, fact)) = session.definition_parts(definition) else {
+            continue;
+        };
+        if !matches!(fact.kind, DeclKind::Type) {
             continue;
         }
-        if let Some(location) = location_of(session, &definition.file, definition.fact.name_range) {
+        if let Some(location) = location_of(session, &file, fact.name_range) {
             found.push(location);
         }
     }

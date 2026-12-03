@@ -13,6 +13,21 @@ use crate::sema;
 use cpp_parser::CppSyntaxNode;
 use cpp_parser::token_at;
 
+/// **Is this answer of one kind?** — a [`ProjectDefinition`] carries a reference, so the question is asked of the
+/// index that owns the declaration.
+fn is_of_kind(index: &ProjectIndex, definition: &ProjectDefinition, kind: DeclKind) -> bool {
+    index
+        .definition_fact(definition)
+        .is_some_and(|fact| fact.kind == kind)
+}
+
+/// **Is this answer a definition** (rather than a forward declaration)? See [`DeclFact::definition`].
+fn is_a_definition(index: &ProjectIndex, definition: &ProjectDefinition) -> bool {
+    index
+        .definition_fact(definition)
+        .is_some_and(|fact| fact.definition)
+}
+
 /// The `#include` whose **directive** covers `offset`, if there is one and it resolved.
 ///
 /// # What it answers, and what it deliberately does not
@@ -128,6 +143,10 @@ pub fn definition_across_files(
     root: &CppSyntaxNode,
     path: &Path,
     offset: usize,
+    // The **file** offset for an offset in the tree being searched — the identity when the tree is of the file's
+    // own text, and the view's reading→file map when it is a rendering. A binding-derived answer is matched back to
+    // the fact arena by its name's offset, and the arena is in file coordinates.
+    to_file: &dyn Fn(usize) -> Option<usize>,
 ) -> Known<ProjectDefinition> {
     // **An unqualified name inside its class's own method is that class's member**, and the plural query cannot say
     // so: it lists every declaration of the spelling (a references list narrows that itself, see
@@ -135,7 +154,7 @@ pub fn definition_across_files(
     // without qualifying it, so the class the definition is written for decides the singular question — and when it
     // declares nothing of that spelling, the answer is that the class does not declare it rather than another
     // class's member of the same name.
-    let found = definitions_across_files(index, declaring, scopes, root, path, offset);
+    let found = definitions_across_files(index, declaring, scopes, root, path, offset, to_file);
     // **The rule is for an *unqualified* name.** `nlohmann::json::object` in the body of
     // `WorkspaceDiagnosticReport::Serialize` is a qualified name: it names the class it wants, and what the enclosing
     // definition's class declares has no bearing on it. Measured: reading it as this class's member turned the correct
@@ -155,9 +174,12 @@ pub fn definition_across_files(
             .members
             .into_iter()
             .filter(|member| member.fact.name.as_str() == written.as_str())
-            .map(|member| ProjectDefinition {
-                file: member.file,
-                fact: member.fact,
+            .filter_map(|member| {
+                let reference = index.fact_ref_matching(&member.file, &member.fact)?;
+                Some(ProjectDefinition {
+                    file: reference.file,
+                    fact: reference,
+                })
             })
             .collect();
         if named.is_empty() {
@@ -182,17 +204,17 @@ pub fn definition_across_files(
             if found
                 .found
                 .iter()
-                .any(|declaration| declaration.fact.kind != DeclKind::Other)
+                .any(|declaration| !is_of_kind(index, declaration, DeclKind::Other))
             {
                 found
                     .found
-                    .retain(|declaration| declaration.fact.kind != DeclKind::Other);
+                    .retain(|declaration| !is_of_kind(index, declaration, DeclKind::Other));
             }
             if found.found.len() > 1 {
                 let definitions: Vec<&ProjectDefinition> = found
                     .found
                     .iter()
-                    .filter(|declaration| declaration.fact.definition)
+                    .filter(|declaration| is_a_definition(index, declaration))
                     .collect();
                 if let [only] = definitions.as_slice() {
                     return Known::Yes((*only).clone());
@@ -205,10 +227,12 @@ pub fn definition_across_files(
                 if definitions.len() > 1
                     && definitions
                         .iter()
-                        .all(|declaration| declaration.fact.kind == DeclKind::Type)
-                    && let Some(general) = definitions
-                        .iter()
-                        .max_by_key(|declaration| declaration.fact.parameters().len())
+                        .all(|declaration| is_of_kind(index, declaration, DeclKind::Type))
+                    && let Some(general) = definitions.iter().max_by_key(|declaration| {
+                        index
+                            .definition_fact(declaration)
+                            .map_or(0, |fact| fact.parameters().len())
+                    })
                 {
                     return Known::Yes((*general).clone());
                 }
@@ -312,9 +336,12 @@ pub fn member_definitions_across_files(
         .members
         .iter()
         .filter(|member| member.fact.name == access.member)
-        .map(|member| ProjectDefinition {
-            file: member.file.clone(),
-            fact: member.fact.clone(),
+        .filter_map(|member| {
+            let reference = index.fact_ref_matching(&member.file, &member.fact)?;
+            Some(ProjectDefinition {
+                file: reference.file,
+                fact: reference,
+            })
         })
         .collect();
 
@@ -377,6 +404,7 @@ pub fn definitions_across_files(
     root: &CppSyntaxNode,
     path: &Path,
     offset: usize,
+    to_file: &dyn Fn(usize) -> Option<usize>,
 ) -> Known<ProjectDefinitions> {
     // **A cursor on a member asks about the object's type, not about the name.** `line.empty()` is
     // `std::basic_string::empty`, and asking by name instead reaches every `empty` in the library — measured, 12
@@ -424,9 +452,14 @@ pub fn definitions_across_files(
             .unwrap_or_else(|| candidates[0].clone());
             let scope = the_scope_of_the_answer(scopes, root, offset, &chosen);
             let local = scopes.declares_a_local(chosen.scope);
-            return Known::Yes(ProjectDefinitions::one(ProjectDefinition::from_binding(
-                path, chosen, scope, local,
-            )));
+            let name = chosen.name.text();
+            let found = ProjectDefinition::from_binding(index, path, chosen, scope, local, to_file);
+            return match found {
+                Some(found) => Known::Yes(ProjectDefinitions::one(found)),
+                // **A buffer the index has not read.** A binding is a place in the scope tree, not an arena entry;
+                // when the entry is not there the honest answer is the one every unread declaration gets.
+                None => Known::Unknown(UnknownReason::NotDeclaredHere(Box::from(name))),
+            };
         }
         Known::Yes(mut candidates) => {
             let binding = candidates.remove(0);
@@ -438,9 +471,13 @@ pub fn definitions_across_files(
             // reachable elsewhere. Asked before the binding is moved, and from the tree that can answer it.
             let local = scopes.declares_a_local(binding.scope);
 
-            return Known::Yes(ProjectDefinitions::one(ProjectDefinition::from_binding(
-                path, binding, scope, local,
-            )));
+            let name = binding.name.text();
+            return match ProjectDefinition::from_binding(
+                index, path, binding, scope, local, to_file,
+            ) {
+                Some(found) => Known::Yes(ProjectDefinitions::one(found)),
+                None => Known::Unknown(UnknownReason::NotDeclaredHere(Box::from(name))),
+            };
         }
         Known::Unknown(UnknownReason::NotDeclaredHere(name)) => {
             // The single-file layer has already established the spelling, so the project layer is asked about
@@ -478,9 +515,12 @@ pub fn definitions_across_files(
                     .members
                     .into_iter()
                     .filter(|member| member.fact.name == last)
-                    .map(|member| ProjectDefinition {
-                        file: member.file,
-                        fact: member.fact,
+                    .filter_map(|member| {
+                        let reference = index.fact_ref_matching(&member.file, &member.fact)?;
+                        Some(ProjectDefinition {
+                            file: reference.file,
+                            fact: reference,
+                        })
                     })
                     .collect();
                 if !inherited.is_empty() {
@@ -522,7 +562,13 @@ pub fn definitions_across_files(
                     definitions.found.retain(|definition| {
                         // A definition in another file is a name this file can see through its includes; the point
                         // here is only the file the cursor is in, where "below" is a fact in the same coordinates.
-                        definition.file != path || definition.fact.name_range.start_offset <= offset
+                        let Some(declared_in) = index.definition_path(definition) else {
+                            return false;
+                        };
+                        let Some(fact) = index.definition_fact(definition) else {
+                            return false;
+                        };
+                        declared_in != path || fact.name_range.start_offset <= offset
                     });
                     match definitions.found.is_empty() {
                         true => Known::No,

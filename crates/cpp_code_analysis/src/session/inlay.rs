@@ -683,7 +683,9 @@ fn constructor_parameter_names(
     };
     let mut best: Option<Vec<Option<String>>> = None;
     for declaration in &found.found {
-        let fact = &declaration.fact;
+        let Some(fact) = index.definition_fact(declaration) else {
+            continue;
+        };
         // A constructor is filed under its class's name, in the class's own scope.
         if fact.kind != DeclKind::Function || fact.name != name {
             continue;
@@ -694,8 +696,10 @@ fn constructor_parameter_names(
         if scope.rsplit("::").next().map(str::trim) != Some(name) {
             continue;
         }
-        let Some(names) =
-            parameter_names_of_fact(fact, index.parameter_facts_of(&declaration.file, fact))
+        let Some(file) = index.definition_path(declaration) else {
+            continue;
+        };
+        let Some(names) = parameter_names_of_fact(fact, index.parameter_facts_of(file, fact))
         else {
             continue;
         };
