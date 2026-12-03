@@ -409,6 +409,40 @@ impl ProjectIndex {
             .map_or(&[], |candidate| summary.parameter_facts(candidate))
     }
 
+    /// **The runtime file id the index assigned this path.** The numbering is the index's insertion sequence; a
+    /// session that owns a VFS will pass its own [`crate::FileId`] here once the two tables are unified.
+    pub fn file_id_of(&self, path: &Path) -> Option<crate::FileId> {
+        self.sequence
+            .get(&normalize(path))
+            .copied()
+            .map(crate::FileId::new)
+    }
+
+    /// **The reference to one declaration in its arena.** `None` when the fact is not in the summary filed at
+    /// `path` (a view-built fact has no arena entry yet).
+    pub fn fact_ref(&self, path: &Path, fact: &DeclFact) -> Option<FactRef> {
+        let file = self.file_id_of(path)?;
+        let summary = self.summaries.get(&normalize(path))?;
+        let at = summary
+            .declarations
+            .iter()
+            .position(|candidate| std::ptr::eq(candidate, fact))?;
+        Some(FactRef {
+            file,
+            fact: DeclFactId::from_index(at),
+        })
+    }
+
+    /// **Resolve a `FactRef` to the immutable declaration.** The path is recovered from the index's sequence,
+    /// never from the fact itself.
+    pub fn fact(&self, reference: FactRef) -> Option<&DeclFact> {
+        let path = self.order.get(&(reference.file.index() as u32))?;
+        self.summaries
+            .get(&normalize(Path::new(path)))?
+            .declarations
+            .get(reference.fact.index())
+    }
+
     /// **The parameter facts of the declaration whose name starts at `offset`**, through its source summary. This is
     /// what a fact-only signature fallback uses when it has a file and an offset rather than a `DeclFact`.
     pub fn parameter_facts_at(&self, file: &Path, offset: usize) -> &[ParameterFact] {

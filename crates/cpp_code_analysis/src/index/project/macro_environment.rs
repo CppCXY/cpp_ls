@@ -13,6 +13,29 @@ use std::sync::Arc;
 
 use super::*;
 
+/// **The identity of one immutable declaration inside its file's fact arena.** The index re-reads a file by
+/// replacing its whole summary, so this id is meaningful only for the summary it was minted from.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct DeclFactId(u32);
+
+impl DeclFactId {
+    pub fn from_index(index: usize) -> DeclFactId {
+        DeclFactId(index as u32)
+    }
+
+    pub fn index(self) -> usize {
+        self.0 as usize
+    }
+}
+
+/// **A declaration reference that survives a moved member list**: the file's runtime id and the local fact id.
+/// It never owns the `DeclFact` and it never stores a path.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct FactRef {
+    pub file: crate::FileId,
+    pub fact: DeclFactId,
+}
+
 /// Every fact about one macro name that a file can reach — the answer to "what is this name here", before the
 /// question of *where* is asked.
 ///
