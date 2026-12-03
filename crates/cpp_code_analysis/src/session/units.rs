@@ -115,9 +115,14 @@ impl<F: FileProvider + Clone> Session<F> {
     /// Read a file in and hold it, answering with the id the VFS gave it.
     ///
     /// The **writer** path's way to hold a file: a notification, an indexing step, a caller that knows it is about
-    /// to ask several questions about one file. After this, [Session::view] and [Session::text] answer for it.
+    /// to ask several questions about one file. After this, [Session::view] and [Session::text] answer for it — and
+    /// the index knows the id the file will be indexed under, so a reference minted before the pump reaches the file
+    /// already names it (see [`crate::ProjectIndex::register_file_id`]).
     pub fn load(&mut self, path: impl AsRef<Path>) -> Option<FileId> {
-        self.vfs.load(path)
+        let path = path.as_ref();
+        let id = self.vfs.load(path)?;
+        self.store.index_mut().register_file_id(path, id);
+        Some(id)
     }
 
     /// The files the session is holding: their text and their line indexes.

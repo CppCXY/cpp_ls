@@ -566,6 +566,14 @@ impl<F: FileProvider + Clone> Session<F> {
 
         self.documents.open(path, text);
         self.vfs.insert(path, text, true);
+        // **The id this buffer is filed under, registered before the pump reads it.** A reference minted between the
+        // edit and the re-read — a completion's synthesized member, a macro's fact — names this id through
+        // [`crate::ProjectIndex::file_id_of`], so the index has to know it before any fact is filed. The VFS keeps
+        // the id stable across the edit and the re-read, so registering again on the next keystroke is a no-op.
+        let held = self.vfs.held(path).map(|file| file.id);
+        if let Some(file) = held {
+            self.store.index_mut().register_file_id(path, file);
+        }
 
         // **Who read what this file used to say**, asked while it still says it: `forget` below takes the summary
         // with it, and the answer is "every file that includes this one, at any depth" — see

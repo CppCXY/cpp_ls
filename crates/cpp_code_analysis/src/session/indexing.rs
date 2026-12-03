@@ -170,7 +170,16 @@ impl<F: FileProvider + Clone> Session<F> {
         timeline: bool,
     ) -> Step {
         {
-            self.vfs.load(&path);
+            // **The id the VFS gave this file, registered before anything reads it.** Every runtime reference the
+            // index mints for a file names this id ([`ProjectIndex::file_id_of`]), so it has to be known before the
+            // first fact — summary or cached record — is filed. A reference minted in the window between the insert
+            // and the registration would name the index's fallback sequence instead, which resolves through the
+            // index but is not the id the VFS handed out and so is not comparable with one a consumer holds. A failed
+            // read has no id and no facts, so there is nothing to register and nothing to name.
+            let loaded = self.vfs.load(&path);
+            if let Some(file) = loaded {
+                self.store.index_mut().register_file_id(&path, file);
+            }
         }
         let before = self.store.stats();
 

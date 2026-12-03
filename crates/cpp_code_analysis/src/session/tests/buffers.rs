@@ -570,3 +570,69 @@ pub(crate) fn a_position_maps_back_onto_the_offset_it_came_from() {
         "an offset past the end is not a position"
     );
 }
+
+// -------------------------------------------------------------------------------------------
+// The runtime file id
+//
+// `FileId` is the VFS's, not the index's: a reference the index mints has to name the id the session's VFS gave
+// the file, or a consumer holding a VFS id cannot ask the index about it and `path_of` cannot answer.
+// -------------------------------------------------------------------------------------------
+
+/// **A file the pump read is named by the VFS's id**, including the references the index mints for it.
+///
+/// Before the VFS table existed, `ProjectIndex::file_id_of` answered the insertion sequence — a number that is not
+/// the VFS's and that a consumer could not use to ask the session about the file. This is the end-to-end assertion
+/// that `Session::index_one` registered the id `Vfs::load` returned, for the whole chain.
+#[test]
+pub(crate) fn a_read_files_runtime_id_is_the_vfs_id_and_its_facts_name_it() {
+    let files = MemoryFiles::new().with_file("/p/a.cpp", "struct A { int size; };\n");
+    let fixture = Memory::new("vfs-file-id", &files);
+    let mut session = fixture.session();
+    session.add_project_files([PathBuf::from("/p/a.cpp")]);
+    session.index_everything();
+
+    let vfs = session
+        .files()
+        .held("/p/a.cpp")
+        .expect("index_one loaded the file")
+        .id;
+    let index = session.index();
+    assert_eq!(index.file_id_of(Path::new("/p/a.cpp")), Some(vfs));
+    assert_eq!(index.path_of(vfs), Some(Path::new("/p/a.cpp")));
+
+    let fact = index
+        .summary_fact_ref(Path::new("/p/a.cpp"), 0)
+        .expect("the summary has a declaration");
+    assert_eq!(fact.file, vfs, "the reference names the VFS's file");
+    assert_eq!(
+        index.fact(fact).map(|fact| fact.name.as_str()),
+        Some("A"),
+        "and it resolves through the same table"
+    );
+}
+
+/// **A buffer is registered when it is opened, before the pump reads it.** A completion between the edit and the
+/// re-read synthesizes facts through the index; those must name the VFS id the buffer already has.
+#[test]
+pub(crate) fn an_open_buffer_is_registered_before_the_pump_reads_it() {
+    let files = MemoryFiles::new();
+    let fixture = Memory::new("vfs-buffer-id", &files);
+    let mut session = fixture.session();
+
+    session.did_open("/p/unsaved.cpp", "struct Buffer { int size; };\n");
+    let vfs = session
+        .files()
+        .held("/p/unsaved.cpp")
+        .expect("did_open inserted the text")
+        .id;
+    assert_eq!(
+        session.index().file_id_of(Path::new("/p/unsaved.cpp")),
+        Some(vfs),
+        "the buffer's id is known before its summary exists"
+    );
+    assert_eq!(
+        session.index().path_of(vfs),
+        Some(Path::new("/p/unsaved.cpp")),
+        "and the path resolves from the VFS table alone"
+    );
+}

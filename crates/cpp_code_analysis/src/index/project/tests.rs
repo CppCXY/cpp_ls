@@ -16,11 +16,12 @@ use super::member_across_files;
 use super::member_completions_at;
 use super::members_of;
 use super::name_completions_at;
-use super::{IncludeVisibility, ProjectIndex};
+use super::{FALLBACK_FILE_ID_BIT, IncludeVisibility, ProjectIndex};
 use crate::CompilerConfig;
 use crate::CookedFile;
 use crate::DeclFact;
 use crate::DeclKind;
+use crate::FileId;
 use crate::FileIndexer;
 use crate::MacroDefinitions;
 use crate::Marked;
@@ -103,6 +104,182 @@ fn the_file<'a>(index: &'a ProjectIndex, definition: &ProjectDefinition) -> &'a 
     index
         .definition_path(definition)
         .expect("the answer names a file the index holds")
+}
+
+/// **The VFS namespace and the index's own fallback namespace cannot alias**, and both resolve through `path_of`
+/// and `fact`.
+///
+/// A fallback id sets the high bit; a registered VFS id does not. That is what lets `path_of` decide which table an
+/// id came from, and this is the test that pins the encoding: if a future change minted fallback ids from the bare
+/// sequence (as the index did before the VFS table existed), the two ids below would collide and a `FactRef` about
+/// one file would resolve to the other's facts.
+#[test]
+fn a_registered_vfs_id_and_a_fallback_id_cannot_alias() {
+    let mut index = index(&[
+        ("/p/one.cpp", "struct One {};\n"),
+        ("/p/two.cpp", "struct Two {};\n"),
+    ]);
+
+    // The session says the first file is VFS file 7. It never mints ids this small from the fallback sequence.
+    let vfs = FileId::new(7);
+    index.register_file_id(Path::new("/p/one.cpp"), vfs);
+    assert_eq!(index.file_id_of(Path::new("/p/one.cpp")), Some(vfs));
+
+    let fallback = index
+        .file_id_of(Path::new("/p/two.cpp"))
+        .expect("the file was inserted, so it has a fallback id");
+    assert_ne!(
+        fallback, vfs,
+        "a fallback sequence number must not be mistaken for a VFS id"
+    );
+    assert_ne!(
+        fallback.index() as u32 & FALLBACK_FILE_ID_BIT,
+        0,
+        "the fallback is in the index's high-bit namespace: {fallback:?}"
+    );
+    assert_eq!(
+        vfs.index() as u32 & FALLBACK_FILE_ID_BIT,
+        0,
+        "a registered VFS id is in the low half, or `register_file_id` refuses it"
+    );
+
+    assert_eq!(index.path_of(vfs), Some(Path::new("/p/one.cpp")));
+    assert_eq!(index.path_of(fallback), Some(Path::new("/p/two.cpp")));
+
+    // Both halves resolve through the one resolver a reference goes through.
+    let one = index
+        .summary_fact_ref(Path::new("/p/one.cpp"), 0)
+        .expect("the first declaration of the file");
+    let two = index
+        .summary_fact_ref(Path::new("/p/two.cpp"), 0)
+        .expect("the first declaration of the file");
+    assert_eq!(one.file, vfs);
+    assert_eq!(two.file, fallback);
+    assert_eq!(index.fact(one).map(|fact| fact.name.as_str()), Some("One"));
+    assert_eq!(index.fact(two).map(|fact| fact.name.as_str()), Some("Two"));
+    // …and the path a reference names is the path `path_of` answers, not the other file's.
+    assert_eq!(
+        index.member_path(&member_row(one)),
+        Some(Path::new("/p/one.cpp"))
+    );
+    assert_eq!(
+        index.member_path(&member_row(two)),
+        Some(Path::new("/p/two.cpp"))
+    );
+}
+
+/// **A conflicting registration is ignored and corrupts neither map** — the first pair stays the answer, and the
+/// path/id that lost still has a usable fallback id.
+#[test]
+fn a_conflicting_file_id_registration_is_ignored() {
+    let mut index = index(&[
+        ("/p/one.cpp", "struct One {};\n"),
+        ("/p/two.cpp", "struct Two {};\n"),
+    ]);
+
+    let kept = FileId::new(3);
+    index.register_file_id(Path::new("/p/one.cpp"), kept);
+
+    // One id, two paths: the second path must not steal an id whose facts belong to the first.
+    index.register_file_id(Path::new("/p/two.cpp"), kept);
+    assert_eq!(index.file_id_of(Path::new("/p/one.cpp")), Some(kept));
+    assert_eq!(
+        index.path_of(kept),
+        Some(Path::new("/p/one.cpp")),
+        "the id still names the path it was registered for"
+    );
+    let fallback = index
+        .file_id_of(Path::new("/p/two.cpp"))
+        .expect("the rejected path keeps its fallback id");
+    assert_ne!(fallback, kept);
+
+    // One path, two ids: the first id is what facts already filed under the path name.
+    let later = FileId::new(4);
+    index.register_file_id(Path::new("/p/one.cpp"), later);
+    assert_eq!(index.file_id_of(Path::new("/p/one.cpp")), Some(kept));
+    assert_eq!(
+        index.path_of(later),
+        None,
+        "the refused id must not resolve to a path it never named"
+    );
+
+    // Re-registering the pair that won is a no-op, which is what lets the session register on every read.
+    index.register_file_id(Path::new("/p/one.cpp"), kept);
+    assert_eq!(index.file_id_of(Path::new("/p/one.cpp")), Some(kept));
+    assert_eq!(index.path_of(kept), Some(Path::new("/p/one.cpp")));
+
+    // **An id in the index's own half is refused even when nothing owns it.** Accepting it would make the two
+    // namespaces indistinguishable in `path_of`: the number could be a fallback sequence of another file.
+    let in_the_high_half = FileId::new(FALLBACK_FILE_ID_BIT | 9);
+    index.register_file_id(Path::new("/p/two.cpp"), in_the_high_half);
+    assert_eq!(
+        index.file_id_of(Path::new("/p/two.cpp")),
+        Some(fallback),
+        "the refused id changes nothing"
+    );
+    assert_eq!(
+        index.path_of(in_the_high_half),
+        None,
+        "and it resolves no path, because it was never registered"
+    );
+}
+
+/// **A file registered before its summary exists resolves** — the order the session uses on a cache load: the VFS
+/// answers with an id, the index is told it, and only then does the summary (here, the inserted one) arrive.
+#[test]
+fn a_vfs_id_registered_before_the_summary_resolves_the_path_and_the_facts() {
+    let mut index = ProjectIndex::new();
+    let vfs = FileId::new(12);
+    index.register_file_id(Path::new("/p/early.cpp"), vfs);
+
+    assert_eq!(index.file_id_of(Path::new("/p/early.cpp")), Some(vfs));
+    assert_eq!(
+        index.path_of(vfs),
+        Some(Path::new("/p/early.cpp")),
+        "the VFS table alone can name a file the index has not read"
+    );
+
+    // A view-built fact minted in that window names the same id the summary will be filed under.
+    let summary = summarize(
+        Path::new("/p/early.cpp"),
+        "struct Early {};\n",
+        SummaryKey::new(0, 0),
+    );
+    let synthesized = summary.declarations[0].clone();
+    let reference =
+        index.intern_a_view_fact(Path::new("/p/early.cpp"), synthesized, Box::default());
+    assert_eq!(reference.file, vfs);
+    assert!(
+        index.fact(reference).is_some(),
+        "a synthetic fact resolves through the arena it was interned in"
+    );
+
+    index.insert(summary);
+    assert_eq!(
+        index.file_id_of(Path::new("/p/early.cpp")),
+        Some(vfs),
+        "the summary arriving does not renumber the file"
+    );
+    assert_eq!(index.path_of(vfs), Some(Path::new("/p/early.cpp")));
+    let fact = index
+        .summary_fact_ref(Path::new("/p/early.cpp"), 0)
+        .expect("the inserted summary has a declaration");
+    assert_eq!(fact.file, vfs);
+    assert_eq!(
+        index.fact(fact).map(|fact| fact.name.as_str()),
+        Some("Early")
+    );
+}
+
+/// A row whose only content is a fact reference, for asking the resolvers that take a `ProjectMember`.
+fn member_row(fact: super::FactRef) -> ProjectMember {
+    ProjectMember {
+        fact,
+        substitution: None,
+        declared_in: "One".to_string(),
+        depth: 0,
+        ambiguous: false,
+    }
 }
 
 /// **The index interns a summary's type spellings once**, and two declarations of one type share the handle.

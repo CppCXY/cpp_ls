@@ -287,12 +287,117 @@ impl Readings {
     }
 }
 
+/// **The high bit of a runtime [`crate::FileId`] the index minted itself** — see [`ProjectIndex::file_id_of`].
+///
+/// A `FileId` has three possible origins, and the top bits are what keeps their ranges apart without changing the
+/// id's type:
+///
+/// ```text
+/// 0x0000_0000 ..= 0x7FFF_FFFF   the session VFS's own ids, registered through `register_file_id`
+/// 0x8000_0000 ..= 0xFFFF_FFFD   a fallback id: the index's insertion sequence, high bit set
+/// 0xFFFF_FFFE and downward      a view id (see `ViewFactPaths`)
+/// ```
+///
+/// The split is what lets [`ProjectIndex::path_of`] decode an id without a tag: the VFS table is asked first, the
+/// view table second, and only a number left over after those two can be a fallback sequence. It is also why
+/// [`ProjectIndex::register_file_id`] refuses an id in the fallback half — a VFS that had read `2^31` distinct files
+/// would otherwise hand out an id the index would have to read as its own numbering. That many files cannot be held
+/// by the VFS (one `Option<VfsFile>` per id, and an id is never reused), and a view would have to go through two
+/// billion files before its downward allocation met the fallback range, so the ranges are disjoint at every size a
+/// session can reach.
+const FALLBACK_FILE_ID_BIT: u32 = 0x8000_0000;
+
+/// The largest insertion sequence a fallback id may encode — see [`FALLBACK_FILE_ID_BIT`].
+///
+/// The cap is what keeps a fallback id out of the top two numbers, which the view table allocates from. A project
+/// would need two thousand million files before a sequence reached it.
+const FALLBACK_SEQUENCE_LIMIT: u32 = FALLBACK_FILE_ID_BIT - 3;
+
+/// Encode an insertion sequence as a fallback runtime [`crate::FileId`] — see [`FALLBACK_FILE_ID_BIT`].
+fn fallback_file_id(sequence: u32) -> Option<crate::FileId> {
+    (sequence <= FALLBACK_SEQUENCE_LIMIT)
+        .then(|| crate::FileId::new(FALLBACK_FILE_ID_BIT | sequence))
+}
+
+/// The insertion sequence a fallback [`crate::FileId`] encodes.
+///
+/// `None` for an id in the VFS or view half. The caller still asks those tables first — this only says whether the
+/// number *may* be a fallback id, not that it is one.
+fn fallback_sequence(file: crate::FileId) -> Option<u32> {
+    let number = file.index() as u32;
+    (number & FALLBACK_FILE_ID_BIT != 0).then_some(number & !FALLBACK_FILE_ID_BIT)
+}
+
+/// **The session VFS's path↔id table, as the index keeps it** — see [`ProjectIndex::register_file_id`].
+///
+/// Two maps because both directions are asked on the way through a query: `by_path` when a fact is filed under a
+/// path and `by_id` when a [`FactRef`] names a file. The key is the index's normalized spelling; the answer to
+/// `path_of` prefers the summary's filed spelling when the file has one, and falls back to the normalized key for a
+/// file the VFS has loaded but the index has not read (or has forgotten).
+///
+/// **Registration is first-wins per side, and a conflict leaves both maps untouched.** A VFS that renumbers a path
+/// — which it does not — or hands one id to two paths would otherwise make `path_of` answer a file whose facts
+/// belong to another, and there is no repair for that after the fact; refusing the registration keeps every answer
+/// the table already gave true.
+#[derive(Debug, Default)]
+struct FileIdTable {
+    by_path: HashMap<String, crate::FileId>,
+    by_id: HashMap<crate::FileId, String>,
+}
+
+impl FileIdTable {
+    /// The VFS id of a path, if the session registered one.
+    fn id_of(&self, path: &Path) -> Option<crate::FileId> {
+        self.by_path.get(&normalize(path)).copied()
+    }
+
+    /// The normalized key an id was registered under, if any.
+    fn key_of(&self, id: crate::FileId) -> Option<&str> {
+        self.by_id.get(&id).map(String::as_str)
+    }
+
+    /// Record one `path → id` pair, answering whether the table now holds it.
+    ///
+    /// Refused, with both maps unchanged, when:
+    ///
+    /// * the id is in the index's own fallback half ([`FALLBACK_FILE_ID_BIT`]) — the two namespaces would stop being
+    ///   separable in [`ProjectIndex::path_of`];
+    /// * the path is already registered to a **different** id — the first registration is the answer a fact filed
+    ///   under that path already names;
+    /// * the id is already registered to a **different** path — the fact arena behind that id belongs to that path.
+    ///
+    /// Registering the same pair again is a no-op that answers `true`, so the session may register on every entry to
+    /// a file without checking first.
+    fn register(&mut self, path: &Path, id: crate::FileId) -> bool {
+        if fallback_sequence(id).is_some() {
+            return false;
+        }
+        let key = normalize(path);
+        match (self.by_path.get(&key), self.by_id.get(&id)) {
+            (Some(&known), _) => known == id,
+            (None, Some(known)) => known == &key,
+            (None, None) => {
+                self.by_path.insert(key.clone(), id);
+                self.by_id.insert(id, key);
+                true
+            }
+        }
+    }
+}
+
 /// A project's summaries, and the queries that need more than one of them.
 ///
 /// Built incrementally: [`ProjectIndex::insert`] takes a summary that some other layer produced, which is what
 /// keeps this type free of any opinion about parsing, caching or the filesystem.
 #[derive(Debug, Default)]
 pub struct ProjectIndex {
+    /// **The session VFS's path↔id table** — registered by whoever holds the VFS, never minted here.
+    ///
+    /// This is the only path→[`crate::FileId`] map outside the VFS itself: a runtime reference to a file names the
+    /// VFS's own id, and this table is how a query that has only a path (or only an id) gets to the other side. A
+    /// file with no registration — a hand-built index, a test, a caller with no VFS — still gets an id from the
+    /// insertion sequence, in the high-bit namespace [`ProjectIndex::file_id_of`] documents.
+    file_ids: FileIdTable,
     /// The summaries, by normalized path.
     summaries: HashMap<String, FileSummary>,
     /// The paths **by sequence number**, which is insertion order: a query over all of them is deterministic rather

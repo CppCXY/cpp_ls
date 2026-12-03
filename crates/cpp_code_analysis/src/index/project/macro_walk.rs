@@ -470,40 +470,76 @@ impl ProjectIndex {
             .map(|entry| entry.parameters)
     }
 
-    /// **The id a view fact's file was given, without minting one** — the read-only half of
-    /// [`ProjectIndex::view_paths`], paired with the summary sequence so one lookup answers for both kinds of file.
-    fn view_file_id(&self, path: &Path) -> Option<u32> {
-        let key = normalize(path);
-        if let Some(id) = self.sequence.get(&key) {
-            return Some(*id);
-        }
-        self.view_paths.lock().ok()?.get(path)
+    /// **Record the session VFS's id for a path** — the one registration edge between the two tables.
+    ///
+    /// The index never mints a `FileId`: [`crate::Vfs::load`] does, and this is how the owner of that VFS tells the
+    /// index which id a path got. Every runtime reference the index hands out (`FactRef`, `ProjectDefinition`,
+    /// `ProjectMember`, `OfferedName`, `VisibleDeclaration`) names the VFS id for a registered file, so a consumer can
+    /// ask the VFS about it or compare it with one the VFS handed out.
+    ///
+    /// Called by the session for every file it loads before indexing it — see `Session::index_one`. Registering the
+    /// same pair again is a no-op. A **conflicting** registration (one id for two paths, one path for two ids) is
+    /// refused and leaves both maps unchanged; so is an id in the fallback half, which is the index's own namespace
+    /// (see [`FALLBACK_FILE_ID_BIT`]). The rule is deliberately first-wins: facts already filed under the first
+    /// answer name it, and silently re-pointing them would make a definition jump land in a file whose facts belong
+    /// to another.
+    pub fn register_file_id(&mut self, path: &Path, id: crate::FileId) {
+        self.file_ids.register(path, id);
     }
 
-    /// **The runtime file id the index assigned this path.** The numbering is the index's insertion sequence; a
-    /// session that owns a VFS will pass its own [`crate::FileId`] here once the two tables are unified.
+    /// **The runtime file id a path is named by.** A registered VFS id wins; a path with none — a hand-built index,
+    /// a test, a caller with no VFS — gets its insertion sequence encoded in the index's own high-bit namespace.
+    ///
+    /// ```text
+    /// VFS registered     the id `register_file_id` was given
+    /// no registration    FileId(0x8000_0000 | sequence)
+    /// ```
+    ///
+    /// The high bit is what keeps a fallback sequence from being mistaken for a VFS id (or a view id, which is
+    /// allocated downward from the top of the range): [`ProjectIndex::path_of`] can therefore decide which table an
+    /// id came from by looking at the number. The sequence is the same number the name index's postings carry, which
+    /// is why the fallback keeps it rather than minting a second numbering.
     pub fn file_id_of(&self, path: &Path) -> Option<crate::FileId> {
-        self.sequence
-            .get(&normalize(path))
-            .copied()
-            .map(crate::FileId::new)
+        if let Some(id) = self.file_ids.id_of(path) {
+            return Some(id);
+        }
+        let sequence = self.sequence.get(&normalize(path)).copied()?;
+        fallback_file_id(sequence)
     }
 
-    /// **The path the index assigned this file id**, in the spelling every other query keys on.
+    /// **The path a runtime file id names**, in the spelling every other query keys on.
     ///
     /// The inverse of [`ProjectIndex::file_id_of`], and the only way a consumer of a [`ProjectDefinition`] can name the
     /// file it points into: an answer stores a [`crate::FileId`], never a `PathBuf`.
+    ///
+    /// The three tables are asked in the order the id's namespace says they must be:
+    ///
+    /// 1. **the session VFS's table** — the id a registered file was read under;
+    /// 2. **the view table** — a file a query synthesized facts for but the index never read;
+    /// 3. **the fallback sequence table** — the high-bit encoding [`ProjectIndex::file_id_of`] mints.
     ///
     /// The **filed spelling** comes from the summary, not from the normalized key the maps search by — a client was
     /// given the path the project listed, and the two differ by case and separator on Windows. A file that has been
     /// forgotten keeps only the normalized key, and its facts no longer resolve anyway.
     pub fn path_of(&self, file: crate::FileId) -> Option<&Path> {
+        // **The VFS's own namespace.** Asked first, because a registered id is the truth even when the file was
+        // loaded before it was indexed (or after it was forgotten).
+        if let Some(key) = self.file_ids.key_of(file) {
+            return Some(match self.summaries.get(key) {
+                Some(summary) => summary.path.as_path(),
+                None => Path::new(key),
+            });
+        }
+        // **A file a query synthesized facts for but the index has not read** — see
+        // [`ProjectIndex::intern_a_view_fact`]. Its id is in the view table, not the summary one.
         let number = file.index() as u32;
-        let Some(key) = self.order.get(&number) else {
-            // **A file a query synthesized facts for but the index has not read** — see
-            // [`ProjectIndex::intern_a_view_fact`]. Its id is in the view table, not the summary one.
-            return self.view_paths.lock().ok()?.by_id.get(&number).copied();
-        };
+        if let Ok(viewed) = self.view_paths.lock()
+            && let Some(path) = viewed.by_id.get(&number).copied()
+        {
+            return Some(path);
+        }
+        // **The index's own fallback numbering**, decoded through the high bit it was minted with.
+        let key = self.order.get(&fallback_sequence(file)?)?;
         match self.summaries.get(key) {
             Some(summary) => Some(summary.path.as_path()),
             None => Some(Path::new(key.as_str())),
@@ -686,8 +722,9 @@ impl ProjectIndex {
         })
     }
 
-    /// **Resolve a `FactRef` to the immutable declaration.** The path is recovered from the index's sequence,
-    /// never from the fact itself.
+    /// **Resolve a `FactRef` to the immutable declaration.** The path is recovered through
+    /// [`ProjectIndex::path_of`], never from the fact itself — so a reference minted with a VFS id and one minted with
+    /// a fallback sequence id resolve through the same edge.
     pub fn fact(&self, reference: FactRef) -> Option<&DeclFact> {
         // **A synthesized fact belongs to the index, not to a file's reading** — see
         // [`ProjectIndex::intern_synthetic_fact`]. Its arena holds leaked entries so that the borrow this method
@@ -701,8 +738,7 @@ impl ProjectIndex {
                 .get(reference.fact.index())
                 .map(|entry| entry.fact);
         }
-        let path = self.order.get(&(reference.file.index() as u32))?;
-        let key = normalize(Path::new(path));
+        let key = normalize(self.path_of(reference.file)?);
         if reference.reading == 0 {
             return self
                 .summaries
@@ -767,10 +803,13 @@ impl ProjectIndex {
     /// **Intern a fact a query synthesized from a view the index has not read** — the buffer between a client's edit
     /// and the pump's read, or a view a test built without indexing.
     ///
-    /// Such a file has no summary, so it has no ordinary [`crate::FileId`]; the index mints one in the view table
-    /// ([`ProjectIndex::view_paths`]) and keeps the path with it, so the row still answers "which file" and "which
-    /// declaration". The fact and its parameter list are stored in the synthetic arena — a view has no `ParamsStore`
-    /// to intern the list into. A file the index *has* read goes through
+    /// Such a file has no summary, so [`ProjectIndex::fact_ref_matching`] cannot mint a reference for it. A file the
+    /// session has loaded into its VFS **does** have an id, though, and this uses it — a reference minted while the
+    /// pump has not caught up must name the same file the next reading will. Only a path with no VFS registration at
+    /// all (a test fixture, a caller with no VFS) gets an id from the view table
+    /// ([`ProjectIndex::view_paths`]), which keeps the path beside it so the row still answers "which file" and
+    /// "which declaration". The fact and its parameter list are stored in the synthetic arena — a view has no
+    /// `ParamsStore` to intern the list into. A file the index *has* read goes through
     /// [`ProjectIndex::fact_ref_matching`] instead — this is the fallback that keeps a buffer's members from
     /// disappearing before its summary exists.
     pub fn intern_a_view_fact(
@@ -779,12 +818,15 @@ impl ProjectIndex {
         fact: DeclFact,
         parameters: Box<[ParameterFact]>,
     ) -> FactRef {
-        let file = {
-            let mut paths = self
-                .view_paths
-                .lock()
-                .expect("the view fact table is not poisoned");
-            crate::FileId::new(paths.id_of(path))
+        let file = match self.file_id_of(path) {
+            Some(file) => file,
+            None => {
+                let mut paths = self
+                    .view_paths
+                    .lock()
+                    .expect("the view fact table is not poisoned");
+                crate::FileId::new(paths.id_of(path))
+            }
         };
         self.intern_synthetic_fact(file, fact, parameters)
     }
@@ -973,10 +1015,24 @@ impl ProjectIndex {
         {
             return summary.parameter_facts(fact);
         }
-        if let Some(id) = self.view_file_id(file)
+        // **Either id the file may have been interned under** — the VFS's (or the fallback encoding of the summary
+        // sequence), and a view id a query minted before the file was registered. A buffer's chain can hold both:
+        // the completion between an edit and the pump's read interns into the view table, and the re-read registers
+        // the VFS id for the same path. Both name the same file, so both are asked.
+        let mut ids: Vec<crate::FileId> = Vec::new();
+        if let Some(id) = self.file_id_of(file) {
+            ids.push(id);
+        }
+        if let Ok(viewed) = self.view_paths.lock()
+            && let Some(id) = viewed.get(file).map(crate::FileId::new)
+            && !ids.contains(&id)
+        {
+            ids.push(id);
+        }
+        if !ids.is_empty()
             && let Ok(arena) = self.synthetic_facts.lock()
             && let Some(entry) = arena.iter().find(|entry| {
-                entry.file.index() as u32 == id && entry.fact.name_range.start_offset == offset
+                ids.contains(&entry.file) && entry.fact.name_range.start_offset == offset
             })
         {
             return entry.parameters;
@@ -1962,6 +2018,8 @@ impl ProjectIndex {
             })
             .unwrap_or_default();
         // **The paths, twice**: `order` for iteration, `sequence` for identity. Both hold the file's own spelling.
+        // And the session's path↔id table, which holds one normalized key on each side of the pair — see
+        // [`ProjectIndex::register_file_id`].
         let path_bytes: usize = self
             .order
             .values()
@@ -1971,6 +2029,18 @@ impl ProjectIndex {
                 .sequence
                 .keys()
                 .map(|path| path.len() + size_of::<String>())
+                .sum::<usize>()
+            + self
+                .file_ids
+                .by_path
+                .keys()
+                .map(|path| path.len() + size_of::<String>() + size_of::<crate::FileId>())
+                .sum::<usize>()
+            + self
+                .file_ids
+                .by_id
+                .values()
+                .map(|path| path.len() + size_of::<String>() + size_of::<crate::FileId>())
                 .sum::<usize>();
 
         TableCost {
@@ -2933,12 +3003,18 @@ impl ProjectIndex {
                 ),
             };
 
+            // **The file's runtime id, from the one table that issues them** — the VFS id when the session has one,
+            // the fallback sequence encoding otherwise. Never the raw sequence number: a `FactRef` is resolved by
+            // [`ProjectIndex::path_of`], which expects the namespace this mints.
+            let Some(visible_file) = self.file_id_of(&summary.path) else {
+                continue;
+            };
             for (at, fact) in candidates.filter(|(_, fact)| contributes(fact)) {
                 found.push(VisibleDeclaration {
                     file: summary.path.clone(),
                     fact,
                     reference: FactRef {
-                        file: crate::FileId::new(file),
+                        file: visible_file,
                         reading,
                         fact: DeclFactId::from_index(at),
                     },
