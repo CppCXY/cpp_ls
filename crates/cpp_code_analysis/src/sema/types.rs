@@ -2031,6 +2031,57 @@ pub fn type_of_declaration_named(
     wrapped
 }
 
+/// **The structured type a type-id writes** — `T`, `char`, `int*`, `const std::string&`, `int[4]`, `int(int)`.
+///
+/// A type-id is where the grammar puts a type that is not a declaration's own: a template argument
+/// (`is_same<T, char>`), a cast's target, a `new` expression's allocation. Its shape is one
+/// [`cpp_parser::CppDeclSpecifierSeq`] child plus the operators written around it, and the operators sit one level
+/// down in two places depending on whether the type wrote a name:
+///
+/// ```text
+/// int*                  TypeId > [DeclSpecifierSeq "int", Declarator "*"]      the operators are in a declarator
+/// int[4]                TypeId > [DeclSpecifierSeq "int", ArrayType "[4]"]    … or directly, with no name
+/// int(int)              TypeId > [DeclSpecifierSeq "int", FunctionType "(int)"]
+/// ```
+///
+/// So this reads the specifiers once and then applies each wrapping child, **without parsing a spelling** — the
+/// declaration path ([`type_of_declaration`]) needs a name to anchor a declarator, and a type-id has none.
+///
+/// `None` for a type-id with no specifier sequence (an unparsable one) or one whose base type is the empty
+/// spelling, which is this layer's way of saying "a type nobody can name" — see [`type_of_declaration_named`].
+pub fn type_of_a_type_id(type_id: &CppSyntaxNode) -> Option<Type> {
+    let specifiers = type_id
+        .children()
+        .find(|child| cpp_parser::CppDeclSpecifierSeq::can_cast(child.kind().into()))?;
+    let mut wrapped = read_specifiers(&specifiers);
+    if wrapped.to_string().is_empty() {
+        return None;
+    }
+    for child in type_id.children() {
+        if CppDeclarator::can_cast(child.kind().into()) {
+            // A declarator carries every operator written around a name — `*`, `&`, `&&`, `[4]`, `(int)` — and the
+            // declaration reader already walks it outside in. A type-id has no name, so its own range is the anchor.
+            wrapped = type_of_declaration(
+                &specifiers,
+                Some(&child),
+                source_range(child.text_range()),
+                false,
+            );
+        } else if CppArrayType::can_cast(child.kind().into()) {
+            wrapped = Type::Array {
+                of: Arc::new(wrapped),
+                extent: array_extent(&child),
+            };
+        } else if CppParamList::can_cast(child.kind().into()) {
+            wrapped = Type::Function {
+                returns: Arc::new(wrapped),
+                parameters: read_parameters(&child),
+            };
+        }
+    }
+    Some(wrapped)
+}
+
 /// **The range of the identifier a declarator declares** — its first `NameExpr`, which is the name.
 ///
 /// First and not last, and the order is the opposite of the one `parameters_of` uses for a good reason: a

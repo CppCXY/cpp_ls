@@ -1369,25 +1369,17 @@ impl CppRequiresClause {
         syntax::node::traits::subtree_text_spaced(self.syntax())
     }
 
-    /// **The condition the clause states**, without the `requires` keyword — `None` for a requires-expression
-    /// (`requires { … }`), which states no condition this layer can decide. Token-based, so a comment or a newline
-    /// between the keyword and the condition does not change the answer.
-    pub fn get_condition_text(&self) -> Option<String> {
-        let mut tokens = self
-            .syntax()
-            .descendants_with_tokens()
-            .filter_map(|element| element.into_token())
-            .filter(|token| !syntax::node::traits::is_trivia(token.kind().into()))
-            .map(|token| token.text().to_string());
-        let keyword = tokens.next()?;
-        if keyword != "requires" {
-            return None;
-        }
-        let rest: Vec<String> = tokens.collect();
-        if rest.first().is_some_and(|token| token == "{") {
-            return None;
-        }
-        (!rest.is_empty()).then(|| rest.join(" "))
+    /// **The condition the clause states**, as the typed expression the grammar built — `None` when the clause holds
+    /// no expression this layer can name.
+    ///
+    /// The condition is a *logical-or-expression* ([temp.pre]), and the expression grammar reads it into its own nodes
+    /// (`BinaryExpr` for `C<T> && C2<T>`, `NameExpr` for `C<T>`, `UnaryExpr` for `!C<T>`). This accessor is the one a
+    /// reader uses: it hands over that node rather than a string, so no caller has to re-parse the clause's spelling.
+    /// A `requires`-expression (`requires { … }`) is itself an expression node — see [`CppRequiresExpr`] — and is
+    /// returned as such; the layer that decides constraints refuses it because it asks whether statements compile
+    /// rather than stating a condition.
+    pub fn get_condition(&self) -> Option<CppExpr> {
+        self.syntax().children().find_map(CppExpr::cast)
     }
 }
 

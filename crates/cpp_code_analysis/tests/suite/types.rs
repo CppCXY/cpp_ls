@@ -2755,119 +2755,312 @@ std::string f() {
 }
 
 /// **The condition evaluator**, decision by decision — the module the `enable_if` overloads rest on.
+///
+/// Every condition here is the **typed CST node** the production entry points answer: an `enable_if` declaration's
+/// first template argument, or a `requires`-clause's condition expression. The bindings are the structured types a
+/// call deduces, so no assertion hands the evaluator a condition spelling.
 #[test]
 fn the_constraint_evaluator_decides_the_fundamental_traits() {
-    use cpp_code_analysis::sema::constraint::{satisfies, the_condition_of_node};
+    use cpp_code_analysis::index::types::ComputedType;
+    use cpp_code_analysis::sema::constraint::{
+        a_requires_clause_node, satisfies, the_condition_of_node,
+    };
+    use cpp_code_analysis::sema::types::{Qualifiers, Type};
+    use cpp_parser::{CppAstNode, CppParser, CppRequiresClause, CppSyntaxNode, ParserConfig};
+    use smol_str::SmolStr;
+    use std::sync::Arc;
 
-    let bind = |spelling: &str| vec![("T".to_string(), spelling.to_string())];
-    let condition = |written: &str| {
-        let tree = cpp_parser::CppParser::parse(written, cpp_parser::ParserConfig::default());
-        the_condition_of_node(&tree.get_red_root())
+    /// The condition of an `enable_if` return type, through the production entry point.
+    fn an_enable_ifs_condition(declaration: &str) -> CppSyntaxNode {
+        let tree = CppParser::parse(declaration, ParserConfig::default());
+        the_condition_of_node(&tree.get_red_root()).expect("the declaration carries a condition")
+    }
+
+    /// The condition a `requires` clause states, through the production entry point.
+    fn a_requires_conditions(declaration: &str) -> CppSyntaxNode {
+        let tree = CppParser::parse(declaration, ParserConfig::default());
+        let clause = tree
+            .get_red_root()
+            .descendants()
+            .find_map(CppRequiresClause::cast)
+            .expect("the declaration carries a requires clause");
+        a_requires_clause_node(&clause).expect("the clause carries a condition")
+    }
+
+    /// A condition written in a `requires` clause of `template <typename T> void f(T value);`.
+    fn with_requires(condition: &str) -> CppSyntaxNode {
+        a_requires_conditions(&format!(
+            "template <typename T> requires {condition} void f(T value);\n"
+        ))
+    }
+
+    /// The deducer's binding: `T` stands for one structured type.
+    fn bind(written: Type) -> Vec<(SmolStr, ComputedType)> {
+        vec![(SmolStr::new("T"), ComputedType::from(&written))]
+    }
+
+    let a_reference = |of: Type| Type::Reference {
+        to: Arc::new(of),
+        rvalue: false,
+    };
+    let an_rvalue_reference = |of: Type| Type::Reference {
+        to: Arc::new(of),
+        rvalue: true,
+    };
+    let a_const = |of: Type| Type::Qualified {
+        of: Arc::new(of),
+        qualifiers: Qualifiers::CONST,
+    };
+    let a_volatile = |of: Type| Type::Qualified {
+        of: Arc::new(of),
+        qualifiers: Qualifiers::VOLATILE,
+    };
+    let a_pointer = |of: Type| Type::Pointer { to: Arc::new(of) };
+    let an_array = |of: Type, extent: Option<usize>| Type::Array {
+        of: Arc::new(of),
+        extent,
+    };
+    let a_function = |returns: Type, parameters: Vec<Type>| Type::Function {
+        returns: Arc::new(returns),
+        parameters,
     };
 
     // The two declarations of `describe`, verbatim.
-    let integral = condition(
+    let integral = an_enable_ifs_condition(
         "typename std::enable_if<std::is_integral<T>::value, std::string>::type describe(T value)",
-    )
-    .expect("the declaration carries a condition");
-    assert_eq!(integral, "std::is_integral<T>::value");
-    assert_eq!(satisfies(&integral, &bind("int")), Some(true));
-    assert_eq!(satisfies(&integral, &bind("double")), Some(false));
+    );
     assert_eq!(
-        satisfies(&integral, &bind("std::string")),
+        integral.text().to_string().trim(),
+        "std::is_integral<T>::value",
+        "the entry point answers the condition node, not the declaration"
+    );
+    assert_eq!(
+        satisfies(&integral, &bind(Type::builtin("int"))),
+        Some(true)
+    );
+    assert_eq!(
+        satisfies(&integral, &bind(Type::builtin("double"))),
+        Some(false)
+    );
+    assert_eq!(
+        satisfies(&integral, &bind(Type::named("std::string"))),
         Some(false),
         "a class is not integral"
     );
 
-    let floating = condition(
+    let floating = an_enable_ifs_condition(
         "typename std::enable_if<std::is_floating_point<T>::value, int>::type describe(T value)",
-    )
-    .expect("the declaration carries a condition");
-    assert_eq!(satisfies(&floating, &bind("double")), Some(true));
-    assert_eq!(satisfies(&floating, &bind("int")), Some(false));
+    );
+    assert_eq!(
+        satisfies(&floating, &bind(Type::builtin("double"))),
+        Some(true)
+    );
+    assert_eq!(
+        satisfies(&floating, &bind(Type::builtin("int"))),
+        Some(false)
+    );
 
-    // The three spellings of one answer.
-    for spelling in [
-        "std::is_integral<T>::value",
-        "std::is_integral<T>{}",
-        "std::is_integral_v<T>",
-        "std::is_integral<T>()",
+    // The three spellings of one answer — each read as the node its own syntax made: `::value` is a name with a
+    // template-id, `{}` a braced construction, `_v` a name, and `()` a call with no arguments.
+    for (spelling, condition) in [
+        (
+            "::value",
+            an_enable_ifs_condition(
+                "typename std::enable_if<std::is_integral<T>::value, int>::type describe(T)",
+            ),
+        ),
+        (
+            "{}",
+            an_enable_ifs_condition(
+                "typename std::enable_if<std::is_integral<T>{}, int>::type describe(T)",
+            ),
+        ),
+        ("_v", with_requires("std::is_integral_v<T>")),
+        ("()", with_requires("std::is_integral<T>()")),
     ] {
         assert_eq!(
-            satisfies(spelling, &bind("long")),
+            satisfies(&condition, &bind(Type::builtin("long"))),
             Some(true),
             "{spelling} says a `long` is integral"
         );
     }
 
-    // The operators, and a trait this layer does not know.
-    assert_eq!(
-        satisfies("!std::is_integral<T>::value", &bind("double")),
-        Some(true)
-    );
+    // **The operators**, each its own node: `!` is a `UnaryExpr`, `&&`/`||` are `BinaryExpr`s, and `is_same` is the
+    // two-argument trait.
     assert_eq!(
         satisfies(
-            "std::is_integral<T>::value && !std::is_same<T, char>::value",
-            &bind("int")
+            &with_requires("!std::is_integral<T>::value"),
+            &bind(Type::builtin("double"))
         ),
         Some(true)
     );
     assert_eq!(
         satisfies(
-            "std::is_integral<T>::value || std::is_floating_point<T>::value",
-            &bind("float")
+            &with_requires("std::is_integral<T>::value && !std::is_same<T, char>::value"),
+            &bind(Type::builtin("int"))
         ),
         Some(true)
     );
     assert_eq!(
-        satisfies("std::is_user_defined<T>::value", &bind("int")),
+        satisfies(
+            &with_requires("std::is_integral<T>::value || std::is_floating_point<T>::value"),
+            &bind(Type::builtin("float"))
+        ),
+        Some(true)
+    );
+    assert_eq!(
+        satisfies(
+            &with_requires("std::is_same<T, char>"),
+            &bind(Type::builtin("char"))
+        ),
+        Some(true)
+    );
+    assert_eq!(
+        satisfies(
+            &with_requires("std::is_same_v<T, char>"),
+            &bind(Type::builtin("int"))
+        ),
+        Some(false)
+    );
+    // **A nested template-id is compared too.** The old text version refused any argument that contained `<`,
+    // because substituting into a nested template-id was a text rewrite it could not do safely; here both arguments
+    // are the structured types their nodes wrote, and the comparison is the type layer's canonical spelling of each.
+    assert_eq!(
+        satisfies(
+            &with_requires("std::is_same<std::vector<T>, std::vector<int>>"),
+            &bind(Type::builtin("int"))
+        ),
+        Some(true),
+        "the same class template with the same argument"
+    );
+    assert_eq!(
+        satisfies(
+            &with_requires("std::is_same<T, int&>"),
+            &bind(a_reference(Type::builtin("int")))
+        ),
+        Some(true)
+    );
+
+    assert_eq!(
+        satisfies(
+            &with_requires("std::is_user_defined<T>::value"),
+            &bind(Type::builtin("int"))
+        ),
         None,
         "a trait this layer does not know is *cannot tell*, never `false`"
     );
     assert_eq!(
-        satisfies("std::is_integral<U>::value", &bind("int")),
+        satisfies(
+            &with_requires("std::is_integral<U>::value"),
+            &bind(Type::builtin("int"))
+        ),
         None,
         "an unbound parameter is cannot-tell as well"
     );
-    // **The decorators**, which answer from the spelling alone — and for *any* type, so `std::string&` is a reference
-    // whichever class `string` is.
+    // **The decorators**, which answer from the type's shape alone — and for *any* type, so `std::string&` is a
+    // reference whichever class `string` is.
     for (condition, spelling, expected) in [
-        ("std::is_reference_v<T>", "int&", true),
-        ("std::is_reference_v<T>", "int&&", true),
-        ("std::is_reference_v<T>", "int", false),
-        ("std::is_reference_v<T>", "std::string&", true),
-        ("std::is_const_v<T>", "const int", true),
-        ("std::is_const_v<T>", "int", false),
-        ("std::is_const_v<T>", "const int*", false),
-        ("std::is_volatile_v<T>", "volatile int", true),
-        ("std::is_volatile_v<T>", "int", false),
-        ("std::is_array_v<T>", "int[4]", true),
-        ("std::is_array_v<T>", "int[]", true),
-        ("std::is_array_v<T>", "int", false),
-        ("std::is_function_v<T>", "int(int)", true),
-        ("std::is_function_v<T>", "int", false),
-        ("std::is_pointer_v<T>", "int*", true),
-        ("std::is_pointer_v<T>", "int", false),
+        (
+            "std::is_reference_v<T>",
+            a_reference(Type::builtin("int")),
+            true,
+        ),
+        (
+            "std::is_reference_v<T>",
+            an_rvalue_reference(Type::builtin("int")),
+            true,
+        ),
+        ("std::is_reference_v<T>", Type::builtin("int"), false),
+        (
+            "std::is_reference_v<T>",
+            a_reference(Type::named("std::string")),
+            true,
+        ),
+        ("std::is_const_v<T>", a_const(Type::builtin("int")), true),
+        ("std::is_const_v<T>", Type::builtin("int"), false),
+        (
+            "std::is_const_v<T>",
+            a_pointer(a_const(Type::builtin("int"))),
+            false,
+        ),
+        (
+            "std::is_volatile_v<T>",
+            a_volatile(Type::builtin("int")),
+            true,
+        ),
+        ("std::is_volatile_v<T>", Type::builtin("int"), false),
+        (
+            "std::is_array_v<T>",
+            an_array(Type::builtin("int"), Some(4)),
+            true,
+        ),
+        (
+            "std::is_array_v<T>",
+            an_array(Type::builtin("int"), None),
+            true,
+        ),
+        ("std::is_array_v<T>", Type::builtin("int"), false),
+        (
+            "std::is_function_v<T>",
+            a_function(Type::builtin("int"), vec![Type::builtin("int")]),
+            true,
+        ),
+        ("std::is_function_v<T>", Type::builtin("int"), false),
+        (
+            "std::is_pointer_v<T>",
+            a_pointer(Type::builtin("int")),
+            true,
+        ),
+        ("std::is_pointer_v<T>", Type::builtin("int"), false),
     ] {
         assert_eq!(
-            satisfies(condition, &bind(spelling)),
+            satisfies(&with_requires(condition), &bind(spelling)),
             Some(expected),
-            "{condition} of {spelling}"
+            "{condition} of the structured type"
         );
     }
     // **A class name is not a scalar this layer can place**, so a scalar trait of one is *cannot tell* — and an unbound
     // parameter stays unanswerable for the decorators too.
     assert_eq!(
-        satisfies("std::is_integral_v<T>", &bind("std::string")),
+        satisfies(
+            &with_requires("std::is_integral_v<T>"),
+            &bind(Type::named("std::string"))
+        ),
         Some(false)
     );
-    assert_eq!(satisfies("std::is_const_v<T>", &bind("U")), None);
-    assert_eq!(satisfies("std::is_class_v<T>", &bind("std::string")), None);
-
     assert_eq!(
-        condition("void plain(int value)"),
+        satisfies(
+            &with_requires("std::is_const_v<T>"),
+            &bind(Type::named("U"))
+        ),
+        None
+    );
+    assert_eq!(
+        satisfies(
+            &with_requires("std::is_class_v<T>"),
+            &bind(Type::named("std::string"))
+        ),
         None,
+        "`is_class` is a symbol-table question"
+    );
+
+    let plain = CppParser::parse("void plain(int value);\n", ParserConfig::default());
+    assert!(
+        the_condition_of_node(&plain.get_red_root()).is_none(),
         "an ordinary function carries no condition"
+    );
+    let requires_expression = CppParser::parse(
+        "template <typename T> requires requires(T t) { t.f(); } void f(T value);\n",
+        ParserConfig::default(),
+    );
+    let clause = requires_expression
+        .get_red_root()
+        .descendants()
+        .find_map(CppRequiresClause::cast)
+        .expect("the declaration carries a requires clause");
+    assert!(
+        a_requires_clause_node(&clause).is_none(),
+        "a requires-expression states no condition this layer decides"
     );
 }
 

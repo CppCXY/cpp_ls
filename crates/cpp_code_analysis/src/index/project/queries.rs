@@ -9,9 +9,16 @@ use super::*;
 use crate::Binding;
 use crate::FileView;
 use crate::ScopeTree;
+use crate::index::types::ComputedType;
 use crate::sema;
+use cpp_parser::CppAstNode;
+use cpp_parser::CppExpr;
+use cpp_parser::CppNameExpr;
+use cpp_parser::CppSyntaxKind;
 use cpp_parser::CppSyntaxNode;
+use cpp_parser::CppTemplateParamList;
 use cpp_parser::token_at;
+use smol_str::SmolStr;
 
 /// **Is this answer of one kind?** — a [`ProjectDefinition`] carries a reference, so the question is asked of the
 /// index that owns the declaration.
@@ -578,62 +585,48 @@ pub fn definitions_across_files(
     Known::Unknown(UnknownReason::UnparsableName)
 }
 ///
-/// A concept's body is written in terms of its parameter, so expanding `integral<double>` means substituting `double` for
+/// A concept's body is written in terms of its parameter, so expanding `integral<double>` means binding `double` to
 /// that name. Read from the concept's own declaration rather than guessed from the use site.
-pub(crate) fn the_concept_parameters(root: &CppSyntaxNode, name: &str) -> Option<String> {
-    for declaration in root.descendants() {
+///
+/// The `template <…>` is a **sibling** of the `ConceptDecl`, not part of it: measured, the tree is
+/// `Declaration > [TemplateDecl, ConceptDecl]`, so the parameter list is read from the enclosing declaration. Both are
+/// typed nodes; no declaration text is split.
+pub(crate) fn the_concept_parameters(root: &CppSyntaxNode, name: &str) -> Option<SmolStr> {
+    let declaration = the_concept_declaration(root, name)?;
+    let with_the_parameters = declaration.parent()?;
+    template_parameters_in(&with_the_parameters)
+        .into_iter()
+        .next()
+}
+
+/// **The `ConceptDecl` node a name defines**, found in the tree the caller holds.
+fn the_concept_declaration(root: &CppSyntaxNode, name: &str) -> Option<CppSyntaxNode> {
+    root.descendants().find(|declaration| {
         if CppSyntaxKind::from(declaration.kind()) != CppSyntaxKind::ConceptDecl {
-            continue;
+            return false;
         }
-        let text = declaration.text().to_string();
-        let Some(at) = text.find('=') else {
-            continue;
-        };
-        let declared = text[..at].split_whitespace().last().unwrap_or_default();
-        if declared != name {
-            continue;
-        }
-        // **The `template <…>` is a *sibling* of the `ConceptDecl`**, not part of it: measured, the tree is
-        // `Declaration > [TemplateDecl, ConceptDecl]` and the concept node's own text is `concept integral = …`. So the
-        // parameter list is read from the enclosing declaration.
-        let with_the_parameters = declaration
-            .parent()
-            .map(|parent| parent.text().to_string())
-            .unwrap_or(text);
-        return template_parameters_in(&with_the_parameters)
-            .into_iter()
-            .next();
-    }
-    None
+        // `concept integral = …` — the concept's own name is the declaration's first child name.
+        declaration
+            .children()
+            .find_map(CppNameExpr::cast)
+            .is_some_and(|declared| declared.get_qualified_name() == name)
+    })
 }
 
 /// **A concept's right-hand side**, found by name: `template <typename T> concept integral = std::is_integral_v<T>;`
-/// answers `std::is_integral_v<T>`.
+/// answers the `std::is_integral_v<T>` node.
 ///
 /// Searched in the tree the caller holds — the file being edited and, when a `.cpp` is asking, the header its class is
-/// declared in, which is the same walk the condition itself takes. Only the *definition* is read: a concept that composes
-/// other concepts (`concept signed_integral = integral<T> && is_signed_v<T>`) answers a name this layer cannot expand, so
-/// the verdict is `None` and the candidate stays.
-pub(crate) fn the_concept_definition(root: &CppSyntaxNode, name: &str) -> Option<String> {
-    for declaration in root.descendants() {
-        if CppSyntaxKind::from(declaration.kind()) != CppSyntaxKind::ConceptDecl {
-            continue;
-        }
-        let text = declaration.text().to_string();
-        let Some(at) = text.find('=') else {
-            continue;
-        };
-        // `concept integral = …` — the name is the word before the `=`.
-        let declared = text[..at].split_whitespace().last().unwrap_or_default();
-        if declared != name {
-            continue;
-        }
-        let body = text[at + 1..].trim().trim_end_matches(';').trim();
-        if !body.is_empty() {
-            return Some(body.to_string());
-        }
-    }
-    None
+/// declared in, which is the same walk the condition itself takes. The body is the declaration's own expression node,
+/// so a concept that composes other concepts (`concept signed_integral = integral<T> && is_signed_v<T>`) is read as
+/// the `BinaryExpr` it is; evaluating it is the constraint layer's job.
+pub(crate) fn the_concept_definition(root: &CppSyntaxNode, name: &str) -> Option<CppSyntaxNode> {
+    let declaration = the_concept_declaration(root, name)?;
+    // The declaration's children are its **name** and then its body — `concept integral = …` is
+    // `ConceptDecl > [NameExpr "integral", <body>]`.
+    let mut expressions = declaration.children().filter_map(CppExpr::cast);
+    let _name = expressions.next()?;
+    expressions.next().map(|body| body.syntax().clone())
 }
 
 /// **The overload a call actually names**, when the condition in its signature can decide it.
@@ -683,11 +676,11 @@ pub(crate) fn the_overload_a_call_names(
         Some(list) => list.children().collect(),
         None => call.children().skip(1).collect(),
     };
-    let argument_types: Vec<Option<String>> = arguments
+    let argument_types: Vec<Option<ComputedType>> = arguments
         .iter()
         .map(|argument| {
             match type_of_expression(index, declaring, scopes, root, path, argument, 0) {
-                Known::Yes((found, _)) => Some(found.to_string()),
+                Known::Yes((found, _)) => Some(ComputedType::from(&found)),
                 _ => None,
             }
         })
@@ -711,33 +704,30 @@ pub(crate) fn the_overload_a_call_names(
             .ancestors()
             .find(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::Declaration)
             .unwrap_or_else(|| the_candidate.clone());
-        let declaration = declaration_node.text().to_string();
         // **A `requires` clause is read from its own node**, because the clause and the declaration that follows it are
         // separated by nothing but a newline: a text scan cannot tell `requires is_integral_v<T>` from
-        // `requires is_integral_v<T> std::string describe(T)`. `enable_if` is a name inside the type, so it is found in
-        // the text and needs no node.
+        // `requires is_integral_v<T> std::string describe(T)`. `enable_if` is a name inside the type, and its first
+        // template argument is the condition. Both answers are **typed CST nodes** — nothing here is a spelling.
         let requires_clause = declaration_node
             .descendants()
-            .find_map(<cpp_parser::CppRequiresClause as cpp_parser::CppAstNode>::cast)
+            .find_map(<cpp_parser::CppRequiresClause as CppAstNode>::cast)
             .and_then(|clause| sema::constraint::a_requires_clause_node(&clause));
-        let condition_owned = requires_clause
-            .as_deref()
-            .map(str::to_string)
-            .or_else(|| sema::constraint::the_condition_of_node(&declaration_node));
+        let condition =
+            requires_clause.or_else(|| sema::constraint::the_condition_of_node(&declaration_node));
         // **A constraint written as a *concept*'s name** — `template <integral T>` — holds no expression to evaluate, so
         // the concept's own definition is found and its right-hand side evaluated with the same bindings. Measured: a
         // pair of overloads gated by `integral`/`floating` stayed an unresolved set and the call answered the first.
-        let condition_owned = condition_owned.or_else(|| {
-            let name = sema::constraint::a_concept_name(&declaration)?;
+        let condition = condition.or_else(|| {
+            let name = sema::constraint::a_concept_name(&declaration_node)?;
             the_concept_definition(root, &name)
         });
-        let Some(condition) = condition_owned.as_deref() else {
+        let Some(condition) = condition.as_ref() else {
             // An ordinary function, or a template enabled unconditionally.
             survivors.push(candidate.clone());
             continue;
         };
-        let parameters = template_parameters_in(&declaration);
-        let bound: Vec<(String, String)> = parameters
+        let parameters = template_parameters_in(&declaration_node);
+        let bound: Vec<(SmolStr, ComputedType)> = parameters
             .into_iter()
             .zip(argument_types.iter())
             .filter_map(|(parameter, found)| Some((parameter, found.clone()?)))
@@ -746,9 +736,9 @@ pub(crate) fn the_overload_a_call_names(
         // `integral<T> && is_signed_v<T>`, and `integral<T>` is another concept. Without this, a composed concept answered
         // "cannot tell" and both candidates stayed — measured, `describe(1.5)` resolved to the `signed_integral` overload.
         let verdict = sema::constraint::satisfies_with(condition, &bound, &mut |name| {
-            the_concept_definition(root, name).and_then(|body| {
-                the_concept_parameters(root, name).map(|parameter| (parameter, body))
-            })
+            let body = the_concept_definition(root, name)?;
+            let parameter = the_concept_parameters(root, name)?;
+            Some((parameter, body))
         });
         match verdict {
             Some(false) => {}
@@ -760,42 +750,24 @@ pub(crate) fn the_overload_a_call_names(
 }
 
 /// The names a declaration's `template <…>` introduces, in order — `template <typename T, class U>` answers `["T", "U"]`.
-pub(crate) fn template_parameters_in(declaration: &str) -> Vec<String> {
-    let Some(at) = declaration.find("template") else {
+///
+/// Read from the `TemplateParameterList` node and each parameter's own name accessor, not from the declaration's text:
+/// a parameter names itself in one of several ways (`typename T`, `int N`, `class... Args`, `int N = sizeof(T)`), and
+/// the rules that separate the name from its default are the parser's own
+/// ([`cpp_parser::CppTemplateParam::get_name`]).
+pub(crate) fn template_parameters_in(declaration: &CppSyntaxNode) -> Vec<SmolStr> {
+    let Some(template) = declaration
+        .children()
+        .find(|child| CppSyntaxKind::from(child.kind()) == CppSyntaxKind::TemplateDecl)
+    else {
         return Vec::new();
     };
-    let after = &declaration[at + "template".len()..];
-    let Some(open) = after.find('<') else {
+    let Some(list) = template.children().find_map(CppTemplateParamList::cast) else {
         return Vec::new();
     };
-    let mut depth = 0isize;
-    let mut close = None;
-    for (index, character) in after[open..].char_indices() {
-        match character {
-            '<' => depth += 1,
-            '>' => {
-                depth -= 1;
-                if depth == 0 {
-                    close = Some(open + index);
-                    break;
-                }
-            }
-            _ => {}
-        }
-    }
-    let Some(close) = close else {
-        return Vec::new();
-    };
-    after[open + 1..close]
-        .split(',')
-        .filter_map(|parameter| {
-            // `typename T`, `class U`, `typename... Args` — the name is the last word, and a pack keeps its `...`.
-            parameter
-                .split_whitespace()
-                .last()
-                .map(|word| word.trim_end_matches("...").trim().to_string())
-                .filter(|word| !word.is_empty())
-        })
+    list.get_params()
+        .filter_map(|parameter| parameter.get_name())
+        .map(|name| SmolStr::new(name.get_name_text()))
         .collect()
 }
 
