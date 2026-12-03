@@ -699,7 +699,7 @@ pub(crate) fn the_names_the_call_may_use(callee: &CppSyntaxNode) -> Vec<String> 
 /// guess:
 ///
 /// * **can this candidate be called this way** — the arity fits and every parameter takes the argument in its position. Only
-///   a *definite* refusal drops a candidate (`sema::convert::conversion`'s `Refused`); one this layer cannot compare keeps
+///   a *definite* refusal drops a candidate (`sema::convert::conversion_to`'s `Refused`); one this layer cannot compare keeps
 ///   its place, because dropping it would be the same guess in the other direction;
 /// * **do the survivors say the same type** — their return spellings, with the call's **written** template arguments
 ///   substituted in, read as `auto` would read them (no top-level reference, no `const`).
@@ -842,7 +842,14 @@ pub(crate) fn a_candidate_that_can_be_called_this_way(
         .iter()
         .zip(argument_types)
         .all(|(parameter, argument)| {
-            !sema::convert::conversion(argument, parameter, None, |_| None).is_refused()
+            // **The parameter crosses from spelling to type once, here** — the declaration layer records parameters
+            // as text (`parameters_in` split them for the arity check), and the conversion question takes `Type`s.
+            // Doing it in this closure parses each parameter exactly once per candidate rather than once per
+            // comparison, and the C tag (`struct point`) is read from the same spelling as boundary metadata.
+            let target = parse_type_spelling(parameter);
+            let tagged_record = sema::convert::tagged_record_in(parameter);
+            !sema::convert::conversion_to(argument, &target, tagged_record, None, |_| None)
+                .is_refused()
         })
 }
 

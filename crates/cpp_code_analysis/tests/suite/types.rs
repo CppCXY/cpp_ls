@@ -3439,32 +3439,97 @@ std::string f() {
 ///
 /// The relation answers `No` for `int` → `_Ty2&&` because `_Ty2` is not `int`, and `_Ty2` is a *template parameter*. Only a
 /// class the index can find decides those; one it cannot see makes the answer `Unknown`, and `Unknown` reports nothing.
+///
+/// The conversion question takes **parsed types**: a caller parses the written target once at its own boundary, and
+/// the C tag (`struct point`) is metadata read from that spelling there, because a `Named` type cannot say whether its
+/// name was written with one. This pins the rules the checks rely on at that seam.
 #[test]
 fn a_template_parameter_target_is_not_a_refusal() {
-    use cpp_code_analysis::sema::convert::{Conversion, conversion};
+    use cpp_code_analysis::sema::convert::{Conversion, conversion_to};
     use cpp_code_analysis::sema::types::{Type, parse_type_spelling};
+    use cpp_parser::features::Family;
 
     let an_int = Type::builtin("int");
     assert_eq!(
-        conversion(&an_int, "_Ty2&&", None, |_| None),
+        conversion_to(&an_int, &parse_type_spelling("_Ty2&&"), None, None, |_| {
+            None
+        }),
         Conversion::Unknown,
         "an unread template parameter is cannot-tell, not a refusal"
     );
     assert_eq!(
-        conversion(&an_int, "T", None, |_| None),
+        conversion_to(&an_int, &parse_type_spelling("T"), None, None, |_| None),
         Conversion::Unknown,
         "and so is a bare `T`"
     );
+    // **The structural answer**, when the declaration's template parameter list was in hand.
+    let a_parameter = Type::TemplateParameter {
+        name: "T".to_string(),
+    };
+    assert_eq!(
+        conversion_to(&an_int, &a_parameter, None, None, |_| None),
+        Conversion::Unknown,
+        "`Type::TemplateParameter` is a template parameter, structurally"
+    );
     // **A class the index knows still refuses**: `int` cannot be built into a `Widget` that has no such constructor.
     assert_eq!(
-        conversion(&an_int, "const Widget&", None, |_| Some(false)),
+        conversion_to(
+            &an_int,
+            &parse_type_spelling("const Widget&"),
+            None,
+            None,
+            |_| Some(false)
+        ),
         Conversion::Refused,
     );
     // **And an unread class on the *source* side is cannot-tell too**, not a refusal.
     let a_string = parse_type_spelling("std::string");
     assert_eq!(
-        conversion(&a_string, "int", None, |_| None),
+        conversion_to(&a_string, &Type::builtin("int"), None, None, |_| None),
         Conversion::Unknown
+    );
+    // **A pointer to `bool` is a standard conversion**, in both languages.
+    let a_pointer = parse_type_spelling("const char *");
+    assert_eq!(
+        conversion_to(&a_pointer, &Type::builtin("bool"), None, None, |_| None),
+        Conversion::Implicit,
+    );
+    // **In C, a tagged record is nobody else's type** — the tag is metadata the `Type` cannot carry, so the caller
+    // passes it from the written spelling (`struct point *`) and the core stays structural.
+    let a_record_pointer = parse_type_spelling("struct point *");
+    assert_eq!(
+        conversion_to(
+            &parse_type_spelling("int *"),
+            &a_record_pointer,
+            Some("point"),
+            Some(Family::C),
+            |_| None
+        ),
+        Conversion::Refused,
+        "an `int *` is not a `struct point *` in C"
+    );
+    assert_eq!(
+        conversion_to(
+            &a_record_pointer,
+            &a_record_pointer,
+            Some("point"),
+            Some(Family::C),
+            |_| None
+        ),
+        Conversion::Implicit,
+        "and the record itself converts to the same record"
+    );
+    // **The gate matters**: the same pair without the C tag metadata is `Unknown`, not a refusal — the type algebra
+    // cannot tell the name is a record, and the safe direction is silence.
+    assert_eq!(
+        conversion_to(
+            &parse_type_spelling("int *"),
+            &a_record_pointer,
+            None,
+            Some(Family::C),
+            |_| None
+        ),
+        Conversion::Unknown,
     );
 }
 

@@ -58,6 +58,11 @@ impl Check for ReturnTypeMismatch {
             if declared == "auto" || declared == "decltype(auto)" {
                 continue;
             }
+            // **The return type, parsed once at this boundary.** It is the `Type` both the `return;` test and the
+            // conversion question take, and the C tag (`struct point`) is the written metadata the parsed type
+            // cannot carry — read here, from the same spelling.
+            let declared_type = sema::types::parse_type_spelling(&declared);
+            let declared_tag = sema::convert::tagged_record_in(&declared);
 
             for returned in the_returns_in(&function) {
                 // **A `co_return` is the coroutine promise`s business, not a conversion.** The parser files
@@ -85,7 +90,7 @@ impl Check for ReturnTypeMismatch {
                     // defines it is absent: measured on sqlite's JNI binding, every `return;` in such a function was
                     // reported. `parse_type_spelling` drops the convention, and `is_void` is the question.
                     None => {
-                        if !sema::types::parse_type_spelling(&declared).is_void() {
+                        if !declared_type.is_void() {
                             context.add(
                                 DiagnosticCode::ReturnTypeMismatch,
                                 source_range(returned.get_range()),
@@ -125,14 +130,15 @@ impl Check for ReturnTypeMismatch {
                         ) {
                             continue;
                         }
-                        // **The shared facility**, the same one `param-type-check` and `assign-type-check` ask: it normalises
-                        // the spelling (a return type written `const std::string&` is a reference, and `class_name()` answers
-                        // `None` for one), asks the type relation first and the index only for the class question. Only
-                        // `Refused` reports, so an unread class stays quiet — which is the rule the module's own note above
-                        // is about.
-                        let conversion = sema::convert::conversion(
+                        // **The shared facility**, the same one `param-type-check` and `assign-type-check` ask. It
+                        // takes the parsed return type — the shape a reference or a qualifier is transparent
+                        // through — asks the type relation first and the index only for the class question. Only
+                        // `Refused` reports, so an unread class stays quiet — which is the rule the module's own
+                        // note above is about.
+                        let conversion = sema::convert::conversion_to(
                             &from,
-                            &declared,
+                            &declared_type,
+                            declared_tag,
                             context.language.family(),
                             |class| a_class_can_be_built_from(context, class, &from),
                         );

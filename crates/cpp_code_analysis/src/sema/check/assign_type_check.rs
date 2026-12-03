@@ -414,19 +414,25 @@ fn report_if_it_does_not_convert(
     }
     let known_from = context.type_of(expression);
     let target = sema::types::parse_type_spelling(written);
+    let tagged_record = sema::convert::tagged_record_in(written);
     let Known::Yes((from, _)) = known_from else {
         return;
     };
-    // **One facility, shared with `param-type-check`** — `sema::convert` normalises the spelling (a `const std::string&`
-    // assignment target is `Reference { to: Named(..) }`, and `class_name()` answers `None` for a reference), asks the type
-    // relation first and the index only for the class question, and answers `Unknown` — silence — when neither can speak.
+    // **One facility, shared with `param-type-check`** — `sema::convert` asks the type relation first and the index
+    // only for the class question, and answers `Unknown` — silence — when neither can speak. The target is parsed
+    // **here**, once, and the conversion question takes that `Type`; the C tag (`struct point`) is metadata the
+    // parsed type cannot carry, read from the same spelling at this boundary.
     // **C's string-literal rule** — see [`CheckContext::a_string_literal_in_a_char_pointer_position`].
     if context.a_string_literal_in_a_char_pointer_position(expression, written) {
         return;
     }
-    if sema::convert::conversion(&from, written, context.language.family(), |class| {
-        a_class_can_be_built_from(context, class, &from)
-    }) == sema::convert::Conversion::Refused
+    if sema::convert::conversion_to(
+        &from,
+        &target,
+        tagged_record,
+        context.language.family(),
+        |class| a_class_can_be_built_from(context, class, &from),
+    ) == sema::convert::Conversion::Refused
     {
         report(context, expression, name, how, written);
         return;

@@ -4257,7 +4257,7 @@ int free_function() { }
 ///
 /// `_Ty` is `std::vector`'s own parameter, and what it accepts is decided by the call — there is nothing to compare an
 /// argument against. The relation answered `No` (the target names a type nothing declares), and that refusal is what
-/// the diagnostic was made of; `convert::conversion`'s template-parameter rule sits in the `Unknown` arm and never ran
+/// the diagnostic was made of; `convert::conversion_to`'s template-parameter rule sits in the `Unknown` arm and never
 /// for a `No`.
 #[test]
 fn a_template_parameter_parameter_is_never_a_mismatch() {

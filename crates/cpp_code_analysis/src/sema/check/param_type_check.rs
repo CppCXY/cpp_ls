@@ -68,8 +68,10 @@ impl Check for ParamTypeCheck {
         // needs its namespace: `techniques::describe(41)` and `techniques_app::describe(const Shape&)` are two different
         // functions, and a table keyed by the bare name compared the first against the second's parameter. Measured on the
         // project this layer is measured on: two findings, both against a definition the call does not name.
-        let mut by_name: std::collections::HashMap<String, Option<(Vec<String>, Vec<String>)>> =
-            std::collections::HashMap::new();
+        let mut by_name: std::collections::HashMap<
+            String,
+            Option<(Vec<String>, Vec<CandidateParameter>)>,
+        > = std::collections::HashMap::new();
         // **This file's own functions** - see CheckContext::own_syntax_nodes.
         for function in context
             .own_syntax_nodes()
@@ -83,7 +85,12 @@ impl Check for ParamTypeCheck {
             // `CppParam::get_type_text` composes it from the specifier sequence and the declarator's pointer, reference and
             // array parts, so there is no name to strip. (This used to strip one from a spelling, which reported the same
             // call when the parameter was unnamed and stayed silent when it was named.)
-            let parameters: Vec<String> = parameter_spellings_of(&function);
+            // **Read once, here.** The declaration layer records parameters as spellings; this is the boundary where
+            // they become the parsed types the conversion question takes, so the conversion itself never parses.
+            let parameters: Vec<CandidateParameter> = parameter_spellings_of(&function)
+                .into_iter()
+                .map(|written| CandidateParameter::from_spelling(&written))
+                .collect();
             let namespaces = enclosing_namespaces(&function);
             match by_name.entry(name) {
                 std::collections::hash_map::Entry::Occupied(mut e) => {
@@ -135,7 +142,7 @@ impl Check for ParamTypeCheck {
             let qualifier = written_callee
                 .rfind("::")
                 .map(|at| written_callee[..at].trim().to_string());
-            let parameters: Vec<String> = match by_name.get(name.as_str()) {
+            let parameters: Vec<CandidateParameter> = match by_name.get(name.as_str()) {
                 Some(Some((namespaces, parameters))) => {
                     if !a_qualifier_names_the_namespaces(qualifier.as_deref(), namespaces) {
                         continue;
@@ -150,22 +157,22 @@ impl Check for ParamTypeCheck {
                         // **A call through a function pointer.** `int (*callback)(int)` called with `"text"` names
                         // no function declaration — the callee is a **variable** whose type *is* the signature — so
                         // both tables above answer nothing and the call went unchecked. The model answers the
-                        // variable's type, and its parameters are `Type`s; they are written back as spellings so
-                        // that this is the same comparison, with the same exemptions, as every other call.
+                        // variable's type, and its parameters are already `Type`s: they are the conversion question's
+                        // own input, and only the spelling the message quotes is written at this boundary.
                         //
                         // A type this cannot write — a template parameter, a pack, a nested function type — skips the
                         // call rather than guessing at a spelling.
                         if let Some(parameters) = a_function_pointer_signature(context, &callee)
-                            && let Some(spellings) = parameters
+                            && let Some(parameters) = parameters
                                 .iter()
-                                .map(a_spelling_of)
-                                .collect::<Option<Vec<String>>>()
+                                .map(CandidateParameter::from_type)
+                                .collect::<Option<Vec<_>>>()
                         {
                             check_the_arguments(
                                 context,
                                 &call,
                                 &name,
-                                std::slice::from_ref(&spellings),
+                                std::slice::from_ref(&parameters),
                             );
                         }
                         continue;
@@ -192,7 +199,7 @@ impl Check for ParamTypeCheck {
 fn member_parameter_lists(
     context: &CheckContext<'_>,
     access: &sema::resolve::MemberAccess,
-) -> Vec<Vec<String>> {
+) -> Vec<Vec<CandidateParameter>> {
     let Known::Yes((a_type, _)) = context.type_of(&access.object) else {
         return Vec::new();
     };
@@ -206,8 +213,52 @@ fn member_parameter_lists(
         .iter()
         .filter(|member| context.model.member_name(member) == access.member)
         .filter_map(|member| context.model.member_parameter_list(member))
-        .map(|written| sema::overload::parameters_in(&written).0)
+        .map(|written| {
+            sema::overload::parameters_in(&written)
+                .0
+                .iter()
+                .map(|parameter| CandidateParameter::from_spelling(parameter))
+                .collect()
+        })
         .collect()
+}
+
+/// **One candidate parameter, read once at this boundary** — the spelling the declaring file wrote (the finding
+/// quotes it, and C's string-literal rule reads it) and the [`Type`](sema::types::Type) the conversion question
+/// takes.
+///
+/// The declaration layer records parameters as spellings (`DeclFact::parameter_list`), so this is where a candidate
+/// crosses from text into structure. Parsing happens **once per candidate**, before any argument is compared, rather
+/// than once per comparison; the conversion core never parses. `tagged_record` is the C tag the spelling carries
+/// (`struct point`), the one piece of written metadata a `Type` cannot keep.
+#[derive(Clone)]
+struct CandidateParameter {
+    written: String,
+    type_of: sema::types::Type,
+    tagged_record: Option<String>,
+}
+
+impl CandidateParameter {
+    /// **From the spelling a declaration records** — parsed exactly once.
+    fn from_spelling(written: &str) -> Self {
+        Self {
+            written: written.to_string(),
+            type_of: sema::types::parse_type_spelling(written),
+            tagged_record: sema::convert::tagged_record_in(written).map(str::to_string),
+        }
+    }
+
+    /// **From a type the model already holds** — the function-pointer signature's parameters.
+    ///
+    /// The spelling is written only because the finding quotes it, and it is written by [`a_spelling_of`], which
+    /// never writes a C tag; so there is no tag metadata to carry here.
+    fn from_type(type_of: &sema::types::Type) -> Option<Self> {
+        Some(Self {
+            written: a_spelling_of(type_of)?,
+            type_of: type_of.clone(),
+            tagged_record: None,
+        })
+    }
 }
 
 /// **One call's arguments against every declaration the name has** — the comparison both paths make.
@@ -223,7 +274,7 @@ fn check_the_arguments(
     context: &mut CheckContext<'_>,
     call: &CppSyntaxNode,
     name: &str,
-    candidates: &[Vec<String>],
+    candidates: &[Vec<CandidateParameter>],
 ) {
     // **The typed accessor, not `children()`.** A simple argument is a **token** in this grammar — a string literal is
     // one — so a walk over the argument list's child *nodes* comes out empty and this comparison never ran. `get_args`
@@ -246,60 +297,48 @@ fn check_the_arguments(
 
         // **The candidates that can take an argument in this position.** A list with fewer parameters is a call
         // the arity check owns, not a disagreement about this one.
-        let mut disagreed_with: Option<&String> = None;
+        let mut disagreed_with: Option<&str> = None;
         let mut every_candidate_disagrees = true;
         for parameters in candidates {
             let Some(parameter) = parameters.get(at) else {
                 continue;
             };
-            // **A parameter written as a template parameter accepts anything.** `const _Ty&` for `push_back`, `T&&`,
-            // `_Ty2*`: what each takes is decided by the call, and there is nothing to compare an argument against. The
-            // relation below answers `No` for every such target — it names a type nothing declares — and that refusal
-            // is not this layer's to report. `convert::conversion` has the same rule for the class question, in its
-            // `Unknown` arm; a `No` never reached it.
-            if sema::convert::names_a_template_parameter_for_a_check(parameter) {
+            // **A parameter that is a template parameter accepts anything.** `const _Ty&` for `push_back`, `T&&`,
+            // `_Ty2*`: what each takes is decided by the call, and there is nothing to compare an argument against.
+            // The relation below answers `No` for every such target — it names a type nothing declares — and that
+            // refusal is not this layer's to report. The check is structural (`Type::TemplateParameter`) plus the
+            // naming convention on a `Named`; it is asked of the parsed parameter before any comparison.
+            if sema::convert::names_a_template_parameter_for_a_check(&parameter.type_of) {
                 every_candidate_disagrees = false;
                 break;
             }
             // **C's string-literal rule** — the same one the other two rules ask, see
             // [`CheckContext::a_string_literal_in_a_char_pointer_position`]: a literal is `char[]` in C, so a
             // `char *` parameter takes it exactly.
-            if context.a_string_literal_in_a_char_pointer_position(argument.syntax(), parameter) {
+            if context
+                .a_string_literal_in_a_char_pointer_position(argument.syntax(), &parameter.written)
+            {
                 every_candidate_disagrees = false;
                 break;
             }
-            let target = sema::types::parse_type_spelling(parameter);
-            match from.convertible_to(&target) {
-                Known::No => {
-                    disagreed_with.get_or_insert(parameter);
-                }
-                // `Yes` is fine, and `Unknown` is not this layer's to guess about. Either way **this** candidate
-                // could take the argument, and one that could is enough for silence.
-                Known::Yes(()) => {
-                    every_candidate_disagrees = false;
-                    break;
-                }
-                // **The class case, inside the `Unknown` arm.** `convertible_to` answers `Unknown` for every class target —
-                // it lives in the type algebra and never sees a constructor — so a parameter written `const std::string&` was
-                // silent whatever the argument was. The question goes to the index instead, and **only a definite refusal
-                // counts**: a class nobody has read, or a template parameter, still answers `None` and stays quiet.
-                // **The class case, through the shared facility** — see `sema::convert`. It normalises the spelling (a
-                // `const std::string&` parameter is `Reference { to: Named(..) }`, and `class_name()` answers `None` for a
-                // reference) and asks the index only for the class question, so a class nobody has read stays quiet.
-                Known::Unknown(_) => {
-                    let conversion = sema::convert::conversion(
-                        &from,
-                        parameter,
-                        context.language.family(),
-                        |class| a_class_can_be_built_from(context, class, &from),
-                    );
-                    if !conversion.is_refused() {
-                        every_candidate_disagrees = false;
-                        break;
-                    }
-                    disagreed_with.get_or_insert(parameter);
-                }
+            // **The class case, through the shared facility** — see `sema::convert`. It asks the type relation
+            // first and the index only for the class question, so a class nobody has read answers `Unknown` and
+            // stays quiet, and **only a definite refusal counts**: a candidate that could take the argument, or one
+            // this layer cannot compare, keeps its place. The parameter was parsed once when the candidates were
+            // built, and the C tag is the metadata read from the same spelling at that boundary.
+            if !sema::convert::conversion_to(
+                &from,
+                &parameter.type_of,
+                parameter.tagged_record.as_deref(),
+                context.language.family(),
+                |class| a_class_can_be_built_from(context, class, &from),
+            )
+            .is_refused()
+            {
+                every_candidate_disagrees = false;
+                break;
             }
+            disagreed_with.get_or_insert(parameter.written.as_str());
         }
         let Some(parameter) = disagreed_with else {
             continue;
@@ -362,7 +401,10 @@ fn a_qualifier_names_the_namespaces(qualifier: Option<&str>, namespaces: &[Strin
 ///
 /// `None` when the index knows no such function, knows several (an overload set, which this check declines), or when the
 /// declaration has no parameter list to compare against.
-fn the_index_declares_one(context: &CheckContext<'_>, name: &str) -> Option<Vec<String>> {
+fn the_index_declares_one(
+    context: &CheckContext<'_>,
+    name: &str,
+) -> Option<Vec<CandidateParameter>> {
     // **The file's own summary first, then the index.** The summary holds what this file declares; `definitions` answers for
     // the rest of the project. A name declared once in either is one parameter list; several is an overload set, which this
     // check declines to resolve.
@@ -391,8 +433,15 @@ fn the_index_declares_one(context: &CheckContext<'_>, name: &str) -> Option<Vec<
     if written.len() != 1 {
         return None;
     }
-    let (parameters, _variadic) = sema::overload::parameters_in(&written[0]);
-    Some(parameters)
+    // **Read once, at this boundary** — the same crossing from the recorded spelling to the conversion's input as
+    // the file's own parameters. `parameters_in` strips each parameter's name.
+    Some(
+        sema::overload::parameters_in(&written[0])
+            .0
+            .iter()
+            .map(|parameter| CandidateParameter::from_spelling(parameter))
+            .collect(),
+    )
 }
 
 /// **The parameter types of a function pointer**, when the callee's type is one.

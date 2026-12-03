@@ -94,8 +94,10 @@ impl Check for ConceptNotSatisfied {
                 };
                 // **A template parameter is not a type this can judge.** `_Tp&&` is whatever the caller instantiates,
                 // so every concept answers "not known" rather than "not satisfied": measured on libstdc++'s
-                // `<compare>`, `_Tp&&` was reported as not satisfying `std::floating_point`.
-                if sema::convert::names_a_template_parameter_for_a_check(&passed.to_string()) {
+                // `<compare>`, `_Tp&&` was reported as not satisfying `std::floating_point`. The question is asked of
+                // the `Type` — structurally for `TemplateParameter`, by the naming convention on a `Named` — not of a
+                // spelling written back out of it.
+                if sema::convert::names_a_template_parameter_for_a_check(&passed) {
                     continue;
                 }
                 if concept.is_satisfied_by(&passed, context) != Some(false) {
@@ -276,15 +278,21 @@ impl Concept {
                     _ => Some(true),
                 }
             }
-            Concept::ConvertibleTo(target) => {
-                let target = sema::types::parse_type_spelling(target);
+            Concept::ConvertibleTo(written) => {
+                // **The concept's argument, parsed once here.** The conversion below takes the `Type`, not a
+                // spelling: the old form wrote the parsed shape back out and parsed it again, which is a second
+                // reader of the same question. The tag is the written metadata a parsed type cannot carry.
+                let tagged_record = sema::convert::tagged_record_in(written);
+                let target = sema::types::parse_type_spelling(written);
                 match passed.convertible_to(&target) {
                     // The class case goes through the shared facility, exactly as `param-type-check` asks it — a
                     // class nobody has read answers `Unknown` there and stays quiet here.
                     Known::No => Some(false),
                     Known::Yes(()) => Some(true),
                     Known::Unknown(_) => Some(!matches!(
-                        sema::convert::conversion(passed, &target.to_string(), None, |_| None),
+                        sema::convert::conversion_to(passed, &target, tagged_record, None, |_| {
+                            None
+                        }),
                         sema::convert::Conversion::Refused
                     )),
                 }
