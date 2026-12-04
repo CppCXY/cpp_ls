@@ -793,7 +793,7 @@ pub(crate) fn type_of_expression_inner(
         let spelled = expression.text().to_string();
         let spelled = spelled.trim_start();
         if spelled.starts_with("sizeof") || spelled.starts_with("alignof") {
-            return Known::Yes((parse_type_spelling("size_t"), path.to_path_buf()));
+            return Known::Yes((ComputedType::named("size_t", Vec::new()), path.to_path_buf()));
         }
     }
 
