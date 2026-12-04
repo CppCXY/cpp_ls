@@ -179,12 +179,12 @@ fn bind_inside(
     }
 
     match (parameter, argument) {
-        (
-            ComputedType::Named(written),
-            ComputedType::Named(found),
-        ) => {
-            // A name is not a shape: two different class templates are not unified, and the arguments are paired
-            // positionally only when the names agree.
+        // **A bare name has no arguments to pair**, so it is not a shape this can bind inside; two of them are the
+        // same question rather than a deduction.
+        (ComputedType::Named(_), ComputedType::Named(_)) => Some(false),
+        // A name is not a shape: two different class templates are not unified, and the arguments are paired
+        // positionally only when the names agree.
+        (ComputedType::Generic(written), ComputedType::Generic(found)) => {
             if written.name != found.name || written.arguments.len() != found.arguments.len() {
                 Some(false)
             } else {

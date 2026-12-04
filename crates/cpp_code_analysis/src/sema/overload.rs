@@ -35,7 +35,7 @@
 //! ranking it as `Exact` would let it win an argument it knows nothing about. So it is its own rank: it neither wins
 //! nor loses, and a candidate that has one can win only by being the sole viable candidate.
 
-use crate::index::types::ComputedType;
+use crate::index::types::{ComputedType, PrimaryType};
 use crate::sema;
 use crate::sema::symbol::Known;
 
@@ -364,22 +364,19 @@ fn the_shape_of(type_of: &ComputedType) -> &ComputedType {
 /// destination) — which made `f(long)` preferred over `f(int)` for a `short`, the opposite of what the language says.
 /// The other promotion is `float` to `double`.
 fn is_a_promotion(from: &ComputedType, to: &ComputedType) -> bool {
-    const NARROW: [&str; 6] = [
-        "char",
-        "signed char",
-        "unsigned char",
-        "short",
-        "short int",
-        "unsigned short",
-    ];
-    const TO_INT: [&str; 2] = ["int", "unsigned int"];
-
-    let (ComputedType::Builtin(from), ComputedType::Builtin(to)) = (from, to) else {
+    let (ComputedType::Primary(from), ComputedType::Primary(to)) = (from, to) else {
         return false;
     };
 
-    (NARROW.contains(&from.as_str()) && TO_INT.contains(&to.as_str()))
-        || (from == "float" && to == "double")
+    (matches!(
+        from,
+        PrimaryType::Char
+            | PrimaryType::SignedChar
+            | PrimaryType::UnsignedChar
+            | PrimaryType::Short
+            | PrimaryType::UnsignedShort
+    ) && matches!(to, PrimaryType::Int | PrimaryType::UnsignedInt))
+        || (*from == PrimaryType::Float && *to == PrimaryType::Double)
 }
 
 #[cfg(test)]
@@ -649,9 +646,9 @@ fn a_template_argument_pack_inside_a_parameter_is_not_the_parameter_pack() {
     assert_eq!(
         parameters,
         vec![
-            ComputedType::Builtin("int".into()),
-            ComputedType::Builtin("bool".into()),
-            ComputedType::Builtin("int".into()),
+            ComputedType::Primary(PrimaryType::Int),
+            ComputedType::Primary(PrimaryType::Bool),
+            ComputedType::Primary(PrimaryType::Int),
         ]
     );
     assert!(!variadic);

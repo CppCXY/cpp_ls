@@ -30,7 +30,7 @@
 //! that nothing has bound — answers [`None`], meaning *this layer cannot tell*, and a caller must keep the candidate
 //! rather than delete it. Deleting on "unknown" is how a reader loses the overload their program actually chose.
 
-use crate::index::types::ComputedType;
+use crate::index::types::{ComputedType, PrimaryType};
 use crate::sema::types::{type_of_a_type_id, with_template_parameters};
 use cpp_parser::CppAstNode;
 use cpp_parser::CppAstToken;
@@ -174,11 +174,11 @@ impl Trait {
                 _ => break,
             }
         }
+        // **A builtin is its primary; a name with no arguments is a scalar this layer can place.** `size_t`,
+        // `std::size_t` and `ptrdiff_t` are the standard's names for builtin types; a class template is not.
         let scalar = match base {
-            ComputedType::Builtin(spelling) => Some(spelling.as_str()),
-            // **A name with no arguments is a scalar this layer can place** — `size_t`, `std::size_t`, `ptrdiff_t`
-            // are the standard's names for builtin types. A name *with* arguments is a class template, which is not.
-            ComputedType::Named(named) if named.arguments.is_empty() => Some(named.name.as_str()),
+            ComputedType::Primary(primary) => Some(Scalar::Primary(*primary)),
+            ComputedType::Named(name) => Some(Scalar::Named(name)),
             _ => None,
         };
         // **A name nothing has bound is not evidence of anything.** The convention that names a template parameter
@@ -192,53 +192,16 @@ impl Trait {
             && !function
             && !pack
             && match base {
-                ComputedType::TemplateParameter(_)
-                | ComputedType::Auto
-                | ComputedType::DecltypeAuto => true,
-                ComputedType::Named(named) if named.arguments.is_empty() => {
-                    a_parameter_by_convention(&named.name)
-                }
-                ComputedType::Named(_) => false,
-                ComputedType::Builtin(name) => name.starts_with("decltype") || name == "auto",
+                ComputedType::Primary(primary) => primary.is_a_placeholder(),
+                ComputedType::TemplateParameter(_) => true,
+                ComputedType::Named(name) => a_parameter_by_convention(name),
                 _ => false,
             };
 
         // The scalar shape, read once, for the traits that are a property of it.
-        let integral = scalar.is_some_and(|scalar| {
-            !array
-                && !function
-                && !pack
-                && matches!(
-                    scalar,
-                    "char"
-                        | "signed char"
-                        | "unsigned char"
-                        | "short"
-                        | "unsigned short"
-                        | "int"
-                        | "unsigned int"
-                        | "unsigned"
-                        | "long"
-                        | "unsigned long"
-                        | "long long"
-                        | "unsigned long long"
-                        | "bool"
-                        | "wchar_t"
-                        | "char8_t"
-                        | "char16_t"
-                        | "char32_t"
-                        | "size_t"
-                        | "ptrdiff_t"
-                        | "std::size_t"
-                )
-        });
-        let floating = scalar.is_some_and(|scalar| {
-            !array && !function && !pack && matches!(scalar, "float" | "double" | "long double")
-        });
-        let signed = integral
-            && scalar.is_some_and(|scalar| {
-                !scalar.starts_with("unsigned") && !matches!(scalar, "bool" | "unsigned")
-            });
+        let integral = scalar.is_some_and(Scalar::is_integral) && !array && !function && !pack;
+        let floating = scalar.is_some_and(Scalar::is_floating_point) && !array && !function && !pack;
+        let signed = integral && scalar.is_some_and(|scalar| !scalar.is_unsigned());
 
         // The decorators answer for **any** type, known or not: `std::string&` is a reference whichever class
         // `string` is. The scalar traits cannot answer for a name this layer cannot place.
@@ -258,7 +221,13 @@ impl Trait {
             Trait::FloatingPoint => floating && !pointer && !reference,
             Trait::Arithmetic => (integral || floating) && !pointer && !reference,
             Trait::Pointer => pointer && !reference,
-            Trait::Void => scalar == Some("void") && !pointer && !reference && !array && !function,
+            Trait::Void => {
+                scalar.is_some_and(Scalar::is_void)
+                    && !pointer
+                    && !reference
+                    && !array
+                    && !function
+            }
             Trait::Signed => signed,
             Trait::Unsigned => integral && !signed,
             // Answered above, before the scalar was needed.
@@ -266,6 +235,39 @@ impl Trait {
                 unreachable!("answered before the scalar")
             }
         })
+    }
+}
+
+/// **The scalar a decorated type reduces to** — a primary the type layer models, or a name that stands for one
+/// (`size_t`, `std::size_t`, `ptrdiff_t`). The trait questions about integrality and sign are a property of the
+/// primary, and this is the one place that asks them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Scalar<'a> {
+    Primary(PrimaryType),
+    Named(&'a str),
+}
+
+impl Scalar<'_> {
+    fn is_integral(self) -> bool {
+        match self {
+            Scalar::Primary(primary) => primary.is_integral(),
+            Scalar::Named(name) => matches!(name, "size_t" | "ptrdiff_t" | "std::size_t"),
+        }
+    }
+
+    fn is_floating_point(self) -> bool {
+        matches!(self, Scalar::Primary(primary) if primary.is_floating_point())
+    }
+
+    fn is_unsigned(self) -> bool {
+        match self {
+            Scalar::Primary(primary) => primary.is_unsigned(),
+            Scalar::Named(name) => name.starts_with("unsigned") || name == "uint64_t",
+        }
+    }
+
+    fn is_void(self) -> bool {
+        matches!(self, Scalar::Primary(PrimaryType::Void))
     }
 }
 

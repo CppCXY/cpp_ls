@@ -1687,13 +1687,18 @@ pub(crate) fn the_character_width(type_of: &crate::index::types::ComputedType) -
     let mut pending = vec![type_of];
     while let Some(current) = pending.pop() {
         match current {
-            crate::index::types::ComputedType::Builtin(name)
-            | crate::index::types::ComputedType::TemplateParameter(name) => {
+            crate::index::types::ComputedType::Primary(primary) => {
+                width_of_a_name(primary.spelling(), &mut wide, &mut narrow);
+            }
+            crate::index::types::ComputedType::TemplateParameter(name) => {
                 width_of_a_name(name, &mut wide, &mut narrow);
             }
-            crate::index::types::ComputedType::Named(named) => {
-                width_of_a_name(&named.name, &mut wide, &mut narrow);
-                pending.extend(named.arguments.iter());
+            crate::index::types::ComputedType::Named(name) => {
+                width_of_a_name(name, &mut wide, &mut narrow);
+            }
+            crate::index::types::ComputedType::Generic(generic) => {
+                width_of_a_name(&generic.name, &mut wide, &mut narrow);
+                pending.extend(generic.arguments.iter());
             }
             crate::index::types::ComputedType::Pointer(to)
             | crate::index::types::ComputedType::Pack(to)
@@ -1707,8 +1712,6 @@ pub(crate) fn the_character_width(type_of: &crate::index::types::ComputedType) -
                 pending.extend(function.parameters.iter());
             }
             crate::index::types::ComputedType::Qualified(qualified) => pending.push(&qualified.of),
-            crate::index::types::ComputedType::Auto
-            | crate::index::types::ComputedType::DecltypeAuto => {}
         }
     }
     if wide {

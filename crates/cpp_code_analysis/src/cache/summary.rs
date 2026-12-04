@@ -1614,8 +1614,8 @@ mod declared_type_tests {
             "a stored handle is materialized through the store it names"
         );
 
-        let computed = DeclaredType::Computed(std::sync::Arc::new(ComputedType::Builtin(
-            "unsigned long".into(),
+        let computed = DeclaredType::Computed(std::sync::Arc::new(ComputedType::Primary(
+            crate::index::types::PrimaryType::UnsignedLong,
         )));
         assert!(!computed.is_none());
         assert!(computed.has_value());

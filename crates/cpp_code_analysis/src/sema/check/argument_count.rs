@@ -315,7 +315,7 @@ fn callees_in_this_file(
         // parameter list of exactly one unnamed `void` declares nothing.
         if written == 1
             && parameters_written.len() == 1
-            && matches!(&parameters_written[0], ComputedType::Builtin(name) if name == "void")
+            && parameters_written[0].is_void()
         {
             written = 0;
             required = 0;
@@ -465,10 +465,7 @@ fn the_callee_in_facts(
         }
         parameters.push(type_of);
     }
-    if written == 1
-        && parameters.len() == 1
-        && matches!(&parameters[0], ComputedType::Builtin(name) if name == "void")
-    {
+    if written == 1 && parameters.len() == 1 && parameters[0].is_void() {
         written = 0;
         required = 0;
         parameters.clear();

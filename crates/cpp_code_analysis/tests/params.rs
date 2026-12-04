@@ -7,7 +7,7 @@
 
 use cpp_code_analysis::cache::summary::DeclaredType;
 use cpp_code_analysis::index::params::parameter_facts_of;
-use cpp_code_analysis::index::types::{ComputedType, TypeStore};
+use cpp_code_analysis::index::types::{ComputedType, PrimaryType, TypeStore};
 use cpp_code_analysis::sema;
 use cpp_code_analysis::sema::overload::parameters_in_facts;
 use cpp_parser::{CppAstNode, CppParam, CppParamList, CppParser, ParserConfig};
@@ -43,7 +43,10 @@ fn parameter_types_come_from_each_cpp_param() {
         lowered("void f(int a, std::pair<int, int> p, double... rest);\n");
     assert_eq!(parameters.len(), 3, "one type per parameter");
     assert!(
-        matches!(&parameters[0], ComputedType::Builtin(name) if name == "int"),
+        matches!(
+            &parameters[0],
+            ComputedType::Primary(PrimaryType::Int)
+        ),
         "`int a` is an `int`, and the name is not part of it: {:?}",
         parameters[0]
     );
@@ -59,7 +62,10 @@ fn parameter_types_come_from_each_cpp_param() {
         "neither the name nor the comma split the arguments"
     );
     assert!(
-        matches!(&parameters[2], ComputedType::Builtin(name) if name == "double"),
+        matches!(
+            &parameters[2],
+            ComputedType::Primary(PrimaryType::Double)
+        ),
         "a pack is ranked by its element type: {:?}",
         parameters[2]
     );

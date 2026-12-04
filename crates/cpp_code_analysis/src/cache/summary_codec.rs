@@ -1795,10 +1795,10 @@ mod tests {
         // `Stored(NONE)` in the process.
         let mut original = every_field();
         original.declarations[1].type_of = DeclaredType::Computed(std::sync::Arc::new(
-            crate::index::types::ComputedType::Builtin("int".into()),
+            crate::index::types::ComputedType::Primary(crate::index::types::PrimaryType::Int),
         ));
         original.declarations[1].returns = DeclaredType::Computed(std::sync::Arc::new(
-            crate::index::types::ComputedType::Builtin("void".into()),
+            crate::index::types::ComputedType::Primary(crate::index::types::PrimaryType::Void),
         ));
 
         let decoded =

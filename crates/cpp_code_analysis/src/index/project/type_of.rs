@@ -2033,9 +2033,13 @@ pub(crate) fn operator_returns_of_with_arguments(
                 target.class_name(),
             ) {
                 (Some(qualifier), Some(bare)) if !bare.contains("::") => match &target {
-                    ComputedType::Named(named) => Some(ComputedType::named(
-                        format!("{qualifier}::{bare}"),
-                        named.arguments.to_vec(),
+                    ComputedType::Named(name) => Some(ComputedType::named(
+                        format!("{qualifier}::{name}"),
+                        Vec::new(),
+                    )),
+                    ComputedType::Generic(generic) => Some(ComputedType::named(
+                        format!("{qualifier}::{}", generic.name),
+                        generic.arguments.to_vec(),
                     )),
                     // A qualified target (a `const` alias, a pointer) has no bare class name to re-qualify; the
                     // unqualified candidate below is still tried.

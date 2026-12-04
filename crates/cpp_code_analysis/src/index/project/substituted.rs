@@ -374,14 +374,12 @@ fn substituted_members_with(
 /// `read_template_arguments` answers [`ComputedType::Named`] for an argument the tree gave no typed node — in some
 /// shapes `std::vector<int>` reaches this layer with `int` as a token, and reading it as a *class* named `int` makes
 /// every substitution through it a target the conversion relation cannot classify (`push_back("x")` on a
-/// `std::vector<int>` stayed silent). A builtin's spelling written where a type goes is that builtin type.
+/// `std::vector<int>` stayed silent). A builtin's spelling written where a type goes is that primary type; a name that
+/// is not a primary stays the name it is.
 fn an_argument_as_a_type(argument: &ComputedType) -> ComputedType {
     match argument {
-        ComputedType::Named(named)
-            if named.arguments.is_empty() && sema::types::is_a_builtin(&named.name) =>
-        {
-            ComputedType::Builtin(named.name.clone())
-        }
+        ComputedType::Named(name) => index::types::PrimaryType::from_spelling(name)
+            .map_or_else(|| argument.clone(), ComputedType::Primary),
         other => other.clone(),
     }
 }

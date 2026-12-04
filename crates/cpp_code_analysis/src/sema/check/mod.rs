@@ -1828,8 +1828,13 @@ fn parameters_that_could_accept(
 /// `None` for a parameter that decides nothing: a template parameter (`_Ty`, `T`), an `auto`, or a type this layer
 /// cannot see through. `Some(false)` for a class by value and for a pointer, which no number converts to.
 fn could_take_an_arithmetic_value(type_of: &crate::index::types::ComputedType) -> Option<bool> {
-    use crate::index::types::ComputedType;
+    use crate::index::types::{ComputedType, PrimaryType};
 
+    // **A name that stands for an arithmetic type.** A fact's builtin is a [`PrimaryType`] now, but a *name* can still
+    // be one of these spellings: `read_template_arguments` answers a `Named` for a template argument the tree gave no
+    // typed node (`std::vector<int>` written as tokens), and a parameter this layer could not lower keeps its text as
+    // a name. The standard library's typedefs (`size_t`, `int64_t`) are names in any case — no declaration here calls
+    // them builtins.
     let arithmetic = |word: &str| {
         let word = word.trim_start_matches("const").trim();
         matches!(
@@ -1867,33 +1872,38 @@ fn could_take_an_arithmetic_value(type_of: &crate::index::types::ComputedType) -
             || name.starts_with("class ")
             || name.starts_with("typename ")
     };
+    let a_primary = |primary: PrimaryType| {
+        if primary.is_a_placeholder() {
+            None
+        } else {
+            Some(primary.is_arithmetic())
+        }
+    };
 
     Some(match type_of {
-        ComputedType::Builtin(name) => arithmetic(name),
+        ComputedType::Primary(primary) => return a_primary(*primary),
         // **A name with no arguments is a class by value** — `MyString(Widget)` cannot take a number — unless it is
         // one of the standard arithmetic spellings (`size_t`, `int64_t`), which are names rather than builtins.
-        ComputedType::Named(named) if named.arguments.is_empty() => {
-            if arithmetic(&named.name) {
+        ComputedType::Named(name) => {
+            if arithmetic(name) {
                 true
-            } else if looks_like_a_template_parameter(&named.name) {
+            } else if looks_like_a_template_parameter(name) {
                 return None;
             } else {
                 false
             }
         }
-        ComputedType::Named(_) => false,
-        ComputedType::TemplateParameter(_)
-        | ComputedType::Auto
-        | ComputedType::DecltypeAuto => return None,
+        ComputedType::Generic(_) => false,
+        ComputedType::TemplateParameter(_) => return None,
         // **A pointer is not an arithmetic value; a reference to one is.** `const int&` binds an `int`, so the reference
         // case asks about the type behind it — but `const char*` is a pointer, and an `int` does not convert to it.
         ComputedType::Pointer(_) => false,
         ComputedType::Reference { to, .. } => match &**to {
-            ComputedType::Builtin(name) => arithmetic(name),
-            ComputedType::Named(named) if named.arguments.is_empty() => {
-                if arithmetic(&named.name) {
+            ComputedType::Primary(primary) => return a_primary(*primary),
+            ComputedType::Named(name) => {
+                if arithmetic(name) {
                     true
-                } else if looks_like_a_template_parameter(&named.name) {
+                } else if looks_like_a_template_parameter(name) {
                     return None;
                 } else {
                     false

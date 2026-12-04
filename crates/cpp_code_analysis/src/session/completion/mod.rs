@@ -2577,7 +2577,12 @@ mod tests {
     fn a_functions_detail_line_is_what_it_takes() {
         use crate::index::types::ComputedType;
 
-        let builtin = |name: &str| ComputedType::Builtin(name.into());
+        // **A type the fixture writes by name.** A primary spelling becomes the primary; anything else is the name it
+        // is — `string` here is no builtin, and the detail line must still quote it.
+        let builtin = |name: &str| match index::types::PrimaryType::from_spelling(name) {
+            Some(primary) => ComputedType::Primary(primary),
+            None => ComputedType::named(name, Vec::new()),
+        };
         let fact = |returns: Option<ComputedType>, parameter_list: Option<&str>| DeclFact {
             enumerator: false,
             frees: 0,

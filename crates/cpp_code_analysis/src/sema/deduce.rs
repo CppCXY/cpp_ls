@@ -64,19 +64,23 @@ pub fn deduced_type_of(
     // question: a variable's type is its initializer's, while a function's is what its `return` statements agree
     // on, and agreeing is a walk this does not do. Refused with that reason rather than reported as "the question
     // does not apply", which would say the declaration has no placeholder at all.
-    if index
-        .computed_returns_of(fact)
-        .is_some_and(|returns| matches!(returns, index::types::ComputedType::Auto))
-    {
+    if index.computed_returns_of(fact).is_some_and(|returns| {
+        matches!(
+            returns,
+            index::types::ComputedType::Primary(index::types::PrimaryType::Auto)
+        )
+    }) {
         return Known::Unknown(UnknownReason::UnknownType(Box::from(
             "a deduced return type — the return statements, not an initializer",
         )));
     }
 
-    if !index
-        .computed_type_of(fact)
-        .is_some_and(|type_of| matches!(type_of, index::types::ComputedType::Auto))
-    {
+    if !index.computed_type_of(fact).is_some_and(|type_of| {
+        matches!(
+            type_of,
+            index::types::ComputedType::Primary(index::types::PrimaryType::Auto)
+        )
+    }) {
         return Known::No;
     }
 

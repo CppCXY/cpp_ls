@@ -28,7 +28,7 @@ use smol_str::SmolStr;
 use crate::sema::types::{RecordTag, Type};
 
 pub mod compute;
-pub use compute::{ComputedType, FunctionType, NamedType, QualifiedType};
+pub use compute::{ComputedType, FunctionType, GenericType, PrimaryType, QualifiedType};
 
 /// A handle to one node in a [`TypeStore`].
 ///
@@ -290,11 +290,14 @@ impl TypeStore {
     pub fn intern_type_written_as(&mut self, written: &Type, source: Option<&str>) -> TypeId {
         let spelling = source.map_or_else(|| written.to_string(), str::to_string);
         let kind = match written {
-            Type::Builtin { spelling } if spelling.trim() == "auto" => TypeKind::Auto,
-            Type::Builtin { spelling } if spelling.trim() == "decltype(auto)" => {
-                TypeKind::DecltypeAuto
-            }
-            Type::Builtin { spelling } => TypeKind::Builtin(self.names.intern(spelling.trim())),
+            // **The placeholders are storage kinds of their own** — the computation layer folds them back into
+            // [`PrimaryType::Auto`]/[`PrimaryType::DecltypeAuto`]. The one spelling-to-primary table lives in
+            // `compute`; this is a construction-edge lookup, not a parse.
+            Type::Builtin { spelling } => match PrimaryType::from_spelling(spelling) {
+                Some(PrimaryType::Auto) => TypeKind::Auto,
+                Some(PrimaryType::DecltypeAuto) => TypeKind::DecltypeAuto,
+                _ => TypeKind::Builtin(self.names.intern(spelling.trim())),
+            },
             Type::Named { name, arguments } => {
                 let name = self.names.intern(name);
                 let arguments = arguments
@@ -415,23 +418,30 @@ impl TypeStore {
     pub fn materialize(&self, id: TypeId) -> Option<ComputedType> {
         let node = self.node(id)?;
         Some(match &node.kind {
-            TypeKind::Builtin(name) => ComputedType::Builtin(self.names.smol(*name)?),
+            // **A stored builtin is the primary it spells.** The node keeps the file's spelling for `TypeRef::display`;
+            // the computation layer works with the primary identity, and a spelling outside the language's primary set
+            // (a compiler extension) has no primary to answer, so it stays a name.
+            TypeKind::Builtin(name) => {
+                let name = self.names.smol(*name)?;
+                match PrimaryType::from_spelling(&name) {
+                    Some(primary) => ComputedType::Primary(primary),
+                    None => ComputedType::Named(name),
+                }
+            }
             TypeKind::Named { name, arguments } => {
-                ComputedType::Named(std::sync::Arc::new(NamedType {
-                    name: self.names.smol(*name)?,
-                    arguments: self
-                        .arguments(*arguments)
-                        .iter()
-                        .filter_map(|argument| self.materialize(*argument))
-                        .collect::<Vec<_>>()
-                        .into_boxed_slice(),
-                }))
+                let name = self.names.smol(*name)?;
+                let arguments = self
+                    .arguments(*arguments)
+                    .iter()
+                    .filter_map(|argument| self.materialize(*argument))
+                    .collect::<Vec<_>>();
+                ComputedType::named(name, arguments)
             }
             TypeKind::TemplateParameter(name) => {
                 ComputedType::TemplateParameter(self.names.smol(*name)?)
             }
-            TypeKind::Auto => ComputedType::Auto,
-            TypeKind::DecltypeAuto => ComputedType::DecltypeAuto,
+            TypeKind::Auto => ComputedType::Primary(PrimaryType::Auto),
+            TypeKind::DecltypeAuto => ComputedType::Primary(PrimaryType::DecltypeAuto),
             TypeKind::ElaboratedRecord { tag, of } => ComputedType::ElaboratedRecord {
                 tag: *tag,
                 of: std::sync::Arc::new(self.materialize(*of)?),
@@ -1006,7 +1016,7 @@ mod tests {
         assert_eq!(computed.to_string(), "const T&");
         let substituted = computed.substituted(&[(
             SmolStr::new("T"),
-            ComputedType::Builtin(SmolStr::new("int")),
+            ComputedType::Primary(PrimaryType::Int),
         )]);
         assert_eq!(substituted.to_string(), "const int&");
     }
