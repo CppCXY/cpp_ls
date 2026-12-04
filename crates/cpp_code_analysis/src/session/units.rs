@@ -1587,7 +1587,6 @@ impl<F: FileProvider + Clone> Session<F> {
         arrow: bool,
     ) -> Option<String> {
         let reached = self.the_type_after_the_operator(view, written, arrow)?;
-        let reached = sema::types::parse_type_spelling(&reached);
         let bare = reached.class_name().map(str::to_string)?;
         // **The class as the index files it.** A member is recorded under the class's qualified name, and a type
         // deduced from a `std::` function is spelled without the namespace: `make_shared` answers
@@ -1612,7 +1611,7 @@ impl<F: FileProvider + Clone> Session<F> {
         view: &FileView,
         written: &str,
         arrow: bool,
-    ) -> Option<String> {
+    ) -> Option<ComputedType> {
         let written = sema::types::parse_type_spelling(written);
         // **The pointee, by `element_type` with the type's own arguments substituted** — `shared_ptr<Node>` reaches
         // `Node`, where the completion's resolver answered `std::shared_ptr` because `element_type` is written `_Tp`. See
@@ -1636,15 +1635,17 @@ impl<F: FileProvider + Clone> Session<F> {
                         .unwrap_or_else(|| name.to_string())
                 }
             };
-            if let Some((pointee, _)) = index::project::the_pointee_of_a_handle(
-                self.store.index(),
-                &view.scopes,
-                &view.root,
-                &view.path,
-                &class,
-                arguments,
-            ) {
-                return Some(pointee);
+            if let Some((pointee, pointee_arguments)) =
+                index::project::the_pointee_of_a_handle(
+                    self.store.index(),
+                    &view.scopes,
+                    &view.root,
+                    &view.path,
+                    &class,
+                    arguments,
+                )
+            {
+                return Some(ComputedType::named(pointee, pointee_arguments));
             }
         }
         completion::the_type_after_the_operator(
@@ -1655,7 +1656,7 @@ impl<F: FileProvider + Clone> Session<F> {
             &written,
             arrow,
         )
-        .map(|(reached, _)| reached.to_string())
+        .map(|(reached, _)| reached)
     }
 
     /// **Read one queued module unit as a program, now** — the compiler's reading of a module, for a caller that is

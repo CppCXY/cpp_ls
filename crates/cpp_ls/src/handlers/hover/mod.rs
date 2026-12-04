@@ -1175,7 +1175,7 @@ fn member_markdown(
     for candidates in own
         .into_iter()
         .chain(std::iter::once_with(|| session.members_of(view, &written)))
-        .chain(reached.iter().map(|class| session.members_of(view, class)))
+        .chain(reached.iter().map(|class| session.members_of_type(view, class)))
     {
         if let Known::Yes(candidates) = candidates {
             if candidates
