@@ -25,7 +25,7 @@
 //! ComputedType::ElaboratedRecord { tag, of }  `struct point`, `union value` — C's tag, kept on the type
 //! ComputedType::Pointer(to)                   `Widget*`
 //! ComputedType::Reference { to, rvalue }      `Widget&`, `Widget&&`
-//! ComputedType::Array { of, extent }          `int[4]`, `int[]`
+//! ComputedType::Array { of, extent }          `int[4]`, `int[]`, `int[COUNT]`
 //! ComputedType::Function(function)            `int(int)`, `int (*)(int)`
 //! ComputedType::Pack(of)                      `Args...`
 //! ComputedType::Qualified(of)                 `const Widget`, `volatile int`
@@ -70,7 +70,7 @@
 //! `std::vector<T>::size_type` answerable once `T` is known.
 
 use crate::index;
-use crate::index::types::{ComputedType, FunctionType, PrimaryType, QualifiedType};
+use crate::index::types::{ArrayExtent, ComputedType, FunctionType, PrimaryType, QualifiedType};
 use crate::sema;
 use crate::summary::ConstraintFact;
 use cpp_parser::CppArrayType;
@@ -545,11 +545,17 @@ fn parse_type_spelling_without_a_trailing_qualifier(written: &str) -> ComputedTy
     }
 }
 
-/// `int[4]` → `("int", Some(4))`, and `int[]` → `("int", None)` — the **last** extent, from the right.
+/// `int[4]` → `("int", Literal(4))`, `int[]` → `("int", Unspecified)` and `int[COUNT]` → `("int", Written("COUNT"))`
+/// — the **last** extent, from the right.
 ///
 /// From the right because the last bracket pair is the one that applies to the whole type on its left:
 /// `int[2][3]` is an array of two of `int[3]`, so the outer peel takes `[3]` and leaves `int[2]` to the recursion.
-fn split_trailing_extent(written: &str) -> Option<(&str, Option<u64>)> {
+///
+/// A dimension this parser cannot turn into a number is kept **as written**, because it is part of the type: the
+/// declaration `int a[COUNT]` and the declaration `int a[]` are different types, and a layout question has to be able
+/// to evaluate the first. `Written` here is the spelling the text carried; no scope is available at this entry point,
+/// so nothing decides its value — see [`crate::index::types::ArrayExtent`].
+fn split_trailing_extent(written: &str) -> Option<(&str, ArrayExtent)> {
     let mut depth = 0isize;
 
     for (index, character) in written.char_indices().rev() {
@@ -563,7 +569,15 @@ fn split_trailing_extent(written: &str) -> Option<(&str, Option<u64>)> {
                         return None;
                     }
                     let inside = written[index + 1..written.len() - 1].trim();
-                    return Some((element, inside.parse().ok()));
+                    let extent = if inside.is_empty() {
+                        ArrayExtent::Unspecified
+                    } else {
+                        match inside.parse::<u64>() {
+                            Ok(literal) => ArrayExtent::Literal(literal),
+                            Err(_) => ArrayExtent::written(inside),
+                        }
+                    };
+                    return Some((element, extent));
                 }
             }
             _ => {}
@@ -1914,7 +1928,7 @@ fn wrap(
     enum Step {
         Pointer,
         Reference { rvalue: bool },
-        Array { extent: Option<u64> },
+        Array { extent: ArrayExtent },
         Parameters(Vec<ComputedType>),
     }
 
@@ -2015,19 +2029,27 @@ fn wrap(
     written
 }
 
-/// The `[4]` of an array declarator, when it is a number this layer can read.
+/// The `[4]` of an array declarator, as the bound it states.
 ///
-/// `None` for `[]` **and** for `[N]` — a size that is a name is a value this layer does not have, and the extent
-/// of an array is not a question any query here asks. It is recorded so that a consumer showing the type can write
-/// it back.
-pub(crate) fn array_extent(node: &CppSyntaxNode) -> Option<u64> {
+/// `[]` is [`ArrayExtent::Unspecified`], a number is [`ArrayExtent::Literal`], and **anything else is kept as the
+/// declaration wrote it** — `COUNT`, `NSUBEXP`, `('z' - 'a' + 1)`, a template argument — because the bound is part of
+/// the type and a layout question evaluates it where the declaration stands. Collapsing it to "no extent" made
+/// `int a[COUNT]` indistinguishable from a flexible array `int a[]`, and the dimension survived only if a consumer
+/// reassembled the declaration's spelling from the tree.
+pub(crate) fn array_extent(node: &CppSyntaxNode) -> ArrayExtent {
     let text = node.text().to_string();
     let inside = text
         .trim()
         .trim_start_matches('[')
         .trim_end_matches(']')
         .trim();
-    inside.parse().ok()
+    if inside.is_empty() {
+        return ArrayExtent::Unspecified;
+    }
+    match inside.parse::<u64>() {
+        Ok(literal) => ArrayExtent::Literal(literal),
+        Err(_) => ArrayExtent::written(inside),
+    }
 }
 
 /// The parameters of a `ParameterList`, as types — for a function type's shape.
@@ -2482,15 +2504,68 @@ mod tests {
 
     /// An array's extent is kept, and an array **decays** to a pointer when it is used — which is the difference
     /// between what a declaration says and what an expression of it is.
+    ///
+    /// **A dimension that is a name is kept as written**, not collapsed into a flexible array's "no bound": `int
+    /// arr[COUNT]` displays `[COUNT]`, and its extent is the structured [`ArrayExtent::Written`] a layout question
+    /// evaluates rather than a lost dimension it has to find again by reassembling the declaration.
     #[test]
     fn an_array_keeps_its_extent_and_decays_when_used() {
         let array = type_of("int arr[4];", "arr");
         assert_eq!(array.to_string(), "int[4]");
         assert_eq!(array.decay().to_string(), "int*");
         assert_eq!(array.class_name(), None);
+        assert_eq!(
+            array,
+            ComputedType::Array {
+                of: Arc::new(ComputedType::Primary(PrimaryType::Int)),
+                extent: ArrayExtent::Literal(4),
+            }
+        );
 
         let unknown = type_of("int arr[];", "arr");
         assert_eq!(unknown.to_string(), "int[]");
+        assert!(
+            matches!(
+                &unknown,
+                ComputedType::Array {
+                    extent: ArrayExtent::Unspecified,
+                    ..
+                }
+            ),
+            "a flexible array is not a named dimension: {unknown:?}"
+        );
+
+        let named = type_of("enum { COUNT = 3 }; int arr[COUNT];", "arr");
+        assert_eq!(named.to_string(), "int[COUNT]");
+        assert!(
+            matches!(
+                &named,
+                ComputedType::Array {
+                    extent: ArrayExtent::Written(written),
+                    ..
+                } if written.as_str() == "COUNT"
+            ),
+            "the declaration keeps its dimension: {named:?}"
+        );
+
+        // **Both dimensions survive a multi-dimensional declarator.** The reader applies the suffix that is
+        // written last first (the declarator's own nesting), which this batch does not change; what matters here is
+        // that neither a literal nor a named bound is lost on the way.
+        let two_dimensional = type_of("int grid[2][COUNT];", "grid");
+        let ComputedType::Array { extent, of } = &two_dimensional else {
+            panic!("a declarator with two extents is an array: {two_dimensional:?}");
+        };
+        assert_eq!(extent, &ArrayExtent::Literal(2));
+        assert!(
+            matches!(
+                &**of,
+                ComputedType::Array {
+                    extent: ArrayExtent::Written(written),
+                    ..
+                } if written.as_str() == "COUNT"
+            ),
+            "the inner dimension is kept too: {two_dimensional:?}"
+        );
     }
 
     /// A reference **decays to what it refers to**, which is what makes `Widget& w; w.size` a member of `Widget`.

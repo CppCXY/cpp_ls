@@ -70,7 +70,11 @@ const MAGIC: [u8; 4] = *b"UNIT";
 /// 10: those declaration records now carry their **template-head constraints structurally** — the field
 /// [`crate::summary_codec::CODEC_VERSION`] 48 added. A record written before it has the `requires_clause` field where
 /// the decoder expects the structured slots, so it is refused rather than misread.
-pub const UNIT_CODEC_VERSION: u32 = 10;
+///
+/// 11: those declaration records now carry an array's **bound structurally** — the field
+/// [`crate::summary_codec::CODEC_VERSION`] 49 added. A record written before it has the old presence byte where the
+/// decoder expects a named dimension's string, so it is refused rather than misread.
+pub const UNIT_CODEC_VERSION: u32 = 11;
 
 #[derive(Debug)]
 pub enum DecodeError {

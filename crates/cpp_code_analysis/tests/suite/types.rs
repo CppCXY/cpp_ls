@@ -2826,7 +2826,7 @@ std::string f() {
 /// call deduces, so no assertion hands the evaluator a condition spelling.
 #[test]
 fn the_constraint_evaluator_decides_the_fundamental_traits() {
-    use cpp_code_analysis::index::types::{ComputedType, FunctionType, QualifiedType};
+    use cpp_code_analysis::index::types::{ArrayExtent, ComputedType, FunctionType, QualifiedType};
     use cpp_code_analysis::sema::constraint::{
         a_requires_clause_node, satisfies, the_condition_of_node,
     };
@@ -2886,7 +2886,7 @@ fn the_constraint_evaluator_decides_the_fundamental_traits() {
         }))
     };
     let a_pointer = |of: ComputedType| ComputedType::Pointer(Arc::new(of));
-    let an_array = |of: ComputedType, extent: Option<u64>| ComputedType::Array {
+    let an_array = |of: ComputedType, extent: ArrayExtent| ComputedType::Array {
         of: Arc::new(of),
         extent,
     };
@@ -3074,12 +3074,17 @@ fn the_constraint_evaluator_decides_the_fundamental_traits() {
         ("std::is_volatile_v<T>", ComputedType::builtin("int"), false),
         (
             "std::is_array_v<T>",
-            an_array(ComputedType::builtin("int"), Some(4)),
+            an_array(ComputedType::builtin("int"), ArrayExtent::Literal(4)),
             true,
         ),
         (
             "std::is_array_v<T>",
-            an_array(ComputedType::builtin("int"), None),
+            an_array(ComputedType::builtin("int"), ArrayExtent::Unspecified),
+            true,
+        ),
+        (
+            "std::is_array_v<T>",
+            an_array(ComputedType::builtin("int"), ArrayExtent::written("COUNT")),
             true,
         ),
         ("std::is_array_v<T>", ComputedType::builtin("int"), false),

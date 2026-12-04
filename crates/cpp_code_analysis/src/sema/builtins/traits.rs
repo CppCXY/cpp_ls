@@ -287,7 +287,9 @@ fn shape(written: &str) -> Shape<'_> {
     match sema::types::parse_type_spelling(written) {
         ComputedType::Pointer(_) => Shape::Pointer,
         ComputedType::Reference { rvalue, .. } => Shape::Reference { rvalue },
-        ComputedType::Array { extent, .. } => Shape::Array(extent.is_some()),
+        // **A named bound is a bound**: `int a[COUNT]` is a bounded array even though this layer does not know
+        // `COUNT`, and `int a[]` is the unbounded one.
+        ComputedType::Array { extent, .. } => Shape::Array(extent.is_specified()),
         ComputedType::Function(_) => Shape::Function,
         // The name a builtin was written with, read back off the spelling rather than off the parsed type: the
         // parsed type of `void` carries the same word, and this keeps the two spellings' agreement obvious.

@@ -18,5 +18,7 @@
 
 pub mod compute;
 pub mod semantics;
-pub use compute::{ComputedType, FunctionType, GenericType, PrimaryType, QualifiedType};
+pub use compute::{
+    ArrayExtent, ComputedType, FunctionType, GenericType, PrimaryType, QualifiedType,
+};
 pub use semantics::{Qualifiers, RecordTag};

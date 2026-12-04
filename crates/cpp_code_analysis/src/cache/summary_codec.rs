@@ -28,7 +28,7 @@ use crate::DirectiveKind;
 use crate::FORMAT_VERSION;
 use crate::READING_FINGERPRINT;
 use crate::index;
-use crate::index::types::{ComputedType, FunctionType, PrimaryType, QualifiedType};
+use crate::index::types::{ArrayExtent, ComputedType, FunctionType, PrimaryType, QualifiedType};
 use crate::macros;
 use crate::preprocess;
 use crate::sema::types::RecordTag;
@@ -349,7 +349,17 @@ const MAGIC: &[u8; 8] = b"CPPLSSUM";
 /// clause's presence byte), so it is refused rather than misread — the ordinary case for a field inserted after the
 /// constraint strings. A cooked reading and a unit's filed facts carry the same declaration record, so their numbers
 /// move with it ([`COOKED_VERSION`] 12, [`crate::cache::unit_codec::UNIT_CODEC_VERSION`] 10).
-pub const CODEC_VERSION: u32 = 48;
+/// # Version 49
+///
+/// **An array type carries its bound structurally** — see [`crate::index::types::ArrayExtent`]. Where version 48
+/// wrote a presence byte for `Option<u64>` (`0` for `[]` and for a dimension the reader could not evaluate, `1` and a
+/// `u64` for a literal), the array record now writes `0` for `[]`, `1` and a `u64` for a literal, and `2` and a
+/// string for a **named or expression dimension** — `COUNT`, `('z' - 'a' + 1)`. Tags `0` and `1` keep their old
+/// meaning, so the extension is readable in one direction; a record written before it holds `0` where a name would
+/// be, which is exactly the answer this version stops accepting as equivalent. A cooked reading and a unit's filed
+/// facts carry the same declaration and parameter records, so their numbers move with it
+/// ([`COOKED_VERSION`] 13, [`crate::cache::unit_codec::UNIT_CODEC_VERSION`] 11).
+pub const CODEC_VERSION: u32 = 49;
 
 /// **The version of the `ComputedType` grammar written inside a fact or parameter record.**
 ///
@@ -1194,12 +1204,18 @@ fn put_computed_type(out: &mut Vec<u8>, value: &ComputedType) {
         ComputedType::Array { of, extent } => {
             put_u8(out, 7);
             put_computed_type(out, of);
+            // **The dimension is part of the grammar** — a name is a value the record carries, not a spelling a
+            // consumer has to find again. `0`/`1` were the pre-name tags and keep their meaning.
             match extent {
-                Some(extent) => {
+                ArrayExtent::Unspecified => put_u8(out, 0),
+                ArrayExtent::Literal(extent) => {
                     put_u8(out, 1);
                     put_u64(out, *extent);
                 }
-                None => put_u8(out, 0),
+                ArrayExtent::Written(written) => {
+                    put_u8(out, 2);
+                    put_str(out, written);
+                }
             }
         }
         ComputedType::Function(function) => {
@@ -1259,8 +1275,9 @@ fn get_computed_type(reader: &mut Reader<'_>, depth: u32) -> Result<ComputedType
         7 => {
             let of = Arc::new(get_computed_type(reader, depth + 1)?);
             let extent = match reader.u8()? {
-                0 => None,
-                1 => Some(reader.u64()?),
+                0 => ArrayExtent::Unspecified,
+                1 => ArrayExtent::Literal(reader.u64()?),
+                2 => ArrayExtent::written(reader.string()?),
                 _ => return Err(DecodeError::BadDiscriminant),
             };
             ComputedType::Array { of, extent }
@@ -1581,7 +1598,7 @@ mod tests {
     use crate::DeclModifiers;
     use crate::DirectiveKind;
     use crate::cache::SummaryKey;
-    use crate::index::types::{ComputedType, PrimaryType};
+    use crate::index::types::{ArrayExtent, ComputedType, PrimaryType};
     use crate::preprocess::directive::IncludeForm;
     use crate::summary;
     use crate::summary::DeclaredType;
@@ -1751,7 +1768,7 @@ mod tests {
                                     },
                                     ComputedType::Array {
                                         of: Arc::new(ComputedType::Primary(PrimaryType::Int)),
-                                        extent: Some(4),
+                                        extent: ArrayExtent::Literal(4),
                                     },
                                     ComputedType::TemplateParameter(SmolStr::new("T")),
                                 ],
@@ -1949,7 +1966,13 @@ mod tests {
             },
             ComputedType::Array {
                 of: Arc::new(ComputedType::Primary(PrimaryType::Char)),
-                extent: None,
+                extent: ArrayExtent::Unspecified,
+            },
+            // **The named dimension is its own tag**, so a bound that is not a number and one that is absent cannot
+            // decode into each other — the defect this version exists to stop.
+            ComputedType::Array {
+                of: Arc::new(ComputedType::Primary(PrimaryType::Char)),
+                extent: ArrayExtent::written("COUNT"),
             },
             ComputedType::Function(Arc::new(index::types::FunctionType {
                 returns: Arc::new(ComputedType::Primary(PrimaryType::Void)),
@@ -2398,7 +2421,11 @@ const COOKED_MAGIC: &[u8; 8] = b"CPPLSCKR";
 /// — one optional concept name and its type arguments per constrained parameter. A record written before this has
 /// the `requires_clause` field where this decoder expects the structured slots, so it is refused rather than
 /// misread.
-const COOKED_VERSION: u32 = 12;
+///
+/// 13: the reading's declaration records carry an array's **bound structurally** (`CODEC_VERSION` 49, the
+/// `ArrayExtent` name tag) — a record written before it has the old presence byte where a named dimension is now a
+/// string, so it is refused rather than misread.
+const COOKED_VERSION: u32 = 13;
 
 /// **The record has its rendering with it** — see [`COOKED_VERSION`].
 const COOKED_HAS_A_RENDERING: u8 = 1;

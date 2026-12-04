@@ -1666,10 +1666,7 @@ pub fn a_spelling_of(type_of: &ComputedType) -> Option<String> {
             spelling.push_str(&a_spelling_of(&qualified.of)?);
             spelling
         }
-        ComputedType::Array { of, extent } => match extent {
-            Some(extent) => format!("{}[{extent}]", a_spelling_of(of)?),
-            None => format!("{}[]", a_spelling_of(of)?),
-        },
+        ComputedType::Array { of, extent } => format!("{}[{extent}]", a_spelling_of(of)?),
     })
 }
 

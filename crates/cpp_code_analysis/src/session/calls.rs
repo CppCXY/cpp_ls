@@ -857,15 +857,6 @@ impl<F: FileProvider + Clone> Session<F> {
                 .cmp(&right.fact.file)
                 .then(at(left).cmp(&at(right)))
         });
-        // **The written type of a member of the asking file.** A dimension that is a macro or an enumerator is not
-        // part of the structural type a fact carries (`Point points[COUNT]` is `Point[]` structurally), and layout
-        // has to evaluate it — so for the file's own members the declaration's written type is read from the tree it
-        // came from, once per request. A fact from another file falls back to its canonical spelling.
-        let written_types = list
-            .members
-            .iter()
-            .any(|member| index.member_path(member) == Some(view.path.as_path()))
-            .then(|| sema::declarations::DeclarationShapes::of(&view.root));
         for member in own {
             let Some(fact) = index.member_fact(member) else {
                 continue;
@@ -875,30 +866,13 @@ impl<F: FileProvider + Clone> Session<F> {
             if fact.kind != DeclKind::Variable || fact.modifiers.contains(DeclModifiers::STATIC) {
                 continue;
             }
-            let Some(type_of) = index.member_type_spelling(member) else {
+            // **The member's type as its fact carries it, structurally.** An array dimension that is a macro or an
+            // enumerator is part of the type now (`ArrayExtent::Written`), so layout evaluates it where it stands;
+            // the declaration's own spelling is not reassembled from the tree, and the walk over the view that used
+            // to build it is gone.
+            let Some(type_of) = index.member_computed_type(member) else {
                 unknown.push(fact.name.to_string());
                 continue;
-            };
-            // **The spelling the file wrote**, for a member of the asking file — see `written_types`.
-            let type_of = match (&written_types, fact.type_of.computed().is_some()) {
-                (Some(shapes), true) if index.member_path(member) == Some(view.path.as_path()) => {
-                    // **By name and scope, not by offset.** A fact read from the index holds *file* offsets, and
-                    // this view's tree is the rendering — the two need not agree once a macro has been expanded.
-                    // The scope tree is keyed by the same qualified names the fact carries.
-                    view.scopes
-                        .scope_with_qualified_name(&member.declared_in)
-                        .and_then(|scope| view.scopes.scope(scope))
-                        .and_then(|data| {
-                            data.bindings.iter().find(|binding| {
-                                binding.name.identifier_text() == Some(fact.name.as_str())
-                            })
-                        })
-                        .and_then(|binding| {
-                            sema::declarations::declared_type_spelling_with(shapes, binding)
-                        })
-                        .unwrap_or(type_of)
-                }
-                _ => type_of,
             };
             // **A bitfield's width is in the file's text, not in its fact.** It is read at the member's own file
             // offset, which is why the class was read out of its summary above: a member fact that came from a cooked
@@ -924,21 +898,26 @@ impl<F: FileProvider + Clone> Session<F> {
                 unknown.push(fact.name.to_string());
                 continue;
             }
-            // **A type spelled through a macro.** `volatile l_signalT trap;` with `#define l_signalT sig_atomic_t`:
+            // **A type named through a macro.** `volatile l_signalT trap;` with `#define l_signalT sig_atomic_t`:
             // the fact records what was *written*, and only expanding it reaches a name the index can size. The
             // expansion is asked at the member's own offset in its own file, which is where the `#define` in force
             // is the one a compiler had. Measured on Lua 5.5.0's `lstate.h`: `trap` and `hookmask` are both spelled
             // `const l_signalT`, and with them unsized `CallInfo`, `lua_State::transferinfo`'s parents and finally
             // `lua_State` itself all withheld their layout.
+            //
+            // This is the **only string fallback left in the member sizing**: the structural type is asked first,
+            // and only a name that is itself a macro reaches the expansion. An array's dimension is no longer part
+            // of that spelling — it is in the type — so the fallback is never invited to reassemble the declaration.
             let measured = self
-                .the_size_of_a_type_in(view, &type_of, depth, Some(&instantiation))
+                .the_size_of_a_computed_type_in(view, &type_of, depth, Some(&instantiation))
                 .or_else(|| {
+                    let spelled = index.member_type_spelling(member)?;
                     let expanded = self.the_type_with_its_macros_expanded(
                         index.member_path(member)?,
                         fact.range.start_offset,
-                        &type_of,
+                        &spelled,
                     )?;
-                    if expanded == type_of {
+                    if expanded == spelled {
                         return None;
                     }
                     self.the_size_of_a_type_in(view, &expanded, depth, Some(&instantiation))
@@ -1199,6 +1178,98 @@ impl<F: FileProvider + Clone> Session<F> {
             return None;
         }
         digits.parse().ok()
+    }
+
+    /// **The size and alignment of a member's structured type**, in the instantiation the member is written in —
+    /// the computation-layer twin of [`Session::the_size_of_a_type_in`], and the entry layout now uses.
+    ///
+    /// The shape that made the string path necessary is the **array dimension**: a fact carries it as
+    /// [`ArrayExtent`], so `Point points[COUNT]` is sized by evaluating `COUNT` where the declaration stands — a
+    /// literal, a macro, an enumerator, or a template argument — and multiplying the element's size. A flexible array
+    /// `Point points[]` is a zero-extent tail (C's `sizeof` leaves it out) and stays distinguishable from the named
+    /// bound, which the string path had already lost before it started.
+    ///
+    /// Everything the shape alone settles is answered here: a pointer and a reference are a word, a qualifier and
+    /// C's record tag are transparent, and a builtin is the table [`sema::layout::a_builtin_in_memory`] reads. Only a
+    /// **name** — a class, a typedef, a member alias — needs the index, and that lookup takes a spelling; the
+    /// conversion is [`ComputedType`]'s own `Display` of that name and its structural arguments, never the
+    /// declaration's text and never the whole array.
+    fn the_size_of_a_computed_type_in(
+        &self,
+        view: &FileView,
+        type_of: &ComputedType,
+        depth: usize,
+        instantiation: Option<&Instantiation<'_>>,
+    ) -> Option<(usize, usize)> {
+        if depth > 8 {
+            return None;
+        }
+        match type_of {
+            // **The array first**, because the dimension is the one thing a spelling loses and the reason this
+            // entry exists. An `Unspecified` bound is a flexible array: zero elements, so the member occupies no
+            // storage of its own.
+            ComputedType::Array { of, extent } => {
+                let count = match extent {
+                    index::types::ArrayExtent::Unspecified => 0,
+                    index::types::ArrayExtent::Literal(count) => usize::try_from(*count).ok()?,
+                    index::types::ArrayExtent::Written(written) => {
+                        self.the_value_of_a_written_extent(view, written, instantiation)?
+                    }
+                };
+                let (element_size, element_alignment) =
+                    self.the_size_of_a_computed_type_in(view, of, depth + 1, instantiation)?;
+                element_size
+                    .checked_mul(count)
+                    .map(|size| (size, element_alignment))
+            }
+            // **A pointer or a reference is a word**, whatever it names — eight bytes on the x64 ABI the card states.
+            ComputedType::Pointer(_) | ComputedType::Reference { .. } => Some((8, 8)),
+            // **A qualifier is not part of what the type is.** `const Widget` has the size of `Widget`.
+            ComputedType::Qualified(qualified) => {
+                self.the_size_of_a_computed_type_in(view, &qualified.of, depth + 1, instantiation)
+            }
+            // **C's tag is transparent**: `struct point` is the record `point`, and that is what has a size.
+            ComputedType::ElaboratedRecord { of, .. } => {
+                self.the_size_of_a_computed_type_in(view, of, depth + 1, instantiation)
+            }
+            ComputedType::Primary(primary) => sema::layout::a_builtin_in_memory(primary.spelling()),
+            // **A name needs the index**, and a class/typedef lookup takes a spelling. The narrow conversion is
+            // this one: the structural name, with its structural arguments if any — the declaration's own operators
+            // were consumed by this walk, and the array dimension was evaluated above.
+            ComputedType::Named(_) | ComputedType::Generic(_) => {
+                self.the_size_of_a_type_in(view, &type_of.to_string(), depth + 1, instantiation)
+            }
+            // A template parameter has a size only once a use binds it, which the member substitution above does;
+            // a function and a pack are not objects.
+            ComputedType::TemplateParameter(_)
+            | ComputedType::Function(_)
+            | ComputedType::Pack(_) => None,
+        }
+    }
+
+    /// **The value of a dimension the declaration wrote as a name or an expression** — an `ArrayExtent::Written`.
+    ///
+    /// It is evaluated by the same reader the string path uses ([`Session::the_value_of_an_array_dimension`]): a
+    /// literal, a constant expression such as neovim's `('z' - 'a' + 1)`, a macro in force, or an enumerator the
+    /// index holds. A **template argument** is substituted first, because `_Elems[_Size]` is the shape the standard
+    /// containers write and `_Size` is a value parameter rather than a macro. That substitution is one name in one
+    /// dimension — no declaration is reassembled and no fragment is parsed.
+    fn the_value_of_a_written_extent(
+        &self,
+        view: &FileView,
+        written: &str,
+        instantiation: Option<&Instantiation<'_>>,
+    ) -> Option<usize> {
+        let written = match instantiation {
+            Some(environment) => sema::types::substituted_spelling_with_defaults(
+                written,
+                environment.parameters,
+                environment.defaults,
+                environment.arguments,
+            ),
+            None => written.to_string(),
+        };
+        self.the_value_of_an_array_dimension(view, &written)
     }
 
     /// The size and alignment of a member's written type, **in the instantiation the member is written in**.

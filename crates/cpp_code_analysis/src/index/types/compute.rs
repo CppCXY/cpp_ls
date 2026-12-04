@@ -25,6 +25,7 @@
 //! short name inline or shares a long one, and children are shared through `Arc`. The result is cheap to build and
 //! cheap to clone, and it owns no borrow of the index.
 use std::fmt;
+use std::mem::size_of;
 use std::sync::Arc;
 
 use smol_str::SmolStr;
@@ -210,6 +211,71 @@ pub struct QualifiedType {
     pub is_volatile: bool,
 }
 
+/// **The bound an array type was written with**, as the declaration gave it.
+///
+/// Carrying the dimension rather than only a number is what keeps a *name* from being lost at the reader: `Point
+/// points[COUNT]` used to record "some array of `Point`" and count as zero, and a layout question then had to find
+/// the declaration's spelling again in the file's tree and evaluate `COUNT` there. The three states are the three
+/// things a declaration can write:
+///
+/// ```text
+/// int a[];              Unspecified   a flexible array member — no storage of its own
+/// int a[4];             Literal(4)    a bound that is a value
+/// int a[COUNT];         Written("COUNT")            a macro or enumerator
+/// int a[('z'-'a'+1)];   Written("('z'-'a'+1)")      a constant expression
+/// int a[N];             Written("N")                a template argument
+/// ```
+///
+/// A `Written` dimension is *evaluated* where it stands by the consumer that needs a number
+/// ([`crate::sema::layout`]'s caller, through the macro/enumerator lookup); nothing here decides its value.
+///
+/// The text is boxed **only** so [`ComputedType`] keeps its 32-byte budget — `SmolStr` is 24 bytes, and putting one
+/// inline beside the element `Arc` would grow every type value in every fact, member row and cache record. A written
+/// bound is the rare case; a literal or flexible array costs nothing.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum ArrayExtent {
+    /// `int a[]` — the declaration states no bound (a flexible array member, or an unspecified array parameter).
+    Unspecified,
+    /// `int a[4]` — a bound the reader could evaluate from the declaration alone.
+    Literal(u64),
+    /// `int a[COUNT]` — a bound that is a name or a constant expression, kept as the file wrote it.
+    Written(Box<SmolStr>),
+}
+
+impl ArrayExtent {
+    /// **The dimension `written` names** — `COUNT`, or `('z' - 'a' + 1)` — kept for the consumer that evaluates it.
+    pub fn written(written: impl Into<SmolStr>) -> Self {
+        Self::Written(Box::new(written.into()))
+    }
+
+    /// Does this array state a bound at all? `false` only for `int a[]`.
+    pub fn is_specified(&self) -> bool {
+        !matches!(self, Self::Unspecified)
+    }
+
+    /// **What this dimension costs outside its own slot** — the boxed `SmolStr` a written bound owns.
+    fn heap_bytes(&self) -> usize {
+        match self {
+            Self::Written(written) => size_of::<SmolStr>() + written.len(),
+            Self::Unspecified | Self::Literal(_) => 0,
+        }
+    }
+}
+
+/// The dimension as a file writes it **inside the brackets** — `4`, `COUNT`, or nothing for `[]`.
+///
+/// The brackets belong to the array, which is why this writer is the extent's and not the type's; `[4]`, `[COUNT]`
+/// and `[]` are what [`ComputedType`]'s own `Display` puts around it.
+impl fmt::Display for ArrayExtent {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unspecified => Ok(()),
+            Self::Literal(extent) => write!(out, "{extent}"),
+            Self::Written(written) => write!(out, "{written}"),
+        }
+    }
+}
+
 /// **A type a query can work on without touching the index.** Names are copied from the store's `SmolStr` table;
 /// children are shared through `Arc`, so a substitution or a member walk copies a pointer rather than a tree.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -233,9 +299,12 @@ pub enum ComputedType {
         to: Arc<ComputedType>,
         rvalue: bool,
     },
+    /// **An array, with the bound the declaration wrote.** `of` is the element type and `extent` keeps the
+    /// dimension structurally — see [`ArrayExtent`], which is what makes `Point points[COUNT]` different from
+    /// `Point points[]` without the fact having to remember a spelling.
     Array {
         of: Arc<ComputedType>,
-        extent: Option<u64>,
+        extent: ArrayExtent,
     },
     Function(Arc<FunctionType>),
     Pack(Arc<ComputedType>),
@@ -374,7 +443,6 @@ impl ComputedType {
     ///
     /// An estimate in the same style as [`crate::MemoryReport`]: live bytes, not the allocator's high-water mark.
     pub fn heap_bytes(&self) -> usize {
-        use std::mem::size_of;
         let text = |name: &SmolStr| name.len();
         size_of::<ComputedType>()
             + match self {
@@ -391,7 +459,7 @@ impl ComputedType {
                 }
                 ComputedType::Pointer(to) | ComputedType::Pack(to) => to.heap_bytes(),
                 ComputedType::Reference { to, .. } => to.heap_bytes(),
-                ComputedType::Array { of, .. } => of.heap_bytes(),
+                ComputedType::Array { of, extent } => of.heap_bytes() + extent.heap_bytes(),
                 ComputedType::ElaboratedRecord { of, .. } => of.heap_bytes(),
                 ComputedType::Function(function) => {
                     size_of::<FunctionType>()
@@ -439,7 +507,7 @@ impl ComputedType {
             },
             ComputedType::Array { of, extent } => ComputedType::Array {
                 of: Arc::new(of.replacing(name, with)),
-                extent: *extent,
+                extent: extent.clone(),
             },
             ComputedType::Function(function) => ComputedType::Function(Arc::new(FunctionType {
                 returns: Arc::new(function.returns.replacing(name, with)),
@@ -491,7 +559,7 @@ impl ComputedType {
             },
             ComputedType::Array { of, extent } => ComputedType::Array {
                 of: Arc::new(of.substituted_by_bindings(bindings)),
-                extent: *extent,
+                extent: extent.clone(),
             },
             ComputedType::Function(function) => ComputedType::Function(Arc::new(FunctionType {
                 returns: Arc::new(function.returns.substituted_by_bindings(bindings)),
@@ -547,13 +615,7 @@ impl fmt::Display for ComputedType {
             ComputedType::Reference { to, rvalue } => {
                 write!(out, "{to}{}", if *rvalue { "&&" } else { "&" })
             }
-            ComputedType::Array { of, extent } => {
-                write!(out, "{of}[")?;
-                if let Some(extent) = extent {
-                    write!(out, "{extent}")?;
-                }
-                write!(out, "]")
-            }
+            ComputedType::Array { of, extent } => write!(out, "{of}[{extent}]"),
             // **A pointer or an array in the return position needs its parentheses**, and they go around the
             // *declarator* rather than around the whole type: `void (*)(int)` is a pointer to a function, while
             // `void*(int)` reads as a function returning a pointer.
@@ -631,11 +693,7 @@ impl ComputedType {
                     current = to;
                 }
                 ComputedType::Array { of, extent } => {
-                    suffix.push('[');
-                    if let Some(size) = extent {
-                        suffix.push_str(&size.to_string());
-                    }
-                    suffix.push(']');
+                    suffix.push_str(&format!("[{extent}]"));
                     current = of;
                 }
                 // `void* const`: the qualifier is written after what it qualifies, which is why it is part of the
@@ -790,7 +848,7 @@ mod tests {
         assert_eq!(
             ComputedType::Array {
                 of: Arc::new(ComputedType::Primary(PrimaryType::Int)),
-                extent: Some(4),
+                extent: ArrayExtent::Literal(4),
             }
             .to_string(),
             "int[4]"
@@ -798,10 +856,19 @@ mod tests {
         assert_eq!(
             ComputedType::Array {
                 of: Arc::new(ComputedType::Primary(PrimaryType::Int)),
-                extent: None,
+                extent: ArrayExtent::Unspecified,
             }
             .to_string(),
             "int[]"
+        );
+        assert_eq!(
+            ComputedType::Array {
+                of: Arc::new(ComputedType::named("Point", Vec::new())),
+                extent: ArrayExtent::written("COUNT"),
+            }
+            .to_string(),
+            "Point[COUNT]",
+            "a written dimension survives Display as the file wrote it"
         );
         assert_eq!(
             ComputedType::Function(Arc::new(FunctionType {
@@ -925,7 +992,21 @@ mod tests {
             },
             ComputedType::Array {
                 of: Arc::new(ComputedType::Primary(PrimaryType::Int)),
-                extent: Some(4),
+                extent: ArrayExtent::Literal(4),
+            },
+            ComputedType::Array {
+                of: Arc::new(ComputedType::Primary(PrimaryType::Int)),
+                extent: ArrayExtent::Unspecified,
+            },
+            // **A dimension that is a name is part of the type**, not a spelling that has to be recovered from the
+            // declaration: `int[COUNT]` must display and parse back as `[COUNT]`, not as `[]`.
+            ComputedType::Array {
+                of: Arc::new(ComputedType::Primary(PrimaryType::Int)),
+                extent: ArrayExtent::written("COUNT"),
+            },
+            ComputedType::Array {
+                of: Arc::new(ComputedType::Primary(PrimaryType::Int)),
+                extent: ArrayExtent::written("('z' - 'a' + 1)"),
             },
             ComputedType::Function(Arc::new(FunctionType {
                 returns: Arc::new(ComputedType::Primary(PrimaryType::Void)),

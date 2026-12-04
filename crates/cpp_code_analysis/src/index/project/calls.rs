@@ -440,7 +440,7 @@ pub(crate) fn type_of_a_call(
         )));
         let array = Arc::new(ComputedType::Array {
             of: element,
-            extent: None,
+            extent: index::types::ArrayExtent::Unspecified,
         });
         return Known::Yes((
             ComputedType::Reference {
@@ -2179,7 +2179,7 @@ fn a_type_through_the_members(
             of: Arc::new(a_type_through_the_members(
                 index, scopes, root, path, class, of, visited, bindings, depth,
             )),
-            extent: *extent,
+            extent: extent.clone(),
         },
         ComputedType::Function(function) => {
             ComputedType::Function(Arc::new(index::types::FunctionType {
@@ -2586,7 +2586,7 @@ fn replace_bare_core(
         },
         ComputedType::Array { of, extent } => ComputedType::Array {
             of: Arc::new(replace_bare_core(of, matches, with)),
-            extent: *extent,
+            extent: extent.clone(),
         },
         ComputedType::Function(function) => {
             ComputedType::Function(Arc::new(index::types::FunctionType {

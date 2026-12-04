@@ -200,7 +200,7 @@ fn without_elaborated_records(type_of: &ComputedType) -> ComputedType {
         },
         ComputedType::Array { of, extent } => ComputedType::Array {
             of: Arc::new(without_elaborated_records(of)),
-            extent: *extent,
+            extent: extent.clone(),
         },
         ComputedType::Function(function) => ComputedType::Function(Arc::new(FunctionType {
             returns: Arc::new(without_elaborated_records(&function.returns)),
@@ -547,7 +547,7 @@ impl ComputedType {
             },
             ComputedType::Array { of, extent } => ComputedType::Array {
                 of: Arc::new(of.substituted(substitutions)),
-                extent: *extent,
+                extent: extent.clone(),
             },
             ComputedType::Function(function) => ComputedType::Function(Arc::new(FunctionType {
                 returns: Arc::new(function.returns.substituted(substitutions)),
