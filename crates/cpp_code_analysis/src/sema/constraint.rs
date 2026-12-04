@@ -648,7 +648,7 @@ fn the_type_of_a_trait_argument(
     let written = type_of_a_type_id(type_id.syntax())?;
     let names: Vec<&SmolStr> = bindings.iter().map(|(name, _)| name).collect();
     let marked = with_template_parameters(written, &names);
-    Some(ComputedType::from(&marked).substituted(bindings))
+    Some(marked.substituted_by_bindings(bindings))
 }
 
 /// An identifier as this layer spells one: letters, digits and `_`, starting with a letter or `_`.

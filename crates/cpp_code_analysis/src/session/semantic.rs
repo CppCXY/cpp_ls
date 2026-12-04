@@ -88,6 +88,7 @@
 //! ```
 
 use crate::FactGuard;
+use crate::index::types::ComputedType;
 use crate::ProjectLanguage;
 use crate::Visibility;
 use crate::ascend;
@@ -1056,8 +1057,8 @@ fn denotes_a_function_pointer(index: &ProjectIndex, declaring: &Path, written: &
         // display of that shape is `int(int)*`, while an array, a plain pointer, or a function returning a pointer is
         // a different tree. The check is structural rather than a spelling search so it cannot be fooled by an alias
         // whose written form happens to contain `(*`.
-        if let sema::types::Type::Pointer { to } = sema::types::parse_type_spelling(&spelling)
-            && matches!(*to, sema::types::Type::Function { .. })
+        if let ComputedType::Pointer(to) = sema::types::parse_type_spelling(&spelling)
+            && matches!(&*to, ComputedType::Function(_))
         {
             return true;
         }

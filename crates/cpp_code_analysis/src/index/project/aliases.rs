@@ -88,8 +88,8 @@ pub(crate) fn a_spelling_through_the_aliases(
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
-    class: &Type,
-    visited: &[Type],
+    class: &ComputedType,
+    visited: &[ComputedType],
     written: &str,
     depth: usize,
 ) -> String {
@@ -108,7 +108,7 @@ pub(crate) fn a_spelling_through_the_aliases(
 
 impl ProjectIndex {
     /// **Resolve a qualified spelling through the aliases declared by its class** — the public entry point of the
-    /// walk in this module, for a caller that has a class spelling and a member expression rather than a `Type`.
+    /// walk in this module, for a caller that has a class spelling and a member expression rather than a `ComputedType`.
     ///
     /// `class` is the qualifier (`Text<U>`, `Source::Viewer<>`) and `written` is what follows it (`StrV`, `Type`).
     /// The answer is the spelling the aliases make of it, or `written` itself when the walk cannot improve it. A
@@ -170,8 +170,8 @@ pub(crate) fn a_spelling_through_the_aliases_in(
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
-    class: &Type,
-    visited: &[Type],
+    class: &ComputedType,
+    visited: &[ComputedType],
     environment: &[(String, String)],
     written: &str,
     depth: usize,

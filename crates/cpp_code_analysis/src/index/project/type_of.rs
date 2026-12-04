@@ -5,6 +5,7 @@
 //! expensive so that a completion or a diagnostic asking twice pays once.
 
 use super::*;
+use crate::sema::types::TypeSubstitutions;
 use crate::Binding;
 use crate::BindingKind;
 use crate::DeclFact;
@@ -54,13 +55,11 @@ pub(crate) const MAX_TYPE_DEPTH: usize = 24;
 /// **How many inference answers the index keeps** — see `ProjectIndex::type_answers`.
 pub(crate) const MAX_TYPE_ANSWERS: usize = 8192;
 
-/// **The parser-facing type of a fact**, from its stored handle or its synthetic computed value. This is the
-/// transition bridge for the inference engine: the fact's type is materialized once (no spelling, no store write) and
-/// converted structurally to the shape the engine speaks. There is no spelling parse on this path.
-pub(crate) fn the_type_of_a_fact(index: &ProjectIndex, fact: &DeclFact) -> Option<Type> {
-    index
-        .computed_type_of(fact)
-        .map(|computed| computed.to_sema_type())
+/// **The computed type of a fact**, from its stored handle or its synthetic computed value. This is the one reader
+/// the inference engine uses: the fact's type is materialized once (no spelling, no store write), and there is no
+/// conversion because [`ComputedType`] is the only type definition.
+pub(crate) fn the_type_of_a_fact(index: &ProjectIndex, fact: &DeclFact) -> Option<ComputedType> {
+    index.computed_type_of(fact)
 }
 
 /// **What an inference answer is a function of**, as one number: the file, the expression's range, its kind and its text.
@@ -141,7 +140,7 @@ pub(crate) fn type_of_expression(
     path: &Path,
     expression: &CppSyntaxNode,
     depth: usize,
-) -> Known<(Type, PathBuf)> {
+) -> Known<(ComputedType, PathBuf)> {
     // **One memo per entry point**, which is the smallest scope that already removes the duplication: the questions
     // asked *inside* one expression are the ones that repeat. A caller that asks about many expressions shares a
     // larger memo by calling [`type_of_expression_memoed`] itself — see `SemanticModel`.
@@ -166,7 +165,7 @@ pub(crate) fn type_of_expression(
 /// memo of the *lookup*, not of the answer's use: each caller still gets its own `DeclFact` clone.
 #[derive(Default)]
 pub(crate) struct TypeMemo {
-    types: std::cell::RefCell<HashMap<(u32, u32), Known<(Type, PathBuf)>>>,
+    types: std::cell::RefCell<HashMap<(u32, u32), Known<(ComputedType, PathBuf)>>>,
     /// **The questions being answered right now** — see [`TypeMemo::enter`]. Keyed like `types`, because a node is
     /// unique within one tree and a tree is not mutated while a query runs.
     in_flight: std::cell::RefCell<HashSet<(u32, u32)>>,
@@ -175,7 +174,7 @@ pub(crate) struct TypeMemo {
 
 impl TypeMemo {
     /// **The type of a node already asked about, if it was.**
-    pub(crate) fn remembered_type(&self, key: &(u32, u32)) -> Option<Known<(Type, PathBuf)>> {
+    pub(crate) fn remembered_type(&self, key: &(u32, u32)) -> Option<Known<(ComputedType, PathBuf)>> {
         self.types.borrow().get(key).cloned()
     }
 
@@ -242,7 +241,7 @@ pub(crate) fn type_of_expression_memoed(
     path: &Path,
     expression: &CppSyntaxNode,
     depth: usize,
-) -> Known<(Type, PathBuf)> {
+) -> Known<(ComputedType, PathBuf)> {
     let range = expression.text_range();
     let key = (
         u32::try_from(usize::from(range.start())).unwrap_or(u32::MAX),
@@ -306,7 +305,7 @@ pub(crate) fn type_of_expression_inner(
     path: &Path,
     expression: &CppSyntaxNode,
     depth: usize,
-) -> Known<(Type, PathBuf)> {
+) -> Known<(ComputedType, PathBuf)> {
     let text = expression.text().to_string();
     let written = text.trim();
 
@@ -445,12 +444,12 @@ pub(crate) fn type_of_expression_inner(
                     .find(|declared| declared.fact.kind == DeclKind::Function)
                 && let Some(returns) = index.computed_returns_of(declared.fact)
             {
-                return Known::Yes((returns.to_sema_type(), path.to_path_buf()));
+                return Known::Yes((returns, path.to_path_buf()));
             }
             return Known::Unknown(UnknownReason::UnknownType(Box::from(written)));
         }
         if let Some(spelled) = literal {
-            // **Parsed, not named.** `Type::named("int")` is a type whose *name* is `int` — a class as far as every
+            // **Parsed, not named.** `ComputedType::named("int")` is a type whose *name* is `int` — a class as far as every
             // later question is concerned — and the same for `const char*`. Measured: a string literal came back as
             // `Named { name: "const char*" }`, so `has an arithmetic type` was false for `int` and the conversion
             // relation answered `Unknown` for `int count = "three";`, which is the one pair it is certain about.
@@ -523,7 +522,7 @@ pub(crate) fn type_of_expression_inner(
             .chars()
             .all(|character| !character.is_ascii_lowercase())
     {
-        return Known::Yes((Type::named(callee.trim()), path.to_path_buf()));
+        return Known::Yes((ComputedType::named(callee.trim(), Vec::new()), path.to_path_buf()));
     }
 
     // `this` is the enclosing class, and no inference is involved: the scope chain already knows which class this
@@ -532,7 +531,7 @@ pub(crate) fn type_of_expression_inner(
     if written == "this" {
         let offset = usize::from(expression.text_range().start());
         return match class_of_the_enclosing_definition(scopes, offset) {
-            Some(class) => Known::Yes((Type::named(class), path.to_path_buf())),
+            Some(class) => Known::Yes((ComputedType::named(class, Vec::new()), path.to_path_buf())),
             None => Known::Unknown(UnknownReason::UnknownType(Box::from(written))),
         };
     }
@@ -550,7 +549,7 @@ pub(crate) fn type_of_expression_inner(
     if CppSyntaxKind::from(expression.kind()) == CppSyntaxKind::NewExpr {
         return match new_expression_allocates(expression) {
             Some(allocated) => Known::Yes((
-                parse_type_spelling(&format!("{allocated}*")),
+                ComputedType::Pointer(Arc::new(parse_type_spelling(&allocated))),
                 path.to_path_buf(),
             )),
             None => Known::Unknown(UnknownReason::UnknownType(Box::from(written))),
@@ -663,7 +662,7 @@ pub(crate) fn type_of_expression_inner(
                 Known::Unknown(UnknownReason::UnknownType(Box::from(written)))
             }
             _ => match declaration_of_expression(index, scopes, root, path, &first) {
-                // **The spelling is read, not named.** `Type::named("Pair<int, int>")` is a class whose *name* is
+                // **The spelling is read, not named.** `ComputedType::named("Pair<int, int>")` is a class whose *name* is
                 // `Pair<int, int>` and whose argument list is empty — so nothing downstream substitutes: the member
                 // lookup is handed that spelling, `TypeBindings` gets no arguments, and `sum`'s written `T` comes back as
                 // `T`. `parse_type_spelling` is the crate's reader for a written type and answers
@@ -893,7 +892,7 @@ pub(crate) fn type_of_expression_inner(
             path,
             &left,
             depth + 1,
-        ) && matches!(left_class, Type::Named { .. })
+        ) && matches!(left_class, ComputedType::Named(_) | ComputedType::Generic(_))
             && let Some(returns) = operator_returns_of(
                 index,
                 declaring,
@@ -911,7 +910,7 @@ pub(crate) fn type_of_expression_inner(
             operator.as_str(),
             "==" | "!=" | "<" | ">" | "<=" | ">=" | "&&" | "||"
         ) {
-            return Known::Yes((Type::named("bool"), path.to_path_buf()));
+            return Known::Yes((ComputedType::named("bool", Vec::new()), path.to_path_buf()));
         }
 
         let left_type = type_of_expression_memoed(
@@ -1012,7 +1011,12 @@ pub(crate) fn type_of_expression_inner(
                 // below even though `pointee()` answers for it too: what `*` means for a class is what the class
                 // declared, and a class that declared nothing is the iterator model's case.
                 Some(pointee)
-                    if !matches!(type_of, Type::Named { .. } | Type::TemplateParameter { .. }) =>
+                    if !matches!(
+                    type_of,
+                    ComputedType::Named(_)
+                        | ComputedType::Generic(_)
+                        | ComputedType::TemplateParameter(_)
+                ) =>
                 {
                     Known::Yes(((*pointee).clone(), file))
                 }
@@ -1033,7 +1037,9 @@ pub(crate) fn type_of_expression_inner(
                     // **The iterator model**, for a class with no `operator*` that came from `begin()`: it is a
                     // view of its container's element, so `*it` is the element the type already is.
                     match &type_of {
-                        Type::Named { .. } | Type::TemplateParameter { .. } => {
+                        ComputedType::Named(_)
+                        | ComputedType::Generic(_)
+                        | ComputedType::TemplateParameter(_) => {
                             Known::Yes((type_of, file))
                         }
                         // An operand whose type has no `*` on it: the program is ill-formed, and a type invented
@@ -1069,13 +1075,8 @@ pub(crate) fn type_of_expression_inner(
                 // which matched nothing. A *function* is the one that does decay: `&f` and `f` are both pointers to
                 // the function, so the wrap would give a pointer to a pointer.
                 Known::Yes(match type_of {
-                    Type::Function { .. } => (type_of.decay(), file),
-                    other => (
-                        Type::Pointer {
-                            to: Arc::new(other),
-                        },
-                        file,
-                    ),
+                    ComputedType::Function(_) => (type_of.decay(), file),
+                    other => (ComputedType::Pointer(Arc::new(other)), file),
                 })
             }
             Known::Unknown(reason) => Known::Unknown(reason),
@@ -1111,7 +1112,12 @@ pub(crate) fn type_of_expression_inner(
         );
         return match operand_type {
             Known::Yes((type_of, file)) => {
-                if matches!(type_of, Type::Named { .. } | Type::TemplateParameter { .. })
+                if matches!(
+                    type_of,
+                    ComputedType::Named(_)
+                        | ComputedType::Generic(_)
+                        | ComputedType::TemplateParameter(_)
+                )
                     && let Some(returns) = operator_returns_of(
                         index,
                         declaring,
@@ -1125,7 +1131,7 @@ pub(crate) fn type_of_expression_inner(
                     return Known::Yes((parse_type_spelling(&returns), file));
                 }
                 if symbol == "!" {
-                    Known::Yes((Type::named("bool"), path.to_path_buf()))
+                    Known::Yes((ComputedType::named("bool", Vec::new()), path.to_path_buf()))
                 } else {
                     Known::Yes((type_of, file))
                 }
@@ -1213,10 +1219,10 @@ pub(crate) fn type_of_expression_inner(
                 // **A pointer's subscript is the pointee.** `int* a; a[0]` is `*(a + 0)`, and C++ fixes its type as `int`
                 // — no class, no instance, nothing this layer cannot read. Reported: `auto x = a[0];` answered "the type
                 // of `a[0]` is not known here".
-                Some(element) if matches!(type_of, Type::Pointer { .. }) => {
+                Some(element) if matches!(type_of, ComputedType::Pointer(_)) => {
                     Known::Yes(((*element).clone(), file))
                 }
-                Some(element) if matches!(type_of, Type::Array { .. }) => {
+                Some(element) if matches!(type_of, ComputedType::Array { .. }) => {
                     Known::Yes(((*element).clone(), file))
                 }
                 // **The class case**: a `std::vector<int>`'s `operator[]` returns `T&`, and `members_of` has already
@@ -1228,7 +1234,7 @@ pub(crate) fn type_of_expression_inner(
                 // without the argument answered the first (`int&` — measured). The type of the index expression is
                 // this expression's own question, one step down, and the memo makes it one.
                 _ => {
-                    let argument_types: Vec<Type> = subscript_index(expression)
+                    let argument_types: Vec<ComputedType> = subscript_index(expression)
                         .map(|argument| {
                             type_of_expression_memoed(
                                 memo,
@@ -1508,7 +1514,7 @@ pub(crate) fn type_of_expression_inner(
                 // about to read `enable_if<…, double>::type`, whose declaration says `_Ty`, and `_Ty` is `double` here
                 // because that class was applied to `double`. Passing the object's bindings (`Widget`'s, which pair
                 // nothing with nothing) left the parameter's own name standing — measured: `Some("_Ty")`.
-                // **The arguments split where the *language* splits them.** `Type::arguments` (from
+                // **The arguments split where the *language* splits them.** `ComputedType::arguments` (from
                 // `parse_type_spelling`) read `__is_same(int, int)` as two arguments — it does not count parentheses —
                 // so the substitution paired `_Ty` with `int)` and the answer was `Some("int)")`. `split_arguments`
                 // counts brackets and parentheses, which is the rule the pattern comparison already uses; the class
@@ -1517,7 +1523,7 @@ pub(crate) fn type_of_expression_inner(
                     .split_once('<')
                     .map(|(_, rest)| rest.trim_end().strip_suffix('>').unwrap_or(rest))
                     .unwrap_or_default();
-                let argument_types: Vec<Type> = sema::builtins::split_arguments(inner)
+                let argument_types: Vec<ComputedType> = sema::builtins::split_arguments(inner)
                     .iter()
                     .map(|one| parse_type_spelling(one))
                     .collect();
@@ -1680,11 +1686,11 @@ pub(crate) fn declared_class(
             .map(|(parameter, argument)| {
                 (
                     parameter.clone(),
-                    ComputedType::from(&parse_type_spelling(argument)),
+                    parse_type_spelling(argument),
                 )
             })
             .collect();
-        let target = target.substituted(&bindings);
+        let target = target.substituted_by_bindings(&bindings);
         if let Some(named) = target.class_name() {
             return Some(named.to_string());
         }
@@ -1782,7 +1788,7 @@ fn the_view_a_pipeline_names(
     left: &CppSyntaxNode,
     right: &CppSyntaxNode,
     depth: usize,
-) -> Option<(Type, PathBuf)> {
+) -> Option<(ComputedType, PathBuf)> {
     let (view, carries_the_callable, callable) = the_adaptor_a_use_names(right)?;
     // **`views::all_t<R>`.** The left operand's type first; a pipeline is already a view because that is what the
     // call it stands for returns (checked by its spelling, which this layer wrote itself for the inner pipeline).
@@ -1816,23 +1822,14 @@ fn the_view_a_pipeline_names(
                 true => "std::ranges::ref_view",
                 false => "std::ranges::owning_view",
             };
-            Type::Named {
-                name: of.to_string(),
-                arguments: vec![left_type],
-            }
+            ComputedType::named(of, vec![left_type])
         }
     };
     let mut arguments = vec![all];
     if carries_the_callable {
         arguments.push(callable?);
     }
-    Some((
-        Type::Named {
-            name: view.to_string(),
-            arguments,
-        },
-        file,
-    ))
+    Some((ComputedType::named(view, arguments), file))
 }
 
 /// **The view class an adaptor use names, and the callable it carries** — `None` for anything that is not one of the
@@ -1843,7 +1840,7 @@ fn the_view_a_pipeline_names(
 /// **lambda written at the call** — a lambda has no name, so it is described by where it is
 /// (`(lambda at a.cpp:12:34)`), which is the one spelling that designates it; a named function's type is a function
 /// reference, which is a second deduction this rule does not do.
-fn the_adaptor_a_use_names(right: &CppSyntaxNode) -> Option<(&'static str, bool, Option<Type>)> {
+fn the_adaptor_a_use_names(right: &CppSyntaxNode) -> Option<(&'static str, bool, Option<ComputedType>)> {
     let kind = CppSyntaxKind::from(right.kind());
     // `std::views::take(2)` — a call whose callee names the adaptor, and whose arguments are the adaptor's own.
     let (callee, arguments) = match kind {
@@ -1905,11 +1902,11 @@ fn the_adaptor_a_use_names(right: &CppSyntaxNode) -> Option<(&'static str, bool,
 /// served the fallback: `inspect inlay` alone printed `(lambda at a.cpp:7:17)`, and the same command with `--index`
 /// printed `(lambda)`. A type that changes with the order of the questions is not a type; `(lambda)` is the same
 /// answer from every caller.
-fn a_lambdas_spelling(node: &CppSyntaxNode) -> Option<Type> {
+fn a_lambdas_spelling(node: &CppSyntaxNode) -> Option<ComputedType> {
     if CppSyntaxKind::from(node.kind()) != CppSyntaxKind::LambdaExpr {
         return None;
     }
-    Some(Type::named("(lambda)"))
+    Some(ComputedType::named("(lambda)", Vec::new()))
 }
 
 /// **Is this spelling one this layer writes for a view?** — `std::ranges::filter_view<…>`.
@@ -1934,7 +1931,7 @@ pub(crate) fn operator_returns_of(
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
-    class_type: &Type,
+    class_type: &ComputedType,
     operator: &str,
 ) -> Option<String> {
     operator_returns_of_with_arguments(
@@ -1959,9 +1956,9 @@ pub(crate) fn operator_returns_of_with_arguments(
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
-    class_type: &Type,
+    class_type: &ComputedType,
     operator: &str,
-    argument_types: &[Type],
+    argument_types: &[ComputedType],
     // **How many arguments the call wrote** — the types can be fewer, because a lambda's type is unnamed and a
     // conversion that failed records nothing. The count is what picks an overload; the types are what fill it in.
     argument_count: Option<usize>,
@@ -1994,19 +1991,19 @@ pub(crate) fn operator_returns_of_with_arguments(
         // recursion ends at a class (its declaration carries no type of its own), and a name that resolves to itself
         // ends it here.
         //
-        // The substitution is structural: the alias's arguments are the use's own `Type`s, converted to the
+        // The substitution is structural: the alias's arguments are the use's own `ComputedType`s, converted to the
         // computation layer — no spelling of the declaration's target is parsed.
         let bindings: Vec<(smol_str::SmolStr, ComputedType)> = first
             .fact
             .parameters()
             .iter()
             .zip(class_type.arguments())
-            .map(|(parameter, argument)| (parameter.clone(), ComputedType::from(argument)))
+            .map(|(parameter, argument)| (parameter.clone(), argument.clone()))
             .collect();
         let target = if bindings.is_empty() {
             target
         } else {
-            target.substituted(&bindings)
+            target.substituted_by_bindings(&bindings)
         };
         // **The alias's target does not carry the object's qualifier, and the recursion needs it.** `const
         // std::string& s` resolved to `basic_string<char, …>` — unqualified — so the recursive call saw a non-const
@@ -2068,7 +2065,7 @@ pub(crate) fn operator_returns_of_with_arguments(
                     scopes,
                     root,
                     path,
-                    &candidate.to_sema_type(),
+                    candidate,
                     operator,
                     argument_types,
                     argument_count,
@@ -2144,7 +2141,7 @@ pub(crate) fn operator_returns_of_with_arguments(
     // arm gave before.
     let arity = argument_count.or((!argument_types.is_empty()).then_some(argument_types.len()));
     // **The qualifier the object has**, for the choice among overloads of one name — see
-    // [`a_member_with_that_arity`] and [`Type::is_const`].
+    // [`a_member_with_that_arity`] and [`ComputedType::is_const`].
     let object_is_const = class_type.is_const();
     // **The arguments choose among overloads, and the ranking that does it already exists.**
     //
@@ -2185,7 +2182,7 @@ pub(crate) fn operator_returns_of_with_arguments(
             }
             let types: Vec<Known<ComputedType>> = argument_types
                 .iter()
-                .map(|argument| Known::Yes(ComputedType::from(argument)))
+                .map(|argument| Known::Yes(argument.clone()))
                 .collect();
             let at = the_one_the_arguments_select(&types, &callable, &[])?;
             // The shape the rest of this function uses: the fact, and where its body is as a **spelling** — the
@@ -2397,7 +2394,7 @@ fn the_members_return(
     member_file: &Path,
     parameter_names: &[String],
     written_arguments: &[String],
-    argument_types: &[Type],
+    argument_types: &[ComputedType],
 ) -> Option<String> {
     let _ = (index, scopes, root, path);
     let returns = index
@@ -2531,7 +2528,7 @@ fn deduced_returns_of_the_member(
     file: &Path,
     parameter_names: &[String],
     written_arguments: &[String],
-    argument_types: &[Type],
+    argument_types: &[ComputedType],
 ) -> Option<String> {
     // **The fact's offset is a *file* offset; the tree speaks the *reading*.** The same translation the `Indexed`
     // arm of `what_a_call_has_in` makes, for the same reason: `name_range` comes from the index and counts the
@@ -2594,7 +2591,7 @@ fn deduced_returns_of_the_member(
     let deduced_from_the_call =
         deduce_the_parameters(fact.parameters(), fact.parameter_list(), argument_types);
     let substitutions =
-        sema::types::TypeSubstitutions::new(fact.parameters(), &deduced_from_the_call);
+        TypeSubstitutions::new(fact.parameters(), &deduced_from_the_call);
     let deduced = sema::declarations::deduced_returns_of_substituted(
         &declared_in.root,
         binding,
@@ -2953,7 +2950,7 @@ impl NamedDeclaration {
         index: &ProjectIndex,
         root: &CppSyntaxNode,
         scopes: &ScopeTree,
-    ) -> Option<Type> {
+    ) -> Option<ComputedType> {
         match self {
             // **Read from the syntax**, which is where a type is written: the specifier sequence and the
             // declarator, handed to the one reader that knows how to assemble them. For a declaration in this
@@ -2983,7 +2980,7 @@ impl NamedDeclaration {
                     return scopes
                         .scope(binding.scope)
                         .and_then(|scope| scope.name.clone())
-                        .map(Type::named);
+                        .map(|scope| ComputedType::named(scope, Vec::new()));
                 }
                 let declarator = sema::types::declarator_declaring(root, binding.name_range)?;
                 let specifiers = declarator.ancestors().find_map(|node| {
@@ -3027,7 +3024,7 @@ impl NamedDeclaration {
                     an_unnamed_class_body(&specifiers),
                 ) {
                     (true, Some(_)) if keyed_by_the_declarator => {
-                        Some(Type::named(binding.name.identifier_text()?))
+                        Some(ComputedType::named(binding.name.identifier_text()?, Vec::new()))
                     }
                     _ => Some(written),
                 }
@@ -3038,7 +3035,7 @@ impl NamedDeclaration {
                 let _ = scopes;
                 index
                     .computed_type_of(fact)
-                    .map(|computed| bindings.applied_to(&computed.to_sema_type()))
+                    .map(|computed| bindings.applied_to(&computed))
             }
         }
     }
@@ -3061,9 +3058,9 @@ impl NamedDeclaration {
         scopes: &ScopeTree,
         root: &CppSyntaxNode,
         path: &Path,
-        written_arguments: &[Type],
-        argument_types: &[Type],
-    ) -> Option<Type> {
+        written_arguments: &[ComputedType],
+        argument_types: &[ComputedType],
+    ) -> Option<ComputedType> {
         // **The template arguments the call did not write**, deduced from the types of the arguments it did.
         //
         // Writing `<size_type>` is one way to say what a function template's parameter stands for; passing an
@@ -3090,7 +3087,7 @@ impl NamedDeclaration {
         match self {
             NamedDeclaration::Here(binding) => {
                 if binding.kind == BindingKind::Class {
-                    return binding.name.identifier_text().map(Type::named);
+                    return binding.name.identifier_text().map(|name| ComputedType::named(name, Vec::new()));
                 }
                 // **A body that `if constexpr` decides, read again with what the call site knows.**
                 //
@@ -3107,11 +3104,11 @@ impl NamedDeclaration {
                     sema::declarations::shapes_from(shapes, root),
                     binding,
                 )
-                .filter(|returns| !ComputedType::from(returns).is_a_placeholder())
+                .filter(|returns| !returns.is_a_placeholder())
                 {
                     Some(returns) => returns,
                     None => {
-                        let substitutions = sema::types::TypeSubstitutions::new(
+                        let substitutions = TypeSubstitutions::new(
                             &names_for_the_call,
                             written_arguments,
                         );
@@ -3140,7 +3137,7 @@ impl NamedDeclaration {
                 if names.is_empty() || written_arguments.is_empty() {
                     return Some(returns);
                 }
-                let substitutions = sema::types::TypeSubstitutions::new(&names, written_arguments);
+                let substitutions = TypeSubstitutions::new(&names, written_arguments);
                 Some(returns.substituted(&substitutions))
             }
             // A **call of a member**: `v.data()` has what `data` returns, and what it returns is written with the
@@ -3161,7 +3158,7 @@ impl NamedDeclaration {
                 let returns = match what_a_call_has_in(index, fact) {
                     Some(returns) => returns,
                     None => {
-                        let substitutions = sema::types::TypeSubstitutions::new(
+                        let substitutions = TypeSubstitutions::new(
                             fact.parameters(),
                             written_arguments,
                         );
@@ -3226,7 +3223,7 @@ impl NamedDeclaration {
                     // <vector>/<xutility>: 11 uto refusals were exactly this call, every one of them a return
                     // type that had been read and left unpaired.
                     let substitutions =
-                        sema::types::TypeSubstitutions::new(fact.parameters(), written_arguments);
+                        TypeSubstitutions::new(fact.parameters(), written_arguments);
                     started.substituted(&substitutions)
                 };
 
@@ -3244,12 +3241,7 @@ impl NamedDeclaration {
                                 .as_deref()
                                 .is_some_and(|scope| scope.rsplit("::").next() == Some(name)) =>
                     {
-                        let arguments: Vec<String> = bindings
-                            .arguments()
-                            .iter()
-                            .map(|argument| argument.to_string())
-                            .collect();
-                        parse_type_spelling(&format!("{name}<{}>", arguments.join(", ")))
+                        ComputedType::named(name, bindings.arguments().to_vec())
                     }
                     _ => started,
                 };
@@ -3374,12 +3366,12 @@ impl NamedDeclaration {
 ///
 /// # What it looks up, and where it stops
 ///
-/// The name looked up is the type's **base** rather than its whole spelling ([`Type::class_name`], to which a
+/// The name looked up is the type's **base** rather than its whole spelling ([`ComputedType::class_name`], to which a
 /// reference is transparent): `value_type&` is a reference to the member alias `value_type`, and it is the alias
 /// that has to be followed. A pointer is where the walk stops, because following one is a *decay* — a decision
 /// about the expression rather than about the declaration, and the caller's to make.
 ///
-/// The operators stay where they are written ([`Type::replacing`]): `value_type&` with `value_type` = `_Ty*` is
+/// The operators stay where they are written ([`ComputedType::replacing`]): `value_type&` with `value_type` = `_Ty*` is
 /// `_Ty*&`, and dropping either would answer a different type.
 ///
 /// The walk is bounded by [`MAX_NESTED_TYPE_DEPTH`] rather than by an argument about termination: each step asks
@@ -3394,10 +3386,10 @@ pub(crate) fn finish_a_nested_name(
     path: &Path,
     class: &str,
     bindings: &TypeBindings,
-    mut current: Type,
+    mut current: ComputedType,
     mut current_file: PathBuf,
     mut asked: Vec<String>,
-) -> (Type, PathBuf) {
+) -> (ComputedType, PathBuf) {
     for _ in 0..MAX_NESTED_TYPE_DEPTH {
         // **The class *with* the arguments the use wrote.** A return type's qualifier may name the class's own
         // parameters — `_Tree::find` answers `_Mybase::iterator`, and `_Mybase` is `_Tree<_Tmap_traits<_Kty, _Ty, …>>` —
@@ -3595,8 +3587,8 @@ pub(crate) fn a_trait_alias_resolved(
     root: &CppSyntaxNode,
     path: &Path,
     named: &NamedDeclaration,
-    written: &Type,
-) -> Option<Type> {
+    written: &ComputedType,
+) -> Option<ComputedType> {
     let spelling = written.to_string();
     if !spelling.contains('<') {
         return None;
@@ -3641,11 +3633,11 @@ pub(crate) fn a_trait_alias_resolved(
         if let Some(written) = argument.or(default) {
             bindings.push((
                 smol_str::SmolStr::new(parameter.as_str()),
-                ComputedType::from(&parse_type_spelling(&written)),
+                parse_type_spelling(&written),
             ));
         }
     }
-    Some(target.substituted(&bindings).to_sema_type())
+    Some(target.substituted_by_bindings(&bindings))
 }
 /// The type a declaration was written with — or, where it wrote `auto`, the type its **initializer** has.
 ///
@@ -3683,7 +3675,7 @@ pub(crate) fn declared_type(
     path: &Path,
     named: &NamedDeclaration,
     depth: usize,
-) -> Known<Type> {
+) -> Known<ComputedType> {
     // **An enumerator's type is its enumeration** — the *indexed* half of the rule `NamedDeclaration::type_of` carries for
     // a declaration in this file. `enum class Colour { Red };` writes no type beside `Red`, so the fact records
     // `type_of: None` and this answered nothing: measured, `auto colour = Colour::Red;` in a `.cpp` whose enum is in the
@@ -3700,7 +3692,7 @@ pub(crate) fn declared_type(
             .definition_fact(&enclosing)
             .is_some_and(|fact| fact.kind == DeclKind::Type)
     {
-        return Known::Yes(Type::named(scope));
+        return Known::Yes(ComputedType::named(scope, Vec::new()));
     }
 
     let declaration = named.type_of(index, root, scopes);
@@ -3732,8 +3724,7 @@ pub(crate) fn declared_type(
     // Measured on a C++20 project (`techniques.h` + `techniques.cpp`): `techniques::Box box(7)` typed as
     // `techniques::Box` while `techniques::Box<int> box(7)` typed correctly, so what was missing was the deduction
     // rather than the template.
-    if let Type::Named { name, arguments } = &declaration
-        && arguments.is_empty()
+    if let ComputedType::Named(name) = &declaration
         && !name.contains('<')
     {
         // **The braced initialiser's elements are the constructor's arguments.** `std::pair pair{1, 2}` is a
@@ -3796,7 +3787,7 @@ pub(crate) fn declared_type(
     let unknown = || Known::Unknown(UnknownReason::UnknownType(Box::from(placeholder.clone())));
 
     // The **written** spelling, with the qualifiers the reader drops: `const auto& r = x;` has to deduce a `const`
-    // type, and `Type` models no qualifiers — so the spelling is carried beside the shape rather than inside it.
+    // type, and `ComputedType` models no qualifiers — so the spelling is carried beside the shape rather than inside it.
     // See `deduction_inputs`, which is the one place that reads a declaration's text for this reason.
     // **A range-based `for` head** — `for (auto x : range)`: the type is the range's **element**, not the range,
     // and there is no initializer for `deduction_inputs` to find. This is the ordinary spelling of a loop over a

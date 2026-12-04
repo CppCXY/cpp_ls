@@ -4,6 +4,7 @@
 //! `names_define_static_array`) that the member and call walks rely on.
 
 use super::*;
+use crate::sema::types::TypeSubstitutions;
 use crate::DeclFact;
 use crate::DeclKind;
 use crate::FileView;
@@ -39,8 +40,8 @@ pub(crate) fn substituted_at_the_use(
     path: &Path,
     expression: &CppSyntaxNode,
     named: &NamedDeclaration,
-    type_of: Type,
-) -> Type {
+    type_of: ComputedType,
+) -> ComputedType {
     let arguments = written_template_arguments(expression);
     if arguments.is_empty() {
         return type_of;
@@ -63,22 +64,22 @@ pub(crate) fn substituted_at_the_use(
     // (`U = T`), so each one is substituted with what the use wrote before it stands for anything; a default that
     // names itself is left alone by `TypeSubstitutions::get`.
     let written_defaults = named.parameter_defaults_of(index, root);
-    let written_arguments: Vec<Type> = arguments.clone();
-    let mut defaults: Vec<Type> = Vec::with_capacity(written_defaults.len());
+    let written_arguments: Vec<ComputedType> = arguments.clone();
+    let mut defaults: Vec<ComputedType> = Vec::with_capacity(written_defaults.len());
     for default in &written_defaults {
         if default.trim().is_empty() {
-            defaults.push(Type::builtin(""));
+            defaults.push(ComputedType::builtin(""));
             continue;
         }
         let parsed = parse_type_spelling(default);
-        defaults.push(parsed.substituted(&sema::types::TypeSubstitutions::new(
+        defaults.push(parsed.substituted(&TypeSubstitutions::new(
             &names,
             &written_arguments,
         )));
     }
 
     let substitutions =
-        sema::types::TypeSubstitutions::with_defaults(&names, &written_arguments, &defaults);
+        TypeSubstitutions::with_defaults(&names, &written_arguments, &defaults);
     type_of.substituted(&substitutions)
 }
 /// **An argument spelling as the pattern comparison should see it**: a decidable compiler builtin, folded.
@@ -345,7 +346,7 @@ fn substituted_members_with(
                 };
                 let parsed = parse_type_spelling(&written);
                 let parsed = sema::types::with_template_parameters(parsed, &names);
-                bindings.push((name.clone(), an_argument_as_a_type(&ComputedType::from(&parsed))));
+                bindings.push((name.clone(), an_argument_as_a_type(&parsed)));
             }
             bindings
         }
@@ -371,7 +372,7 @@ fn substituted_members_with(
 
 /// **One structured template argument as the type it names.**
 ///
-/// `read_template_arguments` answers [`ComputedType::Named`] for an argument the tree gave no typed node — in some
+/// `read_template_arguments` answers a computed name for an argument the tree gave no typed node — in some
 /// shapes `std::vector<int>` reaches this layer with `int` as a token, and reading it as a *class* named `int` makes
 /// every substitution through it a target the conversion relation cannot classify (`push_back("x")` on a
 /// `std::vector<int>` stayed silent). A builtin's spelling written where a type goes is that primary type; a name that
@@ -402,14 +403,14 @@ impl MemberSubstitution {
             if bindings.iter().any(|(taken, _)| taken == name) {
                 continue;
             }
-            bindings.push((name.clone(), value.substituted(&new.bindings)));
+            bindings.push((name.clone(), value.substituted_by_bindings(&new.bindings)));
         }
         let mut alias_bindings: Vec<(SmolStr, ComputedType)> = new.alias_bindings.clone();
         for (name, value) in &existing.alias_bindings {
             if alias_bindings.iter().any(|(taken, _)| taken == name) {
                 continue;
             }
-            alias_bindings.push((name.clone(), value.substituted(&new.bindings)));
+            alias_bindings.push((name.clone(), value.substituted_by_bindings(&new.bindings)));
         }
         let mut stages = existing.stages.clone();
         stages.extend(new.stages.iter().cloned());

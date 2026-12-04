@@ -2765,11 +2765,10 @@ std::string f() {
 /// call deduces, so no assertion hands the evaluator a condition spelling.
 #[test]
 fn the_constraint_evaluator_decides_the_fundamental_traits() {
-    use cpp_code_analysis::index::types::ComputedType;
+    use cpp_code_analysis::index::types::{ComputedType, FunctionType, QualifiedType};
     use cpp_code_analysis::sema::constraint::{
         a_requires_clause_node, satisfies, the_condition_of_node,
     };
-    use cpp_code_analysis::sema::types::{Qualifiers, Type};
     use cpp_parser::{CppAstNode, CppParser, CppRequiresClause, CppSyntaxNode, ParserConfig};
     use smol_str::SmolStr;
     use std::sync::Arc;
@@ -2799,34 +2798,42 @@ fn the_constraint_evaluator_decides_the_fundamental_traits() {
     }
 
     /// The deducer's binding: `T` stands for one structured type.
-    fn bind(written: Type) -> Vec<(SmolStr, ComputedType)> {
-        vec![(SmolStr::new("T"), ComputedType::from(&written))]
+    fn bind(written: ComputedType) -> Vec<(SmolStr, ComputedType)> {
+        vec![(SmolStr::new("T"), written)]
     }
 
-    let a_reference = |of: Type| Type::Reference {
+    let a_reference = |of: ComputedType| ComputedType::Reference {
         to: Arc::new(of),
         rvalue: false,
     };
-    let an_rvalue_reference = |of: Type| Type::Reference {
+    let an_rvalue_reference = |of: ComputedType| ComputedType::Reference {
         to: Arc::new(of),
         rvalue: true,
     };
-    let a_const = |of: Type| Type::Qualified {
-        of: Arc::new(of),
-        qualifiers: Qualifiers::CONST,
+    let a_const = |of: ComputedType| {
+        ComputedType::Qualified(Arc::new(QualifiedType {
+            of: Arc::new(of),
+            is_const: true,
+            is_volatile: false,
+        }))
     };
-    let a_volatile = |of: Type| Type::Qualified {
-        of: Arc::new(of),
-        qualifiers: Qualifiers::VOLATILE,
+    let a_volatile = |of: ComputedType| {
+        ComputedType::Qualified(Arc::new(QualifiedType {
+            of: Arc::new(of),
+            is_const: false,
+            is_volatile: true,
+        }))
     };
-    let a_pointer = |of: Type| Type::Pointer { to: Arc::new(of) };
-    let an_array = |of: Type, extent: Option<usize>| Type::Array {
+    let a_pointer = |of: ComputedType| ComputedType::Pointer(Arc::new(of));
+    let an_array = |of: ComputedType, extent: Option<u64>| ComputedType::Array {
         of: Arc::new(of),
         extent,
     };
-    let a_function = |returns: Type, parameters: Vec<Type>| Type::Function {
-        returns: Arc::new(returns),
-        parameters,
+    let a_function = |returns: ComputedType, parameters: Vec<ComputedType>| {
+        ComputedType::Function(Arc::new(FunctionType {
+            returns: Arc::new(returns),
+            parameters: parameters.into_boxed_slice(),
+        }))
     };
 
     // The two declarations of `describe`, verbatim.
@@ -2839,15 +2846,15 @@ fn the_constraint_evaluator_decides_the_fundamental_traits() {
         "the entry point answers the condition node, not the declaration"
     );
     assert_eq!(
-        satisfies(&integral, &bind(Type::builtin("int"))),
+        satisfies(&integral, &bind(ComputedType::builtin("int"))),
         Some(true)
     );
     assert_eq!(
-        satisfies(&integral, &bind(Type::builtin("double"))),
+        satisfies(&integral, &bind(ComputedType::builtin("double"))),
         Some(false)
     );
     assert_eq!(
-        satisfies(&integral, &bind(Type::named("std::string"))),
+        satisfies(&integral, &bind(ComputedType::named("std::string", Vec::new()))),
         Some(false),
         "a class is not integral"
     );
@@ -2856,11 +2863,11 @@ fn the_constraint_evaluator_decides_the_fundamental_traits() {
         "typename std::enable_if<std::is_floating_point<T>::value, int>::type describe(T value)",
     );
     assert_eq!(
-        satisfies(&floating, &bind(Type::builtin("double"))),
+        satisfies(&floating, &bind(ComputedType::builtin("double"))),
         Some(true)
     );
     assert_eq!(
-        satisfies(&floating, &bind(Type::builtin("int"))),
+        satisfies(&floating, &bind(ComputedType::builtin("int"))),
         Some(false)
     );
 
@@ -2883,7 +2890,7 @@ fn the_constraint_evaluator_decides_the_fundamental_traits() {
         ("()", with_requires("std::is_integral<T>()")),
     ] {
         assert_eq!(
-            satisfies(&condition, &bind(Type::builtin("long"))),
+            satisfies(&condition, &bind(ComputedType::builtin("long"))),
             Some(true),
             "{spelling} says a `long` is integral"
         );
@@ -2894,35 +2901,35 @@ fn the_constraint_evaluator_decides_the_fundamental_traits() {
     assert_eq!(
         satisfies(
             &with_requires("!std::is_integral<T>::value"),
-            &bind(Type::builtin("double"))
+            &bind(ComputedType::builtin("double"))
         ),
         Some(true)
     );
     assert_eq!(
         satisfies(
             &with_requires("std::is_integral<T>::value && !std::is_same<T, char>::value"),
-            &bind(Type::builtin("int"))
+            &bind(ComputedType::builtin("int"))
         ),
         Some(true)
     );
     assert_eq!(
         satisfies(
             &with_requires("std::is_integral<T>::value || std::is_floating_point<T>::value"),
-            &bind(Type::builtin("float"))
+            &bind(ComputedType::builtin("float"))
         ),
         Some(true)
     );
     assert_eq!(
         satisfies(
             &with_requires("std::is_same<T, char>"),
-            &bind(Type::builtin("char"))
+            &bind(ComputedType::builtin("char"))
         ),
         Some(true)
     );
     assert_eq!(
         satisfies(
             &with_requires("std::is_same_v<T, char>"),
-            &bind(Type::builtin("int"))
+            &bind(ComputedType::builtin("int"))
         ),
         Some(false)
     );
@@ -2932,7 +2939,7 @@ fn the_constraint_evaluator_decides_the_fundamental_traits() {
     assert_eq!(
         satisfies(
             &with_requires("std::is_same<std::vector<T>, std::vector<int>>"),
-            &bind(Type::builtin("int"))
+            &bind(ComputedType::builtin("int"))
         ),
         Some(true),
         "the same class template with the same argument"
@@ -2940,7 +2947,7 @@ fn the_constraint_evaluator_decides_the_fundamental_traits() {
     assert_eq!(
         satisfies(
             &with_requires("std::is_same<T, int&>"),
-            &bind(a_reference(Type::builtin("int")))
+            &bind(a_reference(ComputedType::builtin("int")))
         ),
         Some(true)
     );
@@ -2948,7 +2955,7 @@ fn the_constraint_evaluator_decides_the_fundamental_traits() {
     assert_eq!(
         satisfies(
             &with_requires("std::is_user_defined<T>::value"),
-            &bind(Type::builtin("int"))
+            &bind(ComputedType::builtin("int"))
         ),
         None,
         "a trait this layer does not know is *cannot tell*, never `false`"
@@ -2956,7 +2963,7 @@ fn the_constraint_evaluator_decides_the_fundamental_traits() {
     assert_eq!(
         satisfies(
             &with_requires("std::is_integral<U>::value"),
-            &bind(Type::builtin("int"))
+            &bind(ComputedType::builtin("int"))
         ),
         None,
         "an unbound parameter is cannot-tell as well"
@@ -2966,56 +2973,56 @@ fn the_constraint_evaluator_decides_the_fundamental_traits() {
     for (condition, spelling, expected) in [
         (
             "std::is_reference_v<T>",
-            a_reference(Type::builtin("int")),
+            a_reference(ComputedType::builtin("int")),
             true,
         ),
         (
             "std::is_reference_v<T>",
-            an_rvalue_reference(Type::builtin("int")),
+            an_rvalue_reference(ComputedType::builtin("int")),
             true,
         ),
-        ("std::is_reference_v<T>", Type::builtin("int"), false),
+        ("std::is_reference_v<T>", ComputedType::builtin("int"), false),
         (
             "std::is_reference_v<T>",
-            a_reference(Type::named("std::string")),
+            a_reference(ComputedType::named("std::string", Vec::new())),
             true,
         ),
-        ("std::is_const_v<T>", a_const(Type::builtin("int")), true),
-        ("std::is_const_v<T>", Type::builtin("int"), false),
+        ("std::is_const_v<T>", a_const(ComputedType::builtin("int")), true),
+        ("std::is_const_v<T>", ComputedType::builtin("int"), false),
         (
             "std::is_const_v<T>",
-            a_pointer(a_const(Type::builtin("int"))),
+            a_pointer(a_const(ComputedType::builtin("int"))),
             false,
         ),
         (
             "std::is_volatile_v<T>",
-            a_volatile(Type::builtin("int")),
+            a_volatile(ComputedType::builtin("int")),
             true,
         ),
-        ("std::is_volatile_v<T>", Type::builtin("int"), false),
+        ("std::is_volatile_v<T>", ComputedType::builtin("int"), false),
         (
             "std::is_array_v<T>",
-            an_array(Type::builtin("int"), Some(4)),
+            an_array(ComputedType::builtin("int"), Some(4)),
             true,
         ),
         (
             "std::is_array_v<T>",
-            an_array(Type::builtin("int"), None),
+            an_array(ComputedType::builtin("int"), None),
             true,
         ),
-        ("std::is_array_v<T>", Type::builtin("int"), false),
+        ("std::is_array_v<T>", ComputedType::builtin("int"), false),
         (
             "std::is_function_v<T>",
-            a_function(Type::builtin("int"), vec![Type::builtin("int")]),
+            a_function(ComputedType::builtin("int"), vec![ComputedType::builtin("int")]),
             true,
         ),
-        ("std::is_function_v<T>", Type::builtin("int"), false),
+        ("std::is_function_v<T>", ComputedType::builtin("int"), false),
         (
             "std::is_pointer_v<T>",
-            a_pointer(Type::builtin("int")),
+            a_pointer(ComputedType::builtin("int")),
             true,
         ),
-        ("std::is_pointer_v<T>", Type::builtin("int"), false),
+        ("std::is_pointer_v<T>", ComputedType::builtin("int"), false),
     ] {
         assert_eq!(
             satisfies(&with_requires(condition), &bind(spelling)),
@@ -3028,21 +3035,21 @@ fn the_constraint_evaluator_decides_the_fundamental_traits() {
     assert_eq!(
         satisfies(
             &with_requires("std::is_integral_v<T>"),
-            &bind(Type::named("std::string"))
+            &bind(ComputedType::named("std::string", Vec::new()))
         ),
         Some(false)
     );
     assert_eq!(
         satisfies(
             &with_requires("std::is_const_v<T>"),
-            &bind(Type::named("U"))
+            &bind(ComputedType::named("U", Vec::new()))
         ),
         None
     );
     assert_eq!(
         satisfies(
             &with_requires("std::is_class_v<T>"),
-            &bind(Type::named("std::string"))
+            &bind(ComputedType::named("std::string", Vec::new()))
         ),
         None,
         "`is_class` is a symbol-table question"
@@ -3451,10 +3458,11 @@ std::string f() {
 #[test]
 fn a_template_parameter_target_is_not_a_refusal() {
     use cpp_code_analysis::sema::convert::{Conversion, conversion_to};
-    use cpp_code_analysis::sema::types::{Type, parse_type_spelling};
+    use cpp_code_analysis::sema::types::parse_type_spelling;
+    use cpp_code_analysis::index::types::ComputedType;
     use cpp_parser::features::Family;
 
-    let an_int = Type::builtin("int");
+    let an_int = ComputedType::builtin("int");
     assert_eq!(
         conversion_to(&an_int, &parse_type_spelling("_Ty2&&"), None, |_| None),
         Conversion::Unknown,
@@ -3466,13 +3474,11 @@ fn a_template_parameter_target_is_not_a_refusal() {
         "and so is a bare `T`"
     );
     // **The structural answer**, when the declaration's template parameter list was in hand.
-    let a_parameter = Type::TemplateParameter {
-        name: "T".to_string(),
-    };
+    let a_parameter = ComputedType::TemplateParameter("T".into());
     assert_eq!(
         conversion_to(&an_int, &a_parameter, None, |_| None),
         Conversion::Unknown,
-        "`Type::TemplateParameter` is a template parameter, structurally"
+        "a template parameter is a template parameter, structurally"
     );
     // **A class the index knows still refuses**: `int` cannot be built into a `Widget` that has no such constructor.
     assert_eq!(
@@ -3487,7 +3493,7 @@ fn a_template_parameter_target_is_not_a_refusal() {
     // **And an unread class on the *source* side is cannot-tell too**, not a refusal.
     let a_string = parse_type_spelling("std::string");
     assert_eq!(
-        conversion_to(&a_string, &Type::builtin("int"), None, |_| None),
+        conversion_to(&a_string, &ComputedType::builtin("int"), None, |_| None),
         Conversion::Unknown
     );
 
@@ -3569,7 +3575,7 @@ fn a_template_parameter_target_is_not_a_refusal() {
     // **A pointer to `bool` is a standard conversion**, in both languages.
     let a_pointer = parse_type_spelling("const char *");
     assert_eq!(
-        conversion_to(&a_pointer, &Type::builtin("bool"), None, |_| None),
+        conversion_to(&a_pointer, &ComputedType::builtin("bool"), None, |_| None),
         Conversion::Implicit,
     );
 }

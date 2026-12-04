@@ -3,7 +3,7 @@
 //! **The hover card's code block is generated, never sliced.** A declaration's own text is the wrong thing to show: it
 //! carries the vendor's macro noise (`& _CLR_OR_THIS_CALL read(…)`), the line breaks the file happened to use, and the
 //! spelling of one particular declaration rather than the shape of the thing. So every character here comes from the
-//! analysis's model — [`Type`]s printed by their own writer, parameters parsed out of the recorded list, the template
+//! analysis's model — [`ComputedType`]s printed by their own writer, parameters parsed out of the recorded list, the template
 //! head built from the declaration's parameters — and this module is the **only** place the hover's code block is
 //! composed.
 //!
@@ -581,7 +581,7 @@ fn the_qualifiers_in(syntax: Option<&CppSyntaxNode>) -> &'static str {
     }
 }
 
-/// **A type, as the model writes it** — parsed from the recorded spelling and printed by [`Type`]'s own writer, which is
+/// **A type, as the model writes it** — parsed from the recorded spelling and printed by [`ComputedType`]'s own writer, which is
 /// what turns `std::vector<std::string> &` into `std::vector<std::string>&` and drops the `typename` disambiguator.
 ///
 /// The spelling is the *input*; the output is generated. A spelling this layer cannot parse is printed back as a name,
@@ -617,8 +617,8 @@ pub fn a_type(written: &str) -> String {
     if written.is_empty() {
         return String::new();
     }
-    // **The qualifiers are part of the spelling and the model does not carry them.** `Type` answers *which class* a
-    // spelling names, so `const std::string&` is the same `Type` as `std::string&` — right for a member lookup, and
+    // **The qualifiers are part of the spelling and the model does not carry them.** `ComputedType` answers *which class* a
+    // spelling names, so `const std::string&` is the same `ComputedType` as `std::string&` — right for a member lookup, and
     // wrong for a popup, where the qualifier is the one word that says whether the object may be written through.
     // Measured on the reported screen: `[](auto const& value)` hovered as `auto& value`, and
     // `bool operator()(std::string const& left, …)` as `std::string& left`.
@@ -1151,7 +1151,7 @@ mod tests {
 
     /// **A `const` written on a type is printed back**, whichever side of the name it is on.
     ///
-    /// `Type` answers *which class* a spelling names, so `const std::string&` and `std::string&` are the same `Type` —
+    /// `ComputedType` answers *which class* a spelling names, so `const std::string&` and `std::string&` are the same `ComputedType` —
     /// correct for a member lookup and wrong for a popup, where the qualifier is the one word that says whether the
     /// object may be written through. Measured: `a_type("std::string const&")` printed `std::string&` and
     /// `a_type("auto const&")` printed `auto&`, which is how `[](auto const& value)` hovered as `auto& value` and

@@ -246,7 +246,7 @@ pub(crate) fn member_bindings(
     root: &CppSyntaxNode,
     path: &Path,
     class: &str,
-    arguments: &[Type],
+    arguments: &[ComputedType],
 ) -> TypeBindings {
     if arguments.is_empty() {
         return TypeBindings::default();
@@ -300,7 +300,7 @@ pub(crate) fn deduced_class_template_arguments(
     path: &Path,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     class: &str,
-    initializer: &Type,
+    initializer: &ComputedType,
 ) -> Option<String> {
     let parameters = class_template_parameters(
         &sema::declarations::ShapeTable::new(),
@@ -417,7 +417,7 @@ pub(crate) fn the_deduction_guide_deduces(
     class: &str,
     simple: &str,
     only: &str,
-    initializer: &Type,
+    initializer: &ComputedType,
 ) -> Option<String> {
     let deduces_to = format!("{simple}<{only}>");
     for declaration in root.descendants() {
@@ -560,7 +560,7 @@ pub(crate) fn resolve_aliases_with_arguments(
     root: &CppSyntaxNode,
     path: &Path,
     class: &str,
-) -> (String, Vec<Type>) {
+) -> (String, Vec<ComputedType>) {
     let (name, carried, _unresolved) =
         resolve_aliases_or_unresolved(shapes, index, scopes, root, path, class);
     (name, carried)
@@ -583,9 +583,9 @@ pub(crate) fn resolve_aliases_or_unresolved(
     root: &CppSyntaxNode,
     path: &Path,
     class: &str,
-) -> (String, Vec<Type>, Option<String>) {
+) -> (String, Vec<ComputedType>, Option<String>) {
     let mut current = class.to_string();
-    let mut carried: Vec<Type> = Vec::new();
+    let mut carried: Vec<ComputedType> = Vec::new();
     let mut seen: Vec<String> = Vec::new();
 
     for _ in 0..MAX_ALIAS_DEPTH {

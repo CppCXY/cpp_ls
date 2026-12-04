@@ -328,10 +328,7 @@ pub(crate) fn rank(parameter: &ComputedType, argument: &Known<ComputedType>) -> 
 
     // The relation asks the question of the types themselves — the reference-and-`const` peel `the_shape_of` made is
     // for *shape*, and the conversion question keeps the qualifiers that decide it.
-    match argument
-        .to_sema_type()
-        .convertible_to(&parameter.to_sema_type())
-    {
+    match argument.convertible_to(parameter) {
         Known::Yes(()) => Match::Conversion,
         Known::No => Match::NotViable,
         Known::Unknown(_) => Match::Unranked,
@@ -388,16 +385,14 @@ mod tests {
     /// `ComputedType`s built from facts or from the inference engine — but a unit test says `int` more readably than a
     /// constructor tree would.
     fn a_type(spelling: &str) -> Known<ComputedType> {
-        Known::Yes(ComputedType::from(&sema::types::parse_type_spelling(
-            spelling,
-        )))
+        Known::Yes(sema::types::parse_type_spelling(spelling))
     }
 
     fn candidate(parameters: &[&str]) -> Candidate {
         Candidate::new(
             parameters
                 .iter()
-                .map(|parameter| ComputedType::from(&sema::types::parse_type_spelling(parameter)))
+                .map(|parameter| sema::types::parse_type_spelling(parameter))
                 .collect(),
             false,
             parameters.join(", "),
@@ -613,7 +608,7 @@ fn lowered(source: &str) -> (Vec<ComputedType>, bool) {
             .expect("the parameter node");
         let parameter = CppParam::cast(node).expect("typed parameter");
         let written = sema::types::type_of_a_parameter(&parameter).expect("a parameter type");
-        fact.type_of = DeclaredType::Computed(std::sync::Arc::new(ComputedType::from(&written)));
+        fact.type_of = DeclaredType::Computed(std::sync::Arc::new(written));
     }
     parameters_in_facts(&facts, list.is_variadic())
 }
@@ -685,7 +680,7 @@ fn a_parameter_written_with_the_declarations_template_parameter_is_a_parameter()
     let written = sema::types::type_of_a_parameter(&parameter).expect("a parameter type");
     let written = sema::types::with_template_parameters(written, &["T".to_string()]);
     facts[0].type_of = crate::cache::summary::DeclaredType::Computed(std::sync::Arc::new(
-        ComputedType::from(&written),
+        written,
     ));
 
     let (parameters, _) = parameters_in_facts(&facts, false);
@@ -705,13 +700,10 @@ fn the_more_specialized_of_two_templates_wins() {
     // `with_template_parameters`, and this notation does the same for a hand-built candidate.
     let a_written_type = |spelling: &str| {
         let parsed = sema::types::parse_type_spelling(spelling);
-        let parsed = sema::types::with_template_parameters(parsed, &["T".to_string()]);
-        ComputedType::from(&parsed)
+        sema::types::with_template_parameters(parsed, &["T".to_string()])
     };
     let an_argument = |spelling: &str| {
-        Known::Yes(ComputedType::from(&sema::types::parse_type_spelling(
-            spelling,
-        )))
+        Known::Yes(sema::types::parse_type_spelling(spelling))
     };
     // The shape that needed it: `take(T*)` and `take(T)` both deduce to `int*` for an `int*` argument, so the
     // ranking ties and the language's answer is partial ordering — `T*` is more specialized.

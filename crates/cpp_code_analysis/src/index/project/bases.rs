@@ -328,7 +328,7 @@ pub(crate) fn fact_from_binding_with(
 ) -> SynthesizedFact {
     let _ = root;
     // **The two types this path can state, lowered structurally once.** The readers below answer a
-    // [`crate::sema::types::Type`] from the buffer's own syntax; the fact then carries the immutable
+    // [`ComputedType`] from the buffer's own syntax; the fact then carries the immutable
     // [`ComputedType`] that value denotes. No store, no id, and no second parse: the declaration's template parameters
     // are applied to the structure before it is lowered.
     let written_type_of =
@@ -350,10 +350,10 @@ pub(crate) fn fact_from_binding_with(
     // path's substitution key (through the computed types) and the fact's `parameters` field.
     let template_parameters =
         sema::declarations::declared_template_parameters_with(shapes, binding);
-    let lower = |written: Option<Type>| {
+    let lower = |written: Option<ComputedType>| {
         written.map_or(DeclaredType::None, |written| {
             let written = sema::types::with_template_parameters(written, &template_parameters);
-            DeclaredType::Computed(Arc::new(ComputedType::from(&written)))
+            DeclaredType::Computed(Arc::new(written))
         })
     };
     let returns_written = written_returns.is_some();
@@ -382,7 +382,7 @@ pub(crate) fn fact_from_binding_with(
                 && let Some(written) = sema::types::type_of_a_parameter(&cpp)
             {
                 let written = sema::types::with_template_parameters(written, &template_parameters);
-                parameter.type_of = DeclaredType::Computed(Arc::new(ComputedType::from(&written)));
+                parameter.type_of = DeclaredType::Computed(Arc::new(written));
             }
         }
         parameters.into_boxed_slice()
@@ -711,7 +711,7 @@ pub(crate) fn lookup_names<B: AsRef<str>>(bases: &[B]) -> Vec<String> {
 /// The walk is over the **parsed type** rather than its text, so `_Normal_allocator_traits<_Alloc>`
 /// contributes `_Normal_allocator_traits` and not `_Alloc`, and a class named inside a nested template
 /// argument is found at whatever depth it was written.
-pub(crate) fn collect_class_names(ty: &Type, into: &mut Vec<String>) {
+pub(crate) fn collect_class_names(ty: &ComputedType, into: &mut Vec<String>) {
     if let Some(name) = ty.class_name()
         && !name.is_empty()
         && !into.iter().any(|kept| kept == name)

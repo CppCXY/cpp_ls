@@ -29,7 +29,7 @@ use std::sync::Arc;
 
 use smol_str::SmolStr;
 
-use crate::sema::types::{Qualifiers, RecordTag, Type};
+use super::semantics::RecordTag;
 
 /// **One of the language's own fundamental types.**
 ///
@@ -270,9 +270,12 @@ impl ComputedType {
     }
 
     /// The class this type names, looking through a reference or a qualifier. A pointer is not transparent.
+    ///
+    /// `None` for the empty spelling a deduced or unnamed declaration records: that is "no type to name", not a
+    /// class whose name is empty.
     pub fn class_name(&self) -> Option<&str> {
         match self {
-            ComputedType::Named(name) => Some(name.as_str()),
+            ComputedType::Named(name) if !name.is_empty() => Some(name.as_str()),
             ComputedType::Generic(generic) => Some(generic.name.as_str()),
             ComputedType::Reference { to, .. } => to.class_name(),
             ComputedType::Qualified(qualified) => qualified.of.class_name(),
@@ -324,16 +327,28 @@ impl ComputedType {
         }
     }
 
+    /// The type a `*` on this one gives: the pointee of a pointer or the element of an array, seen through a
+    /// qualifier — **as a shared handle**, because the pointee is already an allocation inside this type.
+    ///
+    /// `None` for everything else, **including a reference**: a reference has no `operator*`, and the reason a caller
+    /// wants a pointee is to apply one. A `Named` type with an `operator*` of its own needs the class's members and
+    /// therefore the index, which is the same answer at this level.
     pub fn pointee(&self) -> Option<&ComputedType> {
         match self {
-            ComputedType::Pointer(to) => Some(to),
+            ComputedType::Pointer(to) | ComputedType::Array { of: to, .. } => Some(to),
+            // **A qualifier is transparent here too**: `*p` on a `const Widget*` gives a `const Widget`.
+            ComputedType::Qualified(qualified) => qualified.of.pointee(),
             _ => None,
         }
     }
 
-    /// Is this exactly `void`? The C spelling of an empty parameter list, and the answer to "is there a value here".
+    /// Is this `void` — the incomplete type no object can have? A qualifier is looked through; nothing else is.
     pub fn is_void(&self) -> bool {
-        matches!(self, ComputedType::Primary(PrimaryType::Void))
+        match self {
+            ComputedType::Primary(PrimaryType::Void) => true,
+            ComputedType::Qualified(qualified) => qualified.of.is_void(),
+            _ => false,
+        }
     }
 
     /// **Is this the `auto`/`decltype(auto)` placeholder**, however it was written around — `auto`, `auto&`,
@@ -391,70 +406,13 @@ impl ComputedType {
             }
     }
 
-    /// **The parser-facing form**, for the transition period. This is a conversion, not a parse: the structure is
-    /// already known and only its representation changes. Queries should prefer the `ComputedType` methods; this
-    /// exists because the current type engine still speaks `sema::types::Type`.
-    pub fn to_sema_type(&self) -> Type {
-        match self {
-            ComputedType::Primary(primary) => Type::Builtin {
-                spelling: primary.spelling().to_string(),
-            },
-            ComputedType::Named(name) => Type::Named {
-                name: name.to_string(),
-                arguments: Vec::new(),
-            },
-            ComputedType::Generic(generic) => Type::Named {
-                name: generic.name.to_string(),
-                arguments: generic.arguments.iter().map(Self::to_sema_type).collect(),
-            },
-            ComputedType::TemplateParameter(name) => Type::TemplateParameter {
-                name: name.to_string(),
-            },
-            ComputedType::ElaboratedRecord { tag, of } => Type::ElaboratedRecord {
-                tag: *tag,
-                of: Arc::new(of.to_sema_type()),
-            },
-            ComputedType::Pointer(to) => Type::Pointer {
-                to: Arc::new(to.to_sema_type()),
-            },
-            ComputedType::Reference { to, rvalue } => Type::Reference {
-                to: Arc::new(to.to_sema_type()),
-                rvalue: *rvalue,
-            },
-            ComputedType::Array { of, extent } => Type::Array {
-                of: Arc::new(of.to_sema_type()),
-                extent: extent.map(|extent| extent as usize),
-            },
-            ComputedType::Function(function) => Type::Function {
-                returns: Arc::new(function.returns.to_sema_type()),
-                parameters: function.parameters.iter().map(Self::to_sema_type).collect(),
-            },
-            ComputedType::Pack(of) => Type::Pack {
-                of: Arc::new(of.to_sema_type()),
-            },
-            ComputedType::Qualified(qualified) => {
-                let mut qualifiers = Qualifiers::NONE;
-                if qualified.is_const {
-                    qualifiers = qualifiers.with(Qualifiers::CONST);
-                }
-                if qualified.is_volatile {
-                    qualifiers = qualifiers.with(Qualifiers::VOLATILE);
-                }
-                Type::Qualified {
-                    of: Arc::new(qualified.of.to_sema_type()),
-                    qualifiers,
-                }
-            }
-        }
-    }
-
     /// **This type with one name in it replaced** — the structural twin of
-    /// [`crate::sema::types::Type::replacing`], and the computation layer's step for a class's own **aliases**.
+    /// [`ComputedType::replacing`], and the computation layer's step for a class's own **aliases**.
     ///
     /// A member of `std::vector` is declared `void push_back(const value_type&)` with `using value_type = _Tp;` in
     /// the class, so substituting `_Tp` by `int` alone leaves the word `value_type`. This replaces that name — bare,
     /// with no arguments of its own — wherever it stands, and leaves the operators around it where they are, which is
-    /// the same rule the `Type` version follows.
+    /// the same rule the `ComputedType` version follows.
     pub fn replacing(&self, name: &str, with: &ComputedType) -> ComputedType {
         match self {
             ComputedType::Named(found) if found == name => with.clone(),
@@ -505,7 +463,7 @@ impl ComputedType {
     /// **Apply one instantiation's template bindings without touching the store.** The result is another
     /// `ComputedType`; no `TypeId` is interned and no spelling is parsed. This is the computation-layer substitution
     /// the member view is built on.
-    pub fn substituted(&self, bindings: &[(SmolStr, ComputedType)]) -> ComputedType {
+    pub fn substituted_by_bindings(&self, bindings: &[(SmolStr, ComputedType)]) -> ComputedType {
         match self {
             ComputedType::TemplateParameter(name) => bindings
                 .iter()
@@ -517,34 +475,34 @@ impl ComputedType {
                 arguments: generic
                     .arguments
                     .iter()
-                    .map(|argument| argument.substituted(bindings))
+                    .map(|argument| argument.substituted_by_bindings(bindings))
                     .collect(),
             })),
             ComputedType::ElaboratedRecord { tag, of } => ComputedType::ElaboratedRecord {
                 tag: *tag,
-                of: Arc::new(of.substituted(bindings)),
+                of: Arc::new(of.substituted_by_bindings(bindings)),
             },
-            ComputedType::Pointer(to) => ComputedType::Pointer(Arc::new(to.substituted(bindings))),
+            ComputedType::Pointer(to) => ComputedType::Pointer(Arc::new(to.substituted_by_bindings(bindings))),
             ComputedType::Reference { to, rvalue } => ComputedType::Reference {
-                to: Arc::new(to.substituted(bindings)),
+                to: Arc::new(to.substituted_by_bindings(bindings)),
                 rvalue: *rvalue,
             },
             ComputedType::Array { of, extent } => ComputedType::Array {
-                of: Arc::new(of.substituted(bindings)),
+                of: Arc::new(of.substituted_by_bindings(bindings)),
                 extent: *extent,
             },
             ComputedType::Function(function) => ComputedType::Function(Arc::new(FunctionType {
-                returns: Arc::new(function.returns.substituted(bindings)),
+                returns: Arc::new(function.returns.substituted_by_bindings(bindings)),
                 parameters: function
                     .parameters
                     .iter()
-                    .map(|parameter| parameter.substituted(bindings))
+                    .map(|parameter| parameter.substituted_by_bindings(bindings))
                     .collect(),
             })),
-            ComputedType::Pack(of) => ComputedType::Pack(Arc::new(of.substituted(bindings))),
+            ComputedType::Pack(of) => ComputedType::Pack(Arc::new(of.substituted_by_bindings(bindings))),
             ComputedType::Qualified(qualified) => {
                 ComputedType::Qualified(Arc::new(QualifiedType {
-                    of: Arc::new(qualified.of.substituted(bindings)),
+                    of: Arc::new(qualified.of.substituted_by_bindings(bindings)),
                     is_const: qualified.is_const,
                     is_volatile: qualified.is_volatile,
                 }))
@@ -553,62 +511,16 @@ impl ComputedType {
     }
 }
 
-impl From<&Type> for ComputedType {
-    /// **The computation-layer form of a semantic `Type`.** No store lookup and no spelling parse: every variant is
-    /// converted from the structure the query already holds.
-    fn from(value: &Type) -> ComputedType {
-        match value {
-            Type::Builtin { spelling } => ComputedType::from_builtin_spelling(spelling),
-            Type::Named { name, arguments } => ComputedType::named(
-                name.as_str(),
-                arguments.iter().map(ComputedType::from).collect(),
-            ),
-            Type::TemplateParameter { name } => ComputedType::TemplateParameter(name.into()),
-            Type::ElaboratedRecord { tag, of } => ComputedType::ElaboratedRecord {
-                tag: *tag,
-                of: Arc::new(ComputedType::from(&**of)),
-            },
-            Type::Pointer { to } => ComputedType::Pointer(Arc::new(ComputedType::from(&**to))),
-            Type::Reference { to, rvalue } => ComputedType::Reference {
-                to: Arc::new(ComputedType::from(&**to)),
-                rvalue: *rvalue,
-            },
-            Type::Array { of, extent } => ComputedType::Array {
-                of: Arc::new(ComputedType::from(&**of)),
-                extent: extent.map(|extent| extent as u64),
-            },
-            Type::Function {
-                returns,
-                parameters,
-            } => ComputedType::Function(Arc::new(FunctionType {
-                returns: Arc::new(ComputedType::from(&**returns)),
-                parameters: parameters.iter().map(ComputedType::from).collect(),
-            })),
-            Type::Pack { of } => ComputedType::Pack(Arc::new(ComputedType::from(&**of))),
-            Type::Qualified { of, qualifiers } => {
-                ComputedType::Qualified(Arc::new(QualifiedType {
-                    of: Arc::new(ComputedType::from(&**of)),
-                    is_const: qualifiers.is_const(),
-                    is_volatile: qualifiers.is_volatile(),
-                }))
-            }
-        }
-    }
-}
-
-impl ComputedType {
-    /// **A builtin spelling as the computation layer holds it.** A primary this layer models answers a
-    /// [`PrimaryType`]; a spelling outside that set — a compiler extension such as `__int128`, or the empty spelling
-    /// of a deduced type — has no primary variant and is kept as a name, so its display is unchanged.
-    fn from_builtin_spelling(spelling: &str) -> ComputedType {
-        match PrimaryType::from_spelling(spelling) {
-            Some(primary) => ComputedType::Primary(primary),
-            None => ComputedType::Named(SmolStr::new(spelling.trim())),
-        }
-    }
-}
 
 impl fmt::Display for ComputedType {
+    /// The type **as a file would write it**, which is what a consumer shows: the canonical spelling each part was
+    /// read with, put back together in the order the syntax wrote it.
+    ///
+    /// This is a writer for a human, not a parser's inverse: `int* const` and `const int*` differ by which side the
+    /// `const` was on, and that difference is in the shape rather than in a text. A qualified pointer or array writes
+    /// its qualifier **after** the operator run, because that is the position the file wrote it in; a pointer or
+    /// array in a function's return position gets the declarator's parentheses, because `void*(int)` would read as a
+    /// function returning a pointer.
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ComputedType::Primary(primary) => write!(out, "{}", primary.spelling()),
@@ -639,8 +551,16 @@ impl fmt::Display for ComputedType {
                 }
                 write!(out, "]")
             }
+            // **A pointer or an array in the return position needs its parentheses**, and they go around the
+            // *declarator* rather than around the whole type: `void (*)(int)` is a pointer to a function, while
+            // `void*(int)` reads as a function returning a pointer.
             ComputedType::Function(function) => {
-                write!(out, "{}(", function.returns)?;
+                match &*function.returns {
+                    pointer @ ComputedType::Pointer(_) => write!(out, "{}", pointer.as_a_declarator())?,
+                    array @ ComputedType::Array { .. } => write!(out, "{}", array.as_a_declarator())?,
+                    other => write!(out, "{other}")?,
+                }
+                write!(out, "(")?;
                 for (at, parameter) in function.parameters.iter().enumerate() {
                     if at > 0 {
                         write!(out, ", ")?;
@@ -650,21 +570,83 @@ impl fmt::Display for ComputedType {
                 write!(out, ")")
             }
             ComputedType::Pack(of) => write!(out, "{of}..."),
-            ComputedType::Qualified(qualified) => {
-                let mut separators = Vec::new();
+            // `const Widget`, in the position the file wrote it — which is what makes `const Widget*` and
+            // `Widget* const` two different answers here rather than one.
+            ComputedType::Qualified(qualified)
+                if matches!(&*qualified.of, ComputedType::Pointer(_) | ComputedType::Array { .. }) =>
+            {
+                let mut words = Vec::new();
                 if qualified.is_const {
-                    separators.push("const");
+                    words.push("const");
                 }
                 if qualified.is_volatile {
-                    separators.push("volatile");
+                    words.push("volatile");
                 }
-                if separators.is_empty() {
+                write!(out, "{} {}", qualified.of, words.join(" "))
+            }
+            ComputedType::Qualified(qualified) => {
+                let mut words = Vec::new();
+                if qualified.is_const {
+                    words.push("const");
+                }
+                if qualified.is_volatile {
+                    words.push("volatile");
+                }
+                if words.is_empty() {
                     write!(out, "{}", qualified.of)
                 } else {
-                    write!(out, "{} {}", separators.join(" "), qualified.of)
+                    write!(out, "{} {}", words.join(" "), qualified.of)
                 }
             }
         }
+    }
+}
+
+impl ComputedType {
+    /// **This type written the way a declarator writes it** — the shape `void (*)(int)` needs, and nothing else
+    /// does.
+    ///
+    /// The operators are collected on the way down — `*` for a pointer, `[4]` for an array — and the base is written
+    /// when the bottom is reached, in front of them. The parentheses go around the operators, not around the base:
+    /// `void (*)(int)` is `void (*F)(int)` with the `F` left out.
+    fn as_a_declarator(&self) -> String {
+        let mut suffix = String::new();
+        let mut qualified = false;
+        let mut current = self;
+
+        loop {
+            match current {
+                ComputedType::Pointer(to) => {
+                    suffix.push('*');
+                    current = to;
+                }
+                ComputedType::Array { of, extent } => {
+                    suffix.push('[');
+                    if let Some(size) = extent {
+                        suffix.push_str(&size.to_string());
+                    }
+                    suffix.push(']');
+                    current = of;
+                }
+                // `void* const`: the qualifier is written after what it qualifies, which is why it is part of the
+                // operator run rather than of the base.
+                ComputedType::Qualified(qualified_type)
+                    if matches!(
+                        &*qualified_type.of,
+                        ComputedType::Pointer(_) | ComputedType::Array { .. }
+                    ) =>
+                {
+                    qualified = true;
+                    current = &qualified_type.of;
+                }
+                _ => break,
+            }
+        }
+
+        format!(
+            "{current} ({suffix}{})",
+            if qualified { " const" } else { "" }
+        )
     }
 }
 
@@ -767,7 +749,7 @@ mod tests {
         assert!(parameter.class_name().is_none());
         assert_eq!(
             parameter
-                .substituted(&[(SmolStr::new("T"), ComputedType::Primary(PrimaryType::Int))])
+                .substituted_by_bindings(&[(SmolStr::new("T"), ComputedType::Primary(PrimaryType::Int))])
                 .to_string(),
             "int"
         );
@@ -872,52 +854,93 @@ mod tests {
         );
     }
 
-    /// **The builtin aliases fold into their primary, and the ambiguous spellings are recorded here.** The store keeps
-    /// the written spelling; the computation layer carries the identity. An implementation-specific word is not a
-    /// primary and is kept as a name so its display survives.
+    /// **The builtin aliases fold into their primary, and the ambiguous spellings are recorded here.** The
+    /// construction edge carries the identity; an implementation-specific word is not a primary and is kept as a name
+    /// so its display survives.
     #[test]
     fn a_written_builtin_maps_to_its_primary_or_stays_a_name() {
-        let short_int = ComputedType::from(&Type::builtin("short int"));
+        let short_int = ComputedType::builtin("short int");
         assert_eq!(short_int, ComputedType::Primary(PrimaryType::Short));
         assert_eq!(short_int.to_string(), "short", "the canonical spelling");
 
         assert_eq!(
-            ComputedType::from(&Type::builtin("unsigned")),
+            ComputedType::builtin("unsigned"),
             ComputedType::Primary(PrimaryType::UnsignedInt)
         );
         assert_eq!(
-            ComputedType::from(&Type::builtin("decltype(auto)")),
+            ComputedType::builtin("decltype(auto)"),
             ComputedType::Primary(PrimaryType::DecltypeAuto)
         );
         assert_eq!(
-            ComputedType::from(&Type::builtin("auto")),
+            ComputedType::builtin("auto"),
             ComputedType::Primary(PrimaryType::Auto)
         );
 
-        let extension = ComputedType::from(&Type::builtin("__int128"));
+        let extension = ComputedType::builtin("__int128");
         assert_eq!(extension, ComputedType::Named(SmolStr::new("__int128")));
         assert_eq!(extension.to_string(), "__int128", "the spelling survives");
         assert_eq!(
-            ComputedType::from(&Type::builtin("")),
+            ComputedType::builtin(""),
             ComputedType::Named(SmolStr::new(""))
         );
     }
 
+    /// **The one spelling parser round-trips the shapes a fact carries.** Its input is text that genuinely crossed
+    /// the display/external boundary; its output is the same structure `Display` writes back. The template-parameter
+    /// case is pinned through `with_template_parameters`, because a bare `T` is a name to a parser with no scope.
     #[test]
-    fn the_parser_bridge_preserves_the_shape() {
-        let value = ComputedType::Pointer(Arc::new(ComputedType::Reference {
-            to: Arc::new(ComputedType::named(
-                "std::vector",
-                vec![ComputedType::Primary(PrimaryType::Int)],
-            )),
-            rvalue: false,
-        }));
-        let parser = value.to_sema_type();
-        assert_eq!(parser.to_string(), value.to_string());
-        assert!(
-            matches!(parser, Type::Pointer { .. }),
-            "the outer operator is kept"
-        );
+    fn parse_type_spelling_round_trips_the_shapes_a_fact_carries() {
+        use crate::sema::types::{parse_type_spelling, with_template_parameters};
+
+        for value in [
+            ComputedType::Primary(PrimaryType::Int),
+            ComputedType::Primary(PrimaryType::UnsignedLongLong),
+            ComputedType::Primary(PrimaryType::DecltypeAuto),
+            ComputedType::named("std::string", Vec::new()),
+            ComputedType::named(
+                "std::pair",
+                vec![
+                    ComputedType::Primary(PrimaryType::Int),
+                    ComputedType::Primary(PrimaryType::Double),
+                ],
+            ),
+            ComputedType::Pointer(Arc::new(ComputedType::Primary(PrimaryType::Int))),
+            ComputedType::Reference {
+                to: Arc::new(ComputedType::Primary(PrimaryType::Int)),
+                rvalue: true,
+            },
+            ComputedType::Array {
+                of: Arc::new(ComputedType::Primary(PrimaryType::Int)),
+                extent: Some(4),
+            },
+            ComputedType::Function(Arc::new(FunctionType {
+                returns: Arc::new(ComputedType::Primary(PrimaryType::Void)),
+                parameters: vec![ComputedType::Primary(PrimaryType::Int)].into_boxed_slice(),
+            })),
+            ComputedType::ElaboratedRecord {
+                tag: RecordTag::Struct,
+                of: Arc::new(ComputedType::named("point", Vec::new())),
+            },
+            ComputedType::Pack(Arc::new(ComputedType::Primary(PrimaryType::Int))),
+            ComputedType::Qualified(Arc::new(QualifiedType {
+                of: Arc::new(ComputedType::Primary(PrimaryType::Int)),
+                is_const: true,
+                is_volatile: false,
+            })),
+        ] {
+            let parsed = parse_type_spelling(&value.to_string());
+            assert_eq!(
+                parsed, value,
+                "`{}` parsed back to a different shape",
+                value
+            );
+            assert_eq!(parsed.to_string(), value.to_string());
+        }
+
+        let parameter = ComputedType::TemplateParameter(SmolStr::new("T"));
+        let parsed = with_template_parameters(parse_type_spelling("T"), &["T"]);
+        assert_eq!(parsed, parameter);
+        assert_eq!(parsed.to_string(), parameter.to_string());
     }
 
     #[test]
@@ -933,14 +956,14 @@ mod tests {
     }
 
     #[test]
-    fn a_semantic_type_converts_without_the_store() {
-        let value = Type::Named {
-            name: "std::vector".to_string(),
-            arguments: vec![Type::Pointer {
-                to: Arc::new(Type::builtin("int")),
-            }],
-        };
-        assert_eq!(ComputedType::from(&value).to_string(), "std::vector<int*>");
+    fn a_generic_type_renders_its_arguments() {
+        let value = ComputedType::named(
+            "std::vector",
+            vec![ComputedType::Pointer(Arc::new(ComputedType::Primary(
+                PrimaryType::Int,
+            )))],
+        );
+        assert_eq!(value.to_string(), "std::vector<int*>");
     }
 
     #[test]
@@ -952,7 +975,7 @@ mod tests {
                 ComputedType::Pointer(Arc::new(ComputedType::TemplateParameter(SmolStr::new("T")))),
             ],
         );
-        let concretely = value.substituted(&[(
+        let concretely = value.substituted_by_bindings(&[(
             SmolStr::new("T"),
             ComputedType::Primary(PrimaryType::Int),
         )]);

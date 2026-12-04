@@ -53,7 +53,6 @@ use cpp_parser::CppSyntaxNode;
 
 use crate::index::project::{self, MemberList, ProjectIndex};
 use crate::index::types::ComputedType;
-use crate::sema::types::Type;
 use crate::{Known, ScopeTree};
 
 /// **A file, the index, and a way to read another file** — see the module documentation.
@@ -128,7 +127,7 @@ impl<'a> SemanticModel<'a> {
     /// map and pass the recursion through unfiltered — so `e.U.Start.Kind` re-deduced the `auto` declaration behind
     /// `e` eleven times, and a 2 800-line file was 382 questions that cost 5 923 ms. The map is now the same one
     /// [`project::type_of_expression_memoed`] consults for every sub-expression.
-    pub fn type_of(&self, expression: &CppSyntaxNode) -> Known<(Type, PathBuf)> {
+    pub fn type_of(&self, expression: &CppSyntaxNode) -> Known<(ComputedType, PathBuf)> {
         // **A/B switch, kept**: `CPPLS_NO_INFERENCE=1` answers every question `Unknown`, which is the only way to
         // measure what the rules cost *without* the inference they do — the difference between this and the normal
         // run is the inference layer's share of a diagnostics pull, and it is what says whether the next work is in
@@ -158,7 +157,7 @@ impl<'a> SemanticModel<'a> {
         let fact = self.index.member_fact(member)?;
         let base = fact.type_of.as_computed()?;
         Some(match &member.substitution {
-            Some(substitution) => base.substituted(&substitution.bindings),
+            Some(substitution) => base.substituted_by_bindings(&substitution.bindings),
             None => base,
         })
     }
@@ -169,7 +168,7 @@ impl<'a> SemanticModel<'a> {
         let fact = self.index.member_fact(member)?;
         let base = fact.returns.as_computed()?;
         Some(match &member.substitution {
-            Some(substitution) => base.substituted(&substitution.bindings),
+            Some(substitution) => base.substituted_by_bindings(&substitution.bindings),
             None => base,
         })
     }
@@ -262,7 +261,7 @@ impl<'a> SemanticModel<'a> {
     /// from [`crate::completion::the_class_after_the_operator`], which `ptr->` completion has used since the smart
     /// pointers landed. `undefined-field` asks it for an arrow, which it used to skip outright: "an arrow is not
     /// evidence" was the right answer while nothing here could follow one.
-    pub fn the_class_after_an_arrow(&self, written: &Type) -> Option<(String, bool)> {
+    pub fn the_class_after_an_arrow(&self, written: &ComputedType) -> Option<(String, bool)> {
         completion::the_class_after_the_operator(
             self.index,
             self.scopes,

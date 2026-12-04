@@ -500,7 +500,7 @@ impl<F: FileProvider + Clone> Session<F> {
             .find(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::CallExpr)?;
         let arguments = sema::call_syntax::arguments_of(&call)?;
 
-        // The engine answers with a parsed `Type` and the file it came from; the resolver ranks structures, which is
+        // The engine answers with a parsed `ComputedType` and the file it came from; the resolver ranks structures, which is
         // the same information the facts carry, so the conversion here is representation rather than a parse.
         let session: &Session<F> = self;
         let index: &ProjectIndex = session.store.index();
@@ -518,7 +518,7 @@ impl<F: FileProvider + Clone> Session<F> {
             .iter()
             .map(|argument| match model.type_of(argument) {
                 Known::Yes((a_type, _)) => {
-                    Known::Yes(crate::index::types::ComputedType::from(&a_type))
+                    Known::Yes(a_type)
                 }
                 Known::No => Known::No,
                 Known::Unknown(reason) => Known::Unknown(reason),
@@ -664,7 +664,7 @@ impl<F: FileProvider + Clone> Session<F> {
             .iter()
             .map(|argument| match model.type_of(argument) {
                 Known::Yes((a_type, _)) => {
-                    Known::Yes(crate::index::types::ComputedType::from(&a_type))
+                    Known::Yes(a_type)
                 }
                 Known::No => Known::No,
                 Known::Unknown(reason) => Known::Unknown(reason),
@@ -1513,10 +1513,9 @@ impl<F: FileProvider + Clone> Session<F> {
             // for this member to point into and no second store to mint a `TypeId` from; the spelling the generator
             // wrote is parsed **once, here**, and the value is stored on the fact. Every later reader materializes it
             // through `ProjectIndex::computed_type_of`.
-            fact.type_of =
-                crate::DeclaredType::Computed(Arc::new(crate::index::types::ComputedType::from(
-                    &crate::sema::types::parse_type_spelling(&type_of),
-                )));
+            fact.type_of = crate::DeclaredType::Computed(Arc::new(
+                crate::sema::types::parse_type_spelling(&type_of),
+            ));
             fact.returns = crate::DeclaredType::None;
             // A generated member is not a member of a **namespace**: it belongs to the class it was generated for.
             fact.scope = Some(class_name.as_str().into());

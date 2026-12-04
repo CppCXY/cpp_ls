@@ -1836,18 +1836,14 @@ fn shown_returns_of(index: &ProjectIndex, fact: &DeclFact) -> Option<String> {
 /// edge**, into the computation-layer value the rest of the path reads. No store is minted for it.
 fn set_the_written_type(fact: &mut DeclFact, written: String) {
     fact.type_of = DeclaredType::Computed(std::sync::Arc::new(
-        cpp_code_analysis::index::types::ComputedType::from(
-            &sema::types::parse_type_spelling(&written),
-        ),
+        sema::types::parse_type_spelling(&written),
     ));
 }
 
 /// [`set_the_written_type`] for a function's return type.
 fn set_the_written_returns(fact: &mut DeclFact, written: String) {
     fact.returns = DeclaredType::Computed(std::sync::Arc::new(
-        cpp_code_analysis::index::types::ComputedType::from(
-            &sema::types::parse_type_spelling(&written),
-        ),
+        sema::types::parse_type_spelling(&written),
     ));
 }
 
@@ -3536,9 +3532,7 @@ mod tests {
         // its return type is the computed value — exactly the shape `set_the_written_returns` produces.
         let other = DeclFact {
             returns: DeclaredType::Computed(std::sync::Arc::new(
-                cpp_code_analysis::index::types::ComputedType::from(
-                    &sema::types::parse_type_spelling("std::size_t"),
-                ),
+                sema::types::parse_type_spelling("std::size_t"),
             )),
             ..fact.clone()
         };

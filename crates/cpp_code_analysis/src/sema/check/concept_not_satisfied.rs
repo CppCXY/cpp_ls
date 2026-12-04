@@ -37,6 +37,7 @@
 //! overload resolution, and a check that guessed would be reporting on a declaration the call may not use.
 
 use super::callee_name_of;
+use crate::index::types::ComputedType;
 use crate::DeclKind;
 use crate::Known;
 use crate::sema;
@@ -95,7 +96,7 @@ impl Check for ConceptNotSatisfied {
                 // **A template parameter is not a type this can judge.** `_Tp&&` is whatever the caller instantiates,
                 // so every concept answers "not known" rather than "not satisfied": measured on libstdc++'s
                 // `<compare>`, `_Tp&&` was reported as not satisfying `std::floating_point`. The question is asked of
-                // the `Type` — structurally for `TemplateParameter`, by the naming convention on a `Named` — not of a
+                // the `ComputedType` — structurally for `TemplateParameter`, by the naming convention on a `Named` — not of a
                 // spelling written back out of it.
                 if sema::convert::names_a_template_parameter_for_a_check(&passed) {
                     continue;
@@ -249,7 +250,7 @@ impl Concept {
     /// check quiet, and `None` is what every type the analysis cannot work out answers.
     fn is_satisfied_by(
         &self,
-        passed: &sema::types::Type,
+        passed: &ComputedType,
         context: &CheckContext<'_>,
     ) -> Option<bool> {
         match self {
@@ -267,19 +268,19 @@ impl Concept {
             Concept::NeedsAnObjectType(_) => {
                 // **A reference satisfies none of them**, and that is the whole of what this answers: a value type needs
                 // its constructors, which this layer does not read. Asked of the type's **variant** — a reference is
-                // `Type::Reference`, and `passed.to_string().contains('&')` was a second reader of that fact, one that
+                // `ComputedType::Reference`, and `passed.to_string().contains('&')` was a second reader of that fact, one that
                 // answered "not an object" for any spelling that happened to carry an `&` (a `decltype(x) &`, a template
                 // argument named one) and "an object" for an array, which is not copyable either way.
                 match passed {
-                    sema::types::Type::Reference { .. } => Some(false),
+                    ComputedType::Reference { .. } => Some(false),
                     // An array and a function are not object types either, and this layer cannot decide them: saying
                     // nothing is the direction every arm here takes when it would be guessing.
-                    sema::types::Type::Array { .. } => None,
+                    ComputedType::Array { .. } => None,
                     _ => Some(true),
                 }
             }
             Concept::ConvertibleTo(written) => {
-                // **The concept's argument, parsed once here.** The conversion below takes the `Type`, not a
+                // **The concept's argument, parsed once here.** The conversion below takes the `ComputedType`, not a
                 // spelling: the old form wrote the parsed shape back out and parsed it again, which is a second
                 // reader of the same question. C's tag is part of the parsed type now, so nothing is read beside it.
                 let target = sema::types::parse_type_spelling(written);
@@ -298,16 +299,16 @@ impl Concept {
     }
 }
 
-/// **The spelling of a type that is a plain name** — `Some("int")` for `Type::Builtin`, `Some("size_t")` for a
-/// `Type::Named` with no arguments; `None` for a pointer, a reference, an array, a function or a pack.
+/// **The spelling of a type that is a plain name** — `Some("int")` for `ComputedType::Primary`, `Some("size_t")` for a
+/// `ComputedType::Named` with no arguments; `None` for a pointer, a reference, an array, a function or a pack.
 ///
-/// The **tree's own reading**, not a scan for `*` and `&`: `Type` has a variant for each of those, and asking the
+/// The **tree's own reading**, not a scan for `*` and `&`: `ComputedType` has a variant for each of those, and asking the
 /// string whether it contains an asterisk is a second reader of the same fact — one that disagrees with the first
 /// the day a type is spelled `decltype(p)` or `int (*)(int)`.
-fn plain_type_spelling(passed: &sema::types::Type) -> Option<String> {
+fn plain_type_spelling(passed: &ComputedType) -> Option<String> {
     match passed {
-        sema::types::Type::Builtin { spelling } => Some(spelling.clone()),
-        sema::types::Type::Named { name, arguments } if arguments.is_empty() => Some(name.clone()),
+        ComputedType::Primary(primary) => Some(primary.spelling().to_string()),
+        ComputedType::Named(name) => Some(name.to_string()),
         _ => None,
     }
 }
@@ -317,7 +318,7 @@ fn plain_type_spelling(passed: &sema::types::Type) -> Option<String> {
 /// `std::integral` is true for the builtin integer types and their standard spellings, and false for a pointer, a
 /// reference, an enumeration and a class — which is what this answers, from the type's own shape and then from the
 /// names the standard gives the same types (`size_t`, `int64_t`).
-fn is_an_integer(passed: &sema::types::Type) -> bool {
+fn is_an_integer(passed: &ComputedType) -> bool {
     let Some(spelling) = plain_type_spelling(passed) else {
         return false;
     };
@@ -370,7 +371,7 @@ fn is_an_integer(passed: &sema::types::Type) -> bool {
     )
 }
 
-fn is_a_floating_point(passed: &sema::types::Type) -> bool {
+fn is_a_floating_point(passed: &ComputedType) -> bool {
     let Some(spelling) = plain_type_spelling(passed) else {
         return false;
     };
@@ -403,14 +404,14 @@ fn split_at_top_level_commas(text: &str) -> Vec<String> {
 /// pointer a definite `false` without asking anything.
 fn derives_from(
     context: &CheckContext<'_>,
-    derived: &sema::types::Type,
+    derived: &ComputedType,
     base: &str,
 ) -> Option<bool> {
-    use crate::sema::types::Type;
-
-    let Type::Named { name, arguments } = derived else {
+    let (name, arguments): (&str, &[ComputedType]) = match derived {
+        ComputedType::Named(name) => (name.as_str(), &[]),
+        ComputedType::Generic(generic) => (generic.name.as_str(), &generic.arguments),
         // A builtin, a pointer, a reference, an array: none of them is a class, and `derived_from` needs one.
-        return Some(false);
+        _ => return Some(false),
     };
     if !arguments.is_empty() {
         // `derived_from<B> vector<int>` asks whether the *instantiation* derives from `B`; the index is keyed by the
@@ -421,7 +422,7 @@ fn derives_from(
     let index = context.model.index();
     let base = the_class_name(base);
 
-    let mut waiting = vec![name.clone()];
+    let mut waiting = vec![name.to_string()];
     let mut seen = std::collections::HashSet::new();
     let mut answered = true;
 

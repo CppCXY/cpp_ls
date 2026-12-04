@@ -363,7 +363,7 @@ fn the_name_of_a_declarator(node: &CppSyntaxNode) -> Option<CppSyntaxNode> {
 /// **Is this spelling a type a reader can use** — not the placeholder, not empty?
 ///
 /// `auto` is the word the file already wrote: printing it in a hint says the analysis declined while looking like an
-/// answer. `Type::to_string` of a deduced type never carries it, so this is a guard against a caller whose answer was the
+/// answer. `Display` of a deduced type never carries it, so this is a guard against a caller whose answer was the
 /// placeholder's spelling.
 fn is_a_type_spelling(label: &str) -> bool {
     let label = label.trim();

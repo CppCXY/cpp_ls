@@ -680,7 +680,7 @@ pub(crate) fn the_overload_a_call_names(
         .iter()
         .map(|argument| {
             match type_of_expression(index, declaring, scopes, root, path, argument, 0) {
-                Known::Yes((found, _)) => Some(ComputedType::from(&found)),
+                Known::Yes((found, _)) => Some(found),
                 _ => None,
             }
         })

@@ -100,7 +100,7 @@ pub(crate) fn substituted(
         .map(smol_str::SmolStr::from)
         .zip(deduced.iter().cloned())
         .collect();
-    type_of.substituted(&bindings)
+    type_of.substituted_by_bindings(&bindings)
 }
 
 /// The deduction itself, with a set of names already fixed.
@@ -339,9 +339,7 @@ mod tests {
     /// what the fact builder does before a type reaches a deduction.
     fn a_type(spelling: &str) -> ComputedType {
         let parsed = sema::types::parse_type_spelling(spelling);
-        let parsed =
-            sema::types::with_template_parameters(parsed, &["T", "U", "N", "_Tp", "_Args"]);
-        ComputedType::from(&parsed)
+        sema::types::with_template_parameters(parsed, &["T", "U", "N", "_Tp", "_Args"])
     }
 
     fn yes(spelling: &str) -> Known<ComputedType> {

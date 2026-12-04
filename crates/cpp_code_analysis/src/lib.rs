@@ -55,7 +55,7 @@
 // preprocessor's state, not a public API.
 //
 // `type_complexity`: the memo tables are spelled out where they are declared —
-// `RefCell<HashMap<(u32, u32), Known<(Type, PathBuf)>>>` is the answer to "what have I already been asked", and naming
+// `RefCell<HashMap<(u32, u32), Known<(ComputedType, PathBuf)>>>` is the answer to "what have I already been asked", and naming
 // it `TypeMemo` would move the shape away from the one place a reader checks it against the code that inserts into it.
 #![allow(clippy::too_many_arguments, clippy::type_complexity)]
 #[macro_use]

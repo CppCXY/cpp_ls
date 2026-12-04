@@ -86,6 +86,7 @@ pub use table::{
     BUILTIN_TYPES, DIRECTIVES, DirectiveName, KEYWORDS, Keyword, KeywordUse, SNIPPETS, Snippet,
 };
 
+use crate::index::types::ComputedType;
 use crate::sema::symbol::{Known, ScopeKind, ScopeTree};
 use crate::summary::{DeclFact, DeclKind};
 use crate::{ProjectIndex, ProjectMember};
@@ -760,7 +761,7 @@ pub(crate) fn the_class_after_the_operator(
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
-    written: &sema::types::Type,
+    written: &ComputedType,
     arrow: bool,
 ) -> Option<(String, bool)> {
     let (reached, followed_a_pointer) =
@@ -785,9 +786,9 @@ pub(crate) fn the_type_after_the_operator(
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
-    written: &sema::types::Type,
+    written: &ComputedType,
     arrow: bool,
-) -> Option<(sema::types::Type, bool)> {
+) -> Option<(ComputedType, bool)> {
     // **Whether a pointer was followed to find the class**, which is what says a `.` should have been a `->`.
     let mut followed_a_pointer = false;
     let mut current = written.clone();
@@ -922,7 +923,7 @@ fn the_element_type_pointed_at(
     root: &CppSyntaxNode,
     path: &Path,
     class: &str,
-    written: &sema::types::Type,
+    written: &ComputedType,
 ) -> Option<String> {
     let Known::Yes(members) = index::project::members_of(index, scopes, root, path, class) else {
         return None;
@@ -1104,7 +1105,7 @@ fn members_of_a_type(
     root: &CppSyntaxNode,
     path: &Path,
     offset: usize,
-    written: &sema::types::Type,
+    written: &ComputedType,
     arrow: bool,
     prefix: String,
     replace: SourceRange,

@@ -183,12 +183,12 @@ pub(crate) fn declaration_of_expression(
 ///
 /// `int (*fp)(int)` is a `Pointer` to a `Function`, and calling `fp(3)` has what that function returns. `None` for every other
 /// type, which is the ordinary case: a name whose type is not a function pointer is not called through one.
-pub(crate) fn a_function_pointer_returns(a_type: &Type) -> Option<Type> {
-    let Type::Pointer { to } = a_type else {
+pub(crate) fn a_function_pointer_returns(a_type: &ComputedType) -> Option<ComputedType> {
+    let ComputedType::Pointer(to) = a_type else {
         return None;
     };
     match to.as_ref() {
-        Type::Function { returns, .. } => Some(returns.as_ref().clone()),
+        ComputedType::Function(function) => Some((*function.returns).clone()),
         // A pointer to a *pointer* to a function is not this: C++ would need the intermediate dereference, and answering
         // the deep return type would make `(**fpp)(1)` and `fpp(1)` the same call.
         _ => None,
@@ -207,7 +207,7 @@ pub(crate) fn a_lambdas_body_the_callee_names(
     root: &CppSyntaxNode,
     scopes: &ScopeTree,
     callee: &CppSyntaxNode,
-    argument_types: &[Type],
+    argument_types: &[ComputedType],
 ) -> Option<String> {
     let inside = callee.text_range();
     let Known::Yes(binding) = sema::resolve::definition_at(scopes, root, inside.start().into())
@@ -242,7 +242,7 @@ pub(crate) fn type_of_a_call(
     // is typed by typing that call (see [`the_return_the_body_gives_back`]), which is one more question of the same
     // kind. Without the bound, `auto f() { return g(); } auto g() { return f(); }` is an infinite walk.
     depth: usize,
-) -> Known<(Type, PathBuf)> {
+) -> Known<(ComputedType, PathBuf)> {
     let written = call.text().to_string();
     let written = written.trim();
 
@@ -301,7 +301,7 @@ pub(crate) fn type_of_a_call(
     // parameters stand for — and the way the standard library uses almost everywhere: `_Get_unwrapped(_First)`
     // never writes `<int*>`, it passes one. Computed only when nothing was written, which is the only case it is
     // used in, because typing every argument of every call is not free.
-    let argument_types: Vec<Type> = if written_arguments.is_empty() {
+    let argument_types: Vec<ComputedType> = if written_arguments.is_empty() {
         sema::call_syntax::arguments_of(call)
             .unwrap_or_default()
             .iter()
@@ -374,7 +374,7 @@ pub(crate) fn type_of_a_call(
         && let Known::Yes((callee_type, file)) = type_of_expression_memoed(
             memo, shapes, index, declaring, scopes, root, path, &callee, 0,
         )
-        && matches!(callee_type, Type::Named { .. })
+        && matches!(callee_type, ComputedType::Named(_) | ComputedType::Generic(_))
         && let Some(returns) = operator_returns_of_with_arguments(
             index,
             declaring,
@@ -400,7 +400,7 @@ pub(crate) fn type_of_a_call(
         && let Some(argument) = written_arguments.first()
     {
         return Known::Yes((
-            parse_type_spelling(&format!("{pointer}<{argument}>")),
+            ComputedType::named(pointer, vec![argument.clone()]),
             path.to_path_buf(),
         ));
     }
@@ -428,16 +428,19 @@ pub(crate) fn type_of_a_call(
         && let Some(element) = range_element_of(as_a_range(&argument))
     {
         let element = parse_type_spelling(&element);
-        let element = Arc::new(Type::Qualified {
-            of: Arc::new(element),
-            qualifiers: sema::types::Qualifiers::CONST,
-        });
-        let array = Arc::new(Type::Array {
+        let element = Arc::new(ComputedType::Qualified(Arc::new(
+            crate::index::types::QualifiedType {
+                of: Arc::new(element),
+                is_const: true,
+                is_volatile: false,
+            },
+        )));
+        let array = Arc::new(ComputedType::Array {
             of: element,
             extent: None,
         });
         return Known::Yes((
-            Type::Reference {
+            ComputedType::Reference {
                 to: array,
                 rvalue: false,
             },
@@ -714,8 +717,8 @@ pub(crate) fn the_return_the_overloads_agree_on(
     index: &ProjectIndex,
     path: &Path,
     names: &[String],
-    written_arguments: &[Type],
-    argument_types: &[Type],
+    written_arguments: &[ComputedType],
+    argument_types: &[ComputedType],
     how_many_arguments: usize,
     memo: &TypeMemo,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
@@ -830,9 +833,9 @@ pub(crate) fn the_return_the_overloads_agree_on(
 /// answers the C record rule only from the type's own tag; the caller passes no language, so that rule does not apply
 /// here.
 pub(crate) fn a_candidate_that_can_be_called_this_way(
-    parameters: Option<&[crate::index::types::ComputedType]>,
+    parameters: Option<&[ComputedType]>,
     variadic: bool,
-    argument_types: &[Type],
+    argument_types: &[ComputedType],
     how_many_arguments: usize,
 ) -> bool {
     // **A declaration with nothing recorded has no vote.** It cannot be refused either, so it is skipped rather
@@ -863,8 +866,8 @@ pub(crate) fn a_candidate_that_can_be_called_this_way(
         .all(|(parameter, argument)| {
             // **The parameter is a `ComputedType` already** — the declaration layer lowered it from its parameter node
             // and the fact resolved it structurally. Nothing here parses, and the conversion question takes the value.
-            let target = parameter.to_sema_type();
-            !sema::convert::conversion_to(argument, &target, None, |_| None).is_refused()
+            let target = parameter;
+            !sema::convert::conversion_to(argument, target, None, |_| None).is_refused()
         })
 }
 
@@ -896,7 +899,7 @@ pub(crate) fn iterator_element_type(
     root: &CppSyntaxNode,
     path: &Path,
     callee: &CppSyntaxNode,
-) -> Option<Known<(Type, PathBuf)>> {
+) -> Option<Known<(ComputedType, PathBuf)>> {
     let member = sema::resolve::member_access_at(root, end_of_the_written_name(callee))?;
     if !matches!(
         member.member.as_str(),
@@ -931,7 +934,7 @@ pub(crate) fn iterator_element_type(
     Some(Known::Yes((parse_type_spelling(&element), file)))
 }
 
-pub(crate) fn written_template_arguments(callee: &CppSyntaxNode) -> Vec<Type> {
+pub(crate) fn written_template_arguments(callee: &CppSyntaxNode) -> Vec<ComputedType> {
     let Some(list) = callee
         .descendants()
         .find(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::TemplateArgumentList)
@@ -1134,14 +1137,12 @@ pub(crate) fn declaration_of_a_callee(
                 )
             })
             .collect();
-        let explicit_arguments: Vec<crate::index::types::ComputedType> = call
+        let explicit_arguments: Vec<ComputedType> = call
             .children()
             .next()
             .map(|callee| written_template_arguments(&callee))
             .unwrap_or_default()
-            .iter()
-            .map(crate::index::types::ComputedType::from)
-            .collect();
+            .to_vec();
         if let Some(chosen) =
             the_one_the_arguments_select(&types, &candidates, &explicit_arguments)
             && let Some(binding) = bindings.get(chosen)
@@ -1433,14 +1434,12 @@ pub(crate) fn the_declaration_the_arguments_pick(
         })
         .collect();
     let types = the_types_of_the_arguments(memo, index, declaring, scopes, root, path, call)?;
-    let explicit_arguments: Vec<crate::index::types::ComputedType> = call
+    let explicit_arguments: Vec<ComputedType> = call
         .children()
         .next()
         .map(|callee| written_template_arguments(&callee))
         .unwrap_or_default()
-        .iter()
-        .map(crate::index::types::ComputedType::from)
-        .collect();
+        .to_vec();
     let chosen = the_one_the_arguments_select(&types, &candidates, &explicit_arguments)?;
     let candidate = candidates.get(chosen)?;
     Some((candidate.fact.clone(), candidate.file.clone()))
@@ -1477,7 +1476,7 @@ pub(crate) fn the_name_without_its_arguments(written: &str) -> &str {
     written
 }
 /// **The types of a call's arguments**, as the computation layer works on them — `Unknown` for an argument whose type
-/// the engine cannot read. The engine's answer is a `Type`; this converts the representation and parses nothing.
+/// the engine cannot read. The engine's answer is a `ComputedType`; this converts the representation and parses nothing.
 pub(crate) fn the_types_of_the_arguments(
     memo: &TypeMemo,
     index: &ProjectIndex,
@@ -1486,7 +1485,7 @@ pub(crate) fn the_types_of_the_arguments(
     root: &CppSyntaxNode,
     path: &Path,
     call: &CppSyntaxNode,
-) -> Option<Vec<Known<crate::index::types::ComputedType>>> {
+) -> Option<Vec<Known<ComputedType>>> {
     let arguments = sema::call_syntax::arguments_of(call)?;
     Some(
         arguments
@@ -1503,9 +1502,7 @@ pub(crate) fn the_types_of_the_arguments(
                     argument,
                     0,
                 ) {
-                    Known::Yes((type_of, _)) => Known::Yes(
-                        crate::index::types::ComputedType::from(&type_of),
-                    ),
+                    Known::Yes((type_of, _)) => Known::Yes(type_of),
                     Known::No => Known::No,
                     Known::Unknown(reason) => Known::Unknown(reason),
                 }
@@ -1581,9 +1578,9 @@ impl CandidateDeclaration {
 /// are (or none is definite), the tie stands and the caller keeps its `Ambiguous`: a tie between two candidates of the
 /// same width is a real one.
 pub(crate) fn the_one_the_arguments_select(
-    types: &[Known<crate::index::types::ComputedType>],
+    types: &[Known<ComputedType>],
     candidates: &[CandidateDeclaration],
-    explicit_arguments: &[crate::index::types::ComputedType],
+    explicit_arguments: &[ComputedType],
 ) -> Option<usize> {
     // **A deleted declaration cannot be the meaning of a call this layer reports.** `std::make_unique` has a third
     // overload `= delete`d so that arrays are rejected ([memory.syn]); it ties with the real one on every argument, and
@@ -1681,37 +1678,37 @@ pub(crate) fn the_one_the_arguments_select(
 /// `wchar_t` contains `char` and `wstring` contains `string`, so the wide names are asked first. The question is asked
 /// of the **type's names**, structurally: `std::wstring` answers wide because its class name says so, and `int` answers
 /// nothing, which keeps such a candidate in the running.
-pub(crate) fn the_character_width(type_of: &crate::index::types::ComputedType) -> Option<bool> {
+pub(crate) fn the_character_width(type_of: &ComputedType) -> Option<bool> {
     let mut wide = false;
     let mut narrow = false;
     let mut pending = vec![type_of];
     while let Some(current) = pending.pop() {
         match current {
-            crate::index::types::ComputedType::Primary(primary) => {
+            ComputedType::Primary(primary) => {
                 width_of_a_name(primary.spelling(), &mut wide, &mut narrow);
             }
-            crate::index::types::ComputedType::TemplateParameter(name) => {
+            ComputedType::TemplateParameter(name) => {
                 width_of_a_name(name, &mut wide, &mut narrow);
             }
-            crate::index::types::ComputedType::Named(name) => {
+            ComputedType::Named(name) => {
                 width_of_a_name(name, &mut wide, &mut narrow);
             }
-            crate::index::types::ComputedType::Generic(generic) => {
+            ComputedType::Generic(generic) => {
                 width_of_a_name(&generic.name, &mut wide, &mut narrow);
                 pending.extend(generic.arguments.iter());
             }
-            crate::index::types::ComputedType::Pointer(to)
-            | crate::index::types::ComputedType::Pack(to)
-            | crate::index::types::ComputedType::ElaboratedRecord { of: to, .. } => {
+            ComputedType::Pointer(to)
+            | ComputedType::Pack(to)
+            | ComputedType::ElaboratedRecord { of: to, .. } => {
                 pending.push(to)
             }
-            crate::index::types::ComputedType::Reference { to, .. }
-            | crate::index::types::ComputedType::Array { of: to, .. } => pending.push(to),
-            crate::index::types::ComputedType::Function(function) => {
+            ComputedType::Reference { to, .. }
+            | ComputedType::Array { of: to, .. } => pending.push(to),
+            ComputedType::Function(function) => {
                 pending.push(&function.returns);
                 pending.extend(function.parameters.iter());
             }
-            crate::index::types::ComputedType::Qualified(qualified) => pending.push(&qualified.of),
+            ComputedType::Qualified(qualified) => pending.push(&qualified.of),
         }
     }
     if wide {
@@ -1878,7 +1875,7 @@ pub(crate) fn a_members_answer_as_a_type(
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
-    class_type: &Type,
+    class_type: &ComputedType,
     returns: &str,
 ) -> String {
     // **An alias has no parameters of its own; its target has them.** `std::string` is
@@ -1916,16 +1913,16 @@ pub(crate) fn a_members_answer_as_a_type(
         // **The qualifier is written on the use, so it is put back on the target** — see the same step in
         // [`operator_returns_of_with_arguments`]: a `const std::string&` resolved to `basic_string<char, …>`
         // unqualified and the member choice then treated the object as non-const.
-        let resolved = crate::index::types::ComputedType::named(
+        let resolved = ComputedType::named(
             qualified,
             target.arguments().to_vec(),
-        )
-        .to_sema_type();
+        );
         class_type = match class_type.is_const() && !resolved.is_const() {
-            true => Type::Qualified {
+            true => ComputedType::Qualified(Arc::new(crate::index::types::QualifiedType {
                 of: Arc::new(resolved),
-                qualifiers: sema::types::Qualifiers::CONST,
-            },
+                is_const: true,
+                is_volatile: false,
+            })),
             false => resolved,
         };
     }
@@ -2040,7 +2037,7 @@ fn a_reference_resolved_through_its_value_type(
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
-    class_type: &Type,
+    class_type: &ComputedType,
     member: &str,
     target: &str,
     parameters: &[String],

@@ -161,7 +161,7 @@ pub(crate) fn member_across_files_with(
 ///
 /// `p->size` and `(*p).size` are the same question, and a language server cannot ask the user to write the
 /// second one: a pointer's member access reaches through the pointer, and every consumer of this layer wants
-/// the class on the other side. A **reference** is already seen through by [`Type::class_name`], because C++
+/// the class on the other side. A **reference** is already seen through by [`ComputedType::class_name`], because C++
 /// does that for free; a **pointer** is not, because reaching a pointee is otherwise a `*` the caller writes.
 ///
 /// One level, which is the language's own rule: a `Widget**` needs two `*`s, and a query that kept descending
@@ -367,8 +367,8 @@ pub(crate) fn a_namespace_aliass_target(
 pub(crate) fn the_deduction_the_standard_fixes(
     name: &str,
     class_as_written: &str,
-    element_types: &[Type],
-) -> Option<Vec<Type>> {
+    element_types: &[ComputedType],
+) -> Option<Vec<ComputedType>> {
     let plain = class_as_written
         .rsplit("::")
         .next()
@@ -437,20 +437,17 @@ pub(crate) fn the_arguments_a_braced_initialisation_deduces(
     elements: &[CppSyntaxNode],
     spelled: &str,
     depth: usize,
-) -> Option<Type> {
+) -> Option<ComputedType> {
     // The written spelling must be a bare class name: a template-id has its arguments already.
     if spelled.contains('<') {
         return None;
     }
     let class = parse_type_spelling(spelled);
-    let Type::Named { name, arguments } = &class else {
+    let ComputedType::Named(name) = &class else {
         return None;
     };
-    if !arguments.is_empty() {
-        return None;
-    }
 
-    let element_types: Vec<Type> = elements
+    let element_types: Vec<ComputedType> = elements
         .iter()
         .filter_map(|element| {
             match type_of_expression_memoed(
@@ -499,8 +496,8 @@ pub(crate) fn the_arguments_a_braced_initialisation_deduces(
     let class_as_written = match &declared {
         Some(declaration) => index
             .definition_fact(declaration)
-            .map_or_else(|| name.clone(), |fact| fact.qualified_name()),
-        None => name.clone(),
+            .map_or_else(|| name.to_string(), |fact| fact.qualified_name()),
+        None => name.to_string(),
     };
 
     // **The standard's own guides, before the walk that reads a class's members.** The library's constructors are
@@ -516,10 +513,7 @@ pub(crate) fn the_arguments_a_braced_initialisation_deduces(
     // started: a table that exists so that a walk is unnecessary cannot be read after it.
     if let Some(deduced) = the_deduction_the_standard_fixes(name, &class_as_written, &element_types)
     {
-        return Some(Type::Named {
-            name: class_as_written,
-            arguments: deduced,
-        });
+        return Some(ComputedType::named(class_as_written, deduced));
     }
     let constructor_name = class_as_written
         .rsplit("::")
@@ -553,7 +547,7 @@ pub(crate) fn the_arguments_a_braced_initialisation_deduces(
         return None;
     }
 
-    let mut agreed: Option<Vec<Type>> = None;
+    let mut agreed: Option<Vec<ComputedType>> = None;
     for constructor in listed
         .members
         .iter()
@@ -567,8 +561,8 @@ pub(crate) fn the_arguments_a_braced_initialisation_deduces(
         );
         // Every parameter must have been replaced: one left standing is not a deduction.
         let every = deduced.iter().all(|argument| {
-            !matches!(argument, Type::Named { name, .. }
-                if parameters.iter().any(|parameter| parameter == name))
+            !matches!(argument, ComputedType::Named(found)
+                if parameters.iter().any(|parameter| parameter == found))
         });
         if !every {
             continue;
@@ -580,10 +574,7 @@ pub(crate) fn the_arguments_a_braced_initialisation_deduces(
         }
     }
 
-    agreed.map(|arguments| Type::Named {
-        name: name.clone(),
-        arguments,
-    })
+    agreed.map(|arguments| ComputedType::named(name.clone(), arguments))
 }
 
 /// **What a pointer-like class's arrow reaches** — its `element_type`, with the class's parameters substituted.
@@ -601,8 +592,8 @@ pub(crate) fn the_pointee_of_a_handle(
     root: &CppSyntaxNode,
     path: &Path,
     class: &str,
-    arguments: &[Type],
-) -> Option<(String, Vec<Type>)> {
+    arguments: &[ComputedType],
+) -> Option<(String, Vec<ComputedType>)> {
     let written: Vec<String> = arguments
         .iter()
         .map(|argument| argument.to_string())
@@ -621,9 +612,7 @@ pub(crate) fn the_pointee_of_a_handle(
     };
     // **The fact's type is materialized, not parsed.** A fact from the index carries its handle (or a synthesized
     // value); there is no spelling in between.
-    let written_type = index
-        .computed_type_of(&fact)
-        .map(|computed| computed.to_sema_type())?;
+    let written_type = index.computed_type_of(&fact)?;
     let bindings = member_bindings(index, scopes, root, path, class, arguments);
     let finished = bindings.applied_to(&written_type);
     // **A nested spelling is followed**, which is the ordinary shape in the standard library: `shared_ptr` inherits
@@ -648,18 +637,25 @@ pub(crate) fn the_pointee_of_a_handle(
     // `test_cpp`'s `smart_pointers.cpp`, the hover asked for members of that invented name and said
     // "`shared_ptr<Resource>` has no member `identifier`".
     match finished.0 {
-        Type::Named { name, arguments } => {
+        ComputedType::Named(name) => {
             let declared = index.files_declaring(base_type_name(&name), path);
             declared
                 .iter()
                 .any(|declaration| declaration.fact.kind == DeclKind::Type)
-                .then_some((name, arguments))
+                .then_some((name.to_string(), Vec::new()))
+        }
+        ComputedType::Generic(generic) => {
+            let declared = index.files_declaring(base_type_name(&generic.name), path);
+            declared
+                .iter()
+                .any(|declaration| declaration.fact.kind == DeclKind::Type)
+                .then_some((generic.name.to_string(), generic.arguments.to_vec()))
         }
         _ => None,
     }
 }
 
-pub(crate) fn member_access_class(written: &Type) -> Option<String> {
+pub(crate) fn member_access_class(written: &ComputedType) -> Option<String> {
     if let Some(class) = written.class_name() {
         return Some(class.to_string());
     }
@@ -681,10 +677,10 @@ pub(crate) fn member_access_class(written: &Type) -> Option<String> {
 ///
 /// The recursion is the whole rule: a reference and a qualifier are transparent (C++ says so — a member of a
 /// `const Widget&` is a member of `Widget`), and anything else is its own spelling.
-pub(crate) fn the_class_spelling(type_of: &Type) -> String {
+pub(crate) fn the_class_spelling(type_of: &ComputedType) -> String {
     match type_of {
-        Type::Reference { to, .. } => the_class_spelling(to),
-        Type::Qualified { of, .. } => the_class_spelling(of),
+        ComputedType::Reference { to, .. } => the_class_spelling(to),
+        ComputedType::Qualified(qualified) => the_class_spelling(&qualified.of),
         other => other.to_string(),
     }
 }
@@ -707,8 +703,8 @@ pub(crate) fn member_access_class_and_arguments(
     root: &CppSyntaxNode,
     path: &Path,
     class: &str,
-    written: &Type,
-) -> (String, Vec<Type>) {
+    written: &ComputedType,
+) -> (String, Vec<ComputedType>) {
     let (class, from_the_alias) =
         resolve_aliases_with_arguments(shapes, index, scopes, root, path, class);
 

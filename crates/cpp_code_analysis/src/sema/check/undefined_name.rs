@@ -54,12 +54,12 @@
 //!   coordinate systems, the rendering's and the file's, are not comparable offset by offset).
 
 use super::member_access_above;
+use crate::index::types::ComputedType;
 use crate::Known;
 use crate::ScopeKind;
 use crate::UnknownReason;
 use crate::file::coordinates::ReadingOffset;
 use crate::index;
-use crate::sema;
 use cpp_parser::CppCallExpr;
 use cpp_parser::CppDeclSpecifierSeq;
 use cpp_parser::CppDeclaration;
@@ -382,19 +382,15 @@ fn the_declaration_is_a_value(context: &CheckContext<'_>, name: &str, at: usize)
 /// project writes (measured: two findings in this very corpus). Only a `Builtin` — a number — and a pointer to one are
 /// certainly not callable. Both shapes of a callable are real: the model answers `Pointer { to: Function }` for
 /// `int (*p)(int)` in some places and a bare `Function` in others (see `param_type_check`'s note on it).
-fn whether_it_can_be_called(type_of: &sema::types::Type) -> Option<bool> {
+fn whether_it_can_be_called(type_of: &ComputedType) -> Option<bool> {
     match type_of {
-        sema::types::Type::Qualified { of, .. } => whether_it_can_be_called(of),
-        sema::types::Type::Reference { to, .. } => whether_it_can_be_called(to),
-        sema::types::Type::Function { .. } => Some(true),
+        ComputedType::Qualified(qualified) => whether_it_can_be_called(&qualified.of),
+        ComputedType::Reference { to, .. } => whether_it_can_be_called(to),
+        ComputedType::Function(_) => Some(true),
         // A pointer to a function is the one callable pointer; a pointer to a *name* may be one through a typedef, and
         // this layer cannot see through it.
-        sema::types::Type::Pointer { to } => whether_it_can_be_called(to),
-        sema::types::Type::Builtin { spelling }
-            if !matches!(spelling.as_str(), "void" | "auto" | "decltype(auto)") =>
-        {
-            Some(false)
-        }
+        ComputedType::Pointer(to) => whether_it_can_be_called(to),
+        ComputedType::Primary(primary) if primary.is_arithmetic() => Some(false),
         _ => None,
     }
 }

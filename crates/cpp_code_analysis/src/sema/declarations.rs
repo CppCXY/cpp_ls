@@ -29,6 +29,8 @@
 //! the work, and it is the reason this module rather than `summary` owns the walk.
 
 use crate::DeclModifiers;
+use crate::sema::types::TypeSubstitutions;
+use crate::index::types::ComputedType;
 use crate::Name;
 use crate::scopes;
 use crate::sema;
@@ -171,7 +173,7 @@ pub fn build_facts(
 ///
 /// `None` for a declaration that declares no type: a class, a namespace, a function, an alias. See
 /// [`DeclFact::type_of`].
-pub fn declared_type_of(root: &CppSyntaxNode, binding: &Binding) -> Option<sema::types::Type> {
+pub fn declared_type_of(root: &CppSyntaxNode, binding: &Binding) -> Option<ComputedType> {
     declared_type_of_with(&DeclarationShapes::of(root), binding)
 }
 
@@ -226,7 +228,7 @@ pub fn declared_type_of(root: &CppSyntaxNode, binding: &Binding) -> Option<sema:
 ///
 /// The node is the grammar's own type node, so the answer is
 /// [`type_of_a_type_id`](crate::sema::types::type_of_a_type_id)'s: no spelling is assembled and none is parsed.
-fn using_alias_target(shapes: &DeclarationShapes, name: SourceRange) -> Option<sema::types::Type> {
+fn using_alias_target(shapes: &DeclarationShapes, name: SourceRange) -> Option<ComputedType> {
     // **The innermost `using` the name is inside**: `on_the_path` visits outermost first, so the last one that
     // holds the name is the one that declares it — which is what "the smallest such node" meant when this walked.
     let mut target = None;
@@ -267,7 +269,7 @@ pub(crate) fn an_unnamed_class_body_named(
     name: &str,
     shapes: &DeclarationShapes,
     binding: &Binding,
-) -> Option<sema::types::Type> {
+) -> Option<ComputedType> {
     let scope = scope.filter(|scope| !scope.is_empty())?;
     if name.is_empty() {
         return None;
@@ -280,10 +282,7 @@ pub(crate) fn an_unnamed_class_body_named(
             unnamed = a_class_body_without_a_tag(specifiers);
         }
     });
-    unnamed.then(|| sema::types::Type::Named {
-        name: format!("{scope}::{name}"),
-        arguments: Vec::new(),
-    })
+    unnamed.then(|| ComputedType::named(format!("{scope}::{name}"), Vec::new()))
 }
 
 /// Does this specifier sequence hold an **unnamed class body** — `struct { … }` with no tag of its own?
@@ -312,7 +311,7 @@ fn reaches_the_name(node: &CppSyntaxNode, name: SourceRange) -> bool {
 pub(crate) fn declared_type_of_with(
     shapes: &DeclarationShapes,
     binding: &Binding,
-) -> Option<sema::types::Type> {
+) -> Option<ComputedType> {
     // **The kinds that name a type.** A field and a parameter are `Variable` too — they are what a member access is
     // asked *from* — and so is an **alias**, which is the kind this list was missing: `typedef _Ty& reference;`
     // records nothing under a rule that only allows `Variable`, so every member a class declares with its own
@@ -426,7 +425,7 @@ pub(crate) fn declared_type_of_with(
     // declarator's own operator text, because writing a complex declarator back from the shape could get C's
     // precedence wrong (`int ([3]*)(int)` for `int (*table[3])(int);`). A fact now carries the structure itself, and
     // display is `ComputedType`'s canonical rendering, so there is nothing to splice and nothing to parse again: the
-    // operators the shape knows about are in `Type` already.
+    // operators the shape knows about are in `ComputedType` already.
     let found = sema::types::type_of_declaration_named(
         &specifiers,
         declarator.as_ref(),
@@ -440,7 +439,7 @@ pub(crate) fn declared_type_of_with(
         matches!(binding.kind, BindingKind::Variable),
     );
     // **An empty spelling is "no type"**, which is what a declaration specifier sequence the reader could not
-    // place produces; `Type::Builtin { spelling: "" }` is the shape that means it.
+    // place produces; `ComputedType::Named("")` is the shape that means it.
     (!found.to_string().trim().is_empty()).then_some(found)
 }
 
@@ -448,7 +447,7 @@ pub(crate) fn declared_type_of_with(
 /// carry — an array dimension that is a macro or an enumerator (`Point points[COUNT]`).
 ///
 /// The fact carries the *structural* type, and a dimension that is not a literal is deliberately not part of it
-/// (`Type::Array.extent` is `None`). A layout question still has to size such a member, so this is the one query that
+/// (`ComputedType::Array.extent` is `None`). A layout question still has to size such a member, so this is the one query that
 /// reassembles the file's own spelling: the specifiers read as syntax, plus the declarator with the declared name cut
 /// out — and, for a type's parameter list, with the parameter *names* cut out too (`int (*)(int)` is the type;
 /// `int (*)(int left)` is the declaration). It is a **query over the tree**, used for display/evaluation only; no
@@ -1563,7 +1562,7 @@ fn declared_namespace_alias_target_with(root: &CppSyntaxNode, binding: &Binding)
 ///
 /// The query layer needs the same answer for an alias declared in the buffer it is looking at, without a summary:
 /// the same reason [`declared_type_of`] is public, and the same rule about one implementation.
-pub fn declared_alias_target(root: &CppSyntaxNode, binding: &Binding) -> Option<sema::types::Type> {
+pub fn declared_alias_target(root: &CppSyntaxNode, binding: &Binding) -> Option<ComputedType> {
     declared_alias_target_with(&DeclarationShapes::of(root), binding)
 }
 
@@ -1571,7 +1570,7 @@ pub fn declared_alias_target(root: &CppSyntaxNode, binding: &Binding) -> Option<
 pub(crate) fn declared_alias_target_with(
     shapes: &DeclarationShapes,
     binding: &Binding,
-) -> Option<sema::types::Type> {
+) -> Option<ComputedType> {
     if !matches!(binding.kind, BindingKind::Alias | BindingKind::Typedef) {
         return None;
     }
@@ -1616,10 +1615,7 @@ pub(crate) fn declared_alias_target_with(
     // C declares almost every struct this way, so the shape is the common one rather than a corner.
     if let Some(named) = the_class_a_typedef_body_names(specifiers, binding.name.spelled().as_ref())
     {
-        return Some(sema::types::Type::Named {
-            name: named,
-            arguments: Vec::new(),
-        });
+        return Some(ComputedType::named(named, Vec::new()));
     }
 
     // No declarator: `typedef struct { … } ;` has no name to bind either, so this cannot be reached with a fact
@@ -1693,7 +1689,7 @@ fn the_class_a_typedef_body_names(
 /// `None` for a return type the file does not *state*: a deduced `auto` is not a class to look a member up in, and
 /// recording it as one would answer `make().size` with "the type `auto` has no members" — a wrong answer where
 /// "nothing is known" is the true one. See [`DeclFact::returns`].
-pub fn declared_returns_of(root: &CppSyntaxNode, binding: &Binding) -> Option<sema::types::Type> {
+pub fn declared_returns_of(root: &CppSyntaxNode, binding: &Binding) -> Option<ComputedType> {
     let written = declared_returns_of_with(&DeclarationShapes::of(root), binding);
     if written.is_some() {
         return written;
@@ -1746,10 +1742,10 @@ pub fn declared_returns_of(root: &CppSyntaxNode, binding: &Binding) -> Option<se
 pub fn deduced_returns_of_substituted<N: AsRef<str>>(
     root: &CppSyntaxNode,
     binding: Binding,
-    substitutions: &sema::types::TypeSubstitutions<'_, N>,
+    substitutions: &TypeSubstitutions<'_, N>,
     // **The types the call passed**, in order — what a *pack* stands for. A fold expression widens all of them
     // (`sum_of(1, 2.5)` is a `double`), and a pack has no single substitution to read that from.
-    argument_types: &[sema::types::Type],
+    argument_types: &[ComputedType],
 ) -> Option<String> {
     if binding.kind != BindingKind::Function {
         return None;
@@ -1787,7 +1783,7 @@ pub fn deduced_returns_of_substituted<N: AsRef<str>>(
 fn a_branch_that_is_taken<N: AsRef<str>>(
     expression: &cpp_parser::CppExpr,
     body: &cpp_parser::CppCompoundStat,
-    substitutions: &sema::types::TypeSubstitutions<'_, N>,
+    substitutions: &TypeSubstitutions<'_, N>,
 ) -> bool {
     use cpp_parser::{CppAstNode, CppIfStat};
     // **The `if constexpr` statements that enclose this return**, innermost first — an ancestor walk. Asking the body for all of
@@ -1852,7 +1848,7 @@ fn constexpr_condition_of(statement: &cpp_parser::CppIfStat) -> Option<String> {
 /// ```
 fn evaluate_a_trait<N: AsRef<str>>(
     condition: &str,
-    substitutions: &sema::types::TypeSubstitutions<'_, N>,
+    substitutions: &TypeSubstitutions<'_, N>,
 ) -> Option<bool> {
     let condition = condition.trim();
 
@@ -1922,7 +1918,7 @@ fn evaluate_a_trait<N: AsRef<str>>(
 /// A spelling with `decay_t<…>` applied and the template parameters substituted — see [`evaluate_a_trait`].
 fn substituted_spelling<N: AsRef<str>>(
     written: &str,
-    substitutions: &sema::types::TypeSubstitutions<'_, N>,
+    substitutions: &TypeSubstitutions<'_, N>,
 ) -> String {
     let mut text = written.trim();
     while let Some(inner) = text
@@ -2500,7 +2496,7 @@ fn declaration_of(root: &CppSyntaxNode, binding: &Binding) -> Option<CppSyntaxNo
 /// parameter written with another word and nothing in the call says what it stands for.
 pub fn a_lambdas_return_type(
     lambda: &CppSyntaxNode,
-    argument_types: &[sema::types::Type],
+    argument_types: &[ComputedType],
 ) -> Option<String> {
     use cpp_parser::{CppAstNode, CppLambdaExpr};
     // **The lambda's own body and parameters**, and nothing else: a lambda has no name, so the caller resolves the variable
@@ -2516,7 +2512,7 @@ pub fn a_lambdas_return_type(
     if receives_a_placeholder && placeholder_types.is_empty() {
         return None;
     }
-    let substitutions = sema::types::TypeSubstitutions::<String>::new(&[], argument_types);
+    let substitutions = TypeSubstitutions::<String>::new(&[], argument_types);
     let mut agreed: Option<String> = None;
     for statement in the_returns_of(&body, lambda.syntax()) {
         let Some(expression) = statement.get_expr() else {
@@ -2553,8 +2549,8 @@ pub fn a_lambdas_return_type(
 /// what a `return` of the name then means is the value's type.
 fn the_auto_parameters_with_their_arguments(
     parameters: &[CppParam],
-    argument_types: &[sema::types::Type],
-) -> Vec<(String, sema::types::Type)> {
+    argument_types: &[ComputedType],
+) -> Vec<(String, ComputedType)> {
     parameters
         .iter()
         .enumerate()
@@ -2603,7 +2599,7 @@ fn is_a_literal_zero(expression: &cpp_parser::CppExpr) -> bool {
 /// lambda with no `auto` parameters uses.
 fn type_with_the_auto_parameters(
     expression: &cpp_parser::CppExpr,
-    paired: &[(String, sema::types::Type)],
+    paired: &[(String, ComputedType)],
 ) -> Option<String> {
     use cpp_parser::{CppAstNode, CppExpr};
     match expression {
@@ -2706,7 +2702,7 @@ fn returned_expressions_in(body: &cpp_parser::CppCompoundStat) -> Vec<cpp_parser
 /// because that is what decides the type of a sum. A non-arithmetic operand answers `None`: `Widget + Widget` is an
 /// `operator+` this layer would have to find, and answering `Widget` for a user-defined sum is the kind of confidence that
 /// produces wrong types.
-pub(crate) fn the_widest_of(types: &[sema::types::Type]) -> Option<String> {
+pub(crate) fn the_widest_of(types: &[ComputedType]) -> Option<String> {
     let mut widest: Option<(u8, String)> = None;
     for a_type in types {
         let spelling = a_type.to_string();
@@ -2784,8 +2780,8 @@ fn a_data_member_type(expression: &CppSyntaxNode, declaration: &CppSyntaxNode) -
 fn type_a_return_states_with<N: AsRef<str>>(
     expression: &cpp_parser::CppExpr,
     declaration: &CppSyntaxNode,
-    substitutions: &sema::types::TypeSubstitutions<'_, N>,
-    argument_types: &[sema::types::Type],
+    substitutions: &TypeSubstitutions<'_, N>,
+    argument_types: &[ComputedType],
 ) -> Option<String> {
     use cpp_parser::{CppAstNode, CppExpr};
     match expression {
@@ -2975,7 +2971,7 @@ fn a_captures_type(expression: &CppSyntaxNode) -> Option<String> {
     type_a_return_states_with(
         &initializer,
         enclosing.syntax(),
-        &sema::types::TypeSubstitutions::<String>::new(&[], &[]),
+        &TypeSubstitutions::<String>::new(&[], &[]),
         &[],
     )
 }
@@ -3037,7 +3033,7 @@ pub(crate) fn declared_returns_of_in(
     shapes: &DeclarationShapes,
     root: &CppSyntaxNode,
     binding: &Binding,
-) -> Option<sema::types::Type> {
+) -> Option<ComputedType> {
     let written = declared_returns_of_with(shapes, binding);
     if let Some(written) = written {
         // **An operator's return type, when the fact's readers can resolve the shape.** See
@@ -3086,19 +3082,23 @@ pub(crate) fn the_returns_the_class_has_to_resolve(
 fn an_operator_return_is_usable(
     root: &CppSyntaxNode,
     binding: &Binding,
-    written: &sema::types::Type,
+    written: &ComputedType,
 ) -> bool {
-    fn means_the_same_everywhere(kind: &sema::types::Type) -> bool {
-        use crate::sema::types::Type;
+    fn means_the_same_everywhere(kind: &ComputedType) -> bool {
         match kind {
-            Type::Builtin { .. } => true,
-            Type::Named { name, arguments } => {
-                name.contains("::") && arguments.iter().all(means_the_same_everywhere)
+            ComputedType::Primary(_) => true,
+            ComputedType::Named(name) => name.contains("::"),
+            ComputedType::Generic(generic) => {
+                generic.name.contains("::")
+                    && generic
+                        .arguments
+                        .iter()
+                        .all(means_the_same_everywhere)
             }
-            Type::Pointer { to }
-            | Type::Qualified { of: to, .. }
-            | Type::Reference { to, .. }
-            | Type::Array { of: to, .. } => means_the_same_everywhere(to),
+            ComputedType::Pointer(to)
+            | ComputedType::Reference { to, .. }
+            | ComputedType::Array { of: to, .. } => means_the_same_everywhere(to),
+            ComputedType::Qualified(qualified) => means_the_same_everywhere(&qualified.of),
             _ => false,
         }
     }
@@ -3160,7 +3160,7 @@ fn the_enclosing_body_declares(root: &CppSyntaxNode, binding: &Binding, name: &s
 pub(crate) fn declared_returns_of_with(
     shapes: &DeclarationShapes,
     binding: &Binding,
-) -> Option<sema::types::Type> {
+) -> Option<ComputedType> {
     // **A `Function`, and an operator when the type cannot be a name from the class's own body.**
     //
     // An operator does declare a return type, and recording every one of them was measured and rejected once:
@@ -3188,7 +3188,7 @@ pub(crate) fn declared_returns_of_with(
     // not match this pattern, and their return type is a real specifier).
     //
     // **The target is written as part of the operator's name**, not as a type node, so this one construction edge
-    // lowers the spelling the grammar hands over. It used to be interned through the type store; it is a `Type` here
+    // lowers the spelling the grammar hands over. It used to be interned through the type store; it is a `ComputedType` here
     // and nothing downstream parses it back.
     let spelled = binding.name.spelled();
     if let Some(target) = spelled.trim().strip_prefix("operator ").map(str::trim)
@@ -3322,8 +3322,8 @@ pub(crate) fn declared_returns_of_with(
     // where the honest answer is that the file never said. (`auto&` keeps its reference, and the computation layer's
     // placeholder walk sees through it.)
     if before_the_name.is_empty()
-        && let sema::types::Type::Builtin { spelling } = &written
-        && matches!(spelling.trim(), "auto" | "decltype(auto)")
+        && let ComputedType::Primary(primary) = &written
+        && primary.is_a_placeholder()
     {
         return None;
     }
@@ -3333,7 +3333,7 @@ pub(crate) fn declared_returns_of_with(
 
 /// **Apply a declarator's written operators to a base type.** The operators come before the name in the runtime
 /// order, so `**` wraps twice and `&` makes a reference; whitespace is ignored.
-fn with_operators(base: sema::types::Type, operators: &str) -> sema::types::Type {
+fn with_operators(base: ComputedType, operators: &str) -> ComputedType {
     use std::sync::Arc;
     let operators: Vec<char> = operators.chars().filter(|c| !c.is_whitespace()).collect();
     let mut written = base;
@@ -3341,14 +3341,12 @@ fn with_operators(base: sema::types::Type, operators: &str) -> sema::types::Type
     while at < operators.len() {
         match operators[at] {
             '*' => {
-                written = sema::types::Type::Pointer {
-                    to: Arc::new(written),
-                };
+                written = ComputedType::Pointer(Arc::new(written));
                 at += 1;
             }
             '&' => {
                 let rvalue = operators.get(at + 1) == Some(&'&');
-                written = sema::types::Type::Reference {
+                written = ComputedType::Reference {
                     to: Arc::new(written),
                     rvalue,
                 };
@@ -3381,8 +3379,8 @@ fn with_operators(base: sema::types::Type, operators: &str) -> sema::types::Type
 fn a_parenthesised_return_type(
     declarator: &CppSyntaxNode,
     name: SourceRange,
-    base: &sema::types::Type,
-) -> Option<sema::types::Type> {
+    base: &ComputedType,
+) -> Option<ComputedType> {
     use cpp_parser::CppAstNode;
     use std::sync::Arc;
 
@@ -3444,12 +3442,12 @@ fn a_parenthesised_return_type(
     let mut wrapped = base.clone();
     for suffix in &suffixes {
         if CppParamList::can_cast(suffix.kind().into()) {
-            wrapped = sema::types::Type::Function {
+            wrapped = ComputedType::Function(Arc::new(crate::index::types::FunctionType {
                 returns: Arc::new(wrapped),
-                parameters: sema::types::read_parameters(suffix),
-            };
+                parameters: sema::types::read_parameters(suffix).into_boxed_slice(),
+            }));
         } else {
-            wrapped = sema::types::Type::Array {
+            wrapped = ComputedType::Array {
                 of: Arc::new(wrapped),
                 extent: sema::types::array_extent(suffix),
             };
@@ -3459,10 +3457,8 @@ fn a_parenthesised_return_type(
     // suffix chain last.
     for operator in operators {
         wrapped = match operator {
-            '*' => sema::types::Type::Pointer {
-                to: Arc::new(wrapped),
-            },
-            _ => sema::types::Type::Reference {
+            '*' => ComputedType::Pointer(Arc::new(wrapped)),
+            _ => ComputedType::Reference {
                 to: Arc::new(wrapped),
                 rvalue: false,
             },
@@ -4039,7 +4035,7 @@ fn fact_for(
     // one that holds only this summary is told the truth.
     let split_by_a_directive = split_by_a_directive_with(shapes, binding);
     // **The three type questions are lowered structurally, once, here.** Each reader below walks the syntax and
-    // answers a `Type`; the fact then stores the immutable `ComputedType` that value denotes. No spelling is
+    // answers a `ComputedType`; the fact then stores the immutable `ComputedType` that value denotes. No spelling is
     // assembled, interned or parsed on this path.
     let type_of = if split_by_a_directive {
         None
@@ -4049,14 +4045,10 @@ fn fact_for(
             // **A namespace alias, recognised by its shape.** See [`declared_namespace_alias_target_with`] for why the
             // character after the name cannot answer: the binding's range and the text `fact_for` is handed are not
             // always the same ruler, and a header's alias was filed with no target because of it. A namespace name is
-            // a name as far as the type layer is concerned, so it is a `Type::Named`.
+            // a name as far as the type layer is concerned, so it is a `ComputedType::Named`.
             .or_else(|| {
-                declared_namespace_alias_target_with(root, binding).map(|name| {
-                    sema::types::Type::Named {
-                        name,
-                        arguments: Vec::new(),
-                    }
-                })
+                declared_namespace_alias_target_with(root, binding)
+                    .map(|name| ComputedType::named(name, Vec::new()))
             })
             // **A member whose type is an unnamed class body** — `union { … } U;`. The type has no spelling, so
             // `type_of` was `None` and every access through the member stopped there: measured on
@@ -4214,24 +4206,20 @@ fn fact_for(
                 // `T&&` is a parameter rather than a class called `T`, and a member list that instantiates the
                 // class substitutes it. The value the fact stores is the lowered `ComputedType` itself.
                 let written = sema::types::with_template_parameters(written, &parameters);
-                parameter.type_of = DeclaredType::Computed(std::sync::Arc::new(
-                    crate::index::types::ComputedType::from(&written),
-                ));
+                parameter.type_of = DeclaredType::Computed(std::sync::Arc::new(written));
             }
         }
         parameter_arena.intern(declared)
     };
 
-    // **The type values, lowered at the construction edge.** The two `Type`s above are the only place this fact ever
+    // **The type values, lowered at the construction edge.** The two `ComputedType`s above are the only place this fact ever
     // sees a type, and they are lowered here with the declaration's own template parameters applied — the same step
     // the parameters' types take. A declaration that stated no type carries `DeclaredType::None`, and nothing below
     // this point parses a spelling or consults a table.
-    let lower = |written: Option<sema::types::Type>| {
+    let lower = |written: Option<ComputedType>| {
         written.map_or(DeclaredType::None, |written| {
             let written = sema::types::with_template_parameters(written, &parameters);
-            DeclaredType::Computed(std::sync::Arc::new(
-                crate::index::types::ComputedType::from(&written),
-            ))
+            DeclaredType::Computed(std::sync::Arc::new(written))
         })
     };
     if name.as_ref() == "pointer" {
@@ -5938,9 +5926,9 @@ pub fn scope_of<'a>(scopes: &'a ScopeTree, fact: &DeclFact) -> Option<(ScopeId, 
 /// **The template parameters a declaration can name** — what keeps "not known yet" apart from "not here".
 ///
 /// A parameter and a class of the same spelling are indistinguishable **in the type's text**, and
-/// [`crate::sema::types::Type::depends_on_a_parameter`] answers only for a type that was *told* which names are
+/// [`ComputedType::depends_on_a_parameter`] answers only for a type that was *told* which names are
 /// parameters. Nothing tells it for a member of a class template: [`DeclFact::type_of`] is the `Display`
-/// rendering of a `Type` — `_Alloc` and `_Alloc::value_type` render exactly as a class of that name would — so
+/// rendering of a `ComputedType` — `_Alloc` and `_Alloc::value_type` render exactly as a class of that name would — so
 /// the question "is this type one only instantiation can finish" **cannot be asked of the summary at all**.
 ///
 /// It can be asked of the scope tree, which is where the answer lives: `template <class _Alloc>` opens a
@@ -6080,7 +6068,7 @@ mod tests {
     /// **A parameter of an enclosing template is visible to everything inside it, and to nothing outside.**
     ///
     /// This is the predicate that keeps "not known yet" apart from "not here", and it has to be asked of the
-    /// **scope tree** rather than of the type: [`DeclFact::type_of`] is the `Display` rendering of a `Type`, so
+    /// **scope tree** rather than of the type: [`DeclFact::type_of`] is the `Display` rendering of a `ComputedType`, so
     /// `_Alloc` and a class named `_Alloc` are the same text, and `_Alloc::value_type` is a name no lookup can
     /// ever answer.
     ///

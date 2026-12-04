@@ -17,7 +17,7 @@
 //!                                                     is what the model answers for `x`
 //! ```
 //!
-//! Both end in the same comparison against [`Type::convertible_to`], so this is one rule rather than two.
+//! Both end in the same comparison against [`ComputedType::convertible_to`], so this is one rule rather than two.
 //!
 //! # What is not reported
 //!
@@ -42,6 +42,7 @@
 //! 396 ms**, 94% of the layer, paid per keystroke. One walk is what makes this version linear in the file.
 
 use super::a_class_can_be_built_from;
+use crate::index::types::ComputedType;
 use super::a_literal_zero;
 use super::callee_name_of;
 use crate::DeclKind;
@@ -395,12 +396,12 @@ enum NotAssignable {
     AnArray,
 }
 
-fn not_assignable(type_of: &sema::types::Type) -> Option<NotAssignable> {
+fn not_assignable(type_of: &ComputedType) -> Option<NotAssignable> {
     match type_of {
-        sema::types::Type::Qualified { qualifiers, .. } if qualifiers.is_const() => {
+        ComputedType::Qualified(qualified) if qualified.is_const => {
             Some(NotAssignable::Const)
         }
-        sema::types::Type::Array { .. } => Some(NotAssignable::AnArray),
+        ComputedType::Array { .. } => Some(NotAssignable::AnArray),
         _ => None,
     }
 }
@@ -426,19 +427,19 @@ fn not_assignable(type_of: &sema::types::Type) -> Option<NotAssignable> {
 /// two ways.
 #[derive(Clone, PartialEq, Eq)]
 struct Target {
-    type_of: sema::types::Type,
+    type_of: ComputedType,
     written: smol_str::SmolStr,
 }
 
 impl Target {
     /// From a computed type and the spelling the file wrote. `None` for a type this layer cannot name at all — an
     /// empty spelling is "no type", the same answer as a declaration that states none.
-    fn of(computed: &crate::index::types::ComputedType, written: &str) -> Option<Target> {
+    fn of(computed: &ComputedType, written: &str) -> Option<Target> {
         if written.trim().is_empty() {
             return None;
         }
         Some(Target {
-            type_of: computed.to_sema_type(),
+            type_of: computed.clone(),
             written: smol_str::SmolStr::new(written.trim()),
         })
     }

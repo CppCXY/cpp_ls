@@ -15,7 +15,7 @@
 //!   not reported  a function whose return type is `auto` — a deduction question, not a conversion one
 //! ```
 //!
-//! # Why the conversion question is asked of [`Type::convertible_to`]
+//! # Why the conversion question is asked of [`ComputedType::convertible_to`]
 //!
 //! Because that is the crate's single answer to "can a value of this type be used where that one is declared", and
 //! a check with an opinion of its own would be a second answer that drifts from the first. It is `Known`-valued, so
@@ -80,7 +80,7 @@ impl Check for ReturnTypeMismatch {
                 .index()
                 .returns_spelling_of(fact)
                 .map_or_else(|| computed.to_string(), |written| written.to_string());
-            let declared_type = computed.to_sema_type();
+            let declared_type = computed.clone();
 
             for returned in the_returns_in(&function) {
                 // **A `co_return` is the coroutine promise`s business, not a conversion.** The parser files

@@ -30,7 +30,7 @@ fn lowered(source: &str) -> (Vec<ComputedType>, bool) {
         let parameter = CppParam::cast(node).expect("typed parameter");
         let written = sema::types::type_of_a_parameter(&parameter)
             .expect("a parameter has a type this layer can read");
-        fact.type_of = DeclaredType::Computed(std::sync::Arc::new(ComputedType::from(&written)));
+        fact.type_of = DeclaredType::Computed(std::sync::Arc::new(written));
     }
     parameters_in_facts(&facts, list.is_variadic())
 }
@@ -101,7 +101,7 @@ fn a_parameter_written_with_a_template_parameter_is_structured_as_one() {
     let parameter = CppParam::cast(node).expect("typed parameter");
     let written = sema::types::type_of_a_parameter(&parameter).expect("a parameter type");
     let written = sema::types::with_template_parameters(written, &["T".to_string()]);
-    facts[0].type_of = DeclaredType::Computed(std::sync::Arc::new(ComputedType::from(&written)));
+    facts[0].type_of = DeclaredType::Computed(std::sync::Arc::new(written));
 
     let (parameters, variadic) = parameters_in_facts(&facts, false);
     assert_eq!(parameters.len(), 1);

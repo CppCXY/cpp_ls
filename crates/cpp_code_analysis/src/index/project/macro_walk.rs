@@ -946,7 +946,7 @@ impl ProjectIndex {
         let fact = self.member_fact(member)?;
         let base = self.computed_type_of(fact)?;
         Some(match &member.substitution {
-            Some(substitution) => base.substituted(&substitution.bindings),
+            Some(substitution) => base.substituted_by_bindings(&substitution.bindings),
             None => base,
         })
     }
@@ -957,7 +957,7 @@ impl ProjectIndex {
         let fact = self.member_fact(member)?;
         let base = self.computed_returns_of(fact)?;
         Some(match &member.substitution {
-            Some(substitution) => base.substituted(&substitution.bindings),
+            Some(substitution) => base.substituted_by_bindings(&substitution.bindings),
             None => base,
         })
     }
@@ -1391,7 +1391,7 @@ impl ProjectIndex {
         &self,
         path: &Path,
         expression: &CppSyntaxNode,
-    ) -> Option<Known<(Type, PathBuf)>> {
+    ) -> Option<Known<(ComputedType, PathBuf)>> {
         let key = the_type_key(path, expression);
         let remembered = self
             .type_answers
@@ -1422,7 +1422,7 @@ impl ProjectIndex {
         &self,
         path: &Path,
         expression: &CppSyntaxNode,
-        answer: &Known<(Type, PathBuf)>,
+        answer: &Known<(ComputedType, PathBuf)>,
     ) {
         let key = the_type_key(path, expression);
         if let Ok(mut answers) = self.type_answers.lock() {
@@ -2388,8 +2388,8 @@ impl ProjectIndex {
     /// with — `["_Ty", "_Alloc"]` for `std::vector`.
     ///
     /// The half of substitution that is a *lookup*: the arguments are written at the use (`std::vector<int>`, which
-    /// is the `Type` a caller has), and the names are written at the declaration, once. Pairing them is
-    /// [`crate::Type::substituted`], and this is where the names come from.
+    /// is the `ComputedType` a caller has), and the names are written at the declaration, once. Pairing them is
+    /// [`crate::ComputedType::substituted`], and this is where the names come from.
     ///
     /// # Why this reads a fact rather than a tree
     ///
@@ -3862,7 +3862,7 @@ impl ProjectIndex {
     /// It does not substitute template arguments and it does not instantiate: `_Alloc_ptr_t` is
     /// `typename allocator_traits<_Alloc>::pointer`, and **finding the alias is not the same as finishing its
     /// type** — the answer here is the alias's own declaration, which is what a caller needs to say where the
-    /// name comes from. Substitution is [`crate::Type::substituted`], driven by a caller that has the arguments,
+    /// name comes from. Substitution is [`crate::ComputedType::substituted`], driven by a caller that has the arguments,
     /// and nothing drives it yet. Nor does it follow a **base class**: a name inherited from a base is written
     /// unqualified too, and finding it means walking the bases of every class on the chain.
     pub fn definition_where_written(

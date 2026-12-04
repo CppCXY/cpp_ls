@@ -94,6 +94,7 @@ use crate::IncludeForm;
 use crate::Known;
 use crate::ScopeTree;
 use crate::file;
+use crate::index::types::ComputedType;
 use crate::sema;
 use cpp_parser::CppAttributeList;
 use cpp_parser::CppDeclarator;
@@ -517,7 +518,7 @@ impl<'a> CheckContext<'a> {
     pub fn a_string_literal_in_a_char_pointer_position(
         &self,
         expression: &CppSyntaxNode,
-        target: &sema::types::Type,
+        target: &ComputedType,
     ) -> bool {
         self.is_c() && is_a_string_literal(expression) && is_a_char_pointer(target)
     }
@@ -701,7 +702,7 @@ impl<'a> CheckContext<'a> {
     pub fn type_of(
         &self,
         expression: &CppSyntaxNode,
-    ) -> Known<(sema::types::Type, std::path::PathBuf)> {
+    ) -> Known<(ComputedType, std::path::PathBuf)> {
         self.model.type_of(expression)
     }
 
@@ -1610,21 +1611,25 @@ fn is_a_string_literal(expression: &CppSyntaxNode) -> bool {
 /// type layer spells the literal `const char *` in both languages. Without this arm
 /// `static void takes(void *); takes("text");` was refused as a discarded qualifier the C program does not have, on a
 /// file whose whole point is that a `void *` takes any object pointer (`probes/void_star.c`).
-fn is_a_char_pointer(type_of: &sema::types::Type) -> bool {
-    use sema::types::Type;
+fn is_a_char_pointer(type_of: &ComputedType) -> bool {
     let type_of = match type_of {
-        Type::Qualified { of, .. } => &**of,
+        ComputedType::Qualified(qualified) => &qualified.of,
         other => other,
     };
     // A reference or an array is not a pointer target: `char *&` and `char[]` are different questions.
-    let Type::Pointer { to } = type_of else {
+    let ComputedType::Pointer(to) = type_of else {
         return false;
     };
     let pointee = match &**to {
-        Type::Qualified { of, .. } => &**of,
+        ComputedType::Qualified(qualified) => &qualified.of,
         other => other,
     };
-    matches!(pointee, Type::Builtin { spelling } if spelling == "char" || spelling == "void")
+    matches!(
+        pointee,
+        ComputedType::Primary(
+            crate::index::types::PrimaryType::Char | crate::index::types::PrimaryType::Void
+        )
+    )
 }
 
 /// **A type written back as a spelling** — for a message, and only for the shapes a call's parameter list holds.
@@ -1635,36 +1640,35 @@ fn is_a_char_pointer(type_of: &sema::types::Type) -> bool {
 ///
 /// `None` for anything this cannot write **exactly**: a template parameter, a pack, a class written with arguments, a
 /// nested function type. A caller that gets `None` stays silent, which is the direction a message must fail in.
-pub fn a_spelling_of(type_of: &sema::types::Type) -> Option<String> {
-    use sema::types::Type;
+pub fn a_spelling_of(type_of: &ComputedType) -> Option<String> {
     Some(match type_of {
-        Type::Builtin { spelling } => spelling.clone(),
-        Type::Named { name, arguments } if arguments.is_empty() => name.clone(),
-        Type::Named { .. }
-        | Type::TemplateParameter { .. }
-        | Type::Pack { .. }
-        | Type::Function { .. } => return None,
+        ComputedType::Primary(primary) => primary.spelling().to_string(),
+        ComputedType::Named(name) => name.to_string(),
+        ComputedType::Generic(_)
+        | ComputedType::TemplateParameter(_)
+        | ComputedType::Pack(_)
+        | ComputedType::Function(_) => return None,
         // **C's tag is part of the spelling a message quotes** — and the inner type has to be one this can write
         // exactly, which `?` enforces.
-        Type::ElaboratedRecord { tag, of } => format!("{} {}", tag.word(), a_spelling_of(of)?),
-        Type::Pointer { to } => format!("{} *", a_spelling_of(to)?),
-        Type::Reference { to, rvalue } => format!(
+        ComputedType::ElaboratedRecord { tag, of } => format!("{} {}", tag.word(), a_spelling_of(of)?),
+        ComputedType::Pointer(to) => format!("{} *", a_spelling_of(to)?),
+        ComputedType::Reference { to, rvalue } => format!(
             "{} {}",
             a_spelling_of(to)?,
             if *rvalue { "&&" } else { "&" }
         ),
-        Type::Qualified { of, qualifiers } => {
+        ComputedType::Qualified(qualified) => {
             let mut spelling = String::new();
-            if qualifiers.is_const() {
+            if qualified.is_const {
                 spelling.push_str("const ");
             }
-            if qualifiers.is_volatile() {
+            if qualified.is_volatile {
                 spelling.push_str("volatile ");
             }
-            spelling.push_str(&a_spelling_of(of)?);
+            spelling.push_str(&a_spelling_of(&qualified.of)?);
             spelling
         }
-        Type::Array { of, extent } => match extent {
+        ComputedType::Array { of, extent } => match extent {
             Some(extent) => format!("{}[{extent}]", a_spelling_of(of)?),
             None => format!("{}[]", a_spelling_of(of)?),
         },
@@ -1679,7 +1683,7 @@ pub fn an_arrow_access(expression: &CppSyntaxNode) -> bool {
 pub fn a_class_can_be_built_from(
     context: &CheckContext<'_>,
     class: &str,
-    value: &sema::types::Type,
+    value: &ComputedType,
 ) -> Option<bool> {
     // **A target that names no class is a question this cannot answer**, and asking it is not free: the name goes to
     // the index, which resolves it, finds nothing, and falls back to a definition query and a member walk. Measured on
@@ -1785,7 +1789,7 @@ pub fn a_class_can_be_built_from(
 fn parameters_that_could_accept(
     index: &ProjectIndex,
     parameters: &[crate::index::params::ParameterFact],
-    value: &sema::types::Type,
+    value: &ComputedType,
 ) -> Option<bool> {
     // The value has to be something this can classify. A class-to-class conversion is a question about two
     // declarations, and this is asked with one of them in hand.
@@ -1827,7 +1831,7 @@ fn parameters_that_could_accept(
 ///
 /// `None` for a parameter that decides nothing: a template parameter (`_Ty`, `T`), an `auto`, or a type this layer
 /// cannot see through. `Some(false)` for a class by value and for a pointer, which no number converts to.
-fn could_take_an_arithmetic_value(type_of: &crate::index::types::ComputedType) -> Option<bool> {
+fn could_take_an_arithmetic_value(type_of: &ComputedType) -> Option<bool> {
     use crate::index::types::{ComputedType, PrimaryType};
 
     // **A name that stands for an arithmetic type.** A fact's builtin is a [`PrimaryType`] now, but a *name* can still
@@ -1912,6 +1916,7 @@ fn could_take_an_arithmetic_value(type_of: &crate::index::types::ComputedType) -
             ComputedType::Qualified(qualified) => {
                 return could_take_an_arithmetic_value(&qualified.of);
             }
+            ComputedType::Generic(_) => false,
             _ => return None,
         },
         ComputedType::Qualified(qualified) => {

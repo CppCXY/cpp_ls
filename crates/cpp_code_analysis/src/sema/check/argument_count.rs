@@ -174,14 +174,14 @@ impl Check for ArgumentCount {
             let declared = match declared.as_slice() {
                 [only] => only,
                 several => {
-                    // The engine answers with a parsed `Type` and the file it came from; the resolver ranks
+                    // The engine answers with a parsed `ComputedType` and the file it came from; the resolver ranks
                     // structures, which is the same information in the form both the file half and the index half of
                     // this check have. An `Unknown` travels with its reason rather than becoming "no type".
                     let types: Vec<Known<ComputedType>> = call
                         .get_args()
                         .iter()
                         .map(|argument| match context.type_of(argument.syntax()) {
-                            Known::Yes((a_type, _)) => Known::Yes(ComputedType::from(&a_type)),
+                            Known::Yes((a_type, _)) => Known::Yes(a_type),
                             Known::No => Known::No,
                             Known::Unknown(reason) => Known::Unknown(reason),
                         })
@@ -288,12 +288,11 @@ fn callees_in_this_file(
             // parsed — `int count`, `const Widget& w` and `char *text` are `int`, `const Widget&` and `char*`.
             let lowered = CppParam::cast(parameter.clone())
                 .and_then(|parameter| sema::types::type_of_a_parameter(&parameter));
-            parameters_written.push(lowered.map_or_else(
+            parameters_written.push(lowered.unwrap_or_else(|| {
                 // The honest reading of a parameter this layer cannot shape: its own text as the type's *name*, which
                 // ranks `Unranked` rather than wrong. See `type_of_declaration`'s note on the same fallback.
-                || ComputedType::named(parameter.text().to_string(), Vec::new()),
-                |written| ComputedType::from(&written),
-            ));
+                ComputedType::named(parameter.text().to_string(), Vec::new())
+            }));
         }
 
         // **A `...` is a token of the list, not a parameter *node*.** `int count, ...` has one child (`int count`) and

@@ -34,7 +34,7 @@ pub(crate) fn range_for_element_type(
     path: &Path,
     named: &NamedDeclaration,
     depth: usize,
-) -> Option<Known<Type>> {
+) -> Option<Known<ComputedType>> {
     let NamedDeclaration::Here(binding) = named else {
         return None;
     };
@@ -111,7 +111,7 @@ pub(crate) fn range_for_element_type(
 /// ```
 ///
 /// A view has no name this layer can spell — its type is a class template over a closure type — so the question is asked of
-/// the **expression** and never of a `Type`: the left operand says the element, and each adaptor is a function on it. An
+/// the **expression** and never of a `ComputedType`: the left operand says the element, and each adaptor is a function on it. An
 /// adaptor that changes the element through a body (`transform`'s lambda) is refused: reading a `return` there needs the
 /// same deduction a function body does, and a guess would offer the wrong members in the loop.
 ///
@@ -125,7 +125,7 @@ pub(crate) fn element_of_a_range_expression(
     path: &Path,
     expression: &CppSyntaxNode,
     depth: usize,
-) -> Option<Known<(Type, PathBuf)>> {
+) -> Option<Known<(ComputedType, PathBuf)>> {
     use cpp_parser::CppAstNode;
 
     // **A pipe chain**: the element of the left, adapted by the right.
@@ -284,7 +284,7 @@ fn the_initializer_a_name_binds(
 /// The reference a range yields is treated as an **lvalue** ([`auto_substituted`]'s last argument): a container's
 /// element is one, which is what makes `auto&` a `T&`. A view that yields **prvalues** (`iota | transform(…)`) is the
 /// case where that is not known to hold — `auto&&` there would be `T&&` — and the value category is not part of
-/// [`Type`]; `auto` and `const auto&` are unaffected, because copying and binding to const are the same either way.
+/// [`ComputedType`]; `auto` and `const auto&` are unaffected, because copying and binding to const are the same either way.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn the_element_a_lambda_parameter_receives(
     memo: &TypeMemo,
@@ -422,7 +422,7 @@ pub(crate) fn a_narrowed_generic_parameter(
     path: &Path,
     object: &CppSyntaxNode,
     depth: usize,
-) -> Option<(Type, PathBuf)> {
+) -> Option<(ComputedType, PathBuf)> {
     use cpp_parser::{CppAstNode, CppIfStat, CppLambdaExpr};
 
     if depth > MAX_TYPE_DEPTH {
@@ -604,7 +604,7 @@ fn the_alternatives_a_visit_hands(
     // target comes from the declaration's own `ComputedType`, **arguments included** — `resolve_aliases` answers the
     // class name alone, which is right for a member lookup and loses exactly what this rule needs. Nothing is parsed
     // on the way: the use's type is converted once, and each alias's target is materialized.
-    let mut resolved = crate::index::types::ComputedType::from(&type_of);
+    let mut resolved = type_of.clone();
     for _ in 0..4 {
         let Some(name) = resolved.class_name().map(str::to_string) else {
             break;
@@ -672,13 +672,13 @@ pub(crate) fn the_two_operands_of_a_pipe(
 /// **The element a view adaptor yields from `element`** — the right-hand side of a pipe, applied.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn adapted_element(
-    element: &Known<(Type, PathBuf)>,
+    element: &Known<(ComputedType, PathBuf)>,
     adaptor: &CppSyntaxNode,
     index: &ProjectIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
-) -> Known<(Type, PathBuf)> {
+) -> Known<(ComputedType, PathBuf)> {
     use cpp_parser::CppAstNode;
 
     let Known::Yes((element, file)) = element else {
@@ -756,7 +756,7 @@ pub(crate) fn adapted_element(
 /// place rather than offering a member the class does not have.
 fn the_member_a_lambdas_return_names(
     lambda: &cpp_parser::CppLambdaExpr,
-    element: &Type,
+    element: &ComputedType,
     index: &ProjectIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
@@ -814,9 +814,11 @@ fn the_member_a_lambdas_return_names(
 }
 
 /// **One component of a `pair`-shaped type**, without the `const` a map's key carries.
-pub(crate) fn pair_component(element: &Type, position: usize) -> Option<Type> {
-    let Type::Named { name, arguments } = element else {
-        return None;
+pub(crate) fn pair_component(element: &ComputedType, position: usize) -> Option<ComputedType> {
+    let (name, arguments) = match element {
+        ComputedType::Named(name) => (name.as_str(), &[][..]),
+        ComputedType::Generic(generic) => (generic.name.as_str(), &generic.arguments[..]),
+        _ => return None,
     };
     let plain = name.rsplit("::").next().unwrap_or(name);
     if plain != "pair" && plain != "tuple" {
@@ -828,7 +830,7 @@ pub(crate) fn pair_component(element: &Type, position: usize) -> Option<Type> {
 
 /// The same type without a leading `const` — `keys` yields the key, and the key of a `map` is `const K` **in the pair**,
 /// not in the view's element.
-pub(crate) fn strip_a_leading_const(type_of: &Type) -> Type {
+pub(crate) fn strip_a_leading_const(type_of: &ComputedType) -> ComputedType {
     let written = type_of.to_string();
     match written.strip_prefix("const ") {
         Some(rest) => parse_type_spelling(rest),
@@ -837,7 +839,7 @@ pub(crate) fn strip_a_leading_const(type_of: &Type) -> Type {
 }
 
 /// **The element of the element** — `join`'s rule, for the shapes this layer can read.
-pub(crate) fn element_of_the_element(element: &Type) -> Option<Type> {
+pub(crate) fn element_of_the_element(element: &ComputedType) -> Option<ComputedType> {
     let written = element_of(element, 0)?;
     Some(parse_type_spelling(&written))
 }
@@ -855,7 +857,7 @@ pub(crate) fn element_of_an_iterator_expression(
     path: &Path,
     expression: &CppSyntaxNode,
     depth: usize,
-) -> Option<Known<(Type, PathBuf)>> {
+) -> Option<Known<(ComputedType, PathBuf)>> {
     // `v.begin()` / `v.end()` — a member call whose object is the range.
     if let Some(access) = sema::resolve::member_access_of(expression) {
         let written = access.member.clone();
@@ -909,10 +911,10 @@ pub(crate) fn a_call_to_a_function(expression: &CppSyntaxNode) -> Option<CppSynt
 /// here rather than inside [`range_element_of`] is deliberate: that function also answers "what element does this
 /// *object* hold" for `front()` and friends, where the reference is part of the answer — `grid.front()` is a
 /// `std::vector<int>&` and must stay one.
-pub(crate) fn as_a_range(type_of: &Type) -> &Type {
+pub(crate) fn as_a_range(type_of: &ComputedType) -> &ComputedType {
     match type_of {
-        Type::Reference { to, .. } => as_a_range(to),
-        Type::Qualified { of, .. } => as_a_range(of),
+        ComputedType::Reference { to, .. } => as_a_range(to),
+        ComputedType::Qualified(qualified) => as_a_range(&qualified.of),
         other => other,
     }
 }
@@ -921,17 +923,17 @@ pub(crate) fn as_a_range(type_of: &Type) -> &Type {
 ///
 /// The difference is what the two spellings ask: `for (auto x : map)` binds the `pair` itself, while
 /// `for (auto [key, value] : map)` binds its two halves.
-pub(crate) fn range_element_of(container: &Type) -> Option<String> {
+pub(crate) fn range_element_of(container: &ComputedType) -> Option<String> {
     // **A reference and a qualifier are the binding's business**, and this is where the rule is load-bearing:
     // `const std::map<std::string, std::string, std::less<>>& configMap` is the ordinary spelling of a by-reference
-    // parameter, and a reader that matched `Type::Named` alone answered "this container has no element" for every
+    // parameter, and a reader that matched `ComputedType::Named` alone answered "this container has no element" for every
     // one of them. Measured on `CodeFormatCore/src/Config/LuaStyle.cpp:20` — `auto it = configMap.find(key);` was
     // typed `_Tree_const_iterator<_Scary_val>` (the class's own member, unsubstituted) instead of the element, and
-    // `it->second` answered "has no member `second`". [`Type::class_name`] and [`Type::arguments`] are the same two
+    // `it->second` answered "has no member `second`". [`ComputedType::class_name`] and [`ComputedType::arguments`] are the same two
     // questions the member walk asks, and both see through `Reference` and `Qualified`.
     let Some(name) = container.class_name() else {
         return match container {
-            Type::Array { of, .. } => Some(of.to_string()),
+            ComputedType::Array { of, .. } => Some(of.to_string()),
             _ => None,
         };
     };
@@ -998,7 +1000,7 @@ pub(crate) fn initializer_type(
     path: &Path,
     named: &NamedDeclaration,
     depth: usize,
-) -> Known<(Type, PathBuf)> {
+) -> Known<(ComputedType, PathBuf)> {
     let Some((_, expression)) = deduction_inputs(root, named) else {
         // Either the declaration is in another file — the initializer is written where the declaration is, and this
         // layer holds one file's syntax — or it has none at all (`auto n;` is ill-formed, and saying so is the
@@ -1214,7 +1216,7 @@ pub(crate) fn node_covering(
 /// declaration that does not compile rather than a type to report.
 pub(crate) fn auto_substituted(
     written: &str,
-    deduced: &Type,
+    deduced: &ComputedType,
     initializer_is_an_lvalue: bool,
 ) -> Option<String> {
     // **`decltype(auto)` means "the type this expression has"** — so the deduced type *is* the answer, not a
@@ -1360,18 +1362,17 @@ pub(crate) fn is_a_placeholder(written: &str) -> bool {
     )
 }
 
-pub(crate) fn what_a_call_has_in(index: &ProjectIndex, fact: &DeclFact) -> Option<Type> {
+pub(crate) fn what_a_call_has_in(index: &ProjectIndex, fact: &DeclFact) -> Option<ComputedType> {
     match fact.kind {
         // `Widget()` is a temporary of `Widget`, so a call of a class has the class. `DeclKind::Type` is exactly
         // "this declaration declares a class-like type", which is the case a call whose callee is a *type* lands in.
-        DeclKind::Type => Some(Type::named(fact.qualified_name())),
+        DeclKind::Type => Some(ComputedType::named(fact.qualified_name(), Vec::new())),
         // **A placeholder is not a return type.** `auto copy_of() const { return value_; }` records `auto`, and
         // converting it answers a type *called* `auto` — which reads like an answer and is not one. `None` here is what
         // lets the caller deduce from the body, which is the same thing the same-file arm already does.
         _ => index
             .computed_returns_of(fact)
-            .filter(|returns| !returns.is_a_placeholder())
-            .map(|returns| returns.to_sema_type()),
+            .filter(|returns| !returns.is_a_placeholder()),
     }
 }
 
@@ -1420,7 +1421,7 @@ pub(crate) fn structured_binding_type(
     path: &Path,
     expression: &CppSyntaxNode,
     depth: usize,
-) -> Option<Known<(Type, PathBuf)>> {
+) -> Option<Known<(ComputedType, PathBuf)>> {
     // **The declaration the name resolves to**, and then the pattern it was declared in.
     let at = end_of_the_written_name(expression);
     let Known::Yes(binding) = sema::resolve::definition_at(scopes, root, at) else {
@@ -1490,8 +1491,10 @@ pub(crate) fn structured_binding_type(
     // `int` and `double` and not the parameters it was declared with. The order is asked by **name** rather than by
     // position: the member list is sorted, so "the first data member" is not a question it can answer.
     let element = element_of(&container, position).or_else(|| {
-        let Type::Named { name, .. } = &container else {
-            return None;
+        let name: &str = match &container {
+            ComputedType::Named(name) => name.as_str(),
+            ComputedType::Generic(generic) => generic.name.as_str(),
+            _ => return None,
         };
         let wanted = match position {
             0 => "first",
@@ -1624,13 +1627,17 @@ pub(crate) fn initializer_of_the_pattern(pattern: &CppSyntaxNode) -> Option<CppS
 /// The standard library's shapes, by name: `map`'s element is a `pair`, a sequence's element is its argument, and
 /// `tuple`'s is the i-th. A name this does not recognise answers `None` — `tuple_size`/`tuple_element` specializations
 /// are a language feature with no reader here.
-pub(crate) fn element_of(container: &Type, position: usize) -> Option<String> {
-    let Type::Named { name, arguments } = container else {
+pub(crate) fn element_of(container: &ComputedType, position: usize) -> Option<String> {
+    let (name, arguments): (&str, &[ComputedType]) = match container {
+        ComputedType::Named(name) => (name.as_str(), &[]),
+        ComputedType::Generic(generic) => (generic.name.as_str(), &generic.arguments),
         // An array's element is its own type: `int[4]` binds `int`.
-        return match container {
-            Type::Array { of, .. } => Some(of.to_string()),
-            _ => None,
-        };
+        _ => {
+            return match container {
+                ComputedType::Array { of, .. } => Some(of.to_string()),
+                _ => None,
+            };
+        }
     };
 
     let plain = name.rsplit("::").next().unwrap_or(name);
@@ -1763,11 +1770,11 @@ pub(crate) fn is_an_identifier(segment: &str) -> bool {
 pub(crate) fn deduce_the_parameters<N: AsRef<str>>(
     names: &[N],
     written_list: Option<&str>,
-    argument_types: &[Type],
-) -> Vec<Type> {
-    let mut deduced: Vec<Type> = names
+    argument_types: &[ComputedType],
+) -> Vec<ComputedType> {
+    let mut deduced: Vec<ComputedType> = names
         .iter()
-        .map(|name| Type::named(name.as_ref()))
+        .map(|name| ComputedType::named(name.as_ref(), Vec::new()))
         .collect();
     if names.is_empty() || argument_types.is_empty() {
         return deduced;

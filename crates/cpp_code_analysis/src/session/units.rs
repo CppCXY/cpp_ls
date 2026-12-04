@@ -5,6 +5,7 @@
 //! the flags), which is what makes a cached unit reusable across runs and what makes a stale one detectable.
 
 use super::*;
+use crate::index::types::ComputedType;
 use crate::CookedFile;
 use crate::FileId;
 use crate::FileView;
@@ -1617,15 +1618,22 @@ impl<F: FileProvider + Clone> Session<F> {
         // `Node`, where the completion's resolver answered `std::shared_ptr` because `element_type` is written `_Tp`. See
         // [`crate::index::project::the_pointee_of_a_handle`]; the resolver below stays for a raw pointer and for an
         // `operator->` whose return type is a class.
-        if arrow && let sema::types::Type::Named { name, arguments } = &written {
+        let parts: Option<(&str, &[ComputedType])> = match &written {
+            ComputedType::Named(name) => Some((name.as_str(), &[])),
+            ComputedType::Generic(generic) => {
+                Some((generic.name.as_str(), &generic.arguments))
+            }
+            _ => None,
+        };
+        if arrow && let Some((name, arguments)) = parts {
             // **The class as the index files it.** A member is recorded under the class's qualified name, and a type
             // deduced from a `std::` function is spelled without the namespace: `make_shared` answers
             // `shared_ptr<Node>` while the class is `std::shared_ptr`, whose `element_type` is the member being read.
             let class = match name.contains("::") {
-                true => name.clone(),
+                true => name.to_string(),
                 false => {
                     index::project::qualified_from_the_index(self.store.index(), &view.path, name)
-                        .unwrap_or_else(|| name.clone())
+                        .unwrap_or_else(|| name.to_string())
                 }
             };
             if let Some((pointee, _)) = index::project::the_pointee_of_a_handle(

@@ -241,10 +241,9 @@ where
                 parameters.push((start..label.len(), text.clone()));
                 let written = cpp_parser::CppParam::cast(parameter)
                     .and_then(|parameter| sema::types::type_of_a_parameter(&parameter));
-                plain.push(written.map_or_else(
-                    || crate::index::types::ComputedType::named(text, Vec::new()),
-                    |written| crate::index::types::ComputedType::from(&written),
-                ));
+                plain.push(written.unwrap_or_else(|| {
+                    crate::index::types::ComputedType::named(text, Vec::new())
+                }));
             }
             // **The list's own `...` is a token of the list, not a parameter node**, so the loop above cannot see
             // it: `void f(int, ...)` has one `CppParam` and the marker beside it, and `void f(...)` has none. It is
@@ -312,9 +311,7 @@ where
         let types: Vec<Known<crate::index::types::ComputedType>> = arguments
             .iter()
             .map(|argument| match model.type_of(argument) {
-                Known::Yes((a_type, _)) => Known::Yes(crate::index::types::ComputedType::from(
-                    &a_type,
-                )),
+                Known::Yes((a_type, _)) => Known::Yes(a_type),
                 Known::No => Known::No,
                 Known::Unknown(reason) => Known::Unknown(reason),
             })

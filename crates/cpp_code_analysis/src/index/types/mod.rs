@@ -6,14 +6,17 @@
 //! query's display copy, or a decoded cache record — without a process-local id beside it.
 //!
 //! ```text
-//!   a declaration's syntax  ->  Type (the parser's shape)  ->  ComputedType (the value a fact carries)
+//!   a declaration's syntax  ->  ComputedType (the one type definition, built at the parser boundary)
 //! ```
 //!
-//! There is no `TypeId`, no interning and no source-spelling side table. Display is
+//! There is no `TypeId`, no interning, no source-spelling side table, and no second type enum. Display is
 //! [`ComputedType`]'s own `Display`, which is canonical: the written alias `short int` displays as `short`, and a
-//! `struct` tag displays on the type that carries it.
+//! `struct` tag displays on the type that carries it. The semantic questions (`convertible_to`, `decay`,
+//! `class_name`, `qualifiers`, `substituted`, …) live on [`ComputedType`] in [`semantics`].
 //!
 //! The design and the migration order are in `docs/type-system-redesign.md`.
 
 pub mod compute;
+pub mod semantics;
 pub use compute::{ComputedType, FunctionType, GenericType, PrimaryType, QualifiedType};
+pub use semantics::{Qualifiers, RecordTag};

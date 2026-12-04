@@ -12,65 +12,64 @@
 //! const [[nodiscard]] …        attributes and specifiers left in          → not a type at all
 //! ```
 //!
-//! # The shape is modelled, the spelling is carried
+//! # One type definition
+//!
+//! [`ComputedType`] is the crate's **only** type value; this module holds the syntax and spelling readers that
+//! construct it, and [`crate::index::types::semantics`] holds the questions it answers. The computed forms are:
 //!
 //! ```text
-//! Type::Builtin { spelling }          `int`, `unsigned long long`, `bool`
-//! Type::Named { name, arguments }     `Widget`, `std::vector<int>`, `T`
-//! Type::TemplateParameter { name }    `T` in a context where nothing has said what it stands for
-//! Type::ElaboratedRecord { tag, of }  `struct point`, `union value` — C's tag, kept on the type
-//! Type::Pointer { to }                `Widget*`
-//! Type::Reference { to, rvalue }      `Widget&`, `Widget&&`
-//! Type::Array { of, extent }          `int[4]`, `int[]`
-//! Type::Function { returns, … }       `int(int)`, `int (*)(int)`
-//! Type::Pack { of }                   `Args...`
-//! Type::Qualified { of, .. }              `const Widget`, `volatile int`
+//! ComputedType::Primary(PrimaryType)          `int`, `unsigned long long`, `bool`
+//! ComputedType::Named(name)                   `Widget`, `T` — a name with no template arguments
+//! ComputedType::Generic { name, arguments }   `std::vector<int>`, `std::pair<int, int>`
+//! ComputedType::TemplateParameter(name)       `T` in a context where nothing has said what it stands for
+//! ComputedType::ElaboratedRecord { tag, of }  `struct point`, `union value` — C's tag, kept on the type
+//! ComputedType::Pointer(to)                   `Widget*`
+//! ComputedType::Reference { to, rvalue }      `Widget&`, `Widget&&`
+//! ComputedType::Array { of, extent }          `int[4]`, `int[]`
+//! ComputedType::Function(function)            `int(int)`, `int (*)(int)`
+//! ComputedType::Pack(of)                      `Args...`
+//! ComputedType::Qualified(of)                 `const Widget`, `volatile int`
 //! ```
 //!
 //! Three of those exist for reasons worth stating, because each replaced a bug rather than a gap:
 //!
-//! * **`Named` carries a name without its arguments** and the arguments beside it, which is the one distinction a
+//! * **`Named` carries a name without its arguments and `Generic` beside it**, which is the one distinction a
 //!   member query needs: `std::vector<int>` is a *type*, `std::vector` is the *class* whose members it has, and a
 //!   query handed the first answered "nothing declares it" — true, and useless.
-//! * **`Builtin` is separate from `Named`** so that `int` is not a class called `int`. Reading it as a name made a
+//! * **`Primary` is separate from `Named`** so that `int` is not a class called `int`. Reading it as a name made a
 //!   member access on an `int` ask the index for a class by that name and report *"not declared here"*, which a
 //!   reader takes as "this class is missing" rather than "this is not a class".
 //! * **`Qualified` is a wrapper** rather than a flag, because a qualifier belongs to the type it is written on:
 //!   `const Widget*` and `Widget* const` are the same three words in two places and two different types, and only
 //!   the position tells them apart.
 //!
-//! The **spelling** is kept for two reasons, and "why not intern everything" is the obvious question:
-//!
-//! * a consumer shows the type to a user, and the answer must be *what the file wrote* — `std::size_t` and
-//!   `unsigned long long` are one type and two different things to read, and this layer is not entitled to rewrite
-//!   a file's own spelling;
-//! * an **alias** is a name, not a definition: `using Int = int;` makes `Int` a type whose structure this layer does
-//!   not have unless it resolves the alias, which is the index's job and a separate question.
-//!
-//! So the structure is what is *modelled* — enough to ask "what does this type name", "what does a `*` do to it",
-//! "what are its template arguments" — and the spelling is what is *carried*. Equality is by spelling, which is the
-//! honest rule for a layer that does not resolve aliases: two spellings that mean one type are two answers here.
+//! A name is carried as a `SmolStr` and displayed with its own spelling: a consumer shows the type a user, and the
+//! answer must be *what the file wrote* — `std::size_t` and `unsigned long long` are one type and two different
+//! things to read. An **alias** is a name, not a definition: `using Int = int;` makes `Int` a type whose structure
+//! this layer does not have unless it resolves the alias, which is the index's job and a separate question. Equality
+//! is structural, and this layer does not resolve aliases.
 //!
 //! # The two ways in
 //!
 //! ```text
 //! type_of_declaration(specifiers, declarator, name)   the syntax: what a declaration wrote
-//! parse_type_spelling("std::vector<int>")             the text: what a `DeclFact` recorded on disk
+//! parse_type_spelling("std::vector<int>")             the text: what a fact/display boundary handed back
 //! ```
 //!
-//! Both are needed and neither can replace the other: a declaration in the file being edited has syntax and no
-//! need of a spelling, while a declaration the *index* holds is a `String` whose file is not even open. The parser
-//! guarantees exactly one thing — [`Type::class_name`] — because everything else it could get wrong is recoverable
-//! and a wrong class name is not.
+//! Both are needed and neither can replace the other: a declaration in the file being edited has syntax and no need
+//! of a spelling, while a string that genuinely came from outside (a display consumer, a cooked rendering) has no
+//! tree. The syntax reader guarantees exactly one thing — [`ComputedType::class_name`] — because everything else it
+//! could get wrong is recoverable and a wrong class name is not.
 //!
 //! # What this deliberately does not do
 //!
 //! No alias resolution, no template instantiation, no `typedef` chasing, no overload resolution. Each of those is a
 //! query against the index and belongs where the index is; this module is the shape they are asked about. What it
-//! *does* offer towards them is [`Type::substituted`], which pairs a class template's parameters with the arguments
-//! a use wrote — the operation an instantiation would start from, and the one that makes
+//! *does* offer towards them is [`ComputedType::substituted`], which pairs a class template's parameters with the
+//! arguments a use wrote — the operation an instantiation would start from, and the one that makes
 //! `std::vector<T>::size_type` answerable once `T` is known.
 
+use crate::index::types::{ComputedType, FunctionType, PrimaryType, QualifiedType};
 use crate::sema;
 use cpp_parser::CppArrayType;
 use cpp_parser::CppDeclaration;
@@ -85,7 +84,6 @@ use cpp_parser::SourceRange;
 use cpp_parser::source_range;
 use cpp_parser::subtree_text_spaced;
 use cpp_parser::typed_descendants;
-use std::fmt;
 use std::sync::Arc;
 
 use cpp_parser::CppAstNode;
@@ -103,991 +101,11 @@ fn written_trimmed(node: &CppSyntaxNode) -> String {
     }
 }
 
-/// A type inside a type, **shared rather than owned**.
-///
-/// Every compound type is a tree, and inference walks that tree constantly: a `substituted`, a `decay`, a
-/// `pointee`, a `class_name` — each one asks about the inside of a type and each one produces a new type. With an
-/// owned child (`TypeOf`) every one of those is a **deep clone of a tree**, so asking "what is `std::map<K,
-/// V>::value_type`" clones the whole spelling of `K` and `V` to look at it, and a chain of member accesses clones
-/// it once per link. The cost is invisible in a test with three identifiers and dominant in a header where the
-/// same type is asked about a thousand times.
-///
-/// [`Arc`] makes the clone a refcount bump, and it buys three things that matter more than the atomic:
-///
-/// ```text
-/// 1. a sub-type can be handed out        `fn inner(&self) -> TypeOf<Type>` returns a handle, not a copy
-/// 2. one spelling is one allocation      `std::string` built a thousand times is one allocation, not a thousand
-/// 3. nothing is mutated through it       `Arc` has no `get_mut` in safe code, so a type is a value
-/// ```
-///
-/// The third is not a consolation prize: a type that could be mutated in place is a cache key that can change
-/// under a map, and this layer hashes types. It is [`Arc`] rather than `Rc` because the index is shared between
-/// the LSP's reader threads — a type crossing a thread boundary is the ordinary case here, not an exotic one.
-pub type TypeOf = Arc<Type>;
+/// **The qualifiers written on a type**, re-exported from the computed type module that now owns the type
+/// model: `sema::types` keeps the parser, and [`ComputedType`] answers the semantic questions.
+pub use crate::index::types::semantics::{Qualifiers, RecordTag};
 
-/// **A type, as a shape.** See the module documentation for why the spelling is carried beside it.
-/// **The qualifiers written on a type** — `const`, `volatile`, or both.
-///
-/// A wrapper on [`Type::Qualified`] recorded only *that* a type was qualified, so every spelling came out `const`:
-/// `volatile S v; auto x = v;` typed `x` as `const S`, and `int f() volatile` was read as a `const` member function —
-/// a different overload (`docs/worklog.md` P1-3). The two are separate bits because they are separate
-/// questions: `volatile` says every access is an observable side effect, `const` says assignment is not allowed, and a
-/// member list can hold `f()`, `f() const` and `f() volatile` at once.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub struct Qualifiers {
-    is_const: bool,
-    is_volatile: bool,
-}
-
-impl Qualifiers {
-    pub const NONE: Qualifiers = Qualifiers {
-        is_const: false,
-        is_volatile: false,
-    };
-    pub const CONST: Qualifiers = Qualifiers {
-        is_const: true,
-        is_volatile: false,
-    };
-    pub const VOLATILE: Qualifiers = Qualifiers {
-        is_const: false,
-        is_volatile: true,
-    };
-
-    /// The qualifier a single word spells, if it is one.
-    pub fn of_a_word(word: &str) -> Option<Qualifiers> {
-        match word {
-            "const" => Some(Qualifiers::CONST),
-            "volatile" => Some(Qualifiers::VOLATILE),
-            _ => None,
-        }
-    }
-
-    /// Both, in either order — `const volatile` and `volatile const` are one type.
-    pub fn with(self, other: Qualifiers) -> Qualifiers {
-        Qualifiers {
-            is_const: self.is_const || other.is_const,
-            is_volatile: self.is_volatile || other.is_volatile,
-        }
-    }
-
-    pub fn is_const(self) -> bool {
-        self.is_const
-    }
-
-    pub fn is_volatile(self) -> bool {
-        self.is_volatile
-    }
-
-    pub fn is_none(self) -> bool {
-        !self.is_const && !self.is_volatile
-    }
-
-    /// **The words when they lead the type** — `"const "`, `"volatile "`, `"const volatile "`, or nothing.
-    pub fn leading_words(self) -> &'static str {
-        match (self.is_const, self.is_volatile) {
-            (true, true) => "const volatile ",
-            (true, false) => "const ",
-            (false, true) => "volatile ",
-            (false, false) => "",
-        }
-    }
-
-    /// **The words when they trail it** — `" const"`, `" volatile"`, `" const volatile"`, or nothing.
-    pub fn trailing_words(self) -> &'static str {
-        match (self.is_const, self.is_volatile) {
-            (true, true) => " const volatile",
-            (true, false) => " const",
-            (false, true) => " volatile",
-            (false, false) => "",
-        }
-    }
-}
-
-/// **The keyword a C record type is written with** — `struct point`, `union value`.
-///
-/// C's tag syntax is the one piece of a type's written form that the name alone cannot recover: a `typedef` can make
-/// `point` a builtin in disguise, and only the keyword says that the name denotes a record. It is carried on the type
-/// ([`Type::ElaboratedRecord`]) rather than passed beside it, so a query that materializes a fact's type still has
-/// the evidence and no consumer reads a spelling for it.
-///
-/// `enum` is deliberately **not** here: an enumeration is an arithmetic type in C, and `enum colour c = 3;` is
-/// ordinary code.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum RecordTag {
-    /// `struct point`
-    Struct,
-    /// `union value`
-    Union,
-}
-
-impl RecordTag {
-    /// The keyword this tag is written with.
-    pub fn word(self) -> &'static str {
-        match self {
-            RecordTag::Struct => "struct",
-            RecordTag::Union => "union",
-        }
-    }
-
-    /// **The record tag a written word introduces** — `struct`/`union`, and nothing else.
-    ///
-    /// `class`, `enum` and `typename` are elaborated specifiers too, and none of them is a C record tag: a `class`
-    /// is C++, an `enum` is arithmetic in C, and `typename` is a disambiguator.
-    pub fn of_a_word(word: &str) -> Option<RecordTag> {
-        match word {
-            "struct" => Some(RecordTag::Struct),
-            "union" => Some(RecordTag::Union),
-            _ => None,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum Type {
-    /// A builtin: `int`, `void`, `unsigned long long`, `decltype(auto)`.
-    Builtin {
-        spelling: String,
-    },
-    /// A name, with the template arguments it was written with — `Widget`, `std::vector<int>`, `T`.
-    ///
-    /// Declared separately from [`Type::TemplateParameter`] because the difference is a *fact about the context*
-    /// rather than about the text: `T` inside `template <class T> class vector` is a parameter, and `T` in a file
-    /// that has a `struct T` is a class. This variant is the reading that does not know yet; a caller that has the
-    /// template parameter list in hand says so, and [`Type::TemplateParameter`] is that answer.
-    Named {
-        name: String,
-        arguments: Vec<Type>,
-    },
-    /// A template parameter written where nothing has said what it stands for: the `T` of a template body.
-    TemplateParameter {
-        name: String,
-    },
-    /// **A C record written with its tag**: `struct point`, `union value`.
-    ///
-    /// The keyword is the evidence that a name denotes a record rather than a `typedef` of something else, and that
-    /// evidence is not recoverable from [`Type::Named`] — `typedef int point;` writes one. The wrapper is
-    /// **transparent to the type relation and to class questions** (`struct point` and `point` are one shape to
-    /// everything except display), and the one consumer that reads the tag is the C conversion rule in
-    /// [`crate::sema::convert`].
-    ///
-    /// `enum` is not one of these: see [`RecordTag`].
-    ElaboratedRecord {
-        tag: RecordTag,
-        of: TypeOf,
-    },
-    Pointer {
-        to: TypeOf,
-    },
-    Reference {
-        to: TypeOf,
-        /// `&&` rather than `&`. Kept apart because it is the one difference deduction turns on — see
-        /// `a_forwarding_reference_is_not_deduced`, which is the rule this field exists for.
-        rvalue: bool,
-    },
-    Array {
-        of: TypeOf,
-        /// `Some(4)` for `int[4]`, `None` for `int[]`.
-        extent: Option<usize>,
-    },
-    /// A function type: what it returns, and how many parameters it takes.
-    Function {
-        returns: TypeOf,
-        parameters: Vec<Type>,
-    },
-    /// A `pack`: `Args...` — a template parameter that stands for several arguments.
-    Pack {
-        of: TypeOf,
-    },
-    /// **A qualified type**: `const Widget`, `volatile int`.
-    ///
-    /// A wrapper rather than a flag on every variant, because a qualifier belongs to *the type it is written on*
-    /// and the position is the whole of its meaning: `const Widget*` is a pointer to a const Widget and
-    /// `Widget* const` is a const pointer, the same words in a different place, and the operators between them are
-    /// what tells the two apart. A wrapper is also the shape a peel can build at the moment it knows which type the
-    /// qualifier was written on, which is exactly when it reads it.
-    Qualified {
-        of: TypeOf,
-        qualifiers: Qualifiers,
-    },
-}
-
-/// **A pointee without its qualifiers**, and whether it had any — the shape a pointer-conversion question asks.
-///
-/// `const char*` is a pointer to a *qualified* `char`, and the qualification is the whole difference between that and
-/// `char*`: the first converts to the second and not the other way. Nothing else about a pointee is peeled here.
-fn a_pointee_without_its_qualifiers(type_of: &TypeOf) -> (&Type, bool) {
-    let mut current: &Type = type_of;
-    let mut qualified = false;
-    while let Type::Qualified { of, .. } = current {
-        qualified = true;
-        current = of;
-    }
-    (current, qualified)
-}
-
-/// **Does this type write a C record's tag anywhere in it?** — the cheap test that keeps the relation below from
-/// rebuilding a type that carries none, which is nearly every type in a C++ project.
-fn has_an_elaborated_record(type_of: &Type) -> bool {
-    match type_of {
-        Type::ElaboratedRecord { .. } => true,
-        Type::Named { arguments, .. } => arguments.iter().any(has_an_elaborated_record),
-        Type::Pointer { to } | Type::Pack { of: to } => has_an_elaborated_record(to),
-        Type::Reference { to, .. } | Type::Qualified { of: to, .. } => has_an_elaborated_record(to),
-        Type::Array { of, .. } => has_an_elaborated_record(of),
-        Type::Function {
-            returns,
-            parameters,
-        } => has_an_elaborated_record(returns) || parameters.iter().any(has_an_elaborated_record),
-        Type::Builtin { .. } | Type::TemplateParameter { .. } => false,
-    }
-}
-
-/// **This type with C's record tags stripped** — the shape the conversion relation compares.
-///
-/// The tag is evidence about *what a name denotes*, not a different structure. Before [`Type::ElaboratedRecord`]
-/// existed the declaration reader dropped the keyword before a type ever reached the algebra, so the relation is kept
-/// exactly as it was by removing the wrapper here rather than teaching every arm about it. The one consumer that
-/// needs the tag — C's record rule — reads it *before* asking this relation, in
-/// [`crate::sema::convert::conversion_to`].
-///
-/// Only called when [`has_an_elaborated_record`] is true, so a type with no tag is never rebuilt.
-fn without_elaborated_records(type_of: &Type) -> Type {
-    match type_of {
-        Type::ElaboratedRecord { of, .. } => without_elaborated_records(of),
-        Type::Named { name, arguments } => Type::Named {
-            name: name.clone(),
-            arguments: arguments.iter().map(without_elaborated_records).collect(),
-        },
-        Type::Pointer { to } => Type::Pointer {
-            to: Arc::new(without_elaborated_records(to)),
-        },
-        Type::Reference { to, rvalue } => Type::Reference {
-            to: Arc::new(without_elaborated_records(to)),
-            rvalue: *rvalue,
-        },
-        Type::Array { of, extent } => Type::Array {
-            of: Arc::new(without_elaborated_records(of)),
-            extent: *extent,
-        },
-        Type::Function {
-            returns,
-            parameters,
-        } => Type::Function {
-            returns: Arc::new(without_elaborated_records(returns)),
-            parameters: parameters.iter().map(without_elaborated_records).collect(),
-        },
-        Type::Pack { of } => Type::Pack {
-            of: Arc::new(without_elaborated_records(of)),
-        },
-        Type::Qualified { of, qualifiers } => Type::Qualified {
-            of: Arc::new(without_elaborated_records(of)),
-            qualifiers: *qualifiers,
-        },
-        Type::Builtin { .. } | Type::TemplateParameter { .. } => type_of.clone(),
-    }
-}
-
-impl Type {
-    pub fn builtin(spelling: impl Into<String>) -> Type {
-        Type::Builtin {
-            spelling: spelling.into(),
-        }
-    }
-
-    pub fn named(name: impl Into<String>) -> Type {
-        Type::Named {
-            name: name.into(),
-            arguments: Vec::new(),
-        }
-    }
-
-    /// **The class this type names**, for a caller about to ask a class question — a member list, a base chain.
-    ///
-    /// This is the method the whole module exists for. `std::vector<int>` is a *type* and `std::vector` is the
-    /// *class* whose members it has; a query that was handed the first and wanted the second answered "nothing
-    /// declares `std::vector<int>`" — which is true and useless.
-    ///
-    /// `None` for a type that names no class: a builtin, a pointer (the caller decays first — see
-    /// [`Type::decay`]), an array, a function, a template parameter. A reference **is** transparent here: C++ says
-    /// `r.size` on a `Widget&` is a member of `Widget`, and the reference is the binding's business, not the
-    /// member's.
-    pub fn class_name(&self) -> Option<&str> {
-        match self {
-            Type::Named { name, .. } if !name.is_empty() => Some(name),
-            // A reference and a qualifier are both **transparent** to this question, and C++ is why: a member of a
-            // `Widget&` is a member of `Widget`, and a member of a `const Widget` is a member of `Widget` — you
-            // cannot assign to it, which is a fact about assignment and not about the class.
-            Type::Reference { to, .. } | Type::Qualified { of: to, .. } => to.class_name(),
-            // **C's tag is transparent too.** `struct point` and `point` name one record, and a member question goes
-            // to the name; the tag is evidence about what the name *is*, which `sema::convert` reads, not a
-            // different class.
-            Type::ElaboratedRecord { of, .. } => of.class_name(),
-            _ => None,
-        }
-    }
-
-    /// The type's template arguments, when it has a name to hang them on.
-    pub fn arguments(&self) -> &[Type] {
-        match self {
-            Type::Named { arguments, .. } => arguments,
-            Type::Reference { to, .. } | Type::Qualified { of: to, .. } => to.arguments(),
-            Type::ElaboratedRecord { of, .. } => of.arguments(),
-            _ => &[],
-        }
-    }
-
-    /// **Is the object this type describes `const`** — the question an overload choice asks.
-    ///
-    /// A qualifier and a reference are both looked through, and a pointer is not: `const Widget&` is a const object,
-    /// `Widget&` is not, `const Widget*` is a *pointer* (which can be reassigned) to a const `Widget`. That is the
-    /// same rule [`Type::class_name`] states for the class, and for the same reason: the qualifier belongs to the
-    /// type it was written on.
-    ///
-    /// Measured on the type layer's own answers: `const std::string& s; s[0]` was answered `char&` where a compiler
-    /// answers `const char&`, because the member list holds both `reference operator[]` and
-    /// `const_reference operator[] const` and the choice was by name and arity only.
-    pub fn is_const(&self) -> bool {
-        match self {
-            Type::Qualified { qualifiers, .. } => qualifiers.is_const(),
-            Type::Reference { to, .. } => to.is_const(),
-            _ => false,
-        }
-    }
-
-    /// **Is the object this type describes `volatile`** — the same rule as [`Type::is_const`], and a separate bit
-    /// because `volatile int` is neither a const object nor an unqualified one (`docs/worklog.md` P1-3).
-    pub fn is_volatile(&self) -> bool {
-        match self {
-            Type::Qualified { qualifiers, .. } => qualifiers.is_volatile(),
-            Type::Reference { to, .. } => to.is_volatile(),
-            _ => false,
-        }
-    }
-
-    /// The qualifiers this type was written with, when it was written with any.
-    pub fn qualifiers(&self) -> Qualifiers {
-        match self {
-            Type::Qualified { qualifiers, .. } => *qualifiers,
-            Type::Reference { to, .. } => to.qualifiers(),
-            _ => Qualifiers::NONE,
-        }
-    }
-
-    /// **What an expression of this type is when it is *used*** — the two conversions C++ applies before almost
-    /// every operator.
-    ///
-    /// * an **lvalue-to-rvalue** conversion, which drops the top-level reference: `Widget& w` used as a value is a
-    ///   `Widget`, and a member access on it is a member of `Widget` either way;
-    /// * an **array-to-pointer** decay: `int arr[4]` used as a value is an `int*`, which is why `arr[0]` and
-    ///   `p[0]` are the same question.
-    ///
-    /// Functions decay to function pointers, which is spelled rather than modelled — see [`Type::Function`], whose
-    /// callers are a call (`f()`) and an address-of (`&f`), and neither of them needs the pointer.
-    ///
-    /// This is deliberately **not** applied by the reader: a declaration's type is what the declaration wrote
-    /// (`int arr[4]` is an array), and the decay belongs to the use. A layer that decayed at the declaration
-    /// would report `arr` as `int*`, which is a different declaration than the one the file has.
-    /// # The decay is **one level**, and that is the rule rather than a simplification
-    ///
-    /// `int[2][3]` decays to a pointer to the element of the *outer* array, which is itself an array: `int[2]*`. An
-    /// implementation that decayed the element too would answer `int**`, a different type — and the difference
-    /// shows in what a subscript on it gives. It also shares the element rather than copying it, which is what
-    /// [`Arc`] is there for.
-    pub fn decay(&self) -> Type {
-        match self {
-            Type::Reference { to, .. } => to.decay(),
-            Type::Array { of, .. } => Type::Pointer { to: Arc::clone(of) },
-            // **A qualifier survives the decay**, because the thing it qualifies does: `const int arr[4]` used as a
-            // value is a pointer to a const `int`. Dropping it here would make `const` disappear from exactly the
-            // types a `auto p = &arr;` deduces.
-            Type::Qualified { of, qualifiers } => Type::Qualified {
-                of: Arc::new(of.decay()),
-                qualifiers: *qualifiers,
-            },
-            other => other.clone(),
-        }
-    }
-
-    /// **Can a value of this type initialise one of `target`?**
-    ///
-    /// The one relation the two type checks are made of — `int x = "three";` is an assignment and `f("three")` is a
-    /// parameter, and both are the same question asked at a different place. Written once here so that they cannot
-    /// disagree, which is the rule this crate keeps having to relearn: one question, one implementation.
-    ///
-    /// # Only what is certain
-    ///
-    /// `Known::Yes` and `Known::No` are answers; `Known::Unknown` is the absence of one, and a check reports only a
-    /// definite `No` — see `sema::check`'s contract. So this relation is deliberately **partial**: it answers for the
-    /// conversions the standard makes unconditionally and refuses to guess at everything that needs more of the
-    /// program than two types.
-    ///
-    /// What it answers:
-    ///
-    /// ```text
-    ///   identical after decay                  -> Yes     `int` to `int`, `const char*` to `const char*`
-    ///   arithmetic to arithmetic               -> Yes     `double` to `int`, `char` to `long`
-    ///   array or function to pointer           -> Yes     `int[4]` to `int*`
-    ///   pointer to arithmetic, or the reverse  -> No      `const char*` to `int`
-    ///   any object pointer to `void*`          -> Yes     `int*` to `void*`, `Widget*` to `void*`
-    ///   a pointer that drops `const` into it   -> No      `const char*` to `void*`
-    ///   `void*` to an object pointer           -> Unknown C converts it and C++ does not; the language is not known here
-    ///   anything to `void`, or `void` to it    -> No      no object has type `void`
-    ///   anything named, or a template parameter-> Unknown `S` may have a converting constructor
-    ///   pointer to a different pointee         -> Unknown `Derived*` to `Base*` is a real conversion
-    ///   a reference target                     -> the referent's question     `const int&` asked as `int`
-    /// ```
-    ///
-    /// # Why a class is never an answer
-    ///
-    /// `std::string s = "x";` is a conversion *constructor* and `int n = widget;` may be a conversion *operator*, and
-    /// neither is visible in the two types: the first needs the class's constructors and the second needs its
-    /// members. Answering either from the spellings alone is the invented finding the check layer exists to avoid —
-    /// and `std::string s = "x";` is the most ordinary line in modern C++.
-    pub fn convertible_to(&self, target: &Type) -> sema::symbol::Known<()> {
-        use crate::sema::symbol::Known;
-
-        // **C's record tags are not part of the relation.** `struct point` and `point` are one shape here — the tag is
-        // evidence about what the name denotes, and [`crate::sema::convert::conversion_to`] reads it before asking
-        // this question. Stripping the wrapper keeps the relation's answers exactly what they were when the
-        // declaration reader dropped the keyword, and the guard avoids rebuilding the many types that carry none.
-        let from_without_tags;
-        let from = if has_an_elaborated_record(self) {
-            from_without_tags = without_elaborated_records(self);
-            &from_without_tags
-        } else {
-            self
-        };
-        let from = from.decay();
-        let target_without_tags;
-        let target = if has_an_elaborated_record(target) {
-            target_without_tags = without_elaborated_records(target);
-            &target_without_tags
-        } else {
-            target
-        };
-        // **A pointer does not bind to a non-const lvalue reference.** The peel below judges a reference by its
-        // referent, which is right for values and wrong for a pointer: `void println(ostream& __os)` called with a
-        // string literal is not a conversion to `ostream` at all, because the temporary a converting constructor could
-        // build cannot bind to a non-const reference. Left `Unknown`, the overload ranking kept
-        // `println(ostream&)` as a candidate for `println("…")` and the hover offered it as the call's meaning.
-        // A **`const`** reference is left alone: there a temporary may be built, which is a class's constructors'
-        // question and not this relation's.
-        if let Type::Reference {
-            to: referent,
-            rvalue: false,
-        } = target
-            && matches!(from, Type::Pointer { .. })
-            && matches!(**referent, Type::Named { .. })
-        {
-            return Known::No;
-        }
-        // **The target is not decayed**, and that is the whole of a measured false positive: MSVC's
-        // `__msvc_formatter.hpp` declares `_CharT _Fill[]`, whose type is an **array** of a template parameter, and
-        // decaying the target turned it into `_CharT*` — so `int` met "a pointer" and the relation answered `No` for
-        // a pair it cannot decide at all. Array-to-pointer is a conversion the *source* undergoes; the destination
-        // of an initialisation keeps whatever shape it was written with.
-        //
-        // **A reference binds to its referent**, so the question is the one about the referent. `void
-        // push_back(const _Ty&)` instantiated at `int` declares `const int&`, and a `const char*` argument against
-        // it is the same mistake as against `int` — but this relation had no arm for a `Reference` on the right and
-        // answered `Unknown`, which is why `anotherVec.push_back("123131")` on a `std::vector<int>` was never
-        // reported while the same mistake against a by-value `int` parameter was. Nothing is invented by the peel:
-        // binding a value to a reference of a type it does not convert to is exactly what the language rejects.
-        let to = match target {
-            Type::Reference { to, .. } => &**to,
-            other => other,
-        };
-
-        // **Identical is always convertible**, before anything else is asked: a spellings-equal pair needs no rule,
-        // and this is what makes `int` to `int` and a pointer to its own type answer `Yes` rather than falling into
-        // the "different pointee" case below.
-        if &from == to {
-            return Known::Yes(());
-        }
-
-        // **`void` is not a value.** An object cannot have it, so nothing converts *to* it and it converts to
-        // nothing — written before the arithmetic rule, which would otherwise call `void` an arithmetic type and
-        // answer `Yes` for `void x = 1;`.
-        if from.is_void() || to.is_void() {
-            return Known::No;
-        }
-
-        match (&from, to) {
-            // The standard conversions between arithmetic types, which are unconditional.
-            (a, b) if a.is_arithmetic() && b.is_arithmetic() => Known::Yes(()),
-
-            // Array-to-pointer and function-to-pointer. `decay` already did this, so a pair that arrives here with
-            // one side an array did not come through `decay` — kept for a caller that built the types by hand.
-            (Type::Array { .. } | Type::Function { .. }, Type::Pointer { .. }) => Known::Yes(()),
-
-            // **A pointer and a number are not interconvertible here.** A literal `0` is, and that is a fact about
-            // the *value* rather than about the type this relation is handed — so it is `Unknown`'s neighbour rather
-            // than its case: a caller that knows the initialiser was the literal `0` does not ask.
-            (Type::Pointer { .. }, b) if b.is_arithmetic() => Known::No,
-            (a, Type::Pointer { .. }) if a.is_arithmetic() => Known::No,
-
-            // **Two pointers to different *builtin* pointees do not convert.** This one is decided by the shapes, which
-            // is why it belongs here: no class hierarchy is involved, so `const char*` cannot become `FILE*` — and the
-            // relation's silence made every pointer-taking overload a candidate for every pointer argument. Measured on
-            // `std::println("…")`: `println(ostream&)` (a pointer does not bind to a non-const reference — the rule
-            // above) and `println(FILE*)` (this rule) were offered as meanings of the call, while the one overload that
-            // takes a format string was one candidate among three. Class-to-class stays `Unknown` (a derived pointer
-            // converts), and a `void` pointee is decided by the arm below.
-            (Type::Pointer { to: from_pointee }, Type::Pointer { to: to_pointee }) => {
-                let (from_core, from_qualified) = a_pointee_without_its_qualifiers(from_pointee);
-                let (to_core, to_qualified) = a_pointee_without_its_qualifiers(to_pointee);
-                let is_void = |type_of: &Type| matches!(type_of, Type::Builtin { spelling } if spelling == "void");
-                if is_void(to_core)
-                    && !is_void(from_core)
-                    && !matches!(from_core, Type::Function { .. })
-                {
-                    // **`T*` to `void*` is a standard conversion** — C11 6.3.2.3p1 and [conv.ptr] both say so — and
-                    // it is the conversion `malloc`, `free`, `memcpy`, `qsort` and every generic container in C is
-                    // written with: `takes_void_star(&number)` is correct code. The relation answered `Unknown` here,
-                    // which was safe and left the one thing a `void*` can get wrong unreported: **dropping `const`**.
-                    // `const char *p` into a `void *` is a discarded qualifier in both languages, and every compiler
-                    // warns about it; measured on a C project of twenty-five files, `takes_void_star(constant)` was
-                    // the one defect of its file that nothing reported.
-                    //
-                    // A **function pointer** stays `Unknown`: the standard does not convert one to `void*`, POSIX
-                    // does, and a project using the second is not making a mistake.
-                    if from_qualified && !to_qualified {
-                        Known::No
-                    } else {
-                        Known::Yes(())
-                    }
-                } else if is_void(from_core) || is_void(to_core) {
-                    // **`void*` to `T*`** — the other direction — is the language's own C/C++ split: C converts it
-                    // implicitly and C++ needs a cast. This relation does not know which language it is answering
-                    // for, so it declines; `int *p = malloc(n)` is left alone in a C file, as it must be.
-                    Known::Unknown(sema::symbol::UnknownReason::UnknownType(Box::from(
-                        "a conversion through `void*` is not decided here",
-                    )))
-                } else if from_core == to_core {
-                    // **Qualification is the one difference that converts**: `char*` → `const char*` is implicit, the
-                    // other direction is not (it drops the `const`).
-                    if from_qualified && !to_qualified {
-                        Known::No
-                    } else {
-                        Known::Yes(())
-                    }
-                } else if let (
-                    Type::Array {
-                        of: from_element, ..
-                    },
-                    Type::Array { of: to_element, .. },
-                ) = (from_core, to_core)
-                {
-                    // **Two arrays are one shape only when their elements are.** `int (*)[4]` does not convert to
-                    // `double (*)[4]` in either language — there is no array covariance — and the relation answered
-                    // `Unknown` for every such pair because the two pointees are both `Array` and it compared their
-                    // *names*. Measured on a C project: `double (*pointer)[4] = &int_values;` was silent, and gcc
-                    // refuses it.
-                    let (from_element, _) = a_pointee_without_its_qualifiers(from_element);
-                    let (to_element, _) = a_pointee_without_its_qualifiers(to_element);
-                    if matches!(from_element, Type::Builtin { .. })
-                        && matches!(to_element, Type::Builtin { .. })
-                    {
-                        Known::No
-                    } else {
-                        Known::Unknown(sema::symbol::UnknownReason::UnknownType(Box::from(
-                            "a conversion between two arrays of named elements is not decided here",
-                        )))
-                    }
-                } else if matches!(from_core, Type::Builtin { .. })
-                    && matches!(to_core, Type::Builtin { .. })
-                {
-                    // **Both pointees, or no answer.** A `No` here says "these two builtins are different types", and
-                    // that is the only pair this relation can decide: a `Named` pointee is a class *or an alias this
-                    // layer has not substituted*, and comparing it with a builtin is a guess about a name rather than
-                    // about a type. Measured on `test_cpp`'s `strings.cpp`: `std::string_view::data()` answered
-                    // `const value_type*` (its class declares `using const_pointer = const value_type*;`), so every
-                    // `std::from_chars(text.data(), …)` was reported as *"this passes `text.data()` where
-                    // `const char*` is declared"* — a false `param-type-check` on a call that is correct.
-                    Known::No
-                } else {
-                    Known::Unknown(sema::symbol::UnknownReason::UnknownType(Box::from(
-                        "a conversion between two class pointers is a hierarchy question",
-                    )))
-                }
-            }
-
-            _ => Known::Unknown(sema::symbol::UnknownReason::UnknownType(Box::from(
-                "a conversion between these two types is not decided by their shapes",
-            ))),
-        }
-    }
-
-    /// Is this spelling one of the arithmetic types?
-    /// **Is this `bool`** — the type a condition already is, and therefore not a conversion of anything.
-    ///
-    /// Asked through the qualifiers on purpose: `bool const flag = …; if (flag)` converts nothing, and the rule that
-    /// asks this used to compare the *spelling* with `"bool"`, which a qualified type spells `bool const`.
-    pub fn is_bool(&self) -> bool {
-        match self {
-            Type::Builtin { spelling } => spelling.as_str() == "bool",
-            Type::Qualified { of, .. } => of.is_bool(),
-            _ => false,
-        }
-    }
-
-    pub fn is_arithmetic(&self) -> bool {
-        match self {
-            Type::Builtin { spelling } => !matches!(spelling.as_str(), "void" | "decltype(auto)"),
-            Type::Qualified { of, .. } => of.is_arithmetic(),
-            _ => false,
-        }
-    }
-
-    /// Is this `void` — the incomplete type no object can have?
-    pub fn is_void(&self) -> bool {
-        match self {
-            Type::Builtin { spelling } => spelling == "void",
-            Type::Qualified { of, .. } => of.is_void(),
-            _ => false,
-        }
-    }
-
-    /// The type a `*` on this one gives: the pointee, for a pointer or an array — **as a shared handle**, because
-    /// the pointee is already an allocation inside this type and a caller asking for it is looking at it rather
-    /// than taking it away.
-    ///
-    /// `None` for everything else, **including a reference**: a reference has no `operator*`, and the reason a
-    /// caller wants a pointee is to apply one. `Type::Reference` is seen through by [`Type::class_name`] and
-    /// [`Type::decay`], where C++ does see through it, and not here, where it does not. Nor for a `Named` type that
-    /// has an `operator*` of its own — that needs the class's members and therefore the index. A caller that gets
-    /// `None` has an ill-formed `*` **or** a class this layer cannot look inside, and those are the same answer at
-    /// this level.
-    pub fn pointee(&self) -> Option<TypeOf> {
-        match self {
-            Type::Pointer { to } | Type::Array { of: to, .. } => Some(Arc::clone(to)),
-            // **A qualifier is transparent here too**, and C++ is again why: `*p` on a `const Widget*` gives a
-            // `const Widget`, which is the pointee. Only the operators are peeled.
-            Type::Qualified { of, .. } => of.pointee(),
-            _ => None,
-        }
-    }
-
-    /// Is this a template parameter, or does it *contain* one anywhere?
-    ///
-    /// The predicate a caller uses to tell "the answer is not known yet" from "the answer is not here": a type
-    /// holding a template parameter is one that only instantiation can finish, and this analysis does not
-    /// instantiate. It is a fact about the type rather than about a position, which is what makes it cheap enough
-    /// to ask before every index query.
-    pub fn depends_on_a_parameter(&self) -> bool {
-        match self {
-            Type::TemplateParameter { .. } => true,
-            Type::Named { arguments, .. } => arguments.iter().any(Type::depends_on_a_parameter),
-            Type::Pointer { to }
-            | Type::Reference { to, .. }
-            | Type::Pack { of: to }
-            | Type::Qualified { of: to, .. }
-            | Type::ElaboratedRecord { of: to, .. } => to.depends_on_a_parameter(),
-            Type::Array { of, .. } => of.depends_on_a_parameter(),
-            Type::Function {
-                returns,
-                parameters,
-            } => {
-                returns.depends_on_a_parameter()
-                    || parameters.iter().any(Type::depends_on_a_parameter)
-            }
-            Type::Builtin { .. } => false,
-        }
-    }
-
-    /// **This type with the template parameters in `substitutions` replaced** — the one operation that makes a
-    /// member of a class template answerable.
-    ///
-    /// `std::vector<T>::size_type` with `T = int` is `std::size_t`, and the substitution is by **name**: the
-    /// parameters of a class template are a fixed list, the arguments are written at the use, and the pairing
-    /// between them is positional. This is not instantiation — no body is re-read, no overload is chosen, no
-    /// dependent name is resolved — and the limits are worth stating rather than discovering:
-    ///
-    /// * a parameter that appears **inside an expression** (`T::value_type`, `decltype(sizeof(T))`) is
-    ///   substituted as a name and not evaluated: the first is answered because it is a named type, the second is
-    ///   not a type at all and was refused when it was read;
-    /// * a **dependent** name (`typename T::value_type`) has nothing to substitute *into* until `T` is known, and
-    ///   this returns it unchanged — see [`Type::depends_on_a_parameter`], which is how a caller avoids asking a
-    ///   question whose answer this cannot be;
-    /// * a **partial** substitution is the ordinary case: `std::pair<T, int>` with `T` unknown substitutes the
-    ///   `int`, which is what makes `second` answerable and `first` not.
-    pub fn substituted<N: AsRef<str>>(&self, substitutions: &TypeSubstitutions<'_, N>) -> Type {
-        match self {
-            // **A name that is in the parameter list *is* the parameter**, and this arm is why the substitution can
-            // be done at all for a member read out of a header. A template parameter is not a kind of type that a
-            // reader can recognise from the text: `template <class _Ty> struct vector { _Ty& front; };` writes
-            // `_Ty` and spells it exactly like a class name, because at that point it *is* one — what makes it a
-            // parameter is the list it was declared in, and that list belongs to the class rather than to the
-            // member. So the pairing is asked, by name, and an empty list means the name is an ordinary class.
-            //
-            // A class genuinely called `_Ty`, used inside a class template whose parameters are named `_Ty`, would
-            // be substituted wrongly. That is not a readable program (the parameter hides the class inside its own
-            // body — C++ would resolve it to the parameter too), so this is the language's rule rather than a
-            // guess, and getting it wrong in the other direction costs every member of every standard container.
-            Type::Named { name, arguments } => {
-                if arguments.is_empty()
-                    && let Some(argument) = substitutions.get(name)
-                {
-                    return argument.clone();
-                }
-
-                Type::Named {
-                    name: name.clone(),
-                    arguments: arguments
-                        .iter()
-                        .map(|argument| argument.substituted(substitutions))
-                        .collect(),
-                }
-            }
-            Type::TemplateParameter { name } => substitutions
-                .get(name)
-                .cloned()
-                .unwrap_or_else(|| self.clone()),
-            Type::Pointer { to } => Type::Pointer {
-                to: Arc::new(to.substituted(substitutions)),
-            },
-            Type::Reference { to, rvalue } => Type::Reference {
-                to: Arc::new(to.substituted(substitutions)),
-                rvalue: *rvalue,
-            },
-            Type::Array { of, extent } => Type::Array {
-                of: Arc::new(of.substituted(substitutions)),
-                extent: *extent,
-            },
-            Type::Function {
-                returns,
-                parameters,
-            } => Type::Function {
-                returns: Arc::new(returns.substituted(substitutions)),
-                parameters: parameters
-                    .iter()
-                    .map(|parameter| parameter.substituted(substitutions))
-                    .collect(),
-            },
-            Type::Pack { of } => Type::Pack {
-                of: Arc::new(of.substituted(substitutions)),
-            },
-            Type::Qualified { of, qualifiers } => Type::Qualified {
-                of: Arc::new(of.substituted(substitutions)),
-                qualifiers: *qualifiers,
-            },
-            // **The tag stays where it was written.** Substituting a name inside `struct point` is not the ordinary
-            // case (a record's name is not a template parameter), and keeping the wrapper is the structural rule:
-            // the keyword is part of how the type was written, not of the name it was written on.
-            Type::ElaboratedRecord { tag, of } => Type::ElaboratedRecord {
-                tag: *tag,
-                of: Arc::new(of.substituted(substitutions)),
-            },
-            Type::Builtin { .. } => self.clone(),
-        }
-    }
-    /// **This type with one name in it replaced** — `value_type&` with `value_type` = `char` is `char&`.
-    ///
-    /// The companion of [`Type::substituted`], and the difference is what is being replaced: that one replaces a
-    /// *template parameter* by the argument a use paired with it, this one replaces a name by whatever that name
-    /// turned out to mean. Both walk the same structure for the same reason — spellings cannot be edited as text —
-    /// and the walk is the whole point here: `value_type&` is not a bare name, so a reader that only ever looked at
-    /// whole spellings stopped one step short of the answer.
-    ///
-    /// Measured, in MSVC's `<xstring>`: `back()` returns `reference`, which is `value_type&`, which is `_Ty&`,
-    /// which is `char&` for a `std::string`. Every step is a member alias of the same class, and every step after
-    /// the first is the **base** of a type rather than the whole of it.
-    ///
-    /// The operators around the name stay where they are, which is the language's rule: `value_type&` with
-    /// `value_type` = `_Ty*` is `_Ty*&` — a reference to a pointer — and dropping either would answer a different
-    /// type. A name carrying template arguments of its own (`value_type<int>`) is deliberately **not** replaced:
-    /// the arguments would have to be substituted into the replacement, and a member alias of a class this walk is
-    /// about is not a template in any case it exists for.
-    pub fn replacing(&self, name: &str, with: &Type) -> Type {
-        match self {
-            Type::Named {
-                name: found,
-                arguments,
-            } if arguments.is_empty() && found == name => with.clone(),
-            Type::Named {
-                name: found,
-                arguments,
-            } => Type::Named {
-                name: found.clone(),
-                arguments: arguments
-                    .iter()
-                    .map(|argument| argument.replacing(name, with))
-                    .collect(),
-            },
-            Type::TemplateParameter { .. } | Type::Builtin { .. } => self.clone(),
-            Type::Pointer { to } => Type::Pointer {
-                to: Arc::new(to.replacing(name, with)),
-            },
-            Type::Reference { to, rvalue } => Type::Reference {
-                to: Arc::new(to.replacing(name, with)),
-                rvalue: *rvalue,
-            },
-            Type::Array { of, extent } => Type::Array {
-                of: Arc::new(of.replacing(name, with)),
-                extent: *extent,
-            },
-            Type::Function {
-                returns,
-                parameters,
-            } => Type::Function {
-                returns: Arc::new(returns.replacing(name, with)),
-                parameters: parameters
-                    .iter()
-                    .map(|parameter| parameter.replacing(name, with))
-                    .collect(),
-            },
-            Type::Pack { of } => Type::Pack {
-                of: Arc::new(of.replacing(name, with)),
-            },
-            Type::Qualified { of, qualifiers } => Type::Qualified {
-                of: Arc::new(of.replacing(name, with)),
-                qualifiers: *qualifiers,
-            },
-            // The tag travels with the name it was written on — see [`Type::substituted`].
-            Type::ElaboratedRecord { tag, of } => Type::ElaboratedRecord {
-                tag: *tag,
-                of: Arc::new(of.replacing(name, with)),
-            },
-        }
-    }
-}
-
-impl fmt::Display for Type {
-    /// The type **as a file would write it**, which is what a consumer shows: the spelling each part was read
-    /// with, put back together in the order the syntax wrote it.
-    /// This is a writer for a human, not a parser's inverse: `int* const` and `const int*` differ by which side
-    /// the `const` was on, and that difference is in the spelling of the parts rather than in the shape. Where
-    /// this layer *does* know better than the source — a class named by a template's arguments — it still writes
-    /// what the source wrote, because a consumer comparing the answer against the file is the ordinary case.
-    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Type::Builtin { spelling } => write!(out, "{spelling}"),
-            Type::TemplateParameter { name } => write!(out, "{name}"),
-            Type::Named { name, arguments } => {
-                write!(out, "{name}")?;
-                if !arguments.is_empty() {
-                    write!(out, "<")?;
-                    for (at, argument) in arguments.iter().enumerate() {
-                        if at > 0 {
-                            write!(out, ", ")?;
-                        }
-                        write!(out, "{argument}")?;
-                    }
-                    write!(out, ">")?;
-                }
-                Ok(())
-            }
-            // **The tag is written back**, because that is what the file wrote: the relation treats `struct point`
-            // and `point` as one shape, while a hover or a message is owed the file's own spelling. `of` is a base,
-            // so a pointer written around it (`struct point*`) comes out as the same words in the same order.
-            Type::ElaboratedRecord { tag, of } => write!(out, "{} {of}", tag.word()),
-            Type::Pointer { to } => write!(out, "{to}*"),
-            Type::Reference { to, rvalue } => {
-                if *rvalue {
-                    write!(out, "{to}&&")
-                } else {
-                    write!(out, "{to}&")
-                }
-            }
-            Type::Array { of, extent } => match extent {
-                Some(size) => write!(out, "{of}[{size}]"),
-                None => write!(out, "{of}[]"),
-            },
-            // **A pointer or an array in the return position needs its parentheses**, and they go around the
-            // *declarator* rather than around the whole type: `void (*)(int)` is a pointer to a function, while
-            // `(void*)(int)` and `void*(int)` read as a function returning a pointer — the one mistake this reader
-            // is written not to make. The language's rule is that a declarator's operators bind in the order they are
-            // parenthesised, so writing the shape back has to put the parentheses in the same place.
-            Type::Function {
-                returns,
-                parameters,
-            } => {
-                match &**returns {
-                    pointer @ Type::Pointer { .. } => write!(out, "{}", pointer.as_a_declarator())?,
-                    array @ Type::Array { .. } => write!(out, "{}", array.as_a_declarator())?,
-                    other => write!(out, "{other}")?,
-                }
-                write!(out, "(")?;
-                for (at, parameter) in parameters.iter().enumerate() {
-                    if at > 0 {
-                        write!(out, ", ")?;
-                    }
-                    write!(out, "{parameter}")?;
-                }
-                write!(out, ")")
-            }
-            Type::Pack { of } => write!(out, "{of}..."),
-            // `const Widget`, in the position the file wrote it — which is what makes `const Widget*` and
-            // `Widget* const` two different answers here rather than one.
-            Type::Qualified { of, qualifiers }
-                if matches!(**of, Type::Pointer { .. } | Type::Array { .. }) =>
-            {
-                write!(out, "{of}{}", qualifiers.trailing_words())
-            }
-            Type::Qualified { of, qualifiers } => {
-                write!(out, "{}{of}", qualifiers.leading_words())
-            }
-        }
-    }
-}
-
-impl Type {
-    /// **This type written the way a declarator writes it** — the shape `void (*)(int)` needs, and nothing else
-    /// does.
-    ///
-    /// A pointer or an array in the return position of a function type is the one place this layer has to write
-    /// parentheses: `void*(int)` reads as a function *returning* a pointer, which is a different type. The
-    /// parentheses go around the **declarator** rather than around the type — `void (*)(int)`, not `(void*)(int)` —
-    /// because that is where a name would stand, and a type read out of a declaration is that declaration with the
-    /// name taken out. `void (*)(int)` is `void (*F)(int)` minus the `F`.
-    ///
-    /// # Why the base goes on the left and the operators on the right
-    ///
-    /// Because that is the order a declaration writes them, and the shape holds them the other way round:
-    /// `Pointer { to: Builtin("void") }` has the `void` innermost. So the operators are collected on the way down —
-    /// `*` for a pointer, `[4]` for an array — and the base is written when the bottom is reached, in front of
-    /// them. A writer that emitted each level as it met it produced `(*void)(int)`.
-    fn as_a_declarator(&self) -> String {
-        let mut suffix = String::new();
-        let mut qualified = false;
-        let mut current = self;
-
-        loop {
-            match current {
-                Type::Pointer { to } => {
-                    suffix.push('*');
-                    current = to;
-                }
-                Type::Array { of, extent } => {
-                    suffix.push('[');
-                    if let Some(size) = extent {
-                        suffix.push_str(&size.to_string());
-                    }
-                    suffix.push(']');
-                    current = of;
-                }
-                // `void* const`: the qualifier is written after what it qualifies, which is why it is part of the
-                // operator run rather than of the base.
-                Type::Qualified { of, .. }
-                    if matches!(**of, Type::Pointer { .. } | Type::Array { .. }) =>
-                {
-                    qualified = true;
-                    current = of;
-                }
-                _ => break,
-            }
-        }
-
-        // **The parentheses go around the operators, not around the base**: `void (*)(int)` is `void (*F)(int)` with
-        // the `F` left out, and `(void*)(int)` — what wrapping the whole thing gives — puts the `void` inside them.
-        format!(
-            "{current} ({suffix}{})",
-            if qualified { " const" } else { "" }
-        )
-    }
-}
-
-/// What a set of template parameter names stands for, by name — the map [Type::substituted] reads.
+/// What a set of template parameter names stands for, by name — the map [`ComputedType::substituted`] reads.
 ///
 /// A newtype over slices rather than a `HashMap`, because of how it is built and used: a class template's
 /// parameters are a short list in declaration order, the caller has just read them, and linear search over four
@@ -1096,16 +114,16 @@ impl Type {
 #[derive(Debug, Clone, Copy)]
 pub struct TypeSubstitutions<'a, N: AsRef<str> = String> {
     names: &'a [N],
-    arguments: &'a [Type],
+    arguments: &'a [ComputedType],
     /// **What a parameter with no argument stands for** — the declaration's own default, already parsed and already
     /// substituted with the arguments the use wrote, so `template <class T, class U = T>` and `twice<float>` give
     /// `U` the meaning `float`. Empty when the caller has no defaults, which is every caller that has no declaration
     /// in hand.
-    defaults: &'a [Type],
+    defaults: &'a [ComputedType],
 }
 
 impl<'a, N: AsRef<str>> TypeSubstitutions<'a, N> {
-    pub fn new(names: &'a [N], arguments: &'a [Type]) -> TypeSubstitutions<'a, N> {
+    pub fn new(names: &'a [N], arguments: &'a [ComputedType]) -> TypeSubstitutions<'a, N> {
         TypeSubstitutions {
             names,
             arguments,
@@ -1118,8 +136,8 @@ impl<'a, N: AsRef<str>> TypeSubstitutions<'a, N> {
     /// defaulted, and `twice<float>` writes one argument for two.
     pub fn with_defaults(
         names: &'a [N],
-        arguments: &'a [Type],
-        defaults: &'a [Type],
+        arguments: &'a [ComputedType],
+        defaults: &'a [ComputedType],
     ) -> TypeSubstitutions<'a, N> {
         TypeSubstitutions {
             names,
@@ -1134,7 +152,7 @@ impl<'a, N: AsRef<str>> TypeSubstitutions<'a, N> {
     /// arguments is not a `std::vector<T>` whose `T` happens to be called `T`, and answering the parameter name
     /// would be answering with a placeholder as if it were a type. A parameter with a **default** stands for the
     /// default, unless the default is the parameter itself (a spelling this layer cannot expand).
-    pub fn get(&self, name: &str) -> Option<&Type> {
+    pub fn get(&self, name: &str) -> Option<&ComputedType> {
         let at = self.names.iter().position(|parameter| {
             let parameter = parameter.as_ref();
             !parameter.is_empty() && parameter == name
@@ -1154,7 +172,7 @@ impl<'a, N: AsRef<str>> TypeSubstitutions<'a, N> {
     /// A *pack* has no single substitution — `template <typename... Values>` with `sum_of(1, 2.5)` pairs `Values` with the
     /// first argument — so a reader that needs the whole list (the type of a fold expression, which is what `+` widens all
     /// of them to) asks for it here rather than going through [`TypeSubstitutions::get`].
-    pub fn arguments(&self) -> &'a [Type] {
+    pub fn arguments(&self) -> &'a [ComputedType] {
         self.arguments
     }
 }
@@ -1170,7 +188,7 @@ impl<'a, N: AsRef<str>> TypeSubstitutions<'a, N> {
 #[derive(Debug, Clone, Default)]
 pub struct TypeBindings {
     names: Vec<String>,
-    arguments: Vec<Type>,
+    arguments: Vec<ComputedType>,
 }
 
 impl TypeBindings {
@@ -1179,7 +197,7 @@ impl TypeBindings {
     /// The pairing is **positional**, and a mismatch in length is not an error to report: `std::vector` written
     /// without arguments has no argument for `_Ty`, and a parameter with nothing to stand for stays itself. See
     /// [`TypeBindings::is_empty`] for the ordinary case.
-    pub fn new(names: Vec<String>, arguments: Vec<Type>) -> TypeBindings {
+    pub fn new(names: Vec<String>, arguments: Vec<ComputedType>) -> TypeBindings {
         TypeBindings { names, arguments }
     }
 
@@ -1198,7 +216,7 @@ impl TypeBindings {
     /// `std::map<std::string, LuaTokenKind, …>` — which is what a qualifier inside the member's own return type needs in
     /// order to resolve: `_Tree<_Tmap_traits<_Kty, _Ty, …>>` names parameters that only the arguments can stand for.
     /// See `what_a_call_has`, which is the first caller.
-    pub fn arguments(&self) -> &[Type] {
+    pub fn arguments(&self) -> &[ComputedType] {
         &self.arguments
     }
 
@@ -1208,11 +226,11 @@ impl TypeBindings {
 
     /// `written` with every parameter in this map replaced — the whole reason the map exists.
     ///
-    /// Takes and returns a `Type` rather than a spelling because the spellings are exactly what cannot be
+    /// Takes and returns a `ComputedType` rather than a spelling because the spellings are exactly what cannot be
     /// substituted textually: `_Ty&` and `_Ty*` and `std::vector<_Ty>` all contain the same four characters, and
     /// replacing them by text would also rewrite a class actually called `_Ty&` — or, in a real header, `_Ty` inside
     /// a longer identifier.
-    pub fn applied_to(&self, written: &Type) -> Type {
+    pub fn applied_to(&self, written: &ComputedType) -> ComputedType {
         if self.is_empty() {
             return written.clone();
         }
@@ -1221,178 +239,105 @@ impl TypeBindings {
     }
 }
 
-/// **Read a type out of the spelling a `DeclFact` records.**
-///
-/// # Why a spelling parser exists at all, when the syntax is the better source
-///
-/// Because two layers of this crate do not have the syntax, and cannot get it cheaply:
-///
-/// ```text
-/// a declaration the index holds      `DeclFact::type_of` is a handle into the global type store; the class it
-///                                     names is materialized without a tree, because the declaring file need not be open
-/// a type written as a template arg    `std::map<std::string, int>` arrives as text inside a name node
-/// ```
-///
-/// So this is the **inverse of [`Type::Display`]**, and it is deliberately a *reading* rather than a validator:
-/// it takes the spelling, peels the operators off the outside in, and answers with the shape. What it cannot
-/// recognise becomes a [`Type::Named`] holding the spelling — which is what makes it usable on the shapes this
-/// layer does not model, and is why [`Type::class_name`] is the question a caller should ask rather than
-/// inspecting the variants.
-///
-/// # The one thing it must get right
-///
-/// [`Type::class_name`]. Everything else here is recoverable — a caller that gets `Type::Named("int")` instead of
-/// `Type::Builtin` loses nothing it was going to ask about — while a **class name** that is wrong sends a member
-/// query to a class that does not exist. So the peeling is written around that: the trailing declarator operators
-/// come off first (they are written last), then the array extents, then the name and its arguments.
-///
-/// # What it does not do
-///
-/// Qualifiers (`const`, `volatile`) are **dropped**, from the front and from the back: they change what may be
-/// assigned to a type and not which class it is, and this layer models no assignment. A spelling whose parts this
-/// parser splits differently from how it was written still answers the same class — see the tests, which pin the
-/// round trip for the shapes a fact actually records.
-/// **`auto` and `decltype(auto)` are placeholders, not names.**
-///
-/// [`parse_type_spelling`] has no context for them: `auto` is not one of the language's builtin words it knows, so a
-/// spelling `auto&` becomes a reference to a class *named* `auto`. The computation layer has a primary for each
-/// placeholder (`ComputedType::Primary(PrimaryType::Auto)`), and `auto` is never a class a file can declare, so the
-/// name is rewritten here before a fact's type is lowered. This is the same normalization `ComputedType::from(&Type)`
-/// applies to a parser-built `Type::Builtin { spelling: "auto" }`.
-pub fn without_placeholders_written_as_names(written: Type) -> Type {
-    match written {
-        Type::Named { name, arguments } if arguments.is_empty() && name.trim() == "auto" => {
-            Type::builtin("auto")
-        }
-        Type::Named { name, arguments }
-            if arguments.is_empty() && name.trim() == "decltype(auto)" =>
-        {
-            Type::builtin("decltype(auto)")
-        }
-        // **`decltype(auto)` reads as a function type to the spelling parser** — it ends in `)`, and
-        // `split_trailing_parameters` sees `decltype` with one parameter, `auto`. It is the other placeholder, not a
-        // function, so the shape the parser produced is put back.
-        Type::Function {
-            returns,
-            parameters,
-        } if parameters.len() == 1
-            && matches!(&*returns, Type::Builtin { spelling } if spelling.trim() == "decltype")
-            && matches!(&parameters[0], Type::Builtin { spelling } if spelling.trim() == "auto") =>
-        {
-            Type::builtin("decltype(auto)")
-        }
-        Type::Named { name, arguments } => Type::Named {
-            name,
-            arguments: arguments
-                .into_iter()
-                .map(without_placeholders_written_as_names)
-                .collect(),
-        },
-        Type::Pointer { to } => Type::Pointer {
-            to: Arc::new(without_placeholders_written_as_names((*to).clone())),
-        },
-        Type::Reference { to, rvalue } => Type::Reference {
-            to: Arc::new(without_placeholders_written_as_names((*to).clone())),
-            rvalue,
-        },
-        Type::Array { of, extent } => Type::Array {
-            of: Arc::new(without_placeholders_written_as_names((*of).clone())),
-            extent,
-        },
-        Type::Function {
-            returns,
-            parameters,
-        } => Type::Function {
-            returns: Arc::new(without_placeholders_written_as_names((*returns).clone())),
-            parameters: parameters
-                .into_iter()
-                .map(without_placeholders_written_as_names)
-                .collect(),
-        },
-        Type::Pack { of } => Type::Pack {
-            of: Arc::new(without_placeholders_written_as_names((*of).clone())),
-        },
-        Type::Qualified { of, qualifiers } => Type::Qualified {
-            of: Arc::new(without_placeholders_written_as_names((*of).clone())),
-            qualifiers,
-        },
-        // A tag is not a placeholder: `struct auto` is not a spelling, and what it wraps is normalized like any
-        // other name.
-        Type::ElaboratedRecord { tag, of } => Type::ElaboratedRecord {
-            tag,
-            of: Arc::new(without_placeholders_written_as_names((*of).clone())),
-        },
-        builtin @ (Type::Builtin { .. } | Type::TemplateParameter { .. }) => builtin,
-    }
-}
-
 /// **A parsed type with the declaration's template parameters marked as such.**
 ///
 /// [`parse_type_spelling`] reads a spelling with no scope around it, so a bare `T` comes back as a class *named* `T`.
 /// A stored member type written `T&` has to substitute when a member list instantiates the class, and
-/// [`Type::substituted`] only replaces [`Type::TemplateParameter`] — so the names the declaration itself lists are
-/// rewritten here, before the type is interned or converted to [`crate::index::types::ComputedType`].
+/// [`ComputedType::substituted`] only replaces [`ComputedType::TemplateParameter`] — so the names the declaration
+/// itself lists are rewritten here, before the value is stored on a fact.
 ///
 /// This is a **construction-edge** step: the input is the written spelling of one declaration, and its parameter list
 /// is in hand. A name with arguments (`T<int>`) is left alone, because a type parameter takes no arguments unless the
 /// parameter is a template-template parameter, which this layer does not model.
-pub fn with_template_parameters<N: AsRef<str>>(written: Type, parameters: &[N]) -> Type {
+pub fn with_template_parameters<N: AsRef<str>>(
+    written: ComputedType,
+    parameters: &[N],
+) -> ComputedType {
     let names_a_parameter =
         |name: &str| !parameters.is_empty() && parameters.iter().any(|one| one.as_ref() == name);
     match written {
-        Type::Named { name, arguments } if arguments.is_empty() && names_a_parameter(&name) => {
-            Type::TemplateParameter { name }
+        ComputedType::Named(name) if !name.is_empty() && names_a_parameter(&name) => {
+            ComputedType::TemplateParameter(name)
         }
-        Type::Named { name, arguments } => Type::Named {
-            name,
-            arguments: arguments
-                .into_iter()
-                .map(|argument| with_template_parameters(argument, parameters))
-                .collect(),
-        },
-        Type::Pointer { to } => Type::Pointer {
-            to: Arc::new(with_template_parameters_of(&to, parameters)),
-        },
-        Type::Reference { to, rvalue } => Type::Reference {
-            to: Arc::new(with_template_parameters_of(&to, parameters)),
+        ComputedType::Named(_) | ComputedType::Primary(_) => written,
+        ComputedType::Generic(generic) => ComputedType::Generic(Arc::new(
+            crate::index::types::GenericType {
+                name: generic.name.clone(),
+                arguments: generic
+                    .arguments
+                    .iter()
+                    .map(|argument| with_template_parameters(argument.clone(), parameters))
+                    .collect(),
+            },
+        )),
+        ComputedType::Pointer(to) => ComputedType::Pointer(Arc::new(
+            with_template_parameters((*to).clone(), parameters),
+        )),
+        ComputedType::Reference { to, rvalue } => ComputedType::Reference {
+            to: Arc::new(with_template_parameters((*to).clone(), parameters)),
             rvalue,
         },
-        Type::Array { of, extent } => Type::Array {
-            of: Arc::new(with_template_parameters_of(&of, parameters)),
+        ComputedType::Array { of, extent } => ComputedType::Array {
+            of: Arc::new(with_template_parameters((*of).clone(), parameters)),
             extent,
         },
-        Type::Function {
-            returns,
-            parameters: written_parameters,
-        } => Type::Function {
-            returns: Arc::new(with_template_parameters_of(&returns, parameters)),
-            parameters: written_parameters
-                .into_iter()
-                .map(|parameter| with_template_parameters(parameter, parameters))
+        ComputedType::Function(function) => ComputedType::Function(Arc::new(FunctionType {
+            returns: Arc::new(with_template_parameters(
+                (*function.returns).clone(),
+                parameters,
+            )),
+            parameters: function
+                .parameters
+                .iter()
+                .map(|parameter| with_template_parameters(parameter.clone(), parameters))
                 .collect(),
-        },
-        Type::Pack { of } => Type::Pack {
-            of: Arc::new(with_template_parameters_of(&of, parameters)),
-        },
-        Type::Qualified { of, qualifiers } => Type::Qualified {
-            of: Arc::new(with_template_parameters_of(&of, parameters)),
-            qualifiers,
-        },
-        // See [`Type::substituted`]: a tag written before a name stays before whatever that name became.
-        Type::ElaboratedRecord { tag, of } => Type::ElaboratedRecord {
+        })),
+        ComputedType::Pack(of) => {
+            ComputedType::Pack(Arc::new(with_template_parameters((*of).clone(), parameters)))
+        }
+        ComputedType::Qualified(qualified) => ComputedType::Qualified(Arc::new(QualifiedType {
+            of: Arc::new(with_template_parameters(
+                (*qualified.of).clone(),
+                parameters,
+            )),
+            is_const: qualified.is_const,
+            is_volatile: qualified.is_volatile,
+        })),
+        // See [`ComputedType::substituted`]: a tag written before a name stays before whatever that name became.
+        ComputedType::ElaboratedRecord { tag, of } => ComputedType::ElaboratedRecord {
             tag,
-            of: Arc::new(with_template_parameters_of(&of, parameters)),
+            of: Arc::new(with_template_parameters((*of).clone(), parameters)),
         },
-        builtin @ (Type::Builtin { .. } | Type::TemplateParameter { .. }) => builtin,
+        ComputedType::TemplateParameter(_) => written,
     }
 }
 
-/// [`with_template_parameters`] through a shared child.
-fn with_template_parameters_of<N: AsRef<str>>(written: &Type, parameters: &[N]) -> Type {
-    with_template_parameters(written.clone(), parameters)
-}
-
-pub fn parse_type_spelling(written: &str) -> Type {
+/// **Read a type out of a spelling.**
+///
+/// This is the **one spelling parser boundary** in the crate. It is the inverse of [`ComputedType`]'s `Display`, and
+/// it is deliberately a *reading* rather than a validator: it takes the spelling, peels the operators off the outside
+/// in, and answers with the shape. What it cannot recognise becomes a [`ComputedType::Named`] holding the spelling,
+/// which is what makes it usable on the shapes this layer does not model.
+///
+/// # Why it exists at all, when the syntax is the better source
+///
+/// Because some values genuinely arrive as text and have no tree:
+///
+/// ```text
+/// a spelling a display/consumer handed back   a hover or a diagnostic that kept a string
+/// a type written as a template argument       `std::map<std::string, int>` arrives as text inside a name node
+/// a declaration read from a cooked rendering  `get_type_text()` is what the preprocessor's rendering says
+/// ```
+///
+/// It is the **inverse of [`ComputedType`]'s `Display`**, and the one thing it must get right is
+/// [`ComputedType::class_name`]: everything else here is recoverable while a class name that is wrong sends a member
+/// query to a class that does not exist. So the trailing declarator operators come off first (they are written last),
+/// then the array extents, then the name and its arguments.
+///
+/// **`auto` and `decltype(auto)` are placeholders, not names**: the base is built with
+/// [`ComputedType::builtin`], which folds them into their [`crate::index::types::PrimaryType`], so a spelling
+/// `auto&` becomes a reference to the placeholder rather than a class called `auto`.
+pub fn parse_type_spelling(written: &str) -> ComputedType {
     // **A calling convention is not part of the type.** `void JNICALL` is a `void`-returning function with a
     // convention, and the compiler reads the word and not a type. Measured on sqlite`s JNI binding, where the
     // header that defines `JNICALL` is absent: every `return;` in such a function was reported as a value that does
@@ -1411,18 +356,35 @@ pub fn parse_type_spelling(written: &str) -> Type {
     // `assign-type-check` for `const char *sep = luaL_optlstring(…)` (8 false positives, 2026-11-20).
     let (trailing, rest) = strip_trailing_qualifiers(written.trim());
     let parsed = parse_type_spelling_without_a_trailing_qualifier(rest);
-    match trailing.is_none() {
-        true => parsed,
-        false => Type::Qualified {
+    if trailing.is_none() {
+        parsed
+    } else {
+        ComputedType::Qualified(Arc::new(QualifiedType {
             of: Arc::new(parsed),
-            qualifiers: trailing,
-        },
+            is_const: trailing.is_const(),
+            is_volatile: trailing.is_volatile(),
+        }))
     }
 }
 
 /// [`parse_type_spelling`] with the trailing qualifiers already peeled — the body that reads the operators.
-fn parse_type_spelling_without_a_trailing_qualifier(written: &str) -> Type {
+fn parse_type_spelling_without_a_trailing_qualifier(written: &str) -> ComputedType {
     let trimmed = written.trim();
+
+    // **`decltype(auto)` is a placeholder, not a function type.** It ends in `)`, so the function-type peel below
+    // would read `decltype` with one parameter `auto`; the spelling is the language's other placeholder and answers
+    // its primary directly.
+    if trimmed == "decltype(auto)" {
+        return ComputedType::Primary(PrimaryType::DecltypeAuto);
+    }
+
+    // **A pack expansion is a shape of its own.** `Args...` is a template parameter standing for several arguments,
+    // and the structure is the one a substitution walks; display writes the ellipsis back.
+    if let Some(rest) = trimmed.strip_suffix("...").map(str::trim_end)
+        && !rest.is_empty()
+    {
+        return ComputedType::Pack(Arc::new(parse_type_spelling(rest)));
+    }
 
     // **A compiler builtin is not a class with an odd name.**
     //
@@ -1437,14 +399,14 @@ fn parse_type_spelling_without_a_trailing_qualifier(written: &str) -> Type {
     if let Some((builtin, arguments)) = sema::builtins::split_a_builtin_spelling(trimmed) {
         match sema::builtins::answer(builtin, &arguments) {
             sema::builtins::Answer::Boolean(_) | sema::builtins::Answer::UndecidedBoolean => {
-                return Type::builtin("bool");
+                return ComputedType::builtin("bool");
             }
             sema::builtins::Answer::Type(type_of) => return type_of,
             sema::builtins::Answer::Unmodelled => {}
         }
     }
     if trimmed.is_empty() {
-        return Type::builtin("void");
+        return ComputedType::builtin("void");
     }
 
     // **`typename` is a disambiguator, not part of a type.**
@@ -1470,9 +432,7 @@ fn parse_type_spelling_without_a_trailing_qualifier(written: &str) -> Type {
         let head = trimmed[..pointer].trim();
         let rest = trimmed[pointer + 3..].trim();
         if !head.is_empty() && rest.starts_with('[') {
-            return Type::Pointer {
-                to: Arc::new(parse_type_spelling(&format!("{head}{rest}"))),
-            };
+            return ComputedType::Pointer(Arc::new(parse_type_spelling(&format!("{head}{rest}"))));
         }
     }
 
@@ -1482,7 +442,7 @@ fn parse_type_spelling_without_a_trailing_qualifier(written: &str) -> Type {
     if trimmed.ends_with(']')
         && let Some((element, extent)) = split_trailing_extent(trimmed)
     {
-        return Type::Array {
+        return ComputedType::Array {
             of: Arc::new(parse_type_spelling(element)),
             extent,
         };
@@ -1500,7 +460,7 @@ fn parse_type_spelling_without_a_trailing_qualifier(written: &str) -> Type {
         if let Some(rest) = trimmed.strip_suffix(operator).map(str::trim_end)
             && !rest.is_empty()
         {
-            return Type::Reference {
+            return ComputedType::Reference {
                 to: Arc::new(parse_type_spelling(rest)),
                 rvalue,
             };
@@ -1510,9 +470,7 @@ fn parse_type_spelling_without_a_trailing_qualifier(written: &str) -> Type {
     if let Some(rest) = trimmed.strip_suffix('*').map(str::trim_end)
         && !rest.is_empty()
     {
-        return Type::Pointer {
-            to: Arc::new(parse_type_spelling(rest)),
-        };
+        return ComputedType::Pointer(Arc::new(parse_type_spelling(rest)));
     }
 
     // **A function type**: `int(int, double)`. Recognised by a parameter list at the very end whose opening
@@ -1523,7 +481,7 @@ fn parse_type_spelling_without_a_trailing_qualifier(written: &str) -> Type {
         && !returns.is_empty()
         && !returns.contains('(')
     {
-        return Type::Function {
+        return ComputedType::Function(Arc::new(FunctionType {
             returns: Arc::new(parse_type_spelling(returns)),
             parameters: parameters
                 .split(',')
@@ -1531,7 +489,7 @@ fn parse_type_spelling_without_a_trailing_qualifier(written: &str) -> Type {
                 .filter(|part| !part.is_empty())
                 .map(parse_type_spelling)
                 .collect(),
-        };
+        }));
     }
 
     // **The base, and the qualifier written on it.** `const` is kept as a wrapper around whatever it qualifies
@@ -1540,7 +498,7 @@ fn parse_type_spelling_without_a_trailing_qualifier(written: &str) -> Type {
     // declaration was written to add.
     let (qualifier, record_tag, base) = split_leading_qualifiers(trimmed);
     if base.is_empty() {
-        return Type::builtin("void");
+        return ComputedType::builtin("void");
     }
 
     let qualified = match base.find('<') {
@@ -1551,38 +509,34 @@ fn parse_type_spelling_without_a_trailing_qualifier(written: &str) -> Type {
                 .into_iter()
                 .map(|argument| parse_type_spelling(&argument))
                 .collect();
-            Type::Named { name, arguments }
+            ComputedType::named(name, arguments)
         }
         // **A builtin is not a class**, and the difference is not cosmetic: `int` as a `Named` type answers
-        // `Type::class_name` with `int`, so a member access on an `int` would send the index looking for a class
-        // called `int` and report "not declared here" — which a reader takes as "this class is missing" rather
-        // than "this is not a class". The words are the language's own list, and a builtin spelled in several
-        // words (`unsigned long long`) is on it as one spelling.
-        _ if is_a_builtin(base) => Type::builtin(base),
-        // Anything else is a name this layer cannot place — a dependent name, a macro that expands to a type — and
-        // carrying it as a name is what makes it usable by a caller that resolves names.
-        _ => Type::Named {
-            name: base.to_string(),
-            arguments: Vec::new(),
-        },
+        // `class_name` with `int`, so a member access on an `int` would send the index looking for a class called
+        // `int`. [`ComputedType::builtin`] is the one table that decides: a word in it becomes a
+        // [`crate::index::types::PrimaryType`], and anything else is the name this layer cannot place — a dependent
+        // name, a macro that expands to a type.
+        _ => ComputedType::builtin(base),
     };
 
-    // **C's tag is kept on the type.** `struct point` and `union value` wrote a record's keyword, and a `Type` that
+    // **C's tag is kept on the type.** `struct point` and `union value` wrote a record's keyword, and a type that
     // dropped it could not tell the name from a `typedef` of an `int` — see [`RecordTag`].
     let qualified = match record_tag {
-        Some(tag) => Type::ElaboratedRecord {
+        Some(tag) => ComputedType::ElaboratedRecord {
             tag,
             of: Arc::new(qualified),
         },
         None => qualified,
     };
 
-    match qualifier.is_none() {
-        true => qualified,
-        false => Type::Qualified {
+    if qualifier.is_none() {
+        qualified
+    } else {
+        ComputedType::Qualified(Arc::new(QualifiedType {
             of: Arc::new(qualified),
-            qualifiers: qualifier,
-        },
+            is_const: qualifier.is_const(),
+            is_volatile: qualifier.is_volatile(),
+        }))
     }
 }
 
@@ -1590,7 +544,7 @@ fn parse_type_spelling_without_a_trailing_qualifier(written: &str) -> Type {
 ///
 /// From the right because the last bracket pair is the one that applies to the whole type on its left:
 /// `int[2][3]` is an array of two of `int[3]`, so the outer peel takes `[3]` and leaves `int[2]` to the recursion.
-fn split_trailing_extent(written: &str) -> Option<(&str, Option<usize>)> {
+fn split_trailing_extent(written: &str) -> Option<(&str, Option<u64>)> {
     let mut depth = 0isize;
 
     for (index, character) in written.char_indices().rev() {
@@ -1795,7 +749,7 @@ impl ArgumentSplit for str {
 ///
 /// # Why this is the half that was missing
 ///
-/// [`Type::substituted`] pairs a parameter list with the arguments a use wrote, and it has existed since the model
+/// [`ComputedType::substituted`] pairs a parameter list with the arguments a use wrote, and it has existed since the model
 /// did. What did not exist was anybody to hand it the names: a class template's parameters are written **once**, at
 /// the declaration, and every use of the template says only what it passes. So a member's own recorded type keeps
 /// saying `_Ty` — `std::vector<int>::reference` is declared `_Ty&` and *is* `int&` — and the layer answered about a
@@ -2090,10 +1044,11 @@ pub fn declarator_declaring(root: &CppSyntaxNode, name: SourceRange) -> Option<C
 ///
 /// # What it does with what it cannot read
 ///
-/// A node it has no rule for contributes its **own spelling** as a [`Type::Named`], which is the honest reading of
-/// "the file wrote this here and this layer does not know what shape it is" — and it is what makes the answer
-/// usable in the cases this layer does not model (`decltype(x)`, `auto`, an attribute, a macro that expands to a
-/// type). A caller that needs to know the difference asks [`Type::class_name`], which answers only for a name.
+/// A node it has no rule for contributes its **own spelling** as a [`ComputedType::Named`], which is the honest
+/// reading of "the file wrote this here and this layer does not know what shape it is" — and it is what makes the
+/// answer usable in the cases this layer does not model (`decltype(x)`, `auto`, an attribute, a macro that expands to
+/// a type). A caller that needs to know the difference asks [`ComputedType::class_name`], which answers only for a
+/// name.
 pub fn type_of_declaration(
     specifiers: &CppSyntaxNode,
     declarator: Option<&CppSyntaxNode>,
@@ -2101,7 +1056,7 @@ pub fn type_of_declaration(
     // **Does this declaration declare an object?** See [`type_of_declaration_named`], which is where the question is
     // answered; this wrapper exists only because most callers do not need to say which name is being declared.
     declares_an_object: bool,
-) -> Type {
+) -> ComputedType {
     type_of_declaration_named(specifiers, declarator, name, None, declares_an_object)
 }
 
@@ -2131,7 +1086,7 @@ pub fn type_of_declaration_named(
     // fact said `LuaParser` and the expression engine said `LuaParser(file, std::move)`, so `p.HasError()` reported
     // that the class was out of the index.
     declares_an_object: bool,
-) -> Type {
+) -> ComputedType {
     let base = read_specifiers_named(specifiers, declared_name, name);
 
     // **A base with no spelling has nothing for a declarator to be applied to.** `priority[]` of the unnamed class
@@ -2172,7 +1127,7 @@ pub fn type_of_declaration_named(
 /// `None` for a parameter with no specifier sequence at all (an unreadable one), or one whose base type has the empty
 /// spelling — this layer's way of saying "a type nobody can name". A caller that gets `None` records
 /// [`DeclaredType::None`](crate::cache::summary::DeclaredType) rather than inventing a spelling.
-pub fn type_of_a_parameter(parameter: &CppParam) -> Option<Type> {
+pub fn type_of_a_parameter(parameter: &CppParam) -> Option<ComputedType> {
     let specifiers = parameter.get_decl_specifiers()?;
     let declarator = parameter.get_declarator();
     let written = type_of_declaration(
@@ -2202,7 +1157,7 @@ pub fn type_of_a_parameter(parameter: &CppParam) -> Option<Type> {
 ///
 /// `None` for a type-id with no specifier sequence (an unparsable one) or one whose base type is the empty
 /// spelling, which is this layer's way of saying "a type nobody can name" — see [`type_of_declaration_named`].
-pub fn type_of_a_type_id(type_id: &CppSyntaxNode) -> Option<Type> {
+pub fn type_of_a_type_id(type_id: &CppSyntaxNode) -> Option<ComputedType> {
     let specifiers = type_id
         .children()
         .find(|child| cpp_parser::CppDeclSpecifierSeq::can_cast(child.kind().into()))?;
@@ -2221,15 +1176,15 @@ pub fn type_of_a_type_id(type_id: &CppSyntaxNode) -> Option<Type> {
                 false,
             );
         } else if CppArrayType::can_cast(child.kind().into()) {
-            wrapped = Type::Array {
+            wrapped = ComputedType::Array {
                 of: Arc::new(wrapped),
                 extent: array_extent(&child),
             };
         } else if CppParamList::can_cast(child.kind().into()) {
-            wrapped = Type::Function {
+            wrapped = ComputedType::Function(Arc::new(FunctionType {
                 returns: Arc::new(wrapped),
-                parameters: read_parameters(&child),
-            };
+                parameters: read_parameters(&child).into_boxed_slice(),
+            }));
         }
     }
     Some(wrapped)
@@ -2262,7 +1217,7 @@ fn declared_name_range(declarator: &CppSyntaxNode) -> Option<SourceRange> {
 /// `unsigned`, which is a different type from the one the file wrote. They are joined in the order they appear,
 /// which is the order the words are written in, and that is the whole rule: a builtin type's name *is* its words.
 ///
-/// The qualifiers are dropped rather than modelled, and the reason is the same one [`Type`] gives for keeping
+/// The qualifiers are dropped rather than modelled, and the reason is the same one [`ComputedType`] gives for keeping
 /// spellings: this layer does not resolve aliases, so `const Int` and `Int` are already two names for one type, and
 /// a `const` on the base would be a third axis no query here asks about.
 /// Is this builtin specifier's text a **`typeof`/`decltype` spelling** — C23's, GNU's, or C++'s own?
@@ -2284,7 +1239,7 @@ fn is_a_typeof_spelling(word: &str) -> bool {
 ///
 /// `None` when the payload is an expression — `typeof(value)` — because that answer needs the semantic model and this
 /// reader is given a tree and nothing else.
-fn the_type_a_typeof_names(node: &CppSyntaxNode) -> Option<Type> {
+fn the_type_a_typeof_names(node: &CppSyntaxNode) -> Option<ComputedType> {
     // The payload is the node inside the parentheses; a type-id is written as a TypeId holding a
     // DeclSpecifierSeq, which is the node this reader understands.
     let payload = node.descendants().find(|child| {
@@ -2300,12 +1255,12 @@ fn the_type_a_typeof_names(node: &CppSyntaxNode) -> Option<Type> {
     };
     let read = read_specifiers_named(&specifiers, None, source_range(specifiers.text_range()));
     // An elaborated name keeps its keyword on the type: `struct point` reaches this reader as a specifier sequence
-    // holding BuiltinType "struct" and NamedType "point", and the answer is `Type::ElaboratedRecord` around `point`
+    // holding BuiltinType "struct" and NamedType "point", and the answer is `ComputedType::ElaboratedRecord` around `point`
     // — the class question sees through it, and C's conversion rule reads the tag. A payload that resolved to
     // nothing is not an answer.
     (!read.to_string().trim().is_empty()).then_some(read)
 }
-pub(crate) fn read_specifiers(specifiers: &CppSyntaxNode) -> Type {
+pub(crate) fn read_specifiers(specifiers: &CppSyntaxNode) -> ComputedType {
     read_specifiers_named(specifiers, None, source_range(specifiers.text_range()))
 }
 
@@ -2350,7 +1305,7 @@ pub(crate) fn read_specifiers_named(
     // Where the declared name is, so that a specifier which *is* that name (an out-of-line definition's
     // `LuaLexer::LuaReserved`) is told apart from a type that merely ends the same way (`std::any any`).
     declared_range: SourceRange,
-) -> Type {
+) -> ComputedType {
     // **A specifier that *deduces* the type declares no written type**, and the answer is the empty spelling — the
     // one [`type_of_declaration_named`] returns before wrapping a declarator, which records `type_of: None`.
     //
@@ -2365,14 +1320,12 @@ pub(crate) fn read_specifiers_named(
     // `assign-type-check` then reported `v`'s initialisation as a conversion "from `int` to `void`", twice over a
     // name no reader wrote. A deduced type is the case the rule's own documentation says is not its question.
     if specifiers_deduce_the_type(specifiers) {
-        return Type::Builtin {
-            spelling: String::new(),
-        };
+        return ComputedType::builtin("");
     }
 
     let mut builtin: Vec<String> = Vec::new();
     // The **last** name in the sequence, and the last unmodelled node — see the two notes below.
-    let mut named: Option<Type> = None;
+    let mut named: Option<ComputedType> = None;
     let mut spelling = None;
     // Was a class-like **body** written here without a name in front of it? See the answer below.
     let mut an_unnamed_body = false;
@@ -2471,7 +1424,10 @@ pub(crate) fn read_specifiers_named(
             CppSyntaxKind::AutoType | CppSyntaxKind::DecltypeType => {
                 let written = written_trimmed(&node);
                 if !written.is_empty() && named.is_none() {
-                    named = Some(Type::named(written));
+                    // **`auto` and `decltype(auto)` become their primaries**, so the placeholder question is
+                    // structural wherever the value travels; a `decltype(x)` spelling is a name this layer cannot
+                    // evaluate and keeps its display.
+                    named = Some(ComputedType::builtin(written));
                 }
             }
             // Not part of what the type is called. Qualifiers, attributes, storage class, `constexpr`, `inline`,
@@ -2546,7 +1502,7 @@ pub(crate) fn read_specifiers_named(
                             CppSyntaxKind::UnionDef => Some(RecordTag::Union),
                             _ => record_tag,
                         };
-                        named = Some(Type::named(tag));
+                        named = Some(ComputedType::named(tag, Vec::new()));
                     }
                     None => an_unnamed_body = true,
                 }
@@ -2560,7 +1516,7 @@ pub(crate) fn read_specifiers_named(
             _ => {
                 let written = written_trimmed(&node);
                 if !written.is_empty() && spelling.is_none() {
-                    spelling = Some(Type::named(written));
+                    spelling = Some(ComputedType::named(written, Vec::new()));
                 }
             }
         }
@@ -2568,7 +1524,7 @@ pub(crate) fn read_specifiers_named(
 
     // **A `const` written before the type's name stays with it.** This function used to drop it, with the argument
     // that "this layer does not resolve aliases, so `const Int` and `Int` are already two names for one type" — and
-    // that argument is true about *lookup*, which is what [`base_type_name`] and [`Type::class_name`] strip
+    // that argument is true about *lookup*, which is what [`base_type_name`] and [`ComputedType::class_name`] strip
     // qualifiers for. It is false about the two questions a **declaration's recorded type** answers: whether a value
     // converts to it (`const char*` accepts a string literal and `char*` does not, which is where a production
     // project's `static constexpr const char* Name = "…";` was reported as "does not convert to `char*`"), and what
@@ -2584,13 +1540,13 @@ pub(crate) fn read_specifiers_named(
     // that took the first name recorded `__PURE_APPDOMAIN_GLOBAL` where the cooked reading of the same line recorded
     // `istream`, so the two declarations disagreed about the type and neither answered.
     let answer = if !builtin.is_empty() {
-        Type::builtin(builtin.join(" "))
+        ComputedType::builtin(builtin.join(" "))
     } else if let Some(named) = named {
         // **The tag wraps the name it was written before.** `struct point` is one type whose written keyword has to
         // survive the fact boundary — see [`RecordTag`] — and the wrapper is transparent to lookup and to the
         // conversion relation, so only its display and C's record rule read it.
         match record_tag {
-            Some(tag) => Type::ElaboratedRecord {
+            Some(tag) => ComputedType::ElaboratedRecord {
                 tag,
                 of: Arc::new(named),
             },
@@ -2606,16 +1562,18 @@ pub(crate) fn read_specifiers_named(
         // **An elaborated keyword with no name after it is the same answer**, and it is the leftover half of the
         // `BuiltinType` note above: `struct` where an unexpanded macro should have named the type. Returning `void`
         // would claim a type the file never wrote.
-        return Type::builtin("");
+        return ComputedType::builtin("");
     } else {
-        spelling.unwrap_or_else(|| Type::builtin("void"))
+        spelling.unwrap_or_else(|| ComputedType::builtin("void"))
     };
-    match qualifiers_written.is_none() {
-        true => answer,
-        false => Type::Qualified {
+    if qualifiers_written.is_none() {
+        answer
+    } else {
+        ComputedType::Qualified(Arc::new(QualifiedType {
             of: Arc::new(answer),
-            qualifiers: qualifiers_written,
-        },
+            is_const: qualifiers_written.is_const(),
+            is_volatile: qualifiers_written.is_volatile(),
+        }))
     }
 }
 
@@ -2672,17 +1630,17 @@ fn trailing_template_id(written: &str) -> Option<usize> {
 ///
 /// ```text
 /// what a class question asks        `std::vector`     what has members
-/// what a consumer shows             `std::vector<int>`  [`Type::Display`] writes it back
+/// what a consumer shows             `std::vector<int>`  [`ComputedType::Display`] writes it back
 /// ```
 ///
-/// Keeping the arguments **out** of the name rather than in it is what makes [`Type::class_name`] a field read
+/// Keeping the arguments **out** of the name rather than in it is what makes [`ComputedType::class_name`] a field read
 /// instead of a second parse, and what makes a type with arguments compare unequal to the same class without them —
 /// `std::vector` and `std::vector<int>` are different types, and a `std::vector` written as a template argument is
 /// not a vector of nothing.
 ///
 /// The arguments are read from their own child rather than by parsing the text, because an argument's text can
 /// contain commas and parentheses that a splitter would get wrong.
-fn read_named(node: &CppSyntaxNode) -> Option<Type> {
+fn read_named(node: &CppSyntaxNode) -> Option<ComputedType> {
     let written = written_trimmed(node);
     if written.is_empty() {
         return None;
@@ -2717,7 +1675,7 @@ fn read_named(node: &CppSyntaxNode) -> Option<Type> {
         return None;
     }
 
-    Some(Type::Named { name, arguments })
+    Some(ComputedType::named(name, arguments))
 }
 
 /// The types written in a template argument list, in order.
@@ -2730,7 +1688,7 @@ fn read_named(node: &CppSyntaxNode) -> Option<Type> {
 ///   `std::array<int, 4>`;
 /// * a **pack expansion** (`std::tuple<Args...>`) is a parameter standing for several arguments, which is a shape
 ///   of its own because substituting into it is not substituting into a name.
-pub(crate) fn read_template_arguments(list: &CppSyntaxNode) -> Vec<Type> {
+pub(crate) fn read_template_arguments(list: &CppSyntaxNode) -> Vec<ComputedType> {
     let mut arguments = Vec::new();
 
     for child in list.children() {
@@ -2742,9 +1700,10 @@ pub(crate) fn read_template_arguments(list: &CppSyntaxNode) -> Vec<Type> {
         let trimmed = text.trim();
         if trimmed.ends_with("...") {
             let inner = trimmed.trim_end_matches('.').trim();
-            arguments.push(Type::Pack {
-                of: Arc::new(Type::named(inner)),
-            });
+            arguments.push(ComputedType::Pack(Arc::new(ComputedType::named(
+                inner,
+                Vec::new(),
+            ))));
             continue;
         }
 
@@ -2752,7 +1711,7 @@ pub(crate) fn read_template_arguments(list: &CppSyntaxNode) -> Vec<Type> {
             CppSyntaxKind::TemplateArgument => {
                 arguments.push(read_argument(&child));
             }
-            _ => arguments.push(Type::named(trimmed)),
+            _ => arguments.push(ComputedType::named(trimmed, Vec::new())),
         }
     }
 
@@ -2760,7 +1719,7 @@ pub(crate) fn read_template_arguments(list: &CppSyntaxNode) -> Vec<Type> {
 }
 
 /// One template argument: its type if it writes one, and its own spelling otherwise.
-fn read_argument(node: &CppSyntaxNode) -> Type {
+fn read_argument(node: &CppSyntaxNode) -> ComputedType {
     // `typename T::type` is a dependent name: the parser wraps it, and the `typename` keyword is a claim that what
     // follows is a type. The name is what this layer can carry.
     for child in node.children_with_tokens() {
@@ -2786,13 +1745,13 @@ fn read_argument(node: &CppSyntaxNode) -> Type {
                 }
             }
             CppSyntaxKind::BuiltinType => {
-                return Type::builtin(inner.text().to_string().trim());
+                return ComputedType::builtin(inner.text().to_string().trim());
             }
             _ => {}
         }
     }
 
-    Type::named(node.text().to_string().trim())
+    ComputedType::named(node.text().to_string().trim(), Vec::new())
 }
 
 /// Does this node's span **contain the start** of that range?
@@ -2862,18 +1821,18 @@ fn declarator_holding_the_name(declarator: &CppSyntaxNode, name: SourceRange) ->
 /// A `ParameterList` at the name's own level is an **object's constructor call**, not a function type — see
 /// [`type_of_declaration_named`] — and `declares_an_object` says so.
 fn wrap(
-    base: Type,
+    base: ComputedType,
     outermost: &CppSyntaxNode,
     innermost: &CppSyntaxNode,
     name: SourceRange,
     declares_an_object: bool,
-) -> Type {
+) -> ComputedType {
     /// One operator the declarator wrote, in reading order.
     enum Step {
         Pointer,
         Reference { rvalue: bool },
-        Array { extent: Option<usize> },
-        Parameters(Vec<Type>),
+        Array { extent: Option<u64> },
+        Parameters(Vec<ComputedType>),
     }
 
     /// The pointer/reference wrappers inside a declarator that does **not** reach the name — a prefix operator.
@@ -2955,21 +1914,19 @@ fn wrap(
     let mut written = base;
     for step in steps.into_iter().rev() {
         written = match step {
-            Step::Pointer => Type::Pointer {
-                to: Arc::new(written),
-            },
-            Step::Reference { rvalue } => Type::Reference {
+            Step::Pointer => ComputedType::Pointer(Arc::new(written)),
+            Step::Reference { rvalue } => ComputedType::Reference {
                 to: Arc::new(written),
                 rvalue,
             },
-            Step::Array { extent } => Type::Array {
+            Step::Array { extent } => ComputedType::Array {
                 of: Arc::new(written),
                 extent,
             },
-            Step::Parameters(parameters) => Type::Function {
+            Step::Parameters(parameters) => ComputedType::Function(Arc::new(FunctionType {
                 returns: Arc::new(written),
-                parameters,
-            },
+                parameters: parameters.into_boxed_slice(),
+            })),
         };
     }
     written
@@ -2980,7 +1937,7 @@ fn wrap(
 /// `None` for `[]` **and** for `[N]` — a size that is a name is a value this layer does not have, and the extent
 /// of an array is not a question any query here asks. It is recorded so that a consumer showing the type can write
 /// it back.
-pub(crate) fn array_extent(node: &CppSyntaxNode) -> Option<usize> {
+pub(crate) fn array_extent(node: &CppSyntaxNode) -> Option<u64> {
     let text = node.text().to_string();
     let inside = text
         .trim()
@@ -2991,7 +1948,7 @@ pub(crate) fn array_extent(node: &CppSyntaxNode) -> Option<usize> {
 }
 
 /// The parameters of a `ParameterList`, as types — for a function type's shape.
-pub(crate) fn read_parameters(list: &CppSyntaxNode) -> Vec<Type> {
+pub(crate) fn read_parameters(list: &CppSyntaxNode) -> Vec<ComputedType> {
     let mut parameters = Vec::new();
 
     for parameter in list.children() {
@@ -3071,7 +2028,7 @@ pub fn is_a_deduced_type(written: &str) -> bool {
 
 /// **A type spelling with some names replaced by what they stand for** — whole words only.
 ///
-/// This is the spelling-level twin of [`Type::substituted`], and it exists for the one step that has no `Type` to
+/// This is the spelling-level twin of [`ComputedType::substituted`], and it exists for the one step that has no `ComputedType` to
 /// work with: an **alias template**'s target. `template <class _Test, class _Ty> using enable_if_t = typename
 /// enable_if<_Test, _Ty>::type;` is stored as the spelling after the `=`, and `enable_if_t<int, double>` has to become
 /// `typename enable_if<int, double>::type` before anything can be looked up in it. The target is text at that point —
@@ -3280,7 +2237,7 @@ mod tests {
     ///
     /// The **last** declaration of that name, because every fixture declares before it uses and the question these
     /// tests ask is about the declaration's own type.
-    fn type_of(source: &str, name: &str) -> Type {
+    fn type_of(source: &str, name: &str) -> ComputedType {
         type_of_declarator(source, name)
     }
 
@@ -3294,7 +2251,7 @@ mod tests {
     /// The **shortest** declarator containing the name is the one that declares it: a declaration holds the
     /// declarators of what it declares *and* of the parameters it takes, and both contain the name — so a search
     /// that took the first would answer about `g` when the question was about `value`.
-    fn type_of_declarator(source: &str, name: &str) -> Type {
+    fn type_of_declarator(source: &str, name: &str) -> ComputedType {
         let tree = CppParser::parse(source, ParserConfig::default());
         let root = tree.get_red_root();
 
@@ -3339,20 +2296,20 @@ mod tests {
     }
 
     /// **C's tag is part of the type.** `struct point` and `union value` write a keyword that tells a record from a
-    /// `typedef` of something else. The CST reader keeps it on the type — as `Type::ElaboratedRecord` — rather than
+    /// `typedef` of something else. The CST reader keeps it on the type — as `ComputedType::ElaboratedRecord` — rather than
     /// dropping it, so a stored fact and the conversion question both have it and neither reads
     /// a spelling for it.
     #[test]
     fn a_c_record_keeps_its_tag_on_the_type() {
         let pointed = type_of("struct point *p;", "p");
         assert_eq!(pointed.to_string(), "struct point*");
-        let Type::Pointer { to } = &pointed else {
+        let ComputedType::Pointer(to) = &pointed else {
             panic!("`struct point *p` is a pointer: {pointed:?}");
         };
         assert!(
             matches!(
                 &**to,
-                Type::ElaboratedRecord { tag: RecordTag::Struct, of }
+                ComputedType::ElaboratedRecord { tag: RecordTag::Struct, of }
                     if of.class_name() == Some("point")
             ),
             "the pointer's pointee is the elaborated record: {to:?}"
@@ -3364,7 +2321,7 @@ mod tests {
         assert!(
             matches!(
                 value,
-                Type::ElaboratedRecord {
+                ComputedType::ElaboratedRecord {
                     tag: RecordTag::Union,
                     ..
                 }
@@ -3387,13 +2344,13 @@ mod tests {
         assert_eq!(written("enum colour c = 3;", "c"), "colour");
         assert!(!matches!(
             parse_type_spelling("colour"),
-            Type::ElaboratedRecord { .. }
+            ComputedType::ElaboratedRecord { .. }
         ));
 
         // **A typedef use writes no keyword** and stays unelaborated; the alias target may carry the record.
         let typedef_use = type_of("typedef struct point point;\npoint p;", "p");
         assert!(
-            matches!(typedef_use, Type::Named { .. }),
+            matches!(typedef_use, ComputedType::Named(_)),
             "a typedef use writes no keyword: {typedef_use:?}"
         );
         assert_eq!(
@@ -3410,7 +2367,7 @@ mod tests {
     /// used to be `Widget*`, because the specifier reader dropped qualifiers on the argument that they say nothing
     /// about *which class* a spelling names — true for a member lookup, false for the type a declaration records: it
     /// made `static constexpr const char* Name = "…";` a `char*`, and a string literal "does not convert" to that.
-    /// `Type::class_name` remains transparent to the qualifier, so lookups are unaffected.
+    /// `ComputedType::class_name` remains transparent to the qualifier, so lookups are unaffected.
     #[test]
     fn a_pointer_and_a_reference_are_read_out_of_the_declarator() {
         assert_eq!(written("Widget* p;", "p"), "Widget*");
@@ -3498,11 +2455,9 @@ mod tests {
             "the text is a name either way"
         );
 
-        let parameter = Type::TemplateParameter {
-            name: "T".to_string(),
-        };
+        let parameter = ComputedType::TemplateParameter("T".into());
         assert!(parameter.depends_on_a_parameter());
-        assert!(!Type::named("Widget").depends_on_a_parameter());
+        assert!(!ComputedType::named("Widget", Vec::new()).depends_on_a_parameter());
     }
 
     /// **A name after `::` is a member, not a parameter and not an alias.**
@@ -3537,28 +2492,25 @@ mod tests {
     #[test]
     fn a_parameter_is_substituted_by_name() {
         let names = vec!["T".to_string(), "Alloc".to_string()];
-        let arguments = vec![Type::builtin("int"), Type::named("std::allocator<int>")];
+        let arguments = vec![
+            ComputedType::builtin("int"),
+            ComputedType::named("std::allocator<int>", Vec::new()),
+        ];
         let substitutions = TypeSubstitutions::new(&names, &arguments);
 
-        let reference = Type::Reference {
-            to: Arc::new(Type::TemplateParameter {
-                name: "T".to_string(),
-            }),
+        let reference = ComputedType::Reference {
+            to: Arc::new(ComputedType::TemplateParameter("T".into())),
             rvalue: false,
         };
         assert_eq!(reference.substituted(&substitutions).to_string(), "int&");
 
-        let pair = Type::Named {
-            name: "std::pair".to_string(),
-            arguments: vec![
-                Type::TemplateParameter {
-                    name: "T".to_string(),
-                },
-                Type::TemplateParameter {
-                    name: "Alloc".to_string(),
-                },
+        let pair = ComputedType::named(
+            "std::pair",
+            vec![
+                ComputedType::TemplateParameter("T".into()),
+                ComputedType::TemplateParameter("Alloc".into()),
             ],
-        };
+        );
         assert_eq!(
             pair.substituted(&substitutions).to_string(),
             "std::pair<int, std::allocator<int>>"
@@ -3568,11 +2520,9 @@ mod tests {
         // arguments is not a vector of nothing.
         let none = TypeSubstitutions::new(&names, &[]);
         assert_eq!(
-            Type::TemplateParameter {
-                name: "T".to_string()
-            }
-            .substituted(&none)
-            .to_string(),
+            ComputedType::TemplateParameter("T".into())
+                .substituted(&none)
+                .to_string(),
             "T"
         );
     }
@@ -3582,25 +2532,21 @@ mod tests {
     #[test]
     fn a_type_that_holds_a_parameter_says_so() {
         assert!(
-            Type::Pointer {
-                to: Arc::new(Type::TemplateParameter {
-                    name: "T".to_string()
-                })
-            }
+            ComputedType::Pointer(Arc::new(ComputedType::TemplateParameter(
+                "T".into()
+            )))
             .depends_on_a_parameter()
         );
 
         assert!(
-            Type::Named {
-                name: "std::vector".to_string(),
-                arguments: vec![Type::TemplateParameter {
-                    name: "T".to_string()
-                }],
-            }
+            ComputedType::named(
+                "std::vector",
+                vec![ComputedType::TemplateParameter("T".into())],
+            )
             .depends_on_a_parameter()
         );
 
-        assert!(!Type::named("std::vector<int>").depends_on_a_parameter());
+        assert!(!ComputedType::named("std::vector", vec![ComputedType::builtin("int")]).depends_on_a_parameter());
     }
 
     /// **Attributes and declaration specifiers are not part of a type.** The old reader answered
@@ -3640,7 +2586,7 @@ mod tests {
     /// **A spelling read back into a shape**, which is what the index path needs: a `DeclFact` records the type as
     /// text, and a member query needs the *class* in it.
     ///
-    /// The one thing pinned here is [`Type::class_name`], because everything else a wrong reading loses is
+    /// The one thing pinned here is [`ComputedType::class_name`], because everything else a wrong reading loses is
     /// recoverable and a wrong class name is not: it sends a member query to a class that does not exist.
     #[test]
     fn a_spelling_is_read_back_into_the_class_it_names() {
@@ -3688,7 +2634,7 @@ mod tests {
     fn a_spelling_peels_its_operators_outside_in() {
         let pointed = parse_type_spelling("Widget*");
         assert!(
-            matches!(pointed, Type::Pointer { .. }),
+            matches!(pointed, ComputedType::Pointer(_)),
             "a trailing `*` is a pointer, whatever it is written after: {pointed:?}"
         );
         assert_eq!(pointed.to_string(), "Widget*");
@@ -3700,7 +2646,7 @@ mod tests {
         // the difference is which end was peeled first: the last operator written is the outermost one.
         let reference_to_pointer = parse_type_spelling("Widget*&");
         assert!(
-            matches!(reference_to_pointer, Type::Reference { .. }),
+            matches!(reference_to_pointer, ComputedType::Reference { .. }),
             "the outermost operator is the one written last: {reference_to_pointer:?}"
         );
         // **A reference is not a pointer**, and the two questions are deliberately different: `pointee` answers
@@ -3735,15 +2681,12 @@ mod tests {
         let found = parse_type_spelling("int(int, double)");
         assert_eq!(found.to_string(), "int(int, double)");
 
-        let Type::Function {
-            returns,
-            parameters,
-        } = &found
+        let ComputedType::Function(function) = &found
         else {
             panic!("a parameter list at the end is a function type: {found:?}");
         };
-        assert_eq!(returns.to_string(), "int");
-        assert_eq!(parameters.len(), 2);
+        assert_eq!(function.returns.to_string(), "int");
+        assert_eq!(function.parameters.len(), 2);
     }
 
     /// **A sub-type is shared, not copied.** This is the property the [`Arc`] is there for, and it is worth a test
@@ -3754,20 +2697,18 @@ mod tests {
     /// allocations, so a `pointee` that answered with a fresh one would fail here.
     #[test]
     fn a_sub_type_is_handed_out_shared_rather_than_copied() {
-        let pointee: TypeOf = Arc::new(Type::named("Widget"));
-        let pointer = Type::Pointer {
-            to: Arc::clone(&pointee),
-        };
+        let pointee = Arc::new(ComputedType::named("Widget", Vec::new()));
+        let pointer = ComputedType::Pointer(Arc::clone(&pointee));
 
         let handed_out = pointer.pointee().expect("a pointer has a pointee");
         assert!(
-            Arc::ptr_eq(&handed_out, &pointee),
+            std::ptr::eq(handed_out, &*pointee),
             "the pointee is the same allocation, not a copy of it"
         );
 
         // A clone of a compound type shares its children rather than copying them down.
         let cloned = pointer.clone();
-        let Type::Pointer { to } = &cloned else {
+        let ComputedType::Pointer(to) = &cloned else {
             panic!("a clone of a pointer is a pointer");
         };
         assert!(Arc::ptr_eq(to, &pointee));
