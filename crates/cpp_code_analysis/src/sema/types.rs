@@ -18,6 +18,7 @@
 //! Type::Builtin { spelling }          `int`, `unsigned long long`, `bool`
 //! Type::Named { name, arguments }     `Widget`, `std::vector<int>`, `T`
 //! Type::TemplateParameter { name }    `T` in a context where nothing has said what it stands for
+//! Type::ElaboratedRecord { tag, of }  `struct point`, `union value` — C's tag, kept on the type
 //! Type::Pointer { to }                `Widget*`
 //! Type::Reference { to, rvalue }      `Widget&`, `Widget&&`
 //! Type::Array { of, extent }          `int[4]`, `int[]`
@@ -226,6 +227,45 @@ impl Qualifiers {
     }
 }
 
+/// **The keyword a C record type is written with** — `struct point`, `union value`.
+///
+/// C's tag syntax is the one piece of a type's written form that the name alone cannot recover: a `typedef` can make
+/// `point` a builtin in disguise, and only the keyword says that the name denotes a record. It is carried on the type
+/// ([`Type::ElaboratedRecord`]) rather than passed beside it, so a query that materializes a fact's type still has
+/// the evidence and no consumer reads a spelling for it.
+///
+/// `enum` is deliberately **not** here: an enumeration is an arithmetic type in C, and `enum colour c = 3;` is
+/// ordinary code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RecordTag {
+    /// `struct point`
+    Struct,
+    /// `union value`
+    Union,
+}
+
+impl RecordTag {
+    /// The keyword this tag is written with.
+    pub fn word(self) -> &'static str {
+        match self {
+            RecordTag::Struct => "struct",
+            RecordTag::Union => "union",
+        }
+    }
+
+    /// **The record tag a written word introduces** — `struct`/`union`, and nothing else.
+    ///
+    /// `class`, `enum` and `typename` are elaborated specifiers too, and none of them is a C record tag: a `class`
+    /// is C++, an `enum` is arithmetic in C, and `typename` is a disambiguator.
+    pub fn of_a_word(word: &str) -> Option<RecordTag> {
+        match word {
+            "struct" => Some(RecordTag::Struct),
+            "union" => Some(RecordTag::Union),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Type {
     /// A builtin: `int`, `void`, `unsigned long long`, `decltype(auto)`.
@@ -245,6 +285,19 @@ pub enum Type {
     /// A template parameter written where nothing has said what it stands for: the `T` of a template body.
     TemplateParameter {
         name: String,
+    },
+    /// **A C record written with its tag**: `struct point`, `union value`.
+    ///
+    /// The keyword is the evidence that a name denotes a record rather than a `typedef` of something else, and that
+    /// evidence is not recoverable from [`Type::Named`] — `typedef int point;` writes one. The wrapper is
+    /// **transparent to the type relation and to class questions** (`struct point` and `point` are one shape to
+    /// everything except display), and the one consumer that reads the tag is the C conversion rule in
+    /// [`crate::sema::convert`].
+    ///
+    /// `enum` is not one of these: see [`RecordTag`].
+    ElaboratedRecord {
+        tag: RecordTag,
+        of: TypeOf,
     },
     Pointer {
         to: TypeOf,
@@ -296,6 +349,68 @@ fn a_pointee_without_its_qualifiers(type_of: &TypeOf) -> (&Type, bool) {
     (current, qualified)
 }
 
+/// **Does this type write a C record's tag anywhere in it?** — the cheap test that keeps the relation below from
+/// rebuilding a type that carries none, which is nearly every type in a C++ project.
+fn has_an_elaborated_record(type_of: &Type) -> bool {
+    match type_of {
+        Type::ElaboratedRecord { .. } => true,
+        Type::Named { arguments, .. } => arguments.iter().any(has_an_elaborated_record),
+        Type::Pointer { to } | Type::Pack { of: to } => has_an_elaborated_record(to),
+        Type::Reference { to, .. } | Type::Qualified { of: to, .. } => has_an_elaborated_record(to),
+        Type::Array { of, .. } => has_an_elaborated_record(of),
+        Type::Function {
+            returns,
+            parameters,
+        } => has_an_elaborated_record(returns) || parameters.iter().any(has_an_elaborated_record),
+        Type::Builtin { .. } | Type::TemplateParameter { .. } => false,
+    }
+}
+
+/// **This type with C's record tags stripped** — the shape the conversion relation compares.
+///
+/// The tag is evidence about *what a name denotes*, not a different structure. Before [`Type::ElaboratedRecord`]
+/// existed the declaration reader dropped the keyword before a type ever reached the algebra, so the relation is kept
+/// exactly as it was by removing the wrapper here rather than teaching every arm about it. The one consumer that
+/// needs the tag — C's record rule — reads it *before* asking this relation, in
+/// [`crate::sema::convert::conversion_to`].
+///
+/// Only called when [`has_an_elaborated_record`] is true, so a type with no tag is never rebuilt.
+fn without_elaborated_records(type_of: &Type) -> Type {
+    match type_of {
+        Type::ElaboratedRecord { of, .. } => without_elaborated_records(of),
+        Type::Named { name, arguments } => Type::Named {
+            name: name.clone(),
+            arguments: arguments.iter().map(without_elaborated_records).collect(),
+        },
+        Type::Pointer { to } => Type::Pointer {
+            to: Arc::new(without_elaborated_records(to)),
+        },
+        Type::Reference { to, rvalue } => Type::Reference {
+            to: Arc::new(without_elaborated_records(to)),
+            rvalue: *rvalue,
+        },
+        Type::Array { of, extent } => Type::Array {
+            of: Arc::new(without_elaborated_records(of)),
+            extent: *extent,
+        },
+        Type::Function {
+            returns,
+            parameters,
+        } => Type::Function {
+            returns: Arc::new(without_elaborated_records(returns)),
+            parameters: parameters.iter().map(without_elaborated_records).collect(),
+        },
+        Type::Pack { of } => Type::Pack {
+            of: Arc::new(without_elaborated_records(of)),
+        },
+        Type::Qualified { of, qualifiers } => Type::Qualified {
+            of: Arc::new(without_elaborated_records(of)),
+            qualifiers: *qualifiers,
+        },
+        Type::Builtin { .. } | Type::TemplateParameter { .. } => type_of.clone(),
+    }
+}
+
 impl Type {
     pub fn builtin(spelling: impl Into<String>) -> Type {
         Type::Builtin {
@@ -327,6 +442,10 @@ impl Type {
             // `Widget&` is a member of `Widget`, and a member of a `const Widget` is a member of `Widget` — you
             // cannot assign to it, which is a fact about assignment and not about the class.
             Type::Reference { to, .. } | Type::Qualified { of: to, .. } => to.class_name(),
+            // **C's tag is transparent too.** `struct point` and `point` name one record, and a member question goes
+            // to the name; the tag is evidence about what the name *is*, which `sema::convert` reads, not a
+            // different class.
+            Type::ElaboratedRecord { of, .. } => of.class_name(),
             _ => None,
         }
     }
@@ -336,6 +455,7 @@ impl Type {
         match self {
             Type::Named { arguments, .. } => arguments,
             Type::Reference { to, .. } | Type::Qualified { of: to, .. } => to.arguments(),
+            Type::ElaboratedRecord { of, .. } => of.arguments(),
             _ => &[],
         }
     }
@@ -450,7 +570,25 @@ impl Type {
     pub fn convertible_to(&self, target: &Type) -> sema::symbol::Known<()> {
         use crate::sema::symbol::Known;
 
-        let from = self.decay();
+        // **C's record tags are not part of the relation.** `struct point` and `point` are one shape here — the tag is
+        // evidence about what the name denotes, and [`crate::sema::convert::conversion_to`] reads it before asking
+        // this question. Stripping the wrapper keeps the relation's answers exactly what they were when the
+        // declaration reader dropped the keyword, and the guard avoids rebuilding the many types that carry none.
+        let from_without_tags;
+        let from = if has_an_elaborated_record(self) {
+            from_without_tags = without_elaborated_records(self);
+            &from_without_tags
+        } else {
+            self
+        };
+        let from = from.decay();
+        let target_without_tags;
+        let target = if has_an_elaborated_record(target) {
+            target_without_tags = without_elaborated_records(target);
+            &target_without_tags
+        } else {
+            target
+        };
         // **A pointer does not bind to a non-const lvalue reference.** The peel below judges a reference by its
         // referent, which is right for values and wrong for a pointer: `void println(ostream& __os)` called with a
         // string literal is not a conversion to `ostream` at all, because the temporary a converting constructor could
@@ -667,7 +805,8 @@ impl Type {
             Type::Pointer { to }
             | Type::Reference { to, .. }
             | Type::Pack { of: to }
-            | Type::Qualified { of: to, .. } => to.depends_on_a_parameter(),
+            | Type::Qualified { of: to, .. }
+            | Type::ElaboratedRecord { of: to, .. } => to.depends_on_a_parameter(),
             Type::Array { of, .. } => of.depends_on_a_parameter(),
             Type::Function {
                 returns,
@@ -756,6 +895,13 @@ impl Type {
                 of: Arc::new(of.substituted(substitutions)),
                 qualifiers: *qualifiers,
             },
+            // **The tag stays where it was written.** Substituting a name inside `struct point` is not the ordinary
+            // case (a record's name is not a template parameter), and keeping the wrapper is the structural rule:
+            // the keyword is part of how the type was written, not of the name it was written on.
+            Type::ElaboratedRecord { tag, of } => Type::ElaboratedRecord {
+                tag: *tag,
+                of: Arc::new(of.substituted(substitutions)),
+            },
             Type::Builtin { .. } => self.clone(),
         }
     }
@@ -821,6 +967,11 @@ impl Type {
                 of: Arc::new(of.replacing(name, with)),
                 qualifiers: *qualifiers,
             },
+            // The tag travels with the name it was written on — see [`Type::substituted`].
+            Type::ElaboratedRecord { tag, of } => Type::ElaboratedRecord {
+                tag: *tag,
+                of: Arc::new(of.replacing(name, with)),
+            },
         }
     }
 }
@@ -850,6 +1001,10 @@ impl fmt::Display for Type {
                 }
                 Ok(())
             }
+            // **The tag is written back**, because that is what the file wrote: the relation treats `struct point`
+            // and `point` as one shape, while a hover or a message is owed the file's own spelling. `of` is a base,
+            // so a pointer written around it (`struct point*`) comes out as the same words in the same order.
+            Type::ElaboratedRecord { tag, of } => write!(out, "{} {of}", tag.word()),
             Type::Pointer { to } => write!(out, "{to}*"),
             Type::Reference { to, rvalue } => {
                 if *rvalue {
@@ -1185,6 +1340,12 @@ pub fn without_placeholders_written_as_names(written: Type) -> Type {
             of: Arc::new(without_placeholders_written_as_names((*of).clone())),
             qualifiers,
         },
+        // A tag is not a placeholder: `struct auto` is not a spelling, and what it wraps is normalized like any
+        // other name.
+        Type::ElaboratedRecord { tag, of } => Type::ElaboratedRecord {
+            tag,
+            of: Arc::new(without_placeholders_written_as_names((*of).clone())),
+        },
         builtin @ (Type::Builtin { .. } | Type::TemplateParameter { .. }) => builtin,
     }
 }
@@ -1240,6 +1401,11 @@ pub fn with_template_parameters<N: AsRef<str>>(written: Type, parameters: &[N]) 
         Type::Qualified { of, qualifiers } => Type::Qualified {
             of: Arc::new(with_template_parameters_of(&of, parameters)),
             qualifiers,
+        },
+        // See [`Type::substituted`]: a tag written before a name stays before whatever that name became.
+        Type::ElaboratedRecord { tag, of } => Type::ElaboratedRecord {
+            tag,
+            of: Arc::new(with_template_parameters_of(&of, parameters)),
         },
         builtin @ (Type::Builtin { .. } | Type::TemplateParameter { .. }) => builtin,
     }
@@ -1396,7 +1562,7 @@ fn parse_type_spelling_without_a_trailing_qualifier(written: &str) -> Type {
     // rather than dropped, because it is part of the type a reader is shown and part of what `auto` deduces:
     // `const auto& r = x` is a `const int&`, and a layer that answered `int&` would have lost the one word the
     // declaration was written to add.
-    let (qualifier, base) = split_leading_qualifiers(trimmed);
+    let (qualifier, record_tag, base) = split_leading_qualifiers(trimmed);
     if base.is_empty() {
         return Type::builtin("void");
     }
@@ -1423,6 +1589,16 @@ fn parse_type_spelling_without_a_trailing_qualifier(written: &str) -> Type {
             name: base.to_string(),
             arguments: Vec::new(),
         },
+    };
+
+    // **C's tag is kept on the type.** `struct point` and `union value` wrote a record's keyword, and a `Type` that
+    // dropped it could not tell the name from a `typedef` of an `int` — see [`RecordTag`].
+    let qualified = match record_tag {
+        Some(tag) => Type::ElaboratedRecord {
+            tag,
+            of: Arc::new(qualified),
+        },
+        None => qualified,
     };
 
     match qualifier.is_none() {
@@ -1565,15 +1741,17 @@ fn strip_trailing_qualifiers(written: &str) -> (Qualifiers, &str) {
     }
 }
 
-/// A spelling split into the **qualifier it leads with** and the type underneath — `const Widget` →
-/// `(Some("const"), "Widget")`.
+/// A spelling split into the **qualifier it leads with**, the **C record tag it leads with**, and the type
+/// underneath — `const struct point` → `(Some("const"), Some(RecordTag::Struct), "point")`.
 ///
-/// The elaborated keywords (`struct`, `class`, `enum`, `typename`) are stepped over and **not** reported: they are
-/// how a type is disambiguated rather than anything about it, and `struct Widget` and `Widget` are one type. A
-/// qualifier is reported because it is not.
-fn split_leading_qualifiers(written: &str) -> (Qualifiers, &str) {
+/// The elaborated keywords are stepped over: `class`, `enum` and `typename` say how a name is disambiguated and are
+/// **not** reported, because none of them is a C record tag. `struct` and `union` **are** reported — they are the
+/// one written evidence that the name denotes a record rather than a `typedef` of something else — and a qualifier is
+/// reported because it is part of the type.
+fn split_leading_qualifiers(written: &str) -> (Qualifiers, Option<RecordTag>, &str) {
     let mut rest = written.trim();
     let mut qualifier = Qualifiers::NONE;
+    let mut record_tag: Option<RecordTag> = None;
 
     while let Some(word) = rest.split_whitespace().next() {
         if word.len() == rest.len() {
@@ -1583,15 +1761,21 @@ fn split_leading_qualifiers(written: &str) -> (Qualifiers, &str) {
             // **Both, in either order** — `const volatile S` and `volatile const S` are one type, and the second word
             // used to be dropped (`docs/worklog.md` P1-3).
             Some(found) => qualifier = qualifier.with(found),
-            None => match word {
-                "struct" | "class" | "enum" | "typename" => {}
-                _ => break,
-            },
+            None => {
+                // **A C record's keyword is kept** — `struct point` says the name is a record, and a typedef can
+                // write the same name without saying it. `class` and `enum` are C++'s or arithmetic; `enum` is
+                // deliberately not a record tag.
+                if let Some(tag) = RecordTag::of_a_word(word) {
+                    record_tag = Some(tag);
+                } else if !matches!(word, "class" | "enum" | "typename") {
+                    break;
+                }
+            }
         }
         rest = rest[word.len()..].trim_start();
     }
 
-    (qualifier, rest.trim_end())
+    (qualifier, record_tag, rest.trim_end())
 }
 
 /// Split a template argument list on the commas that are **not** inside a nested list.
@@ -2125,9 +2309,9 @@ fn declared_name_range(declarator: &CppSyntaxNode) -> Option<SourceRange> {
 /// **Attributes and declaration specifiers are dropped**, and that is the bug this function was written for: the
 /// old spelling-based reader answered `const [[nodiscard]] constexpr size_type` for a return type, because it
 /// stripped a list of known keywords from text rather than reading the syntax. Here the only nodes that contribute
-/// are the ones that *are* the type's name — a builtin, a name, a `decltype`, an elaborated keyword — and
-/// everything else (`const`, `volatile`, storage class, `constexpr`, attributes) is dropped because it is not part
-/// of what the type is *called*.
+/// are the ones that *are* the type — a builtin, a name, a `decltype`, and an elaborated keyword, whose
+/// `struct`/`union` tag is kept on the type itself — and everything else (`const`, `volatile`, storage class,
+/// `constexpr`, attributes) is dropped because it is not part of what the type is *called*.
 ///
 /// # Why the builtin words are gathered rather than taken from the first node
 ///
@@ -2172,9 +2356,10 @@ fn the_type_a_typeof_names(node: &CppSyntaxNode) -> Option<Type> {
             .find(|child| cpp_parser::CppDeclSpecifierSeq::can_cast(child.kind().into()))?
     };
     let read = read_specifiers_named(&specifiers, None, source_range(specifiers.text_range()));
-    // An elaborated name is the type's *name* on its own: struct point reaches this reader as a specifier sequence
-    // holding BuiltinType "struct" and NamedType "point", and the answer is point — which is what a member list is
-    // keyed under. A payload that resolved to nothing is not an answer.
+    // An elaborated name keeps its keyword on the type: `struct point` reaches this reader as a specifier sequence
+    // holding BuiltinType "struct" and NamedType "point", and the answer is `Type::ElaboratedRecord` around `point`
+    // — the class question sees through it, and C's conversion rule reads the tag. A payload that resolved to
+    // nothing is not an answer.
     (!read.to_string().trim().is_empty()).then_some(read)
 }
 pub(crate) fn read_specifiers(specifiers: &CppSyntaxNode) -> Type {
@@ -2250,6 +2435,9 @@ pub(crate) fn read_specifiers_named(
     let mut an_unnamed_body = false;
     // Was an **elaborated keyword** (`struct`, `class`, `union`, `enum`) written here? See the `BuiltinType` arm.
     let mut elaborated = false;
+    // **Which C record tag**, when the keyword was `struct`/`union` — see [`RecordTag`]. `class` and `enum` are
+    // elaborated too and are not record tags.
+    let mut record_tag: Option<RecordTag> = None;
     // Was a **`const`** written in the sequence, before the type's name? See the end of this function.
     let mut qualifiers_written = Qualifiers::NONE;
 
@@ -2279,7 +2467,14 @@ pub(crate) fn read_specifiers_named(
                 // the alias's target (which a cross-file lookup reads out of that field) was `struct`, and
                 // `exarg_T` — the receiver of thousands of member questions in neovim — answered a member list of
                 // zero. `unsigned long long` is unaffected: those words *are* the type.
-                if matches!(word.as_str(), "struct" | "class" | "union" | "enum") {
+                // **A C record's keyword is evidence, and it is kept.** `struct point` and `typedef int point;` write
+                // the same name and mean different things, so the tag travels on the type ([`RecordTag`]) instead
+                // of being dropped here. `class` and `enum` are elaborated specifiers too and are *not* C record
+                // tags: a class is C++, and an enumeration is an arithmetic type.
+                if let Some(tag) = RecordTag::of_a_word(&word) {
+                    elaborated = true;
+                    record_tag = Some(tag);
+                } else if word == "class" || word == "enum" {
                     elaborated = true;
                 } else if is_a_typeof_spelling(&word) {
                     // **`typeof(struct point)` *is* the type it names.** The payload of a `typeof`/`decltype` specifier
@@ -2398,7 +2593,18 @@ pub(crate) fn read_specifiers_named(
                 match tag {
                     // Assigned rather than only filled when empty: a tag is a name of the declaration's own, and
                     // the "last name wins" rule below is exactly the one that should apply to it.
-                    Some(tag) => named = Some(Type::named(tag)),
+                    Some(tag) => {
+                        // **A definition writes its keyword too.** `struct point { … } origin;` carries the
+                        // keyword on the definition node rather than as a sibling `BuiltinType`, and `origin` is
+                        // still a `struct point` — so the tag is read from the node's own kind. `class` and `enum`
+                        // definitions are not C record tags.
+                        record_tag = match CppSyntaxKind::from(node.kind()) {
+                            CppSyntaxKind::StructDef => Some(RecordTag::Struct),
+                            CppSyntaxKind::UnionDef => Some(RecordTag::Union),
+                            _ => record_tag,
+                        };
+                        named = Some(Type::named(tag));
+                    }
                     None => an_unnamed_body = true,
                 }
             }
@@ -2437,7 +2643,16 @@ pub(crate) fn read_specifiers_named(
     let answer = if !builtin.is_empty() {
         Type::builtin(builtin.join(" "))
     } else if let Some(named) = named {
-        named
+        // **The tag wraps the name it was written before.** `struct point` is one type whose written keyword has to
+        // survive the fact boundary — see [`RecordTag`] — and the wrapper is transparent to lookup and to the
+        // conversion relation, so only its display and C's record rule read it.
+        match record_tag {
+            Some(tag) => Type::ElaboratedRecord {
+                tag,
+                of: Arc::new(named),
+            },
+            None => named,
+        }
     } else if (an_unnamed_body || elaborated) && spelling.is_none() {
         // **A class body nothing named is a type, and it has no spelling here.** `void` is not "no answer": it is a
         // *different type*, and recording it made `static const struct { … } priority[];` answer `void[]` — measured
@@ -3218,6 +3433,71 @@ mod tests {
         assert_eq!(written("char c;", "c"), "char");
     }
 
+    /// **C's tag is part of the type.** `struct point` and `union value` write a keyword that tells a record from a
+    /// `typedef` of something else. The CST reader keeps it on the type — as `Type::ElaboratedRecord` — rather than
+    /// dropping it, so a fact that crosses the `TypeStore` and the conversion question both have it and neither reads
+    /// a spelling for it.
+    #[test]
+    fn a_c_record_keeps_its_tag_on_the_type() {
+        let pointed = type_of("struct point *p;", "p");
+        assert_eq!(pointed.to_string(), "struct point*");
+        let Type::Pointer { to } = &pointed else {
+            panic!("`struct point *p` is a pointer: {pointed:?}");
+        };
+        assert!(
+            matches!(
+                &**to,
+                Type::ElaboratedRecord { tag: RecordTag::Struct, of }
+                    if of.class_name() == Some("point")
+            ),
+            "the pointer's pointee is the elaborated record: {to:?}"
+        );
+        assert_eq!(pointed.class_name(), None, "a pointer names no class");
+
+        let value = type_of("union value v;", "v");
+        assert_eq!(value.to_string(), "union value");
+        assert!(
+            matches!(
+                value,
+                Type::ElaboratedRecord {
+                    tag: RecordTag::Union,
+                    ..
+                }
+            ),
+            "a union writes its own tag: {value:?}"
+        );
+        assert_eq!(
+            value.class_name(),
+            Some("value"),
+            "the tag is transparent to the class question"
+        );
+
+        // **The spelling parser and the tree agree**, so a type that crossed a fact boundary and came back is the
+        // same shape.
+        assert_eq!(parse_type_spelling(&pointed.to_string()), pointed);
+        assert_eq!(parse_type_spelling("union value"), value);
+
+        // **An `enum` is not a record tag** — it is an arithmetic type in C, and `enum colour c = 3;` is ordinary
+        // code — so the reader reports the name alone.
+        assert_eq!(written("enum colour c = 3;", "c"), "colour");
+        assert!(!matches!(
+            parse_type_spelling("colour"),
+            Type::ElaboratedRecord { .. }
+        ));
+
+        // **A typedef use writes no keyword** and stays unelaborated; the alias target may carry the record.
+        let typedef_use = type_of("typedef struct point point;\npoint p;", "p");
+        assert!(
+            matches!(typedef_use, Type::Named { .. }),
+            "a typedef use writes no keyword: {typedef_use:?}"
+        );
+        assert_eq!(
+            type_of("typedef struct point point;", "point").to_string(),
+            "struct point",
+            "the alias's target is the elaborated record the definition named"
+        );
+    }
+
     /// **The pointer lives in the declarator and the base in the specifiers**, and the two have to be joined in
     /// the right order — outermost operator nearest the type.
     ///
@@ -3791,7 +4071,11 @@ mod deducing_specifiers {
     #[test]
     fn a_written_type_is_still_read() {
         assert_eq!(read("int x = 1;"), "int");
-        assert_eq!(read("struct point p = {0};"), "point");
+        assert_eq!(
+            read("struct point p = {0};"),
+            "struct point",
+            "C's tag is part of the type, not a spelling to be stripped"
+        );
         assert_eq!(read("unsigned long n = 0;"), "unsigned long");
     }
 }

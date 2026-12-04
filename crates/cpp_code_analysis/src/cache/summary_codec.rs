@@ -29,6 +29,7 @@ use crate::READING_FINGERPRINT;
 use crate::index::types::{EncodedType, EncodedTypeKind, TypeId, TypeTable};
 use crate::macros;
 use crate::preprocess;
+use crate::sema::types::RecordTag;
 use crate::summary;
 use smol_str::SmolStr;
 use std::path::PathBuf;
@@ -317,7 +318,15 @@ const MAGIC: &[u8; 8] = b"CPPLSSUM";
 /// whatever follows, so the record is refused rather than misread — the ordinary case for a new field, which is what
 /// moving the number is for. A cooked reading and a unit's filed facts carry the same declaration record, so their
 /// numbers move with it ([`COOKED_VERSION`] 9, [`crate::cache::unit_codec::UNIT_CODEC_VERSION`] 8).
-pub const CODEC_VERSION: u32 = 45;
+///
+/// # Version 46
+///
+/// **The type table can hold a C record's tag** — see [`EncodedTypeKind::ElaboratedRecord`]. The tag was previously
+/// dropped at the declaration reader, so this is the first record that can write it; the new kind is the explicit
+/// discriminant `11`, with the tag as its own byte. An older build refuses the record on its version rather than
+/// reading the kind as a node of a different shape. A cooked reading and a unit's filed facts carry the same type
+/// table, so their numbers move with it ([`COOKED_VERSION`] 10).
+pub const CODEC_VERSION: u32 = 46;
 
 /// Write a summary as bytes.
 ///
@@ -1017,6 +1026,24 @@ fn put_str(out: &mut Vec<u8>, value: &str) {
     out.extend_from_slice(value.as_bytes());
 }
 
+/// **The byte a C record tag is written as** — an explicit number, like every other discriminant in this codec, so
+/// that a reordered enum cannot silently change the record's meaning.
+fn encoded_record_tag(tag: RecordTag) -> u8 {
+    match tag {
+        RecordTag::Struct => 0,
+        RecordTag::Union => 1,
+    }
+}
+
+/// The tag a byte names, or `None` for a value this build never wrote.
+fn decoded_record_tag(byte: u8) -> Option<RecordTag> {
+    match byte {
+        0 => Some(RecordTag::Struct),
+        1 => Some(RecordTag::Union),
+        _ => None,
+    }
+}
+
 /// **The type table**, as a count-prefixed list of nodes. The IDs are the summary's local handles; they are
 /// meaningful only beside this table and are rewritten when the summary is inserted into an index.
 fn put_type_table(out: &mut Vec<u8>, table: &TypeTable) {
@@ -1043,6 +1070,11 @@ fn put_type_table(out: &mut Vec<u8>, table: &TypeTable) {
             }
             EncodedTypeKind::Auto => put_u8(out, 3),
             EncodedTypeKind::DecltypeAuto => put_u8(out, 4),
+            EncodedTypeKind::ElaboratedRecord { tag, of } => {
+                put_u8(out, 11);
+                put_u8(out, encoded_record_tag(*tag));
+                put_u32(out, *of);
+            }
             EncodedTypeKind::Pointer(to) => {
                 put_u8(out, 5);
                 put_u32(out, *to);
@@ -1132,6 +1164,10 @@ fn get_type_table(reader: &mut Reader<'_>) -> Result<TypeTable, DecodeError> {
                 of: reader.u32()?,
                 is_const: reader.u8()? != 0,
                 is_volatile: reader.u8()? != 0,
+            },
+            11 => EncodedTypeKind::ElaboratedRecord {
+                tag: decoded_record_tag(reader.u8()?).ok_or(DecodeError::BadDiscriminant)?,
+                of: reader.u32()?,
             },
             _ => return Err(DecodeError::BadDiscriminant),
         };
@@ -1478,6 +1514,24 @@ mod tests {
                         kind: EncodedTypeKind::Named {
                             name: "std::pair".to_string(),
                             arguments: vec![0, 0],
+                        },
+                    },
+                    // **C's record tags, one of each keyword** — the new discriminant, and both of its tag bytes, so
+                    // that the round trip covers the encoding rather than a sample of it.
+                    EncodedType {
+                        id: 2,
+                        spelling: Some("struct point".to_string()),
+                        kind: EncodedTypeKind::ElaboratedRecord {
+                            tag: crate::sema::types::RecordTag::Struct,
+                            of: 0,
+                        },
+                    },
+                    EncodedType {
+                        id: 3,
+                        spelling: Some("union value".to_string()),
+                        kind: EncodedTypeKind::ElaboratedRecord {
+                            tag: crate::sema::types::RecordTag::Union,
+                            of: 0,
                         },
                     },
                 ],
@@ -2133,7 +2187,12 @@ const COOKED_MAGIC: &[u8; 8] = b"CPPLSCKR";
 /// 9: the reading's declaration records gained the parameter list's own `...` byte ([`DeclFact::variadic_parameters`],
 /// [`CODEC_VERSION`] 45). A record written before this has no such byte, so it is refused rather than decoded from the
 /// bytes that follow it.
-const COOKED_VERSION: u32 = 9;
+///
+/// 10: the reading's type table can hold a **C record's tag** ([`EncodedTypeKind::ElaboratedRecord`], [`CODEC_VERSION`]
+/// 46). The kind is a new discriminant, so a record written by this build is refused by an older one and an older
+/// record — which can only hold the earlier kinds — would still decode; the number moves so that the two record
+/// versions stay in step, which is the rule version 6 set for the shared type table.
+const COOKED_VERSION: u32 = 10;
 
 /// **The record has its rendering with it** — see [`COOKED_VERSION`].
 const COOKED_HAS_A_RENDERING: u8 = 1;

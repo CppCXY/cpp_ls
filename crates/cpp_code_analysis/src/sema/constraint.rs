@@ -168,6 +168,9 @@ impl Trait {
                 ComputedType::Qualified(qualified) => base = &qualified.of,
                 ComputedType::Array { of, .. } => base = of,
                 ComputedType::Function(function) => base = &function.returns,
+                // **C's record tag is transparent to the trait question** — `std::integral<struct S>` asked the
+                // scalar under the keyword, which is the name; the tag is `sema::convert`'s evidence, not a shape.
+                ComputedType::ElaboratedRecord { of, .. } => base = of,
                 _ => break,
             }
         }

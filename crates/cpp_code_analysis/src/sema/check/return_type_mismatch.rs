@@ -74,13 +74,13 @@ impl Check for ReturnTypeMismatch {
                 continue;
             }
             // **The return type as the conversion question takes it**, and the spelling the message quotes. The two
-            // come from the same fact; the C tag (`struct point`) is the written metadata a `Type` cannot carry.
+            // come from the same fact, and the type carries C's tag (`struct point`) — nothing here reads the
+            // spelling for it.
             let declared = context
                 .index()
                 .returns_spelling_of(fact)
                 .map_or_else(|| computed.to_string(), |written| written.to_string());
             let declared_type = computed.to_sema_type();
-            let declared_tag = sema::convert::tagged_record_in(&declared);
 
             for returned in the_returns_in(&function) {
                 // **A `co_return` is the coroutine promise`s business, not a conversion.** The parser files
@@ -157,7 +157,6 @@ impl Check for ReturnTypeMismatch {
                         let conversion = sema::convert::conversion_to(
                             &from,
                             &declared_type,
-                            declared_tag,
                             context.language.family(),
                             |class| a_class_can_be_built_from(context, class, &from),
                         );

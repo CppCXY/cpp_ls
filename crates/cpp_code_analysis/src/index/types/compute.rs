@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use smol_str::SmolStr;
 
-use crate::sema::types::{Qualifiers, Type};
+use crate::sema::types::{Qualifiers, RecordTag, Type};
 
 /// A name and its arguments — boxed inside [`ComputedType::Named`] so the enum's inline size stays small.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -52,6 +52,12 @@ pub enum ComputedType {
     TemplateParameter(SmolStr),
     Auto,
     DecltypeAuto,
+    /// **A C record written with its tag** — `struct point`, `union value`. The tag is display and C-conversion
+    /// evidence; the shape is the type underneath, so every structural question looks through it.
+    ElaboratedRecord {
+        tag: RecordTag,
+        of: Arc<ComputedType>,
+    },
     Pointer(Arc<ComputedType>),
     Reference {
         to: Arc<ComputedType>,
@@ -80,6 +86,8 @@ impl ComputedType {
             ComputedType::Named(named) => Some(named.name.as_str()),
             ComputedType::Reference { to, .. } => to.class_name(),
             ComputedType::Qualified(qualified) => qualified.of.class_name(),
+            // **C's tag is transparent to a class question** — `struct point` names the record `point`.
+            ComputedType::ElaboratedRecord { of, .. } => of.class_name(),
             _ => None,
         }
     }
@@ -98,6 +106,7 @@ impl ComputedType {
             ComputedType::Reference { to, .. } => to.bare_name(),
             ComputedType::Array { of, .. } => of.bare_name(),
             ComputedType::Qualified(qualified) => qualified.of.bare_name(),
+            ComputedType::ElaboratedRecord { of, .. } => of.bare_name(),
             ComputedType::Auto | ComputedType::DecltypeAuto | ComputedType::Function(_) => None,
         }
     }
@@ -108,6 +117,7 @@ impl ComputedType {
             ComputedType::Named(named) => &named.arguments,
             ComputedType::Reference { to, .. } => to.arguments(),
             ComputedType::Qualified(qualified) => qualified.of.arguments(),
+            ComputedType::ElaboratedRecord { of, .. } => of.arguments(),
             _ => &[],
         }
     }
@@ -116,6 +126,7 @@ impl ComputedType {
         match self {
             ComputedType::Qualified(qualified) => qualified.is_const,
             ComputedType::Reference { to, .. } => to.is_const(),
+            ComputedType::ElaboratedRecord { of, .. } => of.is_const(),
             _ => false,
         }
     }
@@ -137,6 +148,7 @@ impl ComputedType {
             ComputedType::Pointer(to) | ComputedType::Pack(to) => to.is_a_placeholder(),
             ComputedType::Reference { to, .. } => to.is_a_placeholder(),
             ComputedType::Qualified(qualified) => qualified.of.is_a_placeholder(),
+            ComputedType::ElaboratedRecord { of, .. } => of.is_a_placeholder(),
             _ => false,
         }
     }
@@ -164,6 +176,7 @@ impl ComputedType {
                 ComputedType::Pointer(to) | ComputedType::Pack(to) => to.heap_bytes(),
                 ComputedType::Reference { to, .. } => to.heap_bytes(),
                 ComputedType::Array { of, .. } => of.heap_bytes(),
+                ComputedType::ElaboratedRecord { of, .. } => of.heap_bytes(),
                 ComputedType::Function(function) => {
                     size_of::<FunctionType>()
                         + function.returns.heap_bytes()
@@ -199,6 +212,10 @@ impl ComputedType {
             },
             ComputedType::DecltypeAuto => Type::Builtin {
                 spelling: "decltype(auto)".to_string(),
+            },
+            ComputedType::ElaboratedRecord { tag, of } => Type::ElaboratedRecord {
+                tag: *tag,
+                of: Arc::new(of.to_sema_type()),
             },
             ComputedType::Pointer(to) => Type::Pointer {
                 to: Arc::new(to.to_sema_type()),
@@ -258,6 +275,10 @@ impl ComputedType {
             | ComputedType::TemplateParameter(_)
             | ComputedType::Auto
             | ComputedType::DecltypeAuto => self.clone(),
+            ComputedType::ElaboratedRecord { tag, of } => ComputedType::ElaboratedRecord {
+                tag: *tag,
+                of: Arc::new(of.replacing(name, with)),
+            },
             ComputedType::Pointer(to) => {
                 ComputedType::Pointer(Arc::new(to.replacing(name, with)))
             }
@@ -300,6 +321,10 @@ impl ComputedType {
             ComputedType::Builtin(_) | ComputedType::Auto | ComputedType::DecltypeAuto => {
                 self.clone()
             }
+            ComputedType::ElaboratedRecord { tag, of } => ComputedType::ElaboratedRecord {
+                tag: *tag,
+                of: Arc::new(of.substituted(bindings)),
+            },
             ComputedType::Named(named) => ComputedType::named(
                 named.name.clone(),
                 named
@@ -348,6 +373,10 @@ impl From<&Type> for ComputedType {
                 arguments.iter().map(ComputedType::from).collect(),
             ),
             Type::TemplateParameter { name } => ComputedType::TemplateParameter(name.into()),
+            Type::ElaboratedRecord { tag, of } => ComputedType::ElaboratedRecord {
+                tag: *tag,
+                of: Arc::new(ComputedType::from(&**of)),
+            },
             Type::Pointer { to } => ComputedType::Pointer(Arc::new(ComputedType::from(&**to))),
             Type::Reference { to, rvalue } => ComputedType::Reference {
                 to: Arc::new(ComputedType::from(&**to)),
@@ -398,6 +427,9 @@ impl fmt::Display for ComputedType {
             }
             ComputedType::Auto => write!(out, "auto"),
             ComputedType::DecltypeAuto => write!(out, "decltype(auto)"),
+            // **The tag is written back**, which is what a display consumer quotes; the shape is what every other
+            // consumer reads.
+            ComputedType::ElaboratedRecord { tag, of } => write!(out, "{} {of}", tag.word()),
             ComputedType::Pointer(to) => write!(out, "{to}*"),
             ComputedType::Reference { to, rvalue } => {
                 write!(out, "{to}{}", if *rvalue { "&&" } else { "&" })

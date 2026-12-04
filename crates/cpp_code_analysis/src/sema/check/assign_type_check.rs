@@ -412,7 +412,7 @@ fn not_assignable(type_of: &sema::types::Type) -> Option<NotAssignable> {
 // a fact's type is a value, and "is this a placeholder?" is a question about its variants.
 
 /// **A type a value is being put into** — the structure the conversion question takes, plus the spelling a message
-/// quotes and the C tag (`struct point`) that a `Type` cannot carry.
+/// quotes.
 ///
 /// Built once per declaration, from the fact's [`DeclaredType`](crate::cache::summary::DeclaredType): the type is
 /// resolved structurally (never parsed), and the spelling is the display edge. Two declarations of one name are
@@ -422,9 +422,6 @@ fn not_assignable(type_of: &sema::types::Type) -> Option<NotAssignable> {
 struct Target {
     type_of: sema::types::Type,
     written: smol_str::SmolStr,
-    /// The name after `struct`/`union` when the declaration wrote C's tag syntax — boundary metadata read from the
-    /// spelling, as [`sema::convert::conversion_to`] documents.
-    tagged_record: Option<String>,
 }
 
 impl Target {
@@ -437,7 +434,6 @@ impl Target {
         Some(Target {
             type_of: computed.to_sema_type(),
             written: smol_str::SmolStr::new(written.trim()),
-            tagged_record: sema::convert::tagged_record_in(written).map(str::to_string),
         })
     }
 }
@@ -468,7 +464,7 @@ fn report_if_it_does_not_convert(
     };
     // **One facility, shared with `param-type-check`** — `sema::convert` asks the type relation first and the index
     // only for the class question, and answers `Unknown` — silence — when neither can speak. The target is the fact's
-    // own **type**, resolved once above; the C tag is metadata read from the spelling at that same construction edge.
+    // own **type**, resolved once above, and C's tag is part of it — nothing here reads a spelling for it.
     // **C's string-literal rule** — see [`CheckContext::a_string_literal_in_a_char_pointer_position`].
     if context.a_string_literal_in_a_char_pointer_position(expression, &target.type_of) {
         return;
@@ -476,7 +472,6 @@ fn report_if_it_does_not_convert(
     if sema::convert::conversion_to(
         &from,
         &target.type_of,
-        target.tagged_record.as_deref(),
         context.language.family(),
         |class| a_class_can_be_built_from(context, class, &from),
     ) == sema::convert::Conversion::Refused

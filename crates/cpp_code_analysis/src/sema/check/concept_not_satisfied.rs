@@ -281,8 +281,7 @@ impl Concept {
             Concept::ConvertibleTo(written) => {
                 // **The concept's argument, parsed once here.** The conversion below takes the `Type`, not a
                 // spelling: the old form wrote the parsed shape back out and parsed it again, which is a second
-                // reader of the same question. The tag is the written metadata a parsed type cannot carry.
-                let tagged_record = sema::convert::tagged_record_in(written);
+                // reader of the same question. C's tag is part of the parsed type now, so nothing is read beside it.
                 let target = sema::types::parse_type_spelling(written);
                 match passed.convertible_to(&target) {
                     // The class case goes through the shared facility, exactly as `param-type-check` asks it — a
@@ -290,9 +289,7 @@ impl Concept {
                     Known::No => Some(false),
                     Known::Yes(()) => Some(true),
                     Known::Unknown(_) => Some(!matches!(
-                        sema::convert::conversion_to(passed, &target, tagged_record, None, |_| {
-                            None
-                        }),
+                        sema::convert::conversion_to(passed, &target, None, |_| None),
                         sema::convert::Conversion::Refused
                     )),
                 }

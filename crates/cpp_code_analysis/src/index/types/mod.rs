@@ -25,7 +25,7 @@ use std::fmt;
 use rustc_hash::FxHashMap;
 use smol_str::SmolStr;
 
-use crate::sema::types::Type;
+use crate::sema::types::{RecordTag, Type};
 
 pub mod compute;
 pub use compute::{ComputedType, FunctionType, NamedType, QualifiedType};
@@ -131,6 +131,12 @@ pub enum TypeKind {
     Auto,
     /// `decltype(auto)`, which is a placeholder with different deduction rules from `auto`.
     DecltypeAuto,
+    /// **A C record written with its tag** — `struct point`, `union value`. The tag is what tells a record's name
+    /// from a `typedef` of something else; see [`crate::sema::types::RecordTag`].
+    ElaboratedRecord {
+        tag: RecordTag,
+        of: TypeId,
+    },
     Pointer(TypeId),
     Reference {
         to: TypeId,
@@ -303,6 +309,10 @@ impl TypeStore {
             Type::TemplateParameter { name } => {
                 TypeKind::TemplateParameter(self.names.intern(name))
             }
+            Type::ElaboratedRecord { tag, of } => TypeKind::ElaboratedRecord {
+                tag: *tag,
+                of: self.intern_type(of),
+            },
             Type::Pointer { to } => TypeKind::Pointer(self.intern_type(to)),
             Type::Reference { to, rvalue } => TypeKind::Reference {
                 to: self.intern_type(to),
@@ -422,6 +432,10 @@ impl TypeStore {
             }
             TypeKind::Auto => ComputedType::Auto,
             TypeKind::DecltypeAuto => ComputedType::DecltypeAuto,
+            TypeKind::ElaboratedRecord { tag, of } => ComputedType::ElaboratedRecord {
+                tag: *tag,
+                of: std::sync::Arc::new(self.materialize(*of)?),
+            },
             TypeKind::Pointer(to) => {
                 ComputedType::Pointer(std::sync::Arc::new(self.materialize(*to)?))
             }
@@ -487,6 +501,13 @@ impl TypeStore {
                 ),
                 TypeKind::Auto => EncodedTypeKind::Auto,
                 TypeKind::DecltypeAuto => EncodedTypeKind::DecltypeAuto,
+                TypeKind::ElaboratedRecord { tag, of } => {
+                    pending.push(*of);
+                    EncodedTypeKind::ElaboratedRecord {
+                        tag: *tag,
+                        of: of.0,
+                    }
+                }
                 TypeKind::Pointer(to) => {
                     pending.push(*to);
                     EncodedTypeKind::Pointer(to.0)
@@ -564,6 +585,10 @@ impl TypeStore {
                 }
                 EncodedTypeKind::Auto => TypeKind::Auto,
                 EncodedTypeKind::DecltypeAuto => TypeKind::DecltypeAuto,
+                EncodedTypeKind::ElaboratedRecord { tag, of } => TypeKind::ElaboratedRecord {
+                    tag: *tag,
+                    of: child(&map, *of),
+                },
                 EncodedTypeKind::Pointer(to) => TypeKind::Pointer(child(&map, *to)),
                 EncodedTypeKind::Reference { to, rvalue } => TypeKind::Reference {
                     to: child(&map, *to),
@@ -661,6 +686,10 @@ pub enum EncodedTypeKind {
     TemplateParameter(String),
     Auto,
     DecltypeAuto,
+    ElaboratedRecord {
+        tag: RecordTag,
+        of: u32,
+    },
     Pointer(u32),
     Reference {
         to: u32,
@@ -718,6 +747,7 @@ impl TypeTable {
                 EncodedTypeKind::Named { arguments, .. } => pending.extend(arguments.iter().copied()),
                 EncodedTypeKind::Pointer(to)
                 | EncodedTypeKind::Pack(to)
+                | EncodedTypeKind::ElaboratedRecord { of: to, .. }
                 | EncodedTypeKind::Qualified { of: to, .. }
                 | EncodedTypeKind::Reference { to, .. }
                 | EncodedTypeKind::Array { of: to, .. } => pending.push(*to),
@@ -810,6 +840,8 @@ impl<'a> TypeRef<'a> {
             TypeKind::Reference { to, .. } | TypeKind::Qualified { of: to, .. } => {
                 self.store.type_ref(*to)?.class_name()
             }
+            // **C's tag is transparent to a class question** — `struct point` names the record `point`.
+            TypeKind::ElaboratedRecord { of, .. } => self.store.type_ref(*of)?.class_name(),
             _ => None,
         }
     }
@@ -818,7 +850,9 @@ impl<'a> TypeRef<'a> {
     pub fn arguments(self) -> &'a [TypeId] {
         match self.kind() {
             TypeKind::Named { arguments, .. } => self.store.arguments(*arguments),
-            TypeKind::Reference { to, .. } | TypeKind::Qualified { of: to, .. } => {
+            TypeKind::Reference { to, .. }
+            | TypeKind::Qualified { of: to, .. }
+            | TypeKind::ElaboratedRecord { of: to, .. } => {
                 self.store.type_ref(*to).map_or(&[], TypeRef::arguments)
             }
             _ => &[],
@@ -871,6 +905,12 @@ impl<'a> TypeRef<'a> {
             }
             TypeKind::Auto => "auto".to_string(),
             TypeKind::DecltypeAuto => "decltype(auto)".to_string(),
+            // **The tag is written back** for a node that has no source spelling of its own; one that has a spelling
+            // is displayed from it, so the file's own characters win.
+            TypeKind::ElaboratedRecord { tag, of } => self.store.type_ref(*of).map_or_else(
+                || format!("{} <unknown>", tag.word()),
+                |inner| format!("{} {}", tag.word(), inner.render()),
+            ),
             TypeKind::Pointer(to) => self.store.type_ref(*to).map_or_else(
                 || "<unknown>*".to_string(),
                 |inner| format!("{}*", inner.render()),
@@ -918,7 +958,7 @@ impl<'a> TypeRef<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sema::types::{Qualifiers, Type};
+    use crate::sema::types::{Qualifiers, RecordTag, Type};
     use std::mem::size_of;
     use std::sync::Arc;
 
@@ -988,6 +1028,60 @@ mod tests {
         assert_eq!(
             loaded.type_ref(restored).unwrap().class_name(),
             Some("std::vector")
+        );
+    }
+
+    /// **C's record tag crosses the store and the record that carries it.** The tag is written on the declaration, so
+    /// a fact's handle has to materialize it back — a `ComputedType` for the queries and a `Type` for the conversion
+    /// question — and the table a summary exports has to bring it along. Dropping it at either boundary is what would
+    /// turn `struct point *` into a name a `typedef` could also spell.
+    #[test]
+    fn a_c_record_tag_survives_the_store_and_the_table() {
+        let mut store = TypeStore::new();
+        let written = store.intern_spelling("struct point *");
+        let computed = store.materialize(written).expect("materialized");
+        assert_eq!(computed.to_string(), "struct point*");
+        let parser = computed.to_sema_type();
+        assert!(
+            matches!(
+                parser,
+                Type::Pointer { ref to }
+                    if matches!(
+                        **to,
+                        Type::ElaboratedRecord {
+                            tag: RecordTag::Struct,
+                            ..
+                        }
+                    )
+            ),
+            "the tag survives materialization: {parser:?}"
+        );
+
+        let value = store.intern_spelling("union value");
+        assert_eq!(
+            store.materialize(value).expect("materialized").to_string(),
+            "union value",
+            "a union writes its own keyword"
+        );
+
+        // **The table a summary writes is the same shape.** Export, import into a fresh store, and read it back:
+        // both records must answer their tag from the imported nodes.
+        let table = store.export([written, value]);
+        let mut loaded = TypeStore::new();
+        let mapping = loaded.import(&table);
+        assert_eq!(
+            loaded
+                .materialize(mapping[&written.raw()])
+                .expect("restored")
+                .to_string(),
+            "struct point*"
+        );
+        assert_eq!(
+            loaded
+                .materialize(mapping[&value.raw()])
+                .expect("restored")
+                .to_string(),
+            "union value"
         );
     }
 

@@ -2151,11 +2151,13 @@ int g(void) { return plain.d; }
     assert_eq!(members("Plain"), ["e"], "a named body with a variable");
 
     // **And the answers are reachable through the code**, which is what a member list is for: the receiver's type
-    // comes from the declaration, and the member's from the list.
+    // comes from the declaration, and the member's from the list. The variable's type keeps C's tag, because that is
+    // what the declaration wrote: the type is `Type::ElaboratedRecord` around `Plain`, and the class question sees
+    // through it to the record whose members answer.
     assert_eq!(
         type_of_use(source, "plain").as_deref(),
-        Some("Plain"),
-        "a named body types its variable as the tag"
+        Some("struct Plain"),
+        "a named body types its variable as the tagged record"
     );
     assert_eq!(
         type_of_use(source, "o").as_deref(),
@@ -2226,12 +2228,14 @@ int f(void) { exarg_T eap; return eap.addr_count; }
         Some("int"),
         "and its member access is typed through the tag's body"
     );
-    // **The elaborated keyword is not part of the type.** `struct exarg raw;` used to record `struct` — the keyword
-    // alone — because the grammar reads `struct exarg` as a `BuiltinType` plus a `NamedType`, and the builtin won.
+    // **The keyword is kept on the type, and it is the whole point of the representation.** `struct exarg raw;` used
+    // to record `struct` — the keyword alone — because the grammar reads `struct exarg` as a `BuiltinType` plus a
+    // `NamedType` and the builtin won. The tag is now carried *with* the name (`Type::ElaboratedRecord`), so the
+    // type is the record `exarg` and its display is the file's own `struct exarg`.
     assert_eq!(
         type_of_use(source, "raw").as_deref(),
-        Some("exarg"),
-        "`struct exarg` spells the type `exarg`"
+        Some("struct exarg"),
+        "`struct exarg` spells the elaborated record"
     );
 }
 
@@ -3440,9 +3444,10 @@ std::string f() {
 /// The relation answers `No` for `int` → `_Ty2&&` because `_Ty2` is not `int`, and `_Ty2` is a *template parameter*. Only a
 /// class the index can find decides those; one it cannot see makes the answer `Unknown`, and `Unknown` reports nothing.
 ///
-/// The conversion question takes **parsed types**: a caller parses the written target once at its own boundary, and
-/// the C tag (`struct point`) is metadata read from that spelling there, because a `Named` type cannot say whether its
-/// name was written with one. This pins the rules the checks rely on at that seam.
+/// The conversion question takes **parsed types**, and C's tag (`struct point`) is part of the `Type` — the
+/// declaration reader and `parse_type_spelling` produce `Type::ElaboratedRecord` from the written keyword — so the
+/// conversion core derives the record structurally and no caller passes a spelling. This pins the rules the checks
+/// rely on at that seam.
 #[test]
 fn a_template_parameter_target_is_not_a_refusal() {
     use cpp_code_analysis::sema::convert::{Conversion, conversion_to};
@@ -3451,14 +3456,12 @@ fn a_template_parameter_target_is_not_a_refusal() {
 
     let an_int = Type::builtin("int");
     assert_eq!(
-        conversion_to(&an_int, &parse_type_spelling("_Ty2&&"), None, None, |_| {
-            None
-        }),
+        conversion_to(&an_int, &parse_type_spelling("_Ty2&&"), None, |_| None),
         Conversion::Unknown,
         "an unread template parameter is cannot-tell, not a refusal"
     );
     assert_eq!(
-        conversion_to(&an_int, &parse_type_spelling("T"), None, None, |_| None),
+        conversion_to(&an_int, &parse_type_spelling("T"), None, |_| None),
         Conversion::Unknown,
         "and so is a bare `T`"
     );
@@ -3467,7 +3470,7 @@ fn a_template_parameter_target_is_not_a_refusal() {
         name: "T".to_string(),
     };
     assert_eq!(
-        conversion_to(&an_int, &a_parameter, None, None, |_| None),
+        conversion_to(&an_int, &a_parameter, None, |_| None),
         Conversion::Unknown,
         "`Type::TemplateParameter` is a template parameter, structurally"
     );
@@ -3477,7 +3480,6 @@ fn a_template_parameter_target_is_not_a_refusal() {
             &an_int,
             &parse_type_spelling("const Widget&"),
             None,
-            None,
             |_| Some(false)
         ),
         Conversion::Refused,
@@ -3485,23 +3487,18 @@ fn a_template_parameter_target_is_not_a_refusal() {
     // **And an unread class on the *source* side is cannot-tell too**, not a refusal.
     let a_string = parse_type_spelling("std::string");
     assert_eq!(
-        conversion_to(&a_string, &Type::builtin("int"), None, None, |_| None),
+        conversion_to(&a_string, &Type::builtin("int"), None, |_| None),
         Conversion::Unknown
     );
-    // **A pointer to `bool` is a standard conversion**, in both languages.
-    let a_pointer = parse_type_spelling("const char *");
-    assert_eq!(
-        conversion_to(&a_pointer, &Type::builtin("bool"), None, None, |_| None),
-        Conversion::Implicit,
-    );
-    // **In C, a tagged record is nobody else's type** — the tag is metadata the `Type` cannot carry, so the caller
-    // passes it from the written spelling (`struct point *`) and the core stays structural.
+
+    // **In C, a record written with its tag is nobody else's type.** The keyword is on the `Type` — a `struct point *`
+    // answers `Pointer { to: ElaboratedRecord { tag: Struct, of: Named("point") } }` — so the rule below is decided
+    // without a spelling being read.
     let a_record_pointer = parse_type_spelling("struct point *");
     assert_eq!(
         conversion_to(
             &parse_type_spelling("int *"),
             &a_record_pointer,
-            Some("point"),
             Some(Family::C),
             |_| None
         ),
@@ -3512,24 +3509,68 @@ fn a_template_parameter_target_is_not_a_refusal() {
         conversion_to(
             &a_record_pointer,
             &a_record_pointer,
-            Some("point"),
             Some(Family::C),
             |_| None
         ),
         Conversion::Implicit,
         "and the record itself converts to the same record"
     );
-    // **The gate matters**: the same pair without the C tag metadata is `Unknown`, not a refusal — the type algebra
-    // cannot tell the name is a record, and the safe direction is silence.
+    // **A `union` tag is a record tag as well**, and the keyword written on each side has to agree.
+    let a_union_pointer = parse_type_spelling("union value *");
+    assert_eq!(
+        conversion_to(
+            &parse_type_spelling("struct value *"),
+            &a_union_pointer,
+            Some(Family::C),
+            |_| None
+        ),
+        Conversion::Refused,
+        "a `struct value` is not a `union value`"
+    );
+    assert_eq!(
+        conversion_to(&a_union_pointer, &a_union_pointer, Some(Family::C), |_| None),
+        Conversion::Implicit,
+        "a `union value *` converts to itself"
+    );
+    // **The gate matters**: a target written without a tag is not the C record rule's question at all — `point *`
+    // after `typedef struct point point;` is the same record, and `typedef int point;` is not, so the answer stays
+    // `Unknown` (silence) rather than becoming a refusal.
     assert_eq!(
         conversion_to(
             &parse_type_spelling("int *"),
-            &a_record_pointer,
-            None,
+            &parse_type_spelling("point *"),
             Some(Family::C),
             |_| None
         ),
         Conversion::Unknown,
+    );
+    // **A typedef writes no tag, and a `void *` converts to any object pointer in C** — neither is refused as a
+    // record conversion.
+    assert!(
+        !conversion_to(
+            &an_int,
+            &parse_type_spelling("size_t"),
+            Some(Family::C),
+            |_| None
+        )
+        .is_refused(),
+        "an `int` reaching a typedef is not a record mismatch"
+    );
+    assert!(
+        !conversion_to(
+            &parse_type_spelling("void *"),
+            &a_record_pointer,
+            Some(Family::C),
+            |_| None
+        )
+        .is_refused(),
+        "`void *` converts to any object pointer in C"
+    );
+    // **A pointer to `bool` is a standard conversion**, in both languages.
+    let a_pointer = parse_type_spelling("const char *");
+    assert_eq!(
+        conversion_to(&a_pointer, &Type::builtin("bool"), None, |_| None),
+        Conversion::Implicit,
     );
 }
 

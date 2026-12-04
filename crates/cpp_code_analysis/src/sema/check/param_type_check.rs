@@ -23,8 +23,8 @@
 //! **Every candidate parameter is a structured type.** A function this file defines has its parameter lowered from the
 //! `CppParam` node; a declaration the index holds resolves the type from its [`ParameterFact`]s, and a member applies
 //! its instantiation's substitution and its class's aliases structurally — so nothing below this boundary parses a
-//! spelling. The written form survives for two display-only jobs: the message quotes it, and C's tag metadata
-//! (`struct point`) is read from it, since a `Type` cannot say whether its name was tagged.
+//! spelling. The written form survives for one display-only job: the message quotes it. C's tag (`struct point`) is
+//! part of the `Type` (`Type::ElaboratedRecord`), not a second reading of that text.
 //!
 //! [`ParameterFact`]: crate::index::params::ParameterFact
 //!
@@ -95,7 +95,7 @@ impl Check for ParamTypeCheck {
             };
             // **Read once, here.** The parameter's type is lowered from its own node — the tree separates the type
             // from the name, so there is nothing to strip — and the conversion question takes the value, so the
-            // conversion never parses. `written` is what the finding quotes and where C's tag metadata is read.
+            // conversion never parses. `written` is what the finding quotes; the type carries C's tag.
             let parameters: Vec<CandidateParameter> = candidates_of_a_function(&function);
             let namespaces = enclosing_namespaces(&function);
             match by_name.entry(name) {
@@ -253,18 +253,16 @@ fn candidates_of_a_list(parameters: &CppParamList) -> Vec<CandidateParameter> {
 }
 
 /// **One candidate parameter, read once at this boundary** — the spelling the declaring file wrote (the finding
-/// quotes it, and C's tag metadata reads it) and the [`Type`](sema::types::Type) the conversion question takes.
+/// quotes it) and the [`Type`](sema::types::Type) the conversion question takes, which carries C's tag.
 ///
 /// The type is **lowered structurally**: from the parameter's own `CppParam` when the tree is in hand, or from the
 /// [`crate::index::params::ParameterFact`] a summary or a cooked reading filed — which holds a
 /// [`DeclaredType`](crate::cache::summary::DeclaredType) and resolves through the one store. No spelling is parsed:
-/// `written` exists for the message and for the C tag (`struct point`), the one piece of written evidence a `Type`
-/// cannot carry.
+/// `written` exists for the message alone.
 #[derive(Clone)]
 struct CandidateParameter {
     written: String,
     type_of: sema::types::Type,
-    tagged_record: Option<String>,
 }
 
 impl CandidateParameter {
@@ -273,16 +271,12 @@ impl CandidateParameter {
     fn from_a_node(parameter: &CppParam) -> Option<Self> {
         let type_of = sema::types::type_of_a_parameter(parameter)?;
         let written = parameter.get_type_text();
-        Some(Self {
-            tagged_record: sema::convert::tagged_record_in(&written).map(str::to_string),
-            written,
-            type_of,
-        })
+        Some(Self { written, type_of })
     }
 
     /// **From a parameter fact** — a summary's, a cooked reading's, or the synthetic arena's. The fact's type is
     /// resolved by [`crate::ProjectIndex::parameter_type`] and the spelling by
-    /// [`crate::ProjectIndex::parameter_spelling`], both read-only; the C tag is the metadata read from that spelling.
+    /// [`crate::ProjectIndex::parameter_spelling`], both read-only; the C tag is part of the resolved type.
     fn from_fact(
         index: &crate::ProjectIndex,
         parameter: &crate::index::params::ParameterFact,
@@ -290,7 +284,6 @@ impl CandidateParameter {
         let type_of = index.parameter_type(parameter)?.to_sema_type();
         let written = index.parameter_spelling(parameter)?;
         Some(Self {
-            tagged_record: sema::convert::tagged_record_in(&written).map(str::to_string),
             written: written.to_string(),
             type_of,
         })
@@ -300,7 +293,7 @@ impl CandidateParameter {
     ///
     /// `std::vector<int>::push_back` declares `T value`, and what the call faces is `int` — so the substitution the row
     /// carries is applied **structurally** to the type ([`crate::index::types::ComputedType::substituted`]) and, for
-    /// the message and the C tag only, to the spelling as text. That is the computation twin of
+    /// the message only, to the spelling as text. That is the computation twin of
     /// [`crate::ProjectIndex::member_parameter_list`], which the display layer already had.
     fn from_a_member(
         index: &crate::ProjectIndex,
@@ -321,7 +314,6 @@ impl CandidateParameter {
             written = smol_str::SmolStr::new(substitution.applied_to_spelling(&written, fact));
         }
         Some(Self {
-            tagged_record: sema::convert::tagged_record_in(&written).map(str::to_string),
             written: written.to_string(),
             type_of: type_of.to_sema_type(),
         })
@@ -330,12 +322,11 @@ impl CandidateParameter {
     /// **From a type the model already holds** — the function-pointer signature's parameters.
     ///
     /// The spelling is written only because the finding quotes it, and it is written by [`a_spelling_of`], which
-    /// never writes a C tag; so there is no tag metadata to carry here.
+    /// writes C's tag from the type when there is one.
     fn from_type(type_of: &sema::types::Type) -> Option<Self> {
         Some(Self {
             written: a_spelling_of(type_of)?,
             type_of: type_of.clone(),
-            tagged_record: None,
         })
     }
 }
@@ -403,11 +394,10 @@ fn check_the_arguments(
             // first and the index only for the class question, so a class nobody has read answers `Unknown` and
             // stays quiet, and **only a definite refusal counts**: a candidate that could take the argument, or one
             // this layer cannot compare, keeps its place. The parameter was parsed once when the candidates were
-            // built, and the C tag is the metadata read from the same spelling at that boundary.
+            // built, and its type carries C's tag, which the shared facility reads structurally.
             if !sema::convert::conversion_to(
                 &from,
                 &parameter.type_of,
-                parameter.tagged_record.as_deref(),
                 context.language.family(),
                 |class| a_class_can_be_built_from(context, class, &from),
             )

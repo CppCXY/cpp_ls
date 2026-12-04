@@ -6,9 +6,9 @@
 //!
 //! **The question is asked of two parsed types** ([`conversion_to`]). The declaration layers record spellings — a
 //! summary's `parameter_list`, a return type written in a header — so each caller parses its target once at its own
-//! boundary and passes the [`Type`](sema::types::Type); this module never parses the same spelling again. The one
-//! piece of written evidence a parsed type cannot carry is C's tag (`struct point`), which crosses the boundary as
-//! explicit metadata ([`tagged_record_in`]) rather than as a second reading of the text.
+//! boundary and passes the [`Type`]; this module never parses the same spelling again. C's tag
+//! (`struct point`) is not an exception: the type carries it as [`Type::ElaboratedRecord`] (see
+//! [`RecordTag`]), so the rule below reads the type and no caller hands over a spelling.
 //!
 //! # The one rule that must not be lost
 //!
@@ -16,7 +16,7 @@
 //! a template parameter, a dependent type — all of those are `Unknown`, and all of them are silent.
 
 use crate::Known;
-use crate::sema;
+use crate::sema::types::{RecordTag, Type};
 use cpp_parser::features;
 
 /// **What it takes to use a value of one type where another is expected.**
@@ -42,12 +42,12 @@ impl Conversion {
 }
 
 /// **Is this a pointer, through any qualifiers?** — `const char*`, `T* const`, `T*`.
-fn a_pointer(type_of: &sema::types::Type) -> bool {
+fn a_pointer(type_of: &Type) -> bool {
     match type_of {
-        sema::types::Type::Pointer { .. } => true,
-        sema::types::Type::Qualified { of, .. } => a_pointer(of),
+        Type::Pointer { .. } => true,
+        Type::Qualified { of, .. } => a_pointer(of),
         // An array decays to a pointer in an assignment to a scalar; `bool b = array;` is the same conversion.
-        sema::types::Type::Array { .. } => true,
+        Type::Array { .. } => true,
         _ => false,
     }
 }
@@ -58,26 +58,24 @@ fn a_pointer(type_of: &sema::types::Type) -> bool {
 /// qualifier belongs to the type it was written on, so both are transparent to the class question: `const Widget&`
 /// asks about `Widget`, and `Widget*` deliberately keeps its pointer (a pointer is a different question from a
 /// reference to the same type, and `class_name()` answers `None` for it).
-fn the_referent(type_of: &sema::types::Type) -> &sema::types::Type {
+fn the_referent(type_of: &Type) -> &Type {
     match type_of {
-        sema::types::Type::Reference { to, .. } | sema::types::Type::Qualified { of: to, .. } => {
-            the_referent(to)
-        }
+        Type::Reference { to, .. } | Type::Qualified { of: to, .. } => the_referent(to),
         other => other,
     }
 }
 
 /// **Can a value of `from` be used where the parsed `target` is expected?**
 ///
-/// `target` is a [`Type`](sema::types::Type), not a spelling: nothing in this function parses a string, and the
+/// `target` is a [`Type`], not a spelling: nothing in this function parses a string, and the
 /// class question reads the type's structure ([`the_referent`]) rather than trimming a written form. A caller that
 /// holds only a spelling parses it **once, at its own boundary**, and passes the parsed value here.
 ///
-/// `tagged_record` is the one piece of **written metadata** a `Type` does not carry: the name after `struct`/`union`
-/// when the target was written with C's tag syntax (`struct point *` answers `Some("point")`). It is read from the
-/// CST or the written spelling at the caller's boundary — [`tagged_record_in`] is that reader — because a `Named`
-/// type cannot say whether its name was tagged, and `typedef int point;` makes the tag the only evidence that the
-/// name is a record. A C++ target passes whatever it read; this function consults the metadata only in C.
+/// **C's tag is part of the type.** `struct point *` is a [`Type::ElaboratedRecord`] reached through a pointer,
+/// which the declaration reader and `parse_type_spelling` produce from the written keyword;
+/// [`a_tagged_record_in`] finds it structurally. A `Named` type cannot say whether its name was tagged —
+/// `typedef int point;` makes the tag the only evidence that the name is a record — so the keyword is carried on the
+/// type rather than read from a spelling beside it.
 ///
 /// `family` is the language **this file** is compiled as, which the checks know per file — a project mixes C and C++,
 /// and a header's language is the language of the source that compiles it (see
@@ -90,9 +88,8 @@ fn the_referent(type_of: &sema::types::Type) -> &sema::types::Type {
 /// `int *`. The question goes to the index because a *name* is not a type: `typedef int point;` makes the two above
 /// the same, so a refusal needs evidence rather than a difference of spelling.
 pub fn conversion_to(
-    from: &sema::types::Type,
-    target: &sema::types::Type,
-    tagged_record: Option<&str>,
+    from: &Type,
+    target: &Type,
     family: Option<features::Family>,
     answer_the_class_question: impl FnOnce(&str) -> Option<bool>,
 ) -> Conversion {
@@ -102,7 +99,7 @@ pub fn conversion_to(
     // capability lookup of that shape.
     if matches!(
         target,
-        sema::types::Type::Builtin { spelling }
+        Type::Builtin { spelling }
             if spelling == "bool" || spelling == "_Bool"
     ) && a_pointer(from)
     {
@@ -111,16 +108,17 @@ pub fn conversion_to(
 
     // **A record written with its tag is a type of its own, in C.** `struct point *` and `struct first` say "a
     // record" in the language's own syntax, and C has no inheritance, no converting constructor and no overload:
-    // what is not that record does not convert. The evidence is the *tag*, which is why it arrives as metadata:
-    // a name alone is not a type — `typedef int point;` makes a name a builtin in disguise, and the index cannot
-    // tell the two apart (a summary records both as `DeclKind::Type`). A parameter written `point *` after such a
-    // typedef therefore stays `Unknown`, which is the safe direction.
+    // what is not that record does not convert. The evidence is the **tag on the target type**
+    // ([`Type::ElaboratedRecord`]), not a spelling beside it: a name alone is not a type — `typedef int point;`
+    // makes a name a builtin in disguise, and the index cannot tell the two apart (a summary records both as
+    // `DeclKind::Type`). A parameter written `point *` after such a typedef therefore stays `Unknown`, which is the
+    // safe direction, while a `struct point *` parameter is decided from its structure.
     //
     // A `void *` is exempt on the source side: C converts it to any object pointer (`int *p = malloc(n)`), and
     // refusing that would be a false positive on the commonest allocation in the language.
     if family == Some(features::Family::C)
-        && let Some(record) = tagged_record
-        && !the_value_is_that_record(from, record)
+        && let Some((tag, record)) = a_tagged_record_in(target)
+        && !the_value_is_that_record(from, tag, record)
     {
         return Conversion::Refused;
     }
@@ -141,7 +139,7 @@ pub fn conversion_to(
     // argument against. Measured on a C++ project: `number.value_or(0)` reported *"this passes `0` where `_Ty2&&`
     // is declared for `value_or`"*, and the class question below answered `Some(false)` for `_Ty2` — a name no file
     // declares — which turned "cannot tell" into a refusal.
-    if matches!(bare, sema::types::Type::TemplateParameter { .. }) {
+    if matches!(bare, Type::TemplateParameter { .. }) {
         return Conversion::Unknown;
     }
     let Some(class) = bare.class_name() else {
@@ -150,7 +148,7 @@ pub fn conversion_to(
     // **A `Named` that merely looks like a template parameter keeps the convention.** The type store does not carry
     // the template parameter list at this boundary, so a name spelled the way the standard libraries spell their
     // parameters — one capital letter (`T`, `U`, `V`), or the underscore-prefixed form (`_Ty2`, `_Up`, `_Elem`) — is
-    // read as one. This is a **name check on [`Type::class_name`](sema::types::Type::class_name)**, never a type
+    // read as one. This is a **name check on [`Type::class_name`](Type::class_name)**, never a type
     // parse: the spelling was parsed once at the boundary, and what is left here is the class name a `Named` carries.
     // A program's own class is spelled otherwise, and answering `Unknown` for one of these costs a diagnostic rather
     // than producing a false one.
@@ -164,26 +162,33 @@ pub fn conversion_to(
     }
 }
 
-/// **The record a spelling writes with its tag** — `struct point *` and `union value` answer the name; everything
-/// else answers `None`.
+/// **The C record a type was written with its tag** — `struct point *` and `union value` answer the keyword and the
+/// name; a type written without one answers `None`.
 ///
-/// This is **boundary metadata**, not part of [`Type`](sema::types::Type): C's own syntax writes `struct`/`union`
-/// before a name as a tag, and no typedef can write one, so the word is the evidence the type algebra cannot keep.
-/// A caller reads it here **once**, from the CST or from the written spelling it already holds, and hands it to
-/// [`conversion_to`]; the conversion core never scans a string.
+/// The evidence is **on the type** ([`Type::ElaboratedRecord`]), which the declaration reader and
+/// `parse_type_spelling` produce from the written keyword and which the index's `TypeStore` keeps. No caller hands
+/// this function a spelling, and nothing here scans one: a type that crossed a fact boundary still carries its tag.
+///
+/// The whole type is searched rather than only its outermost operator, because C's rule is about what the
+/// declaration named: `struct point *` is a pointer *to* the record, and `struct point[4]` an array of it.
 ///
 /// `enum` is deliberately not here — an enumeration *is* an arithmetic type in C, and `enum colour c = 3;` is
-/// ordinary code.
-pub(crate) fn tagged_record_in(written: &str) -> Option<&str> {
-    let mut words = written
-        .split(|character: char| !(character.is_alphanumeric() || character == '_'))
-        .filter(|word| !word.is_empty());
-    while let Some(word) = words.next() {
-        if matches!(word, "struct" | "union") {
-            return words.next();
-        }
+/// ordinary code. See [`RecordTag`].
+fn a_tagged_record_in(type_of: &Type) -> Option<(RecordTag, &str)> {
+    match type_of {
+        Type::ElaboratedRecord { tag, of } => of.class_name().map(|name| (*tag, name)),
+        Type::Pointer { to }
+        | Type::Reference { to, .. }
+        | Type::Pack { of: to }
+        | Type::Qualified { of: to, .. }
+        | Type::Array { of: to, .. } => a_tagged_record_in(to),
+        Type::Function {
+            returns,
+            parameters,
+        } => a_tagged_record_in(returns).or_else(|| parameters.iter().find_map(a_tagged_record_in)),
+        Type::Named { arguments, .. } => arguments.iter().find_map(a_tagged_record_in),
+        Type::Builtin { .. } | Type::TemplateParameter { .. } => None,
     }
-    None
 }
 
 /// **Is this value that record?** — through any qualifiers, pointers and array bounds, because `struct point **` and
@@ -191,34 +196,46 @@ pub(crate) fn tagged_record_in(written: &str) -> Option<&str> {
 ///
 /// A `void` pointee answers `true`: C converts `void *` to any object pointer, so `struct point *p = malloc(n);` is
 /// correct and the tag rule must not report it.
-fn the_value_is_that_record(type_of: &sema::types::Type, record: &str) -> bool {
+///
+/// An **unelaborated** name that matches answers `true` as well, and that is the safe direction rather than a
+/// guess: a source declaration may have written the same record without its tag (`typedef struct point point;` then
+/// `point *p`), so a refusal needs evidence that the value is *not* the record. An elaborated name on the source
+/// side **is** evidence, so the keyword it wrote has to agree — `struct point` is not a `union point`.
+fn the_value_is_that_record(type_of: &Type, tag: RecordTag, record: &str) -> bool {
     match type_of {
-        sema::types::Type::Qualified { of, .. } => the_value_is_that_record(of, record),
-        sema::types::Type::Named { name, .. } => {
-            name == record || name.rsplit("::").next() == Some(record)
+        Type::Qualified { of, .. } => the_value_is_that_record(of, tag, record),
+        Type::ElaboratedRecord { tag: written, of } => {
+            *written == tag && of.class_name().is_some_and(|name| names_the_record(name, record))
         }
-        sema::types::Type::Pointer { to } => {
-            matches!(&**to, sema::types::Type::Builtin { spelling } if spelling == "void")
-                || the_value_is_that_record(to, record)
+        Type::Named { name, .. } => names_the_record(name, record),
+        Type::Pointer { to } => {
+            matches!(&**to, Type::Builtin { spelling } if spelling == "void")
+                || the_value_is_that_record(to, tag, record)
         }
-        sema::types::Type::Array { of, .. } => the_value_is_that_record(of, record),
+        Type::Array { of, .. } => the_value_is_that_record(of, tag, record),
         _ => false,
     }
 }
+
+/// Is this name the record a tag names? — exactly, or as the last segment of a qualified spelling.
+fn names_the_record(name: &str, record: &str) -> bool {
+    name == record || name.rsplit("::").next() == Some(record)
+}
+
 /// **Is this type a template parameter, as a check sees one?** — the structural answer plus the naming convention.
 ///
 /// `_Tp&&` and `const _U&` are the same question as `_Tp`, and a check that asks it of a *type* peels the operators
 /// first: a parameter is never a reference or a pointer, so anything wrapped around one is the same parameter.
 ///
-/// [`Type::TemplateParameter`](sema::types::Type::TemplateParameter) is the structural answer — the declaration's own
+/// [`Type::TemplateParameter`] is the structural answer — the declaration's own
 /// parameter list said so. A `Named` that is spelled the convention's way (`T`, `_Ty2`) is still recognised by its
 /// **class name**, which is a name check and not a type parse; see [`conversion_to`] for why that convention is kept.
-pub(crate) fn names_a_template_parameter_for_a_check(type_of: &sema::types::Type) -> bool {
+pub(crate) fn names_a_template_parameter_for_a_check(type_of: &Type) -> bool {
     match type_of {
-        sema::types::Type::TemplateParameter { .. } => true,
-        sema::types::Type::Pointer { to }
-        | sema::types::Type::Reference { to, .. }
-        | sema::types::Type::Qualified { of: to, .. } => names_a_template_parameter_for_a_check(to),
+        Type::TemplateParameter { .. } => true,
+        Type::Pointer { to }
+        | Type::Reference { to, .. }
+        | Type::Qualified { of: to, .. } => names_a_template_parameter_for_a_check(to),
         other => other.class_name().is_some_and(names_a_template_parameter),
     }
 }

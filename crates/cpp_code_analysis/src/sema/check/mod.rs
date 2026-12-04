@@ -1644,6 +1644,9 @@ pub fn a_spelling_of(type_of: &sema::types::Type) -> Option<String> {
         | Type::TemplateParameter { .. }
         | Type::Pack { .. }
         | Type::Function { .. } => return None,
+        // **C's tag is part of the spelling a message quotes** — and the inner type has to be one this can write
+        // exactly, which `?` enforces.
+        Type::ElaboratedRecord { tag, of } => format!("{} {}", tag.word(), a_spelling_of(of)?),
         Type::Pointer { to } => format!("{} *", a_spelling_of(to)?),
         Type::Reference { to, rvalue } => format!(
             "{} {}",
@@ -1904,6 +1907,8 @@ fn could_take_an_arithmetic_value(type_of: &crate::index::types::ComputedType) -
         ComputedType::Qualified(qualified) => {
             return could_take_an_arithmetic_value(&qualified.of);
         }
+        // **C's tag is transparent** — `struct int` is not a spelling, and what the tag wraps is the type in question.
+        ComputedType::ElaboratedRecord { of, .. } => return could_take_an_arithmetic_value(of),
         ComputedType::Array { .. } | ComputedType::Function(_) => false,
         ComputedType::Pack(of) => return could_take_an_arithmetic_value(of),
     })

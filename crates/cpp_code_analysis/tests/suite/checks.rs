@@ -4415,7 +4415,7 @@ int *find(int n) {
 
 /// **In C a record is nobody else's type.** `struct second` is not a `struct first`, and `int *` is not a
 /// `struct point *`: C has no inheritance, no converting constructor and no overload, so the pair is decided from
-/// the two spellings and the tag keyword C writes for it.
+/// the two types and the tag keyword C writes on the target.
 ///
 /// The negative half is the point of the language gate: in C++ the same pair is a *hierarchy* question — a base
 /// pointer converts, and a converting constructor may exist — so it stays `Unknown` there, as it did before.
@@ -4450,12 +4450,53 @@ static int caller(void) { struct second other = {0}; return take(other); }
     );
 }
 
+/// **A `union` writes a record tag too.** The C rule is about the keyword C writes before a name, and `union value`
+/// is as much a record as `struct point`: an `int *` is not a `union value *`, an `int` is not a `union value`, and a
+/// `union value` converts to itself. The functions are **definitions**, so both sides of each call are lowered from
+/// the CST rather than resolved from a stored spelling — which is the path the tag now travels structurally.
+#[test]
+fn a_union_is_a_record_type_in_c() {
+    let through_a_pointer = "\
+union value { int integer; double real; };
+static void takes_value(union value *value) { (void)value; }
+static void caller(void) { int number = 0; takes_value(&number); }
+";
+    assert!(
+        codes_of_a_file("/p/a.c", through_a_pointer).contains(&DiagnosticCode::ParamTypeCheck),
+        "an `int *` is not a `union value *`: {:?}",
+        codes_of_a_file("/p/a.c", through_a_pointer)
+    );
+
+    let by_value = "\
+union value { int integer; double real; };
+static void takes_value(union value value) { (void)value; }
+static void caller(void) { takes_value(1); }
+";
+    assert!(
+        codes_of_a_file("/p/b.c", by_value).contains(&DiagnosticCode::ParamTypeCheck),
+        "an `int` is not a `union value`: {:?}",
+        codes_of_a_file("/p/b.c", by_value)
+    );
+
+    let the_same_record = "\
+union value { int integer; double real; };
+static void takes_value(union value value) { (void)value; }
+static void caller(union value v) { takes_value(v); }
+";
+    assert!(
+        !codes_of_a_file("/p/c.c", the_same_record).contains(&DiagnosticCode::ParamTypeCheck),
+        "a `union value` converts to itself: {:?}",
+        codes_of_a_file("/p/c.c", the_same_record)
+    );
+}
+
 /// **The tag is the evidence, not the name.** A `typedef` that hides a builtin is not a record — `size_t` is an
 /// `unsigned long long` — and a `void *` converts to any object pointer in C.
 ///
 /// Measured doing it the other way: the first version asked the index "is this name a class?", and `members_of`
 /// answers `Yes` for a typedef's underlying type, so `takes_size_t(1)` was reported as a record conversion. The
-/// spelling `struct …` cannot be written by a typedef, which is why the rule reads the *spelling*.
+/// keyword `struct …` cannot be written by a typedef, and the type carries it as `Type::ElaboratedRecord`, which is
+/// why the rule reads the *type* rather than a name.
 #[test]
 fn a_typedef_and_a_void_pointer_are_not_refused_as_records() {
     let typedef_hidden = "\

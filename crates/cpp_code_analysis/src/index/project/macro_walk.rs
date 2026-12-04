@@ -1143,9 +1143,10 @@ impl ProjectIndex {
             .collect()
     }
 
-    /// **The spelling of one parameter's type**, for the display edge — a message quotes it and C's tag metadata
-    /// (`struct point`) is read from it; **nothing parses it**. A synthesized parameter prints its computed value; a
-    /// stored one answers the spelling the store recorded (the file's own words).
+    /// **The spelling of one parameter's type**, for the display edge — a message quotes it, and **nothing parses
+    /// it**. A synthesized parameter prints its computed value; a stored one answers the spelling the store recorded
+    /// (the file's own words, C's tag included). Every computation consumer asks [`ProjectIndex::parameter_type`],
+    /// whose `ComputedType` carries the tag structurally.
     pub fn parameter_spelling(
         &self,
         parameter: &ParameterFact,

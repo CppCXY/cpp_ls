@@ -168,6 +168,16 @@ fn bind_inside(
         return bind(bound, name, argument).then_some(true);
     }
 
+    // **C's record tag is not part of a deduced shape** — [`the_shape_of`] peels a whole argument, and this covers
+    // the interior of `Pointer { ElaboratedRecord }`: `struct T *` against an `int *` is the question `T` against
+    // `int`, exactly as it was when the reader dropped the keyword.
+    if let ComputedType::ElaboratedRecord { of, .. } = parameter {
+        return bind_inside(bound, of, argument, names, is_fixed);
+    }
+    if let ComputedType::ElaboratedRecord { of, .. } = argument {
+        return bind_inside(bound, parameter, of, names, is_fixed);
+    }
+
     match (parameter, argument) {
         (
             ComputedType::Named(written),
@@ -246,7 +256,9 @@ fn bind(bound: &mut HashMap<String, ComputedType>, name: &str, argument: &Comput
 }
 
 /// A type without the reference and cv-qualifiers a call does not choose on — the same normalisation the resolver
-/// ranks with, kept here so that a deduction and a rank agree about what two types are.
+/// ranks with, kept here so that a deduction and a rank agree about what two types are. C's record tag is peeled
+/// too: `struct point` and `point` are one type to the language, and the tag is `sema::convert`'s evidence rather
+/// than a shape a deduction binds against.
 fn the_shape_of(type_of: &ComputedType) -> &ComputedType {
     let mut shape = type_of;
     loop {
@@ -255,6 +267,7 @@ fn the_shape_of(type_of: &ComputedType) -> &ComputedType {
             ComputedType::Qualified(qualified) if qualified.is_const || qualified.is_volatile => {
                 &qualified.of
             }
+            ComputedType::ElaboratedRecord { of, .. } => of,
             other => return other,
         };
     }

@@ -826,8 +826,9 @@ pub(crate) fn the_return_the_overloads_agree_on(
 /// `argument_types` to compare, and its arity is still known: the counts are checked, the conversions are not.
 ///
 /// `parameters` are the declaration's **structured** types and `variadic` is the list-level `...`; a declaration with
-/// no recorded list has no vote. The conversion question converts the parameter structurally (no spelling, no parse)
-/// and passes no C tag: the tag rule only applies when the caller knows the language is C, and this one does not.
+/// no recorded list has no vote. The conversion question takes the parameter structurally (no spelling, no parse) and
+/// answers the C record rule only from the type's own tag; the caller passes no language, so that rule does not apply
+/// here.
 pub(crate) fn a_candidate_that_can_be_called_this_way(
     parameters: Option<&[crate::index::types::ComputedType]>,
     variadic: bool,
@@ -863,7 +864,7 @@ pub(crate) fn a_candidate_that_can_be_called_this_way(
             // **The parameter is a `ComputedType` already** — the declaration layer lowered it from its parameter node
             // and the fact resolved it structurally. Nothing here parses, and the conversion question takes the value.
             let target = parameter.to_sema_type();
-            !sema::convert::conversion_to(argument, &target, None, None, |_| None).is_refused()
+            !sema::convert::conversion_to(argument, &target, None, |_| None).is_refused()
         })
 }
 
@@ -1695,7 +1696,10 @@ pub(crate) fn the_character_width(type_of: &crate::index::types::ComputedType) -
                 pending.extend(named.arguments.iter());
             }
             crate::index::types::ComputedType::Pointer(to)
-            | crate::index::types::ComputedType::Pack(to) => pending.push(to),
+            | crate::index::types::ComputedType::Pack(to)
+            | crate::index::types::ComputedType::ElaboratedRecord { of: to, .. } => {
+                pending.push(to)
+            }
             crate::index::types::ComputedType::Reference { to, .. }
             | crate::index::types::ComputedType::Array { of: to, .. } => pending.push(to),
             crate::index::types::ComputedType::Function(function) => {

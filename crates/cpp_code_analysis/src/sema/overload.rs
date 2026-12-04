@@ -348,6 +348,10 @@ fn the_shape_of(type_of: &ComputedType) -> &ComputedType {
             ComputedType::Qualified(qualified) if qualified.is_const || qualified.is_volatile => {
                 &qualified.of
             }
+            // **C's record tag is not a shape a call chooses on.** `struct point` and a `point` written without the
+            // keyword are one type to the language, and the tag is evidence for `sema::convert` rather than a
+            // difference between two candidates.
+            ComputedType::ElaboratedRecord { of, .. } => of,
             other => return other,
         };
     }
