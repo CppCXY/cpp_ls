@@ -786,7 +786,8 @@ fn the_member_a_lambdas_return_names(
         let spelled = if parameter.is_auto() {
             element.clone()
         } else {
-            parse_type_spelling(&parameter.get_type_text())
+            sema::types::type_of_a_parameter(parameter)
+                .unwrap_or_else(|| parse_type_spelling(&parameter.get_type_text()))
         };
         // **The class, not the reference the parameter binds** — `const Item&` and `Item` have the same members.
         let class = as_a_range(&spelled).to_string();
@@ -831,10 +832,11 @@ pub(crate) fn pair_component(element: &ComputedType, position: usize) -> Option<
 /// The same type without a leading `const` — `keys` yields the key, and the key of a `map` is `const K` **in the pair**,
 /// not in the view's element.
 pub(crate) fn strip_a_leading_const(type_of: &ComputedType) -> ComputedType {
-    let written = type_of.to_string();
-    match written.strip_prefix("const ") {
-        Some(rest) => parse_type_spelling(rest),
-        None => type_of.clone(),
+    match type_of {
+        ComputedType::Qualified(qualified) if qualified.is_const && !qualified.is_volatile => {
+            (*qualified.of).clone()
+        }
+        _ => type_of.clone(),
     }
 }
 
