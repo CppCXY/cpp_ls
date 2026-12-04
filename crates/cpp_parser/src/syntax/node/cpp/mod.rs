@@ -553,6 +553,42 @@ impl CppDeclSpecifierSeq {
         wrapped.children().find_map(CppNameExpr::cast)
     }
 
+    /// **The type-constraint written before a deduced placeholder** — the `std::integral` of
+    /// `template <std::integral auto N>` and the `C<T>` of `template <C<T> auto M>`.
+    ///
+    /// A constrained non-type parameter is written as a **type-constraint followed by `auto`**, and the grammar
+    /// records both in the parameter's specifier sequence:
+    ///
+    /// ```text
+    /// DeclSpecifierSeq "std::integral auto"
+    ///   NamedType "std::integral"
+    ///   BuiltinType "auto"
+    /// ```
+    ///
+    /// The sequence's lowered type is the placeholder, so the constraint is not recoverable from the type and
+    /// [`CppDeclSpecifierSeq::get_type_name`] does not say it is one. This returns the `NamedType`/`TemplateType`
+    /// child that directly precedes an `auto` builtin, and `None` for every other sequence — `typename T`, `int N`,
+    /// the placeholder alone (`auto x`), and a `decltype(auto)` parameter. It is deliberately narrow: a name is a
+    /// constraint only when a placeholder follows it.
+    pub fn get_type_constraint(&self) -> Option<CppSyntaxNode> {
+        // The last name before the placeholder is the constraint: a specifier sequence may carry a macro or a
+        // qualifier between the two, and `const std::integral auto` still writes one name in front of the `auto`.
+        let mut before_the_auto = None;
+        for child in self.syntax().children_with_tokens() {
+            let Some(node) = child.into_node() else {
+                continue;
+            };
+            match CppSyntaxKind::from(node.kind()) {
+                CppSyntaxKind::NamedType | CppSyntaxKind::TemplateType => {
+                    before_the_auto = Some(node);
+                }
+                CppSyntaxKind::BuiltinType if writes_auto(&node) => return before_the_auto,
+                _ => {}
+            }
+        }
+        None
+    }
+
     /// The class-like definition this specifier sequence defines, if any.
     pub fn get_class_def(&self) -> Option<CppClassDef> {
         self.child()
@@ -613,6 +649,24 @@ impl CppDeclSpecifierSeq {
     pub fn get_type_text(&self) -> String {
         syntax::node::traits::subtree_text_spaced(self.syntax())
     }
+}
+
+/// **Does this `BuiltinType` write the `auto` placeholder?** — `auto` (and GNU's `__auto_type`, the same keyword
+/// kind), but not `decltype(auto)`, whose first token is the `decltype` keyword.
+///
+/// Asked by [`CppDeclSpecifierSeq::get_type_constraint`], which is the only caller: a name is a *constraint* only
+/// when the placeholder follows it, so the placeholder has to be told apart from every other builtin.
+fn writes_auto(builtin: &CppSyntaxNode) -> bool {
+    builtin
+        .children_with_tokens()
+        .filter_map(|child| child.into_token())
+        .find(|token| {
+            !matches!(
+                CppTokenKind::from(token.kind()),
+                CppTokenKind::Whitespace | CppTokenKind::Newline
+            )
+        })
+        .is_some_and(|token| token.kind() == CppKind::Token(CppTokenKind::AutoKeyword))
 }
 
 /// A built-in type specifier: `int`, `const char`, `decltype(x)`.

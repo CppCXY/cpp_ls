@@ -465,8 +465,10 @@ pub struct DeclFact {
 /// summary, cloned by queries and written to the cache; a short spelling lives inline, and a long one is an
 /// `Arc<str>` whose clone is a refcount. The vector fields are `Vec<SmolStr>` too, and the substitution APIs take
 /// `impl AsRef<str>`, so a query no longer copies a short parameter or base into a heap `String`.
-/// [`DeclDetail::constraint_facts`] is the exception a type answer has to be: its arguments are [`ComputedType`]
-/// values, because the alternative was storing a spelling a consumer would have to parse back into a type.
+/// [`DeclDetail::constraint_facts`] is the exception a type answer has to be: its arguments are
+/// [`ConstraintArgument`] values, so a type argument is a [`ComputedType`] and a value argument stays the text the
+/// file wrote — the alternative was storing a spelling a consumer would have to parse back into a type, or worse,
+/// calling a value a type.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DeclDetail {
     /// The **qualified** name of the namespace this declaration is written in, when that is not its scope.
@@ -490,7 +492,8 @@ pub struct DeclDetail {
     /// Aligned with [`DeclDetail::constraints`] position for position, so `constraint_facts[at]` is what the
     /// parameter at `at` was constrained by. `None` for an unconstrained parameter, and for a constraint this layer
     /// could not lower from its syntax. A consumer must read this rather than splitting [`DeclDetail::constraints`]:
-    /// the strings are display, and parsing them back into a type was the round trip this field removes.
+    /// the strings are display, and parsing one back is exactly the round trip this field removes — it cannot tell a
+    /// type argument from a value one, which [`ConstraintArgument`] can.
     pub constraint_facts: Vec<Option<ConstraintFact>>,
     /// The `requires`-clause written after a function's parameter list, or in a template head.
     pub requires_clause: Option<SmolStr>,
@@ -534,10 +537,10 @@ impl DeclDetail {
 /// [`DeclDetail::constraints`].
 ///
 /// A `template <std::integral T>` head writes a **concept** in front of the parameter's name, and the concept may
-/// carry type arguments: `std::same_as<int>`, `std::convertible_to<int>` (and the two-argument spellings a file may
-/// write, which are kept whole). The names and arguments come from the [`CppTemplateParam`]'s own type nodes when the
-/// fact is built — see `sema::types::template_parameters_with_defaults` — so a check at a call site reads a
-/// [`ComputedType`], exactly the way every other type answer in this crate does, instead of splitting a spelling.
+/// carry arguments: `std::same_as<int>`, `std::convertible_to<int>`, `SomeConcept<42>`. The names and arguments come
+/// from the [`CppTemplateParam`]'s own type nodes when the fact is built — see
+/// `sema::types::template_parameters_with_defaults` — so a check at a call site reads a [`ConstraintArgument`],
+/// exactly the way every other type answer in this crate reads a [`ComputedType`], instead of splitting a spelling.
 ///
 /// [`CppTemplateParam`]: cpp_parser::CppTemplateParam
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -546,13 +549,56 @@ pub struct ConstraintFact {
     /// `std::ranges::same_as`. A consumer that decides concept satisfaction matches this, and a name outside its
     /// set is a concept it knows nothing about.
     pub concept: SmolStr,
-    /// **Every type argument the concept wrote**, in the order it wrote them, lowered structurally.
+    /// **Every argument the concept wrote**, in the order it wrote them, as an argument and not as a type.
     ///
     /// A multi-argument constraint keeps all of its arguments: `std::same_as<int, long>` records both `int` and
     /// `long` even though the concept check reads the first (the argument the abbreviated syntax does not
     /// implicitly supply). Dropping the rest here would lose the declaration's own answer for a consumer that asks
-    /// for it.
-    pub arguments: Box<[ComputedType]>,
+    /// for it. `SomeConcept<42>` keeps `42` as a [`ConstraintArgument::Value`] — it is not the type `42`.
+    pub arguments: Box<[ConstraintArgument]>,
+}
+
+/// **One argument a concept constraint wrote** — a type the type model can lower, or a value it cannot.
+///
+/// The distinction is the whole reason this enum exists. `std::same_as<int>` writes a **type** argument, and a
+/// consumer deciding the concept needs the [`ComputedType`]. `SomeConcept<42>` writes a **non-type** argument, and
+/// the type model has no representation of a value: `ComputedType::Named("42")` would claim `42` is a type *name*,
+/// which every consumer that resolves names or compares types would believe. So a value keeps the text the file
+/// wrote and nothing else.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConstraintArgument {
+    /// A type argument, lowered structurally from its syntax — `int` in `same_as<int>`.
+    Type(ComputedType),
+    /// **A non-type template argument, as the file wrote it** — `"42"` in `SomeConcept<42>`, `"sizeof(T)"`,
+    /// `"\"text\""`, `"1 + 2"`.
+    ///
+    /// It is **text because the type model has no value representation**. The text is enough for a consumer to know
+    /// that the argument is not a type and which argument was written; nothing here tries to evaluate it, and no
+    /// consumer may hand it to a type query.
+    Value(SmolStr),
+}
+
+impl ConstraintArgument {
+    /// **What this argument costs outside the slot that holds it**, for [`DeclDetail::heap_bytes`] — the payload of
+    /// a type or the text of a value. The estimate follows [`ComputedType::heap_bytes`]'s convention.
+    fn heap_bytes(&self) -> usize {
+        size_of::<Self>()
+            + match self {
+                ConstraintArgument::Type(computed) => computed.heap_bytes(),
+                ConstraintArgument::Value(text) => on_the_heap(text),
+            }
+    }
+}
+
+impl std::fmt::Display for ConstraintArgument {
+    /// The argument **as the file wrote it** — the lowered type's own display, or the value's text. A display
+    /// string is derived here from the structured value so a spelling cannot disagree with the argument it names.
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ConstraintArgument::Type(computed) => write!(out, "{computed}"),
+            ConstraintArgument::Value(text) => write!(out, "{text}"),
+        }
+    }
 }
 
 impl DeclDetail {
@@ -589,9 +635,9 @@ fn strings_bytes(values: &[SmolStr]) -> usize {
 }
 
 /// **The bytes the structured constraints own** — their optional slots, each concept's payload, and the argument
-/// trees that fell out of line. Each argument's [`ComputedType::heap_bytes`] already counts its own inline slot, the
-/// same convention the type model uses; the slot array is counted here for the same reason [`strings_bytes`] counts
-/// its element array, because the detail's own `size_of` covers only the `Vec` header.
+/// slots with the type trees or value texts they hold. Each [`ConstraintArgument::heap_bytes`] counts its own slot,
+/// the same convention [`ComputedType::heap_bytes`] uses, so the slot array itself is covered by the arguments
+/// rather than by the detail's `size_of`, which sees only the `Vec` header.
 fn constraint_facts_bytes(values: &[Option<ConstraintFact>]) -> usize {
     size_of_val(values)
         + values
@@ -602,7 +648,7 @@ fn constraint_facts_bytes(values: &[Option<ConstraintFact>]) -> usize {
                     + constraint
                         .arguments
                         .iter()
-                        .map(ComputedType::heap_bytes)
+                        .map(ConstraintArgument::heap_bytes)
                         .sum::<usize>()
             })
             .sum::<usize>()

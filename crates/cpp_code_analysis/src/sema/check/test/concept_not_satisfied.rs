@@ -144,3 +144,23 @@ fn an_object_concept_over_a_value_type_is_silent() {
         "a value type is not answered about",
     );
 }
+
+/// **A value argument makes a type concept's question unanswerable**, and the check stays silent.
+///
+/// `template <SomeConcept<42> T>` is a user-written concept, so it was silent before this arm existed. The case that
+/// pins the new representation is `std::same_as<42>`: it is a concept this check decides, and its first argument is
+/// a **value**, not a type. There is no type to compare `int` against, so the honest answer is "not known" — the old
+/// representation handed the check a fake type *named* `42` to compare against instead of no type at all.
+#[test]
+fn a_value_argument_is_not_a_type_to_compare() {
+    let codes = codes_of(
+        "template <SomeConcept<42> T>\nvoid take(T value);\n\n\
+         template <std::same_as<42> U>\nvoid keep(U value);\n\n\
+         int f() {\n    int number = 0;\n    take(1.0);\n    keep(number);\n    return 0;\n}\n",
+    );
+    assert_silent_about(
+        &codes,
+        DiagnosticCode::ConceptNotSatisfied,
+        "`SomeConcept<42>` is not evaluated, and `same_as<42>` asks about a value",
+    );
+}

@@ -30,15 +30,18 @@
 //! From the declaration's **`template <…>` head**, in one of two places: this file's tree when the declaration is
 //! here, and the **summary** when it is not — `DeclFact::constraint_facts` is the head's other half, stored beside the
 //! parameter names for exactly this question. It is a [`ConstraintFact`](crate::ConstraintFact): the concept's name
-//! and its type arguments, lowered from the head's own `CppTemplateParam` nodes when the fact was built. Nothing here
-//! splits a spelling or parses a type back out of one. The constrained index is then found by matching the type
-//! parameter's name against the parameter list's spellings, so `T value` and `const T& value` are both "the parameter
-//! `T` constrains".
+//! and its arguments, lowered from the head's own `CppTemplateParam` nodes when the fact was built. An argument is a
+//! [`ConstraintArgument`](crate::ConstraintArgument) — a type, or the written text of a value — and the concepts this
+//! check decides ask about types, so a value argument leaves their question unanswered rather than answered with a
+//! fake type. Nothing here splits a spelling or parses a type back out of one. The constrained index is then found by
+//! matching the type parameter's name against the parameter list's spellings, so `T value` and `const T& value` are
+//! both "the parameter `T` constrains".
 //!
 //! Two declarations of a name are an **overload set** and are skipped: which overload's constraint applies is
 //! overload resolution, and a check that guessed would be reporting on a declaration the call may not use.
 
 use super::callee_name_of;
+use crate::ConstraintArgument;
 use crate::ConstraintFact;
 use crate::DeclKind;
 use crate::Known;
@@ -188,19 +191,29 @@ impl Concept {
     /// **Which concept a [`ConstraintFact`] names** — the last segment the head read, with or without `std::`.
     ///
     /// The fact is already the head's own answer: `sema::types` lowered the constrained parameter's `NamedType` or
-    /// `TemplateType` into a [`ComputedType`] and kept the concept's name and arguments. So this is a match on that
-    /// name, not the old split of a spelling — `std::derived_from<std::vector<int>>` used to answer a concept called
-    /// `vector<int>>` when the scope was taken before the arguments were cut, and there is no spelling here to cut in
-    /// the wrong order.
+    /// `TemplateType` into a [`ConstraintFact`] and kept the concept's name and arguments. So this is a match on
+    /// that name, not the old split of a spelling — `std::derived_from<std::vector<int>>` used to answer a concept
+    /// called `vector<int>>` when the scope was taken before the arguments were cut, and there is no spelling here
+    /// to cut in the wrong order.
+    ///
+    /// **`same_as`, `convertible_to` and `derived_from` ask about a type**, so they read the first argument only
+    /// when it is a [`ConstraintArgument::Type`]. A value argument — `SomeConcept<42>`, or the syntactically
+    /// possible `std::same_as<42>` — makes the question unanswerable and the answer is `None`, which keeps the
+    /// check silent. It is not read as a type: a made-up type would be a claim about a type the file never wrote.
+    /// The integral/floating/object concepts take no argument in the forms they decide, so they ignore the
+    /// arguments as they always did.
     fn from_fact(constraint: &ConstraintFact) -> Option<Concept> {
-        let first_argument = || constraint.arguments.first().cloned();
+        let first_type_argument = || match constraint.arguments.first()? {
+            ConstraintArgument::Type(argument) => Some(argument.clone()),
+            ConstraintArgument::Value(_) => None,
+        };
 
         match constraint.concept.as_str() {
             "integral" | "signed_integral" | "unsigned_integral" => Some(Concept::Integral),
             "floating_point" => Some(Concept::FloatingPoint),
-            "same_as" => Some(Concept::SameAs(first_argument()?)),
-            "convertible_to" => Some(Concept::ConvertibleTo(first_argument()?)),
-            "derived_from" => Some(Concept::DerivedFrom(first_argument()?)),
+            "same_as" => Some(Concept::SameAs(first_type_argument()?)),
+            "convertible_to" => Some(Concept::ConvertibleTo(first_type_argument()?)),
+            "derived_from" => Some(Concept::DerivedFrom(first_type_argument()?)),
             "default_initializable"
             | "move_constructible"
             | "copy_constructible"

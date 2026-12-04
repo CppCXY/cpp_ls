@@ -45,9 +45,9 @@ use crate::index::CookedFile;
 use crate::preprocess::directive::IncludeForm;
 use crate::summary::CookedDiagnostic;
 use crate::summary::{
-    Access, ConditionalRegion, DeclFact, DeclKind, FactGuard, FileSummary, GuardBranch,
-    IncludeFact, MacroFact, MacroKind, MacroScopeReading, ModuleReading, SummaryGuards,
-    TranslationUnit, TuEvent, TuFrame,
+    Access, ConditionalRegion, ConstraintArgument, DeclFact, DeclKind, FactGuard, FileSummary,
+    GuardBranch, IncludeFact, MacroFact, MacroKind, MacroScopeReading, ModuleReading,
+    SummaryGuards, TranslationUnit, TuEvent, TuFrame,
 };
 
 /// The eight bytes a summary file starts with.
@@ -359,7 +359,17 @@ const MAGIC: &[u8; 8] = b"CPPLSSUM";
 /// be, which is exactly the answer this version stops accepting as equivalent. A cooked reading and a unit's filed
 /// facts carry the same declaration and parameter records, so their numbers move with it
 /// ([`COOKED_VERSION`] 13, [`crate::cache::unit_codec::UNIT_CODEC_VERSION`] 11).
-pub const CODEC_VERSION: u32 = 49;
+///
+/// # Version 50
+///
+/// **A constraint's arguments are typed as arguments, not as types** — see [`crate::ConstraintArgument`]. Version 48
+/// wrote every concept argument as an [`ENCODED_COMPUTED_TYPE`] value, so `template <SomeConcept<42> T>` recorded
+/// `42` as a type *named* `42`; the record now writes a tag per argument, `1` for a type (the bytes version 49
+/// wrote) and `2` for a value followed by its text. An old record that holds a value argument decodes as a type,
+/// which is a wrong answer rather than a missing one, so the whole record is refused on the number. A cooked
+/// reading and a unit's filed facts carry the same declaration record, so their numbers move with it
+/// ([`COOKED_VERSION`] 14, [`crate::cache::unit_codec::UNIT_CODEC_VERSION`] 12).
+pub const CODEC_VERSION: u32 = 50;
 
 /// **The version of the `ComputedType` grammar written inside a fact or parameter record.**
 ///
@@ -368,6 +378,14 @@ pub const CODEC_VERSION: u32 = 49;
 /// written beside each type rather than once per file: a record is decoded independently, and a type is the unit
 /// that changed.
 pub(crate) const ENCODED_COMPUTED_TYPE: u8 = 1;
+
+/// **The tag that introduces one [`crate::ConstraintArgument`]** — a type or a value.
+///
+/// A type keeps the byte version 49 already wrote ([`ENCODED_COMPUTED_TYPE`]), so a type argument's bytes are
+/// unchanged; a value is the new tag `2` followed by the argument's text. The distinction is on the record because
+/// a decoder cannot tell `42`-as-a-type from `42`-as-a-value in the type grammar — that was the defect.
+const CONSTRAINT_ARGUMENT_IS_A_TYPE: u8 = ENCODED_COMPUTED_TYPE;
+const CONSTRAINT_ARGUMENT_IS_A_VALUE: u8 = 2;
 
 /// Write a summary as bytes.
 ///
@@ -1595,6 +1613,7 @@ mod tests {
     use super::Access;
     use super::ModuleReading;
     use super::{CODEC_VERSION, DecodeError, MAGIC, decl_kind_code, decode, encode};
+    use crate::ConstraintArgument;
     use crate::DeclModifiers;
     use crate::DirectiveKind;
     use crate::cache::SummaryKey;
@@ -1685,16 +1704,20 @@ mod tests {
                         // The constraint in front of each parameter — empty here, and carried by the round trip.
                         constraints: vec![SmolStr::default(), "Integral".into()],
                         // **The same constraints structurally**, in the same slots: the second parameter's concept
-                        // carries a type argument, so the round trip exercises a nested type value and not only a
-                        // name. The first slot is `None`, the shape an unconstrained parameter has.
+                        // carries **one argument of each kind**, so the round trip exercises a nested type value, a
+                        // value's text, and the tag that tells them apart. The first slot is `None`, the shape an
+                        // unconstrained parameter has.
                         constraint_facts: vec![
                             None,
                             Some(summary::ConstraintFact {
                                 concept: "same_as".into(),
-                                arguments: vec![ComputedType::named(
-                                    "std::vector",
-                                    vec![ComputedType::Primary(PrimaryType::Int)],
-                                )]
+                                arguments: vec![
+                                    ConstraintArgument::Type(ComputedType::named(
+                                        "std::vector",
+                                        vec![ComputedType::Primary(PrimaryType::Int)],
+                                    )),
+                                    ConstraintArgument::Value("42".into()),
+                                ]
                                 .into_boxed_slice(),
                             }),
                         ],
@@ -2140,9 +2163,10 @@ fn put_declaration(out: &mut Vec<u8>, fact: &DeclFact) {
     for constraint in fact.constraints() {
         put_str(out, constraint);
     }
-    // **The structured half of those constraints**, in the same parameter order. A concept is a name and its
-    // arguments are type values, so this is written with the same [`ENCODED_COMPUTED_TYPE`] grammar the declaration's
-    // own types use — no spelling is parsed on the way back in.
+    // **The structured half of those constraints**, in the same parameter order. Each argument is tagged as a
+    // [`crate::ConstraintArgument`]: a type is written with the same [`ENCODED_COMPUTED_TYPE`] grammar the
+    // declaration's own types use, and a value keeps the text the file wrote — no value is written as a type name,
+    // and no spelling is parsed on the way back in.
     put_u32(out, fact.constraint_facts().len() as u32);
     for constraint in fact.constraint_facts() {
         match constraint {
@@ -2151,8 +2175,16 @@ fn put_declaration(out: &mut Vec<u8>, fact: &DeclFact) {
                 put_str(out, &constraint.concept);
                 put_u32(out, constraint.arguments.len() as u32);
                 for argument in &constraint.arguments {
-                    put_u8(out, ENCODED_COMPUTED_TYPE);
-                    put_computed_type(out, argument);
+                    match argument {
+                        ConstraintArgument::Type(argument) => {
+                            put_u8(out, CONSTRAINT_ARGUMENT_IS_A_TYPE);
+                            put_computed_type(out, argument);
+                        }
+                        ConstraintArgument::Value(text) => {
+                            put_u8(out, CONSTRAINT_ARGUMENT_IS_A_VALUE);
+                            put_str(out, text);
+                        }
+                    }
                 }
             }
             None => put_u8(out, 0),
@@ -2247,10 +2279,15 @@ fn get_declaration(reader: &mut Reader<'_>) -> Result<DeclFact, DecodeError> {
                 let count = reader.count()?;
                 let mut arguments = Vec::with_capacity(count.min(64 * 1024));
                 for _ in 0..count {
-                    if reader.u8()? != ENCODED_COMPUTED_TYPE {
-                        return Err(DecodeError::BadDiscriminant);
-                    }
-                    arguments.push(get_computed_type(reader, 0)?);
+                    arguments.push(match reader.u8()? {
+                        CONSTRAINT_ARGUMENT_IS_A_TYPE => {
+                            ConstraintArgument::Type(get_computed_type(reader, 0)?)
+                        }
+                        CONSTRAINT_ARGUMENT_IS_A_VALUE => {
+                            ConstraintArgument::Value(SmolStr::from(reader.string()?))
+                        }
+                        _ => return Err(DecodeError::BadDiscriminant),
+                    });
                 }
                 constraint_facts.push(Some(summary::ConstraintFact {
                     concept,
@@ -2425,7 +2462,12 @@ const COOKED_MAGIC: &[u8; 8] = b"CPPLSCKR";
 /// 13: the reading's declaration records carry an array's **bound structurally** (`CODEC_VERSION` 49, the
 /// `ArrayExtent` name tag) — a record written before it has the old presence byte where a named dimension is now a
 /// string, so it is refused rather than misread.
-const COOKED_VERSION: u32 = 13;
+///
+/// 14: the reading's declaration records carry each template-head constraint argument **as an argument**
+/// (`CODEC_VERSION` 50): a tag and the type, or the value's text. A record written before it writes the type grammar
+/// tag where this decoder expects the argument tag, and a value argument of that record is a type named `42`, so it
+/// is refused rather than decoded into that wrong answer.
+const COOKED_VERSION: u32 = 14;
 
 /// **The record has its rendering with it** — see [`COOKED_VERSION`].
 const COOKED_HAS_A_RENDERING: u8 = 1;
@@ -2761,10 +2803,13 @@ fn a_cooked_reading_round_trips() {
                     returns_in_the_class: None,
                     bases: Vec::new(),
                     parameters: Vec::new(),
-                    constraints: vec!["Copyable<T>".into()],
+                    constraints: vec!["SomeConcept<42>".into()],
+                    // **A value argument travels through the cooked record too**, because a program read's facts
+                    // are the same declaration records a summary holds — a decoder that dropped the tag here would
+                    // answer `42` as a type on a warm start only.
                     constraint_facts: vec![Some(summary::ConstraintFact {
-                        concept: "Copyable".into(),
-                        arguments: Vec::new().into_boxed_slice(),
+                        concept: "SomeConcept".into(),
+                        arguments: vec![ConstraintArgument::Value("42".into())].into_boxed_slice(),
                     })],
                     requires_clause: None,
                     parameter_defaults: vec!["0".into()],
@@ -2806,6 +2851,15 @@ fn a_cooked_reading_round_trips() {
         Some("sizeof(T) > 0")
     );
     assert_eq!(back.declarations[0].pattern(), Some("Widget<T>"));
+    // **A constraint's value argument comes back as a value**, not as a type named `42`: the record carries the
+    // argument tag, and the cooked path is the one a warm start reads.
+    assert_eq!(
+        back.declarations[1].constraint_facts()[0]
+            .as_ref()
+            .map(|constraint| constraint.arguments.as_ref()),
+        Some([ConstraintArgument::Value("42".into())].as_slice()),
+        "the value argument survives the cooked record"
+    );
     assert_eq!(back.declarations[0].range, SourceRange::new(10, 20));
     assert_eq!(back.declarations[0].access, Some(Access::Public));
     assert_eq!(

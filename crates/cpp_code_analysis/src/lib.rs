@@ -146,11 +146,11 @@ pub use sema::{check, module_info, modules, parser_symbols, scopes, symbol};
 pub use memory::MemoryReport;
 pub use summary::ConditionalBody;
 pub use summary::{
-    ClosureEvidence, ConditionAt, ConditionalRegion, ConstraintFact, CookedDiagnostic, DeclFact,
-    DeclKind, DeclModifiers, DeclaredType, FactGuard, FileSummary, GuardBranch, IncludeFact,
-    IndexedRendering, IndexedUnit, MacroAt, MacroDefinitions, MacroFact, MacroKind, MacroView,
-    MapReport, OutlineSymbol, ReflectionFact, RenderedUnit, SummaryGuards, TranslationUnit,
-    UnitDefinitions, UnitReading, UnitSpan, macros_from_direct_includes,
+    ClosureEvidence, ConditionAt, ConditionalRegion, ConstraintArgument, ConstraintFact,
+    CookedDiagnostic, DeclFact, DeclKind, DeclModifiers, DeclaredType, FactGuard, FileSummary,
+    GuardBranch, IncludeFact, IndexedRendering, IndexedUnit, MacroAt, MacroDefinitions, MacroFact,
+    MacroKind, MacroView, MapReport, OutlineSymbol, ReflectionFact, RenderedUnit, SummaryGuards,
+    TranslationUnit, UnitDefinitions, UnitReading, UnitSpan, macros_from_direct_includes,
     macros_from_direct_includes_with_bodies, macros_from_the_closure_with_bodies,
     macros_in_force_before_the_include, outline_of,
 };

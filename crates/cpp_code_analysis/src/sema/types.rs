@@ -72,14 +72,16 @@
 use crate::index;
 use crate::index::types::{ArrayExtent, ComputedType, FunctionType, PrimaryType, QualifiedType};
 use crate::sema;
-use crate::summary::ConstraintFact;
+use crate::summary::{ConstraintArgument, ConstraintFact};
 use cpp_parser::CppArrayType;
+use cpp_parser::CppAstNode;
 use cpp_parser::CppDeclaration;
 use cpp_parser::CppDeclarator;
 use cpp_parser::CppInitDeclarator;
 use cpp_parser::CppNameExpr;
 use cpp_parser::CppParam;
 use cpp_parser::CppParamList;
+use cpp_parser::CppTemplateArg;
 use cpp_parser::CppTemplateParam;
 use cpp_parser::CppTypeId;
 use cpp_parser::SourceRange;
@@ -89,7 +91,6 @@ use cpp_parser::typed_descendants;
 use smol_str::SmolStr;
 use std::sync::Arc;
 
-use cpp_parser::CppAstNode;
 use cpp_parser::{CppSyntaxKind, CppSyntaxNode};
 
 /// **The node's text, trimmed, in one allocation.** `text().to_string().trim().to_string()` copied the node twice for
@@ -828,8 +829,8 @@ pub fn template_parameter_defaults(list: &CppSyntaxNode) -> Vec<String> {
 /// structured [`ConstraintFact`], and its default.
 ///
 /// The two constraint forms are one answer with two audiences. [`TemplateParameter::constraint`] is the text a
-/// message or a hover shows; [`TemplateParameter::constraint_fact`] is the [`ComputedType`]-shaped value a check
-/// reads, so no consumer has to split a spelling back into a concept name and arguments.
+/// message or a hover shows; [`TemplateParameter::constraint_fact`] is the structured value a check reads, so no
+/// consumer has to split a spelling back into a concept name and arguments.
 #[derive(Debug, Clone, Default)]
 pub struct TemplateParameter {
     /// The parameter's own name; `""` for an unnamed parameter, whose slot is kept so later names stay aligned
@@ -862,11 +863,13 @@ pub struct TemplateParameter {
 ///
 /// # The constraint's structured half
 ///
-/// A constrained parameter is written as a **type name followed by the parameter's own name** — the grammar's own
-/// shape (`parse_template_parameter` records the name when a name precedes it): `std::integral T`,
+/// A constrained **type** parameter is written as a **type name followed by the parameter's own name** — the
+/// grammar's own shape (`parse_template_parameter` records the name when a name precedes it): `std::integral T`,
 /// `std::same_as<int> T`, `Small T`. The parameter's [`CppTemplateParam::get_decl_specifiers`] therefore holds the
 /// concept as a `NamedType`/`TemplateType`, and [`constrained_by`] lowers it with the same reader a declaration's
-/// type uses. Nothing here takes the constraint apart as text.
+/// type uses. A constrained **non-type** parameter writes the concept in front of `auto` instead — `std::integral
+/// auto N` — and its constraint is the node in front of the placeholder. Nothing here takes a constraint apart as
+/// text, and a value argument (`SomeConcept<42>`) stays a [`ConstraintArgument::Value`] rather than becoming a type.
 pub fn template_parameters_with_defaults(list: &CppSyntaxNode) -> Vec<TemplateParameter> {
     let mut found = Vec::new();
 
@@ -937,21 +940,34 @@ pub fn template_parameters_with_defaults(list: &CppSyntaxNode) -> Vec<TemplatePa
 /// **The concept constraint a template parameter was written with, lowered from its own syntax** — the structured
 /// fact and the display spelling its lowered type writes.
 ///
-/// A constrained parameter is a **type name in front of the parameter's own name** — `std::integral T`,
+/// A constrained **type** parameter is a **type name in front of the parameter's own name** — `std::integral T`,
 /// `std::same_as<int> T`, `Small T` — and the grammar records exactly that shape: the concept is a `NamedType` or a
 /// `TemplateType` inside the parameter's [`CppDeclSpecifierSeq`], while the parameter's name is in a `Declarator`
 /// beside it. `parse_template_parameter` decides the same way, from the first significant token, which is why this
 /// asks that question the same way: a parameter that starts with `typename`, `class`, `struct`, `int`, `auto` or a
 /// pack marker declares its own name instead of being constrained by one, and it answers `None`.
 ///
-/// The concept node is then lowered with [`read_specifiers`], the one reader a declaration's type goes through, so
-/// its arguments are [`ComputedType`]s: `std::same_as<int, long>` answers the concept `same_as` with *both*
-/// arguments, and the display is the same value's canonical `Display`. No spelling is split here.
+/// A constrained **non-type** parameter is written the other way round — `std::integral auto N`, `C<T> auto M` —
+/// and its specifier sequence lowers to the `auto` placeholder, which is the parameter's *type*. The concept is the
+/// typed node in front of the placeholder ([`CppDeclSpecifierSeq::get_type_constraint`]), so this reads that node
+/// and leaves the parameter's type alone: `read_specifiers` still answers `Primary(Auto)`.
+///
+/// The concept node is then lowered with [`read_named`], the reader a type name goes through, so the concept's own
+/// name keeps its scope (`std::integral`) and its arguments are [`ConstraintArgument`]s: a **type** argument is a
+/// [`ComputedType`] and a **value** argument — `SomeConcept<42>` — is kept as the text `42`. The display is built
+/// from those structured arguments, never from a spelling that has to be cut apart.
 ///
 /// [`CppDeclSpecifierSeq`]: cpp_parser::CppDeclSpecifierSeq
 fn constrained_by(parameter: &CppTemplateParam) -> Option<(ConstraintFact, String)> {
     let specifiers = parameter.get_decl_specifiers()?;
     let node = specifiers.syntax();
+
+    // **A constraint before a deduced placeholder is a non-type parameter's constraint.** Lowering the whole
+    // sequence answers `auto`, so the concept cannot come from it; the parser returns the typed node in front of the
+    // `auto` instead. The parameter's own type is not touched — it stays the placeholder the sequence lowers to.
+    if let Some(constraint) = specifiers.get_type_constraint() {
+        return a_constraint_from(&constraint);
+    }
 
     let first = node
         .descendants_with_tokens()
@@ -964,19 +980,61 @@ fn constrained_by(parameter: &CppTemplateParam) -> Option<(ConstraintFact, Strin
         return None;
     }
 
-    let lowered = read_specifiers(node);
     // **A concept is a name.** A builtin, a pointer, a qualifier, or any other type shape is not one, and answering
-    // a concept for it would be inventing a constraint the file did not write.
-    let display = lowered.to_string();
-    let (name, arguments) = match lowered {
-        ComputedType::Named(name) => (name, Vec::new()),
-        ComputedType::Generic(generic) => (generic.name.clone(), generic.arguments.to_vec()),
+    // a concept for it would be inventing a constraint the file did not write. Lowering the sequence is the same
+    // gate it always was; only the *arguments* are re-read below, because that lowering answers a value argument as
+    // a type name.
+    if !matches!(
+        read_specifiers(node),
+        ComputedType::Named(_) | ComputedType::Generic(_)
+    ) {
+        return None;
+    }
+
+    // **The node the name came from** — the last name in the sequence, which is the one the lowering above used.
+    let concept = node
+        .children()
+        .filter(|child| {
+            matches!(
+                CppSyntaxKind::from(child.kind()),
+                CppSyntaxKind::NamedType | CppSyntaxKind::TemplateType
+            )
+        })
+        .last()?;
+    a_constraint_from(&concept)
+}
+
+/// **One constraint's fact and display, read from the `NamedType`/`TemplateType` that writes the concept.**
+///
+/// The name comes from [`read_named`] — the reader every type name goes through — so the scope is the file's
+/// (`std::same_as`) and no spelling is cut. The **arguments** do not: [`read_named`] answers every template
+/// argument as a [`ComputedType`], including a value one, and `SomeConcept<42>` would carry a type called `42`.
+/// They are read here as [`ConstraintArgument`]s instead, and the display is put together from them, so the string
+/// a hover shows and the value a check reads are the same answer.
+fn a_constraint_from(constraint: &CppSyntaxNode) -> Option<(ConstraintFact, String)> {
+    let name = match read_named(constraint)? {
+        ComputedType::Named(name) => name,
+        ComputedType::Generic(generic) => generic.name.clone(),
         _ => return None,
     };
     let concept = name.rsplit("::").next().unwrap_or(&name).trim();
     if concept.is_empty() {
         return None;
     }
+
+    let arguments = constraint_arguments_in(constraint);
+    let mut display = name.to_string();
+    if !arguments.is_empty() {
+        display.push('<');
+        for (at, argument) in arguments.iter().enumerate() {
+            if at > 0 {
+                display.push_str(", ");
+            }
+            display.push_str(&argument.to_string());
+        }
+        display.push('>');
+    }
+
     Some((
         ConstraintFact {
             concept: SmolStr::from(concept),
@@ -984,6 +1042,81 @@ fn constrained_by(parameter: &CppTemplateParam) -> Option<(ConstraintFact, Strin
         },
         display,
     ))
+}
+
+/// **The arguments a concept's template-id writes**, in order, each as a type or a value.
+///
+/// The list is the one **ending the concept node**: `C<A<B>>` has two lists and only the outer one is `C`'s own.
+/// Every element of a template argument list is a `TemplateArgument`, so the only question is what is *inside* it
+/// — see [`constraint_argument`].
+fn constraint_arguments_in(constraint: &CppSyntaxNode) -> Vec<ConstraintArgument> {
+    let end = constraint.text_range().end();
+    let Some(list) = constraint
+        .descendants()
+        .filter(|child| CppSyntaxKind::from(child.kind()) == CppSyntaxKind::TemplateArgumentList)
+        .find(|list| list.text_range().end() == end)
+    else {
+        return Vec::new();
+    };
+
+    let mut arguments = Vec::new();
+    for child in list.children() {
+        if CppTemplateArg::can_cast(child.kind().into()) {
+            arguments.push(constraint_argument(&child));
+        }
+    }
+    arguments
+}
+
+/// **One template argument of a constraint** — a type lowered structurally, or a value kept as written.
+///
+/// The distinction is asked of the argument's **own child**, because that is where the parser puts its reading:
+///
+/// ```text
+/// C<int>          TemplateArgument > TypeId > DeclSpecifierSeq > BuiltinType   a type
+/// C<T>            TemplateArgument > TypeId > DeclSpecifierSeq > NamedType     a type
+/// C<42>           TemplateArgument > LiteralExpr                               a value
+/// C<1 + 2>        TemplateArgument > BinaryExpr                                a value
+/// C<sizeof(int)>  TemplateArgument > SizeofExpr > TypeId                       a value
+/// ```
+///
+/// Only a **direct** type node makes the argument a type: the `TypeId` in `sizeof(int)` is inside the expression,
+/// and that argument is a value. `C<Ts...>` is the pack expansion the type reader already has a shape for, and it
+/// is kept as the same [`ComputedType::Pack`] `read_template_arguments` produces.
+fn constraint_argument(argument: &CppSyntaxNode) -> ConstraintArgument {
+    let text = argument.text().to_string();
+    let written = text.trim();
+
+    // A pack expansion is written as an argument ending in `...` — the shape `read_template_arguments` reads the
+    // same way, because substituting into a pack is not substituting into a name.
+    if let Some(inner) = written.strip_suffix("...") {
+        return ConstraintArgument::Type(ComputedType::Pack(Arc::new(ComputedType::named(
+            inner.trim(),
+            Vec::new(),
+        ))));
+    }
+
+    let writes_a_type = argument.children_with_tokens().any(|child| {
+        child.into_node().is_some_and(|node| {
+            matches!(
+                CppSyntaxKind::from(node.kind()),
+                CppSyntaxKind::TypeId
+                    | CppSyntaxKind::NamedType
+                    | CppSyntaxKind::TemplateType
+                    | CppSyntaxKind::TypenameType
+                    | CppSyntaxKind::QualifiedType
+                    | CppSyntaxKind::BuiltinType
+            )
+        })
+    });
+    if writes_a_type {
+        return ConstraintArgument::Type(read_argument(argument));
+    }
+
+    // **Everything else is a value**, and it stays the text the file wrote. The type model has no value
+    // representation, and `ComputedType::named("42")` would be a claim that `42` is a type *name* — exactly what a
+    // name lookup or a type comparison would then act on.
+    ConstraintArgument::Value(SmolStr::from(written))
 }
 
 /// **The default argument written for a template parameter**, if one is — `allocator<_Ty>` for
@@ -3013,6 +3146,100 @@ mod tests {
         assert!(
             matches!(from.convertible_to(&to), Known::Yes(())),
             "and it converts to itself: {from:?} -> {to:?}"
+        );
+    }
+
+    /// **A constrained non-type parameter is a constraint fact, and `auto` is still its type.**
+    ///
+    /// `template <std::integral auto N>` writes the concept as a `NamedType` in front of the `auto` placeholder. The
+    /// sequence lowers to `Primary(Auto)` — the parameter's own type, which this reader must not replace with the
+    /// concept — while [`constrained_by`] reads the name in front of the placeholder. `C<T> auto M` is the same
+    /// path with the concept's type argument, and it too stays a type.
+    #[test]
+    fn a_constrained_non_type_parameter_records_its_concept_and_keeps_auto() {
+        use cpp_parser::{CppAstNode, CppDeclSpecifierSeq, CppTemplateParamList};
+
+        let tree = CppParser::parse(
+            "template <std::integral auto N> void f();\n\
+             template <C<T> auto M> void g();\n\
+             template <int K> void h();\n",
+            ParserConfig::default(),
+        );
+        assert_eq!(tree.get_errors(), [], "the fixture must parse cleanly");
+        let parameters: Vec<CppTemplateParam> = tree
+            .get_red_root()
+            .descendants()
+            .filter_map(CppTemplateParam::cast)
+            .collect();
+        assert_eq!(parameters.len(), 3);
+
+        let specifiers = |at: usize| {
+            let specifiers = parameters[at]
+                .get_decl_specifiers()
+                .expect("a template parameter writes specifiers");
+            assert!(CppDeclSpecifierSeq::can_cast(
+                specifiers.syntax().kind().into()
+            ));
+            specifiers
+        };
+
+        // **The constraint is the node in front of the placeholder**, and the parameter's type is still `auto`.
+        let integral = specifiers(0);
+        assert_eq!(
+            read_specifiers(integral.syntax()),
+            ComputedType::Primary(PrimaryType::Auto),
+            "`std::integral auto N` has the type `auto`"
+        );
+        let (fact, display) =
+            constrained_by(&parameters[0]).expect("`std::integral` is a constraint fact");
+        assert_eq!(fact.concept, "integral");
+        assert!(fact.arguments.is_empty());
+        assert_eq!(display, "std::integral");
+
+        // **`C<T> auto M` uses the same path**, and the concept's argument is the type `T`.
+        let constrained = specifiers(1);
+        assert_eq!(
+            read_specifiers(constrained.syntax()),
+            ComputedType::Primary(PrimaryType::Auto),
+            "`C<T> auto M` has the type `auto`"
+        );
+        let (fact, display) = constrained_by(&parameters[1]).expect("`C<T>` is a constraint fact");
+        assert_eq!(fact.concept, "C");
+        assert_eq!(
+            fact.arguments.as_ref(),
+            [ConstraintArgument::Type(ComputedType::Named(SmolStr::new(
+                "T"
+            )))],
+            "the concept's argument is a type"
+        );
+        assert_eq!(display, "C<T>");
+
+        // **An ordinary non-type parameter is unconstrained**: no placeholder, so no constraint to read.
+        assert!(
+            constrained_by(&parameters[2]).is_none(),
+            "`int K` writes no concept"
+        );
+
+        // **The template-parameter model carries the same answer** — this is the value the declaration builder
+        // stores, so the fact is reachable from both the tree and the summary.
+        let list = tree
+            .get_red_root()
+            .descendants()
+            .find(|node| CppTemplateParamList::can_cast(node.kind().into()))
+            .expect("the first template head");
+        let read = template_parameters_with_defaults(&list);
+        assert_eq!(read[0].name, "N");
+        assert_eq!(
+            read[0].constraint, "std::integral",
+            "the display half is the concept, not `std::integral auto`"
+        );
+        assert_eq!(
+            read[0]
+                .constraint_fact
+                .as_ref()
+                .map(|fact| fact.concept.as_str()),
+            Some("integral"),
+            "and the structured half names the concept"
         );
     }
 }

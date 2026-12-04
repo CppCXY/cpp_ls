@@ -6367,11 +6367,12 @@ int Box<int>::Inner::deep = 0;
     }
 
     /// **A template head's constraint is stored twice, for two audiences** — the display spelling, and the concept
-    /// name with its type arguments lowered from the head's own nodes. The multi-argument case is the one worth
-    /// pinning: the check reads the first argument (the one the abbreviated syntax does not supply), but the fact
-    /// keeps **both** so nothing the file wrote is lost.
+    /// name with its arguments lowered from the head's own nodes. The multi-argument case is the one worth pinning:
+    /// the check reads the first argument (the one the abbreviated syntax does not supply), but the fact keeps
+    /// **both** so nothing the file wrote is lost.
     #[test]
     fn a_constraint_is_recorded_structurally_beside_its_spelling() {
+        use crate::ConstraintArgument;
         use crate::index::types::{ComputedType, PrimaryType};
 
         let (facts, _) = facts(
@@ -6399,11 +6400,11 @@ int Box<int>::Inner::deep = 0;
         );
         assert_eq!(
             structured.arguments[0],
-            ComputedType::Primary(PrimaryType::Int)
+            ConstraintArgument::Type(ComputedType::Primary(PrimaryType::Int))
         );
         assert_eq!(
             structured.arguments[1],
-            ComputedType::Primary(PrimaryType::Long)
+            ConstraintArgument::Type(ComputedType::Primary(PrimaryType::Long))
         );
 
         let g = fact_of("g");
@@ -6422,6 +6423,50 @@ int Box<int>::Inner::deep = 0;
         assert!(
             h.constraint_facts().is_empty(),
             "an unconstrained template stores no row"
+        );
+    }
+
+    /// **A value argument is a value, not a type** — `SomeConcept<42>` carries `42`, and nothing in the fact claims
+    /// `42` is a type name. The display spelling is derived from that structured argument, so the two agree.
+    #[test]
+    fn a_constraint_value_argument_stays_a_value() {
+        use crate::ConstraintArgument;
+
+        let (facts, _) = facts(
+            "template <SomeConcept<42> T>\nvoid take(T value);\n\
+             template <std::same_as<int> U>\nvoid keep(U value);\n",
+        );
+        let fact_of = |name: &str| {
+            facts
+                .iter()
+                .find(|fact| fact.name == name)
+                .unwrap_or_else(|| panic!("`{name}` must be a fact: {facts:?}"))
+        };
+
+        let take = fact_of("take");
+        assert_eq!(take.constraints(), ["SomeConcept<42>"]);
+        let structured = take.constraint_facts()[0]
+            .as_ref()
+            .expect("`SomeConcept<42>` is structured");
+        assert_eq!(structured.concept, "SomeConcept");
+        assert_eq!(
+            structured.arguments.as_ref(),
+            [ConstraintArgument::Value("42".into())],
+            "the literal is the written text, never `ComputedType::named(\"42\")`"
+        );
+
+        // **A type argument still lowers**, so the tag is not a blanket "everything is a value".
+        let keep = fact_of("keep");
+        let structured = keep.constraint_facts()[0]
+            .as_ref()
+            .expect("`same_as<int>` is structured");
+        assert!(
+            matches!(
+                structured.arguments.first(),
+                Some(ConstraintArgument::Type(_))
+            ),
+            "`same_as<int>` writes a type: {:?}",
+            structured.arguments
         );
     }
 
