@@ -14,6 +14,7 @@ use crate::sema;
 use cpp_parser::CppAstNode;
 use cpp_parser::CppExpr;
 use cpp_parser::CppNameExpr;
+use cpp_parser::CppRequiresClause;
 use cpp_parser::CppSyntaxKind;
 use cpp_parser::CppSyntaxNode;
 use cpp_parser::CppTemplateParamList;
@@ -710,7 +711,7 @@ pub(crate) fn the_overload_a_call_names(
         // template argument is the condition. Both answers are **typed CST nodes** — nothing here is a spelling.
         let requires_clause = declaration_node
             .descendants()
-            .find_map(<cpp_parser::CppRequiresClause as CppAstNode>::cast)
+            .find_map(CppRequiresClause::cast)
             .and_then(|clause| sema::constraint::a_requires_clause_node(&clause));
         let condition =
             requires_clause.or_else(|| sema::constraint::the_condition_of_node(&declaration_node));

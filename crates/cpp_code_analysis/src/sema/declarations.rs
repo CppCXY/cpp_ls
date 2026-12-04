@@ -39,7 +39,6 @@ use crate::sema::types::TypeSubstitutions;
 use crate::summary;
 use crate::token;
 use cpp_parser::CppBinaryExpr;
-use cpp_parser::{CppInitListExpr, CppInitializer};
 use cpp_parser::CppParam;
 use cpp_parser::CppParamList;
 use cpp_parser::CppPreprocessorDirective;
@@ -56,6 +55,7 @@ use cpp_parser::typed_ancestors_until;
 use cpp_parser::typed_children;
 use cpp_parser::typed_descendants;
 use cpp_parser::typed_previous_sibling;
+use cpp_parser::{CppInitListExpr, CppInitializer};
 use smol_str::SmolStr;
 use std::collections::{HashMap, HashSet};
 

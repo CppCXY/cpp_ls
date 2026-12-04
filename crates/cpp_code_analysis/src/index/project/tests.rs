@@ -41,6 +41,7 @@ use cpp_parser::CppParser;
 use cpp_parser::CppSyntaxTree;
 use cpp_parser::LexerConfig;
 use cpp_parser::ParserConfig;
+use cpp_parser::SourceRange;
 use cpp_parser::lex;
 use std::path::{Path, PathBuf};
 
@@ -3156,7 +3157,7 @@ fn after(source: &str, needle: &str) -> usize {
 struct ResolvedCompletions {
     class: String,
     members: ResolvedList,
-    member_range: cpp_parser::SourceRange,
+    member_range: SourceRange,
     prefix: String,
     hidden_by_access: usize,
 }

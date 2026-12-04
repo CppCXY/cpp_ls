@@ -1211,7 +1211,6 @@ fn is_a_name_expression(argument: &CppSyntaxNode) -> bool {
     )
 }
 
-
 /// **Does this expression contain a macro invocation?** The rendering fallback is for macros: their expansion
 /// is in the cooked text, while the file's own tree has only a `MacroCall`. Crossing for an ordinary expression
 /// can land on an unrelated expression when offsets map across an inlined header (measured: a monadic

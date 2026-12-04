@@ -33,6 +33,7 @@ use crate::macros;
 use crate::preprocess;
 use crate::sema::types::RecordTag;
 use crate::summary;
+use cpp_parser::CppSyntaxId;
 use smol_str::SmolStr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -1357,8 +1358,8 @@ fn get_parameter_facts(
         let kind = u16::try_from(reader.u32()?).map_err(|_| DecodeError::BadDiscriminant)?;
         let start = reader.u32()?;
         let end = reader.u32()?;
-        let declaration = cpp_parser::CppSyntaxId::from_raw_parts(kind, start, end)
-            .ok_or(DecodeError::BadDiscriminant)?;
+        let declaration =
+            CppSyntaxId::from_raw_parts(kind, start, end).ok_or(DecodeError::BadDiscriminant)?;
         let default_value = match reader.u8()? {
             0 => None,
             1 => {
@@ -1367,7 +1368,7 @@ fn get_parameter_facts(
                 let start = reader.u32()?;
                 let end = reader.u32()?;
                 Some(
-                    cpp_parser::CppSyntaxId::from_raw_parts(kind, start, end)
+                    CppSyntaxId::from_raw_parts(kind, start, end)
                         .ok_or(DecodeError::BadDiscriminant)?,
                 )
             }
@@ -2728,7 +2729,7 @@ fn a_cooked_reading_round_trips() {
         parameters: index::params::ParamsStore::from_entries(vec![
             vec![index::params::ParameterFact {
                 name: Some("value".into()),
-                declaration: cpp_parser::CppSyntaxId::from_raw_parts(0, 0, 1).expect("a syntax id"),
+                declaration: CppSyntaxId::from_raw_parts(0, 0, 1).expect("a syntax id"),
                 default_value: None,
                 pack: false,
                 type_of: DeclaredType::Computed(Arc::new(ComputedType::Primary(PrimaryType::Int))),

@@ -44,6 +44,7 @@
 use cpp_code_analysis::DeclKind;
 use cpp_code_analysis::FileView;
 use cpp_code_analysis::file;
+use cpp_code_analysis::index::types::ComputedType;
 use cpp_code_analysis::sema;
 use cpp_code_analysis::{FileProvider, Known, Session};
 use cpp_parser::SourceRange;
@@ -200,7 +201,7 @@ pub fn type_definitions_of<F: FileProvider + Clone>(
 fn declarations_of_a_type_value<F: FileProvider + Clone>(
     session: &Session<F>,
     view: &FileView,
-    type_of: &cpp_code_analysis::index::types::ComputedType,
+    type_of: &ComputedType,
 ) -> Option<Vec<Location>> {
     declarations_of_a_type_name(session, view, type_of.class_name()?)
 }

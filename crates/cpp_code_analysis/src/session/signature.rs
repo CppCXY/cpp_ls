@@ -28,11 +28,13 @@
 //! [`Ambiguous`]: crate::UnknownReason::Ambiguous
 
 use crate::DeclKind;
-use crate::index;
+use crate::index::types::ComputedType;
 use crate::sema;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
+use cpp_parser::CppParam;
+use cpp_parser::CppParamList;
 use cpp_parser::{
     CppAstNode, CppDocComment, CppSyntaxElement, CppSyntaxKind, CppSyntaxNode, CppTokenKind,
 };
@@ -158,7 +160,7 @@ where
     // types are known, which is what makes `f(T)` and `f(int)` the same candidate for `f(1)`. The label beside each
     // signature stays text, because the popup prints it — and the third element is the list's `...`, which is a fact
     // read from the `CppParamList` rather than something the ranking re-derives from that label.
-    let mut rankable: Vec<(Vec<index::types::ComputedType>, Vec<String>, bool)> = Vec::new();
+    let mut rankable: Vec<(Vec<ComputedType>, Vec<String>, bool)> = Vec::new();
 
     for candidate in candidates {
         // The file being edited is already parsed; every other file is parsed once and kept for the rest of this
@@ -230,7 +232,7 @@ where
             // **The structured parameter types, from the same nodes the label is made of.** A parameter this layer
             // cannot shape keeps its written form as the type's *name* — `type_of_declaration`'s own honest reading —
             // so its arity is still counted and its ranking is `Unranked` rather than wrong.
-            let mut plain: Vec<index::types::ComputedType> = Vec::new();
+            let mut plain: Vec<ComputedType> = Vec::new();
             for (at, (parameter, _)) in parameters_of(&list).into_iter().enumerate() {
                 let mut text = parameter.text().to_string();
                 text = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -240,18 +242,15 @@ where
                 let start = label.len();
                 label.push_str(&text);
                 parameters.push((start..label.len(), text.clone()));
-                let written = cpp_parser::CppParam::cast(parameter)
+                let written = CppParam::cast(parameter)
                     .and_then(|parameter| sema::types::type_of_a_parameter(&parameter));
-                plain.push(
-                    written.unwrap_or_else(|| index::types::ComputedType::named(text, Vec::new())),
-                );
+                plain.push(written.unwrap_or_else(|| ComputedType::named(text, Vec::new())));
             }
             // **The list's own `...` is a token of the list, not a parameter node**, so the loop above cannot see
             // it: `void f(int, ...)` has one `CppParam` and the marker beside it, and `void f(...)` has none. It is
             // appended to the label here — the one place a display spelling is written — and travels to the ranking
             // as a flag rather than as a suffix of this label.
-            let variadic =
-                cpp_parser::CppParamList::cast(list.clone()).is_some_and(|list| list.is_variadic());
+            let variadic = CppParamList::cast(list.clone()).is_some_and(|list| list.is_variadic());
             if variadic {
                 if !parameters.is_empty() {
                     label.push_str(", ");
@@ -309,7 +308,7 @@ where
         // Every node of this file's own text, traversed once: `inlay::arguments_of` is the crate's answer to "where are
         // this call's arguments", and the `SemanticModel` is what types them.
         let arguments = arguments_of(&call).unwrap_or_default();
-        let types: Vec<Known<index::types::ComputedType>> = arguments
+        let types: Vec<Known<ComputedType>> = arguments
             .iter()
             .map(|argument| match model.type_of(argument) {
                 Known::Yes((a_type, _)) => Known::Yes(a_type),
