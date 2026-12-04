@@ -4,7 +4,6 @@
 //! `names_define_static_array`) that the member and call walks rely on.
 
 use super::*;
-use crate::sema::types::TypeSubstitutions;
 use crate::DeclFact;
 use crate::DeclKind;
 use crate::FileView;
@@ -12,6 +11,7 @@ use crate::ScopeTree;
 use crate::index;
 use crate::index::types::ComputedType;
 use crate::sema;
+use crate::sema::types::TypeSubstitutions;
 use cpp_parser::CppDeclaration;
 use cpp_parser::CppReturnStat;
 use cpp_parser::CppSyntaxNode;
@@ -72,14 +72,10 @@ pub(crate) fn substituted_at_the_use(
             continue;
         }
         let parsed = parse_type_spelling(default);
-        defaults.push(parsed.substituted(&TypeSubstitutions::new(
-            &names,
-            &written_arguments,
-        )));
+        defaults.push(parsed.substituted(&TypeSubstitutions::new(&names, &written_arguments)));
     }
 
-    let substitutions =
-        TypeSubstitutions::with_defaults(&names, &written_arguments, &defaults);
+    let substitutions = TypeSubstitutions::with_defaults(&names, &written_arguments, &defaults);
     type_of.substituted(&substitutions)
 }
 /// **An argument spelling as the pattern comparison should see it**: a decidable compiler builtin, folded.
@@ -207,15 +203,19 @@ fn substituted_members_with(
         (class.to_string(), arguments.to_vec())
     } else {
         let Some((base, arguments)) = split_template_arguments(class).or_else(|| {
+            // **The alias target is already a `ComputedType`.** Split it structurally rather than printing it and
+            // parsing the display spelling back into a class and arguments.
             let target = index
                 .files_declaring(class, from)
                 .into_iter()
                 .find(|declared| {
                     declared.fact.kind == DeclKind::Type && declared.fact.has_type_of()
                 })
-                .and_then(|declared| index.computed_type_of(declared.fact))
-                .map(|computed| computed.to_string())?;
-            split_template_arguments(&target)
+                .and_then(|declared| index.computed_type_of(declared.fact))?;
+            Some((
+                target.class_name()?.to_string(),
+                target.arguments().iter().map(ToString::to_string).collect(),
+            ))
         }) else {
             return Known::Yes(list);
         };
@@ -463,8 +463,11 @@ impl MemberSubstitutionStage {
             {
                 break;
             }
-            let next =
-                sema::types::substituted_spelling(&spelling, &self.alias_names, &self.alias_targets);
+            let next = sema::types::substituted_spelling(
+                &spelling,
+                &self.alias_names,
+                &self.alias_targets,
+            );
             if next == spelling {
                 break;
             }
