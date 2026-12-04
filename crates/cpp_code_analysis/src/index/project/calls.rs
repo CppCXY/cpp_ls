@@ -427,7 +427,6 @@ pub(crate) fn type_of_a_call(
         )
         && let Some(element) = range_element_of(as_a_range(&argument))
     {
-        let element = parse_type_spelling(&element);
         let element = Arc::new(ComputedType::Qualified(Arc::new(
             crate::index::types::QualifiedType {
                 of: Arc::new(element),
@@ -931,7 +930,7 @@ pub(crate) fn iterator_element_type(
     };
 
     let element = range_element_of(&object)?;
-    Some(Known::Yes((parse_type_spelling(&element), file)))
+    Some(Known::Yes((element, file)))
 }
 
 pub(crate) fn written_template_arguments(callee: &CppSyntaxNode) -> Vec<ComputedType> {

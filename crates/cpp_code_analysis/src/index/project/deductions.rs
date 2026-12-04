@@ -92,7 +92,7 @@ pub(crate) fn range_for_element_type(
     };
 
     Some(match range_element_of(as_a_range(&container)) {
-        Some(element) => Known::Yes(parse_type_spelling(&element)),
+        Some(element) => Known::Yes(element),
         None => Known::Unknown(UnknownReason::UnknownType(Box::from(container.to_string()))),
     })
 }
@@ -169,7 +169,7 @@ pub(crate) fn element_of_a_range_expression(
         )
         && let Some(element) = range_element_of(as_a_range(&container))
     {
-        return Some(Known::Yes((parse_type_spelling(&element), file)));
+        return Some(Known::Yes((element, file)));
     }
 
     // **A pipeline a reader gave a name.** `auto ids = items | std::views::filter(pred);` binds the view, and a
@@ -842,8 +842,7 @@ pub(crate) fn strip_a_leading_const(type_of: &ComputedType) -> ComputedType {
 
 /// **The element of the element** — `join`'s rule, for the shapes this layer can read.
 pub(crate) fn element_of_the_element(element: &ComputedType) -> Option<ComputedType> {
-    let written = element_of(element, 0)?;
-    Some(parse_type_spelling(&written))
+    element_of(element, 0)
 }
 
 /// **The element of the range an iterator expression came from** — `numbers.begin()`, `numbers.begin() + 3`.
@@ -878,7 +877,7 @@ pub(crate) fn element_of_an_iterator_expression(
                 return None;
             };
             let element = range_element_of(as_a_range(&container))?;
-            return Some(Known::Yes((parse_type_spelling(&element), file)));
+            return Some(Known::Yes((element, file)));
         }
     }
     // `begin + 3` — the iterator is the left operand, and the question is the same.
@@ -925,7 +924,7 @@ pub(crate) fn as_a_range(type_of: &ComputedType) -> &ComputedType {
 ///
 /// The difference is what the two spellings ask: `for (auto x : map)` binds the `pair` itself, while
 /// `for (auto [key, value] : map)` binds its two halves.
-pub(crate) fn range_element_of(container: &ComputedType) -> Option<String> {
+pub(crate) fn range_element_of(container: &ComputedType) -> Option<ComputedType> {
     // **A reference and a qualifier are the binding's business**, and this is where the rule is load-bearing:
     // `const std::map<std::string, std::string, std::less<>>& configMap` is the ordinary spelling of a by-reference
     // parameter, and a reader that matched `ComputedType::Named` alone answered "this container has no element" for every
@@ -935,7 +934,7 @@ pub(crate) fn range_element_of(container: &ComputedType) -> Option<String> {
     // questions the member walk asks, and both see through `Reference` and `Qualified`.
     let Some(name) = container.class_name() else {
         return match container {
-            ComputedType::Array { of, .. } => Some(of.to_string()),
+            ComputedType::Array { of, .. } => Some((**of).clone()),
             _ => None,
         };
     };
@@ -952,10 +951,19 @@ pub(crate) fn range_element_of(container: &ComputedType) -> Option<String> {
         "map" | "unordered_map" | "multimap" | "unordered_multimap"
     ) && arguments.len() >= 2
     {
-        return Some(format!(
-            "std::pair<const {}, {}>",
-            arguments[0], arguments[1]
+        let first = ComputedType::Qualified(Arc::new(
+            crate::index::types::QualifiedType {
+                of: Arc::new(arguments[0].clone()),
+                is_const: true,
+                is_volatile: false,
+            },
         ));
+        return Some(ComputedType::Generic(Arc::new(
+            crate::index::types::GenericType {
+                name: smol_str::SmolStr::new("std::pair"),
+                arguments: Box::new([first, arguments[1].clone()]),
+            },
+        )));
     }
 
     // The same allowance for the one-argument containers: a `vector<T, Alloc>` and a `set<K, Compare>` are the same
@@ -978,11 +986,11 @@ pub(crate) fn range_element_of(container: &ComputedType) -> Option<String> {
                 | "valarray"
         )
     {
-        return Some(arguments[0].to_string());
+        return Some(arguments[0].clone());
     }
 
     if matches!(plain, "array") && !arguments.is_empty() {
-        return Some(arguments[0].to_string());
+        return Some(arguments[0].clone());
     }
 
     None
@@ -1521,11 +1529,11 @@ pub(crate) fn structured_binding_type(
                 index.member_name(member) == wanted
                     && index.member_kind(member) == Some(DeclKind::Variable)
             })
-            .and_then(|member| index.member_type_spelling(member))
+            .and_then(|member| index.member_computed_type(member))
     });
 
     Some(match element {
-        Some(element) => Known::Yes((parse_type_spelling(&element), file)),
+        Some(element) => Known::Yes((element, file)),
         None => Known::Unknown(UnknownReason::UnknownType(Box::from(container.to_string()))),
     })
 }
@@ -1629,14 +1637,14 @@ pub(crate) fn initializer_of_the_pattern(pattern: &CppSyntaxNode) -> Option<CppS
 /// The standard library's shapes, by name: `map`'s element is a `pair`, a sequence's element is its argument, and
 /// `tuple`'s is the i-th. A name this does not recognise answers `None` — `tuple_size`/`tuple_element` specializations
 /// are a language feature with no reader here.
-pub(crate) fn element_of(container: &ComputedType, position: usize) -> Option<String> {
+pub(crate) fn element_of(container: &ComputedType, position: usize) -> Option<ComputedType> {
     let (name, arguments): (&str, &[ComputedType]) = match container {
         ComputedType::Named(name) => (name.as_str(), &[]),
         ComputedType::Generic(generic) => (generic.name.as_str(), &generic.arguments),
         // An array's element is its own type: `int[4]` binds `int`.
         _ => {
             return match container {
-                ComputedType::Array { of, .. } => Some(of.to_string()),
+                ComputedType::Array { of, .. } => Some((**of).clone()),
                 _ => None,
             };
         }
@@ -1654,13 +1662,19 @@ pub(crate) fn element_of(container: &ComputedType, position: usize) -> Option<St
         // still a map of `pair<const K, V>`; requiring exactly two arguments made every `CaseInsensitive` map
         // untypeable, so a range-for's `[key, value]` stayed the `auto&[]` placeholder.
         return match position {
-            0 => Some(format!("const {}", arguments[0])),
-            _ => Some(arguments[1].to_string()),
+            0 => Some(ComputedType::Qualified(Arc::new(
+                crate::index::types::QualifiedType {
+                    of: Arc::new(arguments[0].clone()),
+                    is_const: true,
+                    is_volatile: false,
+                },
+            ))),
+            _ => Some(arguments[1].clone()),
         };
     }
 
     if matches!(plain, "array") && arguments.len() == 2 {
-        return Some(arguments[0].to_string());
+        return Some(arguments[0].clone());
     }
 
     // A sequence, a set, or a span: one argument, and the element is it.
@@ -1682,14 +1696,12 @@ pub(crate) fn element_of(container: &ComputedType, position: usize) -> Option<St
                 | "valarray"
         )
     {
-        return Some(arguments[0].to_string());
+        return Some(arguments[0].clone());
     }
 
     // `pair` and `tuple` are the components themselves.
     if matches!(plain, "pair" | "tuple") {
-        return arguments
-            .get(position)
-            .map(|component| component.to_string());
+        return arguments.get(position).cloned();
     }
 
     None
