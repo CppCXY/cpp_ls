@@ -491,7 +491,7 @@ impl<F: FileProvider + Clone> Session<F> {
         parameters: &[sema::overload::DeclaredParameters],
         template_parameters: &[Vec<String>],
     ) -> Option<(
-        Vec<Known<crate::index::types::ComputedType>>,
+        Vec<Known<ComputedType>>,
         Vec<sema::overload::Candidate>,
     )> {
         let token = token_at(&view.root, offset.get())?;
@@ -514,7 +514,7 @@ impl<F: FileProvider + Clone> Session<F> {
             &view.path,
             resolver,
         );
-        let types: Vec<Known<crate::index::types::ComputedType>> = arguments
+        let types: Vec<Known<ComputedType>> = arguments
             .iter()
             .map(|argument| match model.type_of(argument) {
                 Known::Yes((a_type, _)) => {
@@ -637,8 +637,8 @@ impl<F: FileProvider + Clone> Session<F> {
         view: &FileView,
         offset: ReadingOffset,
         template_parameters: &[String],
-        parameters: &[crate::index::types::ComputedType],
-    ) -> Option<Vec<crate::index::types::ComputedType>> {
+        parameters: &[ComputedType],
+    ) -> Option<Vec<ComputedType>> {
         if template_parameters.is_empty() {
             return None;
         }
@@ -660,7 +660,7 @@ impl<F: FileProvider + Clone> Session<F> {
             &view.path,
             resolver,
         );
-        let types: Vec<Known<crate::index::types::ComputedType>> = arguments
+        let types: Vec<Known<ComputedType>> = arguments
             .iter()
             .map(|argument| match model.type_of(argument) {
                 Known::Yes((a_type, _)) => {
@@ -688,6 +688,23 @@ impl<F: FileProvider + Clone> Session<F> {
         // **The class's arguments, written through its members** — see [`substituted_members`].
         let listed = substituted_members(self.store.index(), &view.path, written_type, listed);
         self.the_generated_members(written_type, &view.path, listed)
+    }
+
+    /// [`Session::members_of`] for a type this layer already holds structurally. The written-spelling entry
+    /// remains for API callers that only have text; this one never splits or parses it.
+    pub fn members_of_type(
+        &self,
+        view: &FileView,
+        class: &ComputedType,
+    ) -> Known<MemberList> {
+        let listed = crate::index::project::members_of_computed(
+            self.store.index(),
+            &view.scopes,
+            &view.root,
+            &view.path,
+            class,
+        );
+        self.the_generated_members(&class.to_string(), &view.path, listed)
     }
 
     /// **What a class costs in memory**: its size, its alignment, and where each data member sits — see

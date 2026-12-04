@@ -560,6 +560,7 @@ impl<F: FileProvider + Clone> Session<F> {
             Known::Yes((type_of, file)) => Known::Yes(ExpressionType {
                 expression: written,
                 type_of: type_of.to_string(),
+                type_value: Some(type_of),
                 file,
             }),
             Known::Unknown(reason) => Known::Unknown(reason),
@@ -591,6 +592,7 @@ impl<F: FileProvider + Clone> Session<F> {
         Some(ExpressionType {
             expression: object.text().to_string().trim().to_string(),
             type_of: type_of.to_string(),
+            type_value: Some(type_of),
             file,
         })
     }
@@ -652,6 +654,7 @@ impl<F: FileProvider + Clone> Session<F> {
             Known::Yes((type_of, file)) => Known::Yes(ExpressionType {
                 expression: written.clone(),
                 type_of: type_of.to_string(),
+                type_value: Some(type_of),
                 file,
             }),
             Known::Unknown(reason) => Known::Unknown(reason),
@@ -674,7 +677,10 @@ impl<F: FileProvider + Clone> Session<F> {
             if let Some(access) = sema::resolve::member_access_of(&expression)
                 && let Some(object_type) =
                     self.the_type_of_an_expression_in_the_rendering(&view.path, &access.object)
-                && let Known::Yes(list) = self.members_of(view, &object_type.type_of)
+                && let Known::Yes(list) = match &object_type.type_value {
+                    Some(class) => self.members_of_type(view, class),
+                    None => self.members_of(view, &object_type.type_of),
+                }
                 && let Some(member) = list
                     .members
                     .iter()
@@ -689,6 +695,7 @@ impl<F: FileProvider + Clone> Session<F> {
                 return Known::Yes(ExpressionType {
                     expression: written,
                     type_of: spelled.to_string(),
+                    type_value: None,
                     file,
                 });
             }
@@ -995,7 +1002,10 @@ impl<F: FileProvider + Clone> Session<F> {
         let object_is_const = self.the_object_is_const(view, object_at);
         let object_is_const = object_is_const?;
 
-        let members = self.members_of(view, &object.type_of);
+        let members = match &object.type_value {
+            Some(class) => self.members_of_type(view, class),
+            None => self.members_of(view, &object.type_of),
+        };
         let Known::Yes(list) = members else {
             return None;
         };

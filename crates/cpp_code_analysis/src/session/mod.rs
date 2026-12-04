@@ -70,6 +70,7 @@
 //! representable and simply not implemented. The store is what carries the single configuration today.
 
 use crate::IndexedRendering;
+use crate::index::types::ComputedType;
 use crate::IndexedUnit;
 use crate::MacroDefinitions;
 use crate::MapReport;
@@ -2072,6 +2073,9 @@ pub struct ExpressionType {
     /// The type, spelled the way the declaration it was read from spells it. Not a canonical type: an alias is an
     /// alias name, and `const Widget&` is those three tokens, because that is what the file says.
     pub type_of: String,
+    /// **The same answer structurally**, when this layer has it. Member lookup, layout and type-definition follow
+    /// this rather than printing `type_of` and parsing the spelling back into a type.
+    pub type_value: Option<ComputedType>,
     /// The file that declaration is in.
     pub file: PathBuf,
 }

@@ -961,6 +961,26 @@ pub fn members_of(
     )
 }
 
+/// **The computation-layer entry**: the class is already a `ComputedType`, so its name and arguments are
+/// taken from the structure rather than from a spelling that would have to be split again.
+pub fn members_of_computed(
+    index: &ProjectIndex,
+    scopes: &ScopeTree,
+    root: &CppSyntaxNode,
+    path: &Path,
+    class: &ComputedType,
+) -> Known<MemberList> {
+    let listed = members_of_inner(
+        &sema::declarations::ShapeTable::new(),
+        index,
+        scopes,
+        root,
+        path,
+        &class.to_string(),
+    );
+    substituted_members_for(index, path, class, listed)
+}
+
 /// [`members_of`], with the file's declaration table threaded in — see [`crate::sema::declarations::ShapeTable`].
 ///
 /// The table is the one thing this query needs from the tree and cannot get from the index, and a caller that
