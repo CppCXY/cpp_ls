@@ -731,11 +731,10 @@ pub(crate) fn type_of_expression_inner(
             .children()
             .find(|child| CppSyntaxKind::from(child.kind()) == CppSyntaxKind::TypeId);
         return match target {
-            Some(target) => {
-                let written = target.text().to_string();
-                let written = written.trim();
-                Known::Yes((parse_type_spelling(written), path.to_path_buf()))
-            }
+            Some(target) => match sema::types::type_of_a_type_id(&target) {
+                Some(type_of) => Known::Yes((type_of, path.to_path_buf())),
+                None => Known::Unknown(UnknownReason::UnknownType(Box::from(written))),
+            },
             // A `CastExpr` with no type in it is one the recovery built around a keyword with nothing after it,
             // which is a file being typed at rather than a cast.
             None => Known::Unknown(UnknownReason::UnknownType(Box::from(written))),
