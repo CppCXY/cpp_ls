@@ -43,15 +43,19 @@
 //! nothing**. A conversion this layer cannot see is not a conversion the program does not have.
 
 use super::a_class_can_be_built_from;
-use crate::index::types::ComputedType;
 use super::a_literal_zero;
 use super::a_spelling_of;
 use super::callee_name_of;
 use super::is_a_function_definition;
 use super::member_access_above;
 use super::name_declared_by;
+use crate::DeclFact;
 use crate::DeclKind;
 use crate::Known;
+use crate::ProjectIndex;
+use crate::ProjectMember;
+use crate::index;
+use crate::index::types::ComputedType;
 use crate::sema;
 use cpp_parser::CppAstNode;
 use cpp_parser::CppCallExpr;
@@ -212,10 +216,7 @@ fn member_parameter_lists(
     let Known::Yes((a_type, _)) = context.type_of(&access.object) else {
         return Vec::new();
     };
-    let Known::Yes(list) = context
-        .model
-        .members_of_computed(&a_type)
-    else {
+    let Known::Yes(list) = context.model.members_of_computed(&a_type) else {
         return Vec::new();
     };
     let index = context.index();
@@ -228,7 +229,9 @@ fn member_parameter_lists(
             let parameters: Vec<CandidateParameter> = index
                 .parameter_facts_of(file, fact)
                 .iter()
-                .filter_map(|parameter| CandidateParameter::from_a_member(index, member, fact, parameter))
+                .filter_map(|parameter| {
+                    CandidateParameter::from_a_member(index, member, fact, parameter)
+                })
                 .collect();
             (!parameters.is_empty()).then_some(parameters)
         })
@@ -237,8 +240,8 @@ fn member_parameter_lists(
 
 /// **The candidates a function definition's own parameter nodes give** — the file's own text, read once.
 fn candidates_of_a_function(function: &CppSyntaxNode) -> Vec<CandidateParameter> {
-    let Some(parameters) = CppDeclaration::cast(function.clone())
-        .and_then(|declaration| declaration.get_param_list())
+    let Some(parameters) =
+        CppDeclaration::cast(function.clone()).and_then(|declaration| declaration.get_param_list())
     else {
         return Vec::new();
     };
@@ -278,10 +281,7 @@ impl CandidateParameter {
     /// **From a parameter fact** — a summary's, a cooked reading's, or the synthetic arena's. The fact's type is
     /// resolved by [`crate::ProjectIndex::parameter_type`] and the spelling by
     /// [`crate::ProjectIndex::parameter_spelling`], both read-only; the C tag is part of the resolved type.
-    fn from_fact(
-        index: &crate::ProjectIndex,
-        parameter: &crate::index::params::ParameterFact,
-    ) -> Option<Self> {
+    fn from_fact(index: &ProjectIndex, parameter: &index::params::ParameterFact) -> Option<Self> {
         let type_of = index.parameter_type(parameter)?;
         let written = index.parameter_spelling(parameter)?;
         Some(Self {
@@ -297,10 +297,10 @@ impl CandidateParameter {
     /// the message only, to the spelling as text. That is the computation twin of
     /// [`crate::ProjectIndex::member_parameter_list`], which the display layer already had.
     fn from_a_member(
-        index: &crate::ProjectIndex,
-        member: &crate::ProjectMember,
-        fact: &crate::DeclFact,
-        parameter: &crate::index::params::ParameterFact,
+        index: &ProjectIndex,
+        member: &ProjectMember,
+        fact: &DeclFact,
+        parameter: &index::params::ParameterFact,
     ) -> Option<Self> {
         let mut type_of = index.parameter_type(parameter)?;
         let mut written = index.parameter_spelling(parameter)?;
@@ -309,7 +309,10 @@ impl CandidateParameter {
             // `void push_back(const value_type&)` with `using value_type = _Tp;` becomes `const _Tp&` and then
             // `const int&`, and the conversion question is asked of that.
             for (name, target) in &substitution.alias_bindings {
-                type_of = type_of.replacing(name, &target.substituted_by_bindings(&substitution.bindings));
+                type_of = type_of.replacing(
+                    name,
+                    &target.substituted_by_bindings(&substitution.bindings),
+                );
             }
             type_of = type_of.substituted_by_bindings(&substitution.bindings);
             written = smol_str::SmolStr::new(substitution.applied_to_spelling(&written, fact));
@@ -386,7 +389,8 @@ fn check_the_arguments(
             // **C's string-literal rule** — the same one the other two rules ask, see
             // [`CheckContext::a_string_literal_in_a_char_pointer_position`]: a literal is `char[]` in C, so a
             // `char *` parameter takes it exactly. The target is the candidate's **type**, asked structurally.
-            if context.a_string_literal_in_a_char_pointer_position(argument.syntax(), &parameter.type_of)
+            if context
+                .a_string_literal_in_a_char_pointer_position(argument.syntax(), &parameter.type_of)
             {
                 every_candidate_disagrees = false;
                 break;
@@ -482,7 +486,7 @@ fn the_index_declares_one(
     // arena; an index definition's through the file that filed it. Two declarations of one name are compared by their
     // facts, so "the same signature twice" is still one candidate and two different signatures are an overload set.
     let index = context.index();
-    let mut found: Vec<(&Path, &crate::DeclFact)> = context
+    let mut found: Vec<(&Path, &DeclFact)> = context
         .summary
         .declarations
         .iter()
@@ -511,7 +515,7 @@ fn the_index_declares_one(
     }
     // **One signature, however many declarations state it.** A declaration and its definition name one function, and
     // their facts may be two objects describing the same list.
-    let mut lists: Vec<&[crate::index::params::ParameterFact]> = Vec::new();
+    let mut lists: Vec<&[index::params::ParameterFact]> = Vec::new();
     for (file, fact) in &found {
         let facts = index.parameter_facts_of(file, fact);
         if !lists.contains(&facts) {

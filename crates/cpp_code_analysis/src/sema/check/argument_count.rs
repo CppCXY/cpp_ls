@@ -41,6 +41,7 @@ use crate::BindingKind;
 use crate::DeclKind;
 use crate::Known;
 use crate::file;
+use crate::index;
 use crate::index::types::ComputedType;
 use crate::sema;
 use cpp_parser::CppAstNode;
@@ -438,7 +439,7 @@ fn callees_from_the_index(context: &CheckContext<'_>, name: &str) -> Vec<Callee>
 ///
 /// [`DeclaredType`]: crate::cache::summary::DeclaredType
 fn the_callee_in_facts(
-    facts: &[crate::index::params::ParameterFact],
+    facts: &[index::params::ParameterFact],
     mut variadic: bool,
 ) -> Option<Callee> {
     let mut written = 0usize;

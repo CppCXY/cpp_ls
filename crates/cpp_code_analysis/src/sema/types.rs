@@ -69,6 +69,7 @@
 //! arguments a use wrote — the operation an instantiation would start from, and the one that makes
 //! `std::vector<T>::size_type` answerable once `T` is known.
 
+use crate::index;
 use crate::index::types::{ComputedType, FunctionType, PrimaryType, QualifiedType};
 use crate::sema;
 use crate::summary::ConstraintFact;
@@ -262,19 +263,20 @@ pub fn with_template_parameters<N: AsRef<str>>(
             ComputedType::TemplateParameter(name)
         }
         ComputedType::Named(_) | ComputedType::Primary(_) => written,
-        ComputedType::Generic(generic) => ComputedType::Generic(Arc::new(
-            crate::index::types::GenericType {
+        ComputedType::Generic(generic) => {
+            ComputedType::Generic(Arc::new(index::types::GenericType {
                 name: generic.name.clone(),
                 arguments: generic
                     .arguments
                     .iter()
                     .map(|argument| with_template_parameters(argument.clone(), parameters))
                     .collect(),
-            },
-        )),
-        ComputedType::Pointer(to) => ComputedType::Pointer(Arc::new(
-            with_template_parameters((*to).clone(), parameters),
-        )),
+            }))
+        }
+        ComputedType::Pointer(to) => ComputedType::Pointer(Arc::new(with_template_parameters(
+            (*to).clone(),
+            parameters,
+        ))),
         ComputedType::Reference { to, rvalue } => ComputedType::Reference {
             to: Arc::new(with_template_parameters((*to).clone(), parameters)),
             rvalue,
@@ -294,9 +296,10 @@ pub fn with_template_parameters<N: AsRef<str>>(
                 .map(|parameter| with_template_parameters(parameter.clone(), parameters))
                 .collect(),
         })),
-        ComputedType::Pack(of) => {
-            ComputedType::Pack(Arc::new(with_template_parameters((*of).clone(), parameters)))
-        }
+        ComputedType::Pack(of) => ComputedType::Pack(Arc::new(with_template_parameters(
+            (*of).clone(),
+            parameters,
+        ))),
         ComputedType::Qualified(qualified) => ComputedType::Qualified(Arc::new(QualifiedType {
             of: Arc::new(with_template_parameters(
                 (*qualified.of).clone(),
@@ -2612,10 +2615,8 @@ mod tests {
     #[test]
     fn a_type_that_holds_a_parameter_says_so() {
         assert!(
-            ComputedType::Pointer(Arc::new(ComputedType::TemplateParameter(
-                "T".into()
-            )))
-            .depends_on_a_parameter()
+            ComputedType::Pointer(Arc::new(ComputedType::TemplateParameter("T".into())))
+                .depends_on_a_parameter()
         );
 
         assert!(
@@ -2626,7 +2627,10 @@ mod tests {
             .depends_on_a_parameter()
         );
 
-        assert!(!ComputedType::named("std::vector", vec![ComputedType::builtin("int")]).depends_on_a_parameter());
+        assert!(
+            !ComputedType::named("std::vector", vec![ComputedType::builtin("int")])
+                .depends_on_a_parameter()
+        );
     }
 
     /// **Attributes and declaration specifiers are not part of a type.** The old reader answered
@@ -2761,8 +2765,7 @@ mod tests {
         let found = parse_type_spelling("int(int, double)");
         assert_eq!(found.to_string(), "int(int, double)");
 
-        let ComputedType::Function(function) = &found
-        else {
+        let ComputedType::Function(function) = &found else {
             panic!("a parameter list at the end is a function type: {found:?}");
         };
         assert_eq!(function.returns.to_string(), "int");

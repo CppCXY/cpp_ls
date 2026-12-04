@@ -94,6 +94,7 @@ use crate::IncludeForm;
 use crate::Known;
 use crate::ScopeTree;
 use crate::file;
+use crate::index;
 use crate::index::types::ComputedType;
 use crate::sema;
 use cpp_parser::CppAttributeList;
@@ -699,10 +700,7 @@ impl<'a> CheckContext<'a> {
         CppTranslationUnit::cast(self.tree().clone())
     }
     /// **The type of an expression** — the model's, remembered per node for as long as this request lasts.
-    pub fn type_of(
-        &self,
-        expression: &CppSyntaxNode,
-    ) -> Known<(ComputedType, std::path::PathBuf)> {
+    pub fn type_of(&self, expression: &CppSyntaxNode) -> Known<(ComputedType, std::path::PathBuf)> {
         self.model.type_of(expression)
     }
 
@@ -1626,9 +1624,7 @@ fn is_a_char_pointer(type_of: &ComputedType) -> bool {
     };
     matches!(
         pointee,
-        ComputedType::Primary(
-            crate::index::types::PrimaryType::Char | crate::index::types::PrimaryType::Void
-        )
+        ComputedType::Primary(index::types::PrimaryType::Char | index::types::PrimaryType::Void)
     )
 }
 
@@ -1650,7 +1646,9 @@ pub fn a_spelling_of(type_of: &ComputedType) -> Option<String> {
         | ComputedType::Function(_) => return None,
         // **C's tag is part of the spelling a message quotes** — and the inner type has to be one this can write
         // exactly, which `?` enforces.
-        ComputedType::ElaboratedRecord { tag, of } => format!("{} {}", tag.word(), a_spelling_of(of)?),
+        ComputedType::ElaboratedRecord { tag, of } => {
+            format!("{} {}", tag.word(), a_spelling_of(of)?)
+        }
         ComputedType::Pointer(to) => format!("{} *", a_spelling_of(to)?),
         ComputedType::Reference { to, rvalue } => format!(
             "{} {}",
@@ -1788,7 +1786,7 @@ pub fn a_class_can_be_built_from(
 /// declaration rather than guessed from commas and `=`.
 fn parameters_that_could_accept(
     index: &ProjectIndex,
-    parameters: &[crate::index::params::ParameterFact],
+    parameters: &[index::params::ParameterFact],
     value: &ComputedType,
 ) -> Option<bool> {
     // The value has to be something this can classify. A class-to-class conversion is a question about two

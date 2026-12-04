@@ -7,6 +7,7 @@
 use super::*;
 use crate::DeclModifiers;
 use crate::FactGuard;
+use crate::FileId;
 use crate::MacroKind;
 use crate::ProjectMember;
 use crate::UnlistedBase;
@@ -496,7 +497,7 @@ impl ProjectIndex {
     /// (see [`FALLBACK_FILE_ID_BIT`]). The rule is deliberately first-wins: facts already filed under the first
     /// answer name it, and silently re-pointing them would make a definition jump land in a file whose facts belong
     /// to another.
-    pub fn register_file_id(&mut self, path: &Path, id: crate::FileId) {
+    pub fn register_file_id(&mut self, path: &Path, id: FileId) {
         self.file_ids.register(path, id);
     }
 
@@ -512,7 +513,7 @@ impl ProjectIndex {
     /// allocated downward from the top of the range): [`ProjectIndex::path_of`] can therefore decide which table an
     /// id came from by looking at the number. The sequence is the same number the name index's postings carry, which
     /// is why the fallback keeps it rather than minting a second numbering.
-    pub fn file_id_of(&self, path: &Path) -> Option<crate::FileId> {
+    pub fn file_id_of(&self, path: &Path) -> Option<FileId> {
         if let Some(id) = self.file_ids.id_of(path) {
             return Some(id);
         }
@@ -534,7 +535,7 @@ impl ProjectIndex {
     /// The **filed spelling** comes from the summary, not from the normalized key the maps search by — a client was
     /// given the path the project listed, and the two differ by case and separator on Windows. A file that has been
     /// forgotten keeps only the normalized key, and its facts no longer resolve anyway.
-    pub fn path_of(&self, file: crate::FileId) -> Option<&Path> {
+    pub fn path_of(&self, file: FileId) -> Option<&Path> {
         // **The VFS's own namespace.** Asked first, because a registered id is the truth even when the file was
         // loaded before it was indexed (or after it was forgotten).
         if let Some(key) = self.file_ids.key_of(file) {
@@ -778,7 +779,7 @@ impl ProjectIndex {
     /// no list (a macro, a generated member) passes the empty one.
     pub fn intern_synthetic_fact(
         &self,
-        file: crate::FileId,
+        file: FileId,
         fact: DeclFact,
         parameters: Box<[ParameterFact]>,
     ) -> FactRef {
@@ -838,7 +839,7 @@ impl ProjectIndex {
                     .view_paths
                     .lock()
                     .expect("the view fact table is not poisoned");
-                crate::FileId::new(paths.id_of(path))
+                FileId::new(paths.id_of(path))
             }
         };
         self.intern_synthetic_fact(file, fact, parameters)
@@ -981,7 +982,10 @@ impl ProjectIndex {
         }
         let mut shown = fact.clone();
         if shown.name == "second" {
-            eprintln!("[display] sub={:?} base={:?}", member.substitution, fact.type_of);
+            eprintln!(
+                "[display] sub={:?} base={:?}",
+                member.substitution, fact.type_of
+            );
         }
         shown.type_of = self
             .member_computed_type(member)
@@ -1035,12 +1039,12 @@ impl ProjectIndex {
         // sequence), and a view id a query minted before the file was registered. A buffer's chain can hold both:
         // the completion between an edit and the pump's read interns into the view table, and the re-read registers
         // the VFS id for the same path. Both name the same file, so both are asked.
-        let mut ids: Vec<crate::FileId> = Vec::new();
+        let mut ids: Vec<FileId> = Vec::new();
         if let Some(id) = self.file_id_of(file) {
             ids.push(id);
         }
         if let Ok(viewed) = self.view_paths.lock()
-            && let Some(id) = viewed.get(file).map(crate::FileId::new)
+            && let Some(id) = viewed.get(file).map(FileId::new)
             && !ids.contains(&id)
         {
             ids.push(id);
@@ -1982,13 +1986,13 @@ impl ProjectIndex {
                 .file_ids
                 .by_path
                 .keys()
-                .map(|path| path.len() + size_of::<String>() + size_of::<crate::FileId>())
+                .map(|path| path.len() + size_of::<String>() + size_of::<FileId>())
                 .sum::<usize>()
             + self
                 .file_ids
                 .by_id
                 .values()
-                .map(|path| path.len() + size_of::<String>() + size_of::<crate::FileId>())
+                .map(|path| path.len() + size_of::<String>() + size_of::<FileId>())
                 .sum::<usize>();
 
         TableCost {

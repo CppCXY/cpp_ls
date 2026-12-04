@@ -5,7 +5,6 @@
 //! expensive so that a completion or a diagnostic asking twice pays once.
 
 use super::*;
-use crate::sema::types::TypeSubstitutions;
 use crate::Binding;
 use crate::BindingKind;
 use crate::DeclFact;
@@ -19,6 +18,7 @@ use crate::completion;
 use crate::file;
 use crate::index::types::{ComputedType, QualifiedType};
 use crate::sema;
+use crate::sema::types::TypeSubstitutions;
 use crate::symbol;
 use cpp_parser::CppSyntaxNode;
 use cpp_parser::CppTokenKind;
@@ -174,7 +174,10 @@ pub(crate) struct TypeMemo {
 
 impl TypeMemo {
     /// **The type of a node already asked about, if it was.**
-    pub(crate) fn remembered_type(&self, key: &(u32, u32)) -> Option<Known<(ComputedType, PathBuf)>> {
+    pub(crate) fn remembered_type(
+        &self,
+        key: &(u32, u32),
+    ) -> Option<Known<(ComputedType, PathBuf)>> {
         self.types.borrow().get(key).cloned()
     }
 
@@ -520,7 +523,10 @@ pub(crate) fn type_of_expression_inner(
             .chars()
             .all(|character| !character.is_ascii_lowercase())
     {
-        return Known::Yes((ComputedType::named(callee.trim(), Vec::new()), path.to_path_buf()));
+        return Known::Yes((
+            ComputedType::named(callee.trim(), Vec::new()),
+            path.to_path_buf(),
+        ));
     }
 
     // `this` is the enclosing class, and no inference is involved: the scope chain already knows which class this
@@ -791,7 +797,10 @@ pub(crate) fn type_of_expression_inner(
         let spelled = expression.text().to_string();
         let spelled = spelled.trim_start();
         if spelled.starts_with("sizeof") || spelled.starts_with("alignof") {
-            return Known::Yes((ComputedType::named("size_t", Vec::new()), path.to_path_buf()));
+            return Known::Yes((
+                ComputedType::named("size_t", Vec::new()),
+                path.to_path_buf(),
+            ));
         }
     }
 
@@ -889,17 +898,18 @@ pub(crate) fn type_of_expression_inner(
             path,
             &left,
             depth + 1,
-        ) && matches!(left_class, ComputedType::Named(_) | ComputedType::Generic(_))
-            && let Some(returns) = operator_returns_of(
-                index,
-                declaring,
-                scopes,
-                root,
-                path,
-                &left_class,
-                &format!("operator{operator}"),
-            )
-        {
+        ) && matches!(
+            left_class,
+            ComputedType::Named(_) | ComputedType::Generic(_)
+        ) && let Some(returns) = operator_returns_of(
+            index,
+            declaring,
+            scopes,
+            root,
+            path,
+            &left_class,
+            &format!("operator{operator}"),
+        ) {
             return Known::Yes((returns, file));
         }
 
@@ -1009,11 +1019,11 @@ pub(crate) fn type_of_expression_inner(
                 // declared, and a class that declared nothing is the iterator model's case.
                 Some(pointee)
                     if !matches!(
-                    type_of,
-                    ComputedType::Named(_)
-                        | ComputedType::Generic(_)
-                        | ComputedType::TemplateParameter(_)
-                ) =>
+                        type_of,
+                        ComputedType::Named(_)
+                            | ComputedType::Generic(_)
+                            | ComputedType::TemplateParameter(_)
+                    ) =>
                 {
                     Known::Yes(((*pointee).clone(), file))
                 }
@@ -1036,9 +1046,7 @@ pub(crate) fn type_of_expression_inner(
                     match &type_of {
                         ComputedType::Named(_)
                         | ComputedType::Generic(_)
-                        | ComputedType::TemplateParameter(_) => {
-                            Known::Yes((type_of, file))
-                        }
+                        | ComputedType::TemplateParameter(_) => Known::Yes((type_of, file)),
                         // An operand whose type has no `*` on it: the program is ill-formed, and a type invented
                         // here would be a wrong answer rather than a missing one.
                         _ => Known::Unknown(UnknownReason::UnknownType(Box::from(written))),
@@ -1114,17 +1122,15 @@ pub(crate) fn type_of_expression_inner(
                     ComputedType::Named(_)
                         | ComputedType::Generic(_)
                         | ComputedType::TemplateParameter(_)
-                )
-                    && let Some(returns) = operator_returns_of(
-                        index,
-                        declaring,
-                        scopes,
-                        root,
-                        path,
-                        &type_of,
-                        &format!("operator{symbol}"),
-                    )
-                {
+                ) && let Some(returns) = operator_returns_of(
+                    index,
+                    declaring,
+                    scopes,
+                    root,
+                    path,
+                    &type_of,
+                    &format!("operator{symbol}"),
+                ) {
                     return Known::Yes((returns, file));
                 }
                 if symbol == "!" {
@@ -1680,12 +1686,7 @@ pub(crate) fn declared_class(
             .parameters()
             .iter()
             .zip(written.iter())
-            .map(|(parameter, argument)| {
-                (
-                    parameter.clone(),
-                    parse_type_spelling(argument),
-                )
-            })
+            .map(|(parameter, argument)| (parameter.clone(), parse_type_spelling(argument)))
             .collect();
         let target = target.substituted_by_bindings(&bindings);
         if let Some(named) = target.class_name() {
@@ -1837,7 +1838,9 @@ fn the_view_a_pipeline_names(
 /// **lambda written at the call** — a lambda has no name, so it is described by where it is
 /// (`(lambda at a.cpp:12:34)`), which is the one spelling that designates it; a named function's type is a function
 /// reference, which is a second deduction this rule does not do.
-fn the_adaptor_a_use_names(right: &CppSyntaxNode) -> Option<(&'static str, bool, Option<ComputedType>)> {
+fn the_adaptor_a_use_names(
+    right: &CppSyntaxNode,
+) -> Option<(&'static str, bool, Option<ComputedType>)> {
     let kind = CppSyntaxKind::from(right.kind());
     // `std::views::take(2)` — a call whose callee names the adaptor, and whose arguments are the adaptor's own.
     let (callee, arguments) = match kind {
@@ -2628,8 +2631,7 @@ fn deduced_returns_of_the_member(
     // two lists are written with different names.
     let deduced_from_the_call =
         deduce_the_parameters(fact.parameters(), fact.parameter_list(), argument_types);
-    let substitutions =
-        TypeSubstitutions::new(fact.parameters(), &deduced_from_the_call);
+    let substitutions = TypeSubstitutions::new(fact.parameters(), &deduced_from_the_call);
     let deduced = sema::declarations::deduced_returns_of_substituted(
         &declared_in.root,
         binding,
@@ -3066,9 +3068,10 @@ impl NamedDeclaration {
                     written.to_string().is_empty(),
                     an_unnamed_class_body(&specifiers),
                 ) {
-                    (true, Some(_)) if keyed_by_the_declarator => {
-                        Some(ComputedType::named(binding.name.identifier_text()?, Vec::new()))
-                    }
+                    (true, Some(_)) if keyed_by_the_declarator => Some(ComputedType::named(
+                        binding.name.identifier_text()?,
+                        Vec::new(),
+                    )),
                     _ => Some(written),
                 }
             }
@@ -3130,7 +3133,10 @@ impl NamedDeclaration {
         match self {
             NamedDeclaration::Here(binding) => {
                 if binding.kind == BindingKind::Class {
-                    return binding.name.identifier_text().map(|name| ComputedType::named(name, Vec::new()));
+                    return binding
+                        .name
+                        .identifier_text()
+                        .map(|name| ComputedType::named(name, Vec::new()));
                 }
                 // **A body that `if constexpr` decides, read again with what the call site knows.**
                 //
@@ -3151,10 +3157,8 @@ impl NamedDeclaration {
                 {
                     Some(returns) => returns,
                     None => {
-                        let substitutions = TypeSubstitutions::new(
-                            &names_for_the_call,
-                            written_arguments,
-                        );
+                        let substitutions =
+                            TypeSubstitutions::new(&names_for_the_call, written_arguments);
                         let written = sema::declarations::deduced_returns_of_substituted(
                             root,
                             binding.clone(),
@@ -3201,10 +3205,8 @@ impl NamedDeclaration {
                 let returns = match what_a_call_has_in(index, fact) {
                     Some(returns) => returns,
                     None => {
-                        let substitutions = TypeSubstitutions::new(
-                            fact.parameters(),
-                            written_arguments,
-                        );
+                        let substitutions =
+                            TypeSubstitutions::new(fact.parameters(), written_arguments);
                         let declared_in = declaring(file.as_path())?;
                         // **The fact's offset is a *file* offset; the tree speaks the *reading*.**
                         //
@@ -3255,7 +3257,16 @@ impl NamedDeclaration {
                 // asic_string<char>::_Convert_size<size_t> - so the order does not decide the answer; it decides
                 // which name is left standing when the two lists overlap, and the function's is the nearer.
                 let started = bindings.applied_to(&returns);
-                if fact.name == "find" { eprintln!("[find] returns={returns} started={started} bindings_args={:?}", bindings.arguments().iter().map(|a| a.to_string()).collect::<Vec<_>>()); }
+                if fact.name == "find" {
+                    eprintln!(
+                        "[find] returns={returns} started={started} bindings_args={:?}",
+                        bindings
+                            .arguments()
+                            .iter()
+                            .map(|a| a.to_string())
+                            .collect::<Vec<_>>()
+                    );
+                }
                 let started = if fact.parameters().is_empty() || written_arguments.is_empty() {
                     started
                 } else {

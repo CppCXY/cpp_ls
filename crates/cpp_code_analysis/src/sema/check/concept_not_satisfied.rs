@@ -235,11 +235,7 @@ impl Concept {
 
     /// `Some(false)` only when the type **definitely** does not satisfy it; `Some(true)` and `None` both keep the
     /// check quiet, and `None` is what every type the analysis cannot work out answers.
-    fn is_satisfied_by(
-        &self,
-        passed: &ComputedType,
-        context: &CheckContext<'_>,
-    ) -> Option<bool> {
+    fn is_satisfied_by(&self, passed: &ComputedType, context: &CheckContext<'_>) -> Option<bool> {
         match self {
             Concept::Integral => Some(is_an_integer(passed)),
             Concept::FloatingPoint => Some(is_a_floating_point(passed)),

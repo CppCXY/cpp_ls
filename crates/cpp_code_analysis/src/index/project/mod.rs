@@ -33,7 +33,9 @@
 //! rest of the crate follows, and the reason [`IncludeFact`](crate::summary::IncludeFact) carries a guard at all.
 
 use crate::CookedDiagnostic;
+use crate::FileId;
 use crate::IndexedRendering;
+use crate::index;
 use cpp_parser::SourceRange;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -45,8 +47,8 @@ use super::names::{NameIndex, Posting};
 use crate::Visibility;
 use crate::file::paths::normalize_path;
 use crate::include::graph::Marked;
-use crate::preprocess::directive::IncludeForm;
 use crate::index::types::ComputedType;
+use crate::preprocess::directive::IncludeForm;
 use crate::sema::types::{TypeBindings, parse_type_spelling};
 use crate::summary::{DeclFact, DeclKind, DeclaredType, FactGuard, FileSummary, MacroFact};
 use crate::symbol::{Known, UnknownReason};
@@ -118,7 +120,7 @@ pub struct CookedFile {
     /// This is not a second global store: a fact of a cooked reading is resolved by the reading that filed it (see
     /// [`crate::ProjectIndex::parameter_facts_of`]), and a reading built by hand may leave the table empty — its
     /// facts then resolve through the file's summary entry for the same declaration.
-    pub parameters: crate::index::params::ParamsStore,
+    pub parameters: index::params::ParamsStore,
     /// **The macros the rendering was read with** — and this is the half that answers a question the file's own
     /// reading cannot.
     ///
@@ -152,7 +154,7 @@ impl CookedFile {
     pub fn declarations(declarations: Vec<DeclFact>) -> Self {
         CookedFile {
             declarations,
-            parameters: crate::index::params::ParamsStore::default(),
+            parameters: index::params::ParamsStore::default(),
             macros: Vec::new(),
             diagnostics: Vec::new(),
             unplaced: 0,
@@ -303,16 +305,15 @@ const FALLBACK_FILE_ID_BIT: u32 = 0x8000_0000;
 const FALLBACK_SEQUENCE_LIMIT: u32 = FALLBACK_FILE_ID_BIT - 3;
 
 /// Encode an insertion sequence as a fallback runtime [`crate::FileId`] — see [`FALLBACK_FILE_ID_BIT`].
-fn fallback_file_id(sequence: u32) -> Option<crate::FileId> {
-    (sequence <= FALLBACK_SEQUENCE_LIMIT)
-        .then(|| crate::FileId::new(FALLBACK_FILE_ID_BIT | sequence))
+fn fallback_file_id(sequence: u32) -> Option<FileId> {
+    (sequence <= FALLBACK_SEQUENCE_LIMIT).then(|| FileId::new(FALLBACK_FILE_ID_BIT | sequence))
 }
 
 /// The insertion sequence a fallback [`crate::FileId`] encodes.
 ///
 /// `None` for an id in the VFS or view half. The caller still asks those tables first — this only says whether the
 /// number *may* be a fallback id, not that it is one.
-fn fallback_sequence(file: crate::FileId) -> Option<u32> {
+fn fallback_sequence(file: FileId) -> Option<u32> {
     let number = file.index() as u32;
     (number & FALLBACK_FILE_ID_BIT != 0).then_some(number & !FALLBACK_FILE_ID_BIT)
 }
@@ -330,18 +331,18 @@ fn fallback_sequence(file: crate::FileId) -> Option<u32> {
 /// the table already gave true.
 #[derive(Debug, Default)]
 struct FileIdTable {
-    by_path: HashMap<String, crate::FileId>,
-    by_id: HashMap<crate::FileId, String>,
+    by_path: HashMap<String, FileId>,
+    by_id: HashMap<FileId, String>,
 }
 
 impl FileIdTable {
     /// The VFS id of a path, if the session registered one.
-    fn id_of(&self, path: &Path) -> Option<crate::FileId> {
+    fn id_of(&self, path: &Path) -> Option<FileId> {
         self.by_path.get(&normalize(path)).copied()
     }
 
     /// The normalized key an id was registered under, if any.
-    fn key_of(&self, id: crate::FileId) -> Option<&str> {
+    fn key_of(&self, id: FileId) -> Option<&str> {
         self.by_id.get(&id).map(String::as_str)
     }
 
@@ -357,7 +358,7 @@ impl FileIdTable {
     ///
     /// Registering the same pair again is a no-op that answers `true`, so the session may register on every entry to
     /// a file without checking first.
-    fn register(&mut self, path: &Path, id: crate::FileId) -> bool {
+    fn register(&mut self, path: &Path, id: FileId) -> bool {
         if fallback_sequence(id).is_some() {
             return false;
         }
@@ -463,7 +464,7 @@ pub struct ProjectIndex {
     /// is complete about and what it deliberately is not.
     macros: Marked,
     /// The interned parameter lists of every declaration this index has inserted.
-    parameters: crate::index::params::ParamsStore,
+    parameters: index::params::ParamsStore,
     /// **What the cooked reading found**, by normalized path — the declarations a compiler sees, and the errors the
     /// parse of the rendering reported.
     ///
@@ -744,9 +745,9 @@ impl ViewFactPaths {
 /// [`ProjectIndex`]'s `synthetic_facts` field for why this is an arena and not a second store.
 #[derive(Debug)]
 struct SyntheticFactEntry {
-    file: crate::FileId,
+    file: FileId,
     fact: &'static DeclFact,
-    parameters: &'static [crate::index::params::ParameterFact],
+    parameters: &'static [index::params::ParameterFact],
 }
 
 /// One entry of [`ProjectIndex::member_lists`]: the members, and **what the answer was made of**.

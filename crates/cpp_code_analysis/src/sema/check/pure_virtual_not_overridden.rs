@@ -79,9 +79,9 @@ impl Check for PureVirtualNotOverridden {
             for member in &list.members {
                 if context.index().member_kind(member) != Some(DeclKind::Function)
                     || !context
-                    .index()
-                    .member_modifiers(member)
-                    .is_some_and(|modifiers| modifiers.contains(DeclModifiers::PURE))
+                        .index()
+                        .member_modifiers(member)
+                        .is_some_and(|modifiers| modifiers.contains(DeclModifiers::PURE))
                 {
                     continue;
                 }
@@ -94,7 +94,11 @@ impl Check for PureVirtualNotOverridden {
                             .member_modifiers(other)
                             .is_some_and(|modifiers| !modifiers.contains(DeclModifiers::PURE))
                 });
-                if !overridden && !missing.iter().any(|name| name == context.index().member_name(member)) {
+                if !overridden
+                    && !missing
+                        .iter()
+                        .any(|name| name == context.index().member_name(member))
+                {
                     missing.push(context.index().member_name(member).to_string());
                 }
             }

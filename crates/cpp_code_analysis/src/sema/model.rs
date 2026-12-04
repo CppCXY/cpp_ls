@@ -42,7 +42,9 @@
 //! are — stay with [`ProjectIndex`], which is the one implementation of them. The model's reason to exist is narrow
 //! and hard: it is the only thing that holds both this file's tree **and** a way to get another's.
 
+use crate::DeclKind;
 use crate::FileView;
+use crate::ProjectMember;
 use crate::completion;
 use crate::sema;
 use std::cell::RefCell;
@@ -153,7 +155,7 @@ impl<'a> SemanticModel<'a> {
 
     /// **A member's type in the computation layer**: the stored handle materialized once, then the member's own
     /// instantiation bindings applied structurally. No spelling is parsed and no type is interned.
-    pub fn computed_type_of_member(&self, member: &crate::ProjectMember) -> Option<ComputedType> {
+    pub fn computed_type_of_member(&self, member: &ProjectMember) -> Option<ComputedType> {
         let fact = self.index.member_fact(member)?;
         let base = fact.type_of.as_computed()?;
         Some(match &member.substitution {
@@ -164,7 +166,7 @@ impl<'a> SemanticModel<'a> {
 
     /// **A member's return type in the computation layer** — [`SemanticModel::computed_type_of_member`]'s other
     /// half, for the member functions whose declared type is the one they return.
-    pub fn member_returns(&self, member: &crate::ProjectMember) -> Option<ComputedType> {
+    pub fn member_returns(&self, member: &ProjectMember) -> Option<ComputedType> {
         let fact = self.index.member_fact(member)?;
         let base = fact.returns.as_computed()?;
         Some(match &member.substitution {
@@ -175,28 +177,28 @@ impl<'a> SemanticModel<'a> {
 
     /// **A member's name**, resolved through the index — the accessor a consumer uses where it used to read
     /// `member.fact.name`.
-    pub fn member_name<'m>(&'m self, member: &'m crate::ProjectMember) -> &'m str {
+    pub fn member_name<'m>(&'m self, member: &'m ProjectMember) -> &'m str {
         self.index.member_name(member)
     }
 
     /// **A member's kind**, resolved through the index.
-    pub fn member_kind(&self, member: &crate::ProjectMember) -> Option<crate::DeclKind> {
+    pub fn member_kind(&self, member: &ProjectMember) -> Option<DeclKind> {
         self.index.member_kind(member)
     }
 
     /// **A member's written type, substituted with its instantiation** — the display edge.
-    pub fn member_type_spelling(&self, member: &crate::ProjectMember) -> Option<String> {
+    pub fn member_type_spelling(&self, member: &ProjectMember) -> Option<String> {
         self.index.member_type_spelling(member)
     }
 
     /// **A member's written return type, substituted with its instantiation** — the display edge.
-    pub fn member_returns_spelling(&self, member: &crate::ProjectMember) -> Option<String> {
+    pub fn member_returns_spelling(&self, member: &ProjectMember) -> Option<String> {
         self.index.member_returns_spelling(member)
     }
 
     /// **A member's parameter list, substituted with its instantiation** — `(int value)` for `push_back` on a
     /// `std::vector<int>`.
-    pub fn member_parameter_list(&self, member: &crate::ProjectMember) -> Option<String> {
+    pub fn member_parameter_list(&self, member: &ProjectMember) -> Option<String> {
         self.index.member_parameter_list(member)
     }
 

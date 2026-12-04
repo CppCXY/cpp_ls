@@ -1015,7 +1015,10 @@ fn a_template_parameter_takes_the_type_of_the_argument() {
     let deduced = |name: &str| -> String {
         let fact = facts
             .iter()
-            .find(|fact| fact.name == name && session.index().type_spelling_of(fact).as_deref() == Some("auto"))
+            .find(|fact| {
+                fact.name == name
+                    && session.index().type_spelling_of(fact).as_deref() == Some("auto")
+            })
             .unwrap_or_else(|| panic!("`{name}` is an `auto` the file writes"));
         let offset = fact.name_range.start_offset;
         match session.type_at(&view, file::coordinates::ReadingOffset::new(offset)) {
@@ -1067,7 +1070,10 @@ fn an_auto_is_deduced_from_its_initializer() {
     let deduced = |name: &str| -> String {
         let fact = facts
             .iter()
-            .find(|fact| fact.name == name && session.index().type_spelling_of(fact).as_deref() == Some("auto"))
+            .find(|fact| {
+                fact.name == name
+                    && session.index().type_spelling_of(fact).as_deref() == Some("auto")
+            })
             .unwrap_or_else(|| {
                 panic!(
                     "`{name}` is declared `auto`: {:?}",
@@ -1114,7 +1120,10 @@ fn an_auto_is_deduced_from_its_initializer() {
         let name = "no_initializer";
         let fact = facts
             .iter()
-            .find(|fact| fact.name == name && session.index().type_spelling_of(fact).as_deref() == Some("auto"))
+            .find(|fact| {
+                fact.name == name
+                    && session.index().type_spelling_of(fact).as_deref() == Some("auto")
+            })
             .unwrap_or_else(|| panic!("`{name}` is declared `auto`"));
 
         assert!(
@@ -1319,7 +1328,10 @@ fn an_auto_written_through_a_macro_is_still_deduced() {
     ] {
         let fact = facts
             .iter()
-            .find(|fact| fact.name == name && session.index().type_spelling_of(fact).as_deref() == Some("auto"))
+            .find(|fact| {
+                fact.name == name
+                    && session.index().type_spelling_of(fact).as_deref() == Some("auto")
+            })
             .unwrap_or_else(|| {
                 panic!(
                     "`{name}` is declared `auto`: {:?}",
@@ -1566,7 +1578,10 @@ fn a_conditional_has_the_type_its_arms_agree_on() {
     let deduced = |name: &str| -> String {
         let fact = facts
             .iter()
-            .find(|fact| fact.name == name && session.index().type_spelling_of(fact).as_deref() == Some("auto"))
+            .find(|fact| {
+                fact.name == name
+                    && session.index().type_spelling_of(fact).as_deref() == Some("auto")
+            })
             .unwrap_or_else(|| panic!("`{name}` is an `auto` the file writes"));
         match session.type_at(
             &view,

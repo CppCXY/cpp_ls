@@ -5,9 +5,12 @@
 use super::*;
 use crate::CompletionSet;
 use crate::DeclFact;
+use crate::DeclKind;
+use crate::FileId;
 use crate::HeaderTarget;
 use crate::MacroKind;
 use crate::ReferenceBudget;
+use crate::ReflectionFact;
 use crate::SymbolReferences;
 use crate::SymbolToFind;
 use crate::completion;
@@ -257,7 +260,7 @@ impl<F: FileProvider + Clone> Session<F> {
         let index = self.store.index();
         let alias = definitions.found.iter().find(|definition| {
             index.definition_fact(definition).is_some_and(|fact| {
-                fact.kind == crate::DeclKind::Type && index.type_spelling_of(fact).is_some()
+                fact.kind == DeclKind::Type && index.type_spelling_of(fact).is_some()
             })
         })?;
 
@@ -464,7 +467,7 @@ impl<F: FileProvider + Clone> Session<F> {
     pub fn reflection_of_definition(
         &self,
         definition: &ProjectDefinition,
-    ) -> Option<crate::ReflectionFact> {
+    ) -> Option<ReflectionFact> {
         let found = self.store.index().definition_fact(definition)?;
         if let Some(reflection) = found.reflection() {
             return Some(reflection.clone());
@@ -487,7 +490,7 @@ impl<F: FileProvider + Clone> Session<F> {
     /// listed, and the two differ by a drive letter or a separator on Windows. This is the one place a consumer inside
     /// the session turns a [`crate::FileId`] back into a path, so the spelling rule lives here rather than at every
     /// handler.
-    pub fn path_of_file(&self, file: crate::FileId) -> Option<PathBuf> {
+    pub fn path_of_file(&self, file: FileId) -> Option<PathBuf> {
         let path = self.store.index().path_of(file)?;
         Some(
             self.project_paths

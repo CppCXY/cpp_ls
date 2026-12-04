@@ -70,7 +70,6 @@
 //! representable and simply not implemented. The store is what carries the single configuration today.
 
 use crate::IndexedRendering;
-use crate::index::types::ComputedType;
 use crate::IndexedUnit;
 use crate::MacroDefinitions;
 use crate::MapReport;
@@ -85,6 +84,7 @@ use crate::effect;
 use crate::file;
 use crate::include;
 use crate::index;
+use crate::index::types::ComputedType;
 use crate::preprocess;
 use crate::sema;
 use cpp_parser::MacroEnvironment;

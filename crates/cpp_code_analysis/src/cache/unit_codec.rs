@@ -528,6 +528,7 @@ mod index_tests {
     use crate::CookedDiagnostic;
     use crate::CookedFile;
     use crate::IndexedUnit;
+    use crate::index;
 
     #[test]
     fn an_indexed_unit_survives_a_round_trip() {
@@ -536,7 +537,7 @@ mod index_tests {
                 PathBuf::from("/p/a.h"),
                 CookedFile {
                     declarations: Vec::new(),
-                    parameters: crate::index::params::ParamsStore::default(),
+                    parameters: index::params::ParamsStore::default(),
                     macros: Vec::new(),
                     diagnostics: vec![CookedDiagnostic {
                         range: SourceRange::new(3, 4),

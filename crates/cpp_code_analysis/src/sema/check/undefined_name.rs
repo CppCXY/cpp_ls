@@ -54,12 +54,12 @@
 //!   coordinate systems, the rendering's and the file's, are not comparable offset by offset).
 
 use super::member_access_above;
-use crate::index::types::ComputedType;
 use crate::Known;
 use crate::ScopeKind;
 use crate::UnknownReason;
 use crate::file::coordinates::ReadingOffset;
 use crate::index;
+use crate::index::types::ComputedType;
 use cpp_parser::CppCallExpr;
 use cpp_parser::CppDeclSpecifierSeq;
 use cpp_parser::CppDeclaration;

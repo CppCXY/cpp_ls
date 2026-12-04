@@ -146,7 +146,10 @@ impl<F: FileProvider + Clone> Session<F> {
             qualified_name: format!("{class}::{name}"),
             class: class.to_string(),
             name: name.to_string(),
-            returns: self.index().returns_spelling_of(fact).map(|spelled| spelled.to_string()),
+            returns: self
+                .index()
+                .returns_spelling_of(fact)
+                .map(|spelled| spelled.to_string()),
             parameters,
             qualifiers,
             is_a_template,
@@ -169,9 +172,7 @@ impl<F: FileProvider + Clone> Session<F> {
             let Some(fact) = index.member_fact(member) else {
                 continue;
             };
-            if fact.kind != DeclKind::Function
-                || !fact.modifiers.contains(DeclModifiers::PURE)
-            {
+            if fact.kind != DeclKind::Function || !fact.modifiers.contains(DeclModifiers::PURE) {
                 continue;
             }
             let overridden = list.members.iter().any(|other| {
@@ -189,8 +190,7 @@ impl<F: FileProvider + Clone> Session<F> {
             let Some(file) = index.member_path(member) else {
                 continue;
             };
-            let Some((parameters, qualifiers)) =
-                signature_of(self, file, fact, written.as_deref())
+            let Some((parameters, qualifiers)) = signature_of(self, file, fact, written.as_deref())
             else {
                 continue;
             };
@@ -198,7 +198,9 @@ impl<F: FileProvider + Clone> Session<F> {
                 qualified_name: format!("{class}::{}", fact.name),
                 class: class.to_string(),
                 name: fact.name.to_string(),
-                returns: index.returns_spelling_of(fact).map(|spelled| spelled.to_string()),
+                returns: index
+                    .returns_spelling_of(fact)
+                    .map(|spelled| spelled.to_string()),
                 parameters,
                 qualifiers,
                 is_a_template: false,

@@ -5,7 +5,6 @@
 //! the flags), which is what makes a cached unit reusable across runs and what makes a stale one detectable.
 
 use super::*;
-use crate::index::types::ComputedType;
 use crate::CookedFile;
 use crate::FileId;
 use crate::FileView;
@@ -18,6 +17,7 @@ use crate::cache;
 use crate::completion;
 use crate::effect;
 use crate::index;
+use crate::index::types::ComputedType;
 use crate::paths;
 use crate::preprocess;
 use crate::sema;
@@ -1619,9 +1619,7 @@ impl<F: FileProvider + Clone> Session<F> {
         // `operator->` whose return type is a class.
         let parts: Option<(&str, &[ComputedType])> = match &written {
             ComputedType::Named(name) => Some((name.as_str(), &[])),
-            ComputedType::Generic(generic) => {
-                Some((generic.name.as_str(), &generic.arguments))
-            }
+            ComputedType::Generic(generic) => Some((generic.name.as_str(), &generic.arguments)),
             _ => None,
         };
         if arrow && let Some((name, arguments)) = parts {
@@ -1635,16 +1633,14 @@ impl<F: FileProvider + Clone> Session<F> {
                         .unwrap_or_else(|| name.to_string())
                 }
             };
-            if let Some((pointee, pointee_arguments)) =
-                index::project::the_pointee_of_a_handle(
-                    self.store.index(),
-                    &view.scopes,
-                    &view.root,
-                    &view.path,
-                    &class,
-                    arguments,
-                )
-            {
+            if let Some((pointee, pointee_arguments)) = index::project::the_pointee_of_a_handle(
+                self.store.index(),
+                &view.scopes,
+                &view.root,
+                &view.path,
+                &class,
+                arguments,
+            ) {
                 return Some(ComputedType::named(pointee, pointee_arguments));
             }
         }

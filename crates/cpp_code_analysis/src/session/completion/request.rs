@@ -8,6 +8,7 @@ use crate::DeclKind;
 use crate::DeclModifiers;
 use crate::HeaderIndex;
 use crate::Known;
+use crate::ProjectMember;
 use crate::completion;
 use crate::doc;
 use crate::file;
@@ -744,7 +745,7 @@ impl<F: FileProvider + Clone> Session<F> {
         &self,
         view: &FileView,
         offset: ReadingOffset,
-    ) -> Option<crate::ProjectMember> {
+    ) -> Option<ProjectMember> {
         let callee = sema::resolve::name_node_at(&view.root, offset.get())?;
         index::project::a_member_row_of_the_enclosing_class(
             self.store.index(),
@@ -1010,7 +1011,7 @@ impl<F: FileProvider + Clone> Session<F> {
             return None;
         };
         let index = self.store.index();
-        let mut candidates: Vec<&index::project::ProjectMember> = list
+        let mut candidates: Vec<&ProjectMember> = list
             .members
             .iter()
             .filter(|member| index.member_kind(member) == Some(DeclKind::Function))
@@ -1053,7 +1054,7 @@ impl<F: FileProvider + Clone> Session<F> {
             return None;
         }
         // Rule 3: a constraint that cannot be evaluated leaves the choice open, while more than one survives.
-        let constrained = |member: &&index::project::ProjectMember| {
+        let constrained = |member: &&ProjectMember| {
             index
                 .member_fact(member)
                 .and_then(|fact| fact.requires_clause())

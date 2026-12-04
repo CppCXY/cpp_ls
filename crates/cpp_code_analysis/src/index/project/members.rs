@@ -534,13 +534,10 @@ pub(crate) fn the_arguments_a_braced_initialisation_deduces(
                 .map(|fact| fact.parameters().to_vec())
                 .unwrap_or_default()
         }
-        _ => listed
-            .members
-            .iter()
-            .find_map(|member| {
-                let parameters = index.member_fact(member)?.parameters();
-                (!parameters.is_empty()).then(|| parameters.to_vec())
-            })?,
+        _ => listed.members.iter().find_map(|member| {
+            let parameters = index.member_fact(member)?.parameters();
+            (!parameters.is_empty()).then(|| parameters.to_vec())
+        })?,
     };
 
     if parameters.is_empty() {
@@ -1403,11 +1400,7 @@ pub(crate) fn members_of_inner(
             ambiguous: false,
         })
         .collect();
-    own.sort_by(|one, other| {
-        index
-            .member_name(one)
-            .cmp(index.member_name(other))
-    });
+    own.sort_by(|one, other| index.member_name(one).cmp(index.member_name(other)));
     mark_ambiguity(index, &mut own);
     hidden.extend(recorded_names(index, &own));
     list.members.extend(own);
@@ -1636,11 +1629,7 @@ pub(crate) fn members_of_inner(
             !hidden.contains(index.member_name(member))
                 || re_exposed.contains(index.member_name(member))
         });
-        found.sort_by(|one, other| {
-            index
-                .member_name(one)
-                .cmp(index.member_name(other))
-        });
+        found.sort_by(|one, other| index.member_name(one).cmp(index.member_name(other)));
         mark_ambiguity(index, &mut found);
         hidden.extend(recorded_names(index, &found));
         list.members.extend(found);

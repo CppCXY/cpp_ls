@@ -296,7 +296,9 @@ impl ComputedType {
             // **A placeholder names no type** — the same answer `auto` gave when it was its own variant.
             ComputedType::Primary(primary) if primary.is_a_placeholder() => None,
             ComputedType::Primary(primary) => Some(primary.spelling()),
-            ComputedType::Named(name) | ComputedType::TemplateParameter(name) => Some(name.as_str()),
+            ComputedType::Named(name) | ComputedType::TemplateParameter(name) => {
+                Some(name.as_str())
+            }
             ComputedType::Generic(generic) => Some(generic.name.as_str()),
             ComputedType::Pointer(to) | ComputedType::Pack(to) => to.bare_name(),
             ComputedType::Reference { to, .. } => to.bare_name(),
@@ -430,9 +432,7 @@ impl ComputedType {
                 tag: *tag,
                 of: Arc::new(of.replacing(name, with)),
             },
-            ComputedType::Pointer(to) => {
-                ComputedType::Pointer(Arc::new(to.replacing(name, with)))
-            }
+            ComputedType::Pointer(to) => ComputedType::Pointer(Arc::new(to.replacing(name, with))),
             ComputedType::Reference { to, rvalue } => ComputedType::Reference {
                 to: Arc::new(to.replacing(name, with)),
                 rvalue: *rvalue,
@@ -482,7 +482,9 @@ impl ComputedType {
                 tag: *tag,
                 of: Arc::new(of.substituted_by_bindings(bindings)),
             },
-            ComputedType::Pointer(to) => ComputedType::Pointer(Arc::new(to.substituted_by_bindings(bindings))),
+            ComputedType::Pointer(to) => {
+                ComputedType::Pointer(Arc::new(to.substituted_by_bindings(bindings)))
+            }
             ComputedType::Reference { to, rvalue } => ComputedType::Reference {
                 to: Arc::new(to.substituted_by_bindings(bindings)),
                 rvalue: *rvalue,
@@ -499,7 +501,9 @@ impl ComputedType {
                     .map(|parameter| parameter.substituted_by_bindings(bindings))
                     .collect(),
             })),
-            ComputedType::Pack(of) => ComputedType::Pack(Arc::new(of.substituted_by_bindings(bindings))),
+            ComputedType::Pack(of) => {
+                ComputedType::Pack(Arc::new(of.substituted_by_bindings(bindings)))
+            }
             ComputedType::Qualified(qualified) => {
                 ComputedType::Qualified(Arc::new(QualifiedType {
                     of: Arc::new(qualified.of.substituted_by_bindings(bindings)),
@@ -510,7 +514,6 @@ impl ComputedType {
         }
     }
 }
-
 
 impl fmt::Display for ComputedType {
     /// The type **as a file would write it**, which is what a consumer shows: the canonical spelling each part was
@@ -556,8 +559,12 @@ impl fmt::Display for ComputedType {
             // `void*(int)` reads as a function returning a pointer.
             ComputedType::Function(function) => {
                 match &*function.returns {
-                    pointer @ ComputedType::Pointer(_) => write!(out, "{}", pointer.as_a_declarator())?,
-                    array @ ComputedType::Array { .. } => write!(out, "{}", array.as_a_declarator())?,
+                    pointer @ ComputedType::Pointer(_) => {
+                        write!(out, "{}", pointer.as_a_declarator())?
+                    }
+                    array @ ComputedType::Array { .. } => {
+                        write!(out, "{}", array.as_a_declarator())?
+                    }
                     other => write!(out, "{other}")?,
                 }
                 write!(out, "(")?;
@@ -573,7 +580,10 @@ impl fmt::Display for ComputedType {
             // `const Widget`, in the position the file wrote it — which is what makes `const Widget*` and
             // `Widget* const` two different answers here rather than one.
             ComputedType::Qualified(qualified)
-                if matches!(&*qualified.of, ComputedType::Pointer(_) | ComputedType::Array { .. }) =>
+                if matches!(
+                    &*qualified.of,
+                    ComputedType::Pointer(_) | ComputedType::Array { .. }
+                ) =>
             {
                 let mut words = Vec::new();
                 if qualified.is_const {
@@ -668,10 +678,7 @@ mod tests {
     /// canonical spelling.
     #[test]
     fn a_primary_type_is_one_of_the_languages_own_types() {
-        assert_eq!(
-            ComputedType::Primary(PrimaryType::Int).to_string(),
-            "int"
-        );
+        assert_eq!(ComputedType::Primary(PrimaryType::Int).to_string(), "int");
         assert_eq!(
             ComputedType::Primary(PrimaryType::UnsignedLongLong).to_string(),
             "unsigned long long"
@@ -680,7 +687,11 @@ mod tests {
             ComputedType::Primary(PrimaryType::DecltypeAuto).to_string(),
             "decltype(auto)"
         );
-        assert!(ComputedType::Primary(PrimaryType::Void).class_name().is_none());
+        assert!(
+            ComputedType::Primary(PrimaryType::Void)
+                .class_name()
+                .is_none()
+        );
         assert_eq!(
             ComputedType::Primary(PrimaryType::Float).bare_name(),
             Some("float")
@@ -728,10 +739,8 @@ mod tests {
     #[test]
     fn generic_and_named_are_different_shapes() {
         let bare = ComputedType::named("std::vector", Vec::new());
-        let concrete = ComputedType::named(
-            "std::vector",
-            vec![ComputedType::Primary(PrimaryType::Int)],
-        );
+        let concrete =
+            ComputedType::named("std::vector", vec![ComputedType::Primary(PrimaryType::Int)]);
         assert!(matches!(bare, ComputedType::Named(_)));
         assert!(matches!(concrete, ComputedType::Generic(_)));
         assert_ne!(bare, concrete);
@@ -749,7 +758,10 @@ mod tests {
         assert!(parameter.class_name().is_none());
         assert_eq!(
             parameter
-                .substituted_by_bindings(&[(SmolStr::new("T"), ComputedType::Primary(PrimaryType::Int))])
+                .substituted_by_bindings(&[(
+                    SmolStr::new("T"),
+                    ComputedType::Primary(PrimaryType::Int)
+                )])
                 .to_string(),
             "int"
         );
@@ -846,10 +858,12 @@ mod tests {
             "T"
         );
         assert_eq!(
-            spelling(ComputedType::Pointer(Arc::new(ComputedType::ElaboratedRecord {
-                tag: RecordTag::Struct,
-                of: Arc::new(ComputedType::named("point", Vec::new())),
-            }))),
+            spelling(ComputedType::Pointer(Arc::new(
+                ComputedType::ElaboratedRecord {
+                    tag: RecordTag::Struct,
+                    of: Arc::new(ComputedType::named("point", Vec::new())),
+                }
+            ))),
             "struct point*"
         );
     }
@@ -945,10 +959,8 @@ mod tests {
 
     #[test]
     fn a_boxed_named_type_renders_and_answers_members() {
-        let value = ComputedType::named(
-            "std::vector",
-            vec![ComputedType::Primary(PrimaryType::Int)],
-        );
+        let value =
+            ComputedType::named("std::vector", vec![ComputedType::Primary(PrimaryType::Int)]);
         assert_eq!(value.to_string(), "std::vector<int>");
         assert_eq!(value.class_name(), Some("std::vector"));
         assert_eq!(value.arguments().len(), 1);
@@ -992,10 +1004,7 @@ mod tests {
             )),
             rvalue: false,
         };
-        let replaced = value.replacing(
-            "value_type",
-            &ComputedType::Primary(PrimaryType::Int),
-        );
+        let replaced = value.replacing("value_type", &ComputedType::Primary(PrimaryType::Int));
         assert_eq!(replaced.to_string(), "std::vector<int>&");
     }
 }

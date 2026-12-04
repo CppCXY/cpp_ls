@@ -10,6 +10,7 @@ use crate::BindingKind;
 use crate::DeclKind;
 use crate::FileView;
 use crate::ScopeTree;
+use crate::index;
 use crate::sema;
 use cpp_parser::CppNameExpr;
 use cpp_parser::CppParam;
@@ -615,9 +616,7 @@ fn the_alternatives_a_visit_hands(
         let target = index
             .files_declaring(&name, path)
             .into_iter()
-            .find(|declared| {
-                declared.fact.kind == DeclKind::Type && declared.fact.has_type_of()
-            })
+            .find(|declared| declared.fact.kind == DeclKind::Type && declared.fact.has_type_of())
             .and_then(|declared| index.computed_type_of(declared.fact));
         match target {
             Some(target) if target != resolved => resolved = target,
@@ -628,7 +627,11 @@ fn the_alternatives_a_visit_hands(
     if !(class == "std::variant" || class == "variant") {
         return None;
     }
-    let alternatives: Vec<String> = resolved.arguments().iter().map(ToString::to_string).collect();
+    let alternatives: Vec<String> = resolved
+        .arguments()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
     (!alternatives.is_empty()).then_some(alternatives)
 }
 
@@ -951,19 +954,15 @@ pub(crate) fn range_element_of(container: &ComputedType) -> Option<ComputedType>
         "map" | "unordered_map" | "multimap" | "unordered_multimap"
     ) && arguments.len() >= 2
     {
-        let first = ComputedType::Qualified(Arc::new(
-            crate::index::types::QualifiedType {
-                of: Arc::new(arguments[0].clone()),
-                is_const: true,
-                is_volatile: false,
-            },
-        ));
-        return Some(ComputedType::Generic(Arc::new(
-            crate::index::types::GenericType {
-                name: smol_str::SmolStr::new("std::pair"),
-                arguments: Box::new([first, arguments[1].clone()]),
-            },
-        )));
+        let first = ComputedType::Qualified(Arc::new(index::types::QualifiedType {
+            of: Arc::new(arguments[0].clone()),
+            is_const: true,
+            is_volatile: false,
+        }));
+        return Some(ComputedType::Generic(Arc::new(index::types::GenericType {
+            name: smol_str::SmolStr::new("std::pair"),
+            arguments: Box::new([first, arguments[1].clone()]),
+        })));
     }
 
     // The same allowance for the one-argument containers: a `vector<T, Alloc>` and a `set<K, Compare>` are the same
@@ -1655,7 +1654,7 @@ pub(crate) fn element_of(container: &ComputedType, position: usize) -> Option<Co
         // untypeable, so a range-for's `[key, value]` stayed the `auto&[]` placeholder.
         return match position {
             0 => Some(ComputedType::Qualified(Arc::new(
-                crate::index::types::QualifiedType {
+                index::types::QualifiedType {
                     of: Arc::new(arguments[0].clone()),
                     is_const: true,
                     is_volatile: false,

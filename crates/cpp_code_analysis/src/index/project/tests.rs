@@ -3,6 +3,7 @@
 //! Moved out of `project/mod.rs` without a change. `use super::*` is how a test reaches the module's private
 //! machinery, which is the point of testing it from here.
 
+use super::FactRef;
 use super::MAX_COLLECTED_NAMES;
 use super::MemberCompletions;
 use super::MemberList;
@@ -10,6 +11,7 @@ use super::NameCompletions;
 use super::ProjectDefinition;
 use super::ProjectMember;
 use super::ProjectSymbol;
+use super::UnlistedBase;
 use super::definition_across_files;
 use super::macro_across_files;
 use super::member_across_files;
@@ -30,6 +32,7 @@ use crate::NoMacroBodies;
 use crate::TranslationUnit;
 use crate::WalkCache;
 use crate::build_scopes;
+use crate::cache;
 use crate::cache::SummaryKey;
 use crate::index::summarize;
 use crate::preprocess;
@@ -272,7 +275,7 @@ fn a_vfs_id_registered_before_the_summary_resolves_the_path_and_the_facts() {
 }
 
 /// A row whose only content is a fact reference, for asking the resolvers that take a `ProjectMember`.
-fn member_row(fact: super::FactRef) -> ProjectMember {
+fn member_row(fact: FactRef) -> ProjectMember {
     ProjectMember {
         fact,
         substitution: None,
@@ -322,7 +325,7 @@ fn a_cached_summary_keeps_its_type_values() {
     let mut first = ProjectIndex::new();
     first.insert(summarize(path, source, SummaryKey::new(0, 0)));
     let stored = first.summary(path).expect("inserted");
-    let decoded = crate::cache::summary_codec::decode(&crate::cache::summary_codec::encode(stored))
+    let decoded = cache::summary_codec::decode(&cache::summary_codec::encode(stored))
         .expect("the summary round-trips");
     let restored = decoded
         .declarations
@@ -2384,7 +2387,7 @@ impl ResolvedMember {
 #[derive(Debug)]
 struct ResolvedList {
     members: Vec<ResolvedMember>,
-    unlisted: Vec<super::UnlistedBase>,
+    unlisted: Vec<UnlistedBase>,
 }
 
 impl ResolvedList {

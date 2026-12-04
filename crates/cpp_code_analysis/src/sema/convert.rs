@@ -16,6 +16,7 @@
 //! a template parameter, a dependent type — all of those are `Unknown`, and all of them are silent.
 
 use crate::Known;
+use crate::index;
 use crate::index::types::ComputedType;
 use crate::sema::types::RecordTag;
 use cpp_parser::features;
@@ -101,7 +102,7 @@ pub fn conversion_to(
     // capability lookup of that shape.
     if matches!(
         target,
-        ComputedType::Primary(crate::index::types::PrimaryType::Bool)
+        ComputedType::Primary(index::types::PrimaryType::Bool)
     ) && a_pointer(from)
     {
         return Conversion::Implicit;
@@ -186,9 +187,9 @@ fn a_tagged_record_in(type_of: &ComputedType) -> Option<(RecordTag, &str)> {
         ComputedType::Function(function) => a_tagged_record_in(&function.returns)
             .or_else(|| function.parameters.iter().find_map(a_tagged_record_in)),
         ComputedType::Generic(generic) => generic.arguments.iter().find_map(a_tagged_record_in),
-        ComputedType::Primary(_)
-        | ComputedType::Named(_)
-        | ComputedType::TemplateParameter(_) => None,
+        ComputedType::Primary(_) | ComputedType::Named(_) | ComputedType::TemplateParameter(_) => {
+            None
+        }
     }
 }
 
@@ -206,13 +207,14 @@ fn the_value_is_that_record(type_of: &ComputedType, tag: RecordTag, record: &str
     match type_of {
         ComputedType::Qualified(qualified) => the_value_is_that_record(&qualified.of, tag, record),
         ComputedType::ElaboratedRecord { tag: written, of } => {
-            *written == tag && of.class_name().is_some_and(|name| names_the_record(name, record))
+            *written == tag
+                && of
+                    .class_name()
+                    .is_some_and(|name| names_the_record(name, record))
         }
         ComputedType::Named(name) => names_the_record(name, record),
         ComputedType::Generic(generic) => names_the_record(&generic.name, record),
-        ComputedType::Pointer(to) => {
-            to.is_void() || the_value_is_that_record(to, tag, record)
-        }
+        ComputedType::Pointer(to) => to.is_void() || the_value_is_that_record(to, tag, record),
         ComputedType::Array { of, .. } => the_value_is_that_record(of, tag, record),
         _ => false,
     }
@@ -234,11 +236,10 @@ fn names_the_record(name: &str, record: &str) -> bool {
 pub(crate) fn names_a_template_parameter_for_a_check(type_of: &ComputedType) -> bool {
     match type_of {
         ComputedType::TemplateParameter(_) => true,
-        ComputedType::Pointer(to)
-        | ComputedType::Reference { to, .. } => names_a_template_parameter_for_a_check(to),
-        ComputedType::Qualified(qualified) => {
-            names_a_template_parameter_for_a_check(&qualified.of)
+        ComputedType::Pointer(to) | ComputedType::Reference { to, .. } => {
+            names_a_template_parameter_for_a_check(to)
         }
+        ComputedType::Qualified(qualified) => names_a_template_parameter_for_a_check(&qualified.of),
         other => other.class_name().is_some_and(names_a_template_parameter),
     }
 }

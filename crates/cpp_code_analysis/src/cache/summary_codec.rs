@@ -27,6 +27,7 @@ use crate::DeclaredType;
 use crate::DirectiveKind;
 use crate::FORMAT_VERSION;
 use crate::READING_FINGERPRINT;
+use crate::index;
 use crate::index::types::{ComputedType, FunctionType, PrimaryType, QualifiedType};
 use crate::macros;
 use crate::preprocess;
@@ -1286,7 +1287,7 @@ fn get_computed_type(reader: &mut Reader<'_>, depth: u32) -> Result<ComputedType
     })
 }
 
-fn put_parameter_facts(out: &mut Vec<u8>, facts: &[crate::index::params::ParameterFact]) {
+fn put_parameter_facts(out: &mut Vec<u8>, facts: &[index::params::ParameterFact]) {
     put_u32(out, facts.len() as u32);
     for fact in facts {
         put_opt_str(out, fact.name.as_deref());
@@ -1313,7 +1314,7 @@ fn put_parameter_facts(out: &mut Vec<u8>, facts: &[crate::index::params::Paramet
 
 fn get_parameter_facts(
     reader: &mut Reader<'_>,
-) -> Result<Vec<crate::index::params::ParameterFact>, DecodeError> {
+) -> Result<Vec<index::params::ParameterFact>, DecodeError> {
     let count = reader.count()?;
     let mut facts = Vec::with_capacity(count.min(64 * 1024));
     for _ in 0..count {
@@ -1339,7 +1340,7 @@ fn get_parameter_facts(
         };
         let pack = reader.u8()? != 0;
         let type_of = get_declared_type(reader)?;
-        facts.push(crate::index::params::ParameterFact {
+        facts.push(index::params::ParameterFact {
             name,
             declaration,
             default_value,
@@ -1350,22 +1351,20 @@ fn get_parameter_facts(
     Ok(facts)
 }
 
-fn put_params_store(out: &mut Vec<u8>, store: &crate::index::params::ParamsStore) {
+fn put_params_store(out: &mut Vec<u8>, store: &index::params::ParamsStore) {
     put_u32(out, store.entries().len() as u32);
     for facts in store.entries() {
         put_parameter_facts(out, facts);
     }
 }
 
-fn get_params_store(
-    reader: &mut Reader<'_>,
-) -> Result<crate::index::params::ParamsStore, DecodeError> {
+fn get_params_store(reader: &mut Reader<'_>) -> Result<index::params::ParamsStore, DecodeError> {
     let count = reader.count()?;
     let mut entries = Vec::with_capacity(count.min(64 * 1024));
     for _ in 0..count {
         entries.push(get_parameter_facts(reader)?.into_boxed_slice());
     }
-    Ok(crate::index::params::ParamsStore::from_entries(entries))
+    Ok(index::params::ParamsStore::from_entries(entries))
 }
 
 fn put_opt_str(out: &mut Vec<u8>, value: Option<&str>) {
@@ -1572,6 +1571,8 @@ fn symbol_kind_code(kind: SymbolKind) -> u8 {
 
 #[cfg(test)]
 mod tests {
+    use crate::index;
+    use crate::sema;
     use std::sync::Arc;
 
     use super::Access;
@@ -1610,7 +1611,7 @@ mod tests {
             // file") and a populated one (which is allowed to say no). A field tested at one size is a field whose
             // other size is untested, and the empty case is the one every summary written before this field has.
             use_filter: vec![0x00, 0xff, 0x55, 0xaa, 0x01, 0x80],
-            parameters: crate::index::params::ParamsStore::default(),
+            parameters: index::params::ParamsStore::default(),
             declarations: vec![
                 DeclFact {
                     // **The flag at `true`**, on this of the three declarations, so the byte is covered at both ends — the
@@ -1625,7 +1626,7 @@ mod tests {
                     type_of: DeclaredType::None,
                     // A class returns nothing either, so `None` — and the second fact below covers the other value.
                     returns: DeclaredType::None,
-                    parameters: crate::index::params::ParamsId::NONE,
+                    parameters: index::params::ParamsId::NONE,
                     // **The list-level `...` at `true`**, so the byte is covered at both ends — the two facts below
                     // say `false`. Like `enumerator`, what this fixture's fact *is* is not a claim: it exists to
                     // exercise the format.
@@ -1710,7 +1711,7 @@ mod tests {
                             ComputedType::Primary(PrimaryType::Int),
                         ],
                     )),
-                    parameters: crate::index::params::ParamsId::NONE,
+                    parameters: index::params::ParamsId::NONE,
                     // The `false` side of the list-level `...`, which the class above covers the other way round.
                     variadic_parameters: false,
                     // No access level — a free function is not a member — and not exported: the `false` side of
@@ -1740,12 +1741,12 @@ mod tests {
                     kind: DeclKind::Other,
                     modifiers: DeclModifiers::default(),
                     type_of: computed(ComputedType::Qualified(Arc::new(
-                        crate::index::types::QualifiedType {
+                        index::types::QualifiedType {
                             of: Arc::new(ComputedType::Pointer(Arc::new(ComputedType::named(
                                 "std::vector",
                                 vec![
                                     ComputedType::ElaboratedRecord {
-                                        tag: crate::sema::types::RecordTag::Union,
+                                        tag: sema::types::RecordTag::Union,
                                         of: Arc::new(ComputedType::Named(SmolStr::new("value"))),
                                     },
                                     ComputedType::Array {
@@ -1760,7 +1761,7 @@ mod tests {
                         },
                     ))),
                     returns: DeclaredType::None,
-                    parameters: crate::index::params::ParamsId::NONE,
+                    parameters: index::params::ParamsId::NONE,
                     // The third fact has no list at all, so the flag is `false` — the value a decoded fact from an
                     // older record would have had, which is why the version is what refuses one.
                     variadic_parameters: false,
@@ -1938,7 +1939,7 @@ mod tests {
             ComputedType::named("std::vector", vec![ComputedType::Primary(PrimaryType::Int)]),
             ComputedType::TemplateParameter(SmolStr::new("T")),
             ComputedType::ElaboratedRecord {
-                tag: crate::sema::types::RecordTag::Struct,
+                tag: sema::types::RecordTag::Struct,
                 of: Arc::new(ComputedType::Named(SmolStr::new("point"))),
             },
             ComputedType::Pointer(Arc::new(ComputedType::Primary(PrimaryType::Int))),
@@ -1950,14 +1951,14 @@ mod tests {
                 of: Arc::new(ComputedType::Primary(PrimaryType::Char)),
                 extent: None,
             },
-            ComputedType::Function(Arc::new(crate::index::types::FunctionType {
+            ComputedType::Function(Arc::new(index::types::FunctionType {
                 returns: Arc::new(ComputedType::Primary(PrimaryType::Void)),
                 parameters: vec![ComputedType::Primary(PrimaryType::Int)].into_boxed_slice(),
             })),
             ComputedType::Pack(Arc::new(ComputedType::TemplateParameter(SmolStr::new(
                 "Args",
             )))),
-            ComputedType::Qualified(Arc::new(crate::index::types::QualifiedType {
+            ComputedType::Qualified(Arc::new(index::types::QualifiedType {
                 of: Arc::new(ComputedType::Named(SmolStr::new("Widget"))),
                 is_const: true,
                 is_volatile: true,
@@ -2208,7 +2209,7 @@ fn get_declaration(reader: &mut Reader<'_>) -> Result<DeclFact, DecodeError> {
     let kind = decl_kind_from(reader.u8()?)?;
     let type_of = get_declared_type(reader)?;
     let returns = get_declared_type(reader)?;
-    let parameters_id = crate::index::params::ParamsId::from_raw(reader.u32()?);
+    let parameters_id = index::params::ParamsId::from_raw(reader.u32()?);
     let returns_in_the_class = reader.optional_string()?;
     let bases = get_strings(reader)?;
     let parameters = get_strings(reader)?;
@@ -2655,8 +2656,8 @@ fn a_cooked_reading_round_trips() {
         // **The reading's own parameter table**: a fact's `ParamsId` is local to the reading, so the table travels
         // with the record and `ProjectIndex::insert_cooked` imports it. Types need no table — each fact carries its
         // value.
-        parameters: crate::index::params::ParamsStore::from_entries(vec![
-            vec![crate::index::params::ParameterFact {
+        parameters: index::params::ParamsStore::from_entries(vec![
+            vec![index::params::ParameterFact {
                 name: Some("value".into()),
                 declaration: cpp_parser::CppSyntaxId::from_raw_parts(0, 0, 1).expect("a syntax id"),
                 default_value: None,
@@ -2673,7 +2674,7 @@ fn a_cooked_reading_round_trips() {
                 kind: DeclKind::Type,
                 type_of: DeclaredType::None,
                 returns: DeclaredType::None,
-                parameters: crate::index::params::ParamsId::NONE,
+                parameters: index::params::ParamsId::NONE,
                 // The class is not variadic; the function below is, which is how both values of the byte are
                 // covered by the record that carries them.
                 variadic_parameters: false,
@@ -2713,7 +2714,7 @@ fn a_cooked_reading_round_trips() {
                 kind: DeclKind::Function,
                 type_of: DeclaredType::Computed(Arc::new(ComputedType::Primary(PrimaryType::Int))),
                 returns: DeclaredType::Computed(Arc::new(ComputedType::Primary(PrimaryType::Void))),
-                parameters: crate::index::params::ParamsId::from_raw(0),
+                parameters: index::params::ParamsId::from_raw(0),
                 // **The parameter list's own `...`, at `true`** — a function whose list has a parameter and the
                 // marker beside it, which is the shape the byte exists for.
                 variadic_parameters: true,

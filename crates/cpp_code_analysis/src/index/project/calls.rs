@@ -12,6 +12,7 @@ use crate::DeclModifiers;
 use crate::FileView;
 use crate::ScopeTree;
 use crate::completion;
+use crate::index;
 use crate::sema;
 use cpp_parser::CppSyntaxNode;
 
@@ -374,7 +375,10 @@ pub(crate) fn type_of_a_call(
         && let Known::Yes((callee_type, file)) = type_of_expression_memoed(
             memo, shapes, index, declaring, scopes, root, path, &callee, 0,
         )
-        && matches!(callee_type, ComputedType::Named(_) | ComputedType::Generic(_))
+        && matches!(
+            callee_type,
+            ComputedType::Named(_) | ComputedType::Generic(_)
+        )
         && let Some(returns) = operator_returns_of_with_arguments(
             index,
             declaring,
@@ -428,7 +432,7 @@ pub(crate) fn type_of_a_call(
         && let Some(element) = range_element_of(as_a_range(&argument))
     {
         let element = Arc::new(ComputedType::Qualified(Arc::new(
-            crate::index::types::QualifiedType {
+            index::types::QualifiedType {
                 of: Arc::new(element),
                 is_const: true,
                 is_volatile: false,
@@ -464,10 +468,16 @@ pub(crate) fn type_of_a_call(
                 }
             }
             "count" | "count_if" | "distance" | "ssize" => {
-                return Known::Yes((ComputedType::named("std::ptrdiff_t", Vec::new()), path.to_path_buf()));
+                return Known::Yes((
+                    ComputedType::named("std::ptrdiff_t", Vec::new()),
+                    path.to_path_buf(),
+                ));
             }
             "size" => {
-                return Known::Yes((ComputedType::named("std::size_t", Vec::new()), path.to_path_buf()));
+                return Known::Yes((
+                    ComputedType::named("std::size_t", Vec::new()),
+                    path.to_path_buf(),
+                ));
             }
             "subrange" => {
                 if let Some(first) = arguments.first()
@@ -772,8 +782,8 @@ pub(crate) fn the_return_the_overloads_agree_on(
             // number of arguments for either reason, so the two are combined here rather than at the ranking, which
             // takes one flag: `void f(int, ...)` writes the first, `void f(T... rest)` the second.
             let list = index.parameter_facts_of(file, candidate_fact);
-            let variadic = candidate_fact.variadic_parameters
-                || list.iter().any(|parameter| parameter.pack);
+            let variadic =
+                candidate_fact.variadic_parameters || list.iter().any(|parameter| parameter.pack);
             if !a_candidate_that_can_be_called_this_way(
                 parameters.as_deref(),
                 variadic,
@@ -1142,8 +1152,7 @@ pub(crate) fn declaration_of_a_callee(
             .map(|callee| written_template_arguments(&callee))
             .unwrap_or_default()
             .to_vec();
-        if let Some(chosen) =
-            the_one_the_arguments_select(&types, &candidates, &explicit_arguments)
+        if let Some(chosen) = the_one_the_arguments_select(&types, &candidates, &explicit_arguments)
             && let Some(binding) = bindings.get(chosen)
         {
             return Known::Yes(NamedDeclaration::Here(binding.clone()));
@@ -1547,15 +1556,15 @@ impl CandidateDeclaration {
     pub(crate) fn with_parameters(
         file: &Path,
         fact: DeclFact,
-        parameters: &[crate::index::params::ParameterFact],
+        parameters: &[index::params::ParameterFact],
         index: &ProjectIndex,
     ) -> Self {
         let types = parameters
             .iter()
             .filter_map(|parameter| index.parameter_type(parameter))
             .collect();
-        let variadic = fact.variadic_parameters
-            || parameters.iter().any(|parameter| parameter.pack);
+        let variadic =
+            fact.variadic_parameters || parameters.iter().any(|parameter| parameter.pack);
         CandidateDeclaration {
             fact,
             file: file.to_path_buf(),
@@ -1586,7 +1595,12 @@ pub(crate) fn the_one_the_arguments_select(
     // keeping it in the running is what made `auto unique = std::make_unique<Resource>(1);` ambiguous and left the
     // variable with no type. `usable` holds the original indices, in the order the ranking sees them.
     let usable: Vec<usize> = (0..candidates.len())
-        .filter(|at| !candidates[*at].fact.modifiers.contains(DeclModifiers::DELETED))
+        .filter(|at| {
+            !candidates[*at]
+                .fact
+                .modifiers
+                .contains(DeclModifiers::DELETED)
+        })
         .collect();
     if usable.is_empty() {
         // Every candidate is deleted: the call is ill-formed whichever one it means, and "no answer" is the honest
@@ -1698,11 +1712,10 @@ pub(crate) fn the_character_width(type_of: &ComputedType) -> Option<bool> {
             }
             ComputedType::Pointer(to)
             | ComputedType::Pack(to)
-            | ComputedType::ElaboratedRecord { of: to, .. } => {
+            | ComputedType::ElaboratedRecord { of: to, .. } => pending.push(to),
+            ComputedType::Reference { to, .. } | ComputedType::Array { of: to, .. } => {
                 pending.push(to)
             }
-            ComputedType::Reference { to, .. }
-            | ComputedType::Array { of: to, .. } => pending.push(to),
             ComputedType::Function(function) => {
                 pending.push(&function.returns);
                 pending.extend(function.parameters.iter());
@@ -1897,7 +1910,7 @@ pub(crate) fn a_members_answer_as_a_type(
     let Some(name) = returns.bare_name() else {
         return returns.clone();
     };
-    if crate::index::types::PrimaryType::from_spelling(name).is_some() {
+    if index::types::PrimaryType::from_spelling(name).is_some() {
         return returns.clone();
     }
     // **A concrete class is already the answer.** When the name is declared as a class (not as an alias carrying
@@ -1964,12 +1977,9 @@ fn a_members_answer_as_a_spelling(
         // **The qualifier is written on the use, so it is put back on the target** — see the same step in
         // [`operator_returns_of_with_arguments`]: a `const std::string&` resolved to `basic_string<char, …>`
         // unqualified and the member choice then treated the object as non-const.
-        let resolved = ComputedType::named(
-            qualified,
-            target.arguments().to_vec(),
-        );
+        let resolved = ComputedType::named(qualified, target.arguments().to_vec());
         class_type = match class_type.is_const() && !resolved.is_const() {
-            true => ComputedType::Qualified(Arc::new(crate::index::types::QualifiedType {
+            true => ComputedType::Qualified(Arc::new(index::types::QualifiedType {
                 of: Arc::new(resolved),
                 is_const: true,
                 is_volatile: false,
@@ -2024,8 +2034,12 @@ fn a_members_answer_as_a_spelling(
     let Some(target) = index.type_spelling_of(&fact) else {
         return substituted;
     };
-    let target =
-        sema::types::substituted_spelling_with_defaults(&target, &parameters, &defaults, &arguments);
+    let target = sema::types::substituted_spelling_with_defaults(
+        &target,
+        &parameters,
+        &defaults,
+        &arguments,
+    );
     // **And the target is a *name* too**, so it is followed before it is answered: `pointer` is `_Val*` in the class
     // that declares it, and `_Alloc_traits::reference` is whatever that alias names. Answering the spelling instead
     // is what made `map::find(text)->second` look `second` up in `_Rb_tree_iterator` rather than in its `pair`.

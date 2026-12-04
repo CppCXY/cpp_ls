@@ -220,7 +220,10 @@ pub fn what_it_names(opened: &Opened, place: &Place) -> Result<Answer, String> {
             text.push_str(&format!(
                 "  picked   {:<40} {}\n",
                 where_a_declaration(session, definition),
-                fact.map_or_else(|| "(unresolved)".to_string(), |fact| a_fact_and_what_it_says(session, fact))
+                fact.map_or_else(
+                    || "(unresolved)".to_string(),
+                    |fact| a_fact_and_what_it_says(session, fact)
+                )
             ));
         }
         Known::Unknown(reason) => text.push_str(&format!("  picked   unknown — {reason:?}\n")),
@@ -232,9 +235,10 @@ pub fn what_it_names(opened: &Opened, place: &Place) -> Result<Answer, String> {
                 text.push_str(&format!(
                     "  found    {:<40} {}\n",
                     where_a_declaration(session, definition),
-                    session
-                        .definition_fact(definition)
-                        .map_or_else(|| "(unresolved)".to_string(), |fact| a_fact_and_what_it_says(session, fact))
+                    session.definition_fact(definition).map_or_else(
+                        || "(unresolved)".to_string(),
+                        |fact| a_fact_and_what_it_says(session, fact)
+                    )
                 ));
             }
             if found.found.is_empty() {

@@ -88,11 +88,11 @@
 //! ```
 
 use crate::FactGuard;
-use crate::index::types::ComputedType;
 use crate::ProjectLanguage;
 use crate::Visibility;
 use crate::ascend;
 use crate::index;
+use crate::index::types::ComputedType;
 use crate::preprocess;
 use crate::sema;
 use cpp_parser::CppNameExpr;

@@ -311,7 +311,10 @@ public:
         .find(|member| session.index().member_name(member) == "Super")
         .expect("the generated `Super`");
     assert_eq!(
-        session.index().member_type_spelling(super_member).as_deref(),
+        session
+            .index()
+            .member_type_spelling(super_member)
+            .as_deref(),
         Some("AActor")
     );
     let this_class = list

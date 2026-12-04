@@ -1175,7 +1175,11 @@ fn member_markdown(
     for candidates in own
         .into_iter()
         .chain(std::iter::once_with(|| session.members_of(view, &written)))
-        .chain(reached.iter().map(|class| session.members_of_type(view, class)))
+        .chain(
+            reached
+                .iter()
+                .map(|class| session.members_of_type(view, class)),
+        )
     {
         if let Known::Yes(candidates) = candidates {
             if candidates
@@ -1261,9 +1265,9 @@ fn member_markdown(
                             sema::deduction::template_parameters_before(
                                 &text,
                                 session
-                                .index()
-                                .member_fact(candidate)
-                                .map_or(0, |fact| fact.name_range.start_offset),
+                                    .index()
+                                    .member_fact(candidate)
+                                    .map_or(0, |fact| fact.name_range.start_offset),
                             )
                         })
                         .unwrap_or_default()
@@ -1321,10 +1325,12 @@ fn member_markdown(
         let const_ones: Vec<&ProjectMember> = shown
             .iter()
             .copied()
-            .filter(|candidate| session
-            .index()
-            .member_modifiers(candidate)
-            .is_some_and(|modifiers| modifiers.contains(DeclModifiers::CONST)))
+            .filter(|candidate| {
+                session
+                    .index()
+                    .member_modifiers(candidate)
+                    .is_some_and(|modifiers| modifiers.contains(DeclModifiers::CONST))
+            })
             .collect();
         // **Only when one is left**: a class that declares no `const` overload at all (`std::list::remove`) is a
         // member no `const` object can call, and that is a *finding* about the code rather than a reason to empty the
@@ -1559,8 +1565,7 @@ fn overloads_markdown(
             if let Some(arguments) =
                 session.the_deduced_arguments(view, offset, &names, &parameters)
             {
-                let arguments: Vec<String> =
-                    arguments.iter().map(ToString::to_string).collect();
+                let arguments: Vec<String> = arguments.iter().map(ToString::to_string).collect();
                 line = sema::types::substituted_spelling(&line, &names, &arguments);
             }
         }
@@ -1808,7 +1813,11 @@ fn a_line(session: &Session<DiskFiles>, fact: &DeclFact) -> String {
         fact,
         None,
         None,
-        &|fact| index.type_spelling_of(fact).map(|spelled| spelled.to_string()),
+        &|fact| {
+            index
+                .type_spelling_of(fact)
+                .map(|spelled| spelled.to_string())
+        },
         &|fact| {
             index
                 .returns_spelling_of(fact)
@@ -1838,16 +1847,16 @@ fn shown_returns_of(index: &ProjectIndex, fact: &DeclFact) -> Option<String> {
 /// The copy is synthesized for one card and has no arena to hold a handle, so the spelling is parsed **once, at this
 /// edge**, into the computation-layer value the rest of the path reads. No store is minted for it.
 fn set_the_written_type(fact: &mut DeclFact, written: String) {
-    fact.type_of = DeclaredType::Computed(std::sync::Arc::new(
-        sema::types::parse_type_spelling(&written),
-    ));
+    fact.type_of = DeclaredType::Computed(std::sync::Arc::new(sema::types::parse_type_spelling(
+        &written,
+    )));
 }
 
 /// [`set_the_written_type`] for a function's return type.
 fn set_the_written_returns(fact: &mut DeclFact, written: String) {
-    fact.returns = DeclaredType::Computed(std::sync::Arc::new(
-        sema::types::parse_type_spelling(&written),
-    ));
+    fact.returns = DeclaredType::Computed(std::sync::Arc::new(sema::types::parse_type_spelling(
+        &written,
+    )));
 }
 
 pub(crate) fn markdown(value: String) -> Hover {
@@ -2460,8 +2469,8 @@ fn declaration_markdown_with(
     if matches!(fact.kind, DeclKind::Variable)
         && let Some(qualifiers) = Some(sema::render::the_qualifiers_of_node(node.as_ref()))
             .filter(|qualifiers| !qualifiers.is_empty())
-        && let Some(written) = shown_type_of(session.index(), fact)
-            .filter(|written| !written.trim().is_empty())
+        && let Some(written) =
+            shown_type_of(session.index(), fact).filter(|written| !written.trim().is_empty())
         && !written.starts_with("const")
         && !written.starts_with("volatile")
     {
@@ -3531,9 +3540,9 @@ mod tests {
         // fact's spelling rather than reconstructing anything. The fixture is a display copy, which has no arena, so
         // its return type is the computed value — exactly the shape `set_the_written_returns` produces.
         let other = DeclFact {
-            returns: DeclaredType::Computed(std::sync::Arc::new(
-                sema::types::parse_type_spelling("std::size_t"),
-            )),
+            returns: DeclaredType::Computed(std::sync::Arc::new(sema::types::parse_type_spelling(
+                "std::size_t",
+            ))),
             ..fact.clone()
         };
         assert_eq!(

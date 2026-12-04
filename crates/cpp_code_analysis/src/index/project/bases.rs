@@ -9,6 +9,7 @@ use crate::BindingKind;
 use crate::DeclKind;
 use crate::ScopeKind;
 use crate::ScopeTree;
+use crate::index;
 use crate::index::types::ComputedType;
 use crate::sema;
 use crate::summary;
@@ -265,7 +266,7 @@ pub(crate) fn arguments_in_a_spelling(written: &str) -> Option<Vec<String>> {
 /// variadic list with no parameter (`void f(...)`) needs no entry in this list to be representable.
 pub(crate) struct SynthesizedFact {
     pub fact: DeclFact,
-    pub parameters: Box<[crate::index::params::ParameterFact]>,
+    pub parameters: Box<[index::params::ParameterFact]>,
 }
 
 /// One binding as a [`DeclFact`], under the qualified name of the scope it was written in.
@@ -442,7 +443,7 @@ pub(crate) fn fact_from_binding_with(
         // **`NONE` because no store here issued an id for the list.** The list travels with the fact and the index
         // files it in the synthetic arena; `ProjectIndex::parameter_facts_of` resolves it from there. See
         // [`SynthesizedFact`].
-        parameters: crate::index::params::ParamsId::NONE,
+        parameters: index::params::ParamsId::NONE,
         // **The list's own `...`** — read from the same `CppParamList` the parameter facts came from, and stored on the
         // fact so neither the synthetic arena nor a copy of the fact has to carry a second list to answer it. See
         // [`DeclFact::variadic_parameters`].

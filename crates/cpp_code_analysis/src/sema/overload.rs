@@ -35,6 +35,7 @@
 //! ranking it as `Exact` would let it win an argument it knows nothing about. So it is its own rank: it neither wins
 //! nor loses, and a candidate that has one can win only by being the sole viable candidate.
 
+use crate::index;
 use crate::index::types::{ComputedType, PrimaryType};
 use crate::sema;
 use crate::sema::symbol::Known;
@@ -532,7 +533,7 @@ mod tests {
 /// A **pack** is one parameter whose `...` belongs to its declaration rather than to its type: the element type is
 /// what the ranking compares an argument against, and a `Pack` wrapper a structural reading produced is peeled here.
 pub fn parameters_in_facts(
-    facts: &[crate::index::params::ParameterFact],
+    facts: &[index::params::ParameterFact],
     c_style_variadic: bool,
 ) -> (Vec<ComputedType>, bool) {
     let mut parameters = Vec::new();
@@ -660,6 +661,7 @@ fn a_template_argument_pack_inside_a_parameter_is_not_the_parameter_pack() {
 
 #[test]
 fn a_parameter_written_with_the_declarations_template_parameter_is_a_parameter() {
+    use crate::DeclaredType;
     use crate::index::params::parameter_facts_of;
     use cpp_parser::{CppAstNode, CppParam, CppParamList, CppParser, ParserConfig};
 
@@ -679,9 +681,7 @@ fn a_parameter_written_with_the_declarations_template_parameter_is_a_parameter()
     let parameter = CppParam::cast(node).expect("typed parameter");
     let written = sema::types::type_of_a_parameter(&parameter).expect("a parameter type");
     let written = sema::types::with_template_parameters(written, &["T".to_string()]);
-    facts[0].type_of = crate::cache::summary::DeclaredType::Computed(std::sync::Arc::new(
-        written,
-    ));
+    facts[0].type_of = DeclaredType::Computed(std::sync::Arc::new(written));
 
     let (parameters, _) = parameters_in_facts(&facts, false);
     assert_eq!(parameters.len(), 1);
@@ -702,9 +702,7 @@ fn the_more_specialized_of_two_templates_wins() {
         let parsed = sema::types::parse_type_spelling(spelling);
         sema::types::with_template_parameters(parsed, &["T".to_string()])
     };
-    let an_argument = |spelling: &str| {
-        Known::Yes(sema::types::parse_type_spelling(spelling))
-    };
+    let an_argument = |spelling: &str| Known::Yes(sema::types::parse_type_spelling(spelling));
     // The shape that needed it: `take(T*)` and `take(T)` both deduce to `int*` for an `int*` argument, so the
     // ranking ties and the language's answer is partial ordering — `T*` is more specialized.
     let by_pointer = Candidate::new(vec![a_written_type("int*")], false, "take(T*)".to_string())

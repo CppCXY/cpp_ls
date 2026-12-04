@@ -221,16 +221,14 @@ fn bind_inside(
         (ComputedType::Pack(written), ComputedType::Pack(found)) => {
             bind_inside(bound, written, found, names, is_fixed)
         }
-        (
-            ComputedType::Qualified(written),
-            ComputedType::Qualified(found),
-        ) if written.is_const == found.is_const && written.is_volatile == found.is_volatile => {
+        (ComputedType::Qualified(written), ComputedType::Qualified(found))
+            if written.is_const == found.is_const && written.is_volatile == found.is_volatile =>
+        {
             bind_inside(bound, &written.of, &found.of, names, is_fixed)
         }
-        (
-            ComputedType::Function(written),
-            ComputedType::Function(found),
-        ) if written.parameters.len() == found.parameters.len() => {
+        (ComputedType::Function(written), ComputedType::Function(found))
+            if written.parameters.len() == found.parameters.len() =>
+        {
             let mut any = bind_inside(bound, &written.returns, &found.returns, names, is_fixed)?;
             for (parameter, argument) in written.parameters.iter().zip(found.parameters.iter()) {
                 any |= bind_inside(bound, parameter, argument, names, is_fixed)?;

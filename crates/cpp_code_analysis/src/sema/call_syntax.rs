@@ -14,6 +14,7 @@
 //! Nothing here decides anything: each function answers `None` for the shapes a reader cannot place (a macro's
 //! arguments, a list with no parameter), and every caller turns that into its own kind of silence.
 
+use crate::index;
 use cpp_parser::CppDeclarator;
 use cpp_parser::CppParam;
 use cpp_parser::CppParamList;
@@ -47,13 +48,13 @@ pub(crate) fn parameter_list_has_a_pack(list: &CppParamList) -> bool {
 /// reading's, or the index's synthetic arena — with [`crate::ProjectIndex::parameter_facts_of`]; there is no second
 /// copy on the fact to fall back to.
 pub(crate) fn parameter_names_of_fact(
-    indexed: &[crate::index::params::ParameterFact],
+    indexed: &[index::params::ParameterFact],
 ) -> Option<Vec<Option<String>>> {
     parameter_names_of_facts(indexed)
 }
 
 pub(crate) fn parameter_names_of_facts(
-    facts: &[crate::index::params::ParameterFact],
+    facts: &[index::params::ParameterFact],
 ) -> Option<Vec<Option<String>>> {
     if facts.is_empty() {
         return None;

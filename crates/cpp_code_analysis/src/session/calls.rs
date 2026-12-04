@@ -6,6 +6,7 @@ use super::*;
 use crate::DeclFact;
 use crate::DeclKind;
 use crate::DeclModifiers;
+use crate::DeclaredType;
 use crate::Known;
 use crate::ProjectIndex;
 use crate::build_facts;
@@ -490,10 +491,7 @@ impl<F: FileProvider + Clone> Session<F> {
         offset: ReadingOffset,
         parameters: &[sema::overload::DeclaredParameters],
         template_parameters: &[Vec<String>],
-    ) -> Option<(
-        Vec<Known<ComputedType>>,
-        Vec<sema::overload::Candidate>,
-    )> {
+    ) -> Option<(Vec<Known<ComputedType>>, Vec<sema::overload::Candidate>)> {
         let token = token_at(&view.root, offset.get())?;
         let call = token
             .parent_ancestors()
@@ -517,9 +515,7 @@ impl<F: FileProvider + Clone> Session<F> {
         let types: Vec<Known<ComputedType>> = arguments
             .iter()
             .map(|argument| match model.type_of(argument) {
-                Known::Yes((a_type, _)) => {
-                    Known::Yes(a_type)
-                }
+                Known::Yes((a_type, _)) => Known::Yes(a_type),
                 Known::No => Known::No,
                 Known::Unknown(reason) => Known::Unknown(reason),
             })
@@ -663,9 +659,7 @@ impl<F: FileProvider + Clone> Session<F> {
         let types: Vec<Known<ComputedType>> = arguments
             .iter()
             .map(|argument| match model.type_of(argument) {
-                Known::Yes((a_type, _)) => {
-                    Known::Yes(a_type)
-                }
+                Known::Yes((a_type, _)) => Known::Yes(a_type),
                 Known::No => Known::No,
                 Known::Unknown(reason) => Known::Unknown(reason),
             })
@@ -692,11 +686,7 @@ impl<F: FileProvider + Clone> Session<F> {
 
     /// [`Session::members_of`] for a type this layer already holds structurally. The written-spelling entry
     /// remains for API callers that only have text; this one never splits or parses it.
-    pub fn members_of_type(
-        &self,
-        view: &FileView,
-        class: &ComputedType,
-    ) -> Known<MemberList> {
+    pub fn members_of_type(&self, view: &FileView, class: &ComputedType) -> Known<MemberList> {
         let listed = crate::index::project::members_of_computed(
             self.store.index(),
             &view.scopes,
@@ -1530,10 +1520,9 @@ impl<F: FileProvider + Clone> Session<F> {
             // for this member to point into and no second store to mint a `TypeId` from; the spelling the generator
             // wrote is parsed **once, here**, and the value is stored on the fact. Every later reader materializes it
             // through `ProjectIndex::computed_type_of`.
-            fact.type_of = crate::DeclaredType::Computed(Arc::new(
-                crate::sema::types::parse_type_spelling(&type_of),
-            ));
-            fact.returns = crate::DeclaredType::None;
+            fact.type_of =
+                DeclaredType::Computed(Arc::new(crate::sema::types::parse_type_spelling(&type_of)));
+            fact.returns = DeclaredType::None;
             // A generated member is not a member of a **namespace**: it belongs to the class it was generated for.
             fact.scope = Some(class_name.as_str().into());
             // **The index mints the reference**, in the arena it keeps for facts a query synthesized: the row must

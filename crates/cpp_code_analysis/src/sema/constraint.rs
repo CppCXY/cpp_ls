@@ -200,7 +200,8 @@ impl Trait {
 
         // The scalar shape, read once, for the traits that are a property of it.
         let integral = scalar.is_some_and(Scalar::is_integral) && !array && !function && !pack;
-        let floating = scalar.is_some_and(Scalar::is_floating_point) && !array && !function && !pack;
+        let floating =
+            scalar.is_some_and(Scalar::is_floating_point) && !array && !function && !pack;
         let signed = integral && scalar.is_some_and(|scalar| !scalar.is_unsigned());
 
         // The decorators answer for **any** type, known or not: `std::string&` is a reference whichever class
@@ -222,11 +223,7 @@ impl Trait {
             Trait::Arithmetic => (integral || floating) && !pointer && !reference,
             Trait::Pointer => pointer && !reference,
             Trait::Void => {
-                scalar.is_some_and(Scalar::is_void)
-                    && !pointer
-                    && !reference
-                    && !array
-                    && !function
+                scalar.is_some_and(Scalar::is_void) && !pointer && !reference && !array && !function
             }
             Trait::Signed => signed,
             Trait::Unsigned => integral && !signed,

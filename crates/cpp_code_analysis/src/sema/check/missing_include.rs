@@ -66,6 +66,7 @@
 //! turned the channel off; the switch makes that a decision rather than a habit.
 
 use crate::DeclFact;
+use crate::ProjectIndex;
 use crate::file;
 use std::path::Path;
 
@@ -306,7 +307,7 @@ pub(super) fn is_ours(context: &CheckContext<'_>, file: &Path) -> bool {
 
 /// The type spellings a declaration uses — its own type, its return type, and the types in its parameter list.
 pub(super) fn types_this_declaration_uses(
-    index: &crate::ProjectIndex,
+    index: &ProjectIndex,
     file: &Path,
     fact: &DeclFact,
 ) -> Vec<String> {

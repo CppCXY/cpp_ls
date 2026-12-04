@@ -87,10 +87,12 @@ impl Check for UseOverride {
                                 .members
                                 .iter()
                                 .filter(|member| {
-                                    context.index().member_modifiers(member).is_some_and(|modifiers| {
-                                        modifiers.contains(DeclModifiers::VIRTUAL)
-                                            || modifiers.contains(DeclModifiers::OVERRIDE)
-                                    })
+                                    context.index().member_modifiers(member).is_some_and(
+                                        |modifiers| {
+                                            modifiers.contains(DeclModifiers::VIRTUAL)
+                                                || modifiers.contains(DeclModifiers::OVERRIDE)
+                                        },
+                                    )
                                 })
                                 .map(|member| context.index().member_name(member).to_string())
                                 .collect(),

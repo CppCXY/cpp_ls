@@ -42,11 +42,11 @@
 //! 396 ms**, 94% of the layer, paid per keystroke. One walk is what makes this version linear in the file.
 
 use super::a_class_can_be_built_from;
-use crate::index::types::ComputedType;
 use super::a_literal_zero;
 use super::callee_name_of;
 use crate::DeclKind;
 use crate::Known;
+use crate::index::types::ComputedType;
 use crate::sema;
 use cpp_parser::CppBinaryExpr;
 use cpp_parser::CppCallExpr;
@@ -398,9 +398,7 @@ enum NotAssignable {
 
 fn not_assignable(type_of: &ComputedType) -> Option<NotAssignable> {
     match type_of {
-        ComputedType::Qualified(qualified) if qualified.is_const => {
-            Some(NotAssignable::Const)
-        }
+        ComputedType::Qualified(qualified) if qualified.is_const => Some(NotAssignable::Const),
         ComputedType::Array { .. } => Some(NotAssignable::AnArray),
         _ => None,
     }

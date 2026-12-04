@@ -16,6 +16,7 @@
 //! The structural walks (`class_name`, `arguments`, `pointee`, `replacing`) live beside the enum in
 //! [`super::compute`]; this module is the relation and the rewrite, which are the operations that used to make the
 //! second type enum worth having.
+use super::GenericType;
 use std::sync::Arc;
 
 use crate::index::types::{ComputedType, FunctionType, PrimaryType, QualifiedType};
@@ -157,22 +158,18 @@ fn a_pointee_without_its_qualifiers(type_of: &ComputedType) -> (&ComputedType, b
 fn has_an_elaborated_record(type_of: &ComputedType) -> bool {
     match type_of {
         ComputedType::ElaboratedRecord { .. } => true,
-        ComputedType::Generic(generic) => generic
-            .arguments
-            .iter()
-            .any(has_an_elaborated_record),
+        ComputedType::Generic(generic) => generic.arguments.iter().any(has_an_elaborated_record),
         ComputedType::Pointer(to) | ComputedType::Pack(to) => has_an_elaborated_record(to),
         ComputedType::Reference { to, .. } => has_an_elaborated_record(to),
         ComputedType::Qualified(qualified) => has_an_elaborated_record(&qualified.of),
         ComputedType::Array { of, .. } => has_an_elaborated_record(of),
         ComputedType::Function(function) => {
             has_an_elaborated_record(&function.returns)
-                || function
-                    .parameters
-                    .iter()
-                    .any(has_an_elaborated_record)
+                || function.parameters.iter().any(has_an_elaborated_record)
         }
-        ComputedType::Primary(_) | ComputedType::Named(_) | ComputedType::TemplateParameter(_) => false,
+        ComputedType::Primary(_) | ComputedType::Named(_) | ComputedType::TemplateParameter(_) => {
+            false
+        }
     }
 }
 
@@ -186,7 +183,7 @@ fn has_an_elaborated_record(type_of: &ComputedType) -> bool {
 fn without_elaborated_records(type_of: &ComputedType) -> ComputedType {
     match type_of {
         ComputedType::ElaboratedRecord { of, .. } => without_elaborated_records(of),
-        ComputedType::Generic(generic) => ComputedType::Generic(Arc::new(super::GenericType {
+        ComputedType::Generic(generic) => ComputedType::Generic(Arc::new(GenericType {
             name: generic.name.clone(),
             arguments: generic
                 .arguments
@@ -219,9 +216,9 @@ fn without_elaborated_records(type_of: &ComputedType) -> ComputedType {
             is_const: qualified.is_const,
             is_volatile: qualified.is_volatile,
         })),
-        ComputedType::Primary(_)
-        | ComputedType::Named(_)
-        | ComputedType::TemplateParameter(_) => type_of.clone(),
+        ComputedType::Primary(_) | ComputedType::Named(_) | ComputedType::TemplateParameter(_) => {
+            type_of.clone()
+        }
     }
 }
 
@@ -294,11 +291,13 @@ impl ComputedType {
         match self {
             ComputedType::Reference { to, .. } => to.decay(),
             ComputedType::Array { of, .. } => ComputedType::Pointer(Arc::clone(of)),
-            ComputedType::Qualified(qualified) => ComputedType::Qualified(Arc::new(QualifiedType {
-                of: Arc::new(qualified.of.decay()),
-                is_const: qualified.is_const,
-                is_volatile: qualified.is_volatile,
-            })),
+            ComputedType::Qualified(qualified) => {
+                ComputedType::Qualified(Arc::new(QualifiedType {
+                    of: Arc::new(qualified.of.decay()),
+                    is_const: qualified.is_const,
+                    is_volatile: qualified.is_volatile,
+                }))
+            }
             other => other.clone(),
         }
     }
@@ -356,7 +355,10 @@ impl ComputedType {
             rvalue: false,
         } = target
             && matches!(from, ComputedType::Pointer(_))
-            && matches!(&**referent, ComputedType::Named(_) | ComputedType::Generic(_))
+            && matches!(
+                &**referent,
+                ComputedType::Named(_) | ComputedType::Generic(_)
+            )
         {
             return Known::No;
         }
@@ -387,10 +389,9 @@ impl ComputedType {
 
             // Array-to-pointer and function-to-pointer. `decay` already did this, so a pair that arrives here with
             // one side an array did not come through `decay` — kept for a caller that built the types by hand.
-            (
-                ComputedType::Array { .. } | ComputedType::Function(_),
-                ComputedType::Pointer(_),
-            ) => Known::Yes(()),
+            (ComputedType::Array { .. } | ComputedType::Function(_), ComputedType::Pointer(_)) => {
+                Known::Yes(())
+            }
 
             // **A pointer and a number are not interconvertible here.**
             (ComputedType::Pointer(_), b) if b.is_arithmetic() => Known::No,
@@ -398,10 +399,7 @@ impl ComputedType {
 
             // **Two pointers to different *builtin* pointees do not convert.** Class-to-class stays `Unknown` (a
             // derived pointer converts), and a `void` pointee is decided by the arm below.
-            (
-                ComputedType::Pointer(from_pointee),
-                ComputedType::Pointer(to_pointee),
-            ) => {
+            (ComputedType::Pointer(from_pointee), ComputedType::Pointer(to_pointee)) => {
                 let (from_core, from_qualified) = a_pointee_without_its_qualifiers(from_pointee);
                 let (to_core, to_qualified) = a_pointee_without_its_qualifiers(to_pointee);
                 let is_void = |type_of: &ComputedType| {
@@ -528,7 +526,7 @@ impl ComputedType {
                 .get(name)
                 .cloned()
                 .unwrap_or_else(|| self.clone()),
-            ComputedType::Generic(generic) => ComputedType::Generic(Arc::new(super::GenericType {
+            ComputedType::Generic(generic) => ComputedType::Generic(Arc::new(GenericType {
                 name: generic.name.clone(),
                 arguments: generic
                     .arguments
@@ -560,11 +558,13 @@ impl ComputedType {
                     .collect(),
             })),
             ComputedType::Pack(of) => ComputedType::Pack(Arc::new(of.substituted(substitutions))),
-            ComputedType::Qualified(qualified) => ComputedType::Qualified(Arc::new(QualifiedType {
-                of: Arc::new(qualified.of.substituted(substitutions)),
-                is_const: qualified.is_const,
-                is_volatile: qualified.is_volatile,
-            })),
+            ComputedType::Qualified(qualified) => {
+                ComputedType::Qualified(Arc::new(QualifiedType {
+                    of: Arc::new(qualified.of.substituted(substitutions)),
+                    is_const: qualified.is_const,
+                    is_volatile: qualified.is_volatile,
+                }))
+            }
             // **The tag stays where it was written.** Substituting a name inside `struct point` is not the ordinary
             // case (a record's name is not a template parameter), and keeping the wrapper is the structural rule.
             ComputedType::ElaboratedRecord { tag, of } => ComputedType::ElaboratedRecord {

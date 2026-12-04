@@ -584,10 +584,9 @@ fn callable_object_parameter_names(
         if fact.name != "operator()" {
             continue;
         }
-        let Some(names) = parameter_names_of_fact(index.parameter_facts_of(
-            index.member_path(member)?,
-            fact,
-        )) else {
+        let Some(names) =
+            parameter_names_of_fact(index.parameter_facts_of(index.member_path(member)?, fact))
+        else {
             continue;
         };
         if names.len() != passed {

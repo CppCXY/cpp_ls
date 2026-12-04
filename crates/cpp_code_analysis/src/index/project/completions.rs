@@ -6,6 +6,7 @@
 use super::*;
 use crate::Binding;
 use crate::DeclKind;
+use crate::FileId;
 use crate::FileView;
 use crate::ScopeKind;
 use crate::ScopeTree;
@@ -222,7 +223,7 @@ pub(crate) fn written_before_the_cursor(
 pub struct OfferedName {
     /// The file the declaration was written in — the other half of the identity a client echoes back to
     /// `completionItem/resolve`. [`ProjectIndex::offered_path`] spells it.
-    pub file: crate::FileId,
+    pub file: FileId,
     /// The immutable declaration this row names. Resolve it through [`ProjectIndex::offered_fact`].
     pub fact: FactRef,
     /// How many scopes out from the cursor the declaration was found: `0` is a name declared in the scope the
@@ -1057,7 +1058,7 @@ pub(crate) fn declared_above(fact: &DeclFact, offset: usize) -> bool {
 pub(crate) struct Candidate {
     /// The file the declaration is in; always [`FactRef::file`] of the reference, and carried beside it so a
     /// consumer never has to know the shape of a fact reference to ask "which file".
-    pub(crate) file: crate::FileId,
+    pub(crate) file: FileId,
     pub(crate) fact: FactRef,
     /// How far *inside* one answer the name was found — a base class's member is one step further than the class's
     /// own — which is added to the depth of the scope the answer came from.

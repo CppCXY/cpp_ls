@@ -2915,7 +2915,10 @@ fn the_constraint_evaluator_decides_the_fundamental_traits() {
         Some(false)
     );
     assert_eq!(
-        satisfies(&integral, &bind(ComputedType::named("std::string", Vec::new()))),
+        satisfies(
+            &integral,
+            &bind(ComputedType::named("std::string", Vec::new()))
+        ),
         Some(false),
         "a class is not integral"
     );
@@ -3042,13 +3045,21 @@ fn the_constraint_evaluator_decides_the_fundamental_traits() {
             an_rvalue_reference(ComputedType::builtin("int")),
             true,
         ),
-        ("std::is_reference_v<T>", ComputedType::builtin("int"), false),
+        (
+            "std::is_reference_v<T>",
+            ComputedType::builtin("int"),
+            false,
+        ),
         (
             "std::is_reference_v<T>",
             a_reference(ComputedType::named("std::string", Vec::new())),
             true,
         ),
-        ("std::is_const_v<T>", a_const(ComputedType::builtin("int")), true),
+        (
+            "std::is_const_v<T>",
+            a_const(ComputedType::builtin("int")),
+            true,
+        ),
         ("std::is_const_v<T>", ComputedType::builtin("int"), false),
         (
             "std::is_const_v<T>",
@@ -3074,7 +3085,10 @@ fn the_constraint_evaluator_decides_the_fundamental_traits() {
         ("std::is_array_v<T>", ComputedType::builtin("int"), false),
         (
             "std::is_function_v<T>",
-            a_function(ComputedType::builtin("int"), vec![ComputedType::builtin("int")]),
+            a_function(
+                ComputedType::builtin("int"),
+                vec![ComputedType::builtin("int")],
+            ),
             true,
         ),
         ("std::is_function_v<T>", ComputedType::builtin("int"), false),
@@ -3518,9 +3532,9 @@ std::string f() {
 /// rely on at that seam.
 #[test]
 fn a_template_parameter_target_is_not_a_refusal() {
+    use cpp_code_analysis::index::types::ComputedType;
     use cpp_code_analysis::sema::convert::{Conversion, conversion_to};
     use cpp_code_analysis::sema::types::parse_type_spelling;
-    use cpp_code_analysis::index::types::ComputedType;
     use cpp_parser::features::Family;
 
     let an_int = ComputedType::builtin("int");
@@ -3543,12 +3557,9 @@ fn a_template_parameter_target_is_not_a_refusal() {
     );
     // **A class the index knows still refuses**: `int` cannot be built into a `Widget` that has no such constructor.
     assert_eq!(
-        conversion_to(
-            &an_int,
-            &parse_type_spelling("const Widget&"),
-            None,
-            |_| Some(false)
-        ),
+        conversion_to(&an_int, &parse_type_spelling("const Widget&"), None, |_| {
+            Some(false)
+        }),
         Conversion::Refused,
     );
     // **And an unread class on the *source* side is cannot-tell too**, not a refusal.
@@ -3595,7 +3606,9 @@ fn a_template_parameter_target_is_not_a_refusal() {
         "a `struct value` is not a `union value`"
     );
     assert_eq!(
-        conversion_to(&a_union_pointer, &a_union_pointer, Some(Family::C), |_| None),
+        conversion_to(&a_union_pointer, &a_union_pointer, Some(Family::C), |_| {
+            None
+        }),
         Conversion::Implicit,
         "a `union value *` converts to itself"
     );
@@ -4661,7 +4674,9 @@ void f() {
         panic!("a class this file declares answers a member list: {bare:?}");
     };
     assert!(
-        bare.members.iter().any(|member| session.index().member_name(member) == "own"),
+        bare.members
+            .iter()
+            .any(|member| session.index().member_name(member) == "own"),
         "the class's own members are listed: {:?}",
         bare.members
             .iter()

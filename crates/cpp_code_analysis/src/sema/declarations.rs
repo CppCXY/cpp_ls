@@ -28,12 +28,14 @@
 //! directives, keeping a stack of the regions currently open. The result is the same answer for a fraction of
 //! the work, and it is the reason this module rather than `summary` owns the walk.
 
+use crate::ConstraintFact;
 use crate::DeclModifiers;
-use crate::sema::types::TypeSubstitutions;
-use crate::index::types::ComputedType;
 use crate::Name;
+use crate::index;
+use crate::index::types::ComputedType;
 use crate::scopes;
 use crate::sema;
+use crate::sema::types::TypeSubstitutions;
 use crate::summary;
 use crate::token;
 use cpp_parser::CppBinaryExpr;
@@ -101,7 +103,7 @@ pub struct BuiltFacts {
     /// build-time copy left on [`crate::summary::DeclDetail`]. A caller that files the facts inserts this table as the
     /// summary's `ParamsStore` (see [`crate::FileIndexer::index_tree`]); one that only reads the facts drops it and
     /// clears the handles ([`facts_with_their_types`]).
-    pub parameters: crate::index::params::ParamsStore,
+    pub parameters: index::params::ParamsStore,
 }
 
 /// **A freshly built fact set for a caller that keeps no parameter store**: the parameter handle is cleared.
@@ -129,7 +131,7 @@ pub fn facts_with_their_types(built: BuiltFacts) -> Vec<DeclFact> {
         // **The list-level `...` stays**, because it is stored on the fact rather than in the arena (see
         // [`DeclFact::variadic_parameters`]): a copied fact keeps a fact about the declaration, and only the handle
         // to another arena is dropped.
-        fact.parameters = crate::index::params::ParamsId::NONE;
+        fact.parameters = index::params::ParamsId::NONE;
     }
     facts
 }
@@ -3090,10 +3092,7 @@ fn an_operator_return_is_usable(
             ComputedType::Named(name) => name.contains("::"),
             ComputedType::Generic(generic) => {
                 generic.name.contains("::")
-                    && generic
-                        .arguments
-                        .iter()
-                        .all(means_the_same_everywhere)
+                    && generic.arguments.iter().all(means_the_same_everywhere)
             }
             ComputedType::Pointer(to)
             | ComputedType::Reference { to, .. }
@@ -3442,7 +3441,7 @@ fn a_parenthesised_return_type(
     let mut wrapped = base.clone();
     for suffix in &suffixes {
         if CppParamList::can_cast(suffix.kind().into()) {
-            wrapped = ComputedType::Function(Arc::new(crate::index::types::FunctionType {
+            wrapped = ComputedType::Function(Arc::new(index::types::FunctionType {
                 returns: Arc::new(wrapped),
                 parameters: sema::types::read_parameters(suffix).into_boxed_slice(),
             }));
@@ -3644,7 +3643,7 @@ pub fn parameter_list_at(root: &CppSyntaxNode, offset: usize) -> Option<String> 
 /// **not** a parameter (`void f(int, ...)` has one parameter, `void f(...)` has none).
 #[derive(Debug, Default)]
 pub(crate) struct ParameterListFacts {
-    pub facts: Vec<crate::index::params::ParameterFact>,
+    pub facts: Vec<index::params::ParameterFact>,
     pub variadic: bool,
 }
 
@@ -3663,7 +3662,7 @@ pub(crate) fn declared_parameter_facts_with(
         return ParameterListFacts::default();
     };
     ParameterListFacts {
-        facts: crate::index::params::parameter_facts_of(&list),
+        facts: index::params::parameter_facts_of(&list),
         variadic: list.is_variadic(),
     }
 }
@@ -3868,7 +3867,7 @@ pub(crate) struct DeclaredConstraints {
     /// The constraint's display spelling per parameter, `""` where unconstrained.
     pub spellings: Vec<String>,
     /// The same constraint per parameter, structurally — see [`crate::ConstraintFact`].
-    pub facts: Vec<Option<crate::ConstraintFact>>,
+    pub facts: Vec<Option<ConstraintFact>>,
 }
 
 fn declared_constraints_with(shapes: &DeclarationShapes, binding: &Binding) -> DeclaredConstraints {
@@ -3994,7 +3993,7 @@ fn fact_for(
     // (structurally) and the list itself interned into this table, *before* the fact is pushed — so the fact carries
     // only a `ParamsId`, and no build-time copy of the list survives on the declaration. The table is returned beside
     // the facts and becomes the summary's `ParamsStore`; see [`BuiltFacts::parameters`].
-    parameter_arena: &mut crate::index::params::ParamsStore,
+    parameter_arena: &mut index::params::ParamsStore,
     // than the macro table, because the answer is the same for every declaration in the file and asking per
 ) -> Option<DeclFact> {
     // A binding whose name has no identifier is a destructor, an operator, or a conversion function. Its
@@ -4245,8 +4244,12 @@ fn fact_for(
     if name.as_ref() == "pointer" {
         eprintln!("[fact] {} -> {:?}", name, type_of);
     }
-    if name.as_ref() == "priority" { eprintln!("[fact] {} -> {:?}", name, type_of); }
-    if name.as_ref() == "find" { eprintln!("[fact find] params={:?} returns={:?}", parameters, returns); }
+    if name.as_ref() == "priority" {
+        eprintln!("[fact] {} -> {:?}", name, type_of);
+    }
+    if name.as_ref() == "find" {
+        eprintln!("[fact find] params={:?} returns={:?}", parameters, returns);
+    }
     let type_of = lower(type_of);
     let returns = lower(returns);
 
@@ -4917,7 +4920,7 @@ struct DeclarationFacts<'a> {
     /// Returned beside the facts so that [`crate::FileIndexer::index_tree`] can put it in the summary, and this is the
     /// only place the parameter list is stored — a fact holds a `ParamsId`, never the list itself. Types need no
     /// table: they are immutable values on the fact.
-    parameters: crate::index::params::ParamsStore,
+    parameters: index::params::ParamsStore,
     // **Are the declarations inside function bodies wanted?** See `build_facts`: a per-file reading needs them,
     // a program's reading does not, and nearly half of the standard library's facts are locals.
     keep_locals: bool,
@@ -4940,7 +4943,7 @@ impl<'a> DeclarationFacts<'a> {
             declarations: Declarations::of(root, errors),
             guards: SummaryGuards::default(),
             facts: Vec::new(),
-            parameters: crate::index::params::ParamsStore::new(),
+            parameters: index::params::ParamsStore::new(),
         }
     }
 
@@ -6043,6 +6046,7 @@ pub fn split_by_a_directive_with(shapes: &DeclarationShapes, binding: &Binding) 
 mod tests {
     use super::{build_facts, by_name, template_parameters_for};
     use crate::NoMacroBodies;
+    use crate::index;
     use crate::preprocess::preprocess;
     use crate::sema::scopes::build_scopes;
     use crate::summary;
@@ -6603,7 +6607,7 @@ int Box<int>::Inner::deep = 0;
 
     /// The same facts, with the parameter table their `ParamsId`s name — what a test that reads a declaration's
     /// parameters needs.
-    fn facts_with_parameters(source: &str) -> (Vec<DeclFact>, crate::index::params::ParamsStore) {
+    fn facts_with_parameters(source: &str) -> (Vec<DeclFact>, index::params::ParamsStore) {
         let tree = CppParser::parse(source, ParserConfig::default());
         assert_eq!(tree.get_errors(), [], "the input must parse cleanly");
 
@@ -6709,7 +6713,7 @@ void dots(const char* text = \"...\");
         );
         assert_eq!(
             only_ellipsis.parameters,
-            crate::index::params::ParamsId::NONE,
+            index::params::ParamsId::NONE,
             "the empty list is `NONE`, which is exactly why the bit is on the fact"
         );
         assert!(parameters.parameters(only_ellipsis.parameters).is_empty());

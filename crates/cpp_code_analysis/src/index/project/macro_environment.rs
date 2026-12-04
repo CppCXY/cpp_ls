@@ -7,6 +7,8 @@ use crate::Binding;
 use crate::BindingKind;
 use crate::DeclKind;
 use crate::DeclModifiers;
+use crate::FileId;
+use crate::index;
 use crate::index::types::ComputedType;
 use smol_str::SmolStr;
 use std::sync::Arc;
@@ -40,7 +42,7 @@ impl DeclFactId {
 /// is local to it, exactly as [`DeclFactId`] documents.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FactRef {
-    pub file: crate::FileId,
+    pub file: FileId,
     /// `0` is the file's summary; `1..` is a cooked reading (see `Readings`); [`FactRef::SYNTHETIC_READING`] is a
     /// fact a query synthesized and the index interned for it (see [`ProjectIndex::intern_synthetic_fact`]).
     pub reading: u32,
@@ -392,7 +394,7 @@ impl IndexedKind {
 /// [`ProjectIndex::definition_path`] spells the file; a consumer that needs a field of the fact reads it there.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectDefinition {
-    pub file: crate::FileId,
+    pub file: FileId,
     pub fact: FactRef,
 }
 
@@ -595,7 +597,11 @@ impl MemberSubstitution {
                 .map(|(name, _)| name.len().saturating_sub(22))
                 .sum::<usize>()
             + self.stages.len() * size_of::<MemberSubstitutionStage>()
-            + self.stages.iter().map(MemberSubstitutionStage::heap_bytes).sum::<usize>()
+            + self
+                .stages
+                .iter()
+                .map(MemberSubstitutionStage::heap_bytes)
+                .sum::<usize>()
     }
 }
 
@@ -681,7 +687,7 @@ fn fact_from_a_binding(binding: Binding, scope: Option<String>, local: bool) -> 
         // is never answered with — [`ProjectDefinition`] answers with the reference to the arena entry.
         type_of: DeclaredType::None,
         returns: DeclaredType::None,
-        parameters: crate::index::params::ParamsId::NONE,
+        parameters: index::params::ParamsId::NONE,
         // **No list to be variadic**, for the same reason: a binding is a place in a scope chain, and whether the
         // declaration's list wrote `...` is in the summary that read the declaration. The match key below does not
         // read it, and a shaped fact is never answered with — [`ProjectDefinition`] answers with the arena entry.
