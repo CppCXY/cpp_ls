@@ -39,7 +39,7 @@ use crate::sema::types::TypeSubstitutions;
 use crate::summary;
 use crate::token;
 use cpp_parser::CppBinaryExpr;
-use cpp_parser::CppInitializer;
+use cpp_parser::{CppInitListExpr, CppInitializer};
 use cpp_parser::CppParam;
 use cpp_parser::CppParamList;
 use cpp_parser::CppPreprocessorDirective;
@@ -3813,6 +3813,54 @@ pub(crate) fn declared_bases_of_with(shapes: &DeclarationShapes, binding: &Bindi
 ///
 /// A free function rather than a method so that the borrow of the fact list and the borrow of the scope tree
 /// cannot be confused for each other while the walk is filling one from the other.
+/// **The arguments a `std::pair`/`std::tuple` declaration's braced initialiser fixes.** The fact builder has no
+/// index, so it reads only the shapes whose type the syntax itself states: a literal element. `std::pair pair{1, 2}`
+/// is `std::pair<int, int>` before any lookup; without this the fact kept the bare class name and every member stayed
+/// `_T1`/`_T2`. Elements this cannot type leave the written name alone — a partial instantiation is worse than none.
+fn a_standard_braced_deduction(
+    root: &CppSyntaxNode,
+    binding: &Binding,
+    written: &ComputedType,
+) -> Option<ComputedType> {
+    let ComputedType::Named(name) = written else {
+        return None;
+    };
+    let plain = name.rsplit("::").next().unwrap_or(name);
+    if !matches!(plain, "pair" | "tuple") || name.contains('<') {
+        return None;
+    }
+    let declarator = sema::types::declarator_declaring(root, binding.name_range)?;
+    let parent = declarator.parent()?;
+    let initializer = parent
+        .children()
+        .find(|node| CppInitializer::can_cast(node.kind().into()))?;
+    let list = initializer
+        .children()
+        .find(|node| CppInitListExpr::can_cast(node.kind().into()))?;
+    let mut elements = Vec::new();
+    for element in list.children() {
+        let text = element.text().to_string();
+        let text = text.trim();
+        // Only the shapes whose type the syntax states. `std::string{"three"}` is a construction, not a literal,
+        // and answering `int` for it would instantiate a type the program does not have.
+        let is_a_literal = text.starts_with('"')
+            || text.starts_with('\'')
+            || text == "true"
+            || text == "false"
+            || text == "nullptr"
+            || text.starts_with(|character: char| character.is_ascii_digit())
+            || text.starts_with(['+', '-']);
+        if !is_a_literal {
+            return None;
+        }
+        elements.push(ComputedType::named(literal_type(text), Vec::new()));
+    }
+    if elements.is_empty() || (plain == "pair" && elements.len() != 2) {
+        return None;
+    }
+    Some(ComputedType::named(name.clone(), elements))
+}
+
 fn fact_for(
     root: &CppSyntaxNode,
     shapes: &DeclarationShapes,
@@ -4075,6 +4123,13 @@ fn fact_for(
             let written = sema::types::with_template_parameters(written, &parameters);
             DeclaredType::Computed(std::sync::Arc::new(written))
         })
+    };
+    let type_of = match binding.kind {
+        BindingKind::Variable => type_of
+            .as_ref()
+            .and_then(|written| a_standard_braced_deduction(root, binding, written))
+            .or(type_of),
+        _ => type_of,
     };
     let type_of = lower(type_of);
     let returns = lower(returns);
