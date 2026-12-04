@@ -465,6 +465,8 @@ pub struct DeclFact {
 /// summary, cloned by queries and written to the cache; a short spelling lives inline, and a long one is an
 /// `Arc<str>` whose clone is a refcount. The vector fields are `Vec<SmolStr>` too, and the substitution APIs take
 /// `impl AsRef<str>`, so a query no longer copies a short parameter or base into a heap `String`.
+/// [`DeclDetail::constraint_facts`] is the exception a type answer has to be: its arguments are [`ComputedType`]
+/// values, because the alternative was storing a spelling a consumer would have to parse back into a type.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DeclDetail {
     /// The **qualified** name of the namespace this declaration is written in, when that is not its scope.
@@ -477,8 +479,19 @@ pub struct DeclDetail {
     pub reflection: Option<ReflectionFact>,
     /// The template parameter names of a template declaration, and of a member of a class template.
     pub parameters: Vec<SmolStr>,
-    /// The constraints a `template <…>` head writes after its parameters.
+    /// The constraints a `template <…>` head writes after its parameters — the **display** strings.
+    ///
+    /// Aligned with the declaration's **parameters**, position for position, with `""` where a parameter is
+    /// unconstrained: `["std::integral", ""]` for `template <std::integral T> T twice(T a, int n)`. The structured
+    /// form a check reads is [`DeclDetail::constraint_facts`]; this is the spelling a message or a test may show.
     pub constraints: Vec<SmolStr>,
+    /// **The same constraints, structurally** — see [`ConstraintFact`].
+    ///
+    /// Aligned with [`DeclDetail::constraints`] position for position, so `constraint_facts[at]` is what the
+    /// parameter at `at` was constrained by. `None` for an unconstrained parameter, and for a constraint this layer
+    /// could not lower from its syntax. A consumer must read this rather than splitting [`DeclDetail::constraints`]:
+    /// the strings are display, and parsing them back into a type was the round trip this field removes.
+    pub constraint_facts: Vec<Option<ConstraintFact>>,
     /// The `requires`-clause written after a function's parameter list, or in a template head.
     pub requires_clause: Option<SmolStr>,
     /// The default arguments of [`DeclDetail::parameters`], position for position.
@@ -509,11 +522,37 @@ impl DeclDetail {
             && self.reflection.is_none()
             && self.parameters.is_empty()
             && self.constraints.is_empty()
+            && self.constraint_facts.is_empty()
             && self.requires_clause.is_none()
             && self.parameter_defaults.is_empty()
             && self.pattern.is_none()
             && self.parameter_list.is_none()
     }
+}
+
+/// **One concept constraint, as the declaration's syntax wrote it** — the structured half of
+/// [`DeclDetail::constraints`].
+///
+/// A `template <std::integral T>` head writes a **concept** in front of the parameter's name, and the concept may
+/// carry type arguments: `std::same_as<int>`, `std::convertible_to<int>` (and the two-argument spellings a file may
+/// write, which are kept whole). The names and arguments come from the [`CppTemplateParam`]'s own type nodes when the
+/// fact is built — see `sema::types::template_parameters_with_defaults` — so a check at a call site reads a
+/// [`ComputedType`], exactly the way every other type answer in this crate does, instead of splitting a spelling.
+///
+/// [`CppTemplateParam`]: cpp_parser::CppTemplateParam
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ConstraintFact {
+    /// The concept's **last** name segment: `integral` for `std::integral`, `same_as` for
+    /// `std::ranges::same_as`. A consumer that decides concept satisfaction matches this, and a name outside its
+    /// set is a concept it knows nothing about.
+    pub concept: SmolStr,
+    /// **Every type argument the concept wrote**, in the order it wrote them, lowered structurally.
+    ///
+    /// A multi-argument constraint keeps all of its arguments: `std::same_as<int, long>` records both `int` and
+    /// `long` even though the concept check reads the first (the argument the abbreviated syntax does not
+    /// implicitly supply). Dropping the rest here would lose the declaration's own answer for a consumer that asks
+    /// for it.
+    pub arguments: Box<[ComputedType]>,
 }
 
 impl DeclDetail {
@@ -534,6 +573,7 @@ impl DeclDetail {
             + strings_bytes(&self.bases)
             + strings_bytes(&self.parameters)
             + strings_bytes(&self.constraints)
+            + constraint_facts_bytes(&self.constraint_facts)
             + strings_bytes(&self.parameter_defaults)
             + self.reflection.as_ref().map_or(0, |reflection| {
                 on_the_heap(&reflection.macro_name)
@@ -546,6 +586,26 @@ impl DeclDetail {
 /// The bytes a string vector owns: its element array and the payloads that fell out of line.
 fn strings_bytes(values: &[SmolStr]) -> usize {
     size_of_val(values) + values.iter().map(on_the_heap).sum::<usize>()
+}
+
+/// **The bytes the structured constraints own** — their optional slots, each concept's payload, and the argument
+/// trees that fell out of line. Each argument's [`ComputedType::heap_bytes`] already counts its own inline slot, the
+/// same convention the type model uses; the slot array is counted here for the same reason [`strings_bytes`] counts
+/// its element array, because the detail's own `size_of` covers only the `Vec` header.
+fn constraint_facts_bytes(values: &[Option<ConstraintFact>]) -> usize {
+    size_of_val(values)
+        + values
+            .iter()
+            .flatten()
+            .map(|constraint| {
+                on_the_heap(&constraint.concept)
+                    + constraint
+                        .arguments
+                        .iter()
+                        .map(ComputedType::heap_bytes)
+                        .sum::<usize>()
+            })
+            .sum::<usize>()
 }
 
 /// The bytes an optional inline string owns outside the `Option` that holds it.
@@ -633,8 +693,16 @@ impl DeclFact {
         self.detail().map_or(&[], |detail| &detail.parameters)
     }
 
+    /// The constraints a template head wrote, **as display spellings**, aligned with the declaration's parameter
+    /// list — see [`DeclDetail::constraints`]. A consumer that decides something reads [`DeclFact::constraint_facts`].
     pub fn constraints(&self) -> &[SmolStr] {
         self.detail().map_or(&[], |detail| &detail.constraints)
+    }
+
+    /// **The constraints structurally**, position for position with the declaration's **parameter list** — see
+    /// [`ConstraintFact`] and [`DeclDetail::constraint_facts`].
+    pub fn constraint_facts(&self) -> &[Option<ConstraintFact>] {
+        self.detail().map_or(&[], |detail| &detail.constraint_facts)
     }
 
     pub fn requires_clause(&self) -> Option<&str> {

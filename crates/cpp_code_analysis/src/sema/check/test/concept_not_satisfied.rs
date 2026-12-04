@@ -92,6 +92,44 @@ fn an_overload_set_is_silent() {
     );
 }
 
+/// **`std::same_as` compares the argument's type structurally** — the constraint's argument is a `ComputedType` the
+/// fact carries, so `same_as<int>` is satisfied by `int` and refused by `long` (which converts, but is not the same
+/// type).
+#[test]
+fn same_as_compares_the_type_the_constraint_names() {
+    let codes = codes_of(
+        "template <std::same_as<int> T>\nT keep(T value);\n\n\
+         int f() {\n    int number = 0;\n    long wide = 0;\n    keep(number);\n    keep(wide);\n    return 0;\n}\n",
+    );
+    assert_eq!(
+        codes
+            .iter()
+            .filter(|code| **code == DiagnosticCode::ConceptNotSatisfied)
+            .count(),
+        1,
+        "`keep(number)` is the same type and silent; `keep(wide)` is not: {codes:?}"
+    );
+}
+
+/// **`std::convertible_to` asks the crate's one conversion relation** — an arithmetic widening converts and stays
+/// silent, while a pointer to an `int` does not and is reported. The constraint's argument is the `ComputedType` the
+/// fact holds; nothing is parsed at the call site.
+#[test]
+fn convertible_to_uses_the_conversion_relation() {
+    let codes = codes_of(
+        "template <std::convertible_to<int> T>\nT take(T value);\n\n\
+         int f() {\n    double real = 1.0;\n    const char* text = \"x\";\n    take(real);\n    take(text);\n    return 0;\n}\n",
+    );
+    assert_eq!(
+        codes
+            .iter()
+            .filter(|code| **code == DiagnosticCode::ConceptNotSatisfied)
+            .count(),
+        1,
+        "`double` converts to `int`; `const char*` does not: {codes:?}"
+    );
+}
+
 /// **An "object" concept over a value type is silence**: a class's answer needs its constructors, which this layer does
 /// not read, so only a reference is definitely not an object type.
 #[test]

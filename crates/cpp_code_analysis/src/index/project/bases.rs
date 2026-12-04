@@ -481,6 +481,9 @@ pub(crate) fn fact_from_binding_with(
                 .map(SmolStr::from)
                 .collect(),
             constraints: Vec::new(),
+            // This path reads a *member*, and a member has no constraint of its own: the head that constrains a
+            // template is the class's, and the class's own fact is the one that carries it.
+            constraint_facts: Vec::new(),
             // **The clause the declaration writes**, from the same shape table the modifiers come from — the two
             // paths that build a fact must say the same thing.
             requires_clause: sema::declarations::the_requires_clause_with(shapes, binding)

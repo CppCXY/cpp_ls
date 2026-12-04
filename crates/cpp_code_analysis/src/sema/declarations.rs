@@ -965,9 +965,9 @@ fn the_offset_to_descend_by(binding: &Binding) -> usize {
 /// `TrailingReturnType`, `Declarator`, a `using`'s `TypeId`, a class's base names) or a kind that is a declaration
 /// in its own right (`using`/`typedef`, and the class-like definitions whose bases are read). A node with none of
 /// those is not a shape — no question in this module is answered by one.
-/// **One template parameter, as the three questions want it** — `_Alloc`, its constraint (`""` when none), and its
-/// default (`None` when none).
-pub type TemplateParameters = (String, String, Option<String>);
+/// **One template parameter, as the three questions want it** — its name, its constraint (display text and the
+/// structured fact a check reads), and its default. See [`sema::types::TemplateParameter`].
+pub type TemplateParameters = sema::types::TemplateParameter;
 
 #[derive(Default)]
 pub struct DeclarationShapes {
@@ -3843,32 +3843,47 @@ pub(crate) fn declared_template_parameters_with(
     // **One parse per template head, shared by every declaration under it** — see [`DeclarationShapes`]`s note on
     // `templates`.
     match shapes.template_at(at) {
-        Some(shared) => shared.iter().map(|(name, _, _)| name.clone()).collect(),
+        Some(shared) => shared
+            .iter()
+            .map(|parameter| parameter.name.clone())
+            .collect(),
         None => Vec::new(),
     }
 }
 
-/// **The constraint that applies to each *parameter*** — `["std::integral", ""]` for
+/// **The constraints that apply to each *parameter*** — `["std::integral", ""]` and, structurally,
+/// `[Some(ConstraintFact { concept: "integral", … }), None]` for
 /// `template <std::integral T> T twice(T a, int n)`.
 ///
 /// One entry per parameter of the declaration, because that is the pairing a call site asks about ("does this
 /// argument satisfy what *its* parameter was constrained by"). It is decided here, once, from the tree — so a file's
 /// own answer and the index's answer cannot disagree, and no consumer has to re-derive the pairing by matching names
 /// in raw text.
-fn declared_constraints_with(shapes: &DeclarationShapes, binding: &Binding) -> Vec<String> {
+///
+/// The two rows are **one answer with two audiences**, read from the same template-parameter list: the spellings are
+/// display text, and the facts are what a check reads. The structured half is lowered while the head is read (see
+/// [`sema::types::TemplateParameter::constraint_fact`]), never split out of the spelling here.
+#[derive(Debug, Default)]
+pub(crate) struct DeclaredConstraints {
+    /// The constraint's display spelling per parameter, `""` where unconstrained.
+    pub spellings: Vec<String>,
+    /// The same constraint per parameter, structurally — see [`crate::ConstraintFact`].
+    pub facts: Vec<Option<crate::ConstraintFact>>,
+}
+
+fn declared_constraints_with(shapes: &DeclarationShapes, binding: &Binding) -> DeclaredConstraints {
     let at = binding.name_range.start_offset;
 
     // **One parse per template head, shared by every declaration under it** — see the note on `templates`.
     let Some(shared) = shapes.template_at(at) else {
-        return Vec::new();
+        return DeclaredConstraints::default();
     };
-    let constrained: Vec<(String, String)> = shared
+    let constrained: Vec<&TemplateParameters> = shared
         .iter()
-        .filter(|(_, constraint, _)| !constraint.is_empty())
-        .map(|(name, constraint, _)| (name.clone(), constraint.clone()))
+        .filter(|parameter| !parameter.constraint.is_empty())
         .collect();
     if constrained.is_empty() {
-        return Vec::new();
+        return DeclaredConstraints::default();
     }
 
     // **Where the parameters are written**, found the same way the names were: the innermost shape that has a
@@ -3880,17 +3895,17 @@ fn declared_constraints_with(shapes: &DeclarationShapes, binding: &Binding) -> V
         }
     });
     let Some(declarator) = declarator else {
-        return Vec::new();
+        return DeclaredConstraints::default();
     };
     use cpp_parser::CppAstNode;
     let Some(declarator) = cpp_parser::CppDeclarator::cast(declarator) else {
-        return Vec::new();
+        return DeclaredConstraints::default();
     };
     let Some(list) = declarator.get_param_list() else {
-        return Vec::new();
+        return DeclaredConstraints::default();
     };
 
-    let mut per_parameter = Vec::new();
+    let mut found = DeclaredConstraints::default();
     for parameter in list.get_params() {
         // **The type is the template parameter**, and the question is asked of the type's *name node*: `const T& a` and `T a`
         // write the name `T`, while `T::value_type a` writes a qualified name — a different one — and `Total` was never `T`
@@ -3901,13 +3916,18 @@ fn declared_constraints_with(shapes: &DeclarationShapes, binding: &Binding) -> V
             .and_then(|name| name.get_name_text());
         let constraint = constrained
             .iter()
-            .find(|(name, _)| written.as_deref() == Some(name.as_str()))
-            .map(|(_, constraint)| constraint.clone())
-            .unwrap_or_default();
-        per_parameter.push(constraint);
+            .find(|parameter| written.as_deref() == Some(parameter.name.as_str()));
+        found.spellings.push(
+            constraint
+                .map(|parameter| parameter.constraint.clone())
+                .unwrap_or_default(),
+        );
+        found
+            .facts
+            .push(constraint.and_then(|parameter| parameter.constraint_fact.clone()));
     }
 
-    per_parameter
+    found
 }
 /// The base classes a class-like declaration was written with, in declaration order.
 ///
@@ -4104,9 +4124,9 @@ fn fact_for(
     // shapes like the four questions above it, and on a unit read it is the reason they are all asked of a table
     // rather than of the tree — see [`declared_template_parameters_of`].
     let parameters = { declared_template_parameters_with(shapes, binding) };
-    // **The constraint in front of each of those names**, from the same head — see [`DeclFact::constraints`]. A
-    // check at another file`s call site can only ask the summary, and names without their constraints cannot say
-    // whether an argument satisfied what the declaration asked for.
+    // **The constraint in front of each of those names**, from the same head — see [`DeclFact::constraints`] and
+    // [`DeclFact::constraint_facts`]. A check at another file's call site can only ask the summary, and names without
+    // their constraints cannot say whether an argument satisfied what the declaration asked for.
     let constraints = { declared_constraints_with(shapes, binding) };
     // **And what each of them defaults to**, which is the other half of a use that writes fewer arguments than the
     // declaration has parameters — see [`DeclFact::parameter_defaults`].
@@ -4267,7 +4287,12 @@ fn fact_for(
             // text once for the whole file rather than once per declaration.
             reflection: None,
             parameters: parameters.into_iter().map(SmolStr::from).collect(),
-            constraints: constraints.into_iter().map(SmolStr::from).collect(),
+            constraints: constraints
+                .spellings
+                .into_iter()
+                .map(SmolStr::from)
+                .collect(),
+            constraint_facts: constraints.facts,
             requires_clause: the_requires_clause_with(shapes, binding).map(Into::into),
             parameter_defaults: parameter_defaults.into_iter().map(SmolStr::from).collect(),
             pattern: pattern.map(Into::into),
@@ -4314,10 +4339,10 @@ pub(crate) fn declared_parameter_defaults_with(
     // **A row of "no default" is not stored.** The field is cloned and compared per fact, and most templates have no
     // default at all: storing the empties would put sixteen bytes on every class template in the standard library to
     // say nothing.
-    if shared.iter().any(|(_, _, default)| default.is_some()) {
+    if shared.iter().any(|parameter| parameter.default.is_some()) {
         shared
             .iter()
-            .map(|(_, _, default)| default.clone().unwrap_or_default())
+            .map(|parameter| parameter.default.clone().unwrap_or_default())
             .collect()
     } else {
         Default::default()
@@ -6499,6 +6524,65 @@ int Box<int>::Inner::deep = 0;
         assert!(
             !facts.iter().any(|fact| fact.name.contains("::")),
             "no fact is named with a qualifier"
+        );
+    }
+
+    /// **A template head's constraint is stored twice, for two audiences** — the display spelling, and the concept
+    /// name with its type arguments lowered from the head's own nodes. The multi-argument case is the one worth
+    /// pinning: the check reads the first argument (the one the abbreviated syntax does not supply), but the fact
+    /// keeps **both** so nothing the file wrote is lost.
+    #[test]
+    fn a_constraint_is_recorded_structurally_beside_its_spelling() {
+        use crate::index::types::{ComputedType, PrimaryType};
+
+        let (facts, _) = facts(
+            "template <std::same_as<int, long> T>\nvoid f(T value);\n\
+             template <std::integral U>\nvoid g(U value);\n\
+             template <class V>\nvoid h(V value);\n",
+        );
+        let fact_of = |name: &str| {
+            facts
+                .iter()
+                .find(|fact| fact.name == name)
+                .unwrap_or_else(|| panic!("`{name}` must be a fact: {facts:?}"))
+        };
+
+        let f = fact_of("f");
+        assert_eq!(f.constraints(), ["std::same_as<int, long>"]);
+        let structured = f.constraint_facts()[0]
+            .as_ref()
+            .expect("`same_as<int, long>` is structured");
+        assert_eq!(structured.concept, "same_as");
+        assert_eq!(
+            structured.arguments.len(),
+            2,
+            "a multi-argument constraint keeps every argument: {structured:?}"
+        );
+        assert_eq!(
+            structured.arguments[0],
+            ComputedType::Primary(PrimaryType::Int)
+        );
+        assert_eq!(
+            structured.arguments[1],
+            ComputedType::Primary(PrimaryType::Long)
+        );
+
+        let g = fact_of("g");
+        assert_eq!(g.constraints(), ["std::integral"]);
+        let structured = g.constraint_facts()[0]
+            .as_ref()
+            .expect("`integral` is structured");
+        assert_eq!(structured.concept, "integral");
+        assert!(
+            structured.arguments.is_empty(),
+            "`std::integral` writes no type argument"
+        );
+
+        let h = fact_of("h");
+        assert!(h.constraints().is_empty(), "`class V` is unconstrained");
+        assert!(
+            h.constraint_facts().is_empty(),
+            "an unconstrained template stores no row"
         );
     }
 

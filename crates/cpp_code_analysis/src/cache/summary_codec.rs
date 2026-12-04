@@ -337,7 +337,18 @@ const MAGIC: &[u8; 8] = b"CPPLSSUM";
 /// `u32` handles where this decoder expects type values, so it is refused rather than misread. A cooked reading and
 /// a unit's filed facts carry the same declaration and parameter records, so their numbers move with it
 /// ([`COOKED_VERSION`] 11, [`crate::cache::unit_codec::UNIT_CODEC_VERSION`] 9).
-pub const CODEC_VERSION: u32 = 47;
+///
+/// # Version 48
+///
+/// **A declaration fact carries its template-head constraints structurally** — see [`crate::ConstraintFact`]. After
+/// the display spellings, the record writes one optional fact per parameter: its concept name and its type arguments
+/// as [`ENCODED_COMPUTED_TYPE`] values. That is the form the `concept-not-satisfied` check reads, so a call site no
+/// longer splits the spelling and parses the arguments back into types. A record written before this has the
+/// `requires_clause` field where this decoder expects the first structured slot (or a count of zero followed by the
+/// clause's presence byte), so it is refused rather than misread — the ordinary case for a field inserted after the
+/// constraint strings. A cooked reading and a unit's filed facts carry the same declaration record, so their numbers
+/// move with it ([`COOKED_VERSION`] 12, [`crate::cache::unit_codec::UNIT_CODEC_VERSION`] 10).
+pub const CODEC_VERSION: u32 = 48;
 
 /// **The version of the `ComputedType` grammar written inside a fact or parameter record.**
 ///
@@ -1655,6 +1666,20 @@ mod tests {
                         parameters: vec!["_Ty".into(), "_Alloc".into()],
                         // The constraint in front of each parameter — empty here, and carried by the round trip.
                         constraints: vec![SmolStr::default(), "Integral".into()],
+                        // **The same constraints structurally**, in the same slots: the second parameter's concept
+                        // carries a type argument, so the round trip exercises a nested type value and not only a
+                        // name. The first slot is `None`, the shape an unconstrained parameter has.
+                        constraint_facts: vec![
+                            None,
+                            Some(summary::ConstraintFact {
+                                concept: "same_as".into(),
+                                arguments: vec![ComputedType::named(
+                                    "std::vector",
+                                    vec![ComputedType::Primary(PrimaryType::Int)],
+                                )]
+                                .into_boxed_slice(),
+                            }),
+                        ],
                         // A clause is the declaration's text, and this literal is a fixture with no text to read.
                         requires_clause: None,
                         parameter_defaults: Vec::new(),
@@ -2091,6 +2116,24 @@ fn put_declaration(out: &mut Vec<u8>, fact: &DeclFact) {
     for constraint in fact.constraints() {
         put_str(out, constraint);
     }
+    // **The structured half of those constraints**, in the same parameter order. A concept is a name and its
+    // arguments are type values, so this is written with the same [`ENCODED_COMPUTED_TYPE`] grammar the declaration's
+    // own types use — no spelling is parsed on the way back in.
+    put_u32(out, fact.constraint_facts().len() as u32);
+    for constraint in fact.constraint_facts() {
+        match constraint {
+            Some(constraint) => {
+                put_u8(out, 1);
+                put_str(out, &constraint.concept);
+                put_u32(out, constraint.arguments.len() as u32);
+                for argument in &constraint.arguments {
+                    put_u8(out, ENCODED_COMPUTED_TYPE);
+                    put_computed_type(out, argument);
+                }
+            }
+            None => put_u8(out, 0),
+        }
+    }
     put_opt_str(out, fact.requires_clause());
     put_u32(out, fact.parameter_defaults().len() as u32);
     for default in fact.parameter_defaults() {
@@ -2170,6 +2213,29 @@ fn get_declaration(reader: &mut Reader<'_>) -> Result<DeclFact, DecodeError> {
     let bases = get_strings(reader)?;
     let parameters = get_strings(reader)?;
     let constraints = get_strings(reader)?;
+    let constraint_count = reader.count()?;
+    let mut constraint_facts = Vec::with_capacity(constraint_count.min(1024));
+    for _ in 0..constraint_count {
+        match reader.u8()? {
+            0 => constraint_facts.push(None),
+            1 => {
+                let concept = SmolStr::from(reader.string()?);
+                let count = reader.count()?;
+                let mut arguments = Vec::with_capacity(count.min(64 * 1024));
+                for _ in 0..count {
+                    if reader.u8()? != ENCODED_COMPUTED_TYPE {
+                        return Err(DecodeError::BadDiscriminant);
+                    }
+                    arguments.push(get_computed_type(reader, 0)?);
+                }
+                constraint_facts.push(Some(summary::ConstraintFact {
+                    concept,
+                    arguments: arguments.into_boxed_slice(),
+                }));
+            }
+            _ => return Err(DecodeError::BadDiscriminant),
+        }
+    }
     let requires_clause = reader.optional_string()?;
     let parameter_defaults = get_strings(reader)?;
     let parameter_list = reader.optional_string()?;
@@ -2233,6 +2299,7 @@ fn get_declaration(reader: &mut Reader<'_>) -> Result<DeclFact, DecodeError> {
             reflection,
             parameters,
             constraints,
+            constraint_facts,
             requires_clause: requires_clause.map(Into::into),
             parameter_defaults,
             pattern: pattern.map(Into::into),
@@ -2325,7 +2392,12 @@ const COOKED_MAGIC: &[u8; 8] = b"CPPLSCKR";
 /// 11: the reading's declaration and parameter records carry **`ComputedType` values** rather than type-table
 /// handles (`CODEC_VERSION` 47). A record written before this has two `u32` handles where this decoder expects the
 /// first type byte, so it is refused rather than misread.
-const COOKED_VERSION: u32 = 11;
+///
+/// 12: the reading's declaration records carry their **template-head constraints structurally** (`CODEC_VERSION` 48)
+/// — one optional concept name and its type arguments per constrained parameter. A record written before this has
+/// the `requires_clause` field where this decoder expects the structured slots, so it is refused rather than
+/// misread.
+const COOKED_VERSION: u32 = 12;
 
 /// **The record has its rendering with it** — see [`COOKED_VERSION`].
 const COOKED_HAS_A_RENDERING: u8 = 1;
@@ -2622,6 +2694,7 @@ fn a_cooked_reading_round_trips() {
                     bases: vec!["Base".into()],
                     parameters: vec!["T".into()],
                     constraints: Vec::new(),
+                    constraint_facts: Vec::new(),
                     requires_clause: Some("sizeof(T) > 0".into()),
                     parameter_defaults: Vec::new(),
                     parameter_list: None,
@@ -2661,6 +2734,10 @@ fn a_cooked_reading_round_trips() {
                     bases: Vec::new(),
                     parameters: Vec::new(),
                     constraints: vec!["Copyable<T>".into()],
+                    constraint_facts: vec![Some(summary::ConstraintFact {
+                        concept: "Copyable".into(),
+                        arguments: Vec::new().into_boxed_slice(),
+                    })],
                     requires_clause: None,
                     parameter_defaults: vec!["0".into()],
                     parameter_list: Some("(int a)".into()),

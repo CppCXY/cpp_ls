@@ -28,18 +28,21 @@
 //! # Where the constraint is read from
 //!
 //! From the declaration's **`template <…>` head**, in one of two places: this file's tree when the declaration is
-//! here, and the **summary** when it is not — `DeclFact::constraints` is the head's other half, stored beside the
-//! parameter names for exactly this question. The constrained index is then found by matching the type parameter's
-//! name against the parameter list's spellings, so `T value` and `const T& value` are both "the parameter `T`
-//! constrains".
+//! here, and the **summary** when it is not — `DeclFact::constraint_facts` is the head's other half, stored beside the
+//! parameter names for exactly this question. It is a [`ConstraintFact`](crate::ConstraintFact): the concept's name
+//! and its type arguments, lowered from the head's own `CppTemplateParam` nodes when the fact was built. Nothing here
+//! splits a spelling or parses a type back out of one. The constrained index is then found by matching the type
+//! parameter's name against the parameter list's spellings, so `T value` and `const T& value` are both "the parameter
+//! `T` constrains".
 //!
 //! Two declarations of a name are an **overload set** and are skipped: which overload's constraint applies is
 //! overload resolution, and a check that guessed would be reporting on a declaration the call may not use.
 
 use super::callee_name_of;
-use crate::index::types::ComputedType;
+use crate::ConstraintFact;
 use crate::DeclKind;
 use crate::Known;
+use crate::index::types::ComputedType;
 use crate::sema;
 use cpp_parser::source_range;
 use cpp_parser::{CppAstNode, CppCallExpr};
@@ -56,9 +59,9 @@ impl Check for ConceptNotSatisfied {
         // **The declarations, as facts.** This file's are in its summary, and everything else is in the index — one
         // question, one shape, and no walk of two trees that could disagree.
         //
-        // `DeclFact::constraints` is aligned with the *parameters*, so the answer is `constraints[at]` and nothing
-        // has to be re-derived here: the pairing of a template parameter with the function parameter it constrains
-        // was decided where the tree was (see `declared_constraints_with`).
+        // `DeclFact::constraint_facts` is aligned with the *parameters*, so the answer is `constraints[at]` and
+        // nothing has to be re-derived here: the pairing of a template parameter with the function parameter it
+        // constrains was decided where the tree was (see `declared_constraints_with`).
         //
         // One declaration per name: a name declared twice is an overload set, and which overload's constraint
         // applies is overload resolution — not a question a check answers by position.
@@ -69,25 +72,20 @@ impl Check for ConceptNotSatisfied {
             let Some(name) = callee_name_of(&callee) else {
                 continue;
             };
-            // Cloned because the finding below needs `&mut context`: the list is one short string per
-            // parameter, and only a constrained declaration ever has a non-empty one.
-            let Some(constraints) =
-                constraints_of_a_declaration(context, &name).map(|constraints| {
-                    constraints
-                        .iter()
-                        .map(ToString::to_string)
-                        .collect::<Vec<String>>()
-                })
-            else {
+            let Some(constraints) = constraints_of_a_declaration(context, &name) else {
                 continue;
             };
+            // **The concepts, resolved once per call from the structured facts.** The vector owns its argument
+            // types, so the borrow of `context` that `constraints` holds ends before the finding below needs
+            // `&mut context`. Nothing is split or parsed: a fact already carries the concept's name and its
+            // [`ComputedType`] arguments.
+            let concepts: Vec<Option<Concept>> = constraints
+                .iter()
+                .map(|constraint| constraint.as_ref().and_then(Concept::from_fact))
+                .collect();
 
             for (at, argument) in call.get_args().iter().enumerate() {
-                let Some(concept) = constraints
-                    .get(at)
-                    .filter(|written| !written.is_empty())
-                    .and_then(|written| Concept::from_constraint(written))
-                else {
+                let Some(concept) = concepts.get(at).and_then(Option::as_ref) else {
                     continue;
                 };
                 let Known::Yes((passed, _)) = context.type_of(argument.syntax()) else {
@@ -128,8 +126,8 @@ impl Check for ConceptNotSatisfied {
 fn constraints_of_a_declaration<'a>(
     context: &'a CheckContext<'_>,
     name: &str,
-) -> Option<&'a [smol_str::SmolStr]> {
-    let mut own: Option<&[smol_str::SmolStr]> = None;
+) -> Option<&'a [Option<ConstraintFact>]> {
+    let mut own: Option<&[Option<ConstraintFact>]> = None;
     let mut own_declarations = 0;
     for fact in context
         .declarations(DeclarationSource::Cooked)
@@ -139,7 +137,7 @@ fn constraints_of_a_declaration<'a>(
             continue;
         }
         own_declarations += 1;
-        own = Some(fact.constraints());
+        own = Some(fact.constraint_facts());
     }
     match own_declarations {
         0 => {}
@@ -149,14 +147,14 @@ fn constraints_of_a_declaration<'a>(
 
     let index = context.model.index();
     let declared = index.files_declaring(name, context.path);
-    let mut elsewhere: Option<&[smol_str::SmolStr]> = None;
+    let mut elsewhere: Option<&[Option<ConstraintFact>]> = None;
     let mut elsewhere_declarations = 0;
     for found in &declared {
         if found.fact.parameter_list().is_none() {
             continue;
         }
         elsewhere_declarations += 1;
-        elsewhere = Some(found.fact.constraints());
+        elsewhere = Some(found.fact.constraint_facts());
     }
     match elsewhere_declarations {
         1 => elsewhere,
@@ -171,12 +169,12 @@ enum Concept {
     Integral,
     /// `std::floating_point`.
     FloatingPoint,
-    /// `std::same_as<A, B>`.
-    SameAs(String),
-    /// `std::convertible_to<From, To>`.
-    ConvertibleTo(String),
+    /// `std::same_as<A, B>` — the constraint's first written type argument, as the head lowered it.
+    SameAs(ComputedType),
+    /// `std::convertible_to<From, To>` — the constraint's first written type argument.
+    ConvertibleTo(ComputedType),
     /// `std::derived_from<B>` — decided through the index, which is where a class's bases are.
-    DerivedFrom(String),
+    DerivedFrom(ComputedType),
     /// **The object family**: `std::default_initializable`, `move_constructible`, `copy_constructible`,
     /// `movable`, `copyable`, `semiregular`, `regular`.
     ///
@@ -187,50 +185,39 @@ enum Concept {
 }
 
 impl Concept {
-    /// **Which concept a constraint names**, from the head's own spelling — with or without `std::`.
+    /// **Which concept a [`ConstraintFact`] names** — the last segment the head read, with or without `std::`.
     ///
-    /// The split order matters and was wrong: taking the last `::` **before** cutting the template arguments finds the scope
-    /// *inside* them — `std::derived_from<std::vector<int>>` answered a concept called `vector<int>>` — so the arguments are
-    /// cut first, and the scope is then the head's own.
-    fn from_constraint(constraint: &str) -> Option<Concept> {
-        let (head, arguments) = match constraint.trim().split_once('<') {
-            Some((head, rest)) => (head.trim(), Some(rest.trim_end_matches('>'))),
-            None => (constraint.trim(), None),
-        };
-        let name = head.rsplit("::").next().unwrap_or(head).trim();
+    /// The fact is already the head's own answer: `sema::types` lowered the constrained parameter's `NamedType` or
+    /// `TemplateType` into a [`ComputedType`] and kept the concept's name and arguments. So this is a match on that
+    /// name, not the old split of a spelling — `std::derived_from<std::vector<int>>` used to answer a concept called
+    /// `vector<int>>` when the scope was taken before the arguments were cut, and there is no spelling here to cut in
+    /// the wrong order.
+    fn from_fact(constraint: &ConstraintFact) -> Option<Concept> {
+        let first_argument = || constraint.arguments.first().cloned();
 
-        match name {
+        match constraint.concept.as_str() {
             "integral" | "signed_integral" | "unsigned_integral" => Some(Concept::Integral),
             "floating_point" => Some(Concept::FloatingPoint),
-            "same_as" => {
-                let arguments = split_at_top_level_commas(arguments?);
-                Some(Concept::SameAs(arguments.first()?.trim().to_string()))
-            }
-            "convertible_to" => {
-                let arguments = split_at_top_level_commas(arguments?);
-                Some(Concept::ConvertibleTo(
-                    arguments.first()?.trim().to_string(),
-                ))
-            }
-            "derived_from" => {
-                let arguments = split_at_top_level_commas(arguments?);
-                Some(Concept::DerivedFrom(arguments.first()?.trim().to_string()))
-            }
+            "same_as" => Some(Concept::SameAs(first_argument()?)),
+            "convertible_to" => Some(Concept::ConvertibleTo(first_argument()?)),
+            "derived_from" => Some(Concept::DerivedFrom(first_argument()?)),
             "default_initializable"
             | "move_constructible"
             | "copy_constructible"
             | "movable"
             | "copyable"
             | "semiregular"
-            | "regular" => Some(Concept::NeedsAnObjectType(match name {
-                "default_initializable" => "std::default_initializable",
-                "move_constructible" => "std::move_constructible",
-                "copy_constructible" => "std::copy_constructible",
-                "movable" => "std::movable",
-                "copyable" => "std::copyable",
-                "semiregular" => "std::semiregular",
-                _ => "std::regular",
-            })),
+            | "regular" => Some(Concept::NeedsAnObjectType(
+                match constraint.concept.as_str() {
+                    "default_initializable" => "std::default_initializable",
+                    "move_constructible" => "std::move_constructible",
+                    "copy_constructible" => "std::copy_constructible",
+                    "movable" => "std::movable",
+                    "copyable" => "std::copyable",
+                    "semiregular" => "std::semiregular",
+                    _ => "std::regular",
+                },
+            )),
             _ => None,
         }
     }
@@ -257,10 +244,12 @@ impl Concept {
             Concept::Integral => Some(is_an_integer(passed)),
             Concept::FloatingPoint => Some(is_a_floating_point(passed)),
             Concept::SameAs(declared) => {
-                let declared = sema::types::parse_type_spelling(declared);
-                match passed.convertible_to(&declared) {
+                // **Structural equality** — the fact carried the argument as a type, so `same_as` is `==` on the
+                // two [`ComputedType`]s. The conversion relation is still asked first, because a pair it refuses is
+                // definitely not the same type either, and that is a cheaper answer than comparing the trees.
+                match passed.convertible_to(declared) {
                     Known::No => Some(false),
-                    Known::Yes(()) => Some(passed.to_string() == declared.to_string()),
+                    Known::Yes(()) => Some(passed == declared),
                     Known::Unknown(_) => None,
                 }
             }
@@ -279,18 +268,18 @@ impl Concept {
                     _ => Some(true),
                 }
             }
-            Concept::ConvertibleTo(written) => {
-                // **The concept's argument, parsed once here.** The conversion below takes the `ComputedType`, not a
-                // spelling: the old form wrote the parsed shape back out and parsed it again, which is a second
-                // reader of the same question. C's tag is part of the parsed type now, so nothing is read beside it.
-                let target = sema::types::parse_type_spelling(written);
-                match passed.convertible_to(&target) {
+            Concept::ConvertibleTo(target) => {
+                // **The concept's argument is the `ComputedType` the fact carries.** The conversion below takes that
+                // value, not a spelling: the old form parsed the argument once here and the check's own type had
+                // already been parsed, which is a second reader of the same question. C's tag is part of the type
+                // now, so nothing is read beside it.
+                match passed.convertible_to(target) {
                     // The class case goes through the shared facility, exactly as `param-type-check` asks it — a
                     // class nobody has read answers `Unknown` there and stays quiet here.
                     Known::No => Some(false),
                     Known::Yes(()) => Some(true),
                     Known::Unknown(_) => Some(!matches!(
-                        sema::convert::conversion_to(passed, &target, None, |_| None),
+                        sema::convert::conversion_to(passed, target, None, |_| None),
                         sema::convert::Conversion::Refused
                     )),
                 }
@@ -377,27 +366,13 @@ fn is_a_floating_point(passed: &ComputedType) -> bool {
     };
     matches!(spelling.as_str(), "float" | "double" | "long double")
 }
-/// Splits `a, b` into its parts, ignoring the commas inside `<>`, `()` and `[]`.
-fn split_at_top_level_commas(text: &str) -> Vec<String> {
-    let mut parts = Vec::new();
-    let mut depth = 0isize;
-    let mut start = 0usize;
-    for (at, character) in text.char_indices() {
-        match character {
-            '<' | '(' | '[' => depth += 1,
-            '>' | ')' | ']' => depth -= 1,
-            ',' if depth == 0 => {
-                parts.push(text[start..at].to_string());
-                start = at + 1;
-            }
-            _ => {}
-        }
-    }
-    parts.push(text[start..].to_string());
-    parts
-}
 
 /// **Is `derived` a class derived from `base`?** — through the index, which is where a class's bases are recorded.
+///
+/// `base` is the `ComputedType` the constraint's own argument lowered to, so the name this compares is read off the
+/// type (`bare_name`, the class's own name without scope or arguments) and never parsed out of a spelling. A base
+/// whose type has no name — a builtin, a function — can match no class, and the walk then answers the same way it
+/// always did: `Some(false)` once every class on the way was read, `None` as soon as one was not.
 ///
 /// `None` when the walk cannot answer: a class nobody has described, a chain deeper than the bound. `Some(false)`
 /// only when every class on the way was read and none of them is the base — which is what makes a builtin or a
@@ -405,7 +380,7 @@ fn split_at_top_level_commas(text: &str) -> Vec<String> {
 fn derives_from(
     context: &CheckContext<'_>,
     derived: &ComputedType,
-    base: &str,
+    base: &ComputedType,
 ) -> Option<bool> {
     let (name, arguments): (&str, &[ComputedType]) = match derived {
         ComputedType::Named(name) => (name.as_str(), &[]),
@@ -420,7 +395,9 @@ fn derives_from(
     }
 
     let index = context.model.index();
-    let base = the_class_name(base);
+    // **The base's own name, read from its type.** `std::vector<int>` answers `vector`, exactly what the old
+    // `the_class_name(&str)` cut out of the constraint spelling — but from the structured argument the fact carries.
+    let base = base.bare_name().map(the_class_name);
 
     let mut waiting = vec![name.to_string()];
     let mut seen = std::collections::HashSet::new();
@@ -430,7 +407,7 @@ fn derives_from(
         if !seen.insert(class.clone()) {
             continue;
         }
-        if the_class_name(&class) == base {
+        if Some(the_class_name(&class)) == base {
             return Some(true);
         }
 

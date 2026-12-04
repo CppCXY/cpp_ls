@@ -71,6 +71,7 @@
 
 use crate::index::types::{ComputedType, FunctionType, PrimaryType, QualifiedType};
 use crate::sema;
+use crate::summary::ConstraintFact;
 use cpp_parser::CppArrayType;
 use cpp_parser::CppDeclaration;
 use cpp_parser::CppDeclarator;
@@ -84,6 +85,7 @@ use cpp_parser::SourceRange;
 use cpp_parser::source_range;
 use cpp_parser::subtree_text_spaced;
 use cpp_parser::typed_descendants;
+use smol_str::SmolStr;
 use std::sync::Arc;
 
 use cpp_parser::CppAstNode;
@@ -769,9 +771,9 @@ impl ArgumentSplit for str {
 /// constrained parameter (`template <SomeConcept T>`) has words in front of the name that are not it. Taking the
 /// **last** identifier before the `=` gets every shape above right and is what this does.
 pub fn template_parameter_names(list: &CppSyntaxNode) -> Vec<String> {
-    template_parameters_in(list)
+    template_parameters_with_defaults(list)
         .into_iter()
-        .map(|(name, _)| name)
+        .map(|parameter| parameter.name)
         .collect()
 }
 
@@ -782,12 +784,16 @@ pub fn template_parameter_names(list: &CppSyntaxNode) -> Vec<String> {
 /// the names alone, and the concept check needs the constraint beside the name — "this argument does not satisfy what
 /// the declaration asked of its parameter" cannot be answered by either half on its own.
 ///
-/// The constraint is what stands **before** the name, with `class`/`typename`/`template` and any `...` taken off, so
-/// `class... Ts` is unconstrained and `std::integral T` is `std::integral`.
+/// The constraint is read from the parameter's own type nodes, not cut out of the head's text: a parameter that
+/// begins with a name is constrained by it (`std::integral T`, `Small T`), while `class T`, `typename T`, `int N`
+/// and `class... Ts` are unconstrained and answer `""`.
+///
+/// This is the **display spelling** of the value [`TemplateParameter::constraint_fact`] carries. A consumer that
+/// decides satisfaction reads the fact, not this text.
 pub fn template_parameters_in(list: &CppSyntaxNode) -> Vec<(String, String)> {
     template_parameters_with_defaults(list)
         .into_iter()
-        .map(|(name, constraint, _)| (name, constraint))
+        .map(|parameter| (parameter.name, parameter.constraint))
         .collect()
 }
 
@@ -797,8 +803,29 @@ pub fn template_parameters_in(list: &CppSyntaxNode) -> Vec<(String, String)> {
 pub fn template_parameter_defaults(list: &CppSyntaxNode) -> Vec<String> {
     template_parameters_with_defaults(list)
         .into_iter()
-        .map(|(_, _, default)| default.unwrap_or_default())
+        .map(|parameter| parameter.default.unwrap_or_default())
         .collect()
+}
+
+/// **One template parameter, read from its own syntax** — the name, its constraint as a display spelling and as a
+/// structured [`ConstraintFact`], and its default.
+///
+/// The two constraint forms are one answer with two audiences. [`TemplateParameter::constraint`] is the text a
+/// message or a hover shows; [`TemplateParameter::constraint_fact`] is the [`ComputedType`]-shaped value a check
+/// reads, so no consumer has to split a spelling back into a concept name and arguments.
+#[derive(Debug, Clone, Default)]
+pub struct TemplateParameter {
+    /// The parameter's own name; `""` for an unnamed parameter, whose slot is kept so later names stay aligned
+    /// with the arguments written at a use.
+    pub name: String,
+    /// The constraint written in front of the name, as display text — `""` when unconstrained. It is the canonical
+    /// spelling of the value [`TemplateParameter::constraint_fact`] carries; see [`template_parameters_in`].
+    pub constraint: String,
+    /// **The same constraint structurally**, when this parameter writes one this layer can lower. `None` for an
+    /// unconstrained parameter and for a constraint whose syntax has no concept name to read.
+    pub constraint_fact: Option<ConstraintFact>,
+    /// The default argument written for it, if any.
+    pub default: Option<String>,
 }
 
 /// **Each template parameter's name, constraint and default** — `("_Alloc", "", Some("allocator<_Ty>"))`.
@@ -815,18 +842,23 @@ pub fn template_parameter_defaults(list: &CppSyntaxNode) -> Vec<String> {
 /// The default is written in the **same parameter names** as the declaration (`_Alloc = allocator<_Ty>`), so a
 /// substitution that uses it has to substitute *into* it as well — see
 /// [`substituted_spelling_with_defaults`].
-pub fn template_parameters_with_defaults(
-    list: &CppSyntaxNode,
-) -> Vec<(String, String, Option<String>)> {
+///
+/// # The constraint's structured half
+///
+/// A constrained parameter is written as a **type name followed by the parameter's own name** — the grammar's own
+/// shape (`parse_template_parameter` records the name when a name precedes it): `std::integral T`,
+/// `std::same_as<int> T`, `Small T`. The parameter's [`CppTemplateParam::get_decl_specifiers`] therefore holds the
+/// concept as a `NamedType`/`TemplateType`, and [`constrained_by`] lowers it with the same reader a declaration's
+/// type uses. Nothing here takes the constraint apart as text.
+pub fn template_parameters_with_defaults(list: &CppSyntaxNode) -> Vec<TemplateParameter> {
     let mut found = Vec::new();
 
     for parameter in list.children() {
-        if !CppTemplateParam::can_cast(parameter.kind().into()) {
+        let Some(parameter) = CppTemplateParam::cast(parameter) else {
             continue;
-        }
+        };
 
-        let written = parameter.text().to_string();
-        let before_a_default = written.split('=').next().unwrap_or(&written);
+        let written = parameter.syntax().text().to_string();
 
         // **The name is the last *identifier* before the default**, read from the **tokens** rather than from the
         // text. Splitting the text took "the last word", and for an **unnamed** parameter that word is the keyword
@@ -836,6 +868,7 @@ pub fn template_parameters_with_defaults(
         // not an identifier to the lexer, so the token stream answers what the text could not.
         let mut name: Option<String> = None;
         for token in parameter
+            .syntax()
             .descendants_with_tokens()
             .filter_map(|element| element.into_token())
         {
@@ -857,36 +890,83 @@ pub fn template_parameters_with_defaults(
         // substitute the *first* argument for `T`, and a `pair<int, long>` would answer `pair<int, int>`. The empty
         // string is a name no spelling can equal, which is exactly what a parameter with no name is.
         let Some(name) = name else {
-            found.push((String::new(), String::new(), default));
+            found.push(TemplateParameter {
+                name: String::new(),
+                constraint: String::new(),
+                constraint_fact: None,
+                default,
+            });
             continue;
         };
 
-        // Everything before the name, minus the spellings that are not a constraint.
-        let before = before_a_default
-            .rfind(&name)
-            .map(|at| before_a_default[..at].trim())
-            .unwrap_or("");
-        let mut constraint = before.to_string();
-        loop {
-            let mut trimmed = constraint.trim().trim_end_matches("...").trim().to_string();
-            for keyword in ["class", "typename", "template", "struct"] {
-                if let Some(rest) = trimmed.strip_prefix(keyword) {
-                    trimmed = rest.trim().to_string();
-                }
-            }
-            trimmed = trimmed.trim().to_string();
-            if trimmed == constraint || trimmed.is_empty() {
-                constraint = trimmed;
-                break;
-            }
-            constraint = trimmed;
-        }
-
-        // A pack whose name came first (`Ts...`) leaves nothing in front, and so does an unconstrained parameter.
-        found.push((name, constraint, default));
+        // **The constraint comes from the same typed nodes as its structured half**, so this reader never splits
+        // the head's text. An unconstrained parameter — `class T`, `int N`, `typename... Ts` — answers `None`, and
+        // so does a constraint whose syntax has no concept name.
+        let (constraint, constraint_fact) = match constrained_by(&parameter) {
+            Some((fact, display)) => (display, Some(fact)),
+            None => (String::new(), None),
+        };
+        found.push(TemplateParameter {
+            name,
+            constraint,
+            constraint_fact,
+            default,
+        });
     }
 
     found
+}
+
+/// **The concept constraint a template parameter was written with, lowered from its own syntax** — the structured
+/// fact and the display spelling its lowered type writes.
+///
+/// A constrained parameter is a **type name in front of the parameter's own name** — `std::integral T`,
+/// `std::same_as<int> T`, `Small T` — and the grammar records exactly that shape: the concept is a `NamedType` or a
+/// `TemplateType` inside the parameter's [`CppDeclSpecifierSeq`], while the parameter's name is in a `Declarator`
+/// beside it. `parse_template_parameter` decides the same way, from the first significant token, which is why this
+/// asks that question the same way: a parameter that starts with `typename`, `class`, `struct`, `int`, `auto` or a
+/// pack marker declares its own name instead of being constrained by one, and it answers `None`.
+///
+/// The concept node is then lowered with [`read_specifiers`], the one reader a declaration's type goes through, so
+/// its arguments are [`ComputedType`]s: `std::same_as<int, long>` answers the concept `same_as` with *both*
+/// arguments, and the display is the same value's canonical `Display`. No spelling is split here.
+///
+/// [`CppDeclSpecifierSeq`]: cpp_parser::CppDeclSpecifierSeq
+fn constrained_by(parameter: &CppTemplateParam) -> Option<(ConstraintFact, String)> {
+    let specifiers = parameter.get_decl_specifiers()?;
+    let node = specifiers.syntax();
+
+    let first = node
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .find(|token| !cpp_parser::is_trivia(cpp_parser::CppTokenKind::from(token.kind())))?;
+    if !matches!(
+        cpp_parser::CppTokenKind::from(first.kind()),
+        cpp_parser::CppTokenKind::Identifier | cpp_parser::CppTokenKind::Scope
+    ) {
+        return None;
+    }
+
+    let lowered = read_specifiers(node);
+    // **A concept is a name.** A builtin, a pointer, a qualifier, or any other type shape is not one, and answering
+    // a concept for it would be inventing a constraint the file did not write.
+    let display = lowered.to_string();
+    let (name, arguments) = match lowered {
+        ComputedType::Named(name) => (name, Vec::new()),
+        ComputedType::Generic(generic) => (generic.name.clone(), generic.arguments.to_vec()),
+        _ => return None,
+    };
+    let concept = name.rsplit("::").next().unwrap_or(&name).trim();
+    if concept.is_empty() {
+        return None;
+    }
+    Some((
+        ConstraintFact {
+            concept: SmolStr::from(concept),
+            arguments: arguments.into_boxed_slice(),
+        },
+        display,
+    ))
 }
 
 /// **The default argument written for a template parameter**, if one is — `allocator<_Ty>` for

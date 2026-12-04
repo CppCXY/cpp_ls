@@ -62,7 +62,15 @@ const MAGIC: [u8; 4] = *b"UNIT";
 /// 8: the summary-shaped body's declaration records gained the parameter list's own `...` byte — the field
 /// [`crate::summary_codec::CODEC_VERSION`] 45 added. A record written before it has a fact record the summary decoder
 /// would read from the wrong offsets, so it is refused rather than misread.
-pub const UNIT_CODEC_VERSION: u32 = 9;
+///
+/// 9: the summary-shaped body's declaration records carry `ComputedType` values rather than type-table handles — the
+/// field [`crate::summary_codec::CODEC_VERSION`] 47 changed. A record written before it has handles where the decoder
+/// expects type values, so it is refused rather than misread.
+///
+/// 10: those declaration records now carry their **template-head constraints structurally** — the field
+/// [`crate::summary_codec::CODEC_VERSION`] 48 added. A record written before it has the `requires_clause` field where
+/// the decoder expects the structured slots, so it is refused rather than misread.
+pub const UNIT_CODEC_VERSION: u32 = 10;
 
 #[derive(Debug)]
 pub enum DecodeError {
