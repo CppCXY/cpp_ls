@@ -1900,6 +1900,21 @@ pub(crate) fn a_members_answer_as_a_type(
     if crate::index::types::PrimaryType::from_spelling(name).is_some() {
         return returns.clone();
     }
+    // **A concrete class is already the answer.** When the name is declared as a class (not as an alias carrying
+    // its own type), the structural return already names it; only a dependent member (`reference` in a class body)
+    // or an alias target needs the spelling walk. This keeps the common subscript answer off the string path.
+    if !returns.depends_on_a_parameter() {
+        let declared: Vec<_> = index.files_declaring(name, path);
+        if declared
+            .iter()
+            .any(|declaration| declaration.fact.kind == DeclKind::Type)
+            && !declared
+                .iter()
+                .any(|declaration| declaration.fact.has_type_of())
+        {
+            return returns.clone();
+        }
+    }
     let written =
         a_members_answer_as_a_spelling(index, scopes, root, path, class_type, &returns.to_string());
     parse_type_spelling(&written)
