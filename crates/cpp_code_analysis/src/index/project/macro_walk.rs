@@ -981,12 +981,6 @@ impl ProjectIndex {
             return Some(fact.clone());
         }
         let mut shown = fact.clone();
-        if shown.name == "second" {
-            eprintln!(
-                "[display] sub={:?} base={:?}",
-                member.substitution, fact.type_of
-            );
-        }
         shown.type_of = self
             .member_computed_type(member)
             .map_or(DeclaredType::None, |computed| {
