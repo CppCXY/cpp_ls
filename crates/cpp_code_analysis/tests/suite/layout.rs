@@ -23,10 +23,7 @@ fn layout(source: &str, name: &str) -> sema::layout::ClassLayout {
     session.index_everything();
     let view = session.view("/p/a.cpp").expect("the file is read");
     match session.the_layout_of(&view, name) {
-        Known::Yes(layout) => {
-            eprintln!("[layout] {name}: {layout:?}");
-            layout
-        }
+        Known::Yes(layout) => layout,
         other => panic!("`{name}` has no layout: {other:?}"),
     }
 }
@@ -64,6 +61,27 @@ struct Widget {
             ("arr", 32, 6),
         ]
     );
+}
+
+/// **An enumeration is its underlying integer**, not a class over its enumerators. `std::errc` has 78 enumerators,
+/// every one a `Variable` fact; the class-layout walk tried to size each and answered "not computed" listing them all.
+/// The enum itself is four bytes, and the enumerators are not data members.
+#[test]
+fn an_enumeration_is_sized_as_its_underlying_integer() {
+    let layout = layout(
+        "\
+enum class Error {
+    first,
+    second = 4,
+    third,
+};
+",
+        "Error",
+    );
+    assert_eq!(layout.size, 4);
+    assert_eq!(layout.alignment, 4);
+    assert!(layout.fields.is_empty());
+    assert!(layout.unknown.is_empty());
 }
 
 /// **A union** puts everything at 0 and is as large as its largest member.

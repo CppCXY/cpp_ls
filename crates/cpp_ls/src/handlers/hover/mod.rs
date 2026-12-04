@@ -1128,7 +1128,10 @@ fn member_markdown(
         // the card said "the type of `ci_func(ci)` is not known here" beside a member the project's own headers
         // declare. The rendering holds the expansion, and the chain types there. The card still spells the object the
         // way the **file** writes it — the expansion is a compiler's text, not the reader's.
-        _ => session.the_type_of_an_expression_in_the_rendering(&view.path, &access.object),
+        _ if expression_contains_a_macro_call(&access.object) => {
+            session.the_type_of_an_expression_in_the_rendering(&view.path, &access.object)
+        }
+        _ => None,
     };
     // **A generic lambda's parameter is narrowed by the `if constexpr` around it** — `std::visit([](auto const&
     // value) { if constexpr (std::is_same_v<T, Circle>) { … value.radius … } }, shape)`. The parameter has no type of
@@ -1824,6 +1827,15 @@ fn a_line(session: &Session<DiskFiles>, fact: &DeclFact) -> String {
                 .map(|spelled| spelled.to_string())
         },
     )
+}
+
+/// Does this expression contain a macro invocation? See the session's matching helper; the hover fallback into
+/// the rendering is for those expressions only.
+fn expression_contains_a_macro_call(expression: &CppSyntaxNode) -> bool {
+    CppSyntaxKind::from(expression.kind()) == CppSyntaxKind::MacroCall
+        || expression
+            .descendants()
+            .any(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::MacroCall)
 }
 
 /// **A fact's type as the card prints it** — the stored handle printed from the index's store, or the synthesized

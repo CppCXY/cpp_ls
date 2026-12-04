@@ -766,6 +766,22 @@ impl<F: FileProvider + Clone> Session<F> {
                 _ => Known::No,
             };
         };
+        // **An enumeration is not a class layout.** Its enumerators are facts of kind `Variable`, but they occupy
+        // no storage in the enum value; the type is its underlying integer. Without this arm the member walk tried
+        // to size every enumerator, so `std::errc`'s card listed all 78 names as "cannot be sized here" instead of
+        // answering the four bytes the enumeration actually is. Every own member being an enumerator is the shape
+        // only an enum has; a class cannot contain an enumerator as a data member.
+        let own: Vec<_> = list.own().collect();
+        if !own.is_empty()
+            && own.iter().all(|member| {
+                self.store
+                    .index()
+                    .member_fact(member)
+                    .is_some_and(|fact| fact.enumerator)
+            })
+        {
+            return Known::Yes(a_scalar_layout(4, 4));
+        }
         if list.members.is_empty() {
             match self.the_size_of_an_alias(view, &head) {
                 Some(Some((size, alignment))) => {
@@ -863,7 +879,10 @@ impl<F: FileProvider + Clone> Session<F> {
             };
             // **Data members only**: a member function, a nested type, a `static` — none of them take a byte in the
             // object, and `sizeof` does not count them.
-            if fact.kind != DeclKind::Variable || fact.modifiers.contains(DeclModifiers::STATIC) {
+            if fact.kind != DeclKind::Variable
+                || fact.enumerator
+                || fact.modifiers.contains(DeclModifiers::STATIC)
+            {
                 continue;
             }
             // **The member's type as its fact carries it, structurally.** An array dimension that is a macro or an

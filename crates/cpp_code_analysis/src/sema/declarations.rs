@@ -4076,15 +4076,6 @@ fn fact_for(
             DeclaredType::Computed(std::sync::Arc::new(written))
         })
     };
-    if name.as_ref() == "pointer" {
-        eprintln!("[fact] {} -> {:?}", name, type_of);
-    }
-    if name.as_ref() == "priority" {
-        eprintln!("[fact] {} -> {:?}", name, type_of);
-    }
-    if name.as_ref() == "find" {
-        eprintln!("[fact find] params={:?} returns={:?}", parameters, returns);
-    }
     let type_of = lower(type_of);
     let returns = lower(returns);
 

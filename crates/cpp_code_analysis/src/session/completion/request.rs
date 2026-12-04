@@ -558,12 +558,17 @@ impl<F: FileProvider + Clone> Session<F> {
             expression,
             0,
         ) {
-            Known::Yes((type_of, file)) => Known::Yes(ExpressionType {
-                expression: written,
-                type_of: type_of.to_string(),
-                type_value: Some(type_of),
-                file,
-            }),
+            Known::Yes((type_of, file)) => {
+                if written.contains("transform") {
+                    eprintln!("[expr transform] written={:?} type={:?}", written, type_of);
+                }
+                Known::Yes(ExpressionType {
+                    expression: written,
+                    type_of: type_of.to_string(),
+                    type_value: Some(type_of),
+                    file,
+                })
+            }
             Known::Unknown(reason) => Known::Unknown(reason),
             Known::No => Known::No,
         }
@@ -669,7 +674,7 @@ impl<F: FileProvider + Clone> Session<F> {
         // Only when both are true: this reading has **nothing** to say, and the expression **contains an invocation**.
         // A crossing on anything else would be a second reading of the same text, and the two can disagree — that is
         // what a `#if` is for.
-        if matches!(answer, Known::Unknown(_)) {
+        if matches!(answer, Known::Unknown(_)) && expression_contains_a_macro_call(&expression) {
             // **A member of a macro's expansion is asked as a member, not as an expression.** A span cannot cross the
             // expansion exactly — the writer maps the invocation's trailing bytes to the end of what it expanded — so
             // asking the whole `tsvalue(o)->shrlen` in the rendering answered the *object*'s type (`TString*`) rather
@@ -1204,4 +1209,16 @@ fn is_a_name_expression(argument: &CppSyntaxNode) -> bool {
         CppSyntaxKind::from(argument.kind()),
         CppSyntaxKind::NameExpr | CppSyntaxKind::MemberExpr
     )
+}
+
+
+/// **Does this expression contain a macro invocation?** The rendering fallback is for macros: their expansion
+/// is in the cooked text, while the file's own tree has only a `MacroCall`. Crossing for an ordinary expression
+/// can land on an unrelated expression when offsets map across an inlined header (measured: a monadic
+/// `optional::transform` chain answered `divide(6, 2)`'s `int`).
+fn expression_contains_a_macro_call(expression: &CppSyntaxNode) -> bool {
+    CppSyntaxKind::from(expression.kind()) == CppSyntaxKind::MacroCall
+        || expression
+            .descendants()
+            .any(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::MacroCall)
 }
