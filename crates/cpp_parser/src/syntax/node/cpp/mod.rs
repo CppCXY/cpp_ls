@@ -1451,7 +1451,13 @@ impl CppParamList {
         self.children()
     }
 
-    /// Is the list `(...)` — an old-style variadic function?
+    /// **Does the list write the C-style `...`** — `void f(...)` and `void f(int, ...)` alike?
+    ///
+    /// The ellipsis is a **token of the list**, written between the parentheses and after every parameter, so this
+    /// asks the list's own direct children. A **parameter pack** is the other spelling of `...` and is *not* this:
+    /// `T... rest` and `Args&&... args` put the marker inside the `Parameter` node, and [`CppParam`] records it as
+    /// the parameter's own pack bit. The two are different syntax, and a consumer that needs "accepts any number of
+    /// arguments" combines this bit with the parameters' pack flags.
     pub fn is_variadic(&self) -> bool {
         self.syntax()
             .children_with_tokens()

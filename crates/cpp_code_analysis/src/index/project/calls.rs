@@ -762,13 +762,16 @@ pub(crate) fn the_return_the_overloads_agree_on(
             // (a declaration the fact layer could not reach), which is the one answer that has no vote. The *presence*
             // of the list is the display field's job; its **content** is resolved as types.
             let file = index.definition_path(candidate).unwrap_or(path);
-            let variadic = candidate_fact
-                .parameter_list()
-                .is_some_and(|list| list.contains("..."));
             let parameters = candidate_fact
                 .parameter_list()
                 .is_some()
                 .then(|| index.parameter_types_of(file, candidate_fact));
+            // **The list-level `...` is the fact's bit, and a pack is a parameter's.** A candidate accepts a variable
+            // number of arguments for either reason, so the two are combined here rather than at the ranking, which
+            // takes one flag: `void f(int, ...)` writes the first, `void f(T... rest)` the second.
+            let list = index.parameter_facts_of(file, candidate_fact);
+            let variadic = candidate_fact.variadic_parameters
+                || list.iter().any(|parameter| parameter.pack);
             if !a_candidate_that_can_be_called_this_way(
                 parameters.as_deref(),
                 variadic,
@@ -1527,13 +1530,19 @@ impl CandidateDeclaration {
     /// **A candidate whose parameters the index can resolve** — the ordinary case: a declaration a summary or a
     /// cooked reading filed.
     pub(crate) fn resolved(index: &ProjectIndex, file: &Path, fact: &DeclFact) -> Self {
+        // **The list-level `...` comes from the fact, and a pack from its parameters** — the two syntaxes that make a
+        // callee accept a variable number of arguments, combined into the one flag the ranking takes. See
+        // [`DeclFact::variadic_parameters`].
+        let facts = index.parameter_facts_of(file, fact);
+        let variadic = fact.variadic_parameters || facts.iter().any(|parameter| parameter.pack);
+        let types = facts
+            .iter()
+            .filter_map(|parameter| index.parameter_type(parameter))
+            .collect();
         CandidateDeclaration {
             fact: fact.clone(),
             file: file.to_path_buf(),
-            parameters: sema::overload::DeclaredParameters::new(
-                index.parameter_types_of(file, fact),
-                fact.parameter_list().is_some_and(|list| list.contains("...")),
-            ),
+            parameters: sema::overload::DeclaredParameters::new(types, variadic),
         }
     }
 
@@ -1548,7 +1557,7 @@ impl CandidateDeclaration {
             .iter()
             .filter_map(|parameter| index.parameter_type(parameter))
             .collect();
-        let variadic = fact.parameter_list().is_some_and(|list| list.contains("..."))
+        let variadic = fact.variadic_parameters
             || parameters.iter().any(|parameter| parameter.pack);
         CandidateDeclaration {
             fact,

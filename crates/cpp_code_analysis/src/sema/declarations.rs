@@ -141,6 +141,9 @@ pub fn facts_with_their_types(built: BuiltFacts) -> Vec<DeclFact> {
         // clearing the handle is what keeps a caller from resolving a local id through an arena that was dropped —
         // the same reason the two type handles above are materialized. A caller that needs a declaration's parameters
         // asks the index (`ProjectIndex::parameter_facts_of`), which resolves through the summary that owns them.
+        // **The list-level `...` stays**, because it is stored on the fact rather than in the arena (see
+        // [`DeclFact::variadic_parameters`]): a copied fact keeps a fact about the declaration, and only the handle
+        // to another arena is dropped.
         fact.parameters = crate::index::params::ParamsId::NONE;
     }
     facts
@@ -747,8 +750,8 @@ fn modifiers_in(node: &CppSyntaxNode) -> DeclModifiers {
     // descendant scan answered "this class is `virtual`" because a member function was — measured by
     // `the_virt_specifiers_are_bits`. The walk stops at a `ClassBody` or a `CompoundStat` and keeps everything else:
     // specifier nodes, the declarator's suffix (`override`, `final`), a parameter list, an attribute.
-    let mut stack: Vec<(CppSyntaxNode, bool)> = vec![(node.clone(), false)];
-    while let Some((current, in_a_parameter_list)) = stack.pop() {
+    let mut stack: Vec<CppSyntaxNode> = vec![node.clone()];
+    while let Some(current) = stack.pop() {
         for element in current.children_with_tokens() {
             if let Some(token) = element.as_token().cloned() {
                 let word = token.text();
@@ -771,22 +774,14 @@ fn modifiers_in(node: &CppSyntaxNode) -> DeclModifiers {
                 if let Some(bit) = bit {
                     found = found.union(bit);
                 }
-                // **A variadic parameter list**, which is the `...` of a function rather than of a pack expansion
-                // inside an expression: only a `...` inside a parameter list counts.
-                if in_a_parameter_list
-                    && cpp_parser::CppTokenKind::from(token.kind())
-                        == cpp_parser::CppTokenKind::Ellipsis
-                {
-                    found = found.union(DeclModifiers::VARIADIC);
-                }
                 continue;
             }
             let Some(child) = element.as_node().cloned() else {
                 continue;
             };
             // **A body is not the declaration's own words**: a class's specifier sequence contains its body, so the walk stops
-            // at a `ClassBody` or a `CompoundStat`. The parameter-list flag is what separates a variadic function's `...` from a
-            // pack expansion in an expression.
+            // at a `ClassBody` or a `CompoundStat`. The parameter-list `...` is no longer a modifier either — see
+            // `DeclFact::variadic_parameters` — so the walk does not descend into an old-style list for one.
             if cpp_parser::CppClassBody::can_cast(child.kind().into())
                 || cpp_parser::CppCompoundStat::can_cast(child.kind().into())
                 || matches!(
@@ -796,8 +791,7 @@ fn modifiers_in(node: &CppSyntaxNode) -> DeclModifiers {
             {
                 continue;
             }
-            let child_is_a_parameter_list = CppParamList::can_cast(child.kind().into());
-            stack.push((child, in_a_parameter_list || child_is_a_parameter_list));
+            stack.push(child);
         }
     }
 
@@ -3586,41 +3580,47 @@ pub fn parameter_list_at(root: &CppSyntaxNode, offset: usize) -> Option<String> 
     sema::call_syntax::parameter_list_text(declarator.syntax())
 }
 
+/// **A declaration's parameter list, as CST facts — and the list's own `...`.**
+///
+/// The two travel together because they are one reader's answer: the `CppParamList` is in hand for both, and no
+/// consumer should have to find the list a second time to ask whether it is variadic. [`facts`](Self::facts) holds
+/// the `CppParam` nodes (a pack's marker lives on its parameter — see
+/// [`crate::index::params::ParameterFact::pack`]); [`variadic`](Self::variadic) is the list-level token, which is
+/// **not** a parameter (`void f(int, ...)` has one parameter, `void f(...)` has none).
+#[derive(Debug, Default)]
+pub(crate) struct ParameterListFacts {
+    pub facts: Vec<crate::index::params::ParameterFact>,
+    pub variadic: bool,
+}
+
 /// **Parameters as CST facts**, from the declarator the shape table already found. This is the only builder a fact
 /// uses: the summary writer interns the list into the summary's `ParamsStore` (see [`fact_for`]), and the view-fact
 /// synthesizer hands it to the index's synthetic arena (see [`crate::ProjectIndex::intern_a_view_fact`]).
 /// [`DeclDetail::parameter_list`] is the display spelling, not a copy of these.
+///
+/// The list-level `...` is read here, from the same `CppParamList`, and becomes
+/// [`crate::DeclFact::variadic_parameters`] on the fact the caller is about to build.
 pub(crate) fn declared_parameter_facts_with(
     shapes: &DeclarationShapes,
     binding: &Binding,
-) -> Vec<crate::index::params::ParameterFact> {
-    let mut found = None;
-    shapes.on_the_path(binding.name_range.start_offset, |shape| {
-        if let Some(declarator) = &shape.declarator
-            && names_the_binding(declarator, binding.name_range.start_offset)
-        {
-            found = Some(declarator.clone());
-        }
-    });
-    found
-        .and_then(|declarator| sema::call_syntax::parameter_list_node(&declarator))
-        .map(|list| crate::index::params::parameter_facts_of(&list))
-        .unwrap_or_default()
+) -> ParameterListFacts {
+    let Some(list) = declared_parameter_list_with(shapes, binding) else {
+        return ParameterListFacts::default();
+    };
+    ParameterListFacts {
+        facts: crate::index::params::parameter_facts_of(&list),
+        variadic: list.is_variadic(),
+    }
 }
 
-/// **The parameter list as the file spells it, read from the shape table** — `"(int a, int b)"`.
+/// **The parameter list node the declarator that names this binding owns**, from the shape table.
 ///
-/// [`parameter_list_at`] answers the same question from a root and an offset: it asks the tree for the token at the
-/// offset and walks the ancestor chain until it meets a `Declarator`. That is a walk per **declaration**, and the
-/// `Declarator` it is looking for is already recorded on the shape ([`Shape::declarator`], collected in the pass
-/// that builds the table) — so the walk is asking the tree a question the table has already answered.
-///
-/// Measured together with [`enclosing_namespaces_of`]: the two were **1576 ms of a 4562 ms `Facts` stage** over 126
-/// files of MSVC's standard library.
-pub(crate) fn declared_parameters_with(
+/// The one finder the fact and display readers share: both need the same declarator, and asking the tree twice per
+/// declaration is what [`declared_parameters_with`]'s measurement is about.
+fn declared_parameter_list_with(
     shapes: &DeclarationShapes,
     binding: &Binding,
-) -> Option<String> {
+) -> Option<CppParamList> {
     let mut found = None;
     shapes.on_the_path(binding.name_range.start_offset, |shape| {
         // **The declarator that names this binding**, not merely the last one on the path.
@@ -3647,7 +3647,25 @@ pub(crate) fn declared_parameters_with(
         }
     });
 
-    sema::call_syntax::parameter_list_text(&found?)
+    sema::call_syntax::parameter_list_node(&found?)
+}
+
+/// **The parameter list as the file spells it, read from the shape table** — `"(int a, int b)"`.
+///
+/// [`parameter_list_at`] answers the same question from a root and an offset: it asks the tree for the token at the
+/// offset and walks the ancestor chain until it meets a `Declarator`. That is a walk per **declaration**, and the
+/// `Declarator` it is looking for is already recorded on the shape ([`Shape::declarator`], collected in the pass
+/// that builds the table) — so the walk is asking the tree a question the table has already answered.
+///
+/// Measured together with [`enclosing_namespaces_of`]: the two were **1576 ms of a 4562 ms `Facts` stage** over 126
+/// files of MSVC's standard library.
+pub(crate) fn declared_parameters_with(
+    shapes: &DeclarationShapes,
+    binding: &Binding,
+) -> Option<String> {
+    Some(sema::call_syntax::render_parameter_list(
+        &declared_parameter_list_with(shapes, binding)?,
+    ))
 }
 
 /// Is the **name this declarator declares** the one at `offset`?
@@ -4157,8 +4175,14 @@ fn fact_for(
     // structural form of [`sema::types::with_template_parameters`]). The spelling printed from the same node is kept as
     // the store node's display value only: every consumer resolves
     // [`crate::ProjectIndex::parameter_type`], which reads the structure.
+    //
+    // **The list-level `...` is read beside the facts**, from the same `CppParamList`: it is a token of the list rather
+    // than a parameter, so it is stored on the fact as [`crate::DeclFact::variadic_parameters`], independently of the
+    // `ParamsId` (a variadic list may have no parameter: `void f(...)`).
+    let declared_parameters = declared_parameter_facts_with(shapes, binding);
+    let variadic_parameters = declared_parameters.variadic;
     let parameter_facts = {
-        let mut declared = declared_parameter_facts_with(shapes, binding);
+        let mut declared = declared_parameters.facts;
         for parameter in &mut declared {
             if let Some(node) = parameter.declaration.to_node_from_root(root)
                 && let Some(cpp) = CppParam::cast(node)
@@ -4218,6 +4242,9 @@ fn fact_for(
         type_of: DeclaredType::from_stored(type_of_id),
         returns: DeclaredType::from_stored(returns_id),
         parameters: parameter_facts,
+        // **The list's own `...`, read from the same `CppParamList` as the facts** — see
+        // [`DeclFact::variadic_parameters`]. A pack parameter is not this: its marker lives on the `ParameterFact`.
+        variadic_parameters,
         split_by_a_directive,
         detail: summary::DeclDetail::in_a_box(summary::DeclDetail {
             in_namespace: in_namespace.map(Into::into),
@@ -6497,6 +6524,25 @@ int Box<int>::Inner::deep = 0;
         (built.facts, built.guards, built.types)
     }
 
+    /// The same facts, with the parameter table their `ParamsId`s name — what a test that reads a declaration's
+    /// parameters needs.
+    fn facts_with_parameters(
+        source: &str,
+    ) -> (Vec<DeclFact>, crate::index::params::ParamsStore) {
+        let tree = CppParser::parse(source, ParserConfig::default());
+        assert_eq!(tree.get_errors(), [], "the input must parse cleanly");
+
+        let root = tree.get_red_root();
+        let built = build_facts(
+            &build_scopes(&root, &NoMacroBodies),
+            &preprocess(source, tree.get_tokens()),
+            &root,
+            &[],
+            true,
+        );
+        (built.facts, built.parameters)
+    }
+
     /// **A fact's written type or return spelling**, from the local table — the display edge a consumer uses.
     fn type_spelling_of(
         types: &crate::index::types::TypeStore,
@@ -6561,6 +6607,74 @@ int Box<int>::Inner::deep = 0;
             function.heap_bytes() > plain.heap_bytes(),
             "a fact with a detail must report more than one without it"
         );
+    }
+
+    /// **The list-level `...` is a bit on the fact, read from the declaration's own `CppParamList`.**
+    ///
+    /// Four shapes, one assertion each: `void f(int, ...)` is variadic with one parameter; `void f(...)` is variadic
+    /// with **none** (which is why the bit cannot live in the parameter table, whose empty answer is `NONE`); a pack
+    /// parameter writes its marker inside the parameter and does **not** make the list variadic; and an ordinary list
+    /// is neither. The builder reads all four from the same list node as the facts, so the two cannot disagree.
+    #[test]
+    fn a_variadic_list_is_a_bit_on_the_fact() {
+        let source = "\
+void fixed(int a);
+void named(int a, ...);
+void only_ellipsis(...);
+void forwards(double... rest);
+void dots(const char* text = \"...\");
+";
+        let (facts, parameters) = facts_with_parameters(source);
+        let fact = |name: &str| {
+            facts
+                .iter()
+                .find(|fact| fact.name == name)
+                .unwrap_or_else(|| panic!("{name} must be a fact"))
+        };
+
+        let fixed = fact("fixed");
+        assert!(!fixed.variadic_parameters, "an ordinary list has no `...`");
+        assert_eq!(parameters.parameters(fixed.parameters).len(), 1);
+
+        let named = fact("named");
+        assert!(
+            named.variadic_parameters,
+            "the trailing `...` is the list's, and the fact records it"
+        );
+        assert_eq!(
+            parameters.parameters(named.parameters).len(),
+            1,
+            "and it is not a parameter: `int a` is the only one"
+        );
+
+        let only_ellipsis = fact("only_ellipsis");
+        assert!(
+            only_ellipsis.variadic_parameters,
+            "`(...)` is a variadic list with no parameter at all"
+        );
+        assert_eq!(
+            only_ellipsis.parameters,
+            crate::index::params::ParamsId::NONE,
+            "the empty list is `NONE`, which is exactly why the bit is on the fact"
+        );
+        assert!(parameters.parameters(only_ellipsis.parameters).is_empty());
+
+        let forwards = fact("forwards");
+        assert!(
+            !forwards.variadic_parameters,
+            "a pack is a parameter's marker, not the list's"
+        );
+        let forwarded = parameters.parameters(forwards.parameters);
+        assert_eq!(forwarded.len(), 1);
+        assert!(forwarded[0].pack, "and the parameter records it");
+
+        let dots = fact("dots");
+        assert!(
+            !dots.variadic_parameters,
+            "a `...` inside a default's string literal is not the list's token — the scan this bit replaces \
+             called `void log(const char* dots = \"...\")` variadic"
+        );
+        assert_eq!(parameters.parameters(dots.parameters).len(), 1);
     }
 
     /// **The reflection annotation a declaration was written under**, with its specifiers as the file spelled them.

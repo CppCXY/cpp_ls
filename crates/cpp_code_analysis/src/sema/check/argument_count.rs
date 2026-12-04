@@ -413,15 +413,20 @@ fn callees_from_the_index(context: &CheckContext<'_>, name: &str) -> Vec<Callee>
         if !visible.contains(&normalized) {
             continue;
         }
-        let Some(parameters) = fact.parameter_list() else {
+        if fact.parameter_list().is_none() {
             continue;
-        };
+        }
         // **The index is the only stored parameter representation** — a summary's table, a cooked reading's, or the
         // synthetic arena. There is no build-time copy on the fact to fall back to.
         let facts = context.index().parameter_facts_of(&file, fact);
-        let Some(callee) =
-            the_callee_in_facts(facts, context.index().types(), has_an_ellipsis(parameters))
-        else {
+        // **The list-level `...` is the fact's own bit**, not a scan of `parameters`. It is a token of the list rather
+        // than a parameter, so no `ParameterFact` carries it; `the_callee_in_facts` combines it with each parameter's
+        // pack flag.
+        let Some(callee) = the_callee_in_facts(
+            facts,
+            context.index().types(),
+            fact.variadic_parameters,
+        ) else {
             continue;
         };
         // **The same signature declared twice is one candidate at the most permissive arity** — see
@@ -436,7 +441,8 @@ fn callees_from_the_index(context: &CheckContext<'_>, name: &str) -> Vec<Callee>
 /// than guessing at it.
 ///
 /// `variadic` is the list-level `...`: a C-style ellipsis is a token of the parameter list rather than a parameter, so
-/// no fact carries it; the caller reads it from the declaration's recorded list.
+/// no fact carries it — the caller reads it from the declaration's [`crate::DeclFact::variadic_parameters`]. A pack is
+/// read from the parameter facts here, because that one **is** a parameter's own flag.
 ///
 /// [`DeclaredType`]: crate::cache::summary::DeclaredType
 fn the_callee_in_facts(
@@ -494,44 +500,6 @@ fn at_least(name: &str, required: usize) -> String {
         required = required
     )
     .to_string()
-}
-/// **Is there a `...` in this parameter that the language would call one?**
-///
-/// The parameter list of a declaration in another file arrives as text, so this is a scan rather than a token walk —
-/// and the one thing a scan gets wrong is an ellipsis written inside a literal. `void log(const char* dots = "...")`
-/// is not variadic, and `standardese`'s own `Args... args` is. Quotes are tracked with a backslash escape and no
-/// attempt at raw strings: a raw string holding an odd number of quotes is the one case this misreads, and it errs
-/// towards calling the callee variadic, which is the quiet direction.
-fn has_an_ellipsis(parameter: &str) -> bool {
-    let bytes = parameter.as_bytes();
-    let mut at = 0usize;
-    let mut quoted: Option<u8> = None;
-
-    while at < bytes.len() {
-        let byte = bytes[at];
-        match quoted {
-            Some(quote) => {
-                if byte == b'\\' {
-                    at += 2;
-                    continue;
-                }
-                if byte == quote {
-                    quoted = None;
-                }
-            }
-            None => {
-                if byte == b'"' || byte == b'\'' {
-                    quoted = Some(byte);
-                } else if parameter[at..].starts_with("...") {
-                    return true;
-                }
-            }
-        }
-
-        at += 1;
-    }
-
-    false
 }
 
 /// **Is this name a type as well as a function?** — see the guard that calls this.
@@ -596,13 +564,15 @@ fn judge_a_member_call(
                 re_exposed = true;
                 continue;
             }
-            let Some(parameters) = fact.parameter_list() else {
+            if fact.parameter_list().is_none() {
                 continue;
-            };
+            }
             let facts = context.index().parameter_facts_of(file, fact);
-            if let Some(callee) =
-                the_callee_in_facts(facts, context.index().types(), has_an_ellipsis(parameters))
-            {
+            if let Some(callee) = the_callee_in_facts(
+                facts,
+                context.index().types(),
+                fact.variadic_parameters,
+            ) {
                 members.push(callee);
             }
         }
@@ -617,10 +587,14 @@ fn judge_a_member_call(
             .filter(|member| context.index().member_name(member) == access.member)
             .filter_map(|member| {
                 let fact = context.index().member_fact(member)?;
-                let parameters = fact.parameter_list()?;
+                // **A member with no recorded list decides nothing**, and `?` is the same early return: a field's
+                // declaration has no parameter list, so it is not a call candidate.
+                let _ = fact.parameter_list()?;
                 let file = context.index().member_path(member)?;
                 let facts = context.index().parameter_facts_of(file, fact);
-                the_callee_in_facts(facts, context.index().types(), has_an_ellipsis(parameters))
+                // **The list's `...` from the fact; a pack from the parameters.** See
+                // [`crate::DeclFact::variadic_parameters`].
+                the_callee_in_facts(facts, context.index().types(), fact.variadic_parameters)
             })
             .collect();
     }

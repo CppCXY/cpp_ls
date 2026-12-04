@@ -4,15 +4,21 @@
 //! declarator, its default-value initializer and whether it is a pack. This module turns those nodes into storage
 //! facts; no query may parse a parameter list again.
 //!
-//! **The type is a [`DeclaredType`], the same enum a [`DeclFact`](crate::DeclFact)'s own types use.** A parameter a
-//! summary or a cooked reading filed holds [`DeclaredType::Stored`] — a handle into the one global
+//! **The list-level `...` is not one of these facts.** `void f(int, ...)` writes one `CppParam` and a `...` beside it,
+//! and `void f(...)` writes no parameter at all — the marker is a token of the `CppParamList`, so no
+//! [`ParameterFact`] describes it. It is read from the same list node by the builder that reads these facts
+//! ([`parameter_facts_of`]'s callers) and stored on the declaration as
+//! [`crate::DeclFact::variadic_parameters`], because a fact does not always have a `ParamsStore` that travels with it.
+//! [`ParameterFact::pack`] is the other spelling and stays right here: `T... rest` writes its marker **inside** the
+//! parameter node, and that one *is* a property of a parameter.
+//!
+//! **The type is a [`DeclaredType`], the same enum a [`DeclFact`](crate::summary::DeclFact)'s own types use.** A
+//! parameter a summary or a cooked reading filed holds [`DeclaredType::Stored`] — a handle into the one global
 //! [`TypeStore`](crate::index::types::TypeStore), lowered from the parameter's own `CppParam` node by
 //! [`crate::sema::declarations`] at construction. A parameter fact a query synthesized from a view has no arena to
 //! intern into, so it holds [`DeclaredType::Computed`], the value the builder already has. There is **no spelling
 //! field**: [`crate::ProjectIndex::parameter_type`] resolves either kind to a
 //! [`ComputedType`](crate::index::types::ComputedType), and nothing re-parses a type on the way.
-//!
-//! [`DeclFact`]: crate::DeclFact
 use cpp_parser::CppAstNode;
 use cpp_parser::CppInitializer;
 use cpp_parser::CppParam;
@@ -35,7 +41,9 @@ pub struct ParameterFact {
     pub declaration: CppSyntaxId,
     /// The initializer expression after `=`, when one is written.
     pub default_value: Option<CppSyntaxId>,
-    /// A parameter pack / ellipsis parameter.
+    /// **A parameter pack** — `T... rest`, `Args&&... args`, `double... rest`. Its marker is written inside the
+    /// `Parameter` node, which is why it is a property of *this* fact; the C-style list-level `...` of
+    /// `void f(int, ...)` is not a parameter and is stored on [`crate::DeclFact::variadic_parameters`] instead.
     pub pack: bool,
     /// **The type this parameter is declared with** — see [`DeclaredType`]. A summary's fact holds a handle into the
     /// one global store; a view fact holds the computed value, because a view has no store to intern into.
@@ -198,14 +206,68 @@ mod tests {
     use super::*;
     use cpp_parser::{CppParser, ParserConfig};
 
-    fn parameters(source: &str) -> Vec<ParameterFact> {
+    fn parameter_list(source: &str) -> CppParamList {
         let tree = CppParser::parse(source, ParserConfig::default());
-        let list = tree
-            .get_red_root()
+        tree.get_red_root()
             .descendants()
             .find_map(CppParamList::cast)
-            .expect("a parameter list");
-        parameter_facts_of(&list)
+            .expect("a parameter list")
+    }
+
+    fn parameters(source: &str) -> Vec<ParameterFact> {
+        parameter_facts_of(&parameter_list(source))
+    }
+
+    /// **The list-level `...` is a token of the list, and a pack is a token of a parameter.**
+    ///
+    /// The two spellings are one token kind in the lexer and different facts here: `void f(int, ...)` writes one
+    /// `CppParam` and the marker beside it, `void f(...)` writes no parameter at all, and `T... rest` /
+    /// `Args&&... args` write the marker **inside** the `Parameter` node. The first two are
+    /// [`crate::DeclFact::variadic_parameters`] (read from `CppParamList::is_variadic` by the fact builders); the last
+    /// two are [`ParameterFact::pack`]. Mixing them would make `(...)` unrepresentable as a list with no parameters and
+    /// would call every pack a variadic list.
+    #[test]
+    fn a_trailing_ellipsis_is_the_lists_own_token() {
+        let list = parameter_list("void f(int a, ...);\n");
+        assert!(list.is_variadic(), "the trailing `...` belongs to the list");
+        let facts = parameter_facts_of(&list);
+        assert_eq!(facts.len(), 1, "and it is not a parameter of its own");
+        assert!(!facts[0].pack, "`int a` is not a pack");
+
+        let list = parameter_list("void f(...);\n");
+        assert!(list.is_variadic(), "`(...)` is variadic");
+        assert_eq!(
+            parameter_facts_of(&list).len(),
+            0,
+            "and writes no parameter — the empty list is `NONE`, which is why the list's bit is on the fact"
+        );
+
+        for source in ["void f(T... rest);\n", "void f(Args&&... args);\n"] {
+            let list = parameter_list(source);
+            assert!(
+                !list.is_variadic(),
+                "a pack is the parameter's marker, not the list's: {source:?}"
+            );
+            let facts = parameter_facts_of(&list);
+            assert_eq!(facts.len(), 1, "one parameter in {source:?}");
+            assert!(facts[0].pack, "and it is the pack: {source:?}");
+        }
+
+        let list = parameter_list("void f(int a, double b);\n");
+        assert!(!list.is_variadic(), "an ordinary list has no `...`");
+        assert!(
+            parameter_facts_of(&list).iter().all(|fact| !fact.pack),
+            "and no pack"
+        );
+
+        // **A `...` written inside a default's literal is not the list's token**, which is the false positive a scan
+        // of the display spelling produced: `void log(const char* dots = "...")` is not variadic.
+        let list = parameter_list("void f(const char* text = \"...\");\n");
+        assert!(!list.is_variadic());
+        assert!(
+            parameter_facts_of(&list)[0].default_value.is_some(),
+            "the default is an initializer node, not part of the list's tokens"
+        );
     }
 
     #[test]

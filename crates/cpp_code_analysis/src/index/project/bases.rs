@@ -259,6 +259,10 @@ pub(crate) fn arguments_in_a_spelling(written: &str) -> Option<Vec<String>> {
 /// lowered from its own `CppParam`, because a view path has no store to intern into and inventing a `TypeId` from a
 /// second store would alias the one global store. The two halves travel together for the same reason the summary's
 /// facts and its table do — a fact whose list was dropped must not keep a handle that names nothing.
+///
+/// **The list's own `...` is not in this pair.** It is [`DeclFact::variadic_parameters`], read from the same
+/// `CppParamList` and stored on the fact, so the synthetic arena carries the parameters and nothing else — a
+/// variadic list with no parameter (`void f(...)`) needs no entry in this list to be representable.
 pub(crate) struct SynthesizedFact {
     pub fact: DeclFact,
     pub parameters: Box<[crate::index::params::ParameterFact]>,
@@ -359,8 +363,15 @@ pub(crate) fn fact_from_binding_with(
     // parameter's type is lowered **from its own `CppParam` node** into the computation layer — the same structural
     // read the summary's builder makes, with the declaration's template parameters applied — and stored as
     // [`DeclaredType::Computed`]: no `TypeId` is invented and no spelling is parsed.
+    //
+    // **The list-level `...` is a fact field, not part of the list here.** It is read from the same `CppParamList` and
+    // stored on the fact as [`DeclFact::variadic_parameters`], which is why the synthetic arena needs no third piece:
+    // a view fact answers whether its callee is variadic the same way a summary's does, and `(...)` (variadic with no
+    // parameter) is representable without a list entry.
+    let declared_parameters = sema::declarations::declared_parameter_facts_with(shapes, binding);
+    let variadic_parameters = declared_parameters.variadic;
     let parameters = {
-        let mut parameters = sema::declarations::declared_parameter_facts_with(shapes, binding);
+        let mut parameters = declared_parameters.facts;
         for parameter in &mut parameters {
             if let Some(node) = parameter.declaration.to_node_from_root(root)
                 && let Some(cpp) = CppParam::cast(node)
@@ -429,6 +440,10 @@ pub(crate) fn fact_from_binding_with(
         // files it in the synthetic arena; `ProjectIndex::parameter_facts_of` resolves it from there. See
         // [`SynthesizedFact`].
         parameters: crate::index::params::ParamsId::NONE,
+        // **The list's own `...`** — read from the same `CppParamList` the parameter facts came from, and stored on the
+        // fact so neither the synthetic arena nor a copy of the fact has to carry a second list to answer it. See
+        // [`DeclFact::variadic_parameters`].
+        variadic_parameters,
         // **The same residue the index records**, because a member query is exactly the reader that has the class:
         // `parameters` and the class's file are both in hand here. See [`crate::DeclFact::returns_in_the_class`].
         //

@@ -2591,6 +2591,9 @@ mod tests {
                 DeclaredType::Computed(Arc::new(returns))
             }),
             parameters: ParamsId::NONE,
+            // The fixture's detail line comes from the display spelling, so the list-level `...` is not this
+            // test's question; `(…)` is what a missing list prints.
+            variadic_parameters: false,
             range: SourceRange::new(0, 0),
             name_range: SourceRange::new(0, 0),
             clean: true,

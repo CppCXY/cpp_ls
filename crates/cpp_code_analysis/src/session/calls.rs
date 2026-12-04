@@ -460,22 +460,26 @@ impl<F: FileProvider + Clone> Session<F> {
     }
 
     /// **A declaration's parameters as the resolver takes them** — the structured types materialized from its facts,
-    /// and the list-level `...` the fact recorded. The one step every caller of the two methods above needs, in one
-    /// place.
+    /// and the two syntaxes that make the list accept a variable number of arguments: the fact's
+    /// [`DeclFact::variadic_parameters`] (a C-style `...`, a token of the list) and a parameter's
+    /// [`crate::index::params::ParameterFact::pack`] (a pack's marker, written inside the parameter). The one step
+    /// every caller of the two methods above needs, in one place.
     ///
-    /// The list-level ellipsis is read from the declaration's recorded parameter list because no field stores it: the
-    /// fact's `pack` bit describes a *parameter*, and a C-style `...` is a token of the list rather than a parameter.
-    /// That is the one property this boundary still takes from the display spelling; the types themselves never
-    /// pass through text.
+    /// The types themselves never pass through text: they are resolved from each parameter's `DeclaredType`.
     pub fn declared_parameters_of(
         &self,
         file: &Path,
         fact: &DeclFact,
     ) -> sema::overload::DeclaredParameters {
         let index = self.store.index();
+        let parameters = index.parameter_facts_of(file, fact);
+        let types = parameters
+            .iter()
+            .filter_map(|parameter| index.parameter_type(parameter))
+            .collect();
         sema::overload::DeclaredParameters::new(
-            index.parameter_types_of(file, fact),
-            fact.parameter_list().is_some_and(|list| list.contains("...")),
+            types,
+            fact.variadic_parameters || parameters.iter().any(|parameter| parameter.pack),
         )
     }
 

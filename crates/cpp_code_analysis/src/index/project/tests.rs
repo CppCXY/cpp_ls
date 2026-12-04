@@ -4763,6 +4763,65 @@ fn a_view_facts_parameters_resolve_through_the_synthetic_arena() {
     assert_eq!(parameters[0].name.as_deref(), Some("width"));
 }
 
+/// **A view fact carries the list-level `...` itself**, because no `ParamsStore` does.
+///
+/// The synthetic arena holds a view's parameter list and nothing else — the variadic bit is
+/// [`crate::DeclFact::variadic_parameters`], read from the same `CppParamList` the parameters came from. `void
+/// log(const char*, ...)` is true with one parameter; `void forwards(double... rest)` is false because its `...` is
+/// the parameter's own pack marker; and a plain member is false.
+#[test]
+fn a_view_fact_carries_the_lists_variadic_bit() {
+    let source = "\
+struct Widget {
+    void log(const char* format, ...);
+    void forwards(double... rest);
+    void fixed(int value);
+};
+";
+    let tree = CppParser::parse(source, ParserConfig::default());
+    let root = tree.get_red_root();
+    let scopes = build_scopes(&root, &NoMacroBodies);
+    let index = ProjectIndex::new();
+    let path = Path::new("/p/view_variadic.cpp");
+
+    let Known::Yes(listed) = members_of(&index, &scopes, &root, path, "Widget") else {
+        panic!("a class in the buffer lists its members");
+    };
+    let fact = |name: &str| {
+        let member = listed
+            .members
+            .iter()
+            .find(|member| index.member_name(member) == name)
+            .unwrap_or_else(|| panic!("{name} must be a member"));
+        index
+            .member_fact(member)
+            .unwrap_or_else(|| panic!("{name} names an arena entry"))
+    };
+
+    let log = fact("log");
+    assert!(
+        log.variadic_parameters,
+        "the view builder reads the same list token the summary builder does"
+    );
+    assert_eq!(
+        index.parameter_facts_of(path, log).len(),
+        1,
+        "and the marker is not one of the parameters"
+    );
+
+    let forwards = fact("forwards");
+    assert!(
+        !forwards.variadic_parameters,
+        "a pack is the parameter's marker, not the list's"
+    );
+    assert!(index.parameter_facts_of(path, forwards)[0].pack);
+
+    assert!(
+        !fact("fixed").variadic_parameters,
+        "an ordinary list is not variadic"
+    );
+}
+
 /// **A cooked fact's `ParamsId` names its reading's own parameter table**, not the summary's.
 ///
 /// The two readings of this file declare one `f` at the same place with different parameters — the rendering is what

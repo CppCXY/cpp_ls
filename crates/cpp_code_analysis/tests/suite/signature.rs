@@ -190,6 +190,56 @@ void g() {
         "a string literal selects the `const char*` overload: {label:?}"
     );
 }
+
+/// **A variadic overload is labelled with its `...` and ranked as one.**
+///
+/// The label is built from the list's parameter nodes, and the list-level `...` is a **token of the list** rather than
+/// one of them — so before the bit was stored this signature printed `print(int value)` for a declaration that accepts
+/// any number of arguments, and the ranking (which read the marker off the label's suffix) treated it as fixed-arity:
+/// `print(1, 2)` had no viable candidate and the popup kept the wrong overload first. The two assertions are the two
+/// halves of that: the label says `...`, and the overload with it is the one the call's two arguments select.
+#[test]
+fn a_variadic_overload_is_labelled_and_ranked_as_one() {
+    let source = "\
+void print(int value);
+void print(int value, ...);
+void g() {
+    print(1, |2);
+}
+";
+    let (_, signature) = signature_where_marked(source);
+    let label = signature
+        .map(|signature| signature.label)
+        .unwrap_or_default();
+    assert!(
+        label.contains("..."),
+        "the list's own `...` is part of the display label: {label:?}"
+    );
+    assert!(
+        label.starts_with("print(int value, ...)"),
+        "and the variadic overload is the one two arguments select: {label:?}"
+    );
+}
+
+/// **A list that is variadic with no parameter at all still has a label** — `void ping(...)`.
+///
+/// This is the shape the stored bit exists for rather than a parameter fact: there is no `CppParam` to render and no
+/// `ParamsId` entry to name, so a label built only from parameters printed `ping()` and a ranking built only from
+/// parameters saw a zero-argument callee. The call below passes one argument and is legal.
+#[test]
+fn a_variadic_list_with_no_parameters_is_labelled() {
+    let source = "\
+void ping(...);
+void g() {
+    ping(|1);
+}
+";
+    let (_, signature) = signature_where_marked(source);
+    let label = signature
+        .map(|signature| signature.label)
+        .unwrap_or_default();
+    assert_eq!(label, "ping(...)", "the whole label");
+}
 /// **A template candidate is ranked as the function the call instantiates.**
 ///
 /// The distinguishing fixture: two templates whose declared spellings (`T*` and `T`) say nothing

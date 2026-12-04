@@ -58,7 +58,11 @@ const MAGIC: [u8; 4] = *b"UNIT";
 /// 7: each file's record now carries its **parameter table** through the summary-shaped body — the field the
 /// cooked-reading codec gained in its version 8. A record written before it has facts whose `ParamsId`s name a table
 /// it never wrote, so it is refused rather than resolved through an unrelated arena.
-pub const UNIT_CODEC_VERSION: u32 = 7;
+///
+/// 8: the summary-shaped body's declaration records gained the parameter list's own `...` byte — the field
+/// [`crate::summary_codec::CODEC_VERSION`] 45 added. A record written before it has a fact record the summary decoder
+/// would read from the wrong offsets, so it is refused rather than misread.
+pub const UNIT_CODEC_VERSION: u32 = 8;
 
 #[derive(Debug)]
 pub enum DecodeError {

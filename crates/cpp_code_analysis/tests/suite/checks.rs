@@ -1469,6 +1469,8 @@ template <class... Args>
 void forward_plain(Args... args);
 
 void classic(const char* format, ...);
+
+void only_ellipsis(...);
 ";
     let calls = "\
 #include \"other.h\"
@@ -1477,6 +1479,7 @@ void use() {
     forward_all(1, 2, 3);
     forward_plain(1, 2, 3);
     classic(\"%d %d %d\", 1, 2, 3);
+    only_ellipsis(1, 2, 3);
 }
 ";
     let codes = codes_with_two_files(calls, declarations);

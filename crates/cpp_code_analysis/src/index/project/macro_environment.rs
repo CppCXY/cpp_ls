@@ -682,6 +682,10 @@ fn fact_from_a_binding(binding: Binding, scope: Option<String>, local: bool) -> 
         type_of: DeclaredType::None,
         returns: DeclaredType::None,
         parameters: crate::index::params::ParamsId::NONE,
+        // **No list to be variadic**, for the same reason: a binding is a place in a scope chain, and whether the
+        // declaration's list wrote `...` is in the summary that read the declaration. The match key below does not
+        // read it, and a shaped fact is never answered with — [`ProjectDefinition`] answers with the arena entry.
+        variadic_parameters: false,
         split_by_a_directive: false,
         // Same reason as `constraints` above: a clause is the declaration's text, and this shape is a match key.
         // Nor a pattern: the class it names is already the one the caller asked about. See [`DeclFact::pattern`].
@@ -911,6 +915,10 @@ pub(crate) fn rank_of(qualified: &str, name: &str, wanted: &str) -> Option<usize
 /// declaration. A fact that did not record it says `None` on both sides, which is the honest answer: "nothing here
 /// tells them apart" is what `None == None` means, and it is why [`the_same_declaration_in_one_file`] still demands
 /// the **presence** of evidence rather than its equality.
+///
+/// `variadic_parameters` is the list's own `...` — see [`DeclFact::variadic_parameters`]. It is compared as well as
+/// `parameter_list` because the two answer different questions: `void f(int, ...)` and `void f(int)` both record a
+/// list, and only the bit says which one a call may pass extra arguments to.
 pub(crate) fn the_same_declaration(one: &DeclFact, other: &DeclFact) -> bool {
     one.name == other.name
         && one.scope == other.scope
@@ -921,6 +929,7 @@ pub(crate) fn the_same_declaration(one: &DeclFact, other: &DeclFact) -> bool {
         && one.bases() == other.bases()
         && one.parameters() == other.parameters()
         && one.parameter_list() == other.parameter_list()
+        && one.variadic_parameters == other.variadic_parameters
 }
 
 /// Are these two candidates **one declaration recorded twice**, as far as this index can tell?

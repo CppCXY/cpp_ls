@@ -74,17 +74,41 @@ constexpr int constant() { return 2; }
 constinit int at_start = 3;
 static void once() {}
 inline void often() {}
-void log(const char* format, ...);
 ";
     assert!(modifiers_of(source, "immediate", None).contains(DeclModifiers::CONSTEVAL));
     assert!(modifiers_of(source, "constant", None).contains(DeclModifiers::CONSTEXPR));
     assert!(modifiers_of(source, "at_start", None).contains(DeclModifiers::CONSTINIT));
     assert!(modifiers_of(source, "once", None).contains(DeclModifiers::STATIC));
     assert!(modifiers_of(source, "often", None).contains(DeclModifiers::INLINE));
+}
+
+/// **A variadic parameter list is a fact bit, not a modifier.**
+///
+/// The token walk that fills [`DeclModifiers`] once treated the list's `...` as a written modifier. It is not one:
+/// `...` is a token of the **parameter list**, and a list may be variadic with no parameter at all (`void f(...)`),
+/// which is why the answer is [`DeclFact::variadic_parameters`] — read from the declaration's `CppParamList` — and
+/// the retired modifier bit is not set. See `sema::declarations::a_variadic_list_is_a_bit_on_the_fact` for the four
+/// shapes and `index::params` for why a pack is a parameter's flag instead.
+#[test]
+fn a_variadic_list_is_a_fact_bit() {
+    let source = "\
+void log(const char* format, ...);
+void fixed(int value);
+";
+    let facts = facts_of(source);
+    let log = facts
+        .iter()
+        .find(|fact| fact.name == "log")
+        .expect("the function");
     assert!(
-        modifiers_of(source, "log", None).contains(DeclModifiers::VARIADIC),
-        "a parameter list that ends in `...` is variadic"
+        log.variadic_parameters,
+        "the declaration's list writes `...`"
     );
+    let fixed = facts
+        .iter()
+        .find(|fact| fact.name == "fixed")
+        .expect("the other function");
+    assert!(!fixed.variadic_parameters, "and an ordinary list does not");
 }
 
 /// **`= delete` is a modifier of the declaration, and it is written after the declarator.**

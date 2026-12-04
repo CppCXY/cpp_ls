@@ -517,6 +517,7 @@ pub fn name_completions_at(
             // parameters of its own and no bases, and a `#define` is never local.
             declaration.type_of = DeclaredType::None;
             declaration.returns = DeclaredType::None;
+            declaration.variadic_parameters = false;
             declaration.detail_mut().bases.clear();
             declaration.detail_mut().parameters.clear();
             declaration.local = false;

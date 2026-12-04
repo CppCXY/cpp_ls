@@ -307,7 +307,17 @@ const MAGIC: &[u8; 8] = b"CPPLSSUM";
 /// Parameter facts travel exactly where they always travelled — in the summary's `ParamsStore`, written by
 /// [`put_params_store`] — and a decoded detail has no build-time copy (it never did). A **cooked reading** is a
 /// different record with its own table, which is new, so [`COOKED_VERSION`] moved to 8.
-pub const CODEC_VERSION: u32 = 44;
+///
+/// # Version 45
+///
+/// **A declaration fact carries the parameter list's own `...`** — see [`DeclFact::variadic_parameters`]. It is the
+/// list's token rather than a parameter's flag (`void f(int, ...)` has one parameter and the marker beside it, and
+/// `void f(...)` has none), so the parameter table cannot answer it and a view/synthetic fact has no table at all. The
+/// byte is appended after the definition/enumerator flags. An entry written before this would decode the byte from
+/// whatever follows, so the record is refused rather than misread — the ordinary case for a new field, which is what
+/// moving the number is for. A cooked reading and a unit's filed facts carry the same declaration record, so their
+/// numbers move with it ([`COOKED_VERSION`] 9, [`crate::cache::unit_codec::UNIT_CODEC_VERSION`] 8).
+pub const CODEC_VERSION: u32 = 45;
 
 /// Write a summary as bytes.
 ///
@@ -1487,6 +1497,10 @@ mod tests {
                     // A class returns nothing either, so `None` — and the second fact below covers the other value.
                     returns: DeclaredType::None,
                     parameters: crate::index::params::ParamsId::NONE,
+                    // **The list-level `...` at `true`**, so the byte is covered at both ends — the two facts below
+                    // say `false`. Like `enumerator`, what this fixture's fact *is* is not a claim: it exists to
+                    // exercise the format.
+                    variadic_parameters: true,
                     // A member of a class, with the level its class body gave it — the one field a completion
                     // filters on, so the round trip has to carry a *some* as well as the `None`s below.
                     access: Some(Access::Protected),
@@ -1548,6 +1562,8 @@ mod tests {
                     // The table's second node, so a fact's handle is part of what the round trip carries.
                     returns: DeclaredType::Stored(TypeId::from_raw(1)),
                     parameters: crate::index::params::ParamsId::NONE,
+                    // The `false` side of the list-level `...`, which the class above covers the other way round.
+                    variadic_parameters: false,
                     // No access level — a free function is not a member — and not exported: the `false` side of
                     // both fields, which the class above covers the other way round.
                     access: None,
@@ -1577,6 +1593,9 @@ mod tests {
                     type_of: DeclaredType::None,
                     returns: DeclaredType::None,
                     parameters: crate::index::params::ParamsId::NONE,
+                    // The third fact has no list at all, so the flag is `false` — the value a decoded fact from an
+                    // older record would have had, which is why the version is what refuses one.
+                    variadic_parameters: false,
                     access: None,
                     exported: false,
                     // A round trip that always wrote one value would not notice a decoder that dropped the byte.
@@ -1920,6 +1939,9 @@ fn put_declaration(out: &mut Vec<u8>, fact: &DeclFact) {
     // **And whether this declaration is an enumerator** — the flag whose absence made an anonymous enum's members
     // indistinguishable from variables; see [`DeclFact::enumerator`]. Last for the same reason.
     put_u8(out, u8::from(fact.enumerator));
+    // **And whether the parameter list writes `...`** — the list's own token rather than a parameter's pack bit; see
+    // [`DeclFact::variadic_parameters`]. Last for the same reason as the two above.
+    put_u8(out, u8::from(fact.variadic_parameters));
 }
 
 /// Write one macro fact — see [`put_declaration`] for why this is shared.
@@ -1997,6 +2019,9 @@ fn get_declaration(reader: &mut Reader<'_>) -> Result<DeclFact, DecodeError> {
     };
     let definition = reader.u8()? != 0;
     let enumerator = reader.u8()? != 0;
+    // **The parameter list's own `...`** — see [`DeclFact::variadic_parameters`]. Read after the two flags it was
+    // written after; an entry from before this version is refused by the header rather than read here.
+    let variadic_parameters = reader.u8()? != 0;
 
     Ok(DeclFact {
         enumerator,
@@ -2009,6 +2034,7 @@ fn get_declaration(reader: &mut Reader<'_>) -> Result<DeclFact, DecodeError> {
         type_of,
         returns,
         parameters: parameters_id,
+        variadic_parameters,
         split_by_a_directive,
         range,
         name_range,
@@ -2103,7 +2129,11 @@ const COOKED_MAGIC: &[u8; 8] = b"CPPLSCKR";
 /// parameter representation (the build-time copy on `DeclDetail` was deleted). A record written before this has facts
 /// whose parameter handles name a table it never wrote, so it is refused rather than resolved through an unrelated
 /// arena — the same rule version 6 introduced for types.
-const COOKED_VERSION: u32 = 8;
+///
+/// 9: the reading's declaration records gained the parameter list's own `...` byte ([`DeclFact::variadic_parameters`],
+/// [`CODEC_VERSION`] 45). A record written before this has no such byte, so it is refused rather than decoded from the
+/// bytes that follow it.
+const COOKED_VERSION: u32 = 9;
 
 /// **The record has its rendering with it** — see [`COOKED_VERSION`].
 const COOKED_HAS_A_RENDERING: u8 = 1;
@@ -2403,6 +2433,9 @@ fn a_cooked_reading_round_trips() {
                 type_of: DeclaredType::None,
                 returns: DeclaredType::None,
                 parameters: crate::index::params::ParamsId::NONE,
+                // The class is not variadic; the function below is, which is how both values of the byte are
+                // covered by the record that carries them.
+                variadic_parameters: false,
                 range: SourceRange::new(10, 20),
                 name_range: SourceRange::new(16, 6),
                 local: false,
@@ -2439,6 +2472,9 @@ fn a_cooked_reading_round_trips() {
                 type_of: DeclaredType::Stored(TypeId::from_raw(0)),
                 returns: DeclaredType::Stored(TypeId::from_raw(1)),
                 parameters: crate::index::params::ParamsId::from_raw(0),
+                // **The parameter list's own `...`, at `true`** — a function whose list has a parameter and the
+                // marker beside it, which is the shape the byte exists for.
+                variadic_parameters: true,
                 range: SourceRange::new(40, 30),
                 name_range: SourceRange::new(44, 1),
                 local: true,
@@ -2507,6 +2543,10 @@ fn a_cooked_reading_round_trips() {
     assert_eq!(back.declarations[1].frees, 3);
     assert!(back.declarations[1].local);
     assert!(back.declarations[1].split_by_a_directive);
+    // **The list-level `...` survives the record**, at both values — the class above says `false`, the function
+    // here says `true`, and a decoder that dropped the byte would answer `false` for both.
+    assert!(!back.declarations[0].variadic_parameters);
+    assert!(back.declarations[1].variadic_parameters);
     assert_eq!(back.macros.len(), 1);
     assert_eq!(back.macros[0].name, "_STD_BEGIN");
     assert_eq!(back.macros[0].body_range, Some(SourceRange::new(20, 14)));

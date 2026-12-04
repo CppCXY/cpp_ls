@@ -110,6 +110,7 @@ struct DeclFact {
     type_of: DeclaredType,
     returns: DeclaredType,
     parameters: ParamsId,
+    variadic_parameters: bool,
     template_parameters: Box<[SmolStr]>,
     parameter_defaults: Box<[SmolStr]>,
     requires_clause: Option<SyntaxId>,
@@ -268,6 +269,15 @@ struct ParameterFact {
     type_of: DeclaredType,
 }
 ```
+
+**The list-level `...` is not a parameter fact.** `void f(int, ...)` writes one `CppParam` and a `...` beside it,
+`void f(...)` writes no parameter at all, and `T... rest` writes the marker *inside* the parameter — so the C-style
+marker is the list's token (`CppParamList::is_variadic`) and the pack is `ParameterFact::pack`. The list-level answer
+is stored on the declaration as `DeclFact::variadic_parameters`, read from the same `CppParamList` at construction,
+rather than as a bit in `ParamsStore`: a fact does not always have a store that travels with it (a view fact's list is
+in the index's synthetic arena, and `facts_with_their_types` clears the handle), and it must not depend on a handle to
+represent `(...)`, whose parameter list is empty. A consumer that needs "accepts a variable number of arguments" ORs the
+two facts; neither is derived from a spelling.
 
 A parameter's type is the same [`DeclaredType`](#3-declfact) a fact's own types use: a summary's or a cooked
 reading's parameter holds `Stored` (lowered from its own `CppParam` node at construction), and a parameter a query

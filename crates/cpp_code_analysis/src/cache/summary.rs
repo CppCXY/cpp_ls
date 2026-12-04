@@ -94,8 +94,11 @@ impl DeclModifiers {
     pub const MAYBE_UNUSED: Self = Self(1 << 9);
     /// `[[nodiscard]]`.
     pub const NODISCARD: Self = Self(1 << 10);
-    /// A function with a variadic parameter list — `void log(const char*, ...)` or a parameter pack.
-    pub const VARIADIC: Self = Self(1 << 11);
+    // **Bit 11 was `VARIADIC`, and it is retired rather than reused.** It marked a declaration with a variadic
+    // parameter list, which is a property of the **list** and not of the declaration's written modifiers: a list may
+    // be variadic with no parameter writing a pack marker (`void f(...)`), and a pack parameter writes the marker
+    // inside the parameter rather than after the list. The answer lives on `DeclFact::variadic_parameters` now, and
+    // the bit stays unused so a persisted `u32` cannot change meaning under an old name.
     pub const DELETED: Self = Self(1 << 12);
     pub const DEFAULTED: Self = Self(1 << 13);
     /// **A member function declared `const`** — `T sum() const`. Written after the parameter list, which is why it was
@@ -331,6 +334,31 @@ pub struct DeclFact {
     /// `NONE` when there is no list. A synthesized fact has no store, and its list is carried by the index's
     /// synthetic arena instead (see [`crate::ProjectIndex::parameter_facts_of`]).
     pub parameters: ParamsId,
+    /// **Does the declaration's list write the C-style `...`** — `void f(int, ...)` and `void f(...)` alike?
+    ///
+    /// # Why it is on the fact rather than in the parameter arena
+    ///
+    /// The ellipsis is a **token of the parameter list**, not a parameter: `void f(int, ...)` has one `CppParam` and a
+    /// `...` beside it, and `void f(...)` has no parameter at all. It is therefore not a
+    /// [`crate::index::params::ParameterFact`], and the list's [`ParamsId`] cannot answer for it alone: a fact does
+    /// not always have an arena that travels with it. A view-made fact carries its list in the index's synthetic
+    /// arena, and a copy a query builds ([`crate::sema::declarations::facts_with_their_types`]) deliberately clears
+    /// its `ParamsId` because the store that issued it is dropped. A bit on the fact is the one representation every
+    /// one of those paths keeps, and it is independent of the handle — `(...)` is a variadic list with **no**
+    /// parameter, so `variadic_parameters: true` beside [`ParamsId::NONE`] is the honest shape.
+    ///
+    /// # It is not the parameter pack
+    ///
+    /// [`crate::index::params::ParameterFact::pack`] is a property of **one parameter**: `T... rest` and
+    /// `Args&&... args` write the marker inside the parameter, and their list is not variadic
+    /// ([`cpp_parser::CppParamList::is_variadic`] asks the list's own direct token). Both syntaxes make a callee
+    /// accept a variable number of arguments, so a ranking ORs the two
+    /// ([`crate::sema::overload::DeclaredParameters::variadic`]); the facts keep them apart because one is a list's
+    /// marker and the other is a parameter's.
+    ///
+    /// Set once, from the declaration's own `CppParamList`, by both fact builders — the summary's
+    /// (`crate::sema::declarations`) and the view synthesizer's (`crate::index::project`).
+    pub variadic_parameters: bool,
     /// **Does the file's own text state this declaration's type across a directive?**
     ///
     /// `bits/stl_bvector.h` writes `emplace_back`'s return type as `#if __cplusplus > 201402L … reference … #else

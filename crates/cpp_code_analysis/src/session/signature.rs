@@ -155,8 +155,9 @@ where
     // **The parameter types the ranking should see**, aligned with `signatures`. For a plain function they are read
     // from the declaration's own parameter nodes; for a template they are **substituted** once the call's argument
     // types are known, which is what makes `f(T)` and `f(int)` the same candidate for `f(1)`. The label beside each
-    // signature stays text, because the popup prints it.
-    let mut rankable: Vec<(Vec<crate::index::types::ComputedType>, Vec<String>)> = Vec::new();
+    // signature stays text, because the popup prints it — and the third element is the list's `...`, which is a fact
+    // read from the `CppParamList` rather than something the ranking re-derives from that label.
+    let mut rankable: Vec<(Vec<crate::index::types::ComputedType>, Vec<String>, bool)> = Vec::new();
 
     for candidate in candidates {
         // The file being edited is already parsed; every other file is parsed once and kept for the rest of this
@@ -201,7 +202,7 @@ where
             let from_the_index = constructors_in_the_index(index, &view.path, spelling, active);
             if !from_the_index.is_empty() {
                 signatures.extend(from_the_index);
-                rankable.push((Vec::new(), Vec::new()));
+                rankable.push((Vec::new(), Vec::new(), false));
                 continue;
             }
         }
@@ -243,7 +244,20 @@ where
                 plain.push(written.map_or_else(
                     || crate::index::types::ComputedType::named(text, Vec::new()),
                     |written| crate::index::types::ComputedType::from(&written),
-                ));            }
+                ));
+            }
+            // **The list's own `...` is a token of the list, not a parameter node**, so the loop above cannot see
+            // it: `void f(int, ...)` has one `CppParam` and the marker beside it, and `void f(...)` has none. It is
+            // appended to the label here — the one place a display spelling is written — and travels to the ranking
+            // as a flag rather than as a suffix of this label.
+            let variadic = cpp_parser::CppParamList::cast(list.clone())
+                .is_some_and(|list| list.is_variadic());
+            if variadic {
+                if !parameters.is_empty() {
+                    label.push_str(", ");
+                }
+                label.push_str("...");
+            }
             label.push(')');
 
             // The declaration's own parameter types, and the template header it owns — the last read
@@ -261,7 +275,7 @@ where
                 declared_at: source.name_offset,
                 documentation: None,
             });
-            rankable.push((plain, templates));
+            rankable.push((plain, templates, variadic));
         }
     }
 
@@ -314,7 +328,7 @@ where
             .iter()
             .enumerate()
             .map(|(at, signature)| {
-                let (plain, templates) = rankable.get(at).cloned().unwrap_or_default();
+                let (plain, templates, variadic) = rankable.get(at).cloned().unwrap_or_default();
                 let plain_for_ordering = plain.clone();
                 let parameters = match sema::deduction::deduce(&templates, &plain, &types) {
                     Some(deduced) => plain
@@ -325,11 +339,8 @@ where
                         .collect(),
                     None => plain,
                 };
-                let candidate = sema::overload::Candidate::new(
-                    parameters,
-                    signature.label.trim_end().ends_with("...)"),
-                    signature.label.clone(),
-                );
+                let candidate =
+                    sema::overload::Candidate::new(parameters, variadic, signature.label.clone());
                 candidate.with_declaration(plain_for_ordering, templates.clone())
             })
             .collect();
@@ -768,6 +779,11 @@ fn constructors_in_the_index(
         }
         if parameters.is_empty() {
             continue;
+        }
+        // **The list's own `...`** — from the fact, not from the label being built: `Widget(int, ...)` has one
+        // parameter fact and the marker is a token of the list. See [`crate::DeclFact::variadic_parameters`].
+        if fact.variadic_parameters {
+            label.push_str(", ...");
         }
         label.push(')');
         constructors.push(CallSignature {
