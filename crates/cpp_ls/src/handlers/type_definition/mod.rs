@@ -130,8 +130,12 @@ pub fn type_definitions_of<F: FileProvider + Clone>(
         else {
             continue;
         };
-        let spelling = found.type_of.to_string();
-        if let Some(locations) = declarations_of_a_type(session, view, &spelling) {
+        if let Some(locations) = found
+            .type_value
+            .as_ref()
+            .and_then(|type_of| declarations_of_a_type_value(session, view, type_of))
+            .or_else(|| declarations_of_a_type(session, view, &found.type_of))
+        {
             return locations;
         }
     }
@@ -155,8 +159,12 @@ pub fn type_definitions_of<F: FileProvider + Clone>(
             let Known::Yes(found) = session.type_at(&rendering, at) else {
                 continue;
             };
-            let spelling = found.type_of.to_string();
-            if let Some(locations) = declarations_of_a_type(session, view, &spelling) {
+            if let Some(locations) = found
+                .type_value
+                .as_ref()
+                .and_then(|type_of| declarations_of_a_type_value(session, view, type_of))
+                .or_else(|| declarations_of_a_type(session, view, &found.type_of))
+            {
                 return locations;
             }
         }
@@ -189,16 +197,32 @@ pub fn type_definitions_of<F: FileProvider + Clone>(
 /// `const Widget&`, `ns::Widget`, `Widget<T>`. The lookup is by the **last segment without its template arguments**,
 /// which is the name a declaration is filed under; the filter to `DeclKind::Type` is what keeps a function of the same
 /// name from answering.
+fn declarations_of_a_type_value<F: FileProvider + Clone>(
+    session: &Session<F>,
+    view: &FileView,
+    type_of: &cpp_code_analysis::index::types::ComputedType,
+) -> Option<Vec<Location>> {
+    declarations_of_a_type_name(session, view, type_of.class_name()?)
+}
+
 fn declarations_of_a_type<F: FileProvider + Clone>(
     session: &Session<F>,
     view: &FileView,
     spelling: &str,
 ) -> Option<Vec<Location>> {
     let name = the_name_of_a_type(spelling)?;
+    declarations_of_a_type_name(session, view, &name)
+}
+
+fn declarations_of_a_type_name<F: FileProvider + Clone>(
+    session: &Session<F>,
+    view: &FileView,
+    name: &str,
+) -> Option<Vec<Location>> {
     // **One query, the same one every other name lookup makes**: the index answers with the declarations visible from
     // this file, "own file wins" included.
     let mut found = Vec::new();
-    let Known::Yes(defined) = session.index().definitions(&name, &view.path) else {
+    let Known::Yes(defined) = session.index().definitions(name, &view.path) else {
         return None;
     };
     for definition in &defined.found {

@@ -1023,7 +1023,13 @@ fn an_occurrence_of_another_class<F: FileProvider + Clone>(
         let at =
             file::coordinates::ReadingOffset::new(usize::from(access.object.text_range().start()));
         return match session.type_at(view, at) {
-            Known::Yes(found) => sema::types::parse_type_spelling(&found.type_of)
+            Known::Yes(found) => found
+                .type_value
+                .as_ref()
+                .map_or_else(
+                    || sema::types::parse_type_spelling(&found.type_of),
+                    Clone::clone,
+                )
                 .class_name()
                 .is_some_and(|class| !the_same_class(class, owner)),
             _ => false,
