@@ -1145,6 +1145,7 @@ fn member_markdown(
             access.member, access.member
         );
     };
+    let found_type = found.type_value.clone();
     let written = found.type_of;
     // **An arrow reaches the pointee's members**, and the completion already says so (`the_class_after_the_operator`):
     // `ptr->c_str` on a `std::shared_ptr<std::string>` is `std::string`'s `c_str`, and asking `members_of` about the
@@ -1168,8 +1169,15 @@ fn member_markdown(
     // `std::string` (measured). The written type is the one whose arguments are known, and `members_of` substitutes
     // them; the arrow's class is the fallback for a member the handle does not have (`ptr->twin` on a
     // `shared_ptr<Node>`), which is why it is still asked.
-    for class in std::iter::once(&written).chain(reached.iter()) {
-        if let Known::Yes(candidates) = session.members_of(view, class) {
+    let own = found_type
+        .as_ref()
+        .map(|class| session.members_of_type(view, class));
+    for candidates in own
+        .into_iter()
+        .chain(std::iter::once_with(|| session.members_of(view, &written)))
+        .chain(reached.iter().map(|class| session.members_of(view, class)))
+    {
+        if let Known::Yes(candidates) = candidates {
             if candidates
                 .members
                 .iter()
