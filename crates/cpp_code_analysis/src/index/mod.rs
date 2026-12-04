@@ -45,7 +45,6 @@ use crate::RenderedUnit;
 use crate::directive;
 use crate::guards;
 use crate::index::params::ParamsStore;
-use crate::index::types::{TypeId, TypeTable};
 use crate::preprocess;
 use crate::sema;
 use crate::summary;
@@ -690,7 +689,6 @@ impl<'a, F: FileProvider> FileIndexer<'a, F> {
 
         file_what_was_found(
             summary.declarations,
-            &summary.types,
             &tree,
             stream,
             &mut files,
@@ -835,10 +833,6 @@ impl<'a, F: FileProvider> FileIndexer<'a, F> {
         let mut declarations = built.facts;
         let mut guards = built.guards;
         let parameters = built.parameters;
-        let parameter_types = built.types;
-        let parameter_type_ids: Vec<_> =
-            (0..parameter_types.len()).map(TypeId::from_index).collect();
-
         let mut interner = PathInterner::new(cfg!(windows));
         // **This file's compilation, not the project's** — see `CompilerConfig::for_file`.
         let per_file = self.config.for_file(path);
@@ -969,7 +963,6 @@ impl<'a, F: FileProvider> FileIndexer<'a, F> {
             path: path.to_path_buf(),
             key,
             declarations,
-            types: parameter_types.export(parameter_type_ids),
             parameters,
             macros,
             includes,
@@ -1105,7 +1098,6 @@ impl<'a, F: FileProvider> FileIndexer<'a, F> {
             // like a real one would invite exactly that. The walk does not read it.
             key: SummaryKey::new(0, 0),
             declarations: Vec::new(),
-            types: TypeTable::default(),
             parameters: ParamsStore::default(),
             macros,
             includes,
@@ -1655,7 +1647,6 @@ fn is_one_parenthesised_group(tokens: &[cpp_parser::CppTokenKind]) -> bool {
 /// gone there is one parse of one stream, and every fact from it belongs to the file the fact was written in.
 fn file_what_was_found(
     declarations: Vec<DeclFact>,
-    types: &TypeTable,
     tree: &CppSyntaxTree,
     stream: &RenderedUnit,
     files: &mut [(PathBuf, CookedFile)],
@@ -1688,21 +1679,6 @@ fn file_what_was_found(
         if let Some((_, cooked)) = files.get_mut(file as usize) {
             cooked.declarations.push(fact);
         }
-    }
-
-    // **Each file's own slice of the unit's type table.** A declaration's handle indexes the *unit's* local table,
-    // because every file was read by the one parse; the table travels with the reading so that
-    // `ProjectIndex::insert_cooked` can rewrite the handles once, at the insertion edge (`CookedFile::types`). A
-    // per-file export keeps one header's record from carrying every other file's types, and `TypeTable::export`
-    // pulls in each node's children, so a fact's handle is resolvable from its own file's table alone.
-    for (_, cooked) in files.iter_mut() {
-        let ids: Vec<_> = cooked
-            .declarations
-            .iter()
-            .flat_map(|fact| [fact.type_of.stored_id(), fact.returns.stored_id()])
-            .flatten()
-            .collect();
-        cooked.types = types.export(ids);
     }
 
     // **A stream's parse error is the program's, not a file's — so it is counted, not placed.**

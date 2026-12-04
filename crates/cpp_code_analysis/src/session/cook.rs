@@ -956,32 +956,15 @@ impl<F: FileProvider + Clone> Session<F> {
                 built
             }
         };
-        // **The fact is synthesized for the caller**, so its types cannot stay as handles into this temporary
-        // summary's local table: the table does not travel with it. The table's written spelling is the one thing the
-        // caller can still read, so each is converted **once, here**, into the computation layer — the construction
-        // edge this path is — and the fact keeps the computed value instead. No store is minted and no handle leaks
-        // out of the summary.
-        let mut fact = summary
+        // **The fact is synthesized for the caller.** Its types are immutable `ComputedType` values that travel with
+        // it — there is no local table to leak a handle out of — so the clone is the whole of the conversion.
+        let fact = summary
             .declarations
             .iter()
             .find(|fact| {
                 fact.name == name && fact.scope.as_deref() == scope && !fact.split_by_a_directive
             })?
             .clone();
-        let template_parameters = fact.parameters().to_vec();
-        let computed = |id: Option<crate::index::types::TypeId>| {
-            id.and_then(|id| summary.types.spelling_for(id.raw()))
-                .map(|written| {
-                    let parsed = sema::types::parse_type_spelling(written);
-                    let parsed = sema::types::without_placeholders_written_as_names(parsed);
-                    let parsed = sema::types::with_template_parameters(parsed, &template_parameters);
-                    Arc::new(index::types::ComputedType::from(&parsed))
-                })
-        };
-        fact.type_of = computed(fact.type_of.stored_id())
-            .map_or(crate::DeclaredType::None, crate::DeclaredType::Computed);
-        fact.returns = computed(fact.returns.stored_id())
-            .map_or(crate::DeclaredType::None, crate::DeclaredType::Computed);
         Some(fact)
     }
 

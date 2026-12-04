@@ -517,9 +517,9 @@ impl<F: FileProvider + Clone> Session<F> {
         let types: Vec<Known<crate::index::types::ComputedType>> = arguments
             .iter()
             .map(|argument| match model.type_of(argument) {
-                Known::Yes((a_type, _)) => Known::Yes(crate::index::types::ComputedType::from(
-                    &a_type,
-                )),
+                Known::Yes((a_type, _)) => {
+                    Known::Yes(crate::index::types::ComputedType::from(&a_type))
+                }
                 Known::No => Known::No,
                 Known::Unknown(reason) => Known::Unknown(reason),
             })
@@ -582,7 +582,13 @@ impl<F: FileProvider + Clone> Session<F> {
             .iter()
             .map(|error| source_range(error.range))
             .collect();
-        facts_with_their_types(build_facts(&view.scopes, &preprocessing, &view.root, &errors, true))
+        facts_with_their_types(build_facts(
+            &view.scopes,
+            &preprocessing,
+            &view.root,
+            &errors,
+            true,
+        ))
     }
 
     /// **The declaration's own node**, for a fact that names one — the syntax a rendering needs.
@@ -657,9 +663,9 @@ impl<F: FileProvider + Clone> Session<F> {
         let types: Vec<Known<crate::index::types::ComputedType>> = arguments
             .iter()
             .map(|argument| match model.type_of(argument) {
-                Known::Yes((a_type, _)) => Known::Yes(crate::index::types::ComputedType::from(
-                    &a_type,
-                )),
+                Known::Yes((a_type, _)) => {
+                    Known::Yes(crate::index::types::ComputedType::from(&a_type))
+                }
                 Known::No => Known::No,
                 Known::Unknown(reason) => Known::Unknown(reason),
             })
@@ -844,22 +850,15 @@ impl<F: FileProvider + Clone> Session<F> {
                 .cmp(&right.fact.file)
                 .then(at(left).cmp(&at(right)))
         });
-        // **The written type of a member built from the buffer's own bindings.** Such a fact carries a
-        // `ComputedType` rather than a handle, and a rendered array whose extent is a macro or an enumerator prints as
-        // `int[]` — the dimension is an *expression*, not part of the type. Layout sizes that expression (needs its
-        // width), so it reads the member's writing back out of the view's tree, once per request. A fact from the
-        // index keeps the file's spelling in its store, so this is only for the asking file's own members.
-        let written_types = as_written.as_ref().and_then(|_| {
-            list.members
-                .iter()
-                .any(|member| {
-                    index.member_fact(member).is_some_and(|fact| {
-                        fact.type_of.computed().is_some()
-                            && index.member_path(member) == Some(view.path.as_path())
-                    })
-                })
-                .then(|| sema::declarations::DeclarationShapes::of(&view.root))
-        });
+        // **The written type of a member of the asking file.** A dimension that is a macro or an enumerator is not
+        // part of the structural type a fact carries (`Point points[COUNT]` is `Point[]` structurally), and layout
+        // has to evaluate it — so for the file's own members the declaration's written type is read from the tree it
+        // came from, once per request. A fact from another file falls back to its canonical spelling.
+        let written_types = list
+            .members
+            .iter()
+            .any(|member| index.member_path(member) == Some(view.path.as_path()))
+            .then(|| sema::declarations::DeclarationShapes::of(&view.root));
         for member in own {
             let Some(fact) = index.member_fact(member) else {
                 continue;
@@ -876,17 +875,21 @@ impl<F: FileProvider + Clone> Session<F> {
             // **The spelling the file wrote**, for a member of the asking file — see `written_types`.
             let type_of = match (&written_types, fact.type_of.computed().is_some()) {
                 (Some(shapes), true) if index.member_path(member) == Some(view.path.as_path()) => {
-                    sema::resolve::definition_at(
-                        &view.scopes,
-                        &view.root,
-                        fact.name_range.start_offset,
-                    )
-                    .value()
-                    .filter(|binding| binding.name.text() == fact.name.as_str())
-                    .and_then(|binding| {
-                        sema::declarations::declared_type_of_with(shapes, &binding)
-                    })
-                    .unwrap_or(type_of)
+                    // **By name and scope, not by offset.** A fact read from the index holds *file* offsets, and
+                    // this view's tree is the rendering — the two need not agree once a macro has been expanded.
+                    // The scope tree is keyed by the same qualified names the fact carries.
+                    view.scopes
+                        .scope_with_qualified_name(&member.declared_in)
+                        .and_then(|scope| view.scopes.scope(scope))
+                        .and_then(|data| {
+                            data.bindings.iter().find(|binding| {
+                                binding.name.identifier_text() == Some(fact.name.as_str())
+                            })
+                        })
+                        .and_then(|binding| {
+                            sema::declarations::declared_type_spelling_with(shapes, binding)
+                        })
+                        .unwrap_or(type_of)
                 }
                 _ => type_of,
             };
@@ -1510,11 +1513,10 @@ impl<F: FileProvider + Clone> Session<F> {
             // for this member to point into and no second store to mint a `TypeId` from; the spelling the generator
             // wrote is parsed **once, here**, and the value is stored on the fact. Every later reader materializes it
             // through `ProjectIndex::computed_type_of`.
-            fact.type_of = crate::DeclaredType::Computed(Arc::new(
-                crate::index::types::ComputedType::from(
+            fact.type_of =
+                crate::DeclaredType::Computed(Arc::new(crate::index::types::ComputedType::from(
                     &crate::sema::types::parse_type_spelling(&type_of),
-                ),
-            ));
+                )));
             fact.returns = crate::DeclaredType::None;
             // A generated member is not a member of a **namespace**: it belongs to the class it was generated for.
             fact.scope = Some(class_name.as_str().into());
@@ -1677,7 +1679,13 @@ impl<F: FileProvider + Clone> Session<F> {
             .iter()
             .map(|error| source_range(error.range))
             .collect();
-        let facts = facts_with_their_types(build_facts(&view.scopes, &preprocessing, &view.root, &errors, true));
+        let facts = facts_with_their_types(build_facts(
+            &view.scopes,
+            &preprocessing,
+            &view.root,
+            &errors,
+            true,
+        ));
 
         outline_of(&facts)
     }

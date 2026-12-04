@@ -49,7 +49,7 @@ const MAGIC: [u8; 4] = *b"UNIT";
 /// Bumped when the layout changes; an older record is then unreachable rather than misread.
 ///
 /// 5: each file's facts are encoded through the summary codec's declaration record, which no longer carries a type
-/// spelling — the reading's local type table is written in the summary-shaped body instead.
+/// spelling — the reading's types are values inside the summary-shaped body instead.
 ///
 /// 6: the per-file records a program read writes come from [`crate::ProjectIndex::insert_cooked`]'s rewritten table.
 /// A unit record from the first version of this layout could pair filed handles with a pre-filing table, so it is
@@ -62,7 +62,7 @@ const MAGIC: [u8; 4] = *b"UNIT";
 /// 8: the summary-shaped body's declaration records gained the parameter list's own `...` byte — the field
 /// [`crate::summary_codec::CODEC_VERSION`] 45 added. A record written before it has a fact record the summary decoder
 /// would read from the wrong offsets, so it is refused rather than misread.
-pub const UNIT_CODEC_VERSION: u32 = 8;
+pub const UNIT_CODEC_VERSION: u32 = 9;
 
 #[derive(Debug)]
 pub enum DecodeError {
@@ -465,13 +465,13 @@ pub fn decode_indexed_unit(bytes: &[u8]) -> Result<IndexedUnit, DecodeError> {
             path,
             CookedFile {
                 declarations: summary.declarations,
-                types: summary.types,
                 parameters: summary.parameters,
                 macros: summary.macros,
                 diagnostics,
                 unplaced,
             },
-        ));    }
+        ));
+    }
 
     let unplaced = reader.u32()? as usize;
     let tokens = reader.u32()? as usize;
@@ -504,7 +504,6 @@ fn as_a_summary(path: &Path, cooked: &CookedFile) -> FileSummary {
         path: path.to_path_buf(),
         key: SummaryKey::new(0, 0),
         declarations: cooked.declarations.clone(),
-        types: cooked.types.clone(),
         parameters: cooked.parameters.clone(),
         macros: cooked.macros.clone(),
         includes: Vec::new(),
@@ -529,7 +528,6 @@ mod index_tests {
                 PathBuf::from("/p/a.h"),
                 CookedFile {
                     declarations: Vec::new(),
-                    types: crate::index::types::TypeTable::default(),
                     parameters: crate::index::params::ParamsStore::default(),
                     macros: Vec::new(),
                     diagnostics: vec![CookedDiagnostic {

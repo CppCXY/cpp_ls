@@ -313,10 +313,7 @@ fn callees_in_this_file(
         // corpus, `f(void)` called as `f()` produced **two** findings on one line — *"takes 1 argument(s) and this
         // call passes fewer"* from here, and *"is not declared"* from another reader. The rule is the language's: a
         // parameter list of exactly one unnamed `void` declares nothing.
-        if written == 1
-            && parameters_written.len() == 1
-            && parameters_written[0].is_void()
-        {
+        if written == 1 && parameters_written.len() == 1 && parameters_written[0].is_void() {
             written = 0;
             required = 0;
             parameters_written.clear();
@@ -422,11 +419,7 @@ fn callees_from_the_index(context: &CheckContext<'_>, name: &str) -> Vec<Callee>
         // **The list-level `...` is the fact's own bit**, not a scan of `parameters`. It is a token of the list rather
         // than a parameter, so no `ParameterFact` carries it; `the_callee_in_facts` combines it with each parameter's
         // pack flag.
-        let Some(callee) = the_callee_in_facts(
-            facts,
-            context.index().types(),
-            fact.variadic_parameters,
-        ) else {
+        let Some(callee) = the_callee_in_facts(facts, fact.variadic_parameters) else {
             continue;
         };
         // **The same signature declared twice is one candidate at the most permissive arity** — see
@@ -447,7 +440,6 @@ fn callees_from_the_index(context: &CheckContext<'_>, name: &str) -> Vec<Callee>
 /// [`DeclaredType`]: crate::cache::summary::DeclaredType
 fn the_callee_in_facts(
     facts: &[crate::index::params::ParameterFact],
-    types: &crate::index::types::TypeStore,
     mut variadic: bool,
 ) -> Option<Callee> {
     let mut written = 0usize;
@@ -458,7 +450,7 @@ fn the_callee_in_facts(
             variadic = true;
             continue;
         }
-        let type_of = parameter.type_of.as_computed(types)?;
+        let type_of = parameter.type_of.as_computed()?;
         written += 1;
         if parameter.default_value.is_none() {
             required += 1;
@@ -565,11 +557,7 @@ fn judge_a_member_call(
                 continue;
             }
             let facts = context.index().parameter_facts_of(file, fact);
-            if let Some(callee) = the_callee_in_facts(
-                facts,
-                context.index().types(),
-                fact.variadic_parameters,
-            ) {
+            if let Some(callee) = the_callee_in_facts(facts, fact.variadic_parameters) {
                 members.push(callee);
             }
         }
@@ -591,7 +579,7 @@ fn judge_a_member_call(
                 let facts = context.index().parameter_facts_of(file, fact);
                 // **The list's `...` from the fact; a pack from the parameters.** See
                 // [`crate::DeclFact::variadic_parameters`].
-                the_callee_in_facts(facts, context.index().types(), fact.variadic_parameters)
+                the_callee_in_facts(facts, fact.variadic_parameters)
             })
             .collect();
     }

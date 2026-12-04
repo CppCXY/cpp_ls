@@ -48,11 +48,6 @@ pub struct MemoryReport {
     pub declarations: usize,
     pub declarations_with_detail: usize,
     pub declaration_detail_bytes: usize,
-    /// **The interned type store** — distinct types, names and argument lists, plus the store's estimated bytes.
-    pub types: usize,
-    pub type_names: usize,
-    pub type_argument_lists: usize,
-    pub type_store_bytes: usize,
     /// The cooked reading: how many files have one, and their estimated bytes.
     pub cooked_files: usize,
     pub cooked_bytes: usize,
@@ -230,14 +225,6 @@ impl std::fmt::Display for MemoryReport {
             self.walks_by_content_entries,
             mb(self.walks_by_content_bytes),
             mb(self.shared_timeline_bytes),
-        )?;
-        write!(
-            formatter,
-            " | types {} ({} name(s), {} argument list(s), {})",
-            thousands(self.types),
-            thousands(self.type_names),
-            thousands(self.type_argument_lists),
-            mb(self.type_store_bytes),
         )?;
         write!(
             formatter,

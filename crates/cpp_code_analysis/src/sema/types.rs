@@ -79,7 +79,6 @@ use cpp_parser::CppInitDeclarator;
 use cpp_parser::CppNameExpr;
 use cpp_parser::CppParam;
 use cpp_parser::CppParamList;
-use cpp_parser::CppPointerType;
 use cpp_parser::CppTemplateParam;
 use cpp_parser::CppTypeId;
 use cpp_parser::SourceRange;
@@ -91,29 +90,6 @@ use std::sync::Arc;
 
 use cpp_parser::CppAstNode;
 use cpp_parser::{CppSyntaxKind, CppSyntaxNode};
-
-/// **The first two non-whitespace characters of a node's text**, or `None` when there are fewer.
-///
-/// `node.text().to_string().trim_start().starts_with("(*")` copied the whole declarator — a type with template
-/// arguments can be hundreds of bytes — to compare two characters, once per function declaration of every file. The
-/// question is answered from the tree's own chunks here, with no string at all.
-fn first_two_written(node: &CppSyntaxNode) -> Option<(char, char)> {
-    let text = node.text();
-    let mut offset = 0u32;
-    let mut first = None;
-    while offset < u32::from(text.len()) {
-        let ch = text.char_at(offset.into())?;
-        offset += ch.len_utf8() as u32;
-        if ch.is_whitespace() {
-            continue;
-        }
-        match first {
-            None => first = Some(ch),
-            Some(f) => return Some((f, ch)),
-        }
-    }
-    None
-}
 
 /// **The node's text, trimmed, in one allocation.** `text().to_string().trim().to_string()` copied the node twice for
 /// every declaration that reads a written spelling, and the second copy is only needed when there is something to trim.
@@ -1279,9 +1255,9 @@ impl TypeBindings {
 /// **`auto` and `decltype(auto)` are placeholders, not names.**
 ///
 /// [`parse_type_spelling`] has no context for them: `auto` is not one of the language's builtin words it knows, so a
-/// spelling `auto&` becomes a reference to a class *named* `auto`. The storage layer has kinds for the placeholders
-/// ([`crate::index::types::TypeKind::Auto`]), and `auto` is never a class a file can declare, so the name is rewritten
-/// here before a fact's type is interned. This is the same normalization [`crate::index::types::TypeStore::intern_type`]
+/// spelling `auto&` becomes a reference to a class *named* `auto`. The computation layer has a primary for each
+/// placeholder (`ComputedType::Primary(PrimaryType::Auto)`), and `auto` is never a class a file can declare, so the
+/// name is rewritten here before a fact's type is lowered. This is the same normalization `ComputedType::from(&Type)`
 /// applies to a parser-built `Type::Builtin { spelling: "auto" }`.
 pub fn without_placeholders_written_as_names(written: Type) -> Type {
     match written {
@@ -2179,40 +2155,7 @@ pub fn type_of_declaration_named(
     // written *around* the name and is therefore part of the type — see [`wrap`].
     let inner = declarator_holding_the_name(declarator, name);
 
-    // **A pointer-to-function declarator keeps its parameter list one level up.** `int (*fp)(int)` is
-    // `InitDeclarator > [Declarator "(*fp)", ParameterList "(int)"]` — the list belongs to the *pointer*, and the
-    // walk above is handed the declarator alone, so the type came back as `int*` and a call through `fp` had no
-    // return type to read. Measured: `auto through_pointer = fp(3);` answered unknown while the declaration is
-    // plainly a function pointer.
-    let the_base = base.clone();
-    let wrapped = wrap(base, declarator, &inner, name, declares_an_object);
-    let pointer_to_function = declarator.text().to_string().trim_start().starts_with("(*")
-        || declarator.text().to_string().trim_start().starts_with("(&");
-    if pointer_to_function
-        && let Some(parent) = declarator.parent()
-        && let Some(list) = parent
-            .children()
-            .find(|child| CppParamList::can_cast(child.kind().into()))
-    {
-        // **The pointer is to the function, not the function of the pointer**: `int (*fp)(int)` is
-        // `Pointer { to: Function { returns: int } }`, and wrapping the pointer itself made it a function *returning*
-        // `int*` — which is a different type and a different call.
-        let function = Type::Function {
-            returns: Arc::new(the_base),
-            parameters: read_parameters(&list),
-        };
-        return if matches!(first_two_written(declarator), Some(('(', '&'))) {
-            Type::Reference {
-                to: Arc::new(function),
-                rvalue: false,
-            }
-        } else {
-            Type::Pointer {
-                to: Arc::new(function),
-            }
-        };
-    }
-    wrapped
+    wrap(base, declarator, &inner, name, declares_an_object)
 }
 
 /// **The structured type a parameter declares** — `int n` → `int`, `const std::string& name` → `const std::string&`,
@@ -2826,6 +2769,15 @@ fn read_argument(node: &CppSyntaxNode) -> Type {
         };
 
         match CppSyntaxKind::from(inner.kind()) {
+            // **A nested type-id**, which the grammar wraps as `TemplateArgument > TypeId > DeclSpecifierSeq > …`.
+            // Read with the type-id reader rather than with `read_named`: the latter reconstructs the *spelling*
+            // `Duo<A, B>` and would keep it as one opaque name, so a parameter inside it could never be substituted.
+            // Measured on `Cursor<Duo<A, B>> find(…)`: the class's own `A`/`B` reached the card as the letters.
+            CppSyntaxKind::TypeId => {
+                if let Some(found) = type_of_a_type_id(&inner) {
+                    return found;
+                }
+            }
             // Both wrappers: a written type name is what this arm is for, and a plain name is a `NamedType` while a
             // template-id is a `TemplateType`.
             CppSyntaxKind::TemplateType | CppSyntaxKind::NamedType => {
@@ -2884,190 +2836,143 @@ fn declarator_holding_the_name(declarator: &CppSyntaxNode, name: SourceRange) ->
     }
 }
 
-/// **Wrap `base` in everything the declarator wrote around the name** — from the outside in.
+/// **Wrap `base` in everything the declarator wrote around the name.**
 ///
-/// # Why the outside comes first
+/// # The reading, and why a level list is not enough
 ///
-/// Because that is the order the type is built in, and the parentheses are what make it so. Without them a
-/// declarator reads left to right and the operators apply in the order they are met: `Widget* p` is a pointer to
-/// `Widget`, and iterating the levels from the name outwards gets that right by accident. With them the reading
-/// flips: `int (*p)[4]` is a pointer to an array, and `typedef void (*Callback)(int)` is a pointer to a function —
-/// while the same tokens without parentheses (`int *p[4]`, `void *Callback(int)`) are an array of pointers and a
-/// function returning a pointer. A walk that started at the name produced `void*(int)` for the third of those:
-/// **a function returning a pointer, which is the type the file did not write**.
+/// A C declarator is read from the name outwards — `int (*p)[4]` says "`p` is a pointer to an array of four `int`s"
+/// — and the type is built from the base in the **reverse** of that reading. Parentheses change the reading, which
+/// is the whole difference between `int (*p)[4]` (a pointer to an array) and `int *p[4]` (an array of pointers).
+/// A walk that applied a fixed level order got one of the two wrong: the earlier outside-in walk answered
+/// `void*(int)` for `typedef void (*Callback)(int)` — a function returning a pointer, which is the type the file
+/// did not write — and an inside-out walk answers `int(int)*`/`int*[4]` for the other grouping.
 ///
-/// # The rule at one level
+/// So this collects the declarator's operators in **reading order** (nearest the name first: the inner declarator,
+/// then the postfix list/extent at this level, then the prefix pointer/reference wrappers), and applies them to the
+/// base in reverse. That is exactly the language's rule, and it needs no special case for a parenthesised shape:
 ///
 /// ```text
-/// a child Declarator            the way further in: recurse, then apply this level's operators to the result
-/// no child Declarator           the name is here: apply this level's operators to the base
+/// int (*p)[4]              name p → * (pointer) → [4] (array)                      Pointer(Array(int))
+/// int *p[4]                name p → [4] (array) → * (pointer)                      Array(Pointer(int))
+/// int (*table[3])(int)     name table → [3] → * → (int)                             Array(Pointer(Function(int)))
+/// Widget* make()           name make → () → *                                       Function(Pointer(Widget))
+/// int f(int)               name f → (int)                                           Function(int)
 /// ```
 ///
-/// and "this level's operators" are its children that are not that declarator — `PointerType`, `ReferenceType`,
-/// `ArrayType`, `ParameterList`. The chain always ends at a level whose child *is* the name, because that is what
-/// [`declarator_holding_the_name`] descended to; the `innermost` argument is only the stop condition.
-///
-/// A `ParameterList` is an operator like the others, and that is the whole of the difference between a function and
-/// a pointer to one: `int f(int)` has the list at the level holding `f`, while `int (*f)(int)` has it at the level
-/// *outside* the parentheses, so the pointer is applied first and the list wraps the pointer.
+/// A `ParameterList` at the name's own level is an **object's constructor call**, not a function type — see
+/// [`type_of_declaration_named`] — and `declares_an_object` says so.
 fn wrap(
     base: Type,
     outermost: &CppSyntaxNode,
     innermost: &CppSyntaxNode,
     name: SourceRange,
-    // **Is the declared thing an object?** See [`type_of_declaration_named`]: an object's parameter list at the
-    // name's own level is its **constructor call**, not its type.
     declares_an_object: bool,
 ) -> Type {
-    /// One operator at one level, applied to the type read so far.
-    ///
-    /// `None` for a node that is not an operator, which is most of them: a `NameExpr`, a `DeclSpecifierSeq`, an
-    /// initializer, an attribute. The caller loops rather than matching, because a level can hold more than one
-    /// operator (`int (*p)[4]`), and the order among them is the order they are written in.
-    ///
-    /// `reserve_the_list` is false exactly for the level that holds the name of an **object** — that level's
-    /// parameter list is the constructor call, and wrapping it would answer the function type.
-    fn apply(wrapped: &Type, node: &CppSyntaxNode, reserve_the_list: bool) -> Option<Type> {
-        // **The three pointer kinds are one node type**: `*`, `&` and `&&` are a `CppPointerType`, and the reference questions are
-        // its own — the `&&` used to be read from the node's text.
-        if let Some(pointer) = CppPointerType::cast(node.clone()) {
-            return Some(if pointer.is_reference() {
-                Type::Reference {
-                    to: Arc::new(wrapped.clone()),
-                    rvalue: pointer.is_rvalue_reference(),
-                }
-            } else {
-                Type::Pointer {
-                    to: Arc::new(wrapped.clone()),
-                }
-            });
-        }
-        if CppArrayType::can_cast(node.kind().into()) {
-            return Some(Type::Array {
-                of: Arc::new(wrapped.clone()),
-                extent: array_extent(node),
-            });
-        }
-        if CppParamList::can_cast(node.kind().into()) {
-            // **An object's own parameter list is its constructor call**, not its type — see
-            // [`type_of_declaration_named`]. The flag is false only at the level that holds the name, so
-            // `int (*fp)(int)` (a list at the *pointer*'s level) still wraps into a function type.
-            if !reserve_the_list {
-                return None;
-            }
-            return Some(Type::Function {
-                returns: Arc::new(wrapped.clone()),
-                parameters: read_parameters(node),
-            });
-        }
-        // **A nested declarator that is not the way down is an operator wrapper.**
-        //
-        // The tree keeps the derived-type part of a declaration in a declarator of its own: `Widget* w` has the star inside an
-        // inner `Declarator` holding a `PointerType`, while the **name** sits at the outer level. [`at_level`] walks only the
-        // declarators that *reach the name*, and it treats everything else as an ordinary child — which is right for a `NameExpr`
-        // and wrong for this, so the star was never applied and `Widget* w` read as `Widget`. Measured: four type tests and three
-        // semantic ones failed on it.
-        //
-        // Recursing here applies the wrapper's own operators, in the order they are written, to what has been read so far — which
-        // is what [`at_level`] would have done with them had they been written one level up.
-        if !CppDeclarator::can_cast(node.kind().into()) {
-            return None;
-        }
-        let mut wrapped = wrapped.clone();
-        for inner in node.children() {
-            // A nested declarator is an operator wrapper and never the name's own level: a parameter list it
-            // holds belongs to a pointer (or a reference), so it always wraps into a function type.
-            if let Some(next) = apply(&wrapped, &inner, true) {
-                wrapped = next;
-            }
-        }
-        Some(wrapped)
+    /// One operator the declarator wrote, in reading order.
+    enum Step {
+        Pointer,
+        Reference { rvalue: bool },
+        Array { extent: Option<usize> },
+        Parameters(Vec<Type>),
     }
 
-    /// The type of one declarator level, given the type the level **inside** it produced.
-    ///
-    /// `inside` is the specifiers' type when this is the level holding the name, and `None` when the level inside
-    /// this one is still to be read — which is why the parameter is an `Option` and why the operators are applied
-    /// whether or not it is `Some`: a level that wraps nothing yet still *has* operators to contribute, and
-    /// skipping them because the inner answer had not arrived yet is how `Widget* p` came back as `Widget`.
-    fn at_level(
+    /// The pointer/reference wrappers inside a declarator that does **not** reach the name — a prefix operator.
+    fn prefix_steps(node: &CppSyntaxNode, steps: &mut Vec<Step>) {
+        for child in node.children() {
+            match CppSyntaxKind::from(child.kind()) {
+                CppSyntaxKind::PointerType => steps.push(Step::Pointer),
+                CppSyntaxKind::ReferenceType | CppSyntaxKind::RValueReferenceType => {
+                    steps.push(Step::Reference {
+                        rvalue: CppSyntaxKind::from(child.kind())
+                            == CppSyntaxKind::RValueReferenceType,
+                    })
+                }
+                CppSyntaxKind::Declarator => prefix_steps(&child, steps),
+                _ => {}
+            }
+        }
+    }
+
+    /// Collect one level's steps in reading order: the way down first, then its postfix operators, then its prefix
+    /// wrappers (nearest the name first, which is the reverse of the order they are written in).
+    fn steps_of(
         level: &CppSyntaxNode,
         name: SourceRange,
-        inside: Option<Type>,
-        base: &Type,
-        declares_an_object: bool,
         innermost: &CppSyntaxNode,
-    ) -> Type {
-        // **The way down is not an operator**, and this is the rule rather than a special case: the operators of a
-        // declaration are the nodes that are *not* on the path from the type to the name. Without the filter,
-        // `(*p)`'s only child is `*p` and the pointer would be applied twice.
-        let mut wrapped = inside.unwrap_or_else(|| base.clone());
+        declares_an_object: bool,
+        steps: &mut Vec<Step>,
+    ) {
+        let down = level
+            .children()
+            .filter(|child| CppDeclarator::can_cast(child.kind().into()))
+            .find(|child| reaches(child, name));
+        if let Some(down) = &down {
+            steps_of(down, name, innermost, declares_an_object, steps);
+        }
+
+        let at_the_name = level.text_range() == innermost.text_range();
         for child in level.children() {
-            // **Only a `Declarator` can be the way down**, and the test is its kind rather than "does it contain the
-            // name". The containment test is true of a `ParameterList` and an `ArrayType` as well — they are written
-            // after the name and their spans reach past it — so using it skipped exactly the operators this function
-            // exists to apply, which is how `void (*Callback)(int)` came back as `void*(int)`.
-            if CppDeclarator::can_cast(child.kind().into()) && reaches(&child, name) {
-                continue;
-            }
-            // **The level that holds the name owns its list.** An object's list there is its constructor call, so
-            // the list is reserved for no one; every other level's list belongs to a pointer and wraps.
-            let at_the_name = level.text_range() == innermost.text_range();
-            if let Some(next) = apply(&wrapped, &child, !(declares_an_object && at_the_name)) {
-                wrapped = next;
+            match CppSyntaxKind::from(child.kind()) {
+                CppSyntaxKind::ArrayType => steps.push(Step::Array {
+                    extent: array_extent(&child),
+                }),
+                CppSyntaxKind::ParameterList if !(declares_an_object && at_the_name) => {
+                    steps.push(Step::Parameters(read_parameters(&child)))
+                }
+                _ => {}
             }
         }
 
-        wrapped
+        // The prefix wrappers, nearest the name first. `down` is the way to the name and is not one of them.
+        let mut prefix = Vec::new();
+        for child in level.children() {
+            if down
+                .as_ref()
+                .is_some_and(|down| child.text_range() == down.text_range())
+            {
+                continue;
+            }
+            if CppDeclarator::can_cast(child.kind().into()) {
+                prefix_steps(&child, &mut prefix);
+            } else {
+                match CppSyntaxKind::from(child.kind()) {
+                    CppSyntaxKind::PointerType => prefix.push(Step::Pointer),
+                    CppSyntaxKind::ReferenceType | CppSyntaxKind::RValueReferenceType => prefix
+                        .push(Step::Reference {
+                            rvalue: CppSyntaxKind::from(child.kind())
+                                == CppSyntaxKind::RValueReferenceType,
+                        }),
+                    _ => {}
+                }
+            }
+        }
+        steps.extend(prefix.into_iter().rev());
     }
 
-    // The levels from the outside in, **found by the descent that already exists** rather than by a climb:
-    // [`declarator_holding_the_name`] walks from the outermost declarator to the one holding the name, one strict
-    // narrowing step at a time, and the path it takes *is* the list of levels. Writing the walk a second time here
-    // — upwards — is what produced an eight-gigabyte allocation, because `ancestors()` can answer with the node it
-    // was asked about and a loop that walks it never advances.
-    let mut levels: Vec<CppSyntaxNode> = vec![outermost.clone()];
-    let mut current = outermost.clone();
-    while current.text_range() != innermost.text_range() {
-        let Some(down) = current
-            .children()
-            .filter(|child| CppDeclarator::can_cast(child.kind().into()))
-            .find(|child| reaches(child, name))
-        else {
-            break;
+    let mut steps = Vec::new();
+    steps_of(outermost, name, innermost, declares_an_object, &mut steps);
+
+    let mut written = base;
+    for step in steps.into_iter().rev() {
+        written = match step {
+            Step::Pointer => Type::Pointer {
+                to: Arc::new(written),
+            },
+            Step::Reference { rvalue } => Type::Reference {
+                to: Arc::new(written),
+                rvalue,
+            },
+            Step::Array { extent } => Type::Array {
+                of: Arc::new(written),
+                extent,
+            },
+            Step::Parameters(parameters) => Type::Function {
+                returns: Arc::new(written),
+                parameters,
+            },
         };
-        levels.push(down.clone());
-        current = down;
     }
-
-    // Applied **outside in**, and that direction is the whole of the difference between a function and a pointer to
-    // one. Read the levels from the name outwards and each one is something done *to* what is inside it — that is
-    // what the parentheses are for, and it is why a member's own type is a function of the level nearest the name
-    // rather than of the outermost one:
-    //
-    // ```text
-    // int (*f(int))(int)   `f`    → call it with an int            → `int(*)(int)(int)`'s inner part
-    //                      `*f`   → dereference that               → `int(*)(int)`
-    //                      `(*f)(int)` → call *that* with an int   → `int`
-    // ```
-    //
-    // so iterating **innermost first** builds the type the declaration wrote, and iterating outermost first builds
-    // `void*(int)` for `void (*cb)(int)` — a function returning a pointer where the file wrote a pointer to a
-    // function. Measured: five tests failed on that one inversion, and the two about arrays failed on it as well
-    // (`int (*p)[4]` came back as a function).
-    let mut wrapped: Option<Type> = None;
-    for level in levels.iter().rev() {
-        wrapped = Some(at_level(
-            level,
-            name,
-            wrapped,
-            &base,
-            declares_an_object,
-            innermost,
-        ));
-    }
-
-    wrapped.unwrap_or(base)
+    written
 }
 
 /// The `[4]` of an array declarator, when it is a number this layer can read.
@@ -3075,7 +2980,7 @@ fn wrap(
 /// `None` for `[]` **and** for `[N]` — a size that is a name is a value this layer does not have, and the extent
 /// of an array is not a question any query here asks. It is recorded so that a consumer showing the type can write
 /// it back.
-fn array_extent(node: &CppSyntaxNode) -> Option<usize> {
+pub(crate) fn array_extent(node: &CppSyntaxNode) -> Option<usize> {
     let text = node.text().to_string();
     let inside = text
         .trim()
@@ -3435,7 +3340,7 @@ mod tests {
 
     /// **C's tag is part of the type.** `struct point` and `union value` write a keyword that tells a record from a
     /// `typedef` of something else. The CST reader keeps it on the type — as `Type::ElaboratedRecord` — rather than
-    /// dropping it, so a fact that crosses the `TypeStore` and the conversion question both have it and neither reads
+    /// dropping it, so a stored fact and the conversion question both have it and neither reads
     /// a spelling for it.
     #[test]
     fn a_c_record_keeps_its_tag_on_the_type() {

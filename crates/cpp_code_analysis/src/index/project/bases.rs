@@ -256,7 +256,7 @@ pub(crate) fn arguments_in_a_spelling(written: &str) -> Option<Vec<String>> {
 /// [`FactRef`] the interning call returns; [`ProjectIndex::parameter_facts_of`] resolves them from there. This is
 /// the view-side counterpart of `FileSummary::parameters`, **not** a second `ParamsStore`: there is no id space and no
 /// interning. Each parameter's type is [`crate::cache::summary::DeclaredType::Computed`] — the value the builder
-/// lowered from its own `CppParam`, because a view path has no store to intern into and inventing a `TypeId` from a
+/// lowered from its own `CppParam`, so it travels with the fact like any other type value; no store or `TypeId` is
 /// second store would alias the one global store. The two halves travel together for the same reason the summary's
 /// facts and its table do — a fact whose list was dropped must not keep a handle that names nothing.
 ///
@@ -327,42 +327,46 @@ pub(crate) fn fact_from_binding_with(
     binding: &Binding,
 ) -> SynthesizedFact {
     let _ = root;
-    // **The two types this path can state, and the one place their spellings exist.** This builder has no
-    // `TypeStore` — it runs on the query side, against a buffer — so it converts the written spelling **once** into
-    // the computation layer and stores the value on the fact. No second store is minted, no `TypeId` is invented, and
-    // no consumer parses the spelling again.
-    let written_type_of = sema::declarations::declared_type_of_with(shapes, binding).or_else(|| {
-        // **A member whose type is an unnamed class body**, named the way the index names it — see
-        // [crate::sema::declarations::an_unnamed_class_body_named]. The two paths that build a fact must
-        // agree, and this one is what a member query against the open file uses.
-        sema::declarations::an_unnamed_class_body_named(
-            Some(class),
-            &binding.name.text(),
-            shapes,
-            binding,
-        )
-    });
+    // **The two types this path can state, lowered structurally once.** The readers below answer a
+    // [`crate::sema::types::Type`] from the buffer's own syntax; the fact then carries the immutable
+    // [`ComputedType`] that value denotes. No store, no id, and no second parse: the declaration's template parameters
+    // are applied to the structure before it is lowered.
+    let written_type_of =
+        sema::declarations::declared_type_of_with(shapes, binding).or_else(|| {
+            // **A member whose type is an unnamed class body**, named the way the index names it — see
+            // [crate::sema::declarations::an_unnamed_class_body_named]. The two paths that build a fact must
+            // agree, and this one is what a member query against the open file uses.
+            sema::declarations::an_unnamed_class_body_named(
+                Some(class),
+                &binding.name.text(),
+                shapes,
+                binding,
+            )
+        });
     let written_returns = sema::declarations::declared_returns_of_in(shapes, root, binding)
         .or_else(|| sema::declarations::declared_returns_of_with(shapes, binding));
     // **The class's and the member's template parameters**, so a type written `T&` is a parameter rather than a
     // class named `T`, and a member list that instantiates the class substitutes it. Read once: it is both this
     // path's substitution key (through the computed types) and the fact's `parameters` field.
-    let template_parameters = sema::declarations::declared_template_parameters_with(shapes, binding);
-    let computed = |written: Option<String>| {
+    let template_parameters =
+        sema::declarations::declared_template_parameters_with(shapes, binding);
+    let lower = |written: Option<Type>| {
         written.map_or(DeclaredType::None, |written| {
-            let parsed = parse_type_spelling(&written);
-            let parsed = sema::types::without_placeholders_written_as_names(parsed);
-            let parsed = sema::types::with_template_parameters(parsed, &template_parameters);
-            DeclaredType::Computed(Arc::new(ComputedType::from(&parsed)))
+            let written = sema::types::with_template_parameters(written, &template_parameters);
+            DeclaredType::Computed(Arc::new(ComputedType::from(&written)))
         })
     };
-    let type_of = computed(written_type_of);
-    let returns = computed(written_returns.clone());
+    let returns_written = written_returns.is_some();
+    if binding.name.text() == "pointer" {
+        eprintln!("[view fact] {:?}", written_type_of);
+    }
+    let type_of = lower(written_type_of);
+    let returns = lower(written_returns);
     // **The parameter list, read once and kept beside the fact.** A view has no `ParamsStore`, so the list cannot be
     // interned here; the index's synthetic arena owns it once the fact is interned (see [`SynthesizedFact`]). Each
     // parameter's type is lowered **from its own `CppParam` node** into the computation layer — the same structural
     // read the summary's builder makes, with the declaration's template parameters applied — and stored as
-    // [`DeclaredType::Computed`]: no `TypeId` is invented and no spelling is parsed.
+    // [`DeclaredType::Computed`]: no spelling is parsed.
     //
     // **The list-level `...` is a fact field, not part of the list here.** It is read from the same `CppParamList` and
     // stored on the fact as [`DeclFact::variadic_parameters`], which is why the synthetic arena needs no third piece:
@@ -378,8 +382,7 @@ pub(crate) fn fact_from_binding_with(
                 && let Some(written) = sema::types::type_of_a_parameter(&cpp)
             {
                 let written = sema::types::with_template_parameters(written, &template_parameters);
-                parameter.type_of =
-                    DeclaredType::Computed(Arc::new(ComputedType::from(&written)));
+                parameter.type_of = DeclaredType::Computed(Arc::new(ComputedType::from(&written)));
             }
         }
         parameters.into_boxed_slice()
@@ -454,7 +457,7 @@ pub(crate) fn fact_from_binding_with(
             // for members and a member is never a local. See [`DeclFact::in_namespace`].
             in_namespace: None,
             returns_in_the_class: {
-                if written_returns.is_some() {
+                if returns_written {
                     None
                 } else {
                     sema::declarations::the_returns_the_class_has_to_resolve(shapes, root, binding)
@@ -472,7 +475,11 @@ pub(crate) fn fact_from_binding_with(
             // produced it. These were empty here, with the argument that substitution is the caller's step.
             // Substitution still is — what these carry is the *names* to substitute and the class's written
             // **pattern**, and a caller that has the use's arguments cannot pair them without them.
-            parameters: template_parameters.iter().cloned().map(SmolStr::from).collect(),
+            parameters: template_parameters
+                .iter()
+                .cloned()
+                .map(SmolStr::from)
+                .collect(),
             constraints: Vec::new(),
             // **The clause the declaration writes**, from the same shape table the modifiers come from — the two
             // paths that build a fact must say the same thing.

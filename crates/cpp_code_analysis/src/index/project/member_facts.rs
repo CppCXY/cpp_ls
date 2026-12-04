@@ -892,7 +892,7 @@ pub(crate) fn alias_target_of(
         // **The alias's own parameters replaced by what the use wrote.** A bare alias has no parameters and this
         // changes nothing; a template alias is the case the split above exists for.
         let target = sema::types::substituted_spelling(
-            &target,
+            &target.to_string(),
             &sema::declarations::declared_template_parameters_with(
                 sema::declarations::shapes_from(shapes, root),
                 binding,

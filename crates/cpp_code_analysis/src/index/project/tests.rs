@@ -282,12 +282,12 @@ fn member_row(fact: super::FactRef) -> ProjectMember {
     }
 }
 
-/// **The index interns a summary's type spellings once**, and two declarations of one type share the handle.
+/// **A summary's fact carries its type as a value**, so inserting it needs no type store and no handle rewrite.
 ///
-/// The string fields are still the source a query may read during the transition; this test pins the store's side
-/// of the contract: insert fills `type_of`, and `int` is one node rather than one per declaration.
+/// The two `int` declarations carry equal values; `double` is another value. Equality is the value's, not an id's:
+/// there is no intern table behind it.
 #[test]
-fn the_index_interns_the_types_a_summary_declares_once() {
+fn a_summary_stores_each_declaration_type_as_a_value() {
     let mut index = ProjectIndex::new();
     let summary = summarize(
         Path::new("/p/a.cpp"),
@@ -297,33 +297,26 @@ fn the_index_interns_the_types_a_summary_declares_once() {
     index.insert(summary);
 
     let stored = index.summary(Path::new("/p/a.cpp")).expect("inserted");
-    let ids: Vec<_> = stored
+    let types: Vec<_> = stored
         .declarations
         .iter()
-        .filter_map(|fact| fact.type_of_id())
+        .filter_map(|fact| fact.type_of.computed().map(|computed| computed.to_string()))
         .collect();
     assert_eq!(
-        ids.len(),
+        types.len(),
         3,
-        "every declaration with a written type got a handle"
+        "every declaration with a written type got one"
     );
-    assert_eq!(ids[0], ids[1], "`int` is one interned type");
-    assert_ne!(ids[0], ids[2], "`double` is another");
-    assert_eq!(index.types().len(), 2, "int and double, once each");
-    assert_eq!(
-        index
-            .types()
-            .type_ref(ids[0])
-            .expect("the handle belongs to the store")
-            .display(),
-        "int"
-    );
+    assert_eq!(types[0], types[1], "`int` is the same value");
+    assert_ne!(types[0], types[2], "`double` is another");
+    assert_eq!(types[0], "int");
+    assert_eq!(types[2], "double");
 }
 
-/// **A summary's local type table is imported, not trusted.** Encode/decode a real inserted summary, then insert the
-/// decoded copy into a fresh index: the IDs are rewritten to the new store and the display survives.
+/// **A decoded summary keeps its types as values.** Encode/decode a real inserted summary, then insert the decoded
+/// copy into a fresh index: there is no table to import and no id to rewrite, so the same values come back.
 #[test]
-fn a_cached_summary_remaps_its_type_ids_on_insert() {
+fn a_cached_summary_keeps_its_type_values() {
     let path = Path::new("/p/types.cpp");
     let source = "int first;\nstd::vector<int> items;\nint f(double value);\n";
     let mut first = ProjectIndex::new();
@@ -338,10 +331,11 @@ fn a_cached_summary_remaps_its_type_ids_on_insert() {
         .expect("the vector");
     assert_eq!(
         restored
-            .type_of_id()
-            .and_then(|id| decoded.types.spelling_for(id.raw())),
-        Some("std::vector<int>"),
-        "the decoder restores the spelling from the type table through the fact's handle"
+            .type_of
+            .computed()
+            .map(|computed| computed.to_string()),
+        Some("std::vector<int>".to_string()),
+        "the decoder restores the type value itself"
     );
 
     let mut second = ProjectIndex::new();
@@ -351,15 +345,13 @@ fn a_cached_summary_remaps_its_type_ids_on_insert() {
         .declarations
         .iter()
         .find(|fact| fact.name == "items")
-        .and_then(|fact| fact.type_of_id())
-        .expect("the vector declaration kept a type");
+        .expect("the vector declaration");
     assert_eq!(
-        second
-            .types()
-            .type_ref(vector)
-            .expect("the imported handle")
-            .display(),
-        "std::vector<int>"
+        vector
+            .type_of
+            .computed()
+            .map(|computed| computed.to_string()),
+        Some("std::vector<int>".to_string())
     );
     let function = stored
         .declarations
@@ -375,7 +367,7 @@ fn a_cached_summary_remaps_its_type_ids_on_insert() {
 }
 
 #[test]
-fn a_function_detail_interns_its_parameter_types() {
+fn a_function_detail_stores_its_parameter_types() {
     let path = Path::new("/p/params.cpp");
     let mut index = ProjectIndex::new();
     index.insert(summarize(
@@ -432,11 +424,9 @@ fn a_function_detail_interns_its_parameter_types() {
     assert_eq!(types[1].to_string(), "const char*");
 }
 
-/// **A repeated type is one node, not one per declaration.** This is the memory contract of the store: a header
-/// with a hundred `std::vector<int>` members must not carry a hundred type records. The check is on the store and on
-/// the summary's exported table, because both are counted by the memory report.
+/// **A repeated type is the same value on every fact**, and no table or intern count stands behind it.
 #[test]
-fn repeated_declarations_share_one_type_node() {
+fn repeated_declarations_carry_the_same_type_value() {
     let path = Path::new("/p/repeated.cpp");
     let source: String = (0..100)
         .map(|at| format!("std::vector<int> value{at};\n"))
@@ -445,19 +435,18 @@ fn repeated_declarations_share_one_type_node() {
     index.insert(summarize(path, &source, SummaryKey::new(0, 0)));
     let stored = index.summary(path).expect("inserted");
     assert_eq!(stored.declarations.len(), 100);
-    assert_eq!(
-        index.types().len(),
-        2,
-        "`std::vector<int>` and `int`, once each"
+    let displayed: Vec<String> = stored
+        .declarations
+        .iter()
+        .filter_map(|fact| fact.type_of.computed().map(|computed| computed.to_string()))
+        .collect();
+    assert_eq!(displayed.len(), 100);
+    assert!(
+        displayed
+            .iter()
+            .all(|spelling| spelling == "std::vector<int>"),
+        "every fact carries the same type value"
     );
-    assert_eq!(
-        stored.types.entries.len(),
-        2,
-        "the exported table is deduplicated too"
-    );
-    let accounting = index.types().accounting();
-    assert!(accounting.types >= 2);
-    assert!(accounting.bytes > 0);
 }
 
 #[test]
@@ -1696,9 +1685,9 @@ fn an_alias_to_a_non_class_is_not_a_member_lookup() {
 
 #[test]
 fn a_function_pointer_typedef_records_the_whole_type() {
-    // `typedef void (*F)(int);` — the type is the specifiers *and* the declarator with the alias's own name
-    // cut out, which is `void (*)(int)`. Reading only the specifiers would give `void`, and reading the
-    // declarator without cutting would give a type whose *name* is `F`.
+    // `typedef void (*F)(int);` — the type is a pointer to a function taking an `int` and returning `void`, shown
+    // canonically as `void(int)*`. Reading only the specifiers would give `void`, and reading the declarator
+    // without cutting the name out would give a type whose *name* is `F`.
     let source = "typedef void (*F)(int);\nvoid f() {\n  F callback;\n  callback();\n}\n";
     let (index, tree) = analysed(&[], "/p/a.cpp", source);
     let root = tree.get_red_root();
@@ -1708,8 +1697,8 @@ fn a_function_pointer_typedef_records_the_whole_type() {
     };
     assert_eq!(
         index.type_spelling_of(the_fact(&index, &fact)).as_deref(),
-        Some("void (*)(int)"),
-        "specifiers plus declarator minus the name"
+        Some("void(int)*"),
+        "a pointer to a function, not a function returning a pointer"
     );
 
     // And a `typedef` of a plain type needs no such surgery.
@@ -2415,7 +2404,9 @@ impl ResolvedList {
     }
 
     fn at_depth(&self, depth: usize) -> impl Iterator<Item = &ResolvedMember> {
-        self.members.iter().filter(move |member| member.depth == depth)
+        self.members
+            .iter()
+            .filter(move |member| member.depth == depth)
     }
 }
 
@@ -4738,7 +4729,9 @@ fn a_view_facts_parameters_resolve_through_the_synthetic_arena() {
         .iter()
         .find(|member| index.member_name(member) == "resize")
         .expect("the function is a member");
-    let fact = index.member_fact(member).expect("the row names an arena entry");
+    let fact = index
+        .member_fact(member)
+        .expect("the row names an arena entry");
     assert_eq!(
         fact.parameters,
         crate::index::params::ParamsId::NONE,

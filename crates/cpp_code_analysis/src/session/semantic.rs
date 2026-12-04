@@ -1052,9 +1052,13 @@ fn spell(global: bool, written: &str) -> String {
 fn denotes_a_function_pointer(index: &ProjectIndex, declaring: &Path, written: &str) -> bool {
     let mut spelling = written.trim().to_string();
     for _ in 0..4 {
-        // **The signature is the answer.** `int (*)(int, int)` and `void (*)(void)` both carry `(*`, and no other
-        // type spelling does — a pointer to a function is written exactly that way.
-        if spelling.contains("(*") {
+        // **The structured type is the answer.** A pointer to a function is `Pointer(Function(…))` — the canonical
+        // display of that shape is `int(int)*`, while an array, a plain pointer, or a function returning a pointer is
+        // a different tree. The check is structural rather than a spelling search so it cannot be fooled by an alias
+        // whose written form happens to contain `(*`.
+        if let sema::types::Type::Pointer { to } = sema::types::parse_type_spelling(&spelling)
+            && matches!(*to, sema::types::Type::Function { .. })
+        {
             return true;
         }
         let Known::Yes(found) = index.definition(&spelling, declaring) else {
@@ -1144,8 +1148,9 @@ fn kind_of_binding(
                 sema::declarations::shapes_from(shapes, &view.root),
                 binding,
             )
-            .is_some_and(|written| denotes_a_function_pointer(index, &view.path, &written))
-            {
+            .is_some_and(|written| {
+                denotes_a_function_pointer(index, &view.path, &written.to_string())
+            }) {
                 // **A function pointer is drawn as a function.** `binary_op operation = add;` declares a *variable* —
                 // the fact says so and hover says so — but a reader scanning `operation(1, 2)` reads a call, and a
                 // theme that colours functions is where that call belongs. The type is what decides, so an ordinary

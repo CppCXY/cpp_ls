@@ -1,31 +1,29 @@
-//! **The computed type** — what a query works on, separate from the index's compact storage.
+//! **The computed type** — the immutable value a fact carries and a query works on.
 //!
-//! [`TypeStore`](super::TypeStore) is append-only and written only by the indexing side. A query must not intern a
-//! temporary type into it: that would put a write lock on the path every hover, completion and inlay request takes,
-//! and the whole point of the read side is that many readers can run at once.
-//!
-//! So a fact stores a [`TypeId`](super::TypeId), and a query materializes the small amount it needs into this type:
+//! There is no storage-side type arena. A declaration's syntax is lowered to this type once at the construction
+//! edge, and the value travels with the fact through the index, a cooked reading, a request, and the cache:
 //!
 //! ```text
-//!   storage                          computation
-//!   TypeKind, 16 bytes               ComputedType, 32 bytes
-//!   IDs, arena-owned names           SmolStr names, Arc children
-//!   immutable after indexing         owned by the request / SemanticModel
+//!   declaration's syntax             ComputedType, 32 bytes
+//!   specifiers + declarator          SmolStr names, Arc children
+//!   read once at indexing            immutable, cheap to clone
 //! ```
+//!
+//! A query never interns a temporary type and never parses a spelling to recover one.
 //!
 //! # The primary forms
 //!
 //! A builtin is not a name with an odd spelling: `int` is the language's own type, and a class can never be it. So the
 //! computation layer holds the **primary** it denotes ([`PrimaryType`]) rather than the word the file happened to
-//! write. The store still keeps the written spelling for display; the mapping happens once, at the storage boundary.
+//! write. There is no written-spelling side table: the mapping happens once, at the construction edge.
 //!
 //! A concrete name is one of two shapes, and the difference is structural: a name with no template arguments is
 //! [`ComputedType::Named`], a name with arguments is [`ComputedType::Generic`]. Comparing names is a comparison of the
 //! `SmolStr`, not of a rendered spelling, and the arguments are children a walk reaches without re-reading text.
 //!
-//! The large variants are boxed (`Generic`, `Function`, `Qualified`) so the enum stays 32 bytes. A `SmolStr` is a
-//! small copy from the store's name table; a long name shares its `Arc<str>` with the store. The result is cheap to
-//! build and cheap to clone, and it owns no borrow of the index.
+//! The large variants are boxed (`Generic`, `Function`, `Qualified`) so the enum stays 32 bytes. A `SmolStr` holds a
+//! short name inline or shares a long one, and children are shared through `Arc`. The result is cheap to build and
+//! cheap to clone, and it owns no borrow of the index.
 use std::fmt;
 use std::sync::Arc;
 

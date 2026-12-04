@@ -113,7 +113,9 @@ fn an_anonymous_structs_variable_is_not_a_void() {
         .map(|fact| {
             (
                 &*fact.name,
-                index.type_spelling_of(fact).map(|spelled| spelled.to_string()),
+                index
+                    .type_spelling_of(fact)
+                    .map(|spelled| spelled.to_string()),
             )
         })
         .collect();
@@ -609,8 +611,8 @@ fn a_member_of_a_template_base_is_substituted_with_the_base_arguments() {
         .expect("the member comes through the base walk");
     assert_eq!(
         session.index().member_returns_spelling(member).as_deref(),
-        Some("Node *"),
-        "the base's `T` is the class it was instantiated with: {member:?}"
+        Some("Node*"),
+        "the base's `T` is the class it was instantiated with (canonical display): {member:?}"
     );
     assert_eq!(
         member.declared_in, "std::enable_shared_from_this<Node>",

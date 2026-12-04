@@ -503,9 +503,7 @@ pub async fn on_completion_resolve(
         let fact = declaration_in(session, &looked_up, offset, &label);
         // The stored handles are printed from the session's one type store; a synthesized fact carries its computed
         // value, which the same helper prints. No spelling is parsed.
-        let detail = fact
-            .as_ref()
-            .and_then(|fact| detail_of_with_types(fact, Some(session.index().types())));
+        let detail = fact.as_ref().and_then(detail_of_with_types);
         let at = fact
             .as_ref()
             .map(|fact| fact.name_range.start_offset)

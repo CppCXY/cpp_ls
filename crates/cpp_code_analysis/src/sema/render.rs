@@ -96,7 +96,7 @@ pub struct TemplateParameter {
 ///
 /// `value` is a constant the analysis folded — an enumerator's number, a `constexpr` initializer — and is shown only
 /// where it is part of what the name *is*.
-/// **The renderer with its type spellings supplied by the caller.** A summary fact has `TypeId`s; the caller owns the
+/// **The renderer with its type spellings supplied by the caller.** A fact carries its own type values; the caller owns the
 /// table that turns them into text. This is the boundary the string fields are being removed behind.
 pub fn an_item_with(
     fact: &DeclFact,
@@ -1049,7 +1049,6 @@ mod tests {
             true,
         );
         let facts = built.facts;
-        let types = built.types;
         let fact = facts
             .iter()
             .find(|fact| fact.name == name)
@@ -1062,16 +1061,8 @@ mod tests {
             fact,
             declaration.as_ref(),
             None,
-            &|fact: &DeclFact| {
-                fact.type_of_id()
-                    .and_then(|id| types.materialize(id))
-                    .map(|computed| computed.to_string())
-            },
-            &|fact: &DeclFact| {
-                fact.returns_id()
-                    .and_then(|id| types.materialize(id))
-                    .map(|computed| computed.to_string())
-            },
+            &|fact: &DeclFact| fact.type_of.computed().map(|computed| computed.to_string()),
+            &|fact: &DeclFact| fact.returns.computed().map(|computed| computed.to_string()),
         )
     }
 

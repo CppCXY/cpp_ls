@@ -139,7 +139,6 @@ impl<F: FileProvider + Clone> Session<F> {
         let (summaries, summary_bytes, cooked_files, cooked_bytes) =
             self.store.index().accounting();
         let declarations = self.store.index().declaration_accounting();
-        let types = self.store.index().types().accounting();
         let (definitions, definition_bytes) = self
             .definitions
             .lock()
@@ -222,10 +221,6 @@ impl<F: FileProvider + Clone> Session<F> {
             declarations: declarations.declarations,
             declarations_with_detail: declarations.with_detail,
             declaration_detail_bytes: declarations.detail_bytes,
-            types: types.types,
-            type_names: types.names,
-            type_argument_lists: types.argument_lists,
-            type_store_bytes: types.bytes,
             cooked_files,
             cooked_bytes,
             cooked_budget_bytes: self.store.index().cooked_budget_bytes(),

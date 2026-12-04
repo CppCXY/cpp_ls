@@ -166,7 +166,7 @@ pub fn conversion_to(
 /// name; a type written without one answers `None`.
 ///
 /// The evidence is **on the type** ([`Type::ElaboratedRecord`]), which the declaration reader and
-/// `parse_type_spelling` produce from the written keyword and which the index's `TypeStore` keeps. No caller hands
+/// `parse_type_spelling` produce from the written keyword and which a fact's `ComputedType` keeps. No caller hands
 /// this function a spelling, and nothing here scans one: a type that crossed a fact boundary still carries its tag.
 ///
 /// The whole type is searched rather than only its outermost operator, because C's rule is about what the

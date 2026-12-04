@@ -63,7 +63,6 @@ use crate::cuda;
 use crate::file;
 use crate::include;
 use crate::index;
-use crate::index::types::TypeStore;
 use crate::sema;
 use cpp_parser::every_command;
 pub mod context;
@@ -88,7 +87,7 @@ pub use table::{
 };
 
 use crate::sema::symbol::{Known, ScopeKind, ScopeTree};
-use crate::summary::{DeclFact, DeclKind, DeclaredType};
+use crate::summary::{DeclFact, DeclKind};
 use crate::{ProjectIndex, ProjectMember};
 
 /// What an item is, in the vocabulary every consumer understands.
@@ -235,7 +234,7 @@ pub fn the_include_spelling(
 
 impl CompletionItem {
     /// A declaration, as an item.
-    fn declared(fact: &DeclFact, file: &Path, types: Option<&TypeStore>) -> CompletionItem {
+    fn declared(fact: &DeclFact, file: &Path) -> CompletionItem {
         // An item with no name — a destructor the index could not spell — has nothing to resolve *to*, and an
         // identity pointing at an empty range would fetch another declaration's documentation.
         let identity =
@@ -252,7 +251,7 @@ impl CompletionItem {
                 _ => fact.name.to_string(),
             },
             snippet: false,
-            detail: detail_of_with_types(fact, types),
+            detail: detail_of_with_types(fact),
             identity,
             filter: None,
             fact: Some(fact.clone()),
@@ -295,13 +294,8 @@ impl CompletionItem {
     }
 
     /// **A declaration from a header this file does not include**, with the include that would make it usable.
-    fn unincluded(
-        fact: &DeclFact,
-        file: &Path,
-        inclusion: Inclusion,
-        types: Option<&TypeStore>,
-    ) -> CompletionItem {
-        let mut item = CompletionItem::declared(fact, file, types);
+    fn unincluded(fact: &DeclFact, file: &Path, inclusion: Inclusion) -> CompletionItem {
+        let mut item = CompletionItem::declared(fact, file);
         let line = inclusion.line();
         item.detail = Some(format!(
             "not included — accepting this adds `{}`",
@@ -357,30 +351,11 @@ fn kind_of(kind: DeclKind) -> ItemKind {
 /// `(…)` survives for the one case it is still the honest answer to: a fact written before the field existed, or a
 /// function whose declarator the reading could not reach. It says "this function takes something", which is less
 /// than the truth and not more.
-/// **The row's detail, preferring the stored type handles.** A completion is built from a summary that has been
-/// inserted, so its type/return IDs are available; a synthesized fact (a generated member, a display copy) carries its
-/// computed value instead. Both are printed here, at the display edge — nothing is parsed.
-pub fn detail_of_with_types(fact: &DeclFact, types: Option<&TypeStore>) -> Option<String> {
-    let displayed = |id| {
-        types.and_then(|types| {
-            types
-                .spelling(id)
-                .map(str::to_string)
-                .or_else(|| types.materialize(id).map(|computed| computed.to_string()))
-        })
-    };
-    // **The written spelling wins when it exists**, because it is what the reader sees in the declaration; a synthetic
-    // value is printed as its computed type.
-    let returns = match &fact.returns {
-        DeclaredType::Computed(returns) => Some(returns.to_string()),
-        DeclaredType::Stored(id) => displayed(*id),
-        DeclaredType::None => None,
-    };
-    let type_of = match &fact.type_of {
-        DeclaredType::Computed(type_of) => Some(type_of.to_string()),
-        DeclaredType::Stored(id) => displayed(*id),
-        DeclaredType::None => None,
-    };
+/// **The row's detail, from the values the fact carries.** The declaration's types are immutable ComputedTypes,
+/// so the display edge prints them directly; nothing is resolved through a table and nothing is parsed.
+pub fn detail_of_with_types(fact: &DeclFact) -> Option<String> {
+    let returns = fact.returns.computed().map(|returns| returns.to_string());
+    let type_of = fact.type_of.computed().map(|type_of| type_of.to_string());
     match fact.kind {
         DeclKind::Function => match (returns, fact.parameter_list()) {
             (Some(returns), Some(parameters)) => Some(format!("{returns} {parameters}")),
@@ -817,6 +792,7 @@ pub(crate) fn the_type_after_the_operator(
     let mut followed_a_pointer = false;
     let mut current = written.clone();
     for _ in 0..4 {
+        eprintln!("[arrow loop] current={current}");
         if let Some(bare) = current.class_name().map(str::to_string) {
             // **The spelling the use wrote is not always the one the index keys the class on.** `auto unique =
             // std::make_unique<Resource>(1);` makes `unique`'s type `unique_ptr<Resource>`, whose class is declared as
@@ -893,6 +869,7 @@ pub(crate) fn the_type_after_the_operator(
                 // **A dot does not follow a class's `operator->`** — see the note on step 1 above.
                 None
             };
+            eprintln!("[arrow] class={class} current={current} returns={returns:?}");
             let Some(returns) = returns else {
                 // **3. Where the arrow stops.** A plain `struct` on the left of `->` is ill-formed, and its members
                 // are the honest answer for a reader who typed one by mistake.
@@ -1282,10 +1259,11 @@ fn members_of_a_type(
             continue;
         }
 
-        let (Some(fact), Some(file)) = (index.member_fact(member), index.member_path(member)) else {
+        let (Some(fact), Some(file)) = (index.member_fact(member), index.member_path(member))
+        else {
             continue;
         };
-        let mut item = CompletionItem::declared(fact, file, Some(index.types()));
+        let mut item = CompletionItem::declared(fact, file);
         item.kind = member_kind(index, member, &class);
         item.replace = replace;
 
@@ -1682,7 +1660,7 @@ fn names(
                     continue;
                 }
 
-                let mut item = CompletionItem::declared(fact, file, Some(index.types()));
+                let mut item = CompletionItem::declared(fact, file);
                 item.replace = replace;
 
                 // **What is being typed is the tail of the name.** Inside `std::` the reader writes `str` and means
@@ -1906,7 +1884,6 @@ fn names(
                         fact,
                         &related.file,
                         related.inclusion.clone(),
-                        Some(index.types()),
                     ),
                 });
             }
@@ -2026,9 +2003,9 @@ fn doc_comments(
                     .filter(|name| !name.is_empty())
                     .map(ToString::to_string)
                     .collect();
-                if let Some(found) = sema::call_syntax::parameter_names_of_fact(
-                    index.parameter_facts_of(path, fact),
-                ) {
+                if let Some(found) =
+                    sema::call_syntax::parameter_names_of_fact(index.parameter_facts_of(path, fact))
+                {
                     names.extend(found.into_iter().flatten());
                 }
 
@@ -2519,6 +2496,8 @@ pub fn header_index(
 
 #[cfg(test)]
 mod tests {
+    use crate::summary::DeclaredType;
+
     use super::*;
     use crate::DeclModifiers;
     use crate::FactGuard;
@@ -2614,22 +2593,22 @@ mod tests {
             }),
         };
         assert_eq!(
-            detail_of_with_types(&fact(Some(builtin("string")), Some("()")), None).as_deref(),
+            detail_of_with_types(&fact(Some(builtin("string")), Some("()"))).as_deref(),
             Some("string ()"),
             "a function that takes nothing says so — that is an answer, not an absence"
         );
         assert_eq!(
-            detail_of_with_types(&fact(Some(builtin("string")), None), None).as_deref(),
+            detail_of_with_types(&fact(Some(builtin("string")), None)).as_deref(),
             Some("string (…)"),
             "and with no list recorded, the old spelling is still the honest one"
         );
         assert_eq!(
-            detail_of_with_types(&fact(None, Some("(int)")), None).as_deref(),
+            detail_of_with_types(&fact(None, Some("(int)"))).as_deref(),
             Some("(int)"),
             "a constructor has no return type, and its parameters are then the whole description"
         );
         assert_eq!(
-            detail_of_with_types(&fact(None, None), None),
+            detail_of_with_types(&fact(None, None)),
             None,
             "nothing to say"
         );

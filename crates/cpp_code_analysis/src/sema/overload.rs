@@ -388,7 +388,9 @@ mod tests {
     /// `ComputedType`s built from facts or from the inference engine — but a unit test says `int` more readably than a
     /// constructor tree would.
     fn a_type(spelling: &str) -> Known<ComputedType> {
-        Known::Yes(ComputedType::from(&sema::types::parse_type_spelling(spelling)))
+        Known::Yes(ComputedType::from(&sema::types::parse_type_spelling(
+            spelling,
+        )))
     }
 
     fn candidate(parameters: &[&str]) -> Candidate {
@@ -528,23 +530,20 @@ mod tests {
 
 /// **The parameter types from CST facts**, with no parameter list parsing and no spelling in sight.
 ///
-/// Each fact's type is resolved to the computation layer by the same rule as
-/// [`crate::ProjectIndex::parameter_type`]: a summary's or a cooked reading's parameter holds a handle into the one
-/// global store and is materialized; a view-synthesized one carries its value and is cloned. `c_style_variadic` is
-/// the list-level `...`, which is not a parameter and therefore has no fact of its own — the caller passes the bit the
-/// declaration recorded.
+/// Each fact already carries its lowered [`ComputedType`] — a declaration's parameters are values, not handles into
+/// a table — so this clones it. `c_style_variadic` is the list-level `...`, which is not a parameter and therefore has
+/// no fact of its own: the caller passes the bit the declaration recorded.
 ///
 /// A **pack** is one parameter whose `...` belongs to its declaration rather than to its type: the element type is
 /// what the ranking compares an argument against, and a `Pack` wrapper a structural reading produced is peeled here.
 pub fn parameters_in_facts(
     facts: &[crate::index::params::ParameterFact],
-    types: &crate::index::types::TypeStore,
     c_style_variadic: bool,
 ) -> (Vec<ComputedType>, bool) {
     let mut parameters = Vec::new();
     let mut variadic = c_style_variadic;
     for fact in facts {
-        let Some(type_of) = fact.type_of.as_computed(types) else {
+        let Some(type_of) = fact.type_of.as_computed() else {
             continue;
         };
         if fact.pack {
@@ -598,7 +597,6 @@ pub(crate) fn more_specialized(mine: &Candidate, theirs: &Candidate) -> bool {
 fn lowered(source: &str) -> (Vec<ComputedType>, bool) {
     use crate::cache::summary::DeclaredType;
     use crate::index::params::parameter_facts_of;
-    use crate::index::types::TypeStore;
     use cpp_parser::{CppAstNode, CppParam, CppParamList, CppParser, ParserConfig};
 
     let tree = CppParser::parse(source, ParserConfig::default());
@@ -608,7 +606,6 @@ fn lowered(source: &str) -> (Vec<ComputedType>, bool) {
         .find_map(CppParamList::cast)
         .expect("a parameter list");
     let mut facts = parameter_facts_of(&list);
-    let mut types = TypeStore::new();
     for fact in &mut facts {
         let node = fact
             .declaration
@@ -616,9 +613,9 @@ fn lowered(source: &str) -> (Vec<ComputedType>, bool) {
             .expect("the parameter node");
         let parameter = CppParam::cast(node).expect("typed parameter");
         let written = sema::types::type_of_a_parameter(&parameter).expect("a parameter type");
-        fact.type_of = DeclaredType::Stored(types.intern_type(&written));
+        fact.type_of = DeclaredType::Computed(std::sync::Arc::new(ComputedType::from(&written)));
     }
-    parameters_in_facts(&facts, &types, list.is_variadic())
+    parameters_in_facts(&facts, list.is_variadic())
 }
 
 #[test]
@@ -642,7 +639,11 @@ fn a_template_argument_pack_inside_a_parameter_is_not_the_parameter_pack() {
     // **An ordinary parameter is still ordinary**, and a real pack is still the pack — the two halves the fix has to
     // keep apart.
     let (parameters, variadic) = lowered("void f(int first, bool ok = 1 < 2, int last);\n");
-    assert_eq!(parameters.len(), 3, "a comparison in a default is not a bracket");
+    assert_eq!(
+        parameters.len(),
+        3,
+        "a comparison in a default is not a bracket"
+    );
     assert_eq!(
         parameters,
         vec![
@@ -665,7 +666,6 @@ fn a_template_argument_pack_inside_a_parameter_is_not_the_parameter_pack() {
 #[test]
 fn a_parameter_written_with_the_declarations_template_parameter_is_a_parameter() {
     use crate::index::params::parameter_facts_of;
-    use crate::index::types::TypeStore;
     use cpp_parser::{CppAstNode, CppParam, CppParamList, CppParser, ParserConfig};
 
     // The declaration's own template parameter names applied to the **structured** type — the structural form of
@@ -684,10 +684,11 @@ fn a_parameter_written_with_the_declarations_template_parameter_is_a_parameter()
     let parameter = CppParam::cast(node).expect("typed parameter");
     let written = sema::types::type_of_a_parameter(&parameter).expect("a parameter type");
     let written = sema::types::with_template_parameters(written, &["T".to_string()]);
-    let mut types = TypeStore::new();
-    facts[0].type_of = crate::cache::summary::DeclaredType::Stored(types.intern_type(&written));
+    facts[0].type_of = crate::cache::summary::DeclaredType::Computed(std::sync::Arc::new(
+        ComputedType::from(&written),
+    ));
 
-    let (parameters, _) = parameters_in_facts(&facts, &types, false);
+    let (parameters, _) = parameters_in_facts(&facts, false);
     assert_eq!(parameters.len(), 1);
     assert!(
         matches!(
@@ -708,18 +709,14 @@ fn the_more_specialized_of_two_templates_wins() {
         ComputedType::from(&parsed)
     };
     let an_argument = |spelling: &str| {
-        Known::Yes(ComputedType::from(
-            &sema::types::parse_type_spelling(spelling),
-        ))
+        Known::Yes(ComputedType::from(&sema::types::parse_type_spelling(
+            spelling,
+        )))
     };
     // The shape that needed it: `take(T*)` and `take(T)` both deduce to `int*` for an `int*` argument, so the
     // ranking ties and the language's answer is partial ordering — `T*` is more specialized.
-    let by_pointer = Candidate::new(
-        vec![a_written_type("int*")],
-        false,
-        "take(T*)".to_string(),
-    )
-    .with_declaration(vec![a_written_type("T*")], vec!["T".to_string()]);
+    let by_pointer = Candidate::new(vec![a_written_type("int*")], false, "take(T*)".to_string())
+        .with_declaration(vec![a_written_type("T*")], vec!["T".to_string()]);
     let by_value = Candidate::new(vec![a_written_type("int*")], false, "take(T)".to_string())
         .with_declaration(vec![a_written_type("T")], vec!["T".to_string()]);
 

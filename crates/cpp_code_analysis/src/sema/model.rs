@@ -52,9 +52,8 @@ use std::path::{Path, PathBuf};
 use cpp_parser::CppSyntaxNode;
 
 use crate::index::project::{self, MemberList, ProjectIndex};
-use crate::index::types::{ComputedType, TypeId};
+use crate::index::types::ComputedType;
 use crate::sema::types::Type;
-use crate::summary::DeclaredType;
 use crate::{Known, ScopeTree};
 
 /// **A file, the index, and a way to read another file** — see the module documentation.
@@ -75,10 +74,6 @@ pub struct SemanticModel<'a> {
     /// shared model is the ordinary case, and a check that had to hold `&mut` would not be able to ask two questions
     /// while iterating the file.
     types: project::TypeMemo,
-    /// **The computed form of the storage handles this request has already materialized.** Materializing copies names
-    /// and shares children; one member walk asks the same handle many times, and the request, not the index, is the
-    /// right owner of that cache.
-    computed: RefCell<BTreeMap<TypeId, ComputedType>>,
     /// **What `members_of` was asked, and what it answered** — a class's members do not change during one file's checks, and
     /// the same class is asked once per member access. See `members_of` for the measurement that made this necessary.
     members: RefCell<BTreeMap<String, Known<MemberList>>>,
@@ -117,7 +112,6 @@ impl<'a> SemanticModel<'a> {
             path,
             resolver: RefCell::new(resolver),
             types: project::TypeMemo::default(),
-            computed: RefCell::new(BTreeMap::new()),
             members: RefCell::new(BTreeMap::new()),
             computed_members: RefCell::new(HashMap::new()),
             shapes: sema::declarations::ShapeTable::new(),
@@ -158,26 +152,11 @@ impl<'a> SemanticModel<'a> {
         )
     }
 
-    /// **Materialize a stored handle once per request.** The store stays read-only; this is the computation-side
-    /// cache the query is allowed to own.
-    pub fn computed_type(&self, id: TypeId) -> Option<ComputedType> {
-        if let Some(found) = self.computed.borrow().get(&id) {
-            return Some(found.clone());
-        }
-        let found = self.index.types().materialize(id)?;
-        self.computed.borrow_mut().insert(id, found.clone());
-        Some(found)
-    }
-
     /// **A member's type in the computation layer**: the stored handle materialized once, then the member's own
-    /// instantiation bindings applied structurally. No spelling is parsed and no new `TypeId` is interned.
+    /// instantiation bindings applied structurally. No spelling is parsed and no type is interned.
     pub fn computed_type_of_member(&self, member: &crate::ProjectMember) -> Option<ComputedType> {
         let fact = self.index.member_fact(member)?;
-        let base = match &fact.type_of {
-            DeclaredType::Stored(id) => self.computed_type(*id)?,
-            DeclaredType::Computed(computed) => (**computed).clone(),
-            DeclaredType::None => return None,
-        };
+        let base = fact.type_of.as_computed()?;
         Some(match &member.substitution {
             Some(substitution) => base.substituted(&substitution.bindings),
             None => base,
@@ -188,11 +167,7 @@ impl<'a> SemanticModel<'a> {
     /// half, for the member functions whose declared type is the one they return.
     pub fn member_returns(&self, member: &crate::ProjectMember) -> Option<ComputedType> {
         let fact = self.index.member_fact(member)?;
-        let base = match &fact.returns {
-            DeclaredType::Stored(id) => self.computed_type(*id)?,
-            DeclaredType::Computed(computed) => (**computed).clone(),
-            DeclaredType::None => return None,
-        };
+        let base = fact.returns.as_computed()?;
         Some(match &member.substitution {
             Some(substitution) => base.substituted(&substitution.bindings),
             None => base,

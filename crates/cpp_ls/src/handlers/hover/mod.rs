@@ -1407,6 +1407,9 @@ fn member_markdown(
         fact: member.fact,
     };
     let displayed = session.index().member_display_fact(member);
+    if session.index().member_name(member) == "second" {
+        eprintln!("[member] sub={:?} raw={:?} shown={:?}", member.substitution, session.index().member_fact(member).map(|f| &f.type_of), displayed.as_ref().map(|f| &f.type_of));
+    }
     declaration_markdown_with(session, view, &definition, displayed.as_ref(), None)
 }
 
@@ -1812,9 +1815,11 @@ fn a_line(session: &Session<DiskFiles>, fact: &DeclFact) -> String {
 /// **A fact's type as the card prints it** — the stored handle printed from the index's store, or the synthesized
 /// value printed directly. This is the display edge; nothing is parsed.
 fn shown_type_of(index: &ProjectIndex, fact: &DeclFact) -> Option<String> {
-    index
+    let shown = index
         .type_spelling_of(fact)
-        .map(|spelled| spelled.to_string())
+        .map(|spelled| spelled.to_string());
+    if fact.name == "priority" { eprintln!("[hover] priority {:?} {:?}", fact.type_of, shown); }
+    shown
 }
 
 /// [`shown_type_of`] for a function's return type.
@@ -2149,6 +2154,9 @@ fn declaration_markdown_with(
         return code_block("the answer names a file the index does not hold");
     };
     let found_fact = &found_fact;
+    if found_fact.name == "second" {
+        eprintln!("[card] substituted={} type={:?}", substituted.is_some(), found_fact.type_of);
+    }
     // **A return type read as a macro's name is corrected here.** `wincon.h` writes
     //
     // ```c
@@ -2285,6 +2293,10 @@ fn declaration_markdown_with(
             view,
             file::coordinates::ReadingOffset::new(corrected.name_range.start_offset),
         )
+        // **An empty type is "no answer", not `void`.** A declaration whose type has no spelling — an anonymous
+        // struct's variable — reaches this point with the empty `ComputedType`, and parsing that spelling is the one
+        // way this layer can turn "nothing was written" into the *type* `void`.
+        && !deduced.type_of.trim().is_empty()
     {
         // **The reference belongs to the binding, not to the element type.** `type_at` decomposes the pattern to the
         // element (`const std::string`); the `&` in `const auto& [key, value]` is still what the name denotes.

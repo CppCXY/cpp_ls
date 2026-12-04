@@ -33,7 +33,7 @@ use crate::cache;
 use crate::condition;
 use crate::index;
 use crate::index::params::{ParameterFact, ParamsId, ParamsStore};
-use crate::index::types::{ComputedType, TypeId, TypeTable};
+use crate::index::types::ComputedType;
 use crate::macros;
 use crate::paths;
 use crate::preprocess;
@@ -55,6 +55,7 @@ use cpp_parser::lex;
 use cpp_toolchain::FeatureProbe;
 use smol_str::SmolStr;
 use std::path::Path;
+use std::sync::Arc;
 
 use crate::Marked;
 use crate::cache::SummaryKey;
@@ -137,73 +138,57 @@ impl DeclModifiers {
     }
 }
 
-/// **The type a declaration carries** — the one value that answers "stored, synthesized, or absent?".
+/// **The type a declaration carries** — the value itself, or the honest absence of one.
 ///
-/// A [`DeclFact`] moves between arenas. A fact filed in a summary holds a [`TypeId`] into the one global
-/// [`TypeStore`], while a fact a query synthesized — a view fact built from a buffer the index has not read, a
-/// generated member, a substituted display copy — has no arena to intern into. Storing an `Option<TypeId>` and an
-/// `Option<Arc<ComputedType>>` side by side made that a pair of fields that had to agree with each other; this enum
-/// is the choice itself.
+/// This is deliberately **not** a handle into a type arena. A [`DeclFact`] moves between a summary, a cooked
+/// reading, the index's synthetic arena, a query's display copy and the on-disk codec, and a handle is only
+/// meaningful beside the table that issued it. An immutable [`ComputedType`] is a value: it can be cloned into
+/// any of those containers, shared through `Arc`, encoded beside the fact, and read by a consumer with no
+/// `ProjectIndex` in hand at all. There is no second representation and no id space, so no two arenas can alias.
 ///
-/// There is **no second `TypeStore` and no arena tag**: [`DeclaredType::Stored`] is always a handle into the one
-/// global store, and [`DeclaredType::Computed`] is a value for which no `TypeId` exists at all.
+/// The enum keeps the two states named: [`DeclaredType::None`] is "the declaration states no type, or none this
+/// reading could reach", and [`DeclaredType::Computed`] is the type the builder lowered from the declaration's own
+/// syntax. Both are eight bytes, because `Arc`'s non-null niche fills the `Option`-shaped hole.
 ///
-/// [`TypeStore`]: crate::index::types::TypeStore
+/// The same representation is used by [`DeclFact::type_of`]/[`DeclFact::returns`] and by
+/// [`crate::index::params::ParameterFact::type_of`].
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum DeclaredType {
     /// The declaration states no type, or none this reading could reach.
     #[default]
     None,
-    /// A handle into the one global [`TypeStore`]; valid only after the summary or reading is filed in an index.
-    Stored(TypeId),
-    /// A query-synthesized type. No [`TypeId`] exists for it and none is invented: an ID from a second store would
-    /// silently alias the global one.
-    Computed(std::sync::Arc<ComputedType>),
+    /// The type itself, lowered from the declaration's syntax once at the construction edge.
+    Computed(Arc<ComputedType>),
 }
 
 impl DeclaredType {
-    /// Is there no type at all — neither stored nor computed?
+    /// Is there no type at all?
     pub fn is_none(&self) -> bool {
         matches!(self, Self::None)
     }
 
-    /// The handle this value holds, when it is stored.
-    pub fn stored_id(&self) -> Option<TypeId> {
-        match self {
-            Self::Stored(id) => Some(*id),
-            _ => None,
-        }
-    }
-
-    /// The synthesized value this type holds, when it is computed.
-    pub fn computed(&self) -> Option<&std::sync::Arc<ComputedType>> {
+    /// The value this type holds, when there is one.
+    pub fn computed(&self) -> Option<&Arc<ComputedType>> {
         match self {
             Self::Computed(computed) => Some(computed),
-            _ => None,
-        }
-    }
-
-    /// **The type as the computation layer works on it.** A stored handle is materialized from `store` — the one
-    /// global store, never a local one — and a synthesized value is cloned. Nothing is parsed.
-    pub fn as_computed(&self, store: &index::types::TypeStore) -> Option<ComputedType> {
-        match self {
             Self::None => None,
-            Self::Stored(id) => store.materialize(*id),
-            Self::Computed(computed) => Some((**computed).clone()),
         }
     }
 
-    /// Does this value carry a type at all, stored or computed?
+    /// Does this value carry a type at all?
     pub fn has_value(&self) -> bool {
         !self.is_none()
     }
 
-    /// A stored handle, or [`DeclaredType::None`] for the [`TypeId::NONE`] sentinel.
-    ///
-    /// A summary built from syntax marks "no type" with the sentinel, so the builder funnels the two through here
-    /// rather than letting a `Stored(NONE)` into the vocabulary.
-    pub(crate) fn from_stored(id: TypeId) -> Self {
-        if id.is_none() { Self::None } else { Self::Stored(id) }
+    /// **The type as the computation layer works on it**, cloned out of the fact. Nothing is parsed and no
+    /// table is consulted: the value is already the immutable [`ComputedType`] the builder lowered.
+    pub fn as_computed(&self) -> Option<ComputedType> {
+        self.computed().map(|computed| (**computed).clone())
+    }
+
+    /// A lowered type, or [`DeclaredType::None`] when the declaration stated none.
+    pub fn from_computed(computed: Option<ComputedType>) -> Self {
+        computed.map_or(Self::None, |computed| Self::Computed(Arc::new(computed)))
     }
 }
 
@@ -303,12 +288,10 @@ pub struct DeclFact {
     ///
     /// Three limits, all deliberate:
     ///
-    /// * **A value, not a spelling.** A stored fact holds a [`DeclaredType::Stored`] handle into the one global
-    ///   [`TypeStore`], which keeps the source spelling beside the structure, so a display edge can print what the
-    ///   file wrote and a computation edge can materialize a [`ComputedType`] without parsing anything. A fact a
-    ///   query synthesized — a view fact built from a buffer the index has not read, a generated member, a
-    ///   substituted display copy — carries a [`DeclaredType::Computed`] value instead: minting a `TypeId` for it
-    ///   would need a second store, and an ID from a second store would silently alias the global one.
+    /// * **A value, not a spelling.** The fact carries the immutable [`ComputedType`] the builder lowered from
+    ///   the declaration's syntax once at the construction edge — no handle, no arena, and no source-spelling side
+    ///   table. The same value travels to every container the fact does: a summary, a cooked reading, a query's
+    ///   display copy, and the on-disk cache. Display is [`ComputedType`]'s canonical `Display`.
     /// * **Only for variables, fields and parameters.** A class or a function declares no type in this sense: a
     ///   class *is* one and a function *returns* one, and those spellings live in a different part of the syntax.
     ///   [`DeclaredType::None`] is the honest answer for them.
@@ -316,7 +299,6 @@ pub struct DeclFact {
     ///   not part of the type's name and a lookup by name is what this is for. `unsigned long` survives, because
     ///   there the words *are* the type.
     ///
-    /// [`TypeStore`]: crate::index::types::TypeStore
     pub type_of: DeclaredType,
     /// The type a **function** returns, by the same rule as [`DeclFact::type_of`] — see [`DeclaredType`].
     ///
@@ -592,18 +574,10 @@ impl DeclarationAccounting {
 }
 
 impl DeclFact {
-    /// The interned form of [`DeclFact::type_of`], when the summary has been inserted into an index.
-    pub fn type_of_id(&self) -> Option<TypeId> {
-        self.type_of.stored_id()
-    }
-
-    /// The interned form of [`DeclFact::returns`], when the summary has been inserted into an index.
-    pub fn returns_id(&self) -> Option<TypeId> {
-        self.returns.stored_id()
-    }
-
-    /// **Does this fact carry a type at all** — stored or computed? A consumer deciding "is this a typedef"
-    /// asks this; one that wants the type itself asks [`crate::ProjectIndex::computed_type_of`].
+    /// **Does this fact carry a type at all?** A consumer deciding "is this a typedef"
+    /// asks this; one that wants the type itself asks [`ProjectIndex::computed_type_of`].
+    ///
+    /// [`ProjectIndex::computed_type_of`]: crate::ProjectIndex::computed_type_of
     pub fn has_type_of(&self) -> bool {
         self.type_of.has_value()
     }
@@ -613,22 +587,13 @@ impl DeclFact {
         self.returns.has_value()
     }
 
-    /// **Take another fact's computed types**, for a display copy that was rebuilt from a second reading.
+    /// **Take another fact's types**, for a display copy that was rebuilt from a second reading.
     ///
-    /// The copy has no arena of its own, so it cannot keep the other fact's handles: they would index a table that
-    /// does not travel with it. It keeps the computed values instead, and an ordinary stored type becomes
-    /// [`DeclaredType::None`] — the same shape a synthesized fact has.
+    /// The values are immutable and own their names and children, so the copy keeps them directly; no handle
+    /// names an arena that does not travel with it.
     pub fn use_the_types_of(&mut self, other: &DeclFact) {
-        self.type_of = other
-            .type_of
-            .computed()
-            .cloned()
-            .map_or(DeclaredType::None, DeclaredType::Computed);
-        self.returns = other
-            .returns
-            .computed()
-            .cloned()
-            .map_or(DeclaredType::None, DeclaredType::Computed);
+        self.type_of = other.type_of.clone();
+        self.returns = other.returns.clone();
     }
 
     /// The boxed half's cost, or zero for the common fact that has no box.
@@ -1460,7 +1425,7 @@ struct UnitState {
 
 /// One definition the unit has in force: what it says, and where it was said.
 struct Binding {
-    definition: std::sync::Arc<MacroDef>,
+    definition: Arc<MacroDef>,
     /// The file that wrote it — a position means nothing without it, and only the file being walked can have
     /// written something *below* the condition being answered.
     defined_in: Box<Path>,
@@ -1468,7 +1433,7 @@ struct Binding {
 }
 
 impl UnitState {
-    fn define(&mut self, name: &str, definition: std::sync::Arc<MacroDef>, file: &Path, at: usize) {
+    fn define(&mut self, name: &str, definition: Arc<MacroDef>, file: &Path, at: usize) {
         self.definitions.insert(
             name.into(),
             Binding {
@@ -1503,8 +1468,7 @@ pub struct MacroDefinitions {
     /// **The path is shared**, not owned per key: the same header defines hundreds of macros, and a `PathBuf` per
     /// entry was hundreds of copies of the same path — measured at 34 000 entries on a cold start, most of them
     /// pointing into about 400 files.
-    parsed:
-        std::collections::HashMap<(std::sync::Arc<Path>, usize), Option<std::sync::Arc<MacroDef>>>,
+    parsed: std::collections::HashMap<(Arc<Path>, usize), Option<Arc<MacroDef>>>,
     /// What the map holds, in the estimate [`MacroDefinitions::accounting`] makes — the number the budget below is
     /// deducted from.
     bytes: usize,
@@ -1594,35 +1558,20 @@ mod fact_size_tests {
 #[cfg(test)]
 mod declared_type_tests {
     use super::{ComputedType, DeclaredType};
-    use crate::index::types::{TypeId, TypeStore};
+    use crate::index::types::PrimaryType;
+    use std::sync::Arc;
 
-    /// **One enum, three answers** — the accessors a consumer uses to tell stored, computed and absent apart, and
-    /// `as_computed` as the single materialization edge.
+    /// **Two states, one cheap value** — a lowered type and its absence, with `as_computed` as the single edge a
+    /// consumer uses to get the value out.
     #[test]
-    fn the_three_states_are_distinguishable() {
-        let mut store = TypeStore::new();
-        let id = store.intern_spelling("int");
-
-        let stored = DeclaredType::Stored(id);
-        assert!(!stored.is_none());
-        assert!(stored.has_value());
-        assert_eq!(stored.stored_id(), Some(id));
-        assert!(stored.computed().is_none());
-        assert_eq!(
-            stored.as_computed(&store).map(|computed| computed.to_string()),
-            Some("int".to_string()),
-            "a stored handle is materialized through the store it names"
-        );
-
-        let computed = DeclaredType::Computed(std::sync::Arc::new(ComputedType::Primary(
-            crate::index::types::PrimaryType::UnsignedLong,
-        )));
+    fn the_two_states_are_distinguishable() {
+        let computed =
+            DeclaredType::Computed(Arc::new(ComputedType::Primary(PrimaryType::UnsignedLong)));
         assert!(!computed.is_none());
         assert!(computed.has_value());
-        assert_eq!(computed.stored_id(), None);
         assert!(computed.computed().is_some());
         assert_eq!(
-            computed.as_computed(&store).map(|computed| computed.to_string()),
+            computed.as_computed().map(|computed| computed.to_string()),
             Some("unsigned long".to_string()),
             "a computed value is already materialized and is cloned, not interned"
         );
@@ -1630,15 +1579,18 @@ mod declared_type_tests {
         let absent = DeclaredType::None;
         assert!(absent.is_none());
         assert!(!absent.has_value());
-        assert_eq!(absent.stored_id(), None);
         assert!(absent.computed().is_none());
-        assert!(absent.as_computed(&store).is_none());
+        assert!(absent.as_computed().is_none());
         assert_eq!(DeclaredType::default(), DeclaredType::None);
 
         assert_eq!(
-            DeclaredType::from_stored(TypeId::NONE),
+            DeclaredType::from_computed(None),
             DeclaredType::None,
-            "the sentinel is an absence, never `Stored(NONE)`"
+            "no lowered type is an absence, never a wrapper around one"
+        );
+        assert_eq!(
+            DeclaredType::from_computed(Some(ComputedType::Primary(PrimaryType::Int))),
+            DeclaredType::Computed(Arc::new(ComputedType::Primary(PrimaryType::Int)))
         );
     }
 }
@@ -1670,7 +1622,6 @@ impl FileSummary {
                 .iter()
                 .map(DeclFact::heap_bytes)
                 .sum::<usize>()
-            + self.types.heap_bytes()
             + self.macros.iter().map(MacroFact::heap_bytes).sum::<usize>()
             + self
                 .includes
@@ -1708,10 +1659,7 @@ impl MacroDefinitions {
     pub fn accounting(&self) -> (usize, usize) {
         let mut bytes = 0usize;
         for (key, definition) in &self.parsed {
-            bytes += size_of::<(
-                (std::path::PathBuf, usize),
-                Option<std::sync::Arc<MacroDef>>,
-            )>();
+            bytes += size_of::<((std::path::PathBuf, usize), Option<Arc<MacroDef>>)>();
             bytes += key.0.as_os_str().len();
             if let Some(definition) = definition {
                 bytes += size_of::<MacroDef>() + definition.name.len();
@@ -1736,8 +1684,8 @@ impl MacroDefinitions {
         path: &Path,
         source: &str,
         fact: &MacroFact,
-    ) -> Option<std::sync::Arc<MacroDef>> {
-        let key = (std::sync::Arc::from(path), fact.range.start_offset);
+    ) -> Option<Arc<MacroDef>> {
+        let key = (Arc::from(path), fact.range.start_offset);
         // **The key allocates, and it stays that way because the measurement said the allocation is
         // 1 s of a 250 s index.** A counter was put here to answer "what fraction of lookups are
         // hits" — five million lookups per index at 98.7%, so the waste is real and the fix is not
@@ -1747,7 +1695,7 @@ impl MacroDefinitions {
             return known.clone();
         }
 
-        let definition = read_back_a_define(source, fact).map(std::sync::Arc::new);
+        let definition = read_back_a_define(source, fact).map(Arc::new);
 
         // **The budget, checked on the way in.** A definition is one `#define` line re-read from a file already in
         // memory, so dropping the whole table costs less than tracking a weight per entry on this path — which is
@@ -1756,10 +1704,7 @@ impl MacroDefinitions {
             self.parsed.clear();
             self.bytes = 0;
         }
-        self.bytes += size_of::<(
-            (std::sync::Arc<Path>, usize),
-            Option<std::sync::Arc<MacroDef>>,
-        )>();
+        self.bytes += size_of::<((Arc<Path>, usize), Option<Arc<MacroDef>>)>();
         self.bytes += size_of::<MacroDef>();
         if let Some(definition) = &definition {
             self.bytes += definition.name.len();
@@ -1799,7 +1744,7 @@ impl MacroDefinitions {
         path: &Path,
         source: &str,
         fact: &MacroFact,
-    ) -> Option<std::sync::Arc<MacroDef>> {
+    ) -> Option<Arc<MacroDef>> {
         self.definition_of(path, source, fact)
     }
 }
@@ -2142,7 +2087,7 @@ pub struct TranslationUnit {
     ///
     /// Derived state, like [`TranslationUnit::paths`]: it is a function of `events`, so it is built by the
     /// constructors rather than stored in the cache format.
-    pub(crate) by_name: std::collections::HashMap<std::sync::Arc<str>, Vec<u32>>,
+    pub(crate) by_name: std::collections::HashMap<Arc<str>, Vec<u32>>,
     /// **The unit's [UnitDefinitions], built at most once** — the second pass asks for them again for every slice
     /// that reuses this timeline, and building them is a walk of every event with an Arc per definition.
     ///
@@ -2194,14 +2139,14 @@ pub struct TranslationUnit {
 /// alternative — a second struct in the codec that mirrors it — is a second place for a field to be forgotten.
 #[derive(Clone, Debug)]
 pub(crate) struct TuEvent {
-    pub(crate) name: std::sync::Arc<str>,
+    pub(crate) name: Arc<str>,
     /// `None` for an `#undef`.
     pub(crate) function_like: Option<bool>,
     /// The shape of the replacement list, as the parser reads it.
     pub(crate) body: Option<MacroBody>,
     /// The replacement list as text — **shared**, see [`cpp_parser::IncludedMacro::body_text`].
-    pub(crate) body_text: Option<std::sync::Arc<str>>,
-    pub(crate) parameters: Option<std::sync::Arc<str>>,
+    pub(crate) body_text: Option<Arc<str>>,
+    pub(crate) parameters: Option<Arc<str>>,
     /// Where the **replacement list** is, in the file that wrote it.
     ///
     /// Kept so that a definition this unit hands to the cooker can carry **real positions**: the body's text is
@@ -2286,14 +2231,14 @@ impl TimelineBuilder {
         let body_text = fact
             .body_range
             .and_then(|range| source.get(range.start_offset..range.start_offset + range.length))
-            .map(std::sync::Arc::from);
+            .map(Arc::from);
         let parameters = fact
             .body_range
             .and_then(|range| parameters_before(source, range.start_offset))
-            .map(std::sync::Arc::from);
+            .map(Arc::from);
 
         self.events.push(TuEvent {
-            name: std::sync::Arc::from(&*fact.name),
+            name: Arc::from(&*fact.name),
             function_like: fact.kind.is_definition().then_some(fact.function_like),
             body: fact.kind.is_definition().then_some(fact.body),
             body_text,
@@ -2418,13 +2363,13 @@ impl TranslationUnit {
                 .or_insert(index as u32);
         }
 
-        let mut by_name: std::collections::HashMap<std::sync::Arc<str>, Vec<u32>> =
+        let mut by_name: std::collections::HashMap<Arc<str>, Vec<u32>> =
             std::collections::HashMap::new();
         for (index, event) in events.iter().enumerate() {
             // Walk order, which is the order the queries rely on: the last entry of a name's list is the last fact
             // the walk put in force for it.
             by_name
-                .entry(std::sync::Arc::clone(&event.name))
+                .entry(Arc::clone(&event.name))
                 .or_default()
                 .push(index as u32);
         }
@@ -2501,7 +2446,7 @@ impl TranslationUnit {
         // **A slot per event, nothing lexed.** A body is read the first time the cook asks for it, which is what makes
         // this table cheap to build and is why the cache that used to sit in front of it is gone — see
         // [`UnitDefinitions::of`] for the measurement.
-        let mut by_event: Vec<Option<std::sync::OnceLock<Option<std::sync::Arc<MacroDef>>>>> =
+        let mut by_event: Vec<Option<std::sync::OnceLock<Option<Arc<MacroDef>>>>> =
             (0..self.events.len()).map(|_| None).collect();
         let mut function_like_without_parameters = 0usize;
         let mut without_a_body = 0usize;
@@ -2982,7 +2927,7 @@ pub struct UnitDefinitions<'unit> {
     unit: &'unit TranslationUnit,
     /// Parallel to `TranslationUnit::events`: the definition a fact becomes as a `#define` line, or `None` when that
     /// fact is not one this reader can put back together.
-    by_event: Vec<Option<std::sync::OnceLock<Option<std::sync::Arc<MacroDef>>>>>,
+    by_event: Vec<Option<std::sync::OnceLock<Option<Arc<MacroDef>>>>>,
     /// Definitions whose parameter list the evidence does not carry — a function-like macro that cannot be
     /// substituted into, so it is not in the table. Counted for the unit; see [`TranslationUnit::definitions`].
     pub function_like_without_parameters: usize,
@@ -3000,7 +2945,7 @@ impl UnitDefinitions<'_> {
     pub fn heap_bytes(&self) -> usize {
         let mut bytes = size_of::<UnitDefinitions<'_>>()
             + self.by_event.capacity()
-                * size_of::<Option<std::sync::OnceLock<Option<std::sync::Arc<MacroDef>>>>>();
+                * size_of::<Option<std::sync::OnceLock<Option<Arc<MacroDef>>>>>();
         for definition in self.by_event.iter().flatten().filter_map(|cell| cell.get()) {
             let Some(definition) = definition else {
                 continue;
@@ -3018,12 +2963,12 @@ impl UnitDefinitions<'_> {
     /// The body is lexed here rather than when the unit was prepared: on `import std;` the table holds tens of thousands
     /// of definitions and the cook meets a fraction of them, so the eager version lexed replacement lists nothing would
     /// ever expand. A slot remembers its answer — including "this one does not read" — so a second ask costs nothing.
-    pub(crate) fn of(&self, index: u32) -> Option<&std::sync::Arc<MacroDef>> {
+    pub(crate) fn of(&self, index: u32) -> Option<&Arc<MacroDef>> {
         let cell = self.by_event.get(index as usize)?.as_ref()?;
         cell.get_or_init(|| {
             let event = self.unit.events.get(index as usize)?;
             let body = event.body_text.as_deref()?;
-            let built = definition_written_at(event, body).map(std::sync::Arc::new);
+            let built = definition_written_at(event, body).map(Arc::new);
             if built.is_none() {
                 self.unreadable
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -3550,7 +3495,7 @@ impl MacroFacts for MacroView<'_> {
         }
     }
 
-    fn parameters_of(&self, name: &str, offset: usize) -> Option<&std::sync::Arc<str>> {
+    fn parameters_of(&self, name: &str, offset: usize) -> Option<&Arc<str>> {
         let (at, event) = self.the_binding(name)?;
         match (at <= offset, event.function_like, event.body) {
             (true, Some(_), Some(_)) => event.parameters.as_ref(),
@@ -5527,9 +5472,6 @@ pub struct FileSummary {
     /// against the file it claims to describe rather than trusted because it was found.
     pub key: SummaryKey,
     pub declarations: Vec<DeclFact>,
-    /// **The summary's local type table.** Facts hold local IDs on disk; inserting into a `ProjectIndex` imports
-    /// this table and rewrites them to process-local handles. Empty for a summary built directly from syntax.
-    pub types: TypeTable,
     /// The summary's local parameter arena, indexed by `DeclFact::parameters`.
     pub parameters: ParamsStore,
     pub macros: Vec<MacroFact>,
@@ -5717,7 +5659,6 @@ impl FileSummary {
             path: path.into(),
             key,
             declarations: Vec::new(),
-            types: TypeTable::default(),
             parameters: ParamsStore::default(),
             macros: Vec::new(),
             includes: Vec::new(),
@@ -6056,7 +5997,7 @@ pub struct IndexedRendering {
     ///
     /// Keeping it costs one `Arc` clone: the renderer already holds the text in an `Arc`, so this is a pointer and
     /// not a copy of a header. It is what makes "the reading exists" and "the reading is available" the same state.
-    pub rendered: std::sync::Arc<preprocess::cooked::RenderedCooked>,
+    pub rendered: Arc<preprocess::cooked::RenderedCooked>,
     /// How the mapping went: ranges placed, ranges that landed nowhere.
     pub mapped: MapReport,
     /// The parse errors of the rendering, placed in the file.
@@ -6124,7 +6065,7 @@ impl preprocess::cooked::MacroEnvironment for MacroView<'_> {
 /// Lazy on both sides: the table lexes a replacement list the first time a rendering meets it, and a slot nobody asks
 /// for is never read. `of` is the reader; this trait is the door the renderer is allowed to knock on.
 impl preprocess::cooked::UnitDefinitionsView for UnitDefinitions<'_> {
-    fn definition_of(&self, index: u32) -> Option<&std::sync::Arc<MacroDef>> {
+    fn definition_of(&self, index: u32) -> Option<&Arc<MacroDef>> {
         self.of(index)
     }
 }

@@ -32,7 +32,6 @@
 //! **guarded** include is reported as [`Known::Unknown`] rather than as visible or invisible — the same rule the
 //! rest of the crate follows, and the reason [`IncludeFact`](crate::summary::IncludeFact) carries a guard at all.
 
-use super::types::TypeStore;
 use crate::CookedDiagnostic;
 use crate::IndexedRendering;
 use cpp_parser::SourceRange;
@@ -109,19 +108,11 @@ pub const DEFAULT_COOKED_BUDGET_BYTES: usize = 256 * 1024 * 1024;
 pub struct CookedFile {
     /// The declarations the rendering read as, every range mapped back into the file.
     pub declarations: Vec<DeclFact>,
-    /// **The local type table the declarations' handles index**, imported into the index's one global
-    /// [`crate::index::types::TypeStore`] when the reading is filed — see
-    /// [`crate::ProjectIndex::insert_cooked`].
-    ///
-    /// The same contract a [`crate::FileSummary`]'s table has: a fact holds a local [`TypeId`], and the table travels
-    /// with it so the ID can be rewritten once at insertion. A reading built by hand (a test, a caller with facts and
-    /// no parse) leaves it empty and uses the facts' synthetic computed types instead.
-    pub types: crate::index::types::TypeTable,
-    /// **The reading's local parameter table**, indexed by [`DeclFact::parameters`] — the same contract
-    /// [`CookedFile::types`] has, and for the same reason: a rendering is parsed into *its own* summary, so its facts
-    /// name `ParamsId`s in that summary's store, and that store has to travel with the declarations or the handles
-    /// would be resolved against an unrelated table. [`crate::ProjectIndex::insert_cooked`] imports and remaps this
-    /// table once, exactly as it does the type table.
+    /// **The reading's local parameter table**, indexed by [`DeclFact::parameters`] — the same contract a
+    /// [`crate::FileSummary`]'s table has, and for the same reason: a rendering is parsed into *its own* summary, so
+    /// its facts name `ParamsId`s in that summary's store, and that store has to travel with the declarations or the
+    /// handles would be resolved against an unrelated table. [`crate::ProjectIndex::insert_cooked`] imports this
+    /// table once. (Types need no matching table: each fact carries its immutable `ComputedType`.)
     ///
     /// This is not a second global store: a fact of a cooked reading is resolved by the reading that filed it (see
     /// [`crate::ProjectIndex::parameter_facts_of`]), and a reading built by hand may leave the table empty — its
@@ -160,7 +151,6 @@ impl CookedFile {
     pub fn declarations(declarations: Vec<DeclFact>) -> Self {
         CookedFile {
             declarations,
-            types: crate::index::types::TypeTable::default(),
             parameters: crate::index::params::ParamsStore::default(),
             macros: Vec::new(),
             diagnostics: Vec::new(),
@@ -176,7 +166,6 @@ impl CookedFile {
                 .iter()
                 .map(DeclFact::heap_bytes)
                 .sum::<usize>()
-            + self.types.heap_bytes()
             + self.parameters.accounting()
             + self.macros.iter().map(MacroFact::heap_bytes).sum::<usize>()
             + self.diagnostics.len() * size_of::<CookedDiagnostic>()
@@ -184,7 +173,7 @@ impl CookedFile {
 }
 
 impl From<IndexedRendering> for CookedFile {
-    /// What the index keeps of a rendering's reading: the declarations, **the type table their handles index**, the
+    /// What the index keeps of a rendering's reading: the declarations, **the type values they carry**, the
     /// macros it was read with, the errors this file can show, and the count of the ones it cannot.
     ///
     /// The summary itself is still not kept, and the reason stands: a rendering's **directives and includes** are
@@ -194,7 +183,6 @@ impl From<IndexedRendering> for CookedFile {
     fn from(indexed: IndexedRendering) -> Self {
         CookedFile {
             declarations: indexed.summary.declarations,
-            types: indexed.summary.types,
             parameters: indexed.summary.parameters,
             macros: indexed.summary.macros,
             diagnostics: indexed.diagnostics,
@@ -473,8 +461,6 @@ pub struct ProjectIndex {
     /// still does for a caller that builds an index by hand. See [`crate::index::environment`] for what the field
     /// is complete about and what it deliberately is not.
     macros: Marked,
-    /// The interned types of every declaration this index has inserted.
-    types: TypeStore,
     /// The interned parameter lists of every declaration this index has inserted.
     parameters: crate::index::params::ParamsStore,
     /// **What the cooked reading found**, by normalized path — the declarations a compiler sees, and the errors the

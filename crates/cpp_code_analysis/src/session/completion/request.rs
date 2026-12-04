@@ -886,15 +886,10 @@ impl<F: FileProvider + Clone> Session<F> {
                 indexed
                     .and_then(|found| {
                         let fact = self.definition_fact(&found)?;
-                        fact.returns_id()
-                            .and_then(|id| self.store.index().types().materialize(id))
-                            .map(|computed| computed.to_string())
-                            .or_else(|| {
-                                self.store
-                                    .index()
-                                    .returns_spelling_of(fact)
-                                    .map(|spelled| spelled.to_string())
-                            })
+                        self.store
+                            .index()
+                            .returns_spelling_of(fact)
+                            .map(|spelled| spelled.to_string())
                     })
                     .or_else(|| {
                         local.and_then(|found| {
@@ -1020,13 +1015,12 @@ impl<F: FileProvider + Clone> Session<F> {
                 let Some(fact) = index.member_fact(member) else {
                     return false;
                 };
-                // **The parameter's own type, structurally.** A member's list is a fact like any other; the type
-                // resolves through the one store, and the name a template parameter is compared against is the type's
-                // bare name — no spelling is parsed and no text is split into words.
+                // **The parameter's own type, structurally.** A member's list is a fact like any other; each
+                // parameter carries its lowered type, and the name a template parameter is compared against is the
+                // type's bare name — no spelling is parsed and no text is split into words.
                 let file = index.member_path(member).unwrap_or(Path::new(""));
                 let (parameters, _) = sema::overload::parameters_in_facts(
                     index.parameter_facts_of(file, fact),
-                    index.types(),
                     false,
                 );
                 let Some(parameter) = parameters.get(at) else {
@@ -1080,10 +1074,9 @@ impl<F: FileProvider + Clone> Session<F> {
         let chosen_file = index.member_path(chosen)?.to_path_buf();
 
         // Rule 4: the parameter's name, and the body's call of it.
-        let name = sema::call_syntax::parameter_names_of_fact(index.parameter_facts_of(
-            &chosen_file,
-            &chosen_fact,
-        ))?
+        let name = sema::call_syntax::parameter_names_of_fact(
+            index.parameter_facts_of(&chosen_file, &chosen_fact),
+        )?
         .get(at)
         .cloned()
         .flatten()?;

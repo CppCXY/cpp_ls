@@ -939,6 +939,14 @@ pub(crate) fn type_of_expression_inner(
             };
         };
 
+        // **A `|` whose left operand is a class is a pipe, not bitwise or.** A standard adaptor was answered above;
+        // a project's own `items | filter(items)` is a call this layer does not model, and letting the arithmetic
+        // agreement below answer it reports the right operand's type as if the pipe were `a | b` on two integers.
+        // That is a wrong type where "nothing is known" is the true answer.
+        if operator == "|" && left_type.class_name().is_some() {
+            return Known::Unknown(UnknownReason::UnknownType(Box::from(written)));
+        }
+
         return match type_of_expression_memoed(
             memo,
             shapes,
@@ -2493,10 +2501,7 @@ fn a_member_with_that_arity(
     // **The displayed form of the row**, so the caller reads the return type *this instantiation* has: a member
     // inherited from `enable_shared_from_this<Node>` says `Node *`, not the base's `T *`. The row keeps its
     // `FactRef`; this is the one copy the computation edge is allowed to make of a substituted declaration.
-    Some((
-        index.member_display_fact(found)?,
-        found.declared_in.clone(),
-    ))
+    Some((index.member_display_fact(found)?, found.declared_in.clone()))
 }
 
 /// **What a member whose return type is `auto` returns**, read from its body.
@@ -3102,9 +3107,9 @@ impl NamedDeclaration {
                     sema::declarations::shapes_from(shapes, root),
                     binding,
                 )
-                .filter(|returns| !is_a_placeholder(returns))
+                .filter(|returns| !ComputedType::from(returns).is_a_placeholder())
                 {
-                    Some(returns) => parse_type_spelling(&returns),
+                    Some(returns) => returns,
                     None => {
                         let substitutions = sema::types::TypeSubstitutions::new(
                             &names_for_the_call,
@@ -3210,6 +3215,7 @@ impl NamedDeclaration {
                 // asic_string<char>::_Convert_size<size_t> - so the order does not decide the answer; it decides
                 // which name is left standing when the two lists overlap, and the function's is the nearer.
                 let started = bindings.applied_to(&returns);
+                if fact.name == "find" { eprintln!("[find] returns={returns} started={started} bindings_args={:?}", bindings.arguments().iter().map(|a| a.to_string()).collect::<Vec<_>>()); }
                 let started = if fact.parameters().is_empty() || written_arguments.is_empty() {
                     started
                 } else {
@@ -3631,9 +3637,7 @@ pub(crate) fn a_trait_alias_resolved(
             .get(at)
             .map(|default| default.trim())
             .filter(|default| !default.is_empty() && *default != parameter.as_str())
-            .map(|default| {
-                sema::types::substituted_spelling(default, &parameters, &arguments)
-            });
+            .map(|default| sema::types::substituted_spelling(default, &parameters, &arguments));
         if let Some(written) = argument.or(default) {
             bindings.push((
                 smol_str::SmolStr::new(parameter.as_str()),
