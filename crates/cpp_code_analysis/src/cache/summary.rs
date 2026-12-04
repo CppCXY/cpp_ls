@@ -32,6 +32,8 @@ use crate::Token;
 use crate::cache;
 use crate::condition;
 use crate::index;
+use crate::index::params::{ParameterFact, ParamsId, ParamsStore};
+use crate::index::types::ComputedType;
 use crate::macros;
 use crate::paths;
 use crate::preprocess;
@@ -53,6 +55,7 @@ use cpp_parser::lex;
 use cpp_toolchain::FeatureProbe;
 use smol_str::SmolStr;
 use std::path::Path;
+use std::sync::Arc;
 
 use crate::Marked;
 use crate::cache::SummaryKey;
@@ -92,8 +95,11 @@ impl DeclModifiers {
     pub const MAYBE_UNUSED: Self = Self(1 << 9);
     /// `[[nodiscard]]`.
     pub const NODISCARD: Self = Self(1 << 10);
-    /// A function with a variadic parameter list — `void log(const char*, ...)` or a parameter pack.
-    pub const VARIADIC: Self = Self(1 << 11);
+    // **Bit 11 was `VARIADIC`, and it is retired rather than reused.** It marked a declaration with a variadic
+    // parameter list, which is a property of the **list** and not of the declaration's written modifiers: a list may
+    // be variadic with no parameter writing a pack marker (`void f(...)`), and a pack parameter writes the marker
+    // inside the parameter rather than after the list. The answer lives on `DeclFact::variadic_parameters` now, and
+    // the bit stays unused so a persisted `u32` cannot change meaning under an old name.
     pub const DELETED: Self = Self(1 << 12);
     pub const DEFAULTED: Self = Self(1 << 13);
     /// **A member function declared `const`** — `T sum() const`. Written after the parameter list, which is why it was
@@ -131,6 +137,61 @@ impl DeclModifiers {
         self.0 == 0
     }
 }
+
+/// **The type a declaration carries** — the value itself, or the honest absence of one.
+///
+/// This is deliberately **not** a handle into a type arena. A [`DeclFact`] moves between a summary, a cooked
+/// reading, the index's synthetic arena, a query's display copy and the on-disk codec, and a handle is only
+/// meaningful beside the table that issued it. An immutable [`ComputedType`] is a value: it can be cloned into
+/// any of those containers, shared through `Arc`, encoded beside the fact, and read by a consumer with no
+/// `ProjectIndex` in hand at all. There is no second representation and no id space, so no two arenas can alias.
+///
+/// The enum keeps the two states named: [`DeclaredType::None`] is "the declaration states no type, or none this
+/// reading could reach", and [`DeclaredType::Computed`] is the type the builder lowered from the declaration's own
+/// syntax. Both are eight bytes, because `Arc`'s non-null niche fills the `Option`-shaped hole.
+///
+/// The same representation is used by [`DeclFact::type_of`]/[`DeclFact::returns`] and by
+/// [`crate::index::params::ParameterFact::type_of`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum DeclaredType {
+    /// The declaration states no type, or none this reading could reach.
+    #[default]
+    None,
+    /// The type itself, lowered from the declaration's syntax once at the construction edge.
+    Computed(Arc<ComputedType>),
+}
+
+impl DeclaredType {
+    /// Is there no type at all?
+    pub fn is_none(&self) -> bool {
+        matches!(self, Self::None)
+    }
+
+    /// The value this type holds, when there is one.
+    pub fn computed(&self) -> Option<&Arc<ComputedType>> {
+        match self {
+            Self::Computed(computed) => Some(computed),
+            Self::None => None,
+        }
+    }
+
+    /// Does this value carry a type at all?
+    pub fn has_value(&self) -> bool {
+        !self.is_none()
+    }
+
+    /// **The type as the computation layer works on it**, cloned out of the fact. Nothing is parsed and no
+    /// table is consulted: the value is already the immutable [`ComputedType`] the builder lowered.
+    pub fn as_computed(&self) -> Option<ComputedType> {
+        self.computed().map(|computed| (**computed).clone())
+    }
+
+    /// A lowered type, or [`DeclaredType::None`] when the declaration stated none.
+    pub fn from_computed(computed: Option<ComputedType>) -> Self {
+        computed.map_or(Self::None, |computed| Self::Computed(Arc::new(computed)))
+    }
+}
+
 /// A declaration the file writes: enough to find it, name it, and say what kind of thing it is.
 ///
 /// Deliberately not a syntax tree and not a type: the fields are the ones a *query* needs — where to jump, what to
@@ -219,7 +280,7 @@ pub struct DeclFact {
     /// so the fact of a callee in another file may not exist yet. A second pass could close it, and until then this
     /// answers the case that matters — the helper whose whole job is to free.
     pub frees: u16,
-    /// The type a variable-like declaration was written with, as the file spells it.
+    /// **The type a variable-like declaration was written with** — see [`DeclaredType`].
     ///
     /// The first field in a fact that is not simply "what the file says about this name" but "what the file says
     /// about the *type* of it", and it exists for one query: `widget.size` is answered by finding `Widget` and
@@ -227,41 +288,65 @@ pub struct DeclFact {
     ///
     /// Three limits, all deliberate:
     ///
-    /// * **As written, not resolved.** `Widget`, `ns::Widget` and `std::vector<int>` are stored as spelled, so a
-    ///   consumer resolves them with the qualified-name machinery that already exists — and gets `Unknown` where
-    ///   that machinery cannot go, rather than a guess.
+    /// * **A value, not a spelling.** The fact carries the immutable [`ComputedType`] the builder lowered from
+    ///   the declaration's syntax once at the construction edge — no handle, no arena, and no source-spelling side
+    ///   table. The same value travels to every container the fact does: a summary, a cooked reading, a query's
+    ///   display copy, and the on-disk cache. Display is [`ComputedType`]'s canonical `Display`.
     /// * **Only for variables, fields and parameters.** A class or a function declares no type in this sense: a
     ///   class *is* one and a function *returns* one, and those spellings live in a different part of the syntax.
-    ///   `None` is the honest answer for them.
+    ///   [`DeclaredType::None`] is the honest answer for them.
     /// * **Declaration specifiers are stripped.** `static const Widget` records `Widget`, because a specifier is
     ///   not part of the type's name and a lookup by name is what this is for. `unsigned long` survives, because
     ///   there the words *are* the type.
-    pub type_of: Option<SmolStr>,
-    /// The type a **function** returns, as the file spells it.
     ///
-    /// The other half of [`DeclFact::type_of`], and separate from it for the reason that field's documentation
-    /// gives: a class *is* a type and a function *returns* one, so `Widget make();` has no `type_of` — `make` is
-    /// not a `Widget` and has no members — while its `returns` is what the *call* `make()` has. Collapsing the two
-    /// would make `make.size` resolve as if the function were the object.
+    pub type_of: DeclaredType,
+    /// The type a **function** returns, by the same rule as [`DeclFact::type_of`] — see [`DeclaredType`].
     ///
-    /// It exists for one query: `make().size` is answered by finding what `make` returns and then `size` inside
-    /// that, and nothing else in a fact says how to get from a call to a type.
-    ///
-    /// Same limits as `type_of`: **as written**, so a consumer resolves it with the qualified-name machinery and
-    /// gets `Unknown` where that cannot go; declaration specifiers stripped (`static inline Widget make()` records
-    /// `Widget`); `None` for everything that is not a function.
+    /// Separate from `type_of` for the reason that field's documentation gives: a class *is* a type and a
+    /// function *returns* one, so `Widget make();` has no `type_of` — `make` is not a `Widget` and has no
+    /// members — while its `returns` is what the *call* `make()` has. Collapsing the two would make `make.size`
+    /// resolve as if the function were the object.
     ///
     /// A **trailing return type wins**, and it is the reason this cannot be read out of the specifier sequence
     /// alone: `auto make() -> Widget` spells the type after the parameter list, so the specifiers say `auto`.
-    /// `None` for a return type the file does not state — `auto make() { … }` is deduced, and `auto` is not a
-    /// class anything can be looked up in.
-    pub returns: Option<SmolStr>,
+    /// [`DeclaredType::None`] for a return type the file does not state — `auto make() { … }` is deduced, and
+    /// `auto` is not a class anything can be looked up in.
+    pub returns: DeclaredType,
+    /// The parameter-list handle in the arena that owns this fact — a summary's or a cooked reading's `ParamsStore`;
+    /// `NONE` when there is no list. A synthesized fact has no store, and its list is carried by the index's
+    /// synthetic arena instead (see [`crate::ProjectIndex::parameter_facts_of`]).
+    pub parameters: ParamsId,
+    /// **Does the declaration's list write the C-style `...`** — `void f(int, ...)` and `void f(...)` alike?
+    ///
+    /// # Why it is on the fact rather than in the parameter arena
+    ///
+    /// The ellipsis is a **token of the parameter list**, not a parameter: `void f(int, ...)` has one `CppParam` and a
+    /// `...` beside it, and `void f(...)` has no parameter at all. It is therefore not a
+    /// [`crate::index::params::ParameterFact`], and the list's [`ParamsId`] cannot answer for it alone: a fact does
+    /// not always have an arena that travels with it. A view-made fact carries its list in the index's synthetic
+    /// arena, and a copy a query builds ([`crate::sema::declarations::facts_with_their_types`]) deliberately clears
+    /// its `ParamsId` because the store that issued it is dropped. A bit on the fact is the one representation every
+    /// one of those paths keeps, and it is independent of the handle — `(...)` is a variadic list with **no**
+    /// parameter, so `variadic_parameters: true` beside [`ParamsId::NONE`] is the honest shape.
+    ///
+    /// # It is not the parameter pack
+    ///
+    /// [`crate::index::params::ParameterFact::pack`] is a property of **one parameter**: `T... rest` and
+    /// `Args&&... args` write the marker inside the parameter, and their list is not variadic
+    /// ([`cpp_parser::CppParamList::is_variadic`] asks the list's own direct token). Both syntaxes make a callee
+    /// accept a variable number of arguments, so a ranking ORs the two
+    /// ([`crate::sema::overload::DeclaredParameters::variadic`]); the facts keep them apart because one is a list's
+    /// marker and the other is a parameter's.
+    ///
+    /// Set once, from the declaration's own `CppParamList`, by both fact builders — the summary's
+    /// (`crate::sema::declarations`) and the view synthesizer's (`crate::index::project`).
+    pub variadic_parameters: bool,
     /// **Does the file's own text state this declaration's type across a directive?**
     ///
     /// `bits/stl_bvector.h` writes `emplace_back`'s return type as `#if __cplusplus > 201402L … reference … #else
     /// void … #endif`, and the written reading — which cannot know which branch is live, because that needs the
     /// compiler configuration a summary is deliberately not keyed by — has no single type to report: [`DeclFact::returns`]
-    /// and [`DeclFact::type_of`] are `None` for such a declaration instead of one branch's answer.
+    /// and [`DeclFact::type_of`] are [`DeclaredType::None`] for such a declaration instead of one branch's answer.
     ///
     /// This flag is how a consumer tells that apart from `auto` (also `None`, and nothing to ask) and from a
     /// declaration that simply states no type. A consumer holding a **rendering** — the reading where the directive is
@@ -378,8 +463,12 @@ pub struct DeclFact {
 /// **The fields of a [`DeclFact`] that most declarations do not have** — boxed as a group, see [`DeclFact::detail`].
 /// **Spellings in a detail are `SmolStr` because a detail is storage.** A declaration's detail is kept in a
 /// summary, cloned by queries and written to the cache; a short spelling lives inline, and a long one is an
-/// `Arc<str>` whose clone is a refcount. The fields that remain `Vec<String>` are the substitution inputs whose
-/// consumers still take `&[String]` — they are the next API to move, not a different storage decision.
+/// `Arc<str>` whose clone is a refcount. The vector fields are `Vec<SmolStr>` too, and the substitution APIs take
+/// `impl AsRef<str>`, so a query no longer copies a short parameter or base into a heap `String`.
+/// [`DeclDetail::constraint_facts`] is the exception a type answer has to be: its arguments are
+/// [`ConstraintArgument`] values, so a type argument is a [`ComputedType`] and a value argument stays the text the
+/// file wrote — the alternative was storing a spelling a consumer would have to parse back into a type, or worse,
+/// calling a value a type.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DeclDetail {
     /// The **qualified** name of the namespace this declaration is written in, when that is not its scope.
@@ -387,17 +476,29 @@ pub struct DeclDetail {
     /// The class of a function declared out of line — `Widget` in `int Widget::size() const`.
     pub returns_in_the_class: Option<SmolStr>,
     /// The **named** bases of a class-like definition, in the order the file wrote them.
-    pub bases: Vec<String>,
+    pub bases: Vec<SmolStr>,
     /// A reflection annotation — `UCLASS(Blueprintable)` — when the declaration carries one.
     pub reflection: Option<ReflectionFact>,
     /// The template parameter names of a template declaration, and of a member of a class template.
-    pub parameters: Vec<String>,
-    /// The constraints a `template <…>` head writes after its parameters.
-    pub constraints: Vec<String>,
+    pub parameters: Vec<SmolStr>,
+    /// The constraints a `template <…>` head writes after its parameters — the **display** strings.
+    ///
+    /// Aligned with the declaration's **parameters**, position for position, with `""` where a parameter is
+    /// unconstrained: `["std::integral", ""]` for `template <std::integral T> T twice(T a, int n)`. The structured
+    /// form a check reads is [`DeclDetail::constraint_facts`]; this is the spelling a message or a test may show.
+    pub constraints: Vec<SmolStr>,
+    /// **The same constraints, structurally** — see [`ConstraintFact`].
+    ///
+    /// Aligned with [`DeclDetail::constraints`] position for position, so `constraint_facts[at]` is what the
+    /// parameter at `at` was constrained by. `None` for an unconstrained parameter, and for a constraint this layer
+    /// could not lower from its syntax. A consumer must read this rather than splitting [`DeclDetail::constraints`]:
+    /// the strings are display, and parsing one back is exactly the round trip this field removes — it cannot tell a
+    /// type argument from a value one, which [`ConstraintArgument`] can.
+    pub constraint_facts: Vec<Option<ConstraintFact>>,
     /// The `requires`-clause written after a function's parameter list, or in a template head.
     pub requires_clause: Option<SmolStr>,
     /// The default arguments of [`DeclDetail::parameters`], position for position.
-    pub parameter_defaults: Vec<String>,
+    pub parameter_defaults: Vec<SmolStr>,
     /// A class template's written pattern with its arguments — `map<_Kty, _Ty>`.
     pub pattern: Option<SmolStr>,
     /// The parameter list as the file spells it, parentheses included.
@@ -424,10 +525,79 @@ impl DeclDetail {
             && self.reflection.is_none()
             && self.parameters.is_empty()
             && self.constraints.is_empty()
+            && self.constraint_facts.is_empty()
             && self.requires_clause.is_none()
             && self.parameter_defaults.is_empty()
             && self.pattern.is_none()
             && self.parameter_list.is_none()
+    }
+}
+
+/// **One concept constraint, as the declaration's syntax wrote it** — the structured half of
+/// [`DeclDetail::constraints`].
+///
+/// A `template <std::integral T>` head writes a **concept** in front of the parameter's name, and the concept may
+/// carry arguments: `std::same_as<int>`, `std::convertible_to<int>`, `SomeConcept<42>`. The names and arguments come
+/// from the [`CppTemplateParam`]'s own type nodes when the fact is built — see
+/// `sema::types::template_parameters_with_defaults` — so a check at a call site reads a [`ConstraintArgument`],
+/// exactly the way every other type answer in this crate reads a [`ComputedType`], instead of splitting a spelling.
+///
+/// [`CppTemplateParam`]: cpp_parser::CppTemplateParam
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ConstraintFact {
+    /// The concept's **last** name segment: `integral` for `std::integral`, `same_as` for
+    /// `std::ranges::same_as`. A consumer that decides concept satisfaction matches this, and a name outside its
+    /// set is a concept it knows nothing about.
+    pub concept: SmolStr,
+    /// **Every argument the concept wrote**, in the order it wrote them, as an argument and not as a type.
+    ///
+    /// A multi-argument constraint keeps all of its arguments: `std::same_as<int, long>` records both `int` and
+    /// `long` even though the concept check reads the first (the argument the abbreviated syntax does not
+    /// implicitly supply). Dropping the rest here would lose the declaration's own answer for a consumer that asks
+    /// for it. `SomeConcept<42>` keeps `42` as a [`ConstraintArgument::Value`] — it is not the type `42`.
+    pub arguments: Box<[ConstraintArgument]>,
+}
+
+/// **One argument a concept constraint wrote** — a type the type model can lower, or a value it cannot.
+///
+/// The distinction is the whole reason this enum exists. `std::same_as<int>` writes a **type** argument, and a
+/// consumer deciding the concept needs the [`ComputedType`]. `SomeConcept<42>` writes a **non-type** argument, and
+/// the type model has no representation of a value: `ComputedType::Named("42")` would claim `42` is a type *name*,
+/// which every consumer that resolves names or compares types would believe. So a value keeps the text the file
+/// wrote and nothing else.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConstraintArgument {
+    /// A type argument, lowered structurally from its syntax — `int` in `same_as<int>`.
+    Type(ComputedType),
+    /// **A non-type template argument, as the file wrote it** — `"42"` in `SomeConcept<42>`, `"sizeof(T)"`,
+    /// `"\"text\""`, `"1 + 2"`.
+    ///
+    /// It is **text because the type model has no value representation**. The text is enough for a consumer to know
+    /// that the argument is not a type and which argument was written; nothing here tries to evaluate it, and no
+    /// consumer may hand it to a type query.
+    Value(SmolStr),
+}
+
+impl ConstraintArgument {
+    /// **What this argument costs outside the slot that holds it**, for [`DeclDetail::heap_bytes`] — the payload of
+    /// a type or the text of a value. The estimate follows [`ComputedType::heap_bytes`]'s convention.
+    fn heap_bytes(&self) -> usize {
+        size_of::<Self>()
+            + match self {
+                ConstraintArgument::Type(computed) => computed.heap_bytes(),
+                ConstraintArgument::Value(text) => on_the_heap(text),
+            }
+    }
+}
+
+impl std::fmt::Display for ConstraintArgument {
+    /// The argument **as the file wrote it** — the lowered type's own display, or the value's text. A display
+    /// string is derived here from the structured value so a spelling cannot disagree with the argument it names.
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ConstraintArgument::Type(computed) => write!(out, "{computed}"),
+            ConstraintArgument::Value(text) => write!(out, "{text}"),
+        }
     }
 }
 
@@ -441,14 +611,15 @@ impl DeclDetail {
     /// the live bytes rather than of the allocator's high-water mark.
     pub fn heap_bytes(&self) -> usize {
         size_of::<Self>()
-            + on_the_heap_option(&self.in_namespace)
-            + on_the_heap_option(&self.returns_in_the_class)
-            + on_the_heap_option(&self.requires_clause)
-            + on_the_heap_option(&self.pattern)
-            + on_the_heap_option(&self.parameter_list)
+            + on_the_heap_smol_option(&self.in_namespace)
+            + on_the_heap_smol_option(&self.returns_in_the_class)
+            + on_the_heap_smol_option(&self.requires_clause)
+            + on_the_heap_smol_option(&self.pattern)
+            + on_the_heap_smol_option(&self.parameter_list)
             + strings_bytes(&self.bases)
             + strings_bytes(&self.parameters)
             + strings_bytes(&self.constraints)
+            + constraint_facts_bytes(&self.constraint_facts)
             + strings_bytes(&self.parameter_defaults)
             + self.reflection.as_ref().map_or(0, |reflection| {
                 on_the_heap(&reflection.macro_name)
@@ -458,13 +629,33 @@ impl DeclDetail {
     }
 }
 
-/// The bytes a `Vec<String>` owns: its element array and each string's payload.
-fn strings_bytes(values: &[String]) -> usize {
-    size_of_val(values) + values.iter().map(String::len).sum::<usize>()
+/// The bytes a string vector owns: its element array and the payloads that fell out of line.
+fn strings_bytes(values: &[SmolStr]) -> usize {
+    size_of_val(values) + values.iter().map(on_the_heap).sum::<usize>()
 }
 
-/// The bytes an optional `SmolStr` owns outside the `Option` that holds it.
-fn on_the_heap_option(text: &Option<SmolStr>) -> usize {
+/// **The bytes the structured constraints own** — their optional slots, each concept's payload, and the argument
+/// slots with the type trees or value texts they hold. Each [`ConstraintArgument::heap_bytes`] counts its own slot,
+/// the same convention [`ComputedType::heap_bytes`] uses, so the slot array itself is covered by the arguments
+/// rather than by the detail's `size_of`, which sees only the `Vec` header.
+fn constraint_facts_bytes(values: &[Option<ConstraintFact>]) -> usize {
+    size_of_val(values)
+        + values
+            .iter()
+            .flatten()
+            .map(|constraint| {
+                on_the_heap(&constraint.concept)
+                    + constraint
+                        .arguments
+                        .iter()
+                        .map(ConstraintArgument::heap_bytes)
+                        .sum::<usize>()
+            })
+            .sum::<usize>()
+}
+
+/// The bytes an optional inline string owns outside the `Option` that holds it.
+fn on_the_heap_smol_option(text: &Option<SmolStr>) -> usize {
     text.as_ref().map_or(0, on_the_heap)
 }
 
@@ -489,6 +680,28 @@ impl DeclarationAccounting {
 }
 
 impl DeclFact {
+    /// **Does this fact carry a type at all?** A consumer deciding "is this a typedef"
+    /// asks this; one that wants the type itself asks [`ProjectIndex::computed_type_of`].
+    ///
+    /// [`ProjectIndex::computed_type_of`]: crate::ProjectIndex::computed_type_of
+    pub fn has_type_of(&self) -> bool {
+        self.type_of.has_value()
+    }
+
+    /// Does this fact carry a return type, by the same rule as [`DeclFact::has_type_of`]?
+    pub fn has_returns(&self) -> bool {
+        self.returns.has_value()
+    }
+
+    /// **Take another fact's types**, for a display copy that was rebuilt from a second reading.
+    ///
+    /// The values are immutable and own their names and children, so the copy keeps them directly; no handle
+    /// names an arena that does not travel with it.
+    pub fn use_the_types_of(&mut self, other: &DeclFact) {
+        self.type_of = other.type_of.clone();
+        self.returns = other.returns.clone();
+    }
+
     /// The boxed half's cost, or zero for the common fact that has no box.
     pub fn detail_bytes(&self) -> usize {
         self.detail.as_deref().map_or(0, DeclDetail::heap_bytes)
@@ -514,7 +727,7 @@ impl DeclFact {
             .and_then(|detail| detail.returns_in_the_class.as_deref())
     }
 
-    pub fn bases(&self) -> &[String] {
+    pub fn bases(&self) -> &[SmolStr] {
         self.detail().map_or(&[], |detail| &detail.bases)
     }
 
@@ -522,12 +735,20 @@ impl DeclFact {
         self.detail().and_then(|detail| detail.reflection.as_ref())
     }
 
-    pub fn parameters(&self) -> &[String] {
+    pub fn parameters(&self) -> &[SmolStr] {
         self.detail().map_or(&[], |detail| &detail.parameters)
     }
 
-    pub fn constraints(&self) -> &[String] {
+    /// The constraints a template head wrote, **as display spellings**, aligned with the declaration's parameter
+    /// list — see [`DeclDetail::constraints`]. A consumer that decides something reads [`DeclFact::constraint_facts`].
+    pub fn constraints(&self) -> &[SmolStr] {
         self.detail().map_or(&[], |detail| &detail.constraints)
+    }
+
+    /// **The constraints structurally**, position for position with the declaration's **parameter list** — see
+    /// [`ConstraintFact`] and [`DeclDetail::constraint_facts`].
+    pub fn constraint_facts(&self) -> &[Option<ConstraintFact>] {
+        self.detail().map_or(&[], |detail| &detail.constraint_facts)
     }
 
     pub fn requires_clause(&self) -> Option<&str> {
@@ -535,7 +756,7 @@ impl DeclFact {
             .and_then(|detail| detail.requires_clause.as_deref())
     }
 
-    pub fn parameter_defaults(&self) -> &[String] {
+    pub fn parameter_defaults(&self) -> &[SmolStr] {
         self.detail()
             .map_or(&[], |detail| &detail.parameter_defaults)
     }
@@ -695,6 +916,12 @@ pub struct OutlineSymbol {
 }
 
 impl FileSummary {
+    /// **The CST parameter facts a declaration names in this summary.** A fact's `ParamsId` is local to the summary;
+    /// this is the only correct resolver for it, and it never falls back to text.
+    pub fn parameter_facts(&self, fact: &DeclFact) -> &[ParameterFact] {
+        self.parameters.parameters(fact.parameters)
+    }
+
     /// **The file's declarations as a tree**, in source order — what an outline, a breadcrumb bar or a folding
     /// range is drawn from.
     ///
@@ -1312,7 +1539,7 @@ struct UnitState {
 
 /// One definition the unit has in force: what it says, and where it was said.
 struct Binding {
-    definition: std::sync::Arc<MacroDef>,
+    definition: Arc<MacroDef>,
     /// The file that wrote it — a position means nothing without it, and only the file being walked can have
     /// written something *below* the condition being answered.
     defined_in: Box<Path>,
@@ -1320,7 +1547,7 @@ struct Binding {
 }
 
 impl UnitState {
-    fn define(&mut self, name: &str, definition: std::sync::Arc<MacroDef>, file: &Path, at: usize) {
+    fn define(&mut self, name: &str, definition: Arc<MacroDef>, file: &Path, at: usize) {
         self.definitions.insert(
             name.into(),
             Binding {
@@ -1355,8 +1582,7 @@ pub struct MacroDefinitions {
     /// **The path is shared**, not owned per key: the same header defines hundreds of macros, and a `PathBuf` per
     /// entry was hundreds of copies of the same path — measured at 34 000 entries on a cold start, most of them
     /// pointing into about 400 files.
-    parsed:
-        std::collections::HashMap<(std::sync::Arc<Path>, usize), Option<std::sync::Arc<MacroDef>>>,
+    parsed: std::collections::HashMap<(Arc<Path>, usize), Option<Arc<MacroDef>>>,
     /// What the map holds, in the estimate [`MacroDefinitions::accounting`] makes — the number the budget below is
     /// deducted from.
     bytes: usize,
@@ -1381,9 +1607,15 @@ impl DeclFact {
     pub fn heap_bytes(&self) -> usize {
         size_of::<DeclFact>()
             + on_the_heap(&self.name)
-            + on_the_heap_option(&self.scope)
-            + on_the_heap_option(&self.type_of)
-            + on_the_heap_option(&self.returns)
+            + on_the_heap_smol_option(&self.scope)
+            + self
+                .type_of
+                .computed()
+                .map_or(0, |computed| computed.heap_bytes())
+            + self
+                .returns
+                .computed()
+                .map_or(0, |computed| computed.heap_bytes())
             + self.detail_bytes()
     }
 }
@@ -1416,6 +1648,64 @@ impl IncludeFact {
                 .resolved
                 .as_ref()
                 .map_or(0, |path| path.as_os_str().len())
+    }
+}
+
+#[cfg(test)]
+mod fact_size_tests {
+    use super::DeclFact;
+    use std::mem::size_of;
+
+    #[test]
+    fn a_declaration_fact_stays_within_its_transition_budget() {
+        // **Two declared-type values are the current shape.** One enum answers stored, synthesized and absent in the
+        // same width: a stored fact's handle and a synthesized fact's shared `ComputedType` are the same slot. Both
+        // are far below two hundred bytes, and the boxed detail is what keeps the common fact narrow.
+        assert!(
+            size_of::<DeclFact>() <= 176,
+            "DeclFact is {} bytes",
+            size_of::<DeclFact>()
+        );
+    }
+}
+
+#[cfg(test)]
+mod declared_type_tests {
+    use super::{ComputedType, DeclaredType};
+    use crate::index::types::PrimaryType;
+    use std::sync::Arc;
+
+    /// **Two states, one cheap value** — a lowered type and its absence, with `as_computed` as the single edge a
+    /// consumer uses to get the value out.
+    #[test]
+    fn the_two_states_are_distinguishable() {
+        let computed =
+            DeclaredType::Computed(Arc::new(ComputedType::Primary(PrimaryType::UnsignedLong)));
+        assert!(!computed.is_none());
+        assert!(computed.has_value());
+        assert!(computed.computed().is_some());
+        assert_eq!(
+            computed.as_computed().map(|computed| computed.to_string()),
+            Some("unsigned long".to_string()),
+            "a computed value is already materialized and is cloned, not interned"
+        );
+
+        let absent = DeclaredType::None;
+        assert!(absent.is_none());
+        assert!(!absent.has_value());
+        assert!(absent.computed().is_none());
+        assert!(absent.as_computed().is_none());
+        assert_eq!(DeclaredType::default(), DeclaredType::None);
+
+        assert_eq!(
+            DeclaredType::from_computed(None),
+            DeclaredType::None,
+            "no lowered type is an absence, never a wrapper around one"
+        );
+        assert_eq!(
+            DeclaredType::from_computed(Some(ComputedType::Primary(PrimaryType::Int))),
+            DeclaredType::Computed(Arc::new(ComputedType::Primary(PrimaryType::Int)))
+        );
     }
 }
 
@@ -1483,10 +1773,7 @@ impl MacroDefinitions {
     pub fn accounting(&self) -> (usize, usize) {
         let mut bytes = 0usize;
         for (key, definition) in &self.parsed {
-            bytes += size_of::<(
-                (std::path::PathBuf, usize),
-                Option<std::sync::Arc<MacroDef>>,
-            )>();
+            bytes += size_of::<((std::path::PathBuf, usize), Option<Arc<MacroDef>>)>();
             bytes += key.0.as_os_str().len();
             if let Some(definition) = definition {
                 bytes += size_of::<MacroDef>() + definition.name.len();
@@ -1511,8 +1798,8 @@ impl MacroDefinitions {
         path: &Path,
         source: &str,
         fact: &MacroFact,
-    ) -> Option<std::sync::Arc<MacroDef>> {
-        let key = (std::sync::Arc::from(path), fact.range.start_offset);
+    ) -> Option<Arc<MacroDef>> {
+        let key = (Arc::from(path), fact.range.start_offset);
         // **The key allocates, and it stays that way because the measurement said the allocation is
         // 1 s of a 250 s index.** A counter was put here to answer "what fraction of lookups are
         // hits" — five million lookups per index at 98.7%, so the waste is real and the fix is not
@@ -1522,7 +1809,7 @@ impl MacroDefinitions {
             return known.clone();
         }
 
-        let definition = read_back_a_define(source, fact).map(std::sync::Arc::new);
+        let definition = read_back_a_define(source, fact).map(Arc::new);
 
         // **The budget, checked on the way in.** A definition is one `#define` line re-read from a file already in
         // memory, so dropping the whole table costs less than tracking a weight per entry on this path — which is
@@ -1531,10 +1818,7 @@ impl MacroDefinitions {
             self.parsed.clear();
             self.bytes = 0;
         }
-        self.bytes += size_of::<(
-            (std::sync::Arc<Path>, usize),
-            Option<std::sync::Arc<MacroDef>>,
-        )>();
+        self.bytes += size_of::<((Arc<Path>, usize), Option<Arc<MacroDef>>)>();
         self.bytes += size_of::<MacroDef>();
         if let Some(definition) = &definition {
             self.bytes += definition.name.len();
@@ -1574,7 +1858,7 @@ impl MacroDefinitions {
         path: &Path,
         source: &str,
         fact: &MacroFact,
-    ) -> Option<std::sync::Arc<MacroDef>> {
+    ) -> Option<Arc<MacroDef>> {
         self.definition_of(path, source, fact)
     }
 }
@@ -1917,7 +2201,7 @@ pub struct TranslationUnit {
     ///
     /// Derived state, like [`TranslationUnit::paths`]: it is a function of `events`, so it is built by the
     /// constructors rather than stored in the cache format.
-    pub(crate) by_name: std::collections::HashMap<std::sync::Arc<str>, Vec<u32>>,
+    pub(crate) by_name: std::collections::HashMap<Arc<str>, Vec<u32>>,
     /// **The unit's [UnitDefinitions], built at most once** — the second pass asks for them again for every slice
     /// that reuses this timeline, and building them is a walk of every event with an Arc per definition.
     ///
@@ -1969,14 +2253,14 @@ pub struct TranslationUnit {
 /// alternative — a second struct in the codec that mirrors it — is a second place for a field to be forgotten.
 #[derive(Clone, Debug)]
 pub(crate) struct TuEvent {
-    pub(crate) name: std::sync::Arc<str>,
+    pub(crate) name: Arc<str>,
     /// `None` for an `#undef`.
     pub(crate) function_like: Option<bool>,
     /// The shape of the replacement list, as the parser reads it.
     pub(crate) body: Option<MacroBody>,
     /// The replacement list as text — **shared**, see [`cpp_parser::IncludedMacro::body_text`].
-    pub(crate) body_text: Option<std::sync::Arc<str>>,
-    pub(crate) parameters: Option<std::sync::Arc<str>>,
+    pub(crate) body_text: Option<Arc<str>>,
+    pub(crate) parameters: Option<Arc<str>>,
     /// Where the **replacement list** is, in the file that wrote it.
     ///
     /// Kept so that a definition this unit hands to the cooker can carry **real positions**: the body's text is
@@ -2061,14 +2345,14 @@ impl TimelineBuilder {
         let body_text = fact
             .body_range
             .and_then(|range| source.get(range.start_offset..range.start_offset + range.length))
-            .map(std::sync::Arc::from);
+            .map(Arc::from);
         let parameters = fact
             .body_range
             .and_then(|range| parameters_before(source, range.start_offset))
-            .map(std::sync::Arc::from);
+            .map(Arc::from);
 
         self.events.push(TuEvent {
-            name: std::sync::Arc::from(&*fact.name),
+            name: Arc::from(&*fact.name),
             function_like: fact.kind.is_definition().then_some(fact.function_like),
             body: fact.kind.is_definition().then_some(fact.body),
             body_text,
@@ -2193,13 +2477,13 @@ impl TranslationUnit {
                 .or_insert(index as u32);
         }
 
-        let mut by_name: std::collections::HashMap<std::sync::Arc<str>, Vec<u32>> =
+        let mut by_name: std::collections::HashMap<Arc<str>, Vec<u32>> =
             std::collections::HashMap::new();
         for (index, event) in events.iter().enumerate() {
             // Walk order, which is the order the queries rely on: the last entry of a name's list is the last fact
             // the walk put in force for it.
             by_name
-                .entry(std::sync::Arc::clone(&event.name))
+                .entry(Arc::clone(&event.name))
                 .or_default()
                 .push(index as u32);
         }
@@ -2276,7 +2560,7 @@ impl TranslationUnit {
         // **A slot per event, nothing lexed.** A body is read the first time the cook asks for it, which is what makes
         // this table cheap to build and is why the cache that used to sit in front of it is gone — see
         // [`UnitDefinitions::of`] for the measurement.
-        let mut by_event: Vec<Option<std::sync::OnceLock<Option<std::sync::Arc<MacroDef>>>>> =
+        let mut by_event: Vec<Option<std::sync::OnceLock<Option<Arc<MacroDef>>>>> =
             (0..self.events.len()).map(|_| None).collect();
         let mut function_like_without_parameters = 0usize;
         let mut without_a_body = 0usize;
@@ -2757,7 +3041,7 @@ pub struct UnitDefinitions<'unit> {
     unit: &'unit TranslationUnit,
     /// Parallel to `TranslationUnit::events`: the definition a fact becomes as a `#define` line, or `None` when that
     /// fact is not one this reader can put back together.
-    by_event: Vec<Option<std::sync::OnceLock<Option<std::sync::Arc<MacroDef>>>>>,
+    by_event: Vec<Option<std::sync::OnceLock<Option<Arc<MacroDef>>>>>,
     /// Definitions whose parameter list the evidence does not carry — a function-like macro that cannot be
     /// substituted into, so it is not in the table. Counted for the unit; see [`TranslationUnit::definitions`].
     pub function_like_without_parameters: usize,
@@ -2775,7 +3059,7 @@ impl UnitDefinitions<'_> {
     pub fn heap_bytes(&self) -> usize {
         let mut bytes = size_of::<UnitDefinitions<'_>>()
             + self.by_event.capacity()
-                * size_of::<Option<std::sync::OnceLock<Option<std::sync::Arc<MacroDef>>>>>();
+                * size_of::<Option<std::sync::OnceLock<Option<Arc<MacroDef>>>>>();
         for definition in self.by_event.iter().flatten().filter_map(|cell| cell.get()) {
             let Some(definition) = definition else {
                 continue;
@@ -2793,12 +3077,12 @@ impl UnitDefinitions<'_> {
     /// The body is lexed here rather than when the unit was prepared: on `import std;` the table holds tens of thousands
     /// of definitions and the cook meets a fraction of them, so the eager version lexed replacement lists nothing would
     /// ever expand. A slot remembers its answer — including "this one does not read" — so a second ask costs nothing.
-    pub(crate) fn of(&self, index: u32) -> Option<&std::sync::Arc<MacroDef>> {
+    pub(crate) fn of(&self, index: u32) -> Option<&Arc<MacroDef>> {
         let cell = self.by_event.get(index as usize)?.as_ref()?;
         cell.get_or_init(|| {
             let event = self.unit.events.get(index as usize)?;
             let body = event.body_text.as_deref()?;
-            let built = definition_written_at(event, body).map(std::sync::Arc::new);
+            let built = definition_written_at(event, body).map(Arc::new);
             if built.is_none() {
                 self.unreadable
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -3325,7 +3609,7 @@ impl MacroFacts for MacroView<'_> {
         }
     }
 
-    fn parameters_of(&self, name: &str, offset: usize) -> Option<&std::sync::Arc<str>> {
+    fn parameters_of(&self, name: &str, offset: usize) -> Option<&Arc<str>> {
         let (at, event) = self.the_binding(name)?;
         match (at <= offset, event.function_like, event.body) {
             (true, Some(_), Some(_)) => event.parameters.as_ref(),
@@ -5302,6 +5586,8 @@ pub struct FileSummary {
     /// against the file it claims to describe rather than trusted because it was found.
     pub key: SummaryKey,
     pub declarations: Vec<DeclFact>,
+    /// The summary's local parameter arena, indexed by `DeclFact::parameters`.
+    pub parameters: ParamsStore,
     pub macros: Vec<MacroFact>,
     pub includes: Vec<IncludeFact>,
     pub guards: SummaryGuards,
@@ -5487,6 +5773,7 @@ impl FileSummary {
             path: path.into(),
             key,
             declarations: Vec::new(),
+            parameters: ParamsStore::default(),
             macros: Vec::new(),
             includes: Vec::new(),
             guards: SummaryGuards::default(),
@@ -5824,7 +6111,7 @@ pub struct IndexedRendering {
     ///
     /// Keeping it costs one `Arc` clone: the renderer already holds the text in an `Arc`, so this is a pointer and
     /// not a copy of a header. It is what makes "the reading exists" and "the reading is available" the same state.
-    pub rendered: std::sync::Arc<preprocess::cooked::RenderedCooked>,
+    pub rendered: Arc<preprocess::cooked::RenderedCooked>,
     /// How the mapping went: ranges placed, ranges that landed nowhere.
     pub mapped: MapReport,
     /// The parse errors of the rendering, placed in the file.
@@ -5892,7 +6179,7 @@ impl preprocess::cooked::MacroEnvironment for MacroView<'_> {
 /// Lazy on both sides: the table lexes a replacement list the first time a rendering meets it, and a slot nobody asks
 /// for is never read. `of` is the reader; this trait is the door the renderer is allowed to knock on.
 impl preprocess::cooked::UnitDefinitionsView for UnitDefinitions<'_> {
-    fn definition_of(&self, index: u32) -> Option<&std::sync::Arc<MacroDef>> {
+    fn definition_of(&self, index: u32) -> Option<&Arc<MacroDef>> {
         self.of(index)
     }
 }

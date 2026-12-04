@@ -33,6 +33,10 @@ use cpp_parser::CppSyntaxNode;
 
 /// **Every declaration of `member` in `class`**, in declaration order — the set a call's arguments choose from.
 ///
+/// Each candidate carries its **resolved parameter types**: a declaration this file's scopes bind has them beside the
+/// fact (the synthesizer lowers every parameter from its own node), and one the index files resolves them from the
+/// arena that issued it. The ranking therefore never reads a parameter list's text.
+///
 /// The returned path is where the declaration's body is: the file the fact was read from, which is what a caller
 /// reading a member's body for a deduced return needs.
 pub(crate) fn member_candidates(
@@ -44,7 +48,7 @@ pub(crate) fn member_candidates(
     class: &str,
     member: &str,
     arguments: Option<&[String]>,
-) -> Vec<(DeclFact, PathBuf)> {
+) -> Vec<CandidateDeclaration> {
     // The same first step as `direct_member`: an alias has no members of its own.
     let class = &resolve_aliases(shapes, index, scopes, root, path, class);
 
@@ -53,19 +57,24 @@ pub(crate) fn member_candidates(
     if let Some(scope) = scopes.scope_with_qualified_name(class)
         && let Some(scope_data) = scopes.scope(scope)
     {
-        let declared: Vec<(DeclFact, PathBuf)> = scope_data
+        let declared: Vec<CandidateDeclaration> = scope_data
             .bindings
             .iter()
             .filter(|binding| binding.name.identifier_text() == Some(member))
             .map(|binding| {
-                (
-                    fact_from_binding_with(
-                        sema::declarations::shapes_from(shapes, root),
-                        root,
-                        class,
-                        binding,
-                    ),
-                    path.to_path_buf(),
+                let synthesized = fact_from_binding_with(
+                    sema::declarations::shapes_from(shapes, root),
+                    root,
+                    class,
+                    binding,
+                );
+                // **The parameter list the synthesizer returned beside the fact.** A view's fact names no store —
+                // its list was never interned — so it travels with the candidate, resolved structurally here.
+                CandidateDeclaration::with_parameters(
+                    path,
+                    synthesized.fact,
+                    &synthesized.parameters,
+                    index,
                 )
             })
             .collect();
@@ -89,7 +98,7 @@ pub(crate) fn member_candidates(
     // `basic_json::operator[]` answered 0 while `members_of("basic_json")` listed 8 of them, because the alias step
     // handed it the unqualified spelling (see `operator_returns_of_with_arguments`).
 
-    let from_the_index: Vec<(DeclFact, PathBuf)> = all
+    let from_the_index: Vec<CandidateDeclaration> = all
         .into_iter()
         .filter(|declaration| {
             declaration.fact.name == member
@@ -99,7 +108,9 @@ pub(crate) fn member_candidates(
                     written,
                 )
         })
-        .map(|declaration| (declaration.fact.clone(), declaration.file.clone()))
+        .map(|declaration| {
+            CandidateDeclaration::resolved(index, declaration.file.as_path(), declaration.fact)
+        })
         .collect();
     if !from_the_index.is_empty() {
         return from_the_index;
@@ -108,7 +119,11 @@ pub(crate) fn member_candidates(
     // Nothing is scoped to that class: a member defined out of line can be filed under `C::f`, which is what this
     // last lookup is for.
     match index.definition(&format!("{class}::{member}"), path) {
-        Known::Yes(found) => vec![(found.fact, found.file)],
+        Known::Yes(found) => index
+            .definition_parts(&found)
+            .map(|(fact, file)| CandidateDeclaration::resolved(index, file, fact))
+            .into_iter()
+            .collect(),
         Known::Unknown(_) | Known::No => Vec::new(),
     }
 }

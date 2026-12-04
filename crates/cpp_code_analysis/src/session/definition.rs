@@ -146,7 +146,10 @@ impl<F: FileProvider + Clone> Session<F> {
             qualified_name: format!("{class}::{name}"),
             class: class.to_string(),
             name: name.to_string(),
-            returns: fact.returns.as_deref().map(str::to_string),
+            returns: self
+                .index()
+                .returns_spelling_of(fact)
+                .map(|spelled| spelled.to_string()),
             parameters,
             qualifiers,
             is_a_template,
@@ -163,31 +166,41 @@ impl<F: FileProvider + Clone> Session<F> {
         let Known::Yes(list) = self.members_of(view, class) else {
             return Vec::new();
         };
+        let index = self.index();
         let mut found: Vec<MissingDefinition> = Vec::new();
         for member in &list.members {
-            if member.fact.kind != DeclKind::Function
-                || !member.fact.modifiers.contains(DeclModifiers::PURE)
-            {
+            let Some(fact) = index.member_fact(member) else {
+                continue;
+            };
+            if fact.kind != DeclKind::Function || !fact.modifiers.contains(DeclModifiers::PURE) {
                 continue;
             }
             let overridden = list.members.iter().any(|other| {
-                other.fact.kind == DeclKind::Function
-                    && other.fact.name == member.fact.name
+                index.member_kind(other) == Some(DeclKind::Function)
+                    && index.member_name(other) == index.member_name(member)
                     && other.depth < member.depth
-                    && !other.fact.modifiers.contains(DeclModifiers::PURE)
+                    && index
+                        .member_modifiers(other)
+                        .is_some_and(|modifiers| !modifiers.contains(DeclModifiers::PURE))
             });
             if overridden {
                 continue;
             }
-            let Some((parameters, qualifiers)) = signature_of(self, &member.file, &member.fact)
+            let written = index.member_parameter_list(member);
+            let Some(file) = index.member_path(member) else {
+                continue;
+            };
+            let Some((parameters, qualifiers)) = signature_of(self, file, fact, written.as_deref())
             else {
                 continue;
             };
             found.push(MissingDefinition {
-                qualified_name: format!("{class}::{}", member.fact.name),
+                qualified_name: format!("{class}::{}", fact.name),
                 class: class.to_string(),
-                name: member.fact.name.to_string(),
-                returns: member.fact.returns.as_deref().map(str::to_string),
+                name: fact.name.to_string(),
+                returns: index
+                    .returns_spelling_of(fact)
+                    .map(|spelled| spelled.to_string()),
                 parameters,
                 qualifiers,
                 is_a_template: false,
@@ -206,8 +219,14 @@ fn signature_of<F: FileProvider + Clone>(
     session: &Session<F>,
     file: &std::path::Path,
     fact: &DeclFact,
+    // The row's instantiated parameter list, when the caller has a member substitution to apply; `None` reads the
+    // declaration's own text.
+    written_parameters: Option<&str>,
 ) -> Option<(String, String)> {
-    let parameters = match fact.parameter_list().map(str::to_string) {
+    let parameters = match written_parameters
+        .map(str::to_string)
+        .or_else(|| fact.parameter_list().map(str::to_string))
+    {
         Some(parameters) => parameters,
         None => {
             let view = session

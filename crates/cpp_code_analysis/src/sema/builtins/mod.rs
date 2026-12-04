@@ -33,7 +33,7 @@
 //! * [`traits`] — the `__is_*` family: what each one asks, and which of them the written arguments decide.
 //! * [`transforms`] — the builtins that *are* a type rather than a question about one.
 
-use crate::sema;
+use crate::index::types::ComputedType;
 pub mod traits;
 pub mod transforms;
 
@@ -49,7 +49,7 @@ pub enum Answer {
     /// A `bool` whose value is not decided: the type is `bool` and the question is left open.
     UndecidedBoolean,
     /// A builtin that produces a type: `__decay(x)` is `int` for an `int&`.
-    Type(sema::types::Type),
+    Type(ComputedType),
     /// A name this layer knows is a builtin and will not answer for.
     Unmodelled,
 }

@@ -2170,7 +2170,7 @@ fn a_module_unit_is_read_as_a_translation_unit() {
 /// imports the module and uses what the partitions export.
 #[test]
 fn a_partition_named_with_an_underscore_is_found_and_its_names_are_visible() {
-    use cpp_code_analysis::{Known, OpenDocuments, Session, SessionFiles, WatchFilter};
+    use cpp_code_analysis::{OpenDocuments, Session, SessionFiles, WatchFilter};
 
     let files = MemoryFiles::new()
         .with_file(
@@ -2210,12 +2210,18 @@ fn a_partition_named_with_an_underscore_is_found_and_its_names_are_visible() {
     let use_file = Path::new("src/use.cpp");
     let rect = session.index().definition("Rect", use_file);
     assert!(
-        matches!(rect, Known::Yes(ref found) if found.file.ends_with("geometry_shapes.cppm")),
+        rect.clone()
+            .value()
+            .and_then(|found| session.definition_path(&found))
+            .is_some_and(|path| path.ends_with("geometry_shapes.cppm")),
         "`Rect` comes from the `:shapes` partition: {rect:?}"
     );
     let area = session.index().definition("rect_area", use_file);
     assert!(
-        matches!(area, Known::Yes(ref found) if found.file.ends_with("geometry_area.cppm")),
+        area.clone()
+            .value()
+            .and_then(|found| session.definition_path(&found))
+            .is_some_and(|path| path.ends_with("geometry_area.cppm")),
         "`rect_area` comes from the `:area` partition: {area:?}"
     );
 

@@ -52,7 +52,9 @@ use cpp_code_analysis::DeclFact;
 use cpp_code_analysis::FileView;
 use cpp_code_analysis::file::coordinates::ReadingOffset;
 use cpp_code_analysis::why_no_members;
-use cpp_code_analysis::{CompletionItem as AnalysisItem, DiskFiles, ItemKind, Session, detail_of};
+use cpp_code_analysis::{
+    CompletionItem as AnalysisItem, DiskFiles, ItemKind, Session, detail_of_with_types,
+};
 use cpp_parser::SourceRange;
 use lsp_types::{
     ClientCapabilities, CompletionItem, CompletionItemKind, CompletionItemLabelDetails,
@@ -499,7 +501,9 @@ pub async fn on_completion_resolve(
         // unchanged. The label is what the client echoed, and it is what selects between two declarations of one
         // name; the identity offset says which of them, so the first at or after it is the one.
         let fact = declaration_in(session, &looked_up, offset, &label);
-        let detail = fact.as_ref().and_then(detail_of);
+        // The stored handles are printed from the session's one type store; a synthesized fact carries its computed
+        // value, which the same helper prints. No spelling is parsed.
+        let detail = fact.as_ref().and_then(detail_of_with_types);
         let at = fact
             .as_ref()
             .map(|fact| fact.name_range.start_offset)

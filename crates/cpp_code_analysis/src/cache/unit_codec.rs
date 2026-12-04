@@ -47,7 +47,39 @@ use crate::summary::{RenderedUnit, UnitMessage, UnitSpan};
 const MAGIC: [u8; 4] = *b"UNIT";
 
 /// Bumped when the layout changes; an older record is then unreachable rather than misread.
-pub const UNIT_CODEC_VERSION: u32 = 4;
+///
+/// 5: each file's facts are encoded through the summary codec's declaration record, which no longer carries a type
+/// spelling — the reading's types are values inside the summary-shaped body instead.
+///
+/// 6: the per-file records a program read writes come from [`crate::ProjectIndex::insert_cooked`]'s rewritten table.
+/// A unit record from the first version of this layout could pair filed handles with a pre-filing table, so it is
+/// refused rather than resolved through the wrong nodes.
+///
+/// 7: each file's record now carries its **parameter table** through the summary-shaped body — the field the
+/// cooked-reading codec gained in its version 8. A record written before it has facts whose `ParamsId`s name a table
+/// it never wrote, so it is refused rather than resolved through an unrelated arena.
+///
+/// 8: the summary-shaped body's declaration records gained the parameter list's own `...` byte — the field
+/// [`crate::summary_codec::CODEC_VERSION`] 45 added. A record written before it has a fact record the summary decoder
+/// would read from the wrong offsets, so it is refused rather than misread.
+///
+/// 9: the summary-shaped body's declaration records carry `ComputedType` values rather than type-table handles — the
+/// field [`crate::summary_codec::CODEC_VERSION`] 47 changed. A record written before it has handles where the decoder
+/// expects type values, so it is refused rather than misread.
+///
+/// 10: those declaration records now carry their **template-head constraints structurally** — the field
+/// [`crate::summary_codec::CODEC_VERSION`] 48 added. A record written before it has the `requires_clause` field where
+/// the decoder expects the structured slots, so it is refused rather than misread.
+///
+/// 11: those declaration records now carry an array's **bound structurally** — the field
+/// [`crate::summary_codec::CODEC_VERSION`] 49 added. A record written before it has the old presence byte where the
+/// decoder expects a named dimension's string, so it is refused rather than misread.
+///
+/// 12: those declaration records now carry each template-head constraint argument **as an argument** — the field
+/// [`crate::summary_codec::CODEC_VERSION`] 50 added. A record written before it writes the type grammar tag where
+/// the decoder expects the argument tag, and a value argument of that record is a type named `42`, so it is refused
+/// rather than decoded into that wrong answer.
+pub const UNIT_CODEC_VERSION: u32 = 12;
 
 #[derive(Debug)]
 pub enum DecodeError {
@@ -450,6 +482,7 @@ pub fn decode_indexed_unit(bytes: &[u8]) -> Result<IndexedUnit, DecodeError> {
             path,
             CookedFile {
                 declarations: summary.declarations,
+                parameters: summary.parameters,
                 macros: summary.macros,
                 diagnostics,
                 unplaced,
@@ -488,6 +521,7 @@ fn as_a_summary(path: &Path, cooked: &CookedFile) -> FileSummary {
         path: path.to_path_buf(),
         key: SummaryKey::new(0, 0),
         declarations: cooked.declarations.clone(),
+        parameters: cooked.parameters.clone(),
         macros: cooked.macros.clone(),
         includes: Vec::new(),
         guards: SummaryGuards::default(),
@@ -503,6 +537,7 @@ mod index_tests {
     use crate::CookedDiagnostic;
     use crate::CookedFile;
     use crate::IndexedUnit;
+    use crate::index;
 
     #[test]
     fn an_indexed_unit_survives_a_round_trip() {
@@ -511,6 +546,7 @@ mod index_tests {
                 PathBuf::from("/p/a.h"),
                 CookedFile {
                     declarations: Vec::new(),
+                    parameters: index::params::ParamsStore::default(),
                     macros: Vec::new(),
                     diagnostics: vec![CookedDiagnostic {
                         range: SourceRange::new(3, 4),

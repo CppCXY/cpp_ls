@@ -387,7 +387,7 @@ int f() {
                 .members
                 .members
                 .iter()
-                .map(|member| member.fact.name.to_string())
+                .map(|member| session.index().member_name(member).to_string())
                 .collect();
             assert!(
                 names.contains(&"size".to_string()) && names.contains(&"scaled".to_string()),
@@ -2075,7 +2075,10 @@ int f() {
             "members of Money: {:?}",
             list.members
                 .iter()
-                .map(|member| (member.fact.name.to_string(), member.fact.returns.clone()))
+                .map(|member| (
+                    session.index().member_name(member).to_string(),
+                    session.index().member_returns_spelling(member),
+                ))
                 .collect::<Vec<_>>()
         ),
         other => println!("members of Money: {other:?}"),
@@ -2093,6 +2096,67 @@ int f() {
         "Money",
         "unary operator- returns Money"
     );
+}
+
+/// **An operator's return type is substituted structurally, not as a spelling.** `Box<Widget>::operator[]` is
+/// declared `T&` and `Box<Widget>::operator+` is declared `T*`; the answer must be a **reference** whose pointee is
+/// `Widget` and a **pointer** to it — the class the argument named, as a value.
+///
+/// The assertions are on the `ComputedType` variants rather than on the printed spelling, which is what says the
+/// substitution happened *inside* the type: an implementation that answered the declaration's `T&` would parse to a
+/// reference to a class called `T`, and one that printed and re-parsed a substituted spelling would still have to
+/// produce these variants. The argument is a class — not an `int` — so a substitution that only ever reached a
+/// builtin's spelling would be answered here as a class named `T`.
+#[test]
+fn an_operators_return_type_is_substituted_structurally() {
+    use cpp_code_analysis::index::types::ComputedType;
+    let source = "\
+struct Widget { int size; };
+template <class T>
+struct Box {
+    T& operator[](int at) const;
+    T* operator+(const Box& other) const;
+};
+void f() {
+    Box<Widget> b;
+    auto& element = b[0];
+    auto pointed = b + b;
+    (void)element;
+    (void)pointed;
+}
+";
+    let session = session_with(&[("/p/a.cpp", source)]);
+    let view = session.view("/p/a.cpp").expect("the file is cooked");
+    let answered = |needle: &str, into: usize| {
+        let at = source.find(needle).expect("the fixture writes it") + into;
+        let reading = view
+            .reading_offset_of(file::coordinates::FileOffset::new(at))
+            .expect("the offset is in the file");
+        match session.type_at(&view, reading) {
+            Known::Yes(found) => found.type_value,
+            other => panic!("`{needle}` has a type: {other:?}"),
+        }
+    };
+
+    // **`b[0]` is `T&` at `Widget`** — a reference whose pointee is the class the argument named.
+    match answered("b[0]", 1) {
+        Some(ComputedType::Reference { to, rvalue: false }) => assert_eq!(
+            to.class_name(),
+            Some("Widget"),
+            "the element is a reference to the class the argument named: {to:?}"
+        ),
+        other => panic!("`b[0]` is `Widget&`, structurally: {other:?}"),
+    }
+
+    // **`b + b` is `T*` at `Widget`** — a pointer to that same class, not a pointer to the parameter's name.
+    match answered("b + b", 2) {
+        Some(ComputedType::Pointer(to)) => assert_eq!(
+            to.class_name(),
+            Some("Widget"),
+            "the answer is a pointer to the class the argument named: {to:?}"
+        ),
+        other => panic!("`b + b` is `Widget*`, structurally: {other:?}"),
+    }
 }
 
 /// **`typedef struct { … } Name;`** — C's ordinary way of naming a struct, and the shape whose members were missing.
@@ -2132,7 +2196,7 @@ int g(void) { return plain.d; }
             );
             list.members
                 .iter()
-                .map(|member| member.fact.name.to_string())
+                .map(|member| session.index().member_name(member).to_string())
                 .collect::<Vec<_>>()
         }
         other => panic!("`{class}` has a member list: {other:?}"),
@@ -2148,11 +2212,13 @@ int g(void) { return plain.d; }
     assert_eq!(members("Plain"), ["e"], "a named body with a variable");
 
     // **And the answers are reachable through the code**, which is what a member list is for: the receiver's type
-    // comes from the declaration, and the member's from the list.
+    // comes from the declaration, and the member's from the list. The variable's type keeps C's tag, because that is
+    // what the declaration wrote: the type is `Type::ElaboratedRecord` around `Plain`, and the class question sees
+    // through it to the record whose members answer.
     assert_eq!(
         type_of_use(source, "plain").as_deref(),
-        Some("Plain"),
-        "a named body types its variable as the tag"
+        Some("struct Plain"),
+        "a named body types its variable as the tagged record"
     );
     assert_eq!(
         type_of_use(source, "o").as_deref(),
@@ -2204,7 +2270,7 @@ int f(void) { exarg_T eap; return eap.addr_count; }
         Known::Yes(list) => list
             .members
             .iter()
-            .map(|member| member.fact.name.to_string())
+            .map(|member| session.index().member_name(member).to_string())
             .collect::<Vec<_>>(),
         other => panic!("`{class}` has a member list: {other:?}"),
     };
@@ -2223,12 +2289,14 @@ int f(void) { exarg_T eap; return eap.addr_count; }
         Some("int"),
         "and its member access is typed through the tag's body"
     );
-    // **The elaborated keyword is not part of the type.** `struct exarg raw;` used to record `struct` — the keyword
-    // alone — because the grammar reads `struct exarg` as a `BuiltinType` plus a `NamedType`, and the builtin won.
+    // **The keyword is kept on the type, and it is the whole point of the representation.** `struct exarg raw;` used
+    // to record `struct` — the keyword alone — because the grammar reads `struct exarg` as a `BuiltinType` plus a
+    // `NamedType` and the builtin won. The tag is now carried *with* the name (`Type::ElaboratedRecord`), so the
+    // type is the record `exarg` and its display is the file's own `struct exarg`.
     assert_eq!(
         type_of_use(source, "raw").as_deref(),
-        Some("exarg"),
-        "`struct exarg` spells the type `exarg`"
+        Some("struct exarg"),
+        "`struct exarg` spells the elaborated record"
     );
 }
 
@@ -2256,7 +2324,7 @@ struct line {
         Known::Yes(list) => list
             .members
             .iter()
-            .map(|member| member.fact.name.to_string())
+            .map(|member| session.index().member_name(member).to_string())
             .collect::<Vec<_>>(),
         other => panic!("`line` has a member list: {other:?}"),
     };
@@ -2294,7 +2362,7 @@ fn an_unnamed_struct_type_is_keyed_by_the_variable_it_declares() {
         Known::Yes(list) => list
             .members
             .iter()
-            .map(|member| member.fact.name.to_string())
+            .map(|member| session.index().member_name(member).to_string())
             .collect::<Vec<_>>(),
         other => panic!("`bits` has a member list: {other:?}"),
     };
@@ -2468,7 +2536,7 @@ int f() {
         Known::Yes(list) => list
             .members
             .iter()
-            .map(|member| member.fact.name.to_string())
+            .map(|member| session.index().member_name(member).to_string())
             .collect::<Vec<_>>(),
         other => panic!("`{class}` has a member list: {other:?}"),
     };
@@ -2527,7 +2595,7 @@ int f() {
         Known::Yes(list) => list
             .members
             .iter()
-            .map(|member| member.fact.name.to_string())
+            .map(|member| session.index().member_name(member).to_string())
             .collect::<Vec<_>>(),
         other => panic!("`Box<int>` has a member list: {other:?}"),
     };
@@ -2702,7 +2770,7 @@ std::string f() {
     // **The rendering's text**, because a fact's range is a range there — the include closure is inlined into it.
     let rendering = view.root.text().to_string();
     let declaration_at = |which: usize| -> usize {
-        rendering
+        source
             .match_indices("describe(T value)")
             .nth(which)
             .map(|(at, _)| at)
@@ -2721,7 +2789,11 @@ std::string f() {
         other => panic!("`describe(1.5)` resolves: {other:?}"),
     };
     assert_eq!(
-        one.fact.name_range.start_offset,
+        session
+            .definition_fact(&one)
+            .expect("the answer resolves through the index")
+            .name_range
+            .start_offset,
         declaration_at(1),
         "the condition picks the floating-point overload"
     );
@@ -2737,122 +2809,349 @@ std::string f() {
         other => panic!("`describe(41)` resolves: {other:?}"),
     };
     assert_eq!(
-        integral.fact.name_range.start_offset,
+        session
+            .definition_fact(&integral)
+            .expect("the answer resolves through the index")
+            .name_range
+            .start_offset,
         declaration_at(0),
         "the condition picks the integral overload"
     );
 }
 
 /// **The condition evaluator**, decision by decision — the module the `enable_if` overloads rest on.
+///
+/// Every condition here is the **typed CST node** the production entry points answer: an `enable_if` declaration's
+/// first template argument, or a `requires`-clause's condition expression. The bindings are the structured types a
+/// call deduces, so no assertion hands the evaluator a condition spelling.
 #[test]
 fn the_constraint_evaluator_decides_the_fundamental_traits() {
-    use cpp_code_analysis::sema::constraint::{satisfies, the_condition_of};
+    use cpp_code_analysis::index::types::{ArrayExtent, ComputedType, FunctionType, QualifiedType};
+    use cpp_code_analysis::sema::constraint::{
+        a_requires_clause_node, satisfies, the_condition_of_node,
+    };
+    use cpp_parser::{CppAstNode, CppParser, CppRequiresClause, CppSyntaxNode, ParserConfig};
+    use smol_str::SmolStr;
+    use std::sync::Arc;
 
-    let bind = |spelling: &str| vec![("T".to_string(), spelling.to_string())];
+    /// The condition of an `enable_if` return type, through the production entry point.
+    fn an_enable_ifs_condition(declaration: &str) -> CppSyntaxNode {
+        let tree = CppParser::parse(declaration, ParserConfig::default());
+        the_condition_of_node(&tree.get_red_root()).expect("the declaration carries a condition")
+    }
+
+    /// The condition a `requires` clause states, through the production entry point.
+    fn a_requires_conditions(declaration: &str) -> CppSyntaxNode {
+        let tree = CppParser::parse(declaration, ParserConfig::default());
+        let clause = tree
+            .get_red_root()
+            .descendants()
+            .find_map(CppRequiresClause::cast)
+            .expect("the declaration carries a requires clause");
+        a_requires_clause_node(&clause).expect("the clause carries a condition")
+    }
+
+    /// A condition written in a `requires` clause of `template <typename T> void f(T value);`.
+    fn with_requires(condition: &str) -> CppSyntaxNode {
+        a_requires_conditions(&format!(
+            "template <typename T> requires {condition} void f(T value);\n"
+        ))
+    }
+
+    /// The deducer's binding: `T` stands for one structured type.
+    fn bind(written: ComputedType) -> Vec<(SmolStr, ComputedType)> {
+        vec![(SmolStr::new("T"), written)]
+    }
+
+    let a_reference = |of: ComputedType| ComputedType::Reference {
+        to: Arc::new(of),
+        rvalue: false,
+    };
+    let an_rvalue_reference = |of: ComputedType| ComputedType::Reference {
+        to: Arc::new(of),
+        rvalue: true,
+    };
+    let a_const = |of: ComputedType| {
+        ComputedType::Qualified(Arc::new(QualifiedType {
+            of: Arc::new(of),
+            is_const: true,
+            is_volatile: false,
+        }))
+    };
+    let a_volatile = |of: ComputedType| {
+        ComputedType::Qualified(Arc::new(QualifiedType {
+            of: Arc::new(of),
+            is_const: false,
+            is_volatile: true,
+        }))
+    };
+    let a_pointer = |of: ComputedType| ComputedType::Pointer(Arc::new(of));
+    let an_array = |of: ComputedType, extent: ArrayExtent| ComputedType::Array {
+        of: Arc::new(of),
+        extent,
+    };
+    let a_function = |returns: ComputedType, parameters: Vec<ComputedType>| {
+        ComputedType::Function(Arc::new(FunctionType {
+            returns: Arc::new(returns),
+            parameters: parameters.into_boxed_slice(),
+        }))
+    };
 
     // The two declarations of `describe`, verbatim.
-    let integral = the_condition_of(
+    let integral = an_enable_ifs_condition(
         "typename std::enable_if<std::is_integral<T>::value, std::string>::type describe(T value)",
-    )
-    .expect("the declaration carries a condition");
-    assert_eq!(integral, "std::is_integral<T>::value");
-    assert_eq!(satisfies(integral, &bind("int")), Some(true));
-    assert_eq!(satisfies(integral, &bind("double")), Some(false));
+    );
     assert_eq!(
-        satisfies(integral, &bind("std::string")),
+        integral.text().to_string().trim(),
+        "std::is_integral<T>::value",
+        "the entry point answers the condition node, not the declaration"
+    );
+    assert_eq!(
+        satisfies(&integral, &bind(ComputedType::builtin("int"))),
+        Some(true)
+    );
+    assert_eq!(
+        satisfies(&integral, &bind(ComputedType::builtin("double"))),
+        Some(false)
+    );
+    assert_eq!(
+        satisfies(
+            &integral,
+            &bind(ComputedType::named("std::string", Vec::new()))
+        ),
         Some(false),
         "a class is not integral"
     );
 
-    let floating = the_condition_of(
+    let floating = an_enable_ifs_condition(
         "typename std::enable_if<std::is_floating_point<T>::value, int>::type describe(T value)",
-    )
-    .expect("the declaration carries a condition");
-    assert_eq!(satisfies(floating, &bind("double")), Some(true));
-    assert_eq!(satisfies(floating, &bind("int")), Some(false));
+    );
+    assert_eq!(
+        satisfies(&floating, &bind(ComputedType::builtin("double"))),
+        Some(true)
+    );
+    assert_eq!(
+        satisfies(&floating, &bind(ComputedType::builtin("int"))),
+        Some(false)
+    );
 
-    // The three spellings of one answer.
-    for spelling in [
-        "std::is_integral<T>::value",
-        "std::is_integral<T>{}",
-        "std::is_integral_v<T>",
-        "std::is_integral<T>()",
+    // The three spellings of one answer — each read as the node its own syntax made: `::value` is a name with a
+    // template-id, `{}` a braced construction, `_v` a name, and `()` a call with no arguments.
+    for (spelling, condition) in [
+        (
+            "::value",
+            an_enable_ifs_condition(
+                "typename std::enable_if<std::is_integral<T>::value, int>::type describe(T)",
+            ),
+        ),
+        (
+            "{}",
+            an_enable_ifs_condition(
+                "typename std::enable_if<std::is_integral<T>{}, int>::type describe(T)",
+            ),
+        ),
+        ("_v", with_requires("std::is_integral_v<T>")),
+        ("()", with_requires("std::is_integral<T>()")),
     ] {
         assert_eq!(
-            satisfies(spelling, &bind("long")),
+            satisfies(&condition, &bind(ComputedType::builtin("long"))),
             Some(true),
             "{spelling} says a `long` is integral"
         );
     }
 
-    // The operators, and a trait this layer does not know.
-    assert_eq!(
-        satisfies("!std::is_integral<T>::value", &bind("double")),
-        Some(true)
-    );
+    // **The operators**, each its own node: `!` is a `UnaryExpr`, `&&`/`||` are `BinaryExpr`s, and `is_same` is the
+    // two-argument trait.
     assert_eq!(
         satisfies(
-            "std::is_integral<T>::value && !std::is_same<T, char>::value",
-            &bind("int")
+            &with_requires("!std::is_integral<T>::value"),
+            &bind(ComputedType::builtin("double"))
         ),
         Some(true)
     );
     assert_eq!(
         satisfies(
-            "std::is_integral<T>::value || std::is_floating_point<T>::value",
-            &bind("float")
+            &with_requires("std::is_integral<T>::value && !std::is_same<T, char>::value"),
+            &bind(ComputedType::builtin("int"))
         ),
         Some(true)
     );
     assert_eq!(
-        satisfies("std::is_user_defined<T>::value", &bind("int")),
+        satisfies(
+            &with_requires("std::is_integral<T>::value || std::is_floating_point<T>::value"),
+            &bind(ComputedType::builtin("float"))
+        ),
+        Some(true)
+    );
+    assert_eq!(
+        satisfies(
+            &with_requires("std::is_same<T, char>"),
+            &bind(ComputedType::builtin("char"))
+        ),
+        Some(true)
+    );
+    assert_eq!(
+        satisfies(
+            &with_requires("std::is_same_v<T, char>"),
+            &bind(ComputedType::builtin("int"))
+        ),
+        Some(false)
+    );
+    // **A nested template-id is compared too.** The old text version refused any argument that contained `<`,
+    // because substituting into a nested template-id was a text rewrite it could not do safely; here both arguments
+    // are the structured types their nodes wrote, and the comparison is the type layer's canonical spelling of each.
+    assert_eq!(
+        satisfies(
+            &with_requires("std::is_same<std::vector<T>, std::vector<int>>"),
+            &bind(ComputedType::builtin("int"))
+        ),
+        Some(true),
+        "the same class template with the same argument"
+    );
+    assert_eq!(
+        satisfies(
+            &with_requires("std::is_same<T, int&>"),
+            &bind(a_reference(ComputedType::builtin("int")))
+        ),
+        Some(true)
+    );
+
+    assert_eq!(
+        satisfies(
+            &with_requires("std::is_user_defined<T>::value"),
+            &bind(ComputedType::builtin("int"))
+        ),
         None,
         "a trait this layer does not know is *cannot tell*, never `false`"
     );
     assert_eq!(
-        satisfies("std::is_integral<U>::value", &bind("int")),
+        satisfies(
+            &with_requires("std::is_integral<U>::value"),
+            &bind(ComputedType::builtin("int"))
+        ),
         None,
         "an unbound parameter is cannot-tell as well"
     );
-    // **The decorators**, which answer from the spelling alone — and for *any* type, so `std::string&` is a reference
-    // whichever class `string` is.
+    // **The decorators**, which answer from the type's shape alone — and for *any* type, so `std::string&` is a
+    // reference whichever class `string` is.
     for (condition, spelling, expected) in [
-        ("std::is_reference_v<T>", "int&", true),
-        ("std::is_reference_v<T>", "int&&", true),
-        ("std::is_reference_v<T>", "int", false),
-        ("std::is_reference_v<T>", "std::string&", true),
-        ("std::is_const_v<T>", "const int", true),
-        ("std::is_const_v<T>", "int", false),
-        ("std::is_const_v<T>", "const int*", false),
-        ("std::is_volatile_v<T>", "volatile int", true),
-        ("std::is_volatile_v<T>", "int", false),
-        ("std::is_array_v<T>", "int[4]", true),
-        ("std::is_array_v<T>", "int[]", true),
-        ("std::is_array_v<T>", "int", false),
-        ("std::is_function_v<T>", "int(int)", true),
-        ("std::is_function_v<T>", "int", false),
-        ("std::is_pointer_v<T>", "int*", true),
-        ("std::is_pointer_v<T>", "int", false),
+        (
+            "std::is_reference_v<T>",
+            a_reference(ComputedType::builtin("int")),
+            true,
+        ),
+        (
+            "std::is_reference_v<T>",
+            an_rvalue_reference(ComputedType::builtin("int")),
+            true,
+        ),
+        (
+            "std::is_reference_v<T>",
+            ComputedType::builtin("int"),
+            false,
+        ),
+        (
+            "std::is_reference_v<T>",
+            a_reference(ComputedType::named("std::string", Vec::new())),
+            true,
+        ),
+        (
+            "std::is_const_v<T>",
+            a_const(ComputedType::builtin("int")),
+            true,
+        ),
+        ("std::is_const_v<T>", ComputedType::builtin("int"), false),
+        (
+            "std::is_const_v<T>",
+            a_pointer(a_const(ComputedType::builtin("int"))),
+            false,
+        ),
+        (
+            "std::is_volatile_v<T>",
+            a_volatile(ComputedType::builtin("int")),
+            true,
+        ),
+        ("std::is_volatile_v<T>", ComputedType::builtin("int"), false),
+        (
+            "std::is_array_v<T>",
+            an_array(ComputedType::builtin("int"), ArrayExtent::Literal(4)),
+            true,
+        ),
+        (
+            "std::is_array_v<T>",
+            an_array(ComputedType::builtin("int"), ArrayExtent::Unspecified),
+            true,
+        ),
+        (
+            "std::is_array_v<T>",
+            an_array(ComputedType::builtin("int"), ArrayExtent::written("COUNT")),
+            true,
+        ),
+        ("std::is_array_v<T>", ComputedType::builtin("int"), false),
+        (
+            "std::is_function_v<T>",
+            a_function(
+                ComputedType::builtin("int"),
+                vec![ComputedType::builtin("int")],
+            ),
+            true,
+        ),
+        ("std::is_function_v<T>", ComputedType::builtin("int"), false),
+        (
+            "std::is_pointer_v<T>",
+            a_pointer(ComputedType::builtin("int")),
+            true,
+        ),
+        ("std::is_pointer_v<T>", ComputedType::builtin("int"), false),
     ] {
         assert_eq!(
-            satisfies(condition, &bind(spelling)),
+            satisfies(&with_requires(condition), &bind(spelling)),
             Some(expected),
-            "{condition} of {spelling}"
+            "{condition} of the structured type"
         );
     }
     // **A class name is not a scalar this layer can place**, so a scalar trait of one is *cannot tell* — and an unbound
     // parameter stays unanswerable for the decorators too.
     assert_eq!(
-        satisfies("std::is_integral_v<T>", &bind("std::string")),
+        satisfies(
+            &with_requires("std::is_integral_v<T>"),
+            &bind(ComputedType::named("std::string", Vec::new()))
+        ),
         Some(false)
     );
-    assert_eq!(satisfies("std::is_const_v<T>", &bind("U")), None);
-    assert_eq!(satisfies("std::is_class_v<T>", &bind("std::string")), None);
-
     assert_eq!(
-        the_condition_of("void plain(int value)"),
+        satisfies(
+            &with_requires("std::is_const_v<T>"),
+            &bind(ComputedType::named("U", Vec::new()))
+        ),
+        None
+    );
+    assert_eq!(
+        satisfies(
+            &with_requires("std::is_class_v<T>"),
+            &bind(ComputedType::named("std::string", Vec::new()))
+        ),
         None,
+        "`is_class` is a symbol-table question"
+    );
+
+    let plain = CppParser::parse("void plain(int value);\n", ParserConfig::default());
+    assert!(
+        the_condition_of_node(&plain.get_red_root()).is_none(),
         "an ordinary function carries no condition"
+    );
+    let requires_expression = CppParser::parse(
+        "template <typename T> requires requires(T t) { t.f(); } void f(T value);\n",
+        ParserConfig::default(),
+    );
+    let clause = requires_expression
+        .get_red_root()
+        .descendants()
+        .find_map(CppRequiresClause::cast)
+        .expect("the declaration carries a requires clause");
+    assert!(
+        a_requires_clause_node(&clause).is_none(),
+        "a requires-expression states no condition this layer decides"
     );
 }
 
@@ -2968,7 +3267,7 @@ std::string f() {
     let view = session.view("/p/a.cpp").expect("the file is held");
     let rendering = view.root.text().to_string();
     let declaration_at = |which: usize| -> usize {
-        rendering
+        source
             .match_indices("describe(T value)")
             .nth(which)
             .map(|(at, _)| at)
@@ -2985,7 +3284,11 @@ std::string f() {
         other => panic!("`describe(1.5)` resolves: {other:?}"),
     };
     assert_eq!(
-        one.fact.name_range.start_offset,
+        session
+            .definition_fact(&one)
+            .expect("the answer resolves through the index")
+            .name_range
+            .start_offset,
         declaration_at(1),
         "the template parameter's condition picks the floating-point overload"
     );
@@ -3024,7 +3327,7 @@ std::string f() {
     let view = session.view("/p/a.cpp").expect("the file is held");
     let rendering = view.root.text().to_string();
     let declaration_at = |which: usize| -> usize {
-        rendering
+        source
             .match_indices("describe(T value)")
             .nth(which)
             .map(|(at, _)| at)
@@ -3041,7 +3344,11 @@ std::string f() {
         other => panic!("`describe(1.5)` resolves: {other:?}"),
     };
     assert_eq!(
-        one.fact.name_range.start_offset,
+        session
+            .definition_fact(&one)
+            .expect("the answer resolves through the index")
+            .name_range
+            .start_offset,
         declaration_at(1),
         "the `requires` clause picks the floating-point overload"
     );
@@ -3057,7 +3364,11 @@ std::string f() {
         other => panic!("`describe(41)` resolves: {other:?}"),
     };
     assert_eq!(
-        integral.fact.name_range.start_offset,
+        session
+            .definition_fact(&integral)
+            .expect("the answer resolves through the index")
+            .name_range
+            .start_offset,
         declaration_at(0),
         "and the integral overload for an int"
     );
@@ -3104,7 +3415,7 @@ std::string f() {
     let view = session.view("/p/a.cpp").expect("the file is held");
     let rendering = view.root.text().to_string();
     let declaration_at = |which: usize| -> usize {
-        rendering
+        source
             .match_indices("describe(T value)")
             .nth(which)
             .map(|(at, _)| at)
@@ -3121,7 +3432,11 @@ std::string f() {
         other => panic!("`describe(1.5)` resolves: {other:?}"),
     };
     assert_eq!(
-        one.fact.name_range.start_offset,
+        session
+            .definition_fact(&one)
+            .expect("the answer resolves through the index")
+            .name_range
+            .start_offset,
         declaration_at(1),
         "the concept picks the floating-point overload"
     );
@@ -3162,7 +3477,7 @@ std::string f() {
     let view = session.view("/p/a.cpp").expect("the file is held");
     let rendering = view.root.text().to_string();
     let declaration_at = |which: usize| -> usize {
-        rendering
+        source
             .match_indices("describe(T value)")
             .nth(which)
             .map(|(at, _)| at)
@@ -3182,7 +3497,11 @@ std::string f() {
         other => panic!("`describe(1.5)` resolves: {other:?}"),
     };
     assert_eq!(
-        floating.fact.name_range.start_offset,
+        session
+            .definition_fact(&floating)
+            .expect("the answer resolves through the index")
+            .name_range
+            .start_offset,
         declaration_at(1),
         "the composed concept is false for a double"
     );
@@ -3197,7 +3516,11 @@ std::string f() {
         other => panic!("`describe(-3)` resolves: {other:?}"),
     };
     assert_eq!(
-        signed.fact.name_range.start_offset,
+        session
+            .definition_fact(&signed)
+            .expect("the answer resolves through the index")
+            .name_range
+            .start_offset,
         declaration_at(0),
         "and true for a signed int"
     );
@@ -3207,32 +3530,132 @@ std::string f() {
 ///
 /// The relation answers `No` for `int` → `_Ty2&&` because `_Ty2` is not `int`, and `_Ty2` is a *template parameter*. Only a
 /// class the index can find decides those; one it cannot see makes the answer `Unknown`, and `Unknown` reports nothing.
+///
+/// The conversion question takes **parsed types**, and C's tag (`struct point`) is part of the `Type` — the
+/// declaration reader and `parse_type_spelling` produce `Type::ElaboratedRecord` from the written keyword — so the
+/// conversion core derives the record structurally and no caller passes a spelling. This pins the rules the checks
+/// rely on at that seam.
 #[test]
 fn a_template_parameter_target_is_not_a_refusal() {
-    use cpp_code_analysis::sema::convert::{Conversion, conversion};
-    use cpp_code_analysis::sema::types::{Type, parse_type_spelling};
+    use cpp_code_analysis::index::types::ComputedType;
+    use cpp_code_analysis::sema::convert::{Conversion, conversion_to};
+    use cpp_code_analysis::sema::types::parse_type_spelling;
+    use cpp_parser::features::Family;
 
-    let an_int = Type::builtin("int");
+    let an_int = ComputedType::builtin("int");
     assert_eq!(
-        conversion(&an_int, "_Ty2&&", None, |_| None),
+        conversion_to(&an_int, &parse_type_spelling("_Ty2&&"), None, |_| None),
         Conversion::Unknown,
         "an unread template parameter is cannot-tell, not a refusal"
     );
     assert_eq!(
-        conversion(&an_int, "T", None, |_| None),
+        conversion_to(&an_int, &parse_type_spelling("T"), None, |_| None),
         Conversion::Unknown,
         "and so is a bare `T`"
     );
+    // **The structural answer**, when the declaration's template parameter list was in hand.
+    let a_parameter = ComputedType::TemplateParameter("T".into());
+    assert_eq!(
+        conversion_to(&an_int, &a_parameter, None, |_| None),
+        Conversion::Unknown,
+        "a template parameter is a template parameter, structurally"
+    );
     // **A class the index knows still refuses**: `int` cannot be built into a `Widget` that has no such constructor.
     assert_eq!(
-        conversion(&an_int, "const Widget&", None, |_| Some(false)),
+        conversion_to(&an_int, &parse_type_spelling("const Widget&"), None, |_| {
+            Some(false)
+        }),
         Conversion::Refused,
     );
     // **And an unread class on the *source* side is cannot-tell too**, not a refusal.
     let a_string = parse_type_spelling("std::string");
     assert_eq!(
-        conversion(&a_string, "int", None, |_| None),
+        conversion_to(&a_string, &ComputedType::builtin("int"), None, |_| None),
         Conversion::Unknown
+    );
+
+    // **In C, a record written with its tag is nobody else's type.** The keyword is on the `Type` — a `struct point *`
+    // answers `Pointer { to: ElaboratedRecord { tag: Struct, of: Named("point") } }` — so the rule below is decided
+    // without a spelling being read.
+    let a_record_pointer = parse_type_spelling("struct point *");
+    assert_eq!(
+        conversion_to(
+            &parse_type_spelling("int *"),
+            &a_record_pointer,
+            Some(Family::C),
+            |_| None
+        ),
+        Conversion::Refused,
+        "an `int *` is not a `struct point *` in C"
+    );
+    assert_eq!(
+        conversion_to(
+            &a_record_pointer,
+            &a_record_pointer,
+            Some(Family::C),
+            |_| None
+        ),
+        Conversion::Implicit,
+        "and the record itself converts to the same record"
+    );
+    // **A `union` tag is a record tag as well**, and the keyword written on each side has to agree.
+    let a_union_pointer = parse_type_spelling("union value *");
+    assert_eq!(
+        conversion_to(
+            &parse_type_spelling("struct value *"),
+            &a_union_pointer,
+            Some(Family::C),
+            |_| None
+        ),
+        Conversion::Refused,
+        "a `struct value` is not a `union value`"
+    );
+    assert_eq!(
+        conversion_to(&a_union_pointer, &a_union_pointer, Some(Family::C), |_| {
+            None
+        }),
+        Conversion::Implicit,
+        "a `union value *` converts to itself"
+    );
+    // **The gate matters**: a target written without a tag is not the C record rule's question at all — `point *`
+    // after `typedef struct point point;` is the same record, and `typedef int point;` is not, so the answer stays
+    // `Unknown` (silence) rather than becoming a refusal.
+    assert_eq!(
+        conversion_to(
+            &parse_type_spelling("int *"),
+            &parse_type_spelling("point *"),
+            Some(Family::C),
+            |_| None
+        ),
+        Conversion::Unknown,
+    );
+    // **A typedef writes no tag, and a `void *` converts to any object pointer in C** — neither is refused as a
+    // record conversion.
+    assert!(
+        !conversion_to(
+            &an_int,
+            &parse_type_spelling("size_t"),
+            Some(Family::C),
+            |_| None
+        )
+        .is_refused(),
+        "an `int` reaching a typedef is not a record mismatch"
+    );
+    assert!(
+        !conversion_to(
+            &parse_type_spelling("void *"),
+            &a_record_pointer,
+            Some(Family::C),
+            |_| None
+        )
+        .is_refused(),
+        "`void *` converts to any object pointer in C"
+    );
+    // **A pointer to `bool` is a standard conversion**, in both languages.
+    let a_pointer = parse_type_spelling("const char *");
+    assert_eq!(
+        conversion_to(&a_pointer, &ComputedType::builtin("bool"), None, |_| None),
+        Conversion::Implicit,
     );
 }
 
@@ -3818,7 +4241,7 @@ struct User : traits<int> { };
     let names: Vec<&str> = list
         .members
         .iter()
-        .map(|member| member.fact.name.as_str())
+        .map(|member| session.index().member_name(member))
         .collect();
     assert!(
         names.contains(&"size_type"),
@@ -3862,7 +4285,7 @@ struct User : traits<int> { };
     let names: Vec<&str> = list
         .members
         .iter()
-        .map(|member| member.fact.name.as_str())
+        .map(|member| session.index().member_name(member))
         .collect();
     assert!(
         names.contains(&"size_type"),
@@ -4256,11 +4679,13 @@ void f() {
         panic!("a class this file declares answers a member list: {bare:?}");
     };
     assert!(
-        bare.members.iter().any(|member| member.fact.name == "own"),
+        bare.members
+            .iter()
+            .any(|member| session.index().member_name(member) == "own"),
         "the class's own members are listed: {:?}",
         bare.members
             .iter()
-            .map(|member| member.fact.name.to_string())
+            .map(|member| session.index().member_name(member).to_string())
             .collect::<Vec<_>>()
     );
     assert_eq!(
@@ -4328,12 +4753,12 @@ fn a_partial_specializations_members_are_not_the_primary_templates() {
     let begins: Vec<(String, usize)> = members
         .members
         .iter()
-        .filter(|member| member.fact.name == "begin")
-        .map(|member| {
-            (
-                member.file.display().to_string(),
-                member.fact.range.start_offset,
-            )
+        .filter(|member| session.index().member_name(member) == "begin")
+        .filter_map(|member| {
+            Some((
+                session.index().member_path(member)?.display().to_string(),
+                session.index().member_fact(member)?.range.start_offset,
+            ))
         })
         .collect();
     assert_eq!(
@@ -4376,7 +4801,7 @@ struct Hashed {
     let names: Vec<String> = members
         .members
         .iter()
-        .map(|member| member.fact.name.to_string())
+        .map(|member| session.index().member_name(member).to_string())
         .collect();
     assert!(
         names.iter().any(|name| name == "operator()"),

@@ -51,11 +51,8 @@ use crate::BindingKind;
 use crate::DeclKind;
 use crate::index;
 use crate::sema;
-use cpp_parser::CppDeclarator;
 use cpp_parser::CppParamList;
-use cpp_parser::CppParser;
 use cpp_parser::CppTokenKind;
-use cpp_parser::ParserConfig;
 use cpp_parser::typed_descendants;
 use cpp_parser::{CppEnumDef, CppLambdaExpr};
 use std::collections::HashMap;
@@ -64,7 +61,10 @@ use std::path::{Path, PathBuf};
 use cpp_parser::{CppSyntaxKind, CppSyntaxNode, SourceRange};
 
 use crate::index::project::{Callee, callee_of_a_call};
-use crate::sema::call_syntax::{arguments_of, parameter_list_of, parameter_names_from_text};
+use crate::sema::call_syntax::{
+    arguments_of, parameter_list_has_a_pack, parameter_list_of, parameter_names_of_fact,
+    parameter_names_of_list,
+};
 use crate::sema::scopes::parameters_of;
 use crate::{FileView, Known, ProjectIndex};
 use cpp_parser::CppAstNode;
@@ -363,7 +363,7 @@ fn the_name_of_a_declarator(node: &CppSyntaxNode) -> Option<CppSyntaxNode> {
 /// **Is this spelling a type a reader can use** — not the placeholder, not empty?
 ///
 /// `auto` is the word the file already wrote: printing it in a hint says the analysis declined while looking like an
-/// answer. `Type::to_string` of a deduced type never carries it, so this is a guard against a caller whose answer was the
+/// answer. `Display` of a deduced type never carries it, so this is a guard against a caller whose answer was the
 /// placeholder's spelling.
 fn is_a_type_spelling(label: &str) -> bool {
     let label = label.trim();
@@ -503,16 +503,7 @@ where
                 return a_variables_call();
             };
 
-            let names =
-                parameter_names_for(view, &callee, &mut declaring, &mut view_of).or_else(|| {
-                    // **A declaration whose file has no rendering still has names.** The list is in its
-                    // *fact*, which the index keeps as text — so the reading is made from the text
-                    // instead of from the tree.
-                    callee
-                        .parameters
-                        .as_deref()
-                        .and_then(parameter_names_from_text)
-                });
+            let names = parameter_names_for(view, &callee, &mut declaring, &mut view_of);
 
             let variables = a_variables_call();
             names.or(variables)
@@ -587,13 +578,15 @@ fn callable_object_parameter_names(
     };
     let mut best: Option<Vec<Option<String>>> = None;
     for member in &list.members {
-        if member.fact.name != "operator()" {
-            continue;
-        }
-        let Some(text) = member.fact.parameter_list() else {
+        let Some(fact) = index.member_fact(member) else {
             continue;
         };
-        let Some(names) = parameter_names_from_text(text) else {
+        if fact.name != "operator()" {
+            continue;
+        }
+        let Some(names) =
+            parameter_names_of_fact(index.parameter_facts_of(index.member_path(member)?, fact))
+        else {
             continue;
         };
         if names.len() != passed {
@@ -645,9 +638,8 @@ fn a_lambdas_parameter_names(
     let holder = declarator.parent()?;
     let lambda = typed_descendants::<CppLambdaExpr>(&holder).next()?;
     let list = lambda.get_params()?;
-    let text = list.syntax().text().to_string();
-    let names = parameter_names_from_text(&text)?;
-    let a_pack = text.contains("...");
+    let names = parameter_names_of_list(&list);
+    let a_pack = parameter_list_has_a_pack(&list);
     if names.len() != passed && !(a_pack && names.len() < passed) {
         return None;
     }
@@ -693,7 +685,9 @@ fn constructor_parameter_names(
     };
     let mut best: Option<Vec<Option<String>>> = None;
     for declaration in &found.found {
-        let fact = &declaration.fact;
+        let Some(fact) = index.definition_fact(declaration) else {
+            continue;
+        };
         // A constructor is filed under its class's name, in the class's own scope.
         if fact.kind != DeclKind::Function || fact.name != name {
             continue;
@@ -704,10 +698,10 @@ fn constructor_parameter_names(
         if scope.rsplit("::").next().map(str::trim) != Some(name) {
             continue;
         }
-        let Some(list) = fact.parameter_list() else {
+        let Some(file) = index.definition_path(declaration) else {
             continue;
         };
-        let Some(names) = parameter_names_from_text(list) else {
+        let Some(names) = parameter_names_of_fact(index.parameter_facts_of(file, fact)) else {
             continue;
         };
         if names.len() < passed {
@@ -765,51 +759,6 @@ fn call_expressions(root: &CppSyntaxNode, range: SourceRange) -> Vec<CppSyntaxNo
 /// Is an offset inside a range?
 fn contains(range: SourceRange, offset: usize) -> bool {
     offset >= range.start_offset && offset <= range.end_offset()
-}
-
-/// **The types a written parameter list spells**, position for position — `["T", "const U&"]` for
-/// `(T first, const U& second)`.
-///
-/// The fact stores the list as text (`(T first, U second)`), and this parses one synthetic declaration around it, the
-/// same way [`parameter_names_from_text`] does. The type is what stands before the declared name; an unnamed parameter's
-/// whole text is its type, and a default argument after the name is not part of it.
-pub(crate) fn parameter_types_in_a_written_list(parameter_list: &str) -> Vec<String> {
-    if !parameter_list.trim_start().starts_with('(') {
-        return Vec::new();
-    }
-    let text = format!("void __hint{parameter_list};");
-    let tree = CppParser::parse(&text, ParserConfig::default());
-    let root = tree.get_red_root();
-    let Some(declarator) = root
-        .descendants()
-        .find(|node| CppDeclarator::can_cast(node.kind().into()))
-    else {
-        return Vec::new();
-    };
-    let Some(list) = declarator
-        .descendants()
-        .find(|child| CppSyntaxKind::from(child.kind()) == CppSyntaxKind::ParameterList)
-    else {
-        return Vec::new();
-    };
-    parameters_of(&list)
-        .into_iter()
-        .filter_map(|(parameter, declared)| {
-            let raw = parameter.text().to_string();
-            let trimmed = raw.trim();
-            if trimmed.is_empty() {
-                return None;
-            }
-            let parameter_start = usize::from(parameter.text_range().start());
-            let written = match declared {
-                Some((_, range)) if range.start_offset >= parameter_start => {
-                    raw[..range.start_offset - parameter_start].trim()
-                }
-                _ => trimmed,
-            };
-            (!written.is_empty()).then(|| written.to_string())
-        })
-        .collect()
 }
 
 /// **Deduced template arguments at a call** — `make_pair<T = int, U = double>(1, 2.0)`.

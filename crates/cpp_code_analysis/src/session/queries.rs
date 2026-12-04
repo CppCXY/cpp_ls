@@ -5,9 +5,12 @@
 use super::*;
 use crate::CompletionSet;
 use crate::DeclFact;
+use crate::DeclKind;
+use crate::FileId;
 use crate::HeaderTarget;
 use crate::MacroKind;
 use crate::ReferenceBudget;
+use crate::ReflectionFact;
 use crate::SymbolReferences;
 use crate::SymbolToFind;
 use crate::completion;
@@ -254,15 +257,23 @@ impl<F: FileProvider + Clone> Session<F> {
         let Known::Yes(definitions) = self.store.index().definitions(alias_name, &view.path) else {
             return None;
         };
+        let index = self.store.index();
         let alias = definitions.found.iter().find(|definition| {
-            definition.fact.kind == crate::DeclKind::Type && definition.fact.type_of.is_some()
+            index.definition_fact(definition).is_some_and(|fact| {
+                fact.kind == DeclKind::Type && index.type_spelling_of(fact).is_some()
+            })
         })?;
 
-        let target = alias.fact.type_of.as_deref()?;
-        let substituted = sema::types::substituted_spelling_with_defaults(
-            target,
-            alias.fact.parameters(),
-            alias.fact.parameter_defaults(),
+        let alias_fact = index.definition_fact(alias)?;
+        let target = index.type_spelling_of(alias_fact)?;
+        let substituted = sema::types::substituted_spelling_with_defaults::<
+            smol_str::SmolStr,
+            smol_str::SmolStr,
+            String,
+        >(
+            &target,
+            alias_fact.parameters(),
+            alias_fact.parameter_defaults(),
             &[],
         );
         let target = substituted.trim();
@@ -293,6 +304,12 @@ impl<F: FileProvider + Clone> Session<F> {
         // **A dependent alias member is asked before the ordinary spelling lookup.** The ordinary query can resolve
         // the alias name itself (and does: it returned `Viewer` for a cursor on `Viewer<>::Type`), which means the
         // fallback cannot wait for a `NotDeclaredHere`; the alias target's member is the more specific answer.
+        // **The binding path's offsets are the view's reading offsets**, and a fact arena is in file coordinates: this
+        // is where the one is turned into the other, so a binding-derived answer can be matched to its declaration.
+        let to_file = |at: usize| {
+            view.file_offset_of(ReadingOffset::new(at))
+                .map(|in_the_file| in_the_file.get())
+        };
         let found = match self.definition_of_a_dependent_alias(view, offset) {
             Some(found) => Known::Yes(found),
             None => definition_across_files(
@@ -302,6 +319,7 @@ impl<F: FileProvider + Clone> Session<F> {
                 &view.root,
                 &view.path,
                 offset.get(),
+                &to_file,
             ),
         };
         let found = if matches!(found, Known::No | Known::Unknown(_)) {
@@ -311,13 +329,14 @@ impl<F: FileProvider + Clone> Session<F> {
         } else {
             found
         };
-        let found = self.with_the_reflection(view, found);
         // **The answer came from L1, so ask for L2** — the L1/L2 split `docs/open-questions.md` records. A declaration the reader
         // jumped into is a file they are now looking at, and its refined reading is what its own members, types and
         // macro-shaped declarations are answered from. Asking here costs a `HashSet` insert under its own lock; the pump
         // then refines that one file (measured: **93.6 ms**, one timeline) while this answer is already on screen.
-        if let Known::Yes(found) = &found {
-            self.want_refinement(&found.file);
+        if let Known::Yes(found) = &found
+            && let Some(path) = self.store.index().path_of(found.file)
+        {
+            self.want_refinement(path);
         }
         // **A qualified name the shape reading does not hold: ask for the declaring file's *rendering*.**
         //
@@ -363,20 +382,25 @@ impl<F: FileProvider + Clone> Session<F> {
         let Known::Yes(found) = index.definition(qualifier, from) else {
             return Vec::new();
         };
-        let mut files = vec![found.file.clone()];
+        let Some((found_fact, found_path)) = index.definition_parts(&found) else {
+            return Vec::new();
+        };
+        let mut files = vec![found_path.to_path_buf()];
         // `basic_json<>` → `basic_json`, and the target is qualified by the scope the alias was declared in unless it
         // already names one (`using simple = ::ns::basic<>;`).
-        if let Some(target) = found.fact.type_of.as_deref() {
-            let base = target.split('<').next().unwrap_or(target).trim();
-            if !base.is_empty() && base != found.fact.name.as_str() {
-                let scope = found.fact.scope.as_deref().unwrap_or("");
+        if let Some(target) = index.type_spelling_of(found_fact) {
+            let base = target.split('<').next().unwrap_or(target.as_str()).trim();
+            if !base.is_empty() && base != found_fact.name.as_str() {
+                let scope = found_fact.scope.as_deref().unwrap_or("");
                 let qualified = if base.contains("::") || scope.is_empty() {
                     base.to_string()
                 } else {
                     format!("{scope}::{base}")
                 };
-                if let Known::Yes(class) = index.definition(&qualified, from) {
-                    files.push(class.file.clone());
+                if let Known::Yes(class) = index.definition(&qualified, from)
+                    && let Some(path) = index.definition_path(&class)
+                {
+                    files.push(path.to_path_buf());
                 }
             }
         }
@@ -386,7 +410,7 @@ impl<F: FileProvider + Clone> Session<F> {
     /// **Is the object this name denotes `const`?** — the one question a member access's overload set depends on, and
     /// the one a *type's spelling* cannot answer.
     ///
-    /// [`crate::DeclFact::type_of`] is a name for lookup and drops the declaration's specifiers on purpose (`static
+    /// [`crate::DeclFact::type_of`] is an interned handle, and it drops the declaration's specifiers on purpose (`static
     /// const Widget` records `Widget`, so that a lookup by name finds the class), and [`Session::type_at`]'s answer
     /// follows it: measured on `test_cpp/src/containers.cpp:57`, inside
     /// `bool operator()(std::string const& left, std::string const& right)`, `type_at` answers **`std::string&`** for
@@ -432,40 +456,66 @@ impl<F: FileProvider + Clone> Session<F> {
                 .is_some_and(|summary| summary.key.env_hash != 0)
     }
 
-    /// **The reflection annotation the summary recorded**, when a same-file answer came from the binding instead.
+    /// **The reflection annotation a declaration is written under** — recovered from the file's own text when the
+    /// arena's reading cannot carry it.
     ///
-    /// A definition inside the file being read is built from the scope tree, which holds the declaration's shape and no
-    /// annotation: `UPROPERTY(EditAnywhere)` is an empty macro and was expanded away before the tree existed. The
-    /// **summary** of the same file recorded it from the text, so the two answers are merged here rather than duplicating
-    /// the text walk in the binding path. A member declared in *another* file already carries it — that fact came from
-    /// the index.
-    pub(crate) fn with_the_reflection(
+    /// A definition answer is a reference now, so there is no fact here to merge an annotation into. The arena fact
+    /// usually carries it (the summary records the text), and the one case it cannot is a *rendering's* reading:
+    /// `UPROPERTY(EditAnywhere)` is an empty macro and was expanded away before that tree existed, so a declaration
+    /// inside a body whose reader asks for the card would show no annotation. The file's **own** reading still has it,
+    /// and this is where a display consumer asks for it — one field, cloned at the edge, exactly like a `ComputedType`.
+    pub fn reflection_of_definition(
         &self,
-        view: &FileView,
-        found: Known<ProjectDefinition>,
-    ) -> Known<ProjectDefinition> {
-        let Known::Yes(mut definition) = found else {
-            return found;
-        };
-        if definition.fact.reflection().is_some() {
-            return Known::Yes(definition);
+        definition: &ProjectDefinition,
+    ) -> Option<ReflectionFact> {
+        let found = self.store.index().definition_fact(definition)?;
+        if let Some(reflection) = found.reflection() {
+            return Some(reflection.clone());
         }
-        let Some(in_the_file) =
-            view.file_offset_of(ReadingOffset::new(definition.fact.name_range.start_offset))
-        else {
-            return Known::Yes(definition);
-        };
-        let Some(summary) = self.parsed_summary(&view.path) else {
-            return Known::Yes(definition);
-        };
         // **The name and its offset**, because an overload set shares the first and not the second.
-        let recorded = summary.declarations.iter().find(|fact| {
-            fact.name == definition.fact.name && fact.name_range.start_offset == in_the_file.get()
-        });
-        if let Some(recorded) = recorded {
-            definition.fact.detail_mut().reflection = recorded.reflection().cloned();
-        }
-        Known::Yes(definition)
+        let summary = self.parsed_summary(self.store.index().path_of(definition.file)?)?;
+        summary
+            .declarations
+            .iter()
+            .find(|fact| {
+                fact.name == found.name
+                    && fact.name_range.start_offset == found.name_range.start_offset
+            })
+            .and_then(|fact| fact.reflection().cloned())
+    }
+
+    /// **The file a definition answer points into**, in the project's spelling of the path.
+    ///
+    /// [`ProjectIndex::path_of`] answers the index's normalized spelling; a client was given the path the project
+    /// listed, and the two differ by a drive letter or a separator on Windows. This is the one place a consumer inside
+    /// the session turns a [`crate::FileId`] back into a path, so the spelling rule lives here rather than at every
+    /// handler.
+    pub fn path_of_file(&self, file: FileId) -> Option<PathBuf> {
+        let path = self.store.index().path_of(file)?;
+        Some(
+            self.project_paths
+                .get(&queue_key(path))
+                .cloned()
+                .unwrap_or_else(|| path.to_path_buf()),
+        )
+    }
+
+    /// **The path and declaration a definition answer names**, with the project's spelling of the path.
+    pub fn definition_parts(&self, definition: &ProjectDefinition) -> Option<(PathBuf, &DeclFact)> {
+        Some((
+            self.path_of_file(definition.file)?,
+            self.store.index().definition_fact(definition)?,
+        ))
+    }
+
+    /// **The declaration a definition answer names.**
+    pub fn definition_fact(&self, definition: &ProjectDefinition) -> Option<&DeclFact> {
+        self.store.index().definition_fact(definition)
+    }
+
+    /// **The file a definition answer points into**, with the project's spelling of the path.
+    pub fn definition_path(&self, definition: &ProjectDefinition) -> Option<PathBuf> {
+        self.path_of_file(definition.file)
     }
 
     /// **Every declaration the name at `offset` refers to** — an overload set, a redeclaration, or one entity.
@@ -474,22 +524,19 @@ impl<F: FileProvider + Clone> Session<F> {
     /// entry. This is the query behind `textDocument/definition`: measured on one real file, **46** identifiers
     /// answered `Ambiguous` through the single-answer form, and every one of them had a usable list behind it.
     pub fn definitions(&self, view: &FileView, offset: ReadingOffset) -> Known<ProjectDefinitions> {
-        let mut answer = definitions_across_files(
+        let to_file = |at: usize| {
+            view.file_offset_of(ReadingOffset::new(at))
+                .map(|in_the_file| in_the_file.get())
+        };
+        definitions_across_files(
             self.store.index(),
             &mut |path| self.view(path),
             &view.scopes,
             &view.root,
             &view.path,
             offset.get(),
-        );
-        if let Known::Yes(definitions) = &mut answer {
-            for definition in &mut definitions.found {
-                if let Some(path) = self.project_paths.get(&queue_key(&definition.file)) {
-                    definition.file.clone_from(path);
-                }
-            }
-        }
-        answer
+            &to_file,
+        )
     }
 
     /// **Every place the symbol at `offset` is written** — what `textDocument/references` asks.
@@ -528,7 +575,10 @@ impl<F: FileProvider + Clone> Session<F> {
             return Known::Unknown(UnknownReason::NotDeclaredHere(Box::from("")));
         };
 
-        let symbol = SymbolToFind::of(&first.fact, first.file.clone());
+        let Some((file, fact)) = self.definition_parts(first) else {
+            return Known::Unknown(UnknownReason::NotDeclaredHere(Box::from("")));
+        };
+        let symbol = SymbolToFind::of(fact, file);
 
         index::references::symbol_references(self.store.index(), &self.files, &symbol, budget)
     }

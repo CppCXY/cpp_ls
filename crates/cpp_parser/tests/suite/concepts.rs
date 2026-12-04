@@ -19,7 +19,10 @@
 //! constraint has been absorbed by whatever follows. That is the A0 failure mode, and it is why the conjunction
 //! test below asks where the second template-id ended up.
 
-use cpp_parser::{CppParser, CppSyntaxKind, CppSyntaxTree, ParserConfig};
+use cpp_parser::{
+    CppAstNode, CppDeclSpecifierSeq, CppParser, CppSyntaxKind, CppSyntaxTree, CppTemplateParam,
+    ParserConfig,
+};
 
 fn tree(source: &str) -> CppSyntaxTree {
     CppParser::parse(source, ParserConfig::default())
@@ -524,6 +527,73 @@ fn a_constrained_template_parameter_is_read_as_a_parameter() {
         "one parameter, constrained"
     );
     assert_eq!(count(source, CppSyntaxKind::ParameterList), 1);
+}
+
+#[test]
+fn a_constrained_non_type_parameter_exposes_its_type_constraint() {
+    // `template <std::integral auto N>` writes **two** things in the parameter's specifier sequence: the
+    // concept, a `NamedType`, and the placeholder, a `BuiltinType`. Lowering the sequence answers `auto` — the
+    // placeholder is the parameter's type — so `get_type_name` cannot say which name is the constraint. The
+    // accessor returns the node in front of the `auto`, which is the one a consumer asking "what constrains this
+    // parameter" needs, and `None` for every sequence where the name *is* the type.
+    let source = "\
+template <std::integral auto N> void a();
+template <C<T> auto M> void b();
+template <int K> void c();
+template <auto X> void d();
+";
+    let parsed = tree(source);
+    assert_eq!(parsed.get_errors(), [], "{source:?} must parse cleanly");
+
+    let parameters: Vec<CppTemplateParam> = parsed
+        .get_red_root()
+        .descendants()
+        .filter_map(CppTemplateParam::cast)
+        .collect();
+    assert_eq!(parameters.len(), 4, "one parameter per head");
+
+    let constraint_of = |parameter: &CppTemplateParam| {
+        let specifiers = parameter
+            .get_decl_specifiers()
+            .expect("every template parameter writes a specifier sequence");
+        assert!(
+            CppDeclSpecifierSeq::can_cast(specifiers.syntax().kind().into()),
+            "the accessor is asked of the typed sequence"
+        );
+        specifiers
+            .get_type_constraint()
+            .map(|constraint| constraint.text().to_string().trim().to_string())
+    };
+
+    let found: Vec<Option<String>> = parameters.iter().map(constraint_of).collect();
+    assert_eq!(
+        found,
+        [
+            Some("std::integral".to_string()),
+            Some("C<T>".to_string()),
+            None,
+            None,
+        ],
+        "only a name in front of `auto` is a type-constraint; `int K` and a bare `auto X` write none"
+    );
+
+    // **The placeholder is still the sequence's type.** The constraint is a separate node, not a replacement:
+    // a reader that lowers the sequence still answers `auto`, which is what makes the parameter's type right.
+    let auto_parameter = parameters[0]
+        .get_decl_specifiers()
+        .expect("the parameter's specifiers");
+    assert_eq!(
+        auto_parameter.get_type_text(),
+        "std::integral auto",
+        "the sequence keeps both halves"
+    );
+    assert_eq!(
+        parameters[2]
+            .get_decl_specifiers()
+            .map(|specifiers| specifiers.get_type_text()),
+        Some("int".to_string()),
+        "an ordinary non-type parameter writes only its type"
+    );
 }
 
 #[test]

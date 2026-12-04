@@ -88,8 +88,8 @@ pub(crate) fn a_spelling_through_the_aliases(
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
-    class: &Type,
-    visited: &[Type],
+    class: &ComputedType,
+    visited: &[ComputedType],
     written: &str,
     depth: usize,
 ) -> String {
@@ -108,7 +108,7 @@ pub(crate) fn a_spelling_through_the_aliases(
 
 impl ProjectIndex {
     /// **Resolve a qualified spelling through the aliases declared by its class** — the public entry point of the
-    /// walk in this module, for a caller that has a class spelling and a member expression rather than a `Type`.
+    /// walk in this module, for a caller that has a class spelling and a member expression rather than a `ComputedType`.
     ///
     /// `class` is the qualifier (`Text<U>`, `Source::Viewer<>`) and `written` is what follows it (`StrV`, `Type`).
     /// The answer is the spelling the aliases make of it, or `written` itself when the walk cannot improve it. A
@@ -170,8 +170,8 @@ pub(crate) fn a_spelling_through_the_aliases_in(
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
-    class: &Type,
-    visited: &[Type],
+    class: &ComputedType,
+    visited: &[ComputedType],
     environment: &[(String, String)],
     written: &str,
     depth: usize,
@@ -226,7 +226,7 @@ pub(crate) fn a_spelling_through_the_aliases_in(
             // (`using typename _Base::value_type;`), and stopping at it would answer nothing where the class it
             // came from had the type: measured, `vector`'s own `tp_alloc_type` is `typename base::tp_alloc_type`
             // with no type recorded, and taking it ended the chain at `Alloc>::template rebind<Tp>::other`.
-            && fact.type_of.is_some()
+            && index.type_spelling_of(&fact).is_some()
             {
                 found = Some((candidate.clone(), fact));
                 break;
@@ -259,13 +259,13 @@ pub(crate) fn a_spelling_through_the_aliases_in(
         let Some((declared_in, fact)) = found else {
             return written.to_string();
         };
-        let Some(target) = fact.type_of.as_deref() else {
+        let Some(target) = index.type_spelling_of(&fact) else {
             return written.to_string();
         };
         // **The substitution is everything in scope**, which is what makes a name three classes back meaningful:
         // `vector`'s `_Tp_alloc_type` is `_Base::_Tp_alloc_type`, and `_Base` is its parameter — while the `Alloc` a
         // nested class writes was paired two levels up. See [`substituted_through`].
-        let target = substituted_through(target, &parameters, &defaults, &arguments, environment);
+        let target = substituted_through(&target, &parameters, &defaults, &arguments, environment);
         if target == core {
             return written.to_string();
         }
@@ -411,7 +411,7 @@ pub(crate) fn a_spelling_through_the_aliases_in(
     // Measured on `Mark.cpp`: without this, the walk stopped at `__gnu_cxx::__alloc_traits<…>::template
     // rebind<MarkEvent>::other` — the spelling the report calls "极其夸张" — because `rebind<MarkEvent>` was never a
     // name any lookup was asked about.
-    if fact.kind == DeclKind::Type && fact.type_of.is_none() && !member_arguments.is_empty() {
+    if fact.kind == DeclKind::Type && !fact.has_type_of() && !member_arguments.is_empty() {
         let resolved_arguments: Vec<String> = member_arguments
             .iter()
             .map(|argument| {
@@ -427,7 +427,7 @@ pub(crate) fn a_spelling_through_the_aliases_in(
         return format!("{leading}{nested}{trailing}");
     }
 
-    let Some(target) = fact.type_of.as_deref() else {
+    let Some(target) = index.type_spelling_of(&fact) else {
         return written.to_string();
     };
     // The pattern's slots are what say which written argument each parameter takes.
@@ -444,7 +444,7 @@ pub(crate) fn a_spelling_through_the_aliases_in(
     // chain ended at `Alloc>::template rebind<Tp>::other`. The environment covers a third: a name the *enclosing*
     // class of a nested one wrote.
     let target = substituted_through(
-        target,
+        &target,
         &pattern_parameters,
         &inner_defaults,
         &pattern_arguments,
@@ -521,12 +521,11 @@ pub(crate) fn a_member_the_class_declares(
         members
             .members
             .iter()
-            .filter(|member| member.fact.name == name)
-            .filter(|member| {
-                a_pattern_matches(member.fact.pattern(), &parameters, Some(&arguments))
-            })
-            .map(|member| member.fact.clone())
-            .find(|fact| fact.type_of.is_some())
+            .filter(|member| index.member_name(member) == name)
+            .filter_map(|member| index.member_fact(member))
+            .filter(|fact| a_pattern_matches(fact.pattern(), &parameters, Some(&arguments)))
+            .find(|fact| index.type_spelling_of(fact).is_some())
+            .cloned()
     }) {
         return Some(found);
     }
@@ -757,7 +756,7 @@ pub(crate) fn the_class_an_arrow_points_at(
     )?;
     // **Before `arrow` is partially moved below** — its parameters say whether an answer is one of them.
     let arrows_parameters = arrow.parameters().to_vec();
-    let returns = arrow.returns?;
+    let returns = index.returns_spelling_of(&arrow)?.to_string();
 
     if arguments.is_empty() {
         return None;
@@ -825,7 +824,7 @@ pub(crate) fn the_class_an_arrow_points_at(
                 || index
                     .files_declaring(bare, path)
                     .iter()
-                    .any(|found| found.fact.kind == DeclKind::Type && found.fact.type_of.is_none())
+                    .any(|found| found.fact.kind == DeclKind::Type && !found.fact.has_type_of())
         };
         let walked = the_element_type_of(index, scopes, root, path, class, &bare, &arguments);
         target = match walked {
@@ -933,15 +932,15 @@ pub(crate) fn the_element_type_of(
         let Some(fact) = members
             .members
             .iter()
-            .find(|member| member.fact.name == name)
-            .map(|member| &member.fact)
+            .find(|member| index.member_name(member) == name)
+            .and_then(|member| index.member_fact(member))
         else {
             continue;
         };
-        let Some(written) = fact.type_of.as_deref() else {
+        let Some(written) = index.type_spelling_of(fact) else {
             continue;
         };
-        let substituted = sema::types::substituted_spelling(written, &parameters, arguments);
+        let substituted = sema::types::substituted_spelling(&written, &parameters, arguments);
         let target = base_type_name(&substituted).to_string();
 
         // A parameter name is not an answer: it means the declaration named something this call cannot substitute.

@@ -57,8 +57,8 @@ fn session() -> (Session<MemoryFiles>, std::path::PathBuf) {
 /// function-like macro that is **not called** survives the cook — `an_uncalled_function_like_macro_survives_the_cook` asserts
 /// that). What is missing is the **vocabulary**: `name_completions_at` collects the visible declarations from the index and
 /// never asks the file's own summary for its `macros`. The fix is one append — `summary.macros` as `OfferedName`s (the struct
-/// is `file`, `fact: DeclFact`, `depth`, and a distance) — and it belongs in `name_completions_at`, where both `index` and
-/// `path` are in hand.
+/// is `file: FileId`, `fact: FactRef`, `depth`, and a distance) — and it belongs in `name_completions_at`, where both `index`
+/// and `path` are in hand.
 #[test]
 fn a_macro_is_offered_by_completion() {
     let (session, path) = session();

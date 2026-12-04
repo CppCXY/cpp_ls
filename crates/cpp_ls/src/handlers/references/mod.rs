@@ -98,12 +98,8 @@ pub async fn on_references(
         match session.definitions(&written, in_the_file) {
             Known::Yes(defined) => {
                 let first = defined.found.first()?;
-                let places = places_of(
-                    session,
-                    &first.fact,
-                    first.file.clone(),
-                    include_declaration,
-                );
+                let (first_file, first_fact) = session.definition_parts(first)?;
+                let places = places_of(session, first_fact, first_file, include_declaration);
                 let Known::Yes(places) = places else {
                     return None;
                 };
@@ -671,11 +667,14 @@ pub fn name_level_offsets<F: FileProvider + Clone>(
     let Some(first) = defined.found.first() else {
         return Vec::new();
     };
-    let name = first.fact.name.clone();
+    let Some(first_fact) = session.definition_fact(first) else {
+        return Vec::new();
+    };
+    let name = first_fact.name.clone();
 
     // **The class the cursor is in**, which is what says *which* of the declarations is meant.
     let owner = the_class_the_cursor_is_in(&view.scopes, &view.root, offset.get());
-    let defined = narrowed_to_the_cursors_class(view, offset.get(), defined);
+    let defined = narrowed_to_the_cursors_class(view, offset.get(), defined, session.index());
     let aimed: Vec<&ProjectDefinition> = defined.found.iter().collect();
 
     // **A local's rename stays inside its own function.** A local, a parameter and a range-`for` variable are names
@@ -704,25 +703,36 @@ pub fn name_level_offsets<F: FileProvider + Clone>(
     // **The declaration's own entry in that table is the test.** A file-scope variable is not in it — the table is
     // about names a function body owns — so a global keeps the name path below, where the index decides.
     let target_is_a_local = aimed.iter().any(|definition| {
-        definition.file == view.path
-            && locals_here
-                .iter()
-                .any(|entry| entry.declared_at as usize == definition.fact.name_range.start_offset)
+        session
+            .definition_parts(definition)
+            .is_some_and(|(file, fact)| {
+                file == view.path
+                    && locals_here
+                        .iter()
+                        .any(|entry| entry.declared_at as usize == fact.name_range.start_offset)
+            })
     });
     if target_is_a_local {
         let length = aimed
             .first()
-            .map(|definition| definition.fact.name_range.length)
+            .and_then(|definition| session.definition_fact(definition))
+            .map(|fact| fact.name_range.length)
             .unwrap_or(0);
         let mut found: Vec<(std::path::PathBuf, SourceRange)> = Vec::new();
         if include_declaration {
             for definition in &aimed {
-                found.push((definition.file.clone(), definition.fact.name_range));
+                if let Some((file, fact)) = session.definition_parts(definition) {
+                    found.push((file, fact.name_range));
+                }
             }
         }
         for entry in locals_here {
             if !aimed.iter().any(|definition| {
-                definition.fact.name_range.start_offset == entry.declared_at as usize
+                session
+                    .definition_parts(definition)
+                    .is_some_and(|(_, fact)| {
+                        fact.name_range.start_offset == entry.declared_at as usize
+                    })
             }) {
                 continue;
             }
@@ -737,7 +747,7 @@ pub fn name_level_offsets<F: FileProvider + Clone>(
 
     let mut declaring: Vec<std::path::PathBuf> = aimed
         .iter()
-        .map(|definition| definition.file.clone())
+        .filter_map(|definition| session.definition_parts(definition).map(|(file, _)| file))
         .collect();
     declaring.sort();
     declaring.dedup();
@@ -754,7 +764,9 @@ pub fn name_level_offsets<F: FileProvider + Clone>(
 
     if include_declaration {
         for definition in &aimed {
-            push(&definition.file, definition.fact.name_range, &mut found);
+            if let Some((file, fact)) = session.definition_parts(definition) {
+                push(&file, fact.name_range, &mut found);
+            }
         }
     }
 
@@ -960,6 +972,7 @@ pub(crate) fn narrowed_to_the_cursors_class(
     view: &FileView,
     offset: usize,
     found: ProjectDefinitions,
+    index: &cpp_code_analysis::ProjectIndex,
 ) -> ProjectDefinitions {
     let Some(class) = the_class_the_cursor_is_in(&view.scopes, &view.root, offset) else {
         return found;
@@ -967,7 +980,11 @@ pub(crate) fn narrowed_to_the_cursors_class(
     let inside: Vec<ProjectDefinition> = found
         .found
         .iter()
-        .filter(|definition| definition.fact.scope.as_deref() == Some(class.as_str()))
+        .filter(|definition| {
+            index
+                .definition_fact(definition)
+                .is_some_and(|fact| fact.scope.as_deref() == Some(class.as_str()))
+        })
         .cloned()
         .collect();
     if inside.is_empty() {
@@ -1006,7 +1023,13 @@ fn an_occurrence_of_another_class<F: FileProvider + Clone>(
         let at =
             file::coordinates::ReadingOffset::new(usize::from(access.object.text_range().start()));
         return match session.type_at(view, at) {
-            Known::Yes(found) => sema::types::parse_type_spelling(&found.type_of)
+            Known::Yes(found) => found
+                .type_value
+                .as_ref()
+                .map_or_else(
+                    || sema::types::parse_type_spelling(&found.type_of),
+                    Clone::clone,
+                )
                 .class_name()
                 .is_some_and(|class| !the_same_class(class, owner)),
             _ => false,
@@ -1294,16 +1317,26 @@ void First::update() { _value = 1; }
             found
                 .found
                 .iter()
-                .map(|definition| definition.fact.qualified_name())
+                .map(|definition| {
+                    session
+                        .definition_fact(definition)
+                        .map(|fact| fact.qualified_name())
+                        .unwrap_or_default()
+                })
                 .collect::<Vec<_>>()
         );
         assert_eq!(found.found.len(), 2, "the fixture is two classes' members");
 
-        let narrowed = narrowed_to_the_cursors_class(&view, at, found);
+        let narrowed = narrowed_to_the_cursors_class(&view, at, found, session.index());
         let names: Vec<String> = narrowed
             .found
             .iter()
-            .map(|definition| definition.fact.qualified_name())
+            .map(|definition| {
+                session
+                    .definition_fact(definition)
+                    .map(|fact| fact.qualified_name())
+                    .unwrap_or_default()
+            })
             .collect();
         println!("after: {names:?}");
         assert_eq!(

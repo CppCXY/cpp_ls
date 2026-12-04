@@ -35,7 +35,7 @@
 //! `Builtin`, and no declaration can make it a pointer.
 
 use crate::Known;
-use crate::sema;
+use crate::index::types::ComputedType;
 use cpp_parser::CppUnaryExpr;
 use cpp_parser::source_range;
 
@@ -90,20 +90,20 @@ impl Check for DerefTypeCheck {
 }
 
 /// **Why a `*` cannot be applied to a value of this type**, or `None` when it can.
-fn nothing_to_dereference(type_of: &sema::types::Type) -> Option<Why> {
+fn nothing_to_dereference(type_of: &ComputedType) -> Option<Why> {
     // A reference dereferences to its referent, and a qualifier is not a type: peel both before asking.
     let mut type_of = type_of;
-    while let sema::types::Type::Reference { to, .. } = type_of {
+    while let ComputedType::Reference { to, .. } = type_of {
         type_of = to;
     }
-    while let sema::types::Type::Qualified { of, .. } = type_of {
-        type_of = of;
+    while let ComputedType::Qualified(qualified) = type_of {
+        type_of = &qualified.of;
     }
 
     match type_of {
-        sema::types::Type::Pointer { to } => to.is_void().then_some(Why::AVoidPointer),
+        ComputedType::Pointer(to) => to.is_void().then_some(Why::AVoidPointer),
         // An array dereferences to its first element, which is what a `*` means for one.
-        sema::types::Type::Array { .. } => None,
+        ComputedType::Array { .. } => None,
         // **An arithmetic type is certainly not a pointer.** This is the only shape the rule decides from the
         // spelling alone: a `Named` may be a typedef for a pointer, so it is left to the answers above.
         other if other.is_arithmetic() => Some(Why::ANumber),

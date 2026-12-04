@@ -42,18 +42,19 @@
 //! are — stay with [`ProjectIndex`], which is the one implementation of them. The model's reason to exist is narrow
 //! and hard: it is the only thing that holds both this file's tree **and** a way to get another's.
 
-use crate::DeclFact;
+use crate::DeclKind;
 use crate::FileView;
+use crate::ProjectMember;
 use crate::completion;
 use crate::sema;
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use cpp_parser::CppSyntaxNode;
 
 use crate::index::project::{self, MemberList, ProjectIndex};
-use crate::sema::types::Type;
+use crate::index::types::ComputedType;
 use crate::{Known, ScopeTree};
 
 /// **A file, the index, and a way to read another file** — see the module documentation.
@@ -77,6 +78,9 @@ pub struct SemanticModel<'a> {
     /// **What `members_of` was asked, and what it answered** — a class's members do not change during one file's checks, and
     /// the same class is asked once per member access. See `members_of` for the measurement that made this necessary.
     members: RefCell<BTreeMap<String, Known<MemberList>>>,
+    /// The same answers keyed by the **computed** type, so a caller entering through `members_of_computed` does not
+    /// stringify its arguments on every request. This is the computation-side memo; the index has no part in it.
+    computed_members: RefCell<HashMap<ComputedType, Known<MemberList>>>,
     /// **This file's declaration table**, built at most once for the model's lifetime.
     ///
     /// Every member query used to build one for itself: the table is a pass over the whole tree, and a pull asks
@@ -110,6 +114,7 @@ impl<'a> SemanticModel<'a> {
             resolver: RefCell::new(resolver),
             types: project::TypeMemo::default(),
             members: RefCell::new(BTreeMap::new()),
+            computed_members: RefCell::new(HashMap::new()),
             shapes: sema::declarations::ShapeTable::new(),
         }
     }
@@ -124,7 +129,7 @@ impl<'a> SemanticModel<'a> {
     /// map and pass the recursion through unfiltered — so `e.U.Start.Kind` re-deduced the `auto` declaration behind
     /// `e` eleven times, and a 2 800-line file was 382 questions that cost 5 923 ms. The map is now the same one
     /// [`project::type_of_expression_memoed`] consults for every sub-expression.
-    pub fn type_of(&self, expression: &CppSyntaxNode) -> Known<(Type, PathBuf)> {
+    pub fn type_of(&self, expression: &CppSyntaxNode) -> Known<(ComputedType, PathBuf)> {
         // **A/B switch, kept**: `CPPLS_NO_INFERENCE=1` answers every question `Unknown`, which is the only way to
         // measure what the rules cost *without* the inference they do — the difference between this and the normal
         // run is the inference layer's share of a diagnostics pull, and it is what says whether the next work is in
@@ -148,6 +153,77 @@ impl<'a> SemanticModel<'a> {
         )
     }
 
+    /// **A member's type in the computation layer**: the stored handle materialized once, then the member's own
+    /// instantiation bindings applied structurally. No spelling is parsed and no type is interned.
+    pub fn computed_type_of_member(&self, member: &ProjectMember) -> Option<ComputedType> {
+        let fact = self.index.member_fact(member)?;
+        let base = fact.type_of.as_computed()?;
+        Some(match &member.substitution {
+            Some(substitution) => base.substituted_by_bindings(&substitution.bindings),
+            None => base,
+        })
+    }
+
+    /// **A member's return type in the computation layer** — [`SemanticModel::computed_type_of_member`]'s other
+    /// half, for the member functions whose declared type is the one they return.
+    pub fn member_returns(&self, member: &ProjectMember) -> Option<ComputedType> {
+        let fact = self.index.member_fact(member)?;
+        let base = fact.returns.as_computed()?;
+        Some(match &member.substitution {
+            Some(substitution) => base.substituted_by_bindings(&substitution.bindings),
+            None => base,
+        })
+    }
+
+    /// **A member's name**, resolved through the index — the accessor a consumer uses where it used to read
+    /// `member.fact.name`.
+    pub fn member_name<'m>(&'m self, member: &'m ProjectMember) -> &'m str {
+        self.index.member_name(member)
+    }
+
+    /// **A member's kind**, resolved through the index.
+    pub fn member_kind(&self, member: &ProjectMember) -> Option<DeclKind> {
+        self.index.member_kind(member)
+    }
+
+    /// **A member's written type, substituted with its instantiation** — the display edge.
+    pub fn member_type_spelling(&self, member: &ProjectMember) -> Option<String> {
+        self.index.member_type_spelling(member)
+    }
+
+    /// **A member's written return type, substituted with its instantiation** — the display edge.
+    pub fn member_returns_spelling(&self, member: &ProjectMember) -> Option<String> {
+        self.index.member_returns_spelling(member)
+    }
+
+    /// **A member's parameter list, substituted with its instantiation** — `(int value)` for `push_back` on a
+    /// `std::vector<int>`.
+    pub fn member_parameter_list(&self, member: &ProjectMember) -> Option<String> {
+        self.index.member_parameter_list(member)
+    }
+
+    /// **The members of a computed type**, with its arguments kept as data rather than re-parsed from a spelling.
+    /// The current index entry still takes the written class string; this method is the computation-side entry point
+    /// the per-member substitution view will use.
+    pub fn members_of_computed(&self, class: &ComputedType) -> Known<MemberList> {
+        if let Some(answer) = self.computed_members.borrow().get(class) {
+            return answer.clone();
+        }
+        let listed = project::members_of_inner(
+            &self.shapes,
+            self.index,
+            self.scopes,
+            self.root,
+            self.path,
+            &class.to_string(),
+        );
+        let answer = project::substituted_members_for(self.index, self.path, class, listed);
+        self.computed_members
+            .borrow_mut()
+            .insert(class.clone(), answer.clone());
+        answer
+    }
+
     /// **The members of a class, inherited ones included** — see [`project::members_of`].
     ///
     pub fn members_of(&self, class: &str) -> Known<MemberList> {
@@ -166,7 +242,10 @@ impl<'a> SemanticModel<'a> {
     }
 
     fn members_of_uncached(&self, class: &str) -> Known<MemberList> {
-        let listed = project::members_of_with(
+        // **The computation layer reads the uncached answer.** The index's member-list cache is a project-wide
+        // memo; this model is the request. Two caches for one question is how a stale substitution outlives the
+        // request that made it, so `members` above is the only memo on this path.
+        let listed = project::members_of_inner(
             &self.shapes,
             self.index,
             self.scopes,
@@ -184,7 +263,7 @@ impl<'a> SemanticModel<'a> {
     /// from [`crate::completion::the_class_after_the_operator`], which `ptr->` completion has used since the smart
     /// pointers landed. `undefined-field` asks it for an arrow, which it used to skip outright: "an arrow is not
     /// evidence" was the right answer while nothing here could follow one.
-    pub fn the_class_after_an_arrow(&self, written: &Type) -> Option<(String, bool)> {
+    pub fn the_class_after_an_arrow(&self, written: &ComputedType) -> Option<(String, bool)> {
         completion::the_class_after_the_operator(
             self.index,
             self.scopes,
@@ -201,7 +280,7 @@ impl<'a> SemanticModel<'a> {
     /// chain: measured on `test_module`'s `import std;` file, `members_of("std::vector")` is **ten bases and 583 ms**
     /// of walking for a class whose own list is empty. A check that only needs the class's own constructors —
     /// `assign-type-check` — was paying that on every pull. See [`project::own_members_of`].
-    pub fn own_members_of(&self, class: &str) -> Known<Vec<(PathBuf, DeclFact)>> {
+    pub fn own_members_of(&self, class: &str) -> Known<Vec<project::FactRef>> {
         project::own_members_of_with(
             &self.shapes,
             self.index,

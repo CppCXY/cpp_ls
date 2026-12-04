@@ -3,6 +3,7 @@
 //! Moved out of `project/mod.rs` without a change. `use super::*` is how a test reaches the module's private
 //! machinery, which is the point of testing it from here.
 
+use super::FactRef;
 use super::MAX_COLLECTED_NAMES;
 use super::MemberCompletions;
 use super::MemberList;
@@ -10,16 +11,19 @@ use super::NameCompletions;
 use super::ProjectDefinition;
 use super::ProjectMember;
 use super::ProjectSymbol;
+use super::UnlistedBase;
 use super::definition_across_files;
 use super::macro_across_files;
 use super::member_across_files;
 use super::member_completions_at;
 use super::members_of;
 use super::name_completions_at;
-use super::{IncludeVisibility, ProjectIndex};
+use super::{FALLBACK_FILE_ID_BIT, IncludeVisibility, ProjectIndex};
 use crate::CompilerConfig;
 use crate::CookedFile;
+use crate::DeclFact;
 use crate::DeclKind;
+use crate::FileId;
 use crate::FileIndexer;
 use crate::MacroDefinitions;
 use crate::Marked;
@@ -28,6 +32,7 @@ use crate::NoMacroBodies;
 use crate::TranslationUnit;
 use crate::WalkCache;
 use crate::build_scopes;
+use crate::cache;
 use crate::cache::SummaryKey;
 use crate::index::summarize;
 use crate::preprocess;
@@ -36,8 +41,9 @@ use cpp_parser::CppParser;
 use cpp_parser::CppSyntaxTree;
 use cpp_parser::LexerConfig;
 use cpp_parser::ParserConfig;
+use cpp_parser::SourceRange;
 use cpp_parser::lex;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// **A member named like its class does not hide the class** — the reader's report "`LSPHandle` was read as the
 /// constructor itself rather than the class", as a test at the layer that broke it.
@@ -66,11 +72,11 @@ fn a_member_named_like_its_class_does_not_hide_the_class() {
         panic!("the class must resolve, not fall to its constructor: {found:?}");
     };
     assert_eq!(
-        definition.fact.kind,
+        the_fact(&index, &definition).kind,
         DeclKind::Type,
         "the name `LSPHandle` resolved to {:?} in {}",
-        definition.fact.kind,
-        definition.file.display()
+        the_fact(&index, &definition).kind,
+        the_file(&index, &definition).display()
     );
 }
 
@@ -82,12 +88,369 @@ fn index(files: &[(&str, &str)]) -> ProjectIndex {
         // tests are about is the graph that results — not the search that produced it.
         let mut summary = summarize(Path::new(path), source, SummaryKey::new(0, 0));
         for include in &mut summary.includes {
-            include.resolved = Some(std::path::PathBuf::from(format!("/p/{}", include.spelling)));
+            include.resolved = Some(PathBuf::from(format!("/p/{}", include.spelling)));
         }
         index.insert(summary);
     }
 
     index
+}
+
+/// The declaration a definition answer resolves to, through the index that issued it.
+fn the_fact<'a>(index: &'a ProjectIndex, definition: &ProjectDefinition) -> &'a DeclFact {
+    index
+        .definition_fact(definition)
+        .expect("the answer resolves through the index")
+}
+
+/// The file a definition answer points into, in the index's spelling.
+fn the_file<'a>(index: &'a ProjectIndex, definition: &ProjectDefinition) -> &'a Path {
+    index
+        .definition_path(definition)
+        .expect("the answer names a file the index holds")
+}
+
+/// **The VFS namespace and the index's own fallback namespace cannot alias**, and both resolve through `path_of`
+/// and `fact`.
+///
+/// A fallback id sets the high bit; a registered VFS id does not. That is what lets `path_of` decide which table an
+/// id came from, and this is the test that pins the encoding: if a future change minted fallback ids from the bare
+/// sequence (as the index did before the VFS table existed), the two ids below would collide and a `FactRef` about
+/// one file would resolve to the other's facts.
+#[test]
+fn a_registered_vfs_id_and_a_fallback_id_cannot_alias() {
+    let mut index = index(&[
+        ("/p/one.cpp", "struct One {};\n"),
+        ("/p/two.cpp", "struct Two {};\n"),
+    ]);
+
+    // The session says the first file is VFS file 7. It never mints ids this small from the fallback sequence.
+    let vfs = FileId::new(7);
+    index.register_file_id(Path::new("/p/one.cpp"), vfs);
+    assert_eq!(index.file_id_of(Path::new("/p/one.cpp")), Some(vfs));
+
+    let fallback = index
+        .file_id_of(Path::new("/p/two.cpp"))
+        .expect("the file was inserted, so it has a fallback id");
+    assert_ne!(
+        fallback, vfs,
+        "a fallback sequence number must not be mistaken for a VFS id"
+    );
+    assert_ne!(
+        fallback.index() as u32 & FALLBACK_FILE_ID_BIT,
+        0,
+        "the fallback is in the index's high-bit namespace: {fallback:?}"
+    );
+    assert_eq!(
+        vfs.index() as u32 & FALLBACK_FILE_ID_BIT,
+        0,
+        "a registered VFS id is in the low half, or `register_file_id` refuses it"
+    );
+
+    assert_eq!(index.path_of(vfs), Some(Path::new("/p/one.cpp")));
+    assert_eq!(index.path_of(fallback), Some(Path::new("/p/two.cpp")));
+
+    // Both halves resolve through the one resolver a reference goes through.
+    let one = index
+        .summary_fact_ref(Path::new("/p/one.cpp"), 0)
+        .expect("the first declaration of the file");
+    let two = index
+        .summary_fact_ref(Path::new("/p/two.cpp"), 0)
+        .expect("the first declaration of the file");
+    assert_eq!(one.file, vfs);
+    assert_eq!(two.file, fallback);
+    assert_eq!(index.fact(one).map(|fact| fact.name.as_str()), Some("One"));
+    assert_eq!(index.fact(two).map(|fact| fact.name.as_str()), Some("Two"));
+    // …and the path a reference names is the path `path_of` answers, not the other file's.
+    assert_eq!(
+        index.member_path(&member_row(one)),
+        Some(Path::new("/p/one.cpp"))
+    );
+    assert_eq!(
+        index.member_path(&member_row(two)),
+        Some(Path::new("/p/two.cpp"))
+    );
+}
+
+/// **A conflicting registration is ignored and corrupts neither map** — the first pair stays the answer, and the
+/// path/id that lost still has a usable fallback id.
+#[test]
+fn a_conflicting_file_id_registration_is_ignored() {
+    let mut index = index(&[
+        ("/p/one.cpp", "struct One {};\n"),
+        ("/p/two.cpp", "struct Two {};\n"),
+    ]);
+
+    let kept = FileId::new(3);
+    index.register_file_id(Path::new("/p/one.cpp"), kept);
+
+    // One id, two paths: the second path must not steal an id whose facts belong to the first.
+    index.register_file_id(Path::new("/p/two.cpp"), kept);
+    assert_eq!(index.file_id_of(Path::new("/p/one.cpp")), Some(kept));
+    assert_eq!(
+        index.path_of(kept),
+        Some(Path::new("/p/one.cpp")),
+        "the id still names the path it was registered for"
+    );
+    let fallback = index
+        .file_id_of(Path::new("/p/two.cpp"))
+        .expect("the rejected path keeps its fallback id");
+    assert_ne!(fallback, kept);
+
+    // One path, two ids: the first id is what facts already filed under the path name.
+    let later = FileId::new(4);
+    index.register_file_id(Path::new("/p/one.cpp"), later);
+    assert_eq!(index.file_id_of(Path::new("/p/one.cpp")), Some(kept));
+    assert_eq!(
+        index.path_of(later),
+        None,
+        "the refused id must not resolve to a path it never named"
+    );
+
+    // Re-registering the pair that won is a no-op, which is what lets the session register on every read.
+    index.register_file_id(Path::new("/p/one.cpp"), kept);
+    assert_eq!(index.file_id_of(Path::new("/p/one.cpp")), Some(kept));
+    assert_eq!(index.path_of(kept), Some(Path::new("/p/one.cpp")));
+
+    // **An id in the index's own half is refused even when nothing owns it.** Accepting it would make the two
+    // namespaces indistinguishable in `path_of`: the number could be a fallback sequence of another file.
+    let in_the_high_half = FileId::new(FALLBACK_FILE_ID_BIT | 9);
+    index.register_file_id(Path::new("/p/two.cpp"), in_the_high_half);
+    assert_eq!(
+        index.file_id_of(Path::new("/p/two.cpp")),
+        Some(fallback),
+        "the refused id changes nothing"
+    );
+    assert_eq!(
+        index.path_of(in_the_high_half),
+        None,
+        "and it resolves no path, because it was never registered"
+    );
+}
+
+/// **A file registered before its summary exists resolves** — the order the session uses on a cache load: the VFS
+/// answers with an id, the index is told it, and only then does the summary (here, the inserted one) arrive.
+#[test]
+fn a_vfs_id_registered_before_the_summary_resolves_the_path_and_the_facts() {
+    let mut index = ProjectIndex::new();
+    let vfs = FileId::new(12);
+    index.register_file_id(Path::new("/p/early.cpp"), vfs);
+
+    assert_eq!(index.file_id_of(Path::new("/p/early.cpp")), Some(vfs));
+    assert_eq!(
+        index.path_of(vfs),
+        Some(Path::new("/p/early.cpp")),
+        "the VFS table alone can name a file the index has not read"
+    );
+
+    // A view-built fact minted in that window names the same id the summary will be filed under.
+    let summary = summarize(
+        Path::new("/p/early.cpp"),
+        "struct Early {};\n",
+        SummaryKey::new(0, 0),
+    );
+    let synthesized = summary.declarations[0].clone();
+    let reference =
+        index.intern_a_view_fact(Path::new("/p/early.cpp"), synthesized, Box::default());
+    assert_eq!(reference.file, vfs);
+    assert!(
+        index.fact(reference).is_some(),
+        "a synthetic fact resolves through the arena it was interned in"
+    );
+
+    index.insert(summary);
+    assert_eq!(
+        index.file_id_of(Path::new("/p/early.cpp")),
+        Some(vfs),
+        "the summary arriving does not renumber the file"
+    );
+    assert_eq!(index.path_of(vfs), Some(Path::new("/p/early.cpp")));
+    let fact = index
+        .summary_fact_ref(Path::new("/p/early.cpp"), 0)
+        .expect("the inserted summary has a declaration");
+    assert_eq!(fact.file, vfs);
+    assert_eq!(
+        index.fact(fact).map(|fact| fact.name.as_str()),
+        Some("Early")
+    );
+}
+
+/// A row whose only content is a fact reference, for asking the resolvers that take a `ProjectMember`.
+fn member_row(fact: FactRef) -> ProjectMember {
+    ProjectMember {
+        fact,
+        substitution: None,
+        declared_in: "One".to_string(),
+        depth: 0,
+        ambiguous: false,
+    }
+}
+
+/// **A summary's fact carries its type as a value**, so inserting it needs no type store and no handle rewrite.
+///
+/// The two `int` declarations carry equal values; `double` is another value. Equality is the value's, not an id's:
+/// there is no intern table behind it.
+#[test]
+fn a_summary_stores_each_declaration_type_as_a_value() {
+    let mut index = ProjectIndex::new();
+    let summary = summarize(
+        Path::new("/p/a.cpp"),
+        "int first;\nint second;\ndouble third;\n",
+        SummaryKey::new(0, 0),
+    );
+    index.insert(summary);
+
+    let stored = index.summary(Path::new("/p/a.cpp")).expect("inserted");
+    let types: Vec<_> = stored
+        .declarations
+        .iter()
+        .filter_map(|fact| fact.type_of.computed().map(|computed| computed.to_string()))
+        .collect();
+    assert_eq!(
+        types.len(),
+        3,
+        "every declaration with a written type got one"
+    );
+    assert_eq!(types[0], types[1], "`int` is the same value");
+    assert_ne!(types[0], types[2], "`double` is another");
+    assert_eq!(types[0], "int");
+    assert_eq!(types[2], "double");
+}
+
+/// **A decoded summary keeps its types as values.** Encode/decode a real inserted summary, then insert the decoded
+/// copy into a fresh index: there is no table to import and no id to rewrite, so the same values come back.
+#[test]
+fn a_cached_summary_keeps_its_type_values() {
+    let path = Path::new("/p/types.cpp");
+    let source = "int first;\nstd::vector<int> items;\nint f(double value);\n";
+    let mut first = ProjectIndex::new();
+    first.insert(summarize(path, source, SummaryKey::new(0, 0)));
+    let stored = first.summary(path).expect("inserted");
+    let decoded = cache::summary_codec::decode(&cache::summary_codec::encode(stored))
+        .expect("the summary round-trips");
+    let restored = decoded
+        .declarations
+        .iter()
+        .find(|fact| fact.name == "items")
+        .expect("the vector");
+    assert_eq!(
+        restored
+            .type_of
+            .computed()
+            .map(|computed| computed.to_string()),
+        Some("std::vector<int>".to_string()),
+        "the decoder restores the type value itself"
+    );
+
+    let mut second = ProjectIndex::new();
+    second.insert(decoded);
+    let stored = second.summary(path).expect("re-inserted");
+    let vector = stored
+        .declarations
+        .iter()
+        .find(|fact| fact.name == "items")
+        .expect("the vector declaration");
+    assert_eq!(
+        vector
+            .type_of
+            .computed()
+            .map(|computed| computed.to_string()),
+        Some("std::vector<int>".to_string())
+    );
+    let function = stored
+        .declarations
+        .iter()
+        .find(|fact| fact.name == "f")
+        .expect("the function");
+    let parameter = second
+        .parameter_facts_of(path, function)
+        .first()
+        .and_then(|parameter| second.parameter_type(parameter))
+        .expect("a parameter");
+    assert_eq!(parameter.to_string(), "double");
+}
+
+#[test]
+fn a_function_detail_stores_its_parameter_types() {
+    let path = Path::new("/p/params.cpp");
+    let mut index = ProjectIndex::new();
+    index.insert(summarize(
+        path,
+        "int f(double value, const char* name);\n",
+        SummaryKey::new(0, 0),
+    ));
+    let stored = index.summary(path).expect("inserted");
+    let function = stored
+        .declarations
+        .iter()
+        .find(|fact| fact.name == "f")
+        .expect("the function");
+    assert!(
+        !function.parameters.is_none(),
+        "the fact has a parameter handle"
+    );
+    assert_eq!(
+        stored.parameters.parameters(function.parameters).len(),
+        2,
+        "the summary's parameter arena holds both"
+    );
+    assert_eq!(
+        index.parameter_facts_of(path, function).len(),
+        2,
+        "the index resolves the summary-local handle"
+    );
+    let parameters = index.parameter_facts_of(path, function);
+    assert_eq!(parameters.len(), 2, "both parameters are CST facts");
+    assert_eq!(
+        index
+            .parameter_type(&parameters[0])
+            .expect("the parameter type was lowered")
+            .to_string(),
+        "double"
+    );
+    assert_eq!(
+        index
+            .parameter_type(&parameters[1])
+            .expect("the parameter type was lowered")
+            .to_string(),
+        "const char*"
+    );
+    assert_eq!(parameters[0].name.as_deref(), Some("value"));
+    assert_eq!(parameters[1].name.as_deref(), Some("name"));
+    assert!(parameters[0].default_value.is_none());
+    let types: Vec<_> = index
+        .parameter_facts_of(path, function)
+        .iter()
+        .filter_map(|parameter| index.parameter_type(parameter))
+        .collect();
+    assert_eq!(types.len(), 2, "both parameters resolve to a type");
+    assert_eq!(types[0].to_string(), "double");
+    assert_eq!(types[1].to_string(), "const char*");
+}
+
+/// **A repeated type is the same value on every fact**, and no table or intern count stands behind it.
+#[test]
+fn repeated_declarations_carry_the_same_type_value() {
+    let path = Path::new("/p/repeated.cpp");
+    let source: String = (0..100)
+        .map(|at| format!("std::vector<int> value{at};\n"))
+        .collect();
+    let mut index = ProjectIndex::new();
+    index.insert(summarize(path, &source, SummaryKey::new(0, 0)));
+    let stored = index.summary(path).expect("inserted");
+    assert_eq!(stored.declarations.len(), 100);
+    let displayed: Vec<String> = stored
+        .declarations
+        .iter()
+        .filter_map(|fact| fact.type_of.computed().map(|computed| computed.to_string()))
+        .collect();
+    assert_eq!(displayed.len(), 100);
+    assert!(
+        displayed
+            .iter()
+            .all(|spelling| spelling == "std::vector<int>"),
+        "every fact carries the same type value"
+    );
 }
 
 #[test]
@@ -105,8 +468,8 @@ fn a_declaration_in_an_included_header_is_found() {
         panic!("the class in the included header must be found: {found:?}");
     };
 
-    assert_eq!(definition.file, Path::new("/p/widget.h"));
-    assert_eq!(definition.fact.name, "Widget");
+    assert_eq!(the_file(&index, &definition), Path::new("/p/widget.h"));
+    assert_eq!(the_fact(&index, &definition).name, "Widget");
 }
 
 /// **A name only a compiler can see is a name the index answers for — once the file is cooked.**
@@ -131,7 +494,7 @@ fn a_declaration_a_macro_makes_is_found_once_the_file_is_cooked() {
     for (path, source) in files {
         let mut summary = summarize(Path::new(path), source, SummaryKey::new(0, 0));
         for include in &mut summary.includes {
-            include.resolved = Some(std::path::PathBuf::from(format!("/p/{}", include.spelling)));
+            include.resolved = Some(PathBuf::from(format!("/p/{}", include.spelling)));
         }
         let _ = source;
         index.insert(summary);
@@ -184,8 +547,9 @@ fn a_declaration_a_macro_makes_is_found_once_the_file_is_cooked() {
     let Known::Yes(definition) = after else {
         panic!("the cooked reading declares it: {after:?}");
     };
-    assert_eq!(definition.file, api);
-    let written = &source[definition.fact.range.start_offset..definition.fact.range.end_offset()];
+    assert_eq!(the_file(&index, &definition), api);
+    let written = &source[the_fact(&index, &definition).range.start_offset
+        ..the_fact(&index, &definition).range.end_offset()];
     assert!(
         written.contains("DECLARE_HANDLE"),
         "the declaration is reported at the invocation: {written:?}"
@@ -385,7 +749,7 @@ fn visibility_follows_a_chain_of_includes() {
     let Known::Yes(definition) = found else {
         panic!("a transitively included declaration is visible: {found:?}");
     };
-    assert_eq!(definition.file, Path::new("/p/deep.h"));
+    assert_eq!(the_file(&index, &definition), Path::new("/p/deep.h"));
 }
 
 #[test]
@@ -404,7 +768,7 @@ fn the_files_own_declaration_wins_over_an_included_one() {
     let Known::Yes(definition) = found else {
         panic!("the local declaration wins: {found:?}");
     };
-    assert_eq!(definition.file, Path::new("/p/main.cpp"));
+    assert_eq!(the_file(&index, &definition), Path::new("/p/main.cpp"));
 }
 
 #[test]
@@ -446,12 +810,12 @@ fn two_declarations_of_one_name_are_a_list_for_a_consumer_that_shows_one() {
     assert_eq!(found.found.len(), 2);
     assert_eq!(found.conditional, 0);
     assert_eq!(
-        found.found[0].file,
+        the_file(&index, &found.found[0]),
         Path::new("/p/one.h"),
         "the order is imposed (by file, then offset), so a client's peek list cannot reorder itself between \
          two identical requests"
     );
-    assert_eq!(found.found[1].file, Path::new("/p/two.h"));
+    assert_eq!(the_file(&index, &found.found[1]), Path::new("/p/two.h"));
 }
 
 /// **A bare name does not reach into a class** — the scope half of the key a name lookup needs.
@@ -490,10 +854,10 @@ fn a_bare_name_does_not_reach_a_class_member() {
         found
             .found
             .iter()
-            .map(|definition| definition.file.display().to_string())
+            .map(|definition| the_file(&index, definition).display().to_string())
             .collect::<Vec<_>>()
     );
-    assert_eq!(found.found[0].file, Path::new("/p/stdio.h"));
+    assert_eq!(the_file(&index, &found.found[0]), Path::new("/p/stdio.h"));
 
     // **The unfiltered list is what a member fallback wants**, and the member is in it.
     //
@@ -648,7 +1012,7 @@ fn a_declaration_behind_a_conditional_include_is_counted_not_offered() {
     };
 
     assert_eq!(found.found.len(), 1);
-    assert_eq!(found.found[0].file, Path::new("/p/one.h"));
+    assert_eq!(the_file(&index, &found.found[0]), Path::new("/p/one.h"));
     assert_eq!(
         found.conditional, 1,
         "and the one that might also be there is counted, so the answer does not claim there is nothing else"
@@ -695,8 +1059,8 @@ fn a_qualified_name_prefers_the_declaration_that_matches_it() {
         panic!("the qualified name must select one of them: {found:?}");
     };
 
-    assert_eq!(definition.file, Path::new("/p/a.h"));
-    assert_eq!(definition.fact.qualified_name(), "a::Widget");
+    assert_eq!(the_file(&index, &definition), Path::new("/p/a.h"));
+    assert_eq!(the_fact(&index, &definition).qualified_name(), "a::Widget");
 }
 
 #[test]
@@ -735,7 +1099,7 @@ fn an_unconditional_include_beats_a_guarded_one() {
     let Known::Yes(definition) = found else {
         panic!("the unconditional path wins: {found:?}");
     };
-    assert_eq!(definition.file, Path::new("/p/real.h"));
+    assert_eq!(the_file(&index, &definition), Path::new("/p/real.h"));
 }
 
 #[test]
@@ -747,7 +1111,7 @@ fn a_file_that_includes_nothing_sees_only_itself() {
         let Known::Yes(definition) = found else {
             panic!("{path} must find its own count: {found:?}");
         };
-        assert_eq!(definition.file, Path::new(path));
+        assert_eq!(the_file(&index, &definition), Path::new(path));
     }
 }
 
@@ -763,7 +1127,7 @@ fn a_cycle_of_includes_does_not_hang_the_visibility_walk() {
     let Known::Yes(definition) = found else {
         panic!("a cycle must not stop a name being found: {found:?}");
     };
-    assert_eq!(definition.file, Path::new("/p/b.h"));
+    assert_eq!(the_file(&index, &definition), Path::new("/p/b.h"));
 }
 
 #[test]
@@ -803,7 +1167,7 @@ fn reindexing_a_file_removes_the_edges_its_old_text_had() {
         SummaryKey::new(1, 0),
     );
     for include in &mut edited.includes {
-        include.resolved = Some(std::path::PathBuf::from(format!("/p/{}", include.spelling)));
+        include.resolved = Some(PathBuf::from(format!("/p/{}", include.spelling)));
     }
     index.insert(edited);
 
@@ -871,7 +1235,7 @@ fn analysed_while_typing(
 
     let mut summary = summarize(Path::new(from), source, SummaryKey::new(0, 0));
     for include in &mut summary.includes {
-        include.resolved = Some(std::path::PathBuf::from(format!("/p/{}", include.spelling)));
+        include.resolved = Some(PathBuf::from(format!("/p/{}", include.spelling)));
     }
     index.insert(summary);
 
@@ -894,14 +1258,15 @@ fn a_local_declaration_is_answered_without_looking_in_the_index() {
         &root,
         Path::new("/p/main.cpp"),
         at(source, "count = 1;"),
+        &|at: usize| Some(at),
     );
 
     let Known::Yes(definition) = found else {
         panic!("the local must win: {found:?}");
     };
-    assert_eq!(definition.file, Path::new("/p/main.cpp"));
+    assert_eq!(the_file(&index, &definition), Path::new("/p/main.cpp"));
     assert!(
-        definition.fact.range.start_offset > at(source, "void f"),
+        the_fact(&index, &definition).range.start_offset > at(source, "void f"),
         "the jump goes to the local, not to the header"
     );
 }
@@ -941,6 +1306,7 @@ fn another_files_local_is_never_the_answer() {
         &root,
         Path::new("/p/main.cpp"),
         at(source, "helper();"),
+        &|at: usize| Some(at),
     );
 
     assert!(
@@ -972,13 +1338,14 @@ fn another_files_local_is_never_the_answer() {
         &root,
         Path::new("/p/main.cpp"),
         at(source, "Widget w;"),
+        &|at: usize| Some(at),
     );
 
     let Known::Yes(definition) = found else {
         panic!("`Widget` is at file scope in the header: {found:?}");
     };
-    assert_eq!(definition.file, Path::new("/p/widget.h"));
-    assert!(!definition.fact.local);
+    assert_eq!(the_file(&index, &definition), Path::new("/p/widget.h"));
+    assert!(!the_fact(&index, &definition).local);
 }
 
 #[test]
@@ -1010,9 +1377,9 @@ fn a_call_resolves_through_the_return_type_of_a_header() {
     let Known::Yes(definition) = found else {
         panic!("`w.inner()` returns an `Inner`, which declares `size`: {found:?}");
     };
-    assert_eq!(definition.fact.name, "size");
+    assert_eq!(the_fact(&index, &definition).name, "size");
     assert_eq!(
-        definition.file,
+        the_file(&index, &definition),
         Path::new("/p/widget.h"),
         "the member is in the header, like everything else on this chain"
     );
@@ -1036,13 +1403,14 @@ fn a_name_only_a_header_declares_is_found_through_the_index() {
         &root,
         Path::new("/p/main.cpp"),
         at(source, "Widget w;"),
+        &|at: usize| Some(at),
     );
 
     let Known::Yes(definition) = found else {
         panic!("the header's class must be found: {found:?}");
     };
-    assert_eq!(definition.file, Path::new("/p/widget.h"));
-    assert_eq!(definition.fact.name, "Widget");
+    assert_eq!(the_file(&index, &definition), Path::new("/p/widget.h"));
+    assert_eq!(the_fact(&index, &definition).name, "Widget");
 }
 
 #[test]
@@ -1066,13 +1434,14 @@ fn a_qualified_name_resolves_into_an_included_header() {
         &root,
         Path::new("/p/main.cpp"),
         at(source, "Widget w;"),
+        &|at: usize| Some(at),
     );
 
     let Known::Yes(definition) = found else {
         panic!("the header's `a::Widget` must be found: {found:?}");
     };
-    assert_eq!(definition.file, Path::new("/p/a.h"));
-    assert_eq!(definition.fact.qualified_name(), "a::Widget");
+    assert_eq!(the_file(&index, &definition), Path::new("/p/a.h"));
+    assert_eq!(the_fact(&index, &definition).qualified_name(), "a::Widget");
 }
 
 #[test]
@@ -1096,6 +1465,7 @@ fn a_qualified_name_is_not_answered_by_a_same_named_declaration_elsewhere() {
         &root,
         Path::new("/p/main.cpp"),
         at(source, "Widget w;"),
+        &|at: usize| Some(at),
     );
 
     assert!(
@@ -1127,13 +1497,14 @@ fn a_global_spelling_does_not_match_a_namespaced_declaration() {
         &root,
         Path::new("/p/main.cpp"),
         at(source, "Widget w;"),
+        &|at: usize| Some(at),
     );
 
     let Known::Yes(definition) = found else {
         panic!("the global `Widget` is the one asked for: {found:?}");
     };
-    assert_eq!(definition.fact.scope, None);
-    assert_eq!(definition.fact.name, "Widget");
+    assert_eq!(the_fact(&index, &definition).scope, None);
+    assert_eq!(the_fact(&index, &definition).name, "Widget");
 }
 
 // -------------------------------------------------------------------------------------------
@@ -1146,24 +1517,41 @@ fn a_global_spelling_does_not_match_a_namespaced_declaration() {
 // -------------------------------------------------------------------------------------------
 
 /// The member a `needle` position names, with the file analysed and indexed the way a real query has it.
+///
+/// The answer comes back as a [`ProjectMember`] rather than a [`ProjectDefinition`] because that is the shape these
+/// tests read: the definition is a reference now, and the fact and path are resolved through the index that issued
+/// it — which is the same step a consumer makes.
 fn member_of(
     files: &[(&str, &str)],
     from: &str,
     source: &str,
     needle: &str,
-) -> Known<ProjectDefinition> {
+) -> Known<ResolvedMember> {
     let (index, tree) = analysed(files, from, source);
     let root = tree.get_red_root();
     let scopes = build_scopes(&root, &NoMacroBodies);
 
-    member_across_files(
+    match member_across_files(
         &index,
         &mut |_: &Path| None,
         &scopes,
         &root,
         Path::new(from),
         at(source, needle),
-    )
+    ) {
+        Known::Yes(found) => {
+            let row = ProjectMember {
+                fact: found.fact,
+                substitution: None,
+                declared_in: String::new(),
+                depth: 0,
+                ambiguous: false,
+            };
+            Known::Yes(ResolvedMember::resolve(&index, row))
+        }
+        Known::Unknown(reason) => Known::Unknown(reason),
+        Known::No => Known::No,
+    }
 }
 
 // -------------------------------------------------------------------------------------------
@@ -1301,9 +1689,9 @@ fn an_alias_to_a_non_class_is_not_a_member_lookup() {
 
 #[test]
 fn a_function_pointer_typedef_records_the_whole_type() {
-    // `typedef void (*F)(int);` — the type is the specifiers *and* the declarator with the alias's own name
-    // cut out, which is `void (*)(int)`. Reading only the specifiers would give `void`, and reading the
-    // declarator without cutting would give a type whose *name* is `F`.
+    // `typedef void (*F)(int);` — the type is a pointer to a function taking an `int` and returning `void`, shown
+    // canonically as `void(int)*`. Reading only the specifiers would give `void`, and reading the declarator
+    // without cutting the name out would give a type whose *name* is `F`.
     let source = "typedef void (*F)(int);\nvoid f() {\n  F callback;\n  callback();\n}\n";
     let (index, tree) = analysed(&[], "/p/a.cpp", source);
     let root = tree.get_red_root();
@@ -1312,9 +1700,9 @@ fn a_function_pointer_typedef_records_the_whole_type() {
         panic!("the alias is a fact")
     };
     assert_eq!(
-        fact.fact.type_of.as_deref(),
-        Some("void (*)(int)"),
-        "specifiers plus declarator minus the name"
+        index.type_spelling_of(the_fact(&index, &fact)).as_deref(),
+        Some("void(int)*"),
+        "a pointer to a function, not a function returning a pointer"
     );
 
     // And a `typedef` of a plain type needs no such surgery.
@@ -1323,7 +1711,10 @@ fn a_function_pointer_typedef_records_the_whole_type() {
     let Known::Yes(fact) = index.definition("String", Path::new("/p/b.cpp")) else {
         panic!("the alias is a fact")
     };
-    assert_eq!(fact.fact.type_of.as_deref(), Some("basic_string<char>"));
+    assert_eq!(
+        index.type_spelling_of(the_fact(&index, &fact)).as_deref(),
+        Some("basic_string<char>")
+    );
 
     let _ = (root, tree);
 }
@@ -1339,11 +1730,17 @@ fn a_complex_type_keeps_the_adjective_in_its_spelling() {
     let Known::Yes(z) = index.definition("z", Path::new("/p/a.c")) else {
         panic!("`z` is a declaration")
     };
-    assert_eq!(z.fact.type_of.as_deref(), Some("_Complex double"));
+    assert_eq!(
+        index.type_spelling_of(the_fact(&index, &z)).as_deref(),
+        Some("_Complex double")
+    );
     let Known::Yes(w) = index.definition("w", Path::new("/p/a.c")) else {
         panic!("`w` is a declaration")
     };
-    assert_eq!(w.fact.type_of.as_deref(), Some("double _Complex"));
+    assert_eq!(
+        index.type_spelling_of(the_fact(&index, &w)).as_deref(),
+        Some("double _Complex")
+    );
 }
 
 #[test]
@@ -1365,7 +1762,7 @@ fn a_gnu_label_declaration_binds_labels_not_variables() {
             DeclKind::Other,
             "`{name}` is a label, not a variable"
         );
-        assert_eq!(fact.type_of, None, "a label writes no type");
+        assert!(!fact.has_type_of(), "a label writes no type");
     }
 }
 
@@ -1459,8 +1856,8 @@ fn a_member_access_reaches_a_class_in_an_included_header() {
     let Known::Yes(member) = found else {
         panic!("the member declared in the header is the answer: {found:?}");
     };
-    assert_eq!(member.file, Path::new("/p/widget.h"));
-    assert_eq!(member.fact.name, "size");
+    assert_eq!(the_file(&index, &member), Path::new("/p/widget.h"));
+    assert_eq!(the_fact(&index, &member).name, "size");
 }
 
 #[test]
@@ -1505,7 +1902,7 @@ fn a_member_access_on_a_call_is_the_callees_return_type() {
         panic!("`make()` returns a `Widget`, so `size` is its member: {found:?}");
     };
     assert_eq!(definition.fact.name, "size");
-    assert_eq!(definition.fact.type_of.as_deref(), Some("int"));
+    assert_eq!(definition.type_of.as_deref(), Some("int"));
 
     // The other reading of the same tokens: `Widget()` is a **temporary** of the class rather than a call of
     // anything, and the declaration is what says which one this is.
@@ -1865,8 +2262,8 @@ fn a_member_inherited_across_a_header_resolves() {
     let Known::Yes(member) = found else {
         panic!("the inherited member is declared in the header: {found:?}");
     };
-    assert_eq!(member.file, Path::new("/p/base.h"));
-    assert_eq!(member.fact.name, "size");
+    assert_eq!(the_file(&index, &member), Path::new("/p/base.h"));
+    assert_eq!(the_fact(&index, &member).name, "size");
 }
 
 #[test]
@@ -1930,12 +2327,13 @@ fn a_local_declaration_still_wins_when_the_header_also_has_the_name() {
         &root,
         Path::new("/p/main.cpp"),
         at(source, "count = 1;"),
+        &|at: usize| Some(at),
     );
 
     let Known::Yes(definition) = found else {
         panic!("the file's own declaration wins: {found:?}");
     };
-    assert_eq!(definition.file, Path::new("/p/main.cpp"));
+    assert_eq!(the_file(&index, &definition), Path::new("/p/main.cpp"));
 }
 
 // -------------------------------------------------------------------------------------------
@@ -1946,22 +2344,96 @@ fn a_local_declaration_still_wins_when_the_header_also_has_the_name() {
 // staleness test at the end is the reason none of it is stored.
 // -------------------------------------------------------------------------------------------
 
+/// **A member row as these tests read it**: the reference row plus the declaration and file the index resolves it to.
+///
+/// A [`ProjectMember`] no longer owns its `DeclFact` or its path — it names them — so a test that asserts on the
+/// declaration resolves it through the index that issued the row, exactly as a consumer does. The resolved fields
+/// keep the assertions in this file about what they were always about: the declaration the row names.
+#[derive(Debug)]
+struct ResolvedMember {
+    fact: DeclFact,
+    /// **The display form of the fact's type**, produced here at the test's own display edge: the stored handle is
+    /// printed by the index, a substituted display copy's computed value is printed directly.
+    type_of: Option<String>,
+    file: PathBuf,
+    declared_in: String,
+    depth: usize,
+    ambiguous: bool,
+}
+
+impl ResolvedMember {
+    fn resolve(index: &ProjectIndex, row: ProjectMember) -> ResolvedMember {
+        let fact = index
+            .member_display_fact(&row)
+            .expect("a member row names a declaration the index holds");
+        let type_of = index
+            .type_spelling_of(&fact)
+            .map(|spelled| spelled.to_string());
+        let file = index
+            .member_path(&row)
+            .expect("a member row names a file the index holds")
+            .to_path_buf();
+        ResolvedMember {
+            fact,
+            type_of,
+            file,
+            declared_in: row.declared_in.clone(),
+            depth: row.depth,
+            ambiguous: row.ambiguous,
+        }
+    }
+}
+
+/// A [`MemberList`] with every row resolved — see [`ResolvedMember`].
+#[derive(Debug)]
+struct ResolvedList {
+    members: Vec<ResolvedMember>,
+    unlisted: Vec<UnlistedBase>,
+}
+
+impl ResolvedList {
+    fn resolve(index: &ProjectIndex, list: MemberList) -> ResolvedList {
+        ResolvedList {
+            members: list
+                .members
+                .into_iter()
+                .map(|row| ResolvedMember::resolve(index, row))
+                .collect(),
+            unlisted: list.unlisted,
+        }
+    }
+
+    fn own(&self) -> impl Iterator<Item = &ResolvedMember> {
+        self.members.iter().filter(|member| member.depth == 0)
+    }
+
+    fn at_depth(&self, depth: usize) -> impl Iterator<Item = &ResolvedMember> {
+        self.members
+            .iter()
+            .filter(move |member| member.depth == depth)
+    }
+}
+
 /// The members of `class`, with the file analysed and indexed the way a real query has them.
 fn members_of_class(
     files: &[(&str, &str)],
     from: &str,
     source: &str,
     class: &str,
-) -> Known<MemberList> {
+) -> Known<ResolvedList> {
     let (index, tree) = analysed(files, from, source);
     let root = tree.get_red_root();
     let scopes = build_scopes(&root, &NoMacroBodies);
 
-    members_of(&index, &scopes, &root, Path::new(from), class)
+    match members_of(&index, &scopes, &root, Path::new(from), class) {
+        Known::Yes(list) => Known::Yes(ResolvedList::resolve(&index, list)),
+        Known::Unknown(reason) => Known::Unknown(reason),
+        Known::No => Known::No,
+    }
 }
 
 /// The member names, in the order the query produced them.
-fn names(list: &MemberList) -> Vec<&str> {
+fn names(list: &ResolvedList) -> Vec<&str> {
     list.members
         .iter()
         .map(|member| member.fact.name.as_str())
@@ -2045,17 +2517,18 @@ fn an_elaborated_type_specifier_does_not_declare_the_tag() {
         &root,
         Path::new("/p/bits.c"),
         at(source, "struct bits make_bits") + 7,
+        &|at: usize| Some(at),
     );
 
     let Known::Yes(definition) = found else {
         panic!("`struct bits` names the header's type: {found:?}");
     };
     assert_eq!(
-        definition.file,
+        the_file(&index, &definition),
         Path::new("/p/corpus.h"),
         "the jump goes to the definition, not to this file's `make_bits`"
     );
-    assert_eq!(definition.fact.name, "bits");
+    assert_eq!(the_fact(&index, &definition).name, "bits");
 }
 
 #[test]
@@ -2075,17 +2548,18 @@ fn an_elaborated_enum_specifier_does_not_declare_the_tag() {
         &root,
         Path::new("/p/bits.c"),
         at(source, "enum Color pick") + 5,
+        &|at: usize| Some(at),
     );
 
     let Known::Yes(definition) = found else {
         panic!("`enum Color` names the header's enumeration: {found:?}");
     };
     assert_eq!(
-        definition.file,
+        the_file(&index, &definition),
         Path::new("/p/corpus.h"),
         "the jump goes to the definition, not to this file's `pick`"
     );
-    assert_eq!(definition.fact.name, "Color");
+    assert_eq!(the_fact(&index, &definition).name, "Color");
 }
 
 #[test]
@@ -2153,7 +2627,7 @@ fn a_class_lists_the_members_written_in_it() {
     assert!(!size.ambiguous);
     assert_eq!(size.file, Path::new("/p/a.cpp"));
     assert_eq!(
-        size.fact.type_of.as_deref(),
+        size.type_of.as_deref(),
         Some("int"),
         "the type a completion shows beside the name"
     );
@@ -2190,7 +2664,7 @@ fn a_derived_class_lists_its_own_members_before_the_ones_it_inherits() {
     );
     assert_eq!(list.members[1].depth, 1);
     assert_eq!(
-        list.members[1].fact.type_of.as_deref(),
+        list.members[1].type_of.as_deref(),
         Some("int"),
         "and it carries its own declaration's type"
     );
@@ -2215,7 +2689,7 @@ fn a_member_the_class_redeclares_hides_the_one_in_its_base() {
         "one `size`, and it is the derived class's"
     );
     assert_eq!(list.members[0].declared_in, "Derived");
-    assert_eq!(list.members[0].fact.type_of.as_deref(), Some("double"));
+    assert_eq!(list.members[0].type_of.as_deref(), Some("double"));
 }
 
 #[test]
@@ -2233,7 +2707,7 @@ fn a_name_two_bases_declare_is_listed_twice_and_marked_ambiguous() {
 
     assert_eq!(names(&list), ["own", "value", "value"]);
 
-    let values: Vec<&ProjectMember> = list
+    let values: Vec<&ResolvedMember> = list
         .members
         .iter()
         .filter(|member| member.fact.name == "value")
@@ -2274,7 +2748,7 @@ fn a_destructor_hides_nothing_in_a_base_because_its_spelling_is_its_own() {
         panic!("`Derived` is declared in this file: {found:?}");
     };
 
-    let destructors: Vec<&ProjectMember> = list
+    let destructors: Vec<&ResolvedMember> = list
         .members
         .iter()
         .filter(|member| member.fact.name.starts_with('~'))
@@ -2399,7 +2873,7 @@ fn a_template_class_lists_the_members_it_was_written_with() {
 
     assert_eq!(names(&list), ["count", "value"]);
     assert_eq!(
-        list.members[1].fact.type_of.as_deref(),
+        list.members[1].type_of.as_deref(),
         Some("T"),
         "the parameter as written, not an instantiated type"
     );
@@ -2470,6 +2944,7 @@ fn a_member_list_crosses_a_header_and_keeps_the_base_tagged() {
     let Known::Yes(list) = found else {
         panic!("`Derived` is declared in the buffer: {found:?}");
     };
+    let list = ResolvedList::resolve(&index, list);
 
     assert_eq!(names(&list), ["d", "size"]);
     assert_eq!(list.members[1].file, Path::new("/p/base.h"));
@@ -2495,7 +2970,7 @@ fn a_base_that_resolves_to_a_template_is_listed_without_instantiating_it() {
 
     assert_eq!(names(&list), ["d", "size"]);
     assert_eq!(
-        list.members[1].fact.type_of.as_deref(),
+        list.members[1].type_of.as_deref(),
         Some("int"),
         "the base's parameter is substituted: {list:?}"
     );
@@ -2622,7 +3097,7 @@ fn a_member_added_to_a_base_appears_without_reindexing_the_derived_class() {
         Known::Yes(list) => list
             .members
             .iter()
-            .map(|member| member.fact.name.to_string())
+            .map(|member| index.member_name(member).to_string())
             .collect::<Vec<_>>(),
         other => panic!("`A` is declared in an included header: {other:?}"),
     };
@@ -2632,7 +3107,7 @@ fn a_member_added_to_a_base_appears_without_reindexing_the_derived_class() {
     // `b.h` and nothing else. `a.h` keeps the summary it was built with, which is the whole point.
     let mut rebuilt = summarize(Path::new("/p/b.h"), after, SummaryKey::new(1, 0));
     for include in &mut rebuilt.includes {
-        include.resolved = Some(std::path::PathBuf::from(format!("/p/{}", include.spelling)));
+        include.resolved = Some(PathBuf::from(format!("/p/{}", include.spelling)));
     }
     index.insert(rebuilt);
 
@@ -2677,25 +3152,51 @@ fn after(source: &str, needle: &str) -> usize {
         + needle.len()
 }
 
+/// A [`MemberCompletions`] with every offered row resolved — see [`ResolvedMember`].
+#[derive(Debug)]
+struct ResolvedCompletions {
+    class: String,
+    members: ResolvedList,
+    member_range: SourceRange,
+    prefix: String,
+    hidden_by_access: usize,
+}
+
+impl ResolvedCompletions {
+    fn resolve(index: &ProjectIndex, completions: MemberCompletions) -> ResolvedCompletions {
+        ResolvedCompletions {
+            class: completions.class,
+            members: ResolvedList::resolve(index, completions.members),
+            member_range: completions.member_range,
+            prefix: completions.prefix,
+            hidden_by_access: completions.hidden_by_access,
+        }
+    }
+}
+
 /// The members offered at the cursor just past `needle`.
 fn completions_at(
     files: &[(&str, &str)],
     from: &str,
     source: &str,
     needle: &str,
-) -> Known<MemberCompletions> {
+) -> Known<ResolvedCompletions> {
     let (index, tree) = analysed_while_typing(files, from, source);
     let root = tree.get_red_root();
     let scopes = build_scopes(&root, &NoMacroBodies);
 
-    member_completions_at(
+    match member_completions_at(
         &index,
         &mut |_: &Path| None,
         &scopes,
         &root,
         Path::new(from),
         after(source, needle),
-    )
+    ) {
+        Known::Yes(completions) => Known::Yes(ResolvedCompletions::resolve(&index, completions)),
+        Known::Unknown(reason) => Known::Unknown(reason),
+        Known::No => Known::No,
+    }
 }
 
 /// **A `private` member is not offered from outside the class**, and is offered from inside it.
@@ -3016,6 +3517,7 @@ fn the_members_offered_cross_a_header() {
     let Known::Yes(completions) = found else {
         panic!("the class is in the included header: {found:?}");
     };
+    let completions = ResolvedCompletions::resolve(&index, completions);
     assert_eq!(completions.class, "Widget");
     assert_eq!(
         completions.members.members[0].file,
@@ -3224,30 +3726,38 @@ fn a_jump_on_a_member_that_is_not_written_yet_has_nothing_to_jump_to() {
 // -------------------------------------------------------------------------------------------
 
 /// The names offered at the cursor just past `needle`.
+///
+/// The **index comes back with the answer**: an [`OfferedName`] names a declaration rather than carrying one, so
+/// resolving a name's spelling is a question for the index it was asked of.
 fn names_at(
     files: &[(&str, &str)],
     from: &str,
     source: &str,
     needle: &str,
-) -> Known<NameCompletions> {
+) -> (ProjectIndex, Known<NameCompletions>) {
     let (index, tree) = analysed_while_typing(files, from, source);
     let root = tree.get_red_root();
     let scopes = build_scopes(&root, &NoMacroBodies);
 
-    name_completions_at(
+    let found = name_completions_at(
         &index,
         &scopes,
         &root,
         Path::new(from),
         after(source, needle),
-    )
+    );
+    (index, found)
 }
 
 /// The names offered at the **first offset of the body** of `source` — where nothing is written yet.
 ///
 /// The position with no prefix, which is a different question from [`names_at`]'s and cannot be spelled as one:
 /// a needle is what a test looks for, and "the cursor is at the start of a line" is not a spelling.
-fn names_at_blank(files: &[(&str, &str)], from: &str, source: &str) -> Known<NameCompletions> {
+fn names_at_blank(
+    files: &[(&str, &str)],
+    from: &str,
+    source: &str,
+) -> (ProjectIndex, Known<NameCompletions>) {
     let (index, tree) = analysed_while_typing(files, from, source);
     let root = tree.get_red_root();
     let scopes = build_scopes(&root, &NoMacroBodies);
@@ -3257,17 +3767,18 @@ fn names_at_blank(files: &[(&str, &str)], from: &str, source: &str) -> Known<Nam
         .and_then(|body| source[body..].find('{').map(|brace| body + brace + 1))
         .expect("the fixture has a body");
 
-    name_completions_at(&index, &scopes, &root, Path::new(from), at)
+    let found = name_completions_at(&index, &scopes, &root, Path::new(from), at);
+    (index, found)
 }
 
 /// The names in an answer, in the order the query put them.
 #[track_caller]
-fn offered(found: &Known<NameCompletions>) -> Vec<String> {
+fn offered(index: &ProjectIndex, found: &Known<NameCompletions>) -> Vec<String> {
     match found {
         Known::Yes(completions) => completions
             .names
             .iter()
-            .map(|name| name.fact.name.to_string())
+            .map(|name| index.offered_name(name).to_string())
             .collect(),
         other => panic!("expected names: {other:?}"),
     }
@@ -3302,8 +3813,8 @@ fn a_name_in_a_late_file_of_a_namespace_is_still_offered() {
         ("/p/a.cpp", source),
     ];
 
-    let found = names_at(&files, "/p/a.cpp", source, "ns::");
-    let names = offered(&found);
+    let (index, found) = names_at(&files, "/p/a.cpp", source, "ns::");
+    let names = offered(&index, &found);
 
     assert!(
         names.iter().any(|name| name == "zebra"),
@@ -3333,8 +3844,8 @@ fn the_members_of_a_class_template_reached_through_an_alias_are_offered() {
     let source = "#include \"basic.h\"\nvoid f() {\n  ns::String::\n}\n";
     let files = [("/p/basic.h", header), ("/p/a.cpp", source)];
 
-    let found = names_at(&files, "/p/a.cpp", source, "ns::String::");
-    let names = offered(&found);
+    let (index, found) = names_at(&files, "/p/a.cpp", source, "ns::String::");
+    let names = offered(&index, &found);
 
     assert!(
         names.iter().any(|name| name == "size") && names.iter().any(|name| name == "data"),
@@ -3346,10 +3857,10 @@ fn the_members_of_a_class_template_reached_through_an_alias_are_offered() {
 fn a_qualified_scope_offers_the_names_written_in_it() {
     let source =
         "namespace ns {\n  struct Widget { };\n  int helper();\n}\nvoid f() {\n  ns::\n}\n";
-    let found = names_at(&[], "/p/a.cpp", source, "ns::");
+    let (index, found) = names_at(&[], "/p/a.cpp", source, "ns::");
 
     assert_eq!(
-        offered(&found),
+        offered(&index, &found),
         ["Widget", "helper"],
         "sorted within the scope"
     );
@@ -3371,7 +3882,8 @@ fn a_half_typed_name_keeps_the_prefix_and_replaces_the_whole_segment() {
     // The two halves of one edit, as in the member query: the range covers what the client replaces (`Wid`),
     // and the prefix is what it filters by — the part before the cursor.
     let source = "namespace ns {\n  struct Widget { };\n}\nvoid f() {\n  ns::Wid\n}\n";
-    let Known::Yes(completions) = names_at(&[], "/p/a.cpp", source, "ns::Wid") else {
+    let (_, found) = names_at(&[], "/p/a.cpp", source, "ns::Wid");
+    let Known::Yes(completions) = found else {
         panic!("the cursor is on the name being typed");
     };
 
@@ -3392,10 +3904,10 @@ fn a_class_scope_offers_its_members_and_the_ones_its_bases_declare() {
     let source = "struct Base {\n  typedef int size_type;\n};\n\
                   struct Derived : Base {\n  typedef int value_type;\n};\n\
                   void f() {\n  Derived::\n}\n";
-    let found = names_at(&[], "/p/a.cpp", source, "Derived::");
+    let (index, found) = names_at(&[], "/p/a.cpp", source, "Derived::");
 
     assert_eq!(
-        offered(&found),
+        offered(&index, &found),
         ["value_type", "size_type"],
         "the class's own names first, then the ones a base declares"
     );
@@ -3421,15 +3933,15 @@ fn a_global_scope_offers_only_what_is_declared_at_file_scope() {
     // and namespace included, because those are written there.
     let source =
         "int global;\nnamespace ns {\n  int inner;\n}\nvoid f() {\n  int local;\n  ::\n}\n";
-    let found = names_at(&[], "/p/a.cpp", source, "::");
+    let (index, found) = names_at(&[], "/p/a.cpp", source, "::");
 
-    assert_eq!(offered(&found), ["f", "global", "ns"]);
+    assert_eq!(offered(&index, &found), ["f", "global", "ns"]);
     let Known::Yes(completions) = found else {
         unreachable!("asserted above")
     };
     assert_eq!(completions.scope, "::", "the global name space, as spelled");
 
-    let names = offered(&Known::Yes(completions.clone()));
+    let names = offered(&index, &Known::Yes(completions.clone()));
     assert!(
         !names.contains(&"inner".to_string()) && !names.contains(&"local".to_string()),
         "a namespace member and a local are not in the global name space: {names:?}"
@@ -3442,10 +3954,10 @@ fn a_bare_name_offers_the_scopes_the_cursor_is_inside_innermost_first() {
     // then the namespace's, then the file's.
     let source = "int at_file_scope;\nnamespace ns {\n  int in_a_namespace;\n  struct C {\n    int member;\n    \
                   void g() {\n      int local;\n      loc\n    }\n  };\n}\n";
-    let found = names_at(&[], "/p/a.cpp", source, "loc");
+    let (index, found) = names_at(&[], "/p/a.cpp", source, "loc");
 
     assert_eq!(
-        offered(&found),
+        offered(&index, &found),
         [
             // depth 0: the body the cursor is in
             "local",
@@ -3485,9 +3997,9 @@ fn another_files_local_is_not_offered_by_a_bare_name() {
     let header = "/p/widget.h";
     let declaration = "void g() {\n  int __first = 0;\n  int helper;\n}\nint global_name;\n";
     let source = "#include \"widget.h\"\nvoid f() {\n  int mine;\n  min\n}\n";
-    let found = names_at(&[(header, declaration)], "/p/main.cpp", source, "min");
+    let (index, found) = names_at(&[(header, declaration)], "/p/main.cpp", source, "min");
 
-    let names = offered(&found);
+    let names = offered(&index, &found);
     assert!(
         names.contains(&"mine".to_string()),
         "the local of *this* file is offered, from its own scopes: {names:?}"
@@ -3501,8 +4013,8 @@ fn another_files_local_is_not_offered_by_a_bare_name() {
     // ranking: `global_name` cannot be completed from `min`, and a client would drop it. So the same question
     // is asked once more at the **blank** position the feature exists for, which is where the file-scope name
     // has to appear — asking it at `min` would be asserting two things at once.
-    let at_a_blank = names_at_blank(&[(header, declaration)], "/p/main.cpp", source);
-    let names = offered(&at_a_blank);
+    let (index, at_a_blank) = names_at_blank(&[(header, declaration)], "/p/main.cpp", source);
+    let names = offered(&index, &at_a_blank);
     assert!(
         names.contains(&"global_name".to_string()),
         "…while a file-scope name in the same header is offered where nothing is typed: {names:?}"
@@ -3515,14 +4027,14 @@ fn a_namespace_is_merged_across_the_buffer_and_the_header() {
     // answer — the difference from a class, which is defined once and listed from one place.
     let source =
         "#include \"ns.h\"\nnamespace ns {\n  int in_the_buffer;\n}\nvoid f() {\n  ns::\n}\n";
-    let found = names_at(
+    let (index, found) = names_at(
         &[("/p/ns.h", "namespace ns {\n  int in_the_header;\n}\n")],
         "/p/main.cpp",
         source,
         "ns::",
     );
 
-    assert_eq!(offered(&found), ["in_the_buffer", "in_the_header"]);
+    assert_eq!(offered(&index, &found), ["in_the_buffer", "in_the_header"]);
 }
 
 #[test]
@@ -3530,7 +4042,7 @@ fn a_scope_nothing_declares_is_not_an_empty_list() {
     // "Declared and empty" and "no such scope" are different answers, and the second one is what stops a
     // consumer from reporting that the user is looking at a namespace with nothing in it.
     let source = "void f() {\n  nowhere::\n}\n";
-    let found = names_at(&[], "/p/a.cpp", source, "nowhere::");
+    let (_, found) = names_at(&[], "/p/a.cpp", source, "nowhere::");
 
     assert!(
         matches!(found, Known::Unknown(UnknownReason::NotDeclaredHere(_))),
@@ -3551,7 +4063,7 @@ fn a_cursor_where_a_name_can_be_written_offers_the_visible_names() {
     // The cursor is just past the name `Widget` — the position a client reports when the user puts the cursor
     // on the identifier and presses the completion key.
     let source = "struct Widget { int size; };\nvoid f() {\n  Widget w;\n}\n";
-    let found = names_at(&[], "/p/a.cpp", source, "Widget");
+    let (index, found) = names_at(&[], "/p/a.cpp", source, "Widget");
 
     let Known::Yes(found) = found else {
         panic!("a name can be written here: {found:?}");
@@ -3559,7 +4071,7 @@ fn a_cursor_where_a_name_can_be_written_offers_the_visible_names() {
     let names: Vec<&str> = found
         .names
         .iter()
-        .map(|offered| offered.fact.name.as_str())
+        .map(|offered| index.offered_name(offered))
         .collect();
     assert!(
         names.contains(&"Widget") && names.contains(&"f"),
@@ -4044,7 +4556,7 @@ fn a_body_edit_keeps_the_completion_snapshot() {
     let after = "#include \"widget.h\"\nvoid f() { int b = 2; }\n";
     let mut summary = summarize(Path::new(main), before, SummaryKey::new(0, 0));
     for include in &mut summary.includes {
-        include.resolved = Some(std::path::PathBuf::from("/p/widget.h"));
+        include.resolved = Some(PathBuf::from("/p/widget.h"));
     }
     index.insert(header);
     index.insert(summary);
@@ -4062,7 +4574,7 @@ fn a_body_edit_keeps_the_completion_snapshot() {
     index.forget(Path::new(main));
     let mut edited = summarize(Path::new(main), after, SummaryKey::new(0, 1));
     for include in &mut edited.includes {
-        include.resolved = Some(std::path::PathBuf::from("/p/widget.h"));
+        include.resolved = Some(PathBuf::from("/p/widget.h"));
     }
     index.insert(edited);
     let second = index.completion_visible_declarations(Path::new(main));
@@ -4194,5 +4706,151 @@ fn declaration_accounting_separates_boxed_details() {
     assert!(
         accounting.detail_bytes > 0,
         "the boxed detail has a measured cost: {accounting:?}"
+    );
+}
+
+/// **A view fact's parameters resolve through the index before the file has a summary.**
+///
+/// A buffer between an edit and the pump's read has no `FileSummary`, so there is no `ParamsStore` to intern a member
+/// function's parameters into. The index's synthetic arena carries the list beside the fact, and this pins the two
+/// questions a consumer asks: by fact ([`ProjectIndex::parameter_facts_of`]) and by offset
+/// ([`ProjectIndex::parameter_facts_at`]). The fact's own `ParamsId` is `NONE` — that is the mechanism, not a gap: a
+/// second store would collide with the summary's.
+#[test]
+fn a_view_facts_parameters_resolve_through_the_synthetic_arena() {
+    let source = "struct Widget {\n    void resize(int width, int height);\n};\n";
+    let tree = CppParser::parse(source, ParserConfig::default());
+    let root = tree.get_red_root();
+    let scopes = build_scopes(&root, &NoMacroBodies);
+    let index = ProjectIndex::new();
+    let path = Path::new("/p/view.cpp");
+
+    let Known::Yes(listed) = members_of(&index, &scopes, &root, path, "Widget") else {
+        panic!("a class in the buffer lists its members");
+    };
+    let member = listed
+        .members
+        .iter()
+        .find(|member| index.member_name(member) == "resize")
+        .expect("the function is a member");
+    let fact = index
+        .member_fact(member)
+        .expect("the row names an arena entry");
+    assert_eq!(
+        fact.parameters,
+        crate::index::params::ParamsId::NONE,
+        "a view fact has no summary table to name"
+    );
+
+    let parameters = index.parameter_facts_of(path, fact);
+    assert_eq!(parameters.len(), 2, "both parameters came back");
+    assert_eq!(parameters[0].name.as_deref(), Some("width"));
+    assert_eq!(parameters[1].name.as_deref(), Some("height"));
+    assert_eq!(
+        index
+            .parameter_facts_at(path, fact.name_range.start_offset)
+            .len(),
+        2,
+        "and the offset question answers from the same arena"
+    );
+    // **A clone of the interned fact answers too** — a completion holds `member_fact(...).clone()`.
+    let copied = fact.clone();
+    let parameters = index.parameter_facts_of(path, &copied);
+    assert_eq!(parameters.len(), 2);
+    assert_eq!(parameters[0].name.as_deref(), Some("width"));
+}
+
+/// **A view fact carries the list-level `...` itself**, because no `ParamsStore` does.
+///
+/// The synthetic arena holds a view's parameter list and nothing else — the variadic bit is
+/// [`crate::DeclFact::variadic_parameters`], read from the same `CppParamList` the parameters came from. `void
+/// log(const char*, ...)` is true with one parameter; `void forwards(double... rest)` is false because its `...` is
+/// the parameter's own pack marker; and a plain member is false.
+#[test]
+fn a_view_fact_carries_the_lists_variadic_bit() {
+    let source = "\
+struct Widget {
+    void log(const char* format, ...);
+    void forwards(double... rest);
+    void fixed(int value);
+};
+";
+    let tree = CppParser::parse(source, ParserConfig::default());
+    let root = tree.get_red_root();
+    let scopes = build_scopes(&root, &NoMacroBodies);
+    let index = ProjectIndex::new();
+    let path = Path::new("/p/view_variadic.cpp");
+
+    let Known::Yes(listed) = members_of(&index, &scopes, &root, path, "Widget") else {
+        panic!("a class in the buffer lists its members");
+    };
+    let fact = |name: &str| {
+        let member = listed
+            .members
+            .iter()
+            .find(|member| index.member_name(member) == name)
+            .unwrap_or_else(|| panic!("{name} must be a member"));
+        index
+            .member_fact(member)
+            .unwrap_or_else(|| panic!("{name} names an arena entry"))
+    };
+
+    let log = fact("log");
+    assert!(
+        log.variadic_parameters,
+        "the view builder reads the same list token the summary builder does"
+    );
+    assert_eq!(
+        index.parameter_facts_of(path, log).len(),
+        1,
+        "and the marker is not one of the parameters"
+    );
+
+    let forwards = fact("forwards");
+    assert!(
+        !forwards.variadic_parameters,
+        "a pack is the parameter's marker, not the list's"
+    );
+    assert!(index.parameter_facts_of(path, forwards)[0].pack);
+
+    assert!(
+        !fact("fixed").variadic_parameters,
+        "an ordinary list is not variadic"
+    );
+}
+
+/// **A cooked fact's `ParamsId` names its reading's own parameter table**, not the summary's.
+///
+/// The two readings of this file declare one `f` at the same place with different parameters — the rendering is what
+/// a compiler sees, and a macro may well change the list. Resolving the cooked fact against the summary's table would
+/// answer `other`; the reading's table answers `value`, which is the whole point of the table travelling with it.
+#[test]
+fn a_cooked_facts_parameters_resolve_through_its_own_reading() {
+    let path = "/p/params_cooked.cpp";
+    let mut index = index(&[(path, "int f(int other);\n")]);
+    let cooked = cooked_reading_of(path, "int f(double value);\n");
+    index.insert_cooked(Path::new(path), cooked);
+
+    let reading = index
+        .cooked_reading(Path::new(path))
+        .expect("the reading is filed");
+    let fact = reading
+        .declarations
+        .iter()
+        .find(|fact| fact.name == "f")
+        .expect("the function is in the reading");
+    let parameters = index.parameter_facts_of(Path::new(path), fact);
+    assert_eq!(parameters.len(), 1);
+    assert_eq!(
+        parameters[0].name.as_deref(),
+        Some("value"),
+        "the reading's table answers, not the summary's `other`"
+    );
+    assert_eq!(
+        index
+            .parameter_type(&parameters[0])
+            .expect("the parameter's type was imported with the reading")
+            .to_string(),
+        "double"
     );
 }

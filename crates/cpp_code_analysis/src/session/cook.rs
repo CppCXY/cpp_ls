@@ -956,13 +956,16 @@ impl<F: FileProvider + Clone> Session<F> {
                 built
             }
         };
-        summary
+        // **The fact is synthesized for the caller.** Its types are immutable `ComputedType` values that travel with
+        // it — there is no local table to leak a handle out of — so the clone is the whole of the conversion.
+        let fact = summary
             .declarations
             .iter()
             .find(|fact| {
                 fact.name == name && fact.scope.as_deref() == scope && !fact.split_by_a_directive
-            })
-            .cloned()
+            })?
+            .clone();
+        Some(fact)
     }
 
     /// Cook every **open** file — what the indexing loop does when its queue drains.

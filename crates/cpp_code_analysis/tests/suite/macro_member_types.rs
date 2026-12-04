@@ -79,7 +79,9 @@ fn a_member_of_a_macro_call_types_through_the_rendering() {
 
     let pointer = the_type_at_the_end_of(&session, "->p");
     match pointer {
-        Known::Yes(found) => assert_eq!(found.type_of, "Proto*", "{}", found.expression),
+        // The member is declared `struct Proto *p`, so the tag is part of the type the chain answers; the pointee is
+        // still the record `Proto`, which is what the member lookup above follows.
+        Known::Yes(found) => assert_eq!(found.type_of, "struct Proto*", "{}", found.expression),
         other => panic!("`ci_func(ci)->p` types: {other:?}"),
     }
 }

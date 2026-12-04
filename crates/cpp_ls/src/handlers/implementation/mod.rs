@@ -66,7 +66,10 @@ pub async fn on_goto_implementation(
         let Known::Yes(defined) = session.definitions(&view, offset) else {
             return None;
         };
-        let name = defined.found.first()?.fact.name.clone();
+        let name = session
+            .definition_fact(defined.found.first()?)?
+            .name
+            .clone();
 
         // **The body, then the overrides.** A cursor on a declaration is asking "where is the code"; a cursor on a
         // base class or a virtual member is asking "what implements this". Both are answered, the definition first
@@ -126,8 +129,10 @@ pub fn definitions_of<F: FileProvider + Clone>(
     let mut wanted: Vec<(String, Option<String>)> = found
         .found
         .iter()
-        .filter(|definition| definition.fact.kind == DeclKind::Function)
-        .map(|definition| (definition.fact.name.to_string(), owner.clone()))
+        .filter_map(|definition| {
+            let fact = session.definition_fact(definition)?;
+            (fact.kind == DeclKind::Function).then(|| (fact.name.to_string(), owner.clone()))
+        })
         .collect();
     wanted.sort();
     wanted.dedup();

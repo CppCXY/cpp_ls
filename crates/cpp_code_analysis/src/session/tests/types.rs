@@ -123,7 +123,14 @@ pub(crate) fn a_maps_find_reaches_the_element_when_the_comparator_is_written() {
     let Known::Yes(found) = found else {
         panic!("`find(1)->second` must resolve: {found:?}");
     };
-    assert_eq!(found.found[0].fact.name, "second");
+    assert_eq!(
+        session
+            .index()
+            .definition_fact(&found.found[0])
+            .expect("the answer resolves through the index")
+            .name,
+        "second"
+    );
 }
 /// **`map::find(…)`'s answer, the shape the real project has** — the call's type, then the arrow, then the element.
 ///
@@ -164,8 +171,18 @@ pub(crate) fn a_calls_iterator_answer_reaches_the_element_through_a_trait_alias(
     };
     assert_eq!(
         (
-            found.found[0].fact.name.as_str(),
-            found.found[0].fact.scope.as_deref()
+            session
+                .index()
+                .definition_fact(&found.found[0])
+                .expect("the answer resolves through the index")
+                .name
+                .as_str(),
+            session
+                .index()
+                .definition_fact(&found.found[0])
+                .expect("the answer resolves through the index")
+                .scope
+                .as_deref()
         ),
         ("second", Some("element")),
         "the call's iterator, its `pointer` alias, and the trait alias in it"
@@ -265,7 +282,7 @@ pub(crate) fn a_member_list_is_reached_through_an_alias_written_absolutely() {
         .members
         .members
         .iter()
-        .map(|member| member.fact.name.as_str())
+        .map(|member| session.index().member_name(member))
         .collect();
     names.sort_unstable();
     names.dedup();
@@ -374,7 +391,12 @@ pub(crate) fn an_unscoped_enumerations_member_is_visible_in_the_enclosing_scope(
         panic!("a bare `AnotherClass` must resolve: {found:?}");
     };
     assert_eq!(
-        found.found[0].fact.name, "AnotherClass",
+        session
+            .index()
+            .definition_fact(&found.found[0])
+            .expect("the answer resolves through the index")
+            .name,
+        "AnotherClass",
         "the enumerator, not the enumeration"
     );
 
@@ -414,13 +436,20 @@ pub(crate) fn an_unscoped_enumerations_member_is_visible_in_the_enclosing_scope(
     let Known::Yes(found) = found else {
         panic!("the declaration of `AnotherClass` must answer: {found:?}");
     };
-    assert_eq!(found.found[0].fact.name, "AnotherClass");
+    assert_eq!(
+        session
+            .index()
+            .definition_fact(&found.found[0])
+            .expect("the answer resolves through the index")
+            .name,
+        "AnotherClass"
+    );
 
     // **`enum class` still hides its enumerators**: `Scoped::Hidden` is the only way to name it.
     let hidden = text.find("= Hidden").expect("the fixture") + 2;
     let found = session.definitions(&view, file::coordinates::ReadingOffset::new(hidden));
     assert!(
-        !matches!(&found, Known::Yes(found) if found.found[0].fact.name == "Hidden"),
+        !matches!(&found, Known::Yes(found) if session.index().definition_fact(&found.found[0]).expect("the answer resolves through the index").name == "Hidden"),
         "a scoped enumeration's member is not visible here: {found:?}"
     );
 }
@@ -460,7 +489,7 @@ pub(crate) fn a_trait_alias_selects_the_specialization_its_arguments_name() {
         .members
         .members
         .iter()
-        .map(|member| member.fact.name.as_str())
+        .map(|member| session.index().member_name(member))
         .collect();
     assert_eq!(
         completions.class, "Item",
@@ -509,8 +538,18 @@ pub(crate) fn an_arrow_through_an_alias_reaches_the_pointee() {
     };
     assert_eq!(
         (
-            found.found[0].fact.name.as_str(),
-            found.found[0].fact.scope.as_deref()
+            session
+                .index()
+                .definition_fact(&found.found[0])
+                .expect("the answer resolves through the index")
+                .name
+                .as_str(),
+            session
+                .index()
+                .definition_fact(&found.found[0])
+                .expect("the answer resolves through the index")
+                .scope
+                .as_deref()
         ),
         ("second", Some("pair")),
         "the arrow's `pointer` is the value type, and `second` is its member"
@@ -548,25 +587,34 @@ pub(crate) fn an_out_of_line_definition_records_the_type_it_writes() {
     let path = std::path::PathBuf::from("/p/a.cpp");
 
     let summary = session.index().summary(&path).expect("the file is read");
+    let index = session.index();
     for (name, expected) in [
         ("Reserved", "std::map<int, int>"),
         ("GetLine", "std::size_t"),
     ] {
-        let written: Vec<Option<&str>> = summary
+        let written: Vec<Option<smol_str::SmolStr>> = summary
             .declarations
             .iter()
             .filter(|fact| fact.name == name)
-            .map(|fact| fact.type_of.as_deref().or(fact.returns.as_deref()))
+            .map(|fact| {
+                index
+                    .type_spelling_of(fact)
+                    .or_else(|| index.returns_spelling_of(fact))
+            })
             .collect();
         assert!(
-            written.contains(&Some(expected)),
+            written
+                .iter()
+                .flatten()
+                .any(|found| found.as_str() == expected),
             "`{name}` declares `{expected}`, and one of its facts must say so: {written:?}"
         );
         let qualified = format!("::{name}");
         assert!(
             !written
                 .iter()
-                .any(|found| found.is_some_and(|found| found.ends_with(&qualified))),
+                .flatten()
+                .any(|found| found.ends_with(&qualified)),
             "and none of them may record the declarator's own qualified name (`…{qualified}`): {written:?}"
         );
     }
@@ -637,8 +685,18 @@ pub(crate) fn a_class_templates_members_are_read_through_the_uses_arguments() {
         };
         assert_eq!(
             (
-                found.found[0].fact.name.as_str(),
-                found.found[0].fact.scope.as_deref()
+                session
+                    .index()
+                    .definition_fact(&found.found[0])
+                    .expect("the answer resolves through the index")
+                    .name
+                    .as_str(),
+                session
+                    .index()
+                    .definition_fact(&found.found[0])
+                    .expect("the answer resolves through the index")
+                    .scope
+                    .as_deref()
             ),
             expected,
             "`{written}` is the element's member"
@@ -703,7 +761,7 @@ pub(crate) fn an_arrow_through_a_member_template_reaches_the_element_type() {
         .members
         .members
         .iter()
-        .map(|member| member.fact.name.as_str())
+        .map(|member| session.index().member_name(member))
         .collect();
     assert_eq!(
         completions.class, "Item",
@@ -772,7 +830,7 @@ pub(crate) fn an_arrow_through_a_base_named_by_a_member_alias_in_another_file() 
         .members
         .members
         .iter()
-        .map(|member| member.fact.name.as_str())
+        .map(|member| session.index().member_name(member))
         .collect();
     assert_eq!(
         completions.class, "Item",
@@ -817,8 +875,18 @@ pub(crate) fn a_class_templates_alias_return_is_substituted_too() {
     };
     assert_eq!(
         (
-            found.found[0].fact.name.as_str(),
-            found.found[0].fact.scope.as_deref()
+            session
+                .index()
+                .definition_fact(&found.found[0])
+                .expect("the answer resolves through the index")
+                .name
+                .as_str(),
+            session
+                .index()
+                .definition_fact(&found.found[0])
+                .expect("the answer resolves through the index")
+                .scope
+                .as_deref()
         ),
         ("value", Some("Item")),
         "the alias's target is the use's argument, not the class's parameter name"
@@ -846,7 +914,12 @@ pub(crate) fn an_anonymous_enum_declares_its_enumerators() {
             panic!("`{name}` is declared by the anonymous enum: {found:?}");
         };
         assert_eq!(
-            found.found[0].fact.scope, None,
+            session
+                .index()
+                .definition_fact(&found.found[0])
+                .expect("the answer resolves through the index")
+                .scope,
+            None,
             "an unnamed enum has no scope name"
         );
     }
@@ -923,7 +996,20 @@ pub(crate) fn a_member_through_an_operator_arrow_is_the_pointees() {
         panic!("`config->Generate` must resolve through `operator->`: {found:?}");
     };
     assert_eq!(
-        (found.fact.name.as_str(), found.fact.scope.as_deref()),
+        (
+            session
+                .index()
+                .definition_fact(&found)
+                .expect("the answer resolves through the index")
+                .name
+                .as_str(),
+            session
+                .index()
+                .definition_fact(&found)
+                .expect("the answer resolves through the index")
+                .scope
+                .as_deref()
+        ),
         ("Generate", Some("Config")),
         "the member is the pointee's"
     );
@@ -939,7 +1025,7 @@ pub(crate) fn a_member_through_an_operator_arrow_is_the_pointees() {
         .members
         .members
         .iter()
-        .map(|member| member.fact.name.as_str())
+        .map(|member| session.index().member_name(member))
         .collect();
     assert_eq!(names, ["Generate"], "and not the handle's own list");
 }

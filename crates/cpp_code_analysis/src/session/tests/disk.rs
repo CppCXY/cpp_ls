@@ -172,8 +172,19 @@ pub(crate) fn a_class_scoped_by_another_files_macro_body_is_scoped_through_the_s
     let Known::Yes(found) = found else {
         panic!("`Widget` is declared behind a macro body written in `open.h`: {found:?}");
     };
-    assert_eq!(found.file, widget);
-    assert_eq!(found.fact.scope.as_deref(), Some("std"));
+    assert_eq!(
+        session.index().definition_path(&found),
+        Some(widget.as_path())
+    );
+    assert_eq!(
+        session
+            .index()
+            .definition_fact(&found)
+            .expect("the answer resolves through the index")
+            .scope
+            .as_deref(),
+        Some("std")
+    );
 
     // And the scope is a reading **of the body, not a conclusion about it**. The body is in `open.h`; the scope it
     // opens is in `widget.h` only because `widget.h` renders through it. So a changed body has to be a changed
@@ -216,8 +227,11 @@ pub(crate) fn a_class_scoped_by_another_files_macro_body_is_scoped_through_the_s
         panic!("`Widget` is behind `namespace studio` now: {moved:?}");
     };
     assert_eq!(
-        moved.file.file_name(),
-        widget.file_name(),
+        session
+            .index()
+            .definition_path(&moved)
+            .and_then(|path| path.file_name().map(|name| name.to_os_string())),
+        widget.file_name().map(|name| name.to_os_string()),
         "the declaration is still `widget.h`'s"
     );
 }

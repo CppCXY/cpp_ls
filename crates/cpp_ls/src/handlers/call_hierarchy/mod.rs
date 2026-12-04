@@ -100,7 +100,10 @@ pub async fn on_incoming_calls(
         let Known::Yes(defined) = session.definitions(&view, offset) else {
             return None;
         };
-        let target = defined.found.first()?.fact.name.clone();
+        let target = session
+            .definition_fact(defined.found.first()?)?
+            .name
+            .clone();
         Some(incoming_calls_of(session, &view, offset.get(), &target))
     })
     .await
@@ -138,11 +141,13 @@ pub fn item_at<F: FileProvider + Clone>(
     else {
         return None;
     };
-    let definition = defined
-        .found
-        .iter()
-        .find(|definition| definition.fact.kind == DeclKind::Function)?;
-    item_of(session, &definition.file, &definition.fact)
+    let definition = defined.found.iter().find(|definition| {
+        session
+            .definition_fact(definition)
+            .is_some_and(|fact| fact.kind == DeclKind::Function)
+    })?;
+    let (file, fact) = session.definition_parts(definition)?;
+    item_of(session, &file, fact)
 }
 
 /// One fact, as the protocol's item.
@@ -161,7 +166,10 @@ fn item_of<F: FileProvider + Clone>(
         position_in_file(held, fact.name_range.start_offset)?,
         position_in_file(held, fact.name_range.end_offset())?,
     );
-    let detail = match (&fact.returns, &fact.parameter_list()) {
+    // **The return spelling is printed from the index's store** (or from the fact's synthesized value), at the
+    // display edge; nothing is parsed.
+    let returns = session.index().returns_spelling_of(fact);
+    let detail = match (&returns, &fact.parameter_list()) {
         (Some(returns), Some(parameters)) => Some(format!("{returns} {}{parameters}", fact.name)),
         (None, Some(parameters)) => Some(format!("{}{parameters}", fact.name)),
         _ => None,
@@ -420,14 +428,17 @@ pub fn outgoing_calls_of<F: FileProvider + Clone>(
         else {
             continue;
         };
-        let Some(definition) = defined
-            .found
-            .iter()
-            .find(|definition| definition.fact.kind == DeclKind::Function)
-        else {
+        let Some(definition) = defined.found.iter().find(|definition| {
+            session
+                .definition_fact(definition)
+                .is_some_and(|fact| fact.kind == DeclKind::Function)
+        }) else {
             continue;
         };
-        let Some(item) = item_of(session, &definition.file, &definition.fact) else {
+        let Some((file, fact)) = session.definition_parts(definition) else {
+            continue;
+        };
+        let Some(item) = item_of(session, &file, fact) else {
             continue;
         };
         let Some(held) = session.files().held(&view.path) else {

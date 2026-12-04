@@ -86,6 +86,7 @@ pub use table::{
     BUILTIN_TYPES, DIRECTIVES, DirectiveName, KEYWORDS, Keyword, KeywordUse, SNIPPETS, Snippet,
 };
 
+use crate::index::types::ComputedType;
 use crate::sema::symbol::{Known, ScopeKind, ScopeTree};
 use crate::summary::{DeclFact, DeclKind};
 use crate::{ProjectIndex, ProjectMember};
@@ -251,7 +252,7 @@ impl CompletionItem {
                 _ => fact.name.to_string(),
             },
             snippet: false,
-            detail: detail_of(fact),
+            detail: detail_of_with_types(fact),
             identity,
             filter: None,
             fact: Some(fact.clone()),
@@ -351,15 +352,19 @@ fn kind_of(kind: DeclKind) -> ItemKind {
 /// `(…)` survives for the one case it is still the honest answer to: a fact written before the field existed, or a
 /// function whose declarator the reading could not reach. It says "this function takes something", which is less
 /// than the truth and not more.
-pub fn detail_of(fact: &DeclFact) -> Option<String> {
+/// **The row's detail, from the values the fact carries.** The declaration's types are immutable ComputedTypes,
+/// so the display edge prints them directly; nothing is resolved through a table and nothing is parsed.
+pub fn detail_of_with_types(fact: &DeclFact) -> Option<String> {
+    let returns = fact.returns.computed().map(|returns| returns.to_string());
+    let type_of = fact.type_of.computed().map(|type_of| type_of.to_string());
     match fact.kind {
-        DeclKind::Function => match (&fact.returns, &fact.parameter_list()) {
+        DeclKind::Function => match (returns, fact.parameter_list()) {
             (Some(returns), Some(parameters)) => Some(format!("{returns} {parameters}")),
             (Some(returns), None) => Some(format!("{returns} (…)")),
             (None, Some(parameters)) => Some(parameters.to_string()),
             (None, None) => None,
         },
-        DeclKind::Variable => fact.type_of.clone().map(|ty| ty.to_string()),
+        DeclKind::Variable => type_of,
         DeclKind::Type if !fact.bases().is_empty() => {
             Some(format!(": {}", fact.bases().join(", ")))
         }
@@ -756,7 +761,7 @@ pub(crate) fn the_class_after_the_operator(
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
-    written: &sema::types::Type,
+    written: &ComputedType,
     arrow: bool,
 ) -> Option<(String, bool)> {
     let (reached, followed_a_pointer) =
@@ -781,13 +786,14 @@ pub(crate) fn the_type_after_the_operator(
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
-    written: &sema::types::Type,
+    written: &ComputedType,
     arrow: bool,
-) -> Option<(sema::types::Type, bool)> {
+) -> Option<(ComputedType, bool)> {
     // **Whether a pointer was followed to find the class**, which is what says a `.` should have been a `->`.
     let mut followed_a_pointer = false;
     let mut current = written.clone();
     for _ in 0..4 {
+        eprintln!("[arrow loop] current={current}");
         if let Some(bare) = current.class_name().map(str::to_string) {
             // **The spelling the use wrote is not always the one the index keys the class on.** `auto unique =
             // std::make_unique<Resource>(1);` makes `unique`'s type `unique_ptr<Resource>`, whose class is declared as
@@ -864,12 +870,13 @@ pub(crate) fn the_type_after_the_operator(
                 // **A dot does not follow a class's `operator->`** — see the note on step 1 above.
                 None
             };
+            eprintln!("[arrow] class={class} current={current} returns={returns:?}");
             let Some(returns) = returns else {
                 // **3. Where the arrow stops.** A plain `struct` on the left of `->` is ill-formed, and its members
                 // are the honest answer for a reader who typed one by mistake.
                 return Some((current, followed_a_pointer));
             };
-            current = sema::types::parse_type_spelling(&returns);
+            current = returns;
             if !arrow {
                 followed_a_pointer = true;
             }
@@ -916,14 +923,14 @@ fn the_element_type_pointed_at(
     root: &CppSyntaxNode,
     path: &Path,
     class: &str,
-    written: &sema::types::Type,
+    written: &ComputedType,
 ) -> Option<String> {
     let Known::Yes(members) = index::project::members_of(index, scopes, root, path, class) else {
         return None;
     };
     let pointer_like = members.members.iter().any(|member| {
         matches!(
-            member.fact.name.as_str(),
+            index.member_name(member),
             "element_type" | "operator->" | "operator*"
         )
     });
@@ -1098,7 +1105,7 @@ fn members_of_a_type(
     root: &CppSyntaxNode,
     path: &Path,
     offset: usize,
-    written: &sema::types::Type,
+    written: &ComputedType,
     arrow: bool,
     prefix: String,
     replace: SourceRange,
@@ -1226,7 +1233,7 @@ fn members_of_a_type(
         {
             continue;
         }
-        let bases = declared_by.entry(member.fact.name.as_str()).or_default();
+        let bases = declared_by.entry(index.member_name(member)).or_default();
         if !bases.contains(&member.declared_in.as_str()) {
             bases.push(member.declared_in.as_str());
         }
@@ -1242,19 +1249,23 @@ fn members_of_a_type(
     for member in &members.members {
         // **A name the implementation owns is not offered to a reader who is not typing one.** See
         // [`reserved_for_the_implementation`] for the rule and the screenshot behind it.
-        if reserved_for_the_implementation(&member.fact.name, &prefix) {
+        if reserved_for_the_implementation(index.member_name(member), &prefix) {
             continue;
         }
         // **A member the reader cannot name is not offered** — and that decision is the *query's*, not this
         // layer's: `member_completions_at` compares each member's access level with the classes the cursor is in
         // and reports what it kept out (`MemberCompletions::hidden_by_access`). Filtering here as well would be a
         // second reader of one rule, which is the shape of every bug in this area.
-        if !seen.insert(member.fact.name.as_str()) {
+        if !seen.insert(index.member_name(member)) {
             continue;
         }
 
-        let mut item = CompletionItem::declared(&member.fact, &member.file);
-        item.kind = member_kind(member, &class);
+        let (Some(fact), Some(file)) = (index.member_fact(member), index.member_path(member))
+        else {
+            continue;
+        };
+        let mut item = CompletionItem::declared(fact, file);
+        item.kind = member_kind(index, member, &class);
         item.replace = replace;
 
         if member.depth > 0 {
@@ -1288,7 +1299,7 @@ fn members_of_a_type(
         //
         // The label carries the `::` it inserts, which is also what tells it apart from an **inherited constructor**
         // of the same name — `First` (the constructor) and `First::` (the base) used to read the same.
-        if let Some(bases) = declared_by.get(member.fact.name.as_str())
+        if let Some(bases) = declared_by.get(index.member_name(member))
             && bases.len() >= 2
         {
             for base in bases {
@@ -1302,7 +1313,7 @@ fn members_of_a_type(
                 if matched == matching::NONE {
                     continue;
                 }
-                let score = member_score(member, &class);
+                let score = member_score(index, member, &class);
                 scored.push(Scored {
                     score: Score {
                         tier: score.tier + 60,
@@ -1327,7 +1338,7 @@ fn members_of_a_type(
         }
 
         scored.push(Scored {
-            score: member_score(member, &class),
+            score: member_score(index, member, &class),
             matched,
             item,
         });
@@ -1590,11 +1601,14 @@ fn names(
             names: index
                 .declarations_in(&resolved, path)
                 .into_iter()
-                .map(|declaration| OfferedName {
-                    fact: declaration.fact.clone(),
-                    file: declaration.file.clone(),
-                    depth: 0,
-                    from: index::project::NameProvenance::Scope,
+                .map(|declaration| {
+                    // The walk already carries the exact arena entry, so the row is minted from it rather than
+                    // from a copy of the declaration.
+                    OfferedName::of_a_visible_declaration(
+                        &declaration,
+                        0,
+                        index::project::NameProvenance::Scope,
+                    )
                 })
                 .collect(),
         })
@@ -1626,20 +1640,28 @@ fn names(
             let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
 
             for offered in &listed.names {
+                // **The row names a declaration; the index is what resolves it.** Every access below is that one
+                // resolution used at the display edge — a row whose fact cannot be resolved is not offered, which a
+                // constructor that minted it through the index cannot produce.
+                let (Some(fact), Some(file)) =
+                    (index.offered_fact(offered), index.offered_path(offered))
+                else {
+                    continue;
+                };
                 // **A name the implementation owns is not offered to a reader who is not typing one.** This is what
                 // kept the `std::` list full of `_Adl_verify_range`, `_Add_alloc_size`, `_Allocate_at_least_helper` —
                 // reported with a screenshot from an editor. See [`reserved_for_the_implementation`].
-                if reserved_for_the_implementation(&offered.fact.name, &listed_prefix) {
+                if reserved_for_the_implementation(&fact.name, &listed_prefix) {
                     continue;
                 }
                 // The query hides what an inner scope hides. What it cannot hide is one spelling listed twice by
                 // *two files* — a namespace two headers reopen, a declaration and its redeclaration — and the list
                 // is a list of things to type.
-                if !seen.insert(offered.fact.name.as_str()) {
+                if !seen.insert(fact.name.as_str()) {
                     continue;
                 }
 
-                let mut item = CompletionItem::declared(&offered.fact, &offered.file);
+                let mut item = CompletionItem::declared(fact, file);
                 item.replace = replace;
 
                 // **What is being typed is the tail of the name.** Inside `std::` the reader writes `str` and means
@@ -1647,7 +1669,7 @@ fn names(
                 // substring), but a qualified detail is what makes the *ordering* stable when two scopes declare
                 // one name.
                 if !listed.scope.is_empty() {
-                    item.filter = Some(format!("{}::{}", listed.scope, offered.fact.name));
+                    item.filter = Some(format!("{}::{}", listed.scope, fact.name));
                 }
 
                 // **Matched against what the client would filter on**, which is `filter` when the item has one and the
@@ -1662,7 +1684,7 @@ fn names(
                 }
 
                 scored.push(Scored {
-                    score: name_score(offered),
+                    score: name_score(index, offered),
                     matched,
                     item,
                 });
@@ -1980,10 +2002,10 @@ fn doc_comments(
                     .parameters()
                     .iter()
                     .filter(|name| !name.is_empty())
-                    .cloned()
+                    .map(ToString::to_string)
                     .collect();
-                if let Some(list) = fact.parameter_list()
-                    && let Some(found) = sema::call_syntax::parameter_names_from_text(list)
+                if let Some(found) =
+                    sema::call_syntax::parameter_names_of_fact(index.parameter_facts_of(path, fact))
                 {
                     names.extend(found.into_iter().flatten());
                 }
@@ -2247,15 +2269,15 @@ fn written_before(access: &sema::resolve::MemberAccess, offset: usize) -> String
 
 /// Which kind of member this is, for the icon: a member function is a method, a variable is a field, and a function
 /// whose name spells its own class is a constructor.
-fn member_kind(member: &ProjectMember, class: &str) -> ItemKind {
-    match member.fact.kind {
-        DeclKind::Function if member.fact.name == class => ItemKind::Function,
-        DeclKind::Function => ItemKind::Method,
-        DeclKind::Variable => ItemKind::Field,
-        DeclKind::Type => ItemKind::Class,
-        DeclKind::Namespace => ItemKind::Namespace,
-        DeclKind::MacroLike => ItemKind::Macro,
-        DeclKind::Other => ItemKind::Field,
+fn member_kind(index: &ProjectIndex, member: &ProjectMember, class: &str) -> ItemKind {
+    match index.member_kind(member) {
+        Some(DeclKind::Function) if index.member_name(member) == class => ItemKind::Function,
+        Some(DeclKind::Function) => ItemKind::Method,
+        Some(DeclKind::Variable) => ItemKind::Field,
+        Some(DeclKind::Type) => ItemKind::Class,
+        Some(DeclKind::Namespace) => ItemKind::Namespace,
+        Some(DeclKind::MacroLike) => ItemKind::Macro,
+        Some(DeclKind::Other) | None => ItemKind::Field,
     }
 }
 
@@ -2404,7 +2426,9 @@ impl Score {
 }
 
 /// The score of a name the scope walk produced: **how far from the cursor its file is**, plus what it declares.
-fn name_score(offered: &OfferedName) -> Score {
+///
+/// The kind and the spelling come from the index, because the row names a declaration rather than carrying one.
+fn name_score(index: &ProjectIndex, offered: &OfferedName) -> Score {
     use crate::index::project::NameProvenance;
 
     let tier = match offered.from {
@@ -2418,29 +2442,23 @@ fn name_score(offered: &OfferedName) -> Score {
 
     // A destructor is spelled `~D` and a conversion function is not reachable by its spelling either. Both are
     // listed — they are real declarations — but after everything a reader could be typing the start of.
-    let penalty = Score::kind_penalty(offered.fact.kind)
-        + if offered.fact.name.starts_with('~') {
-            20
-        } else {
-            0
-        };
+    let name = index.offered_name(offered);
+    let penalty = Score::kind_penalty(index.offered_kind(offered).unwrap_or(DeclKind::Other))
+        + if name.starts_with('~') { 20 } else { 0 };
 
     Score::new(tier, penalty)
 }
 
 /// The score of a member of an accessed type.
-fn member_score(member: &ProjectMember, class: &str) -> Score {
+fn member_score(index: &ProjectIndex, member: &ProjectMember, class: &str) -> Score {
     // An inherited member is reachable but is not what the class itself declares, so it comes after the class's
     // own — the order C++ looks in, and the order a reader expects to see. The base walk produced the depth.
     let tier = Score::LOCAL + 10 * member.depth as i32;
 
-    let penalty = Score::kind_penalty(member.fact.kind)
-        + if member.fact.name == class { 6 } else { 0 }
-        + if member.fact.name.starts_with('~') {
-            20
-        } else {
-            0
-        };
+    let name = index.member_name(member);
+    let penalty = Score::kind_penalty(index.member_kind(member).unwrap_or(DeclKind::Other))
+        + if name == class { 6 } else { 0 }
+        + if name.starts_with('~') { 20 } else { 0 };
 
     Score::new(tier, penalty)
 }
@@ -2479,9 +2497,12 @@ pub fn header_index(
 
 #[cfg(test)]
 mod tests {
+    use crate::summary::DeclaredType;
+
     use super::*;
     use crate::DeclModifiers;
     use crate::FactGuard;
+    use crate::index::params::ParamsId;
     use crate::summary;
 
     /// **A name that does not answer what was typed is dropped, not ranked low.** The rule itself lives in
@@ -2534,7 +2555,15 @@ mod tests {
     /// fallback that silently stops working.
     #[test]
     fn a_functions_detail_line_is_what_it_takes() {
-        let fact = |returns: Option<&str>, parameter_list: Option<&str>| DeclFact {
+        use crate::index::types::ComputedType;
+
+        // **A type the fixture writes by name.** A primary spelling becomes the primary; anything else is the name it
+        // is — `string` here is no builtin, and the detail line must still quote it.
+        let builtin = |name: &str| match index::types::PrimaryType::from_spelling(name) {
+            Some(primary) => ComputedType::Primary(primary),
+            None => ComputedType::named(name, Vec::new()),
+        };
+        let fact = |returns: Option<ComputedType>, parameter_list: Option<&str>| DeclFact {
             enumerator: false,
             frees: 0,
             name: "format".into(),
@@ -2542,8 +2571,14 @@ mod tests {
             local: false,
             kind: DeclKind::Function,
             modifiers: DeclModifiers::VIRTUAL,
-            type_of: None,
-            returns: returns.map(smol_str::SmolStr::from),
+            type_of: DeclaredType::None,
+            returns: returns.map_or(DeclaredType::None, |returns| {
+                DeclaredType::Computed(Arc::new(returns))
+            }),
+            parameters: ParamsId::NONE,
+            // The fixture's detail line comes from the display spelling, so the list-level `...` is not this
+            // test's question; `(…)` is what a missing list prints.
+            variadic_parameters: false,
             range: SourceRange::new(0, 0),
             name_range: SourceRange::new(0, 0),
             clean: true,
@@ -2559,20 +2594,24 @@ mod tests {
             }),
         };
         assert_eq!(
-            detail_of(&fact(Some("string"), Some("()"))).as_deref(),
+            detail_of_with_types(&fact(Some(builtin("string")), Some("()"))).as_deref(),
             Some("string ()"),
             "a function that takes nothing says so — that is an answer, not an absence"
         );
         assert_eq!(
-            detail_of(&fact(Some("string"), None)).as_deref(),
+            detail_of_with_types(&fact(Some(builtin("string")), None)).as_deref(),
             Some("string (…)"),
             "and with no list recorded, the old spelling is still the honest one"
         );
         assert_eq!(
-            detail_of(&fact(None, Some("(int)"))).as_deref(),
+            detail_of_with_types(&fact(None, Some("(int)"))).as_deref(),
             Some("(int)"),
             "a constructor has no return type, and its parameters are then the whole description"
         );
-        assert_eq!(detail_of(&fact(None, None)), None, "nothing to say");
+        assert_eq!(
+            detail_of_with_types(&fact(None, None)),
+            None,
+            "nothing to say"
+        );
     }
 }

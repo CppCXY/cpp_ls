@@ -246,7 +246,7 @@ pub(crate) fn member_bindings(
     root: &CppSyntaxNode,
     path: &Path,
     class: &str,
-    arguments: &[Type],
+    arguments: &[ComputedType],
 ) -> TypeBindings {
     if arguments.is_empty() {
         return TypeBindings::default();
@@ -300,7 +300,7 @@ pub(crate) fn deduced_class_template_arguments(
     path: &Path,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     class: &str,
-    initializer: &Type,
+    initializer: &ComputedType,
 ) -> Option<String> {
     let parameters = class_template_parameters(
         &sema::declarations::ShapeTable::new(),
@@ -417,7 +417,7 @@ pub(crate) fn the_deduction_guide_deduces(
     class: &str,
     simple: &str,
     only: &str,
-    initializer: &Type,
+    initializer: &ComputedType,
 ) -> Option<String> {
     let deduces_to = format!("{simple}<{only}>");
     for declaration in root.descendants() {
@@ -560,7 +560,7 @@ pub(crate) fn resolve_aliases_with_arguments(
     root: &CppSyntaxNode,
     path: &Path,
     class: &str,
-) -> (String, Vec<Type>) {
+) -> (String, Vec<ComputedType>) {
     let (name, carried, _unresolved) =
         resolve_aliases_or_unresolved(shapes, index, scopes, root, path, class);
     (name, carried)
@@ -583,9 +583,9 @@ pub(crate) fn resolve_aliases_or_unresolved(
     root: &CppSyntaxNode,
     path: &Path,
     class: &str,
-) -> (String, Vec<Type>, Option<String>) {
+) -> (String, Vec<ComputedType>, Option<String>) {
     let mut current = class.to_string();
-    let mut carried: Vec<Type> = Vec::new();
+    let mut carried: Vec<ComputedType> = Vec::new();
     let mut seen: Vec<String> = Vec::new();
 
     for _ in 0..MAX_ALIAS_DEPTH {
@@ -735,7 +735,8 @@ pub(crate) fn resolve_aliases_or_unresolved(
             let (prefix, name) = candidate.rsplit_once("::")?;
             let mut best: Option<(usize, String)> = None;
             for found in index.files_declaring(name, path) {
-                if found.fact.kind != DeclKind::Type || found.fact.type_of.is_some() {
+                if found.fact.kind != DeclKind::Type || index.type_spelling_of(found.fact).is_some()
+                {
                     continue;
                 }
                 let Some(scope) = found.fact.scope.as_deref() else {
@@ -891,7 +892,7 @@ pub(crate) fn alias_target_of(
         // **The alias's own parameters replaced by what the use wrote.** A bare alias has no parameters and this
         // changes nothing; a template alias is the case the split above exists for.
         let target = sema::types::substituted_spelling(
-            &target,
+            &target.to_string(),
             &sema::declarations::declared_template_parameters_with(
                 sema::declarations::shapes_from(shapes, root),
                 binding,
@@ -915,22 +916,19 @@ pub(crate) fn alias_target_of(
     // that cannot be read, it is a name that has to be asked for in the plural.
     match index.definitions(class, path) {
         Known::Yes(found) => found.found.iter().find_map(|declaration| {
-            (declaration.fact.kind == DeclKind::Type)
-                .then(|| declaration.fact.type_of.clone())
+            let fact = index.definition_fact(declaration)?;
+            (fact.kind == DeclKind::Type)
+                .then(|| index.type_spelling_of(fact))
                 .flatten()
                 .map(|target| target.to_string())
                 .map(|target| {
                     (
                         sema::types::substituted_spelling(
                             &target,
-                            declaration.fact.parameters(),
+                            fact.parameters(),
                             &written_arguments,
                         ),
-                        declaration
-                            .fact
-                            .scope
-                            .clone()
-                            .map(|scope| scope.to_string()),
+                        fact.scope.clone().map(|scope| scope.to_string()),
                     )
                 })
         }),
@@ -1021,10 +1019,13 @@ pub(crate) fn through_a_namespace_alias(
             let Some(found) = index.definition(&prefix, path).value() else {
                 continue;
             };
-            if found.fact.kind != DeclKind::Namespace {
+            let Some(found_fact) = index.definition_fact(&found) else {
+                continue;
+            };
+            if found_fact.kind != DeclKind::Namespace {
                 continue;
             }
-            let Some(target) = found.fact.type_of.as_deref() else {
+            let Some(target) = index.type_spelling_of(found_fact) else {
                 continue;
             };
             if target == prefix {
@@ -1033,7 +1034,7 @@ pub(crate) fn through_a_namespace_alias(
             let qualified = if target.contains("::") {
                 target.to_string()
             } else {
-                match &found.fact.scope {
+                match &found_fact.scope {
                     Some(scope) => format!("{scope}::{target}"),
                     None => target.to_string(),
                 }

@@ -17,6 +17,7 @@ use crate::cache;
 use crate::completion;
 use crate::effect;
 use crate::index;
+use crate::index::types::ComputedType;
 use crate::paths;
 use crate::preprocess;
 use crate::sema;
@@ -115,9 +116,14 @@ impl<F: FileProvider + Clone> Session<F> {
     /// Read a file in and hold it, answering with the id the VFS gave it.
     ///
     /// The **writer** path's way to hold a file: a notification, an indexing step, a caller that knows it is about
-    /// to ask several questions about one file. After this, [Session::view] and [Session::text] answer for it.
+    /// to ask several questions about one file. After this, [Session::view] and [Session::text] answer for it — and
+    /// the index knows the id the file will be indexed under, so a reference minted before the pump reaches the file
+    /// already names it (see [`crate::ProjectIndex::register_file_id`]).
     pub fn load(&mut self, path: impl AsRef<Path>) -> Option<FileId> {
-        self.vfs.load(path)
+        let path = path.as_ref();
+        let id = self.vfs.load(path)?;
+        self.store.index_mut().register_file_id(path, id);
+        Some(id)
     }
 
     /// The files the session is holding: their text and their line indexes.
@@ -1581,7 +1587,6 @@ impl<F: FileProvider + Clone> Session<F> {
         arrow: bool,
     ) -> Option<String> {
         let reached = self.the_type_after_the_operator(view, written, arrow)?;
-        let reached = sema::types::parse_type_spelling(&reached);
         let bare = reached.class_name().map(str::to_string)?;
         // **The class as the index files it.** A member is recorded under the class's qualified name, and a type
         // deduced from a `std::` function is spelled without the namespace: `make_shared` answers
@@ -1606,24 +1611,29 @@ impl<F: FileProvider + Clone> Session<F> {
         view: &FileView,
         written: &str,
         arrow: bool,
-    ) -> Option<String> {
+    ) -> Option<ComputedType> {
         let written = sema::types::parse_type_spelling(written);
         // **The pointee, by `element_type` with the type's own arguments substituted** — `shared_ptr<Node>` reaches
         // `Node`, where the completion's resolver answered `std::shared_ptr` because `element_type` is written `_Tp`. See
         // [`crate::index::project::the_pointee_of_a_handle`]; the resolver below stays for a raw pointer and for an
         // `operator->` whose return type is a class.
-        if arrow && let sema::types::Type::Named { name, arguments } = &written {
+        let parts: Option<(&str, &[ComputedType])> = match &written {
+            ComputedType::Named(name) => Some((name.as_str(), &[])),
+            ComputedType::Generic(generic) => Some((generic.name.as_str(), &generic.arguments)),
+            _ => None,
+        };
+        if arrow && let Some((name, arguments)) = parts {
             // **The class as the index files it.** A member is recorded under the class's qualified name, and a type
             // deduced from a `std::` function is spelled without the namespace: `make_shared` answers
             // `shared_ptr<Node>` while the class is `std::shared_ptr`, whose `element_type` is the member being read.
             let class = match name.contains("::") {
-                true => name.clone(),
+                true => name.to_string(),
                 false => {
                     index::project::qualified_from_the_index(self.store.index(), &view.path, name)
-                        .unwrap_or_else(|| name.clone())
+                        .unwrap_or_else(|| name.to_string())
                 }
             };
-            if let Some((pointee, _)) = index::project::the_pointee_of_a_handle(
+            if let Some((pointee, pointee_arguments)) = index::project::the_pointee_of_a_handle(
                 self.store.index(),
                 &view.scopes,
                 &view.root,
@@ -1631,7 +1641,7 @@ impl<F: FileProvider + Clone> Session<F> {
                 &class,
                 arguments,
             ) {
-                return Some(pointee);
+                return Some(ComputedType::named(pointee, pointee_arguments));
             }
         }
         completion::the_type_after_the_operator(
@@ -1642,7 +1652,7 @@ impl<F: FileProvider + Clone> Session<F> {
             &written,
             arrow,
         )
-        .map(|(reached, _)| reached.to_string())
+        .map(|(reached, _)| reached)
     }
 
     /// **Read one queued module unit as a program, now** — the compiler's reading of a module, for a caller that is

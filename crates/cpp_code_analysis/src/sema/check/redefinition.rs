@@ -151,7 +151,7 @@ impl Check for Redefinition {
         // Measured on a C project of twenty-five files with one defect each: `int same(void); double same(void);`
         // was silent, and is an error in every compiler.
         if context.is_c() {
-            let mut returns: HashMap<&str, (&str, SourceRange)> = HashMap::new();
+            let mut returns: HashMap<&str, (smol_str::SmolStr, SourceRange)> = HashMap::new();
             let mut conflicts: Vec<(SourceRange, String, String, String)> = Vec::new();
             for fact in context
                 .declarations(DeclarationSource::Cooked)
@@ -162,21 +162,22 @@ impl Check for Redefinition {
                 if fact.local || fact.scope.is_some() || fact.kind != DeclKind::Function {
                     continue;
                 }
-                let Some(written) = fact.returns.as_deref().map(str::trim) else {
+                let Some(spelled) = context.index().returns_spelling_of(fact) else {
                     continue;
                 };
+                let written = spelled.trim();
                 match returns.get(fact.name.as_str()) {
-                    Some((first, _)) if *first != written => {
+                    Some((first, _)) if first.as_str() != written => {
                         conflicts.push((
                             fact.name_range,
                             fact.name.to_string(),
-                            (*first).to_string(),
+                            first.to_string(),
                             written.to_string(),
                         ));
                     }
                     Some(_) => {}
                     None => {
-                        returns.insert(fact.name.as_str(), (written, fact.name_range));
+                        returns.insert(fact.name.as_str(), (spelled, fact.name_range));
                     }
                 }
             }
@@ -239,6 +240,11 @@ fn the_declaration_is_really_a_call(context: &CheckContext<'_>, range: SourceRan
     let name = first.text().to_string();
     matches!(
         context.model.index().definition(name.as_str(), context.path),
-        Known::Yes(found) if found.fact.kind == DeclKind::Function
+        Known::Yes(found)
+            if context
+                .model
+                .index()
+                .definition_fact(&found)
+                .is_some_and(|fact| fact.kind == DeclKind::Function)
     )
 }

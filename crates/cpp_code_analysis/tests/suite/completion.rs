@@ -110,7 +110,7 @@ fn offered_at(offset: usize) -> Option<Vec<String>> {
             found
                 .names
                 .iter()
-                .map(|offered| offered.fact.name.to_string())
+                .map(|offered| session.index().offered_name(offered).to_string())
                 .collect(),
         ),
         _ => None,
@@ -165,7 +165,7 @@ fn a_local_is_offered_while_it_is_being_typed() {
     let local = found
         .names
         .iter()
-        .find(|offered| offered.fact.name == "local_variable")
+        .find(|offered| session.index().offered_name(offered) == "local_variable")
         .expect("the local is offered");
     assert_eq!(local.depth, 0, "from the scope the cursor is in");
 }
@@ -224,7 +224,7 @@ fn a_member_position_is_not_a_name_position() {
             .members
             .members
             .iter()
-            .any(|member| member.fact.name == "size"),
+            .any(|member| session.index().member_name(member) == "size"),
         "with the members of the object's type"
     );
 }
@@ -298,7 +298,7 @@ void Widget::grow(int by) {
                 .members
                 .members
                 .iter()
-                .map(|member| member.fact.name.to_string())
+                .map(|member| session.index().member_name(member).to_string())
                 .collect(),
             other => panic!("the member query must answer here: {other:?}"),
         };
@@ -359,11 +359,11 @@ fn a_header_s_macro_ranks_after_a_keyword_and_names_its_own_file() {
     let macro_name = offered
         .names
         .iter()
-        .find(|name| name.fact.name == "FROM_THE_HEADER")
+        .find(|name| session.index().offered_name(name) == "FROM_THE_HEADER")
         .expect("the header's macro is offered");
     assert_eq!(
-        macro_name.file,
-        std::path::PathBuf::from("/p/h.h"),
+        session.index().offered_path(macro_name),
+        Some(std::path::Path::new("/p/h.h")),
         "a macro's identity is the file that wrote it, or the item resolves against a stranger"
     );
 }
@@ -521,7 +521,7 @@ int f() {
         Known::Yes(found) => found
             .names
             .iter()
-            .map(|offered| offered.fact.name.to_string())
+            .map(|offered| session.index().offered_name(offered).to_string())
             .collect::<Vec<_>>(),
         other => panic!("a blank cursor in a body is answerable: {other:?}"),
     };
@@ -549,7 +549,7 @@ int f() {
         .members
         .members
         .iter()
-        .map(|member| member.fact.name.as_str())
+        .map(|member| session.index().member_name(member))
         .collect();
     assert!(names.contains(&"size"), "the ordinary member: {names:?}");
     assert!(
@@ -655,8 +655,8 @@ fn the_nearest_declaration_comes_first() {
             Known::Yes(found) => found
                 .names
                 .iter()
-                .filter(|name| name.fact.name.starts_with("from_"))
-                .map(|name| format!("{}: {:?}", name.fact.name, name.from))
+                .filter(|name| session.index().offered_name(name).starts_with("from_"))
+                .map(|name| format!("{}: {:?}", session.index().offered_name(name), name.from))
                 .collect(),
             other => panic!("{other:?}"),
         };
@@ -706,7 +706,7 @@ fn a_blank_line_in_a_body_offers_the_keywords_and_the_snippets() {
             "members_of(Source) → {:?}",
             list.members
                 .iter()
-                .map(|m| m.fact.name.to_string())
+                .map(|m| session.index().member_name(m).to_string())
                 .collect::<Vec<_>>()
         ),
         other => println!("members_of(Source) → {other:?}"),
@@ -1605,7 +1605,7 @@ fn a_constructors_parameters_are_in_scope() {
             Known::Yes(found) => found
                 .names
                 .iter()
-                .map(|offered| offered.fact.name.to_string())
+                .map(|offered| session.index().offered_name(offered).to_string())
                 .collect::<Vec<_>>(),
             other => panic!("{what} should be answerable, got {other:?}"),
         };
@@ -1720,7 +1720,7 @@ fn a_macro_is_not_shown_with_a_signature() {
             "members_of(Source) → {:?}",
             list.members
                 .iter()
-                .map(|m| m.fact.name.to_string())
+                .map(|m| session.index().member_name(m).to_string())
                 .collect::<Vec<_>>()
         ),
         other => println!("members_of(Source) → {other:?}"),
@@ -1731,13 +1731,17 @@ fn a_macro_is_not_shown_with_a_signature() {
         .iter()
         .find(|item| item.label == "FULL_NAME_FORMAT")
         .expect("the macro is offered");
+    let returns = item
+        .fact
+        .as_ref()
+        .and_then(|fact| session.index().returns_spelling_of(fact));
     println!(
         "item: kind={:?} detail={:?} fact={:?}",
         item.kind,
         item.detail,
         item.fact
             .as_ref()
-            .map(|fact| (&fact.kind, &fact.returns, fact.parameter_list()))
+            .map(|fact| (&fact.kind, &returns, fact.parameter_list()))
     );
     assert_eq!(
         item.detail,
@@ -1745,7 +1749,7 @@ fn a_macro_is_not_shown_with_a_signature() {
         "a macro has no returns and no parameters: {:?}",
         item.fact
             .as_ref()
-            .map(|fact| (&fact.kind, &fact.returns, fact.parameter_list()))
+            .map(|fact| (&fact.kind, &returns, fact.parameter_list()))
     );
 
     // **And its identity is the macro's own position.** The item a client resolves is a `(file, offset)` pair taken
@@ -1815,7 +1819,7 @@ fn the_typed_prefix_is_the_word_being_replaced() {
                 "members_of(Source) → {:?}",
                 list.members
                     .iter()
-                    .map(|m| m.fact.name.to_string())
+                    .map(|m| session.index().member_name(m).to_string())
                     .collect::<Vec<_>>()
             ),
             other => println!("members_of(Source) → {other:?}"),
@@ -1873,7 +1877,7 @@ fn a_statement_position_prefix_is_read_too() {
                 "members_of(Source) → {:?}",
                 list.members
                     .iter()
-                    .map(|m| m.fact.name.to_string())
+                    .map(|m| session.index().member_name(m).to_string())
                     .collect::<Vec<_>>()
             ),
             other => println!("members_of(Source) → {other:?}"),
@@ -1934,7 +1938,7 @@ int main()
             "members_of(Source) → {:?}",
             list.members
                 .iter()
-                .map(|m| m.fact.name.to_string())
+                .map(|m| session.index().member_name(m).to_string())
                 .collect::<Vec<_>>()
         ),
         other => println!("members_of(Source) → {other:?}"),
@@ -2010,7 +2014,7 @@ struct Widget { int size; };
             "members_of(Source) → {:?}",
             list.members
                 .iter()
-                .map(|m| m.fact.name.to_string())
+                .map(|m| session.index().member_name(m).to_string())
                 .collect::<Vec<_>>()
         ),
         other => println!("members_of(Source) → {other:?}"),
@@ -2044,7 +2048,7 @@ struct Widget { int size; };
             "members_of(Source) → {:?}",
             list.members
                 .iter()
-                .map(|m| m.fact.name.to_string())
+                .map(|m| session.index().member_name(m).to_string())
                 .collect::<Vec<_>>()
         ),
         other => println!("members_of(Source) → {other:?}"),
@@ -2094,7 +2098,7 @@ fn a_macro_body_offers_its_own_parameters() {
             "members_of(Source) → {:?}",
             list.members
                 .iter()
-                .map(|m| m.fact.name.to_string())
+                .map(|m| session.index().member_name(m).to_string())
                 .collect::<Vec<_>>()
         ),
         other => println!("members_of(Source) → {other:?}"),
@@ -2171,7 +2175,7 @@ int neither;
             "members_of(Source) → {:?}",
             list.members
                 .iter()
-                .map(|m| m.fact.name.to_string())
+                .map(|m| session.index().member_name(m).to_string())
                 .collect::<Vec<_>>()
         ),
         other => println!("members_of(Source) → {other:?}"),
@@ -2193,7 +2197,7 @@ int neither;
             "members_of(Source) → {:?}",
             list.members
                 .iter()
-                .map(|m| m.fact.name.to_string())
+                .map(|m| session.index().member_name(m).to_string())
                 .collect::<Vec<_>>()
         ),
         other => println!("members_of(Source) → {other:?}"),
@@ -2260,7 +2264,7 @@ int f() {
             "members_of(Source) → {:?}",
             list.members
                 .iter()
-                .map(|m| m.fact.name.to_string())
+                .map(|m| session.index().member_name(m).to_string())
                 .collect::<Vec<_>>()
         ),
         other => println!("members_of(Source) → {other:?}"),
@@ -2343,7 +2347,7 @@ fn a_member_is_completed_in_a_separated_definition() {
             "members_of(Source) → {:?}",
             list.members
                 .iter()
-                .map(|m| m.fact.name.to_string())
+                .map(|m| session.index().member_name(m).to_string())
                 .collect::<Vec<_>>()
         ),
         other => println!("members_of(Source) → {other:?}"),
@@ -2891,7 +2895,7 @@ int f() {
     // And the member list of the bare spelling is the class's, not an empty one.
     let listed = session.members_of(&view, "shared_ptr<Resource>");
     assert!(
-        matches!(&listed, Known::Yes(list) if list.members.iter().any(|member| member.fact.name == "element_type")),
+        matches!(&listed, Known::Yes(list) if list.members.iter().any(|member| session.index().member_name(member) == "element_type")),
         "the bare spelling names the class: {listed:?}"
     );
 }

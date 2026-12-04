@@ -7,9 +7,54 @@ use crate::Binding;
 use crate::BindingKind;
 use crate::DeclKind;
 use crate::DeclModifiers;
+use crate::FileId;
+use crate::index;
+use crate::index::types::ComputedType;
 use smol_str::SmolStr;
+use std::sync::Arc;
 
 use super::*;
+
+/// **The identity of one immutable declaration inside its file's fact arena.** The index re-reads a file by
+/// replacing its whole summary, so this id is meaningful only for the summary it was minted from.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct DeclFactId(u32);
+
+impl DeclFactId {
+    pub fn from_index(index: usize) -> DeclFactId {
+        DeclFactId(index as u32)
+    }
+
+    pub fn index(self) -> usize {
+        self.0 as usize
+    }
+}
+
+/// **A declaration reference that survives a moved member list**: the file's runtime id and the local fact id.
+/// It never owns the `DeclFact` and it never stores a path.
+///
+/// # The reading is part of the arena's identity
+///
+/// A file has **more than one fact arena**: its summary (`reading == 0`) and one arena per cooked reading — the file
+/// cooked on its own (`1`) and cooked inside a program (`2 + its position`), see `Readings`. The readings are what make
+/// `DECLARE_HANDLE(HWND)` a declaration and what let two translation units read one header differently, so a reference
+/// that could not name one would resolve to a different fact than the query found. `reading` names the arena; `fact`
+/// is local to it, exactly as [`DeclFactId`] documents.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct FactRef {
+    pub file: FileId,
+    /// `0` is the file's summary; `1..` is a cooked reading (see `Readings`); [`FactRef::SYNTHETIC_READING`] is a
+    /// fact a query synthesized and the index interned for it (see [`ProjectIndex::intern_synthetic_fact`]).
+    pub reading: u32,
+    pub fact: DeclFactId,
+}
+
+impl FactRef {
+    /// The reading value that names the index's arena of **query-synthesized facts** — one that no file's reading
+    /// holds, such as the members Unreal's build tool generates. Real readings are `0` and small positions, so the
+    /// largest value cannot collide with one.
+    pub const SYNTHETIC_READING: u32 = u32::MAX;
+}
 
 /// Every fact about one macro name that a file can reach — the answer to "what is this name here", before the
 /// question of *where* is asked.
@@ -240,6 +285,8 @@ impl MacroCandidate {
 pub struct VisibleDeclaration<'a> {
     pub file: PathBuf,
     pub fact: &'a DeclFact,
+    /// The reference to the exact arena entry this fact was borrowed from — the summary's or one cooked reading's.
+    pub(crate) reference: FactRef,
     pub visibility: IncludeVisibility,
 }
 
@@ -249,6 +296,8 @@ pub struct VisibleDeclaration<'a> {
 pub(crate) struct ProjectDeclaration {
     pub(crate) file: PathBuf,
     pub(crate) fact: DeclFact,
+    /// The arena entry the owned `fact` was copied from — what a [`ProjectDefinition`] answers with.
+    pub(crate) reference: FactRef,
     pub(crate) start_offset: usize,
 }
 
@@ -257,6 +306,7 @@ impl ProjectDeclaration {
         ProjectDeclaration {
             file: found.file.clone(),
             fact: found.fact.clone(),
+            reference: found.reference,
             start_offset: found.fact.name_range.start_offset,
         }
     }
@@ -328,7 +378,7 @@ impl IndexedKind {
             // answered `struct Pair`. Measured on `test_cpp/src/templates.cpp:166`.
             template: found.kind == DeclKind::Variable && !found.parameters().is_empty(),
             constructor: found.kind == DeclKind::Function
-                && found.returns.is_none()
+                && !found.has_returns()
                 && found
                     .scope
                     .as_deref()
@@ -338,12 +388,14 @@ impl IndexedKind {
 }
 
 /// The answer to a cross-file definition question.
+///
+/// A **reference**, not a copy of the declaration: an answer is a location in a file the index holds, and the
+/// declaration itself belongs to that file's fact arena. [`ProjectIndex::definition_fact`] resolves it and
+/// [`ProjectIndex::definition_path`] spells the file; a consumer that needs a field of the fact reads it there.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectDefinition {
-    pub file: PathBuf,
-    /// The declaration, cloned out of the index so that an answer does not borrow the project for as long as a
-    /// consumer wants to hold it — a language server hands the location to a client and moves on.
-    pub fact: DeclFact,
+    pub file: FileId,
+    pub fact: FactRef,
 }
 
 /// **Every declaration a name refers to** — the plural answer to "where is this declared".
@@ -431,11 +483,21 @@ impl MemberList {
     }
 }
 
-/// One member of a type: where it is declared, and which class in the chain declares it.
+/// One member of a type: **which declaration it names**, which class in the chain declares it, and this
+/// instantiation's substitution.
+///
+/// A reference row, not a copy of the declaration: the fact belongs to the file's fact arena, and
+/// [`ProjectIndex::member_fact`] resolves it. Nothing here is a path or an owned [`DeclFact`], so a member list can be
+/// moved, cloned and merged without copying the declarations it names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectMember {
-    pub file: PathBuf,
-    pub fact: DeclFact,
+    /// The immutable declaration this row names. Resolve it through [`ProjectIndex::member_fact`].
+    pub fact: FactRef,
+    /// The per-member instantiation context, when this row is a substituted view.
+    ///
+    /// The substitution is **never written into the fact**: reading a member's type or display spelling applies it at
+    /// the edge, through [`ProjectIndex::member_type_spelling`] and the other `member_*` accessors.
+    pub substitution: Option<Arc<MemberSubstitution>>,
     /// The **resolved** qualified name of the class that declares it — the type asked about, or one of its bases.
     ///
     /// The qualified name rather than the spelling the derived class wrote, because that is what makes the member
@@ -452,6 +514,95 @@ pub struct ProjectMember {
     ///
     /// The list keeps both declarations, because dropping either would be choosing. See [`members_of`].
     pub ambiguous: bool,
+}
+
+/// **One member's instantiation context**: what the class template's parameters stand for, and the written context
+/// the display layer needs to reproduce the substitution without rewriting the stored fact.
+///
+/// The structured half is `bindings`, which the computation layer applies to a [`ComputedType`] with
+/// [`ComputedType::substituted`]. `stages` is the same pairing as each instantiation wrote it — the parameter names,
+/// their defaults, the arguments the use wrote, and the class's own aliases — because a member fact's *display* still
+/// goes through the written form: the parameter list and the fact's spelling are substituted as text at that edge, and
+/// the stages are what that rewrite runs with. Keeping it here is what lets the fact stay immutable: a substituted
+/// view is a row with this context attached, not a rewritten declaration.
+///
+/// A substitution may be **composed** of several stages: a member inherited from a base was first substituted with the
+/// base clause's arguments, and the derived use's arguments are applied after that. The stages are kept in that order,
+/// oldest first, which is exactly the order the two textual rewrites used to run in.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MemberSubstitution {
+    /// The class template's parameter names paired with the structured arguments, in declaration order, newest
+    /// instantiation first on a duplicate name.
+    pub bindings: Vec<(SmolStr, ComputedType)>,
+    /// **The class's own aliases, as types** — `value_type` → `_Tp` → (after `bindings`) `int`.
+    ///
+    /// A member is declared `void push_back(const value_type&)` with `using value_type = _Tp;` in the class, so the
+    /// structured substitution above alone leaves the *name* `value_type` standing. This is the structured twin of
+    /// [`MemberSubstitutionStage::alias_names`]/[`MemberSubstitutionStage::alias_targets`], which the display layer
+    /// has always applied as text: the target is parsed once where the alias list is collected, and
+    /// [`ComputedType::replacing`] applies it without touching a spelling.
+    pub alias_bindings: Vec<(SmolStr, ComputedType)>,
+    /// One written substitution per instantiation applied to the row, oldest first.
+    pub stages: Vec<MemberSubstitutionStage>,
+}
+
+/// **One written instantiation** — the text half of a [`MemberSubstitution`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MemberSubstitutionStage {
+    /// The declaration's parameter names, position for position — including parameters the use did not write, whose
+    /// defaults (`parameter_defaults`) stand in for them.
+    pub parameter_names: Vec<SmolStr>,
+    /// The written defaults of `parameter_names`, position for position; empty entries for parameters with none.
+    pub parameter_defaults: Vec<SmolStr>,
+    /// The arguments as the use wrote them, position for position with `parameter_names`.
+    pub written_arguments: Vec<SmolStr>,
+    /// The class's own aliases, expanded before the parameters are — `value_type` -> `_Tp`.
+    pub alias_names: Vec<SmolStr>,
+    /// The targets of [`MemberSubstitutionStage::alias_names`], position for position.
+    pub alias_targets: Vec<SmolStr>,
+}
+
+impl MemberSubstitutionStage {
+    /// **A lower-bound heap estimate**, in the style the memory report uses: the vectors' element arrays and the
+    /// payloads that fell out of line.
+    fn heap_bytes(&self) -> usize {
+        let lists = [
+            &self.parameter_names,
+            &self.parameter_defaults,
+            &self.written_arguments,
+            &self.alias_names,
+            &self.alias_targets,
+        ];
+        lists
+            .iter()
+            .map(|list| {
+                list.len() * size_of::<SmolStr>()
+                    + list
+                        .iter()
+                        .map(|text| text.len().saturating_sub(22))
+                        .sum::<usize>()
+            })
+            .sum()
+    }
+}
+
+impl MemberSubstitution {
+    /// **What this context costs outside the [`ProjectMember`] row** — the boxed vectors it owns, a lower bound.
+    pub fn heap_bytes(&self) -> usize {
+        size_of::<MemberSubstitution>()
+            + self.bindings.len() * size_of::<(SmolStr, ComputedType)>()
+            + self
+                .bindings
+                .iter()
+                .map(|(name, _)| name.len().saturating_sub(22))
+                .sum::<usize>()
+            + self.stages.len() * size_of::<MemberSubstitutionStage>()
+            + self
+                .stages
+                .iter()
+                .map(MemberSubstitutionStage::heap_bytes)
+                .sum::<usize>()
+    }
 }
 
 /// A base whose members are not in the list, and why.
@@ -471,12 +622,15 @@ impl ProjectDefinition {
     ///
     /// [`crate::sema::resolve::definition_at`] answers with a [`Binding`], which carries a `Name` rather than a plain
     /// string and no qualified scope — so the two answers are made to look alike here, in one place, rather than
-    /// at every call site.
+    /// at every call site. The binding's shape is then **matched back to the arena entry** the file's reading already
+    /// holds: this type answers with a [`FactRef`], and a fact that exists only inside a binding has no arena entry to
+    /// point at. `None` is that case — a buffer the index has not read yet — and the caller answers `Unknown`.
     ///
     /// `scope` is what the *caller* knows and this does not: the qualified name a member access or a qualifier
     /// went through (`Widget` for `widget.size`, `ns` for `ns::Widget`), or `None` for a name written bare. It is
     /// passed rather than derived because deriving it here would mean re-reading the cursor, and left empty it
-    /// would make `widget.size` and a free `size` indistinguishable to a consumer showing the answer.
+    /// would make `widget.size` and a free `size` indistinguishable to a consumer showing the answer. It is part of
+    /// the **match key**, not of the answer: the resolved fact carries the scope the summary recorded.
     ///
     /// `local` is passed for the same reason, one step further out: whether the name can be reached from another
     /// file is a fact about the **scope chain** the binding was made in, and a `Binding` carries a [`crate::ScopeId`]
@@ -484,48 +638,71 @@ impl ProjectDefinition {
     ///
     /// [`Binding`]: crate::Binding
     /// [`ScopeTree::declares_a_local`]: crate::ScopeTree::declares_a_local
-    pub fn from_binding(path: &Path, binding: Binding, scope: Option<String>, local: bool) -> Self {
-        ProjectDefinition {
-            file: path.to_path_buf(),
-            fact: DeclFact {
-                enumerator: binding.kind == BindingKind::Enumerator,
-                // The same bits the index fills — see `DeclModifiers`.
-                modifiers: DeclModifiers::default(),
-                // The effects belong to the summary the index writes, and this answer is a *place to jump to*: a
-                // caller that wants `frees` asks the fact, which is the same rule `in_namespace` below follows.
-                frees: 0,
-                detail: None,
-                name: binding.name.identifier_text().unwrap_or_default().into(),
-                scope: scope.map(SmolStr::from),
-                local,
-                // `None` for the same reason `type_of` below is: this answer is a **place to jump to**, built
-                // from a binding, and the namespaces around a body are a fact about the file's text that lives in
-                // its summary. See [`DeclFact::in_namespace`].
-                kind: DeclKind::from_binding_kind(binding.kind),
-                // Unknown here, and harmlessly so: this answer is a **place to jump to**, never a candidate a member
-                // query picks between definitions. See [`DeclFact::definition`].
-                definition: false,
-                // No type, no return type and no bases, because this answer is a *place to jump to* and the binding
-                // it comes from carries none of them: they are facts about the file's text, and the file they
-                // belong to has the summary that holds them. A consumer asking what a name *is* asks the index,
-                // not this answer.
-                type_of: None,
-                returns: None,
-                split_by_a_directive: false,
-                // Same reason as `constraints` above: a clause is the declaration's text, and this is a place to jump to.
-                // Nor a pattern: this fact is a place to jump to, and the class it names is already the one the
-                // caller asked about. See [`DeclFact::pattern`].
-                access: None,
-                exported: false,
-                range: binding.range,
-                name_range: binding.name_range,
-                // And no answer about diagnostics either, for the same reason `guard` has none: the binding came
-                // from the buffer's own scopes, which are built from a node rather than from a tree with a
-                // diagnostic list. See [`fact_from_binding`].
-                clean: true,
-                guard: FactGuard::Unconditional,
-            },
+    pub fn from_binding(
+        index: &ProjectIndex,
+        path: &Path,
+        binding: Binding,
+        scope: Option<String>,
+        local: bool,
+        // The **file** offset for an offset in the tree the binding came from — the identity for a tree of the
+        // file's own text, and the view's reading→file map for a rendering. The arena's ranges are file
+        // coordinates, so a binding built from a rendering is placed before it is matched.
+        to_file: &dyn Fn(usize) -> Option<usize>,
+    ) -> Option<Self> {
+        let mut shaped = fact_from_a_binding(binding, scope, local);
+        if let Some(start) = to_file(shaped.name_range.start_offset) {
+            shaped.name_range = SourceRange::new(start, shaped.name_range.length);
         }
+        if let Some(start) = to_file(shaped.range.start_offset) {
+            shaped.range = SourceRange::new(start, shaped.range.length);
+        }
+        let reference = index.fact_ref_matching(path, &shaped)?;
+        Some(ProjectDefinition {
+            file: reference.file,
+            fact: reference,
+        })
+    }
+}
+
+/// The shape a binding answers with, for matching against the fact an arena holds.
+fn fact_from_a_binding(binding: Binding, scope: Option<String>, local: bool) -> DeclFact {
+    DeclFact {
+        enumerator: binding.kind == BindingKind::Enumerator,
+        // The same bits the index fills — see `DeclModifiers`.
+        modifiers: DeclModifiers::default(),
+        // The effects belong to the summary the index writes, and a binding carries none of them: they are facts
+        // about the file's text, and the file it belongs to has the summary that holds them.
+        frees: 0,
+        detail: None,
+        name: binding.name.identifier_text().unwrap_or_default().into(),
+        scope: scope.map(SmolStr::from),
+        local,
+        // A gap for the same reason `type_of` below is: a binding is a place in a scope chain, and the namespaces
+        // around a body are a fact about the file's text that lives in its summary. See [`DeclFact::in_namespace`].
+        kind: DeclKind::from_binding_kind(binding.kind),
+        // Unknown here, and harmlessly so: the match key below does not read it. See [`DeclFact::definition`].
+        definition: false,
+        // No type, no return type and no bases, because the binding it comes from carries none of them: they are
+        // facts about the file's text, and the file they belong to has the summary that holds them. This shaped fact
+        // is never answered with — [`ProjectDefinition`] answers with the reference to the arena entry.
+        type_of: DeclaredType::None,
+        returns: DeclaredType::None,
+        parameters: index::params::ParamsId::NONE,
+        // **No list to be variadic**, for the same reason: a binding is a place in a scope chain, and whether the
+        // declaration's list wrote `...` is in the summary that read the declaration. The match key below does not
+        // read it, and a shaped fact is never answered with — [`ProjectDefinition`] answers with the arena entry.
+        variadic_parameters: false,
+        split_by_a_directive: false,
+        // Same reason as `constraints` above: a clause is the declaration's text, and this shape is a match key.
+        // Nor a pattern: the class it names is already the one the caller asked about. See [`DeclFact::pattern`].
+        access: None,
+        exported: false,
+        range: binding.range,
+        name_range: binding.name_range,
+        // And no answer about diagnostics either, for the same reason `guard` has none: the binding came from the
+        // buffer's own scopes, which are built from a node rather than from a tree with a diagnostic list.
+        clean: true,
+        guard: FactGuard::Unconditional,
     }
 }
 
@@ -744,6 +921,10 @@ pub(crate) fn rank_of(qualified: &str, name: &str, wanted: &str) -> Option<usize
 /// declaration. A fact that did not record it says `None` on both sides, which is the honest answer: "nothing here
 /// tells them apart" is what `None == None` means, and it is why [`the_same_declaration_in_one_file`] still demands
 /// the **presence** of evidence rather than its equality.
+///
+/// `variadic_parameters` is the list's own `...` — see [`DeclFact::variadic_parameters`]. It is compared as well as
+/// `parameter_list` because the two answer different questions: `void f(int, ...)` and `void f(int)` both record a
+/// list, and only the bit says which one a call may pass extra arguments to.
 pub(crate) fn the_same_declaration(one: &DeclFact, other: &DeclFact) -> bool {
     one.name == other.name
         && one.scope == other.scope
@@ -754,6 +935,7 @@ pub(crate) fn the_same_declaration(one: &DeclFact, other: &DeclFact) -> bool {
         && one.bases() == other.bases()
         && one.parameters() == other.parameters()
         && one.parameter_list() == other.parameter_list()
+        && one.variadic_parameters == other.variadic_parameters
 }
 
 /// Are these two candidates **one declaration recorded twice**, as far as this index can tell?
@@ -787,7 +969,7 @@ pub(crate) fn the_same_declaration_in_one_file(
     match one.fact.kind {
         // A variable, and an alias (which this model records as a `Type` with a spelling): the type tells two of
         // them apart, and an absent one is silence rather than agreement.
-        DeclKind::Variable | DeclKind::Type => one.fact.type_of.is_some(),
+        DeclKind::Variable | DeclKind::Type => one.fact.has_type_of(),
         // A function: the parameter list, which is the field that separates overloads and the one this model reads
         // out of the declarator. `parameters` — the *template* parameter names — is not evidence about a function:
         // an ordinary function has none, so requiring it here would refuse to merge anything.

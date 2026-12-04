@@ -63,6 +63,26 @@ impl CppSyntaxId {
         self.range
     }
 
+    /// The serialisable parts, for a codec that does not want a second syntax model.
+    pub fn to_raw_parts(&self) -> (u16, u32, u32) {
+        (
+            self.kind.get_raw(),
+            u32::from(self.range.start()),
+            u32::from(self.range.end()),
+        )
+    }
+
+    /// Reconstruct an ID from [`CppSyntaxId::to_raw_parts`]; a corrupted kind is rejected.
+    pub fn from_raw_parts(kind: u16, start: u32, end: u32) -> Option<CppSyntaxId> {
+        let kind = CppKind::try_from_raw(kind)?;
+        let start = TextSize::from(start);
+        let end = TextSize::from(end);
+        (start <= end).then(|| CppSyntaxId {
+            kind,
+            range: TextRange::new(start, end),
+        })
+    }
+
     /// Resolve back to a red node. Returns `None` if this id pointed at a token, if the tree is
     /// empty, or if the tree has changed shape since the id was created.
     pub fn to_node(&self, tree: &CppSyntaxTree) -> Option<CppSyntaxNode> {

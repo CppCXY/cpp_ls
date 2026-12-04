@@ -3,7 +3,7 @@
 //! **The hover card's code block is generated, never sliced.** A declaration's own text is the wrong thing to show: it
 //! carries the vendor's macro noise (`& _CLR_OR_THIS_CALL read(…)`), the line breaks the file happened to use, and the
 //! spelling of one particular declaration rather than the shape of the thing. So every character here comes from the
-//! analysis's model — [`Type`]s printed by their own writer, parameters parsed out of the recorded list, the template
+//! analysis's model — [`ComputedType`]s printed by their own writer, parameters parsed out of the recorded list, the template
 //! head built from the declaration's parameters — and this module is the **only** place the hover's code block is
 //! composed.
 //!
@@ -96,10 +96,14 @@ pub struct TemplateParameter {
 ///
 /// `value` is a constant the analysis folded — an enumerator's number, a `constexpr` initializer — and is shown only
 /// where it is part of what the name *is*.
-pub fn an_item(
+/// **The renderer with its type spellings supplied by the caller.** A fact carries its own type values; the caller owns the
+/// table that turns them into text. This is the boundary the string fields are being removed behind.
+pub fn an_item_with(
     fact: &DeclFact,
     syntax: Option<&CppDeclaration>,
     value: Option<i64>,
+    type_of: &dyn Fn(&DeclFact) -> Option<String>,
+    returns: &dyn Fn(&DeclFact) -> Option<String>,
 ) -> Vec<String> {
     let mut lines = Vec::new();
     // **A reflection annotation is part of the declaration**, not decoration around it: `UCLASS(Blueprintable)` is what
@@ -130,7 +134,7 @@ pub fn an_item(
             lines.push(clause.to_string());
         }
     }
-    lines.push(a_line(fact, syntax, value));
+    lines.push(a_line_with(fact, syntax, value, type_of, returns));
     lines
 }
 
@@ -210,11 +214,19 @@ fn without_comments(text: &str) -> String {
 }
 
 /// **The declaration's own line**, without a template head — what an overload list prints per declaration.
-pub fn a_line(fact: &DeclFact, syntax: Option<&CppDeclaration>, value: Option<i64>) -> String {
+pub fn a_line_with(
+    fact: &DeclFact,
+    syntax: Option<&CppDeclaration>,
+    value: Option<i64>,
+    type_of: &dyn Fn(&DeclFact) -> Option<String>,
+    returns: &dyn Fn(&DeclFact) -> Option<String>,
+) -> String {
+    let type_of = type_of(fact);
+    let returns = returns(fact);
     match fact.kind {
-        DeclKind::Function => a_function(fact),
-        DeclKind::Type if fact.type_of.is_some() => {
-            let target = fact.type_of.as_deref().unwrap_or("").trim();
+        DeclKind::Function => a_function(fact, returns.as_deref()),
+        DeclKind::Type if type_of.is_some() => {
+            let target = type_of.as_deref().unwrap_or("").trim();
             // **A typedef of a class has itself as its recorded type.** `typedef struct { … } T;` binds one name for
             // both the anonymous class and the alias, and the type reader answers the name it was asked about — so
             // the generic alias line printed `using T = T;`, which says nothing. The source's own `typedef` line is
@@ -235,18 +247,20 @@ pub fn a_line(fact: &DeclFact, syntax: Option<&CppDeclaration>, value: Option<i6
                 "using {} = {};",
                 fact.name,
                 a_type_with_its_written_qualifiers(
-                    fact.type_of.as_deref().unwrap_or(""),
+                    type_of.as_deref().unwrap_or(""),
                     the_written_qualifiers(syntax),
                 )
             )
         }
         DeclKind::Type => a_class(fact, syntax),
-        DeclKind::Variable => a_variable(fact, value, syntax),
-        DeclKind::Namespace => match &fact.type_of {
+        DeclKind::Variable => a_variable(fact, value, syntax, type_of.as_deref()),
+        DeclKind::Namespace => match type_of.as_deref() {
             Some(target) => format!("namespace {} = {target}", fact.name),
             None => format!("namespace {}", fact.name),
         },
-        DeclKind::MacroLike | DeclKind::Other => a_variable(fact, value, syntax),
+        DeclKind::MacroLike | DeclKind::Other => {
+            a_variable(fact, value, syntax, type_of.as_deref())
+        }
     }
 }
 
@@ -286,7 +300,7 @@ fn a_template_head(fact: &DeclFact, syntax: Option<&CppDeclaration>) -> Option<S
         .filter(|(_, name)| !name.is_empty())
         .map(|(at, name)| TemplateParameter {
             keyword: "class".to_string(),
-            name: name.clone(),
+            name: name.to_string(),
             default: fact
                 .parameter_defaults()
                 .get(at)
@@ -364,7 +378,7 @@ fn a_template_parameter(parameter: &CppTemplateParam) -> TemplateParameter {
 }
 
 /// **A function or method**, rebuilt: `static constexpr int f(const T& value) const & noexcept`.
-fn a_function(fact: &DeclFact) -> String {
+fn a_function(fact: &DeclFact, returns: Option<&str>) -> String {
     let mut out = String::new();
     for (bit, word) in [
         (DeclModifiers::STATIC, "static "),
@@ -379,11 +393,7 @@ fn a_function(fact: &DeclFact) -> String {
             out.push_str(word);
         }
     }
-    if let Some(returns) = fact
-        .returns
-        .as_deref()
-        .filter(|returns| !returns.trim().is_empty())
-    {
+    if let Some(returns) = returns.filter(|returns| !returns.trim().is_empty()) {
         out.push_str(&a_type(returns));
         out.push(' ');
     }
@@ -493,7 +503,12 @@ fn a_class_keyword(declaration: &CppDeclaration) -> Option<String> {
 ///
 /// The initializer is not part of the interface, so it is not shown; the **value** is when the analysis folded one,
 /// because for an enumerator (`Red = 3`) or a `constexpr` constant the number *is* what the name means.
-fn a_variable(fact: &DeclFact, value: Option<i64>, syntax: Option<&CppDeclaration>) -> String {
+fn a_variable(
+    fact: &DeclFact,
+    value: Option<i64>,
+    syntax: Option<&CppDeclaration>,
+    type_of: Option<&str>,
+) -> String {
     let mut out = String::new();
     for (bit, word) in [
         (DeclModifiers::STATIC, "static "),
@@ -505,7 +520,7 @@ fn a_variable(fact: &DeclFact, value: Option<i64>, syntax: Option<&CppDeclaratio
             out.push_str(word);
         }
     }
-    if let Some(ty) = fact.type_of.as_deref().filter(|ty| !ty.trim().is_empty()) {
+    if let Some(ty) = type_of.filter(|ty| !ty.trim().is_empty()) {
         // **The qualifiers the fact drops.** `declared_type_of` strips `const` and `volatile` on purpose — it is a
         // spelling to look a class up by, and a qualifier changes nothing about which class that is — so
         // `static const Widget* first` recorded `Widget*`. A card that hides `const` tells the reader the variable may be
@@ -566,7 +581,7 @@ fn the_qualifiers_in(syntax: Option<&CppSyntaxNode>) -> &'static str {
     }
 }
 
-/// **A type, as the model writes it** — parsed from the recorded spelling and printed by [`Type`]'s own writer, which is
+/// **A type, as the model writes it** — parsed from the recorded spelling and printed by [`ComputedType`]'s own writer, which is
 /// what turns `std::vector<std::string> &` into `std::vector<std::string>&` and drops the `typename` disambiguator.
 ///
 /// The spelling is the *input*; the output is generated. A spelling this layer cannot parse is printed back as a name,
@@ -602,8 +617,8 @@ pub fn a_type(written: &str) -> String {
     if written.is_empty() {
         return String::new();
     }
-    // **The qualifiers are part of the spelling and the model does not carry them.** `Type` answers *which class* a
-    // spelling names, so `const std::string&` is the same `Type` as `std::string&` — right for a member lookup, and
+    // **The qualifiers are part of the spelling and the model does not carry them.** `ComputedType` answers *which class* a
+    // spelling names, so `const std::string&` is the same `ComputedType` as `std::string&` — right for a member lookup, and
     // wrong for a popup, where the qualifier is the one word that says whether the object may be written through.
     // Measured on the reported screen: `[](auto const& value)` hovered as `auto& value`, and
     // `bool operator()(std::string const& left, …)` as `std::string& left`.
@@ -1026,13 +1041,14 @@ mod tests {
         assert_eq!(tree.get_errors(), [], "the fixture must parse cleanly");
         let root = tree.get_red_root();
         let scopes = sema::scopes::build_scopes(&root, &NoMacroBodies);
-        let (facts, _) = sema::declarations::build_facts(
+        let built = sema::declarations::build_facts(
             &scopes,
             &preprocess(source, tree.get_tokens()),
             &root,
             &[],
             true,
         );
+        let facts = built.facts;
         let fact = facts
             .iter()
             .find(|fact| fact.name == name)
@@ -1041,7 +1057,13 @@ mod tests {
         // `template`, and a class's fact starts at `class`, so a range match on the fact's start finds neither.
         let declaration = token_at(&root, fact.name_range.start_offset)
             .and_then(|token| token.parent_ancestors().find_map(CppDeclaration::cast));
-        an_item(fact, declaration.as_ref(), None)
+        an_item_with(
+            fact,
+            declaration.as_ref(),
+            None,
+            &|fact: &DeclFact| fact.type_of.computed().map(|computed| computed.to_string()),
+            &|fact: &DeclFact| fact.returns.computed().map(|computed| computed.to_string()),
+        )
     }
 
     /// **A function is rebuilt**, not quoted: canonical types, the parameters' names kept, defaults said, and the
@@ -1094,7 +1116,7 @@ mod tests {
     /// **An alias is a `using` line**, whatever the file wrote it as — the target rendered by the type writer.
     ///
     /// A typedef of a class is the exception: its recorded target is its own name, and the source's `typedef` line is
-    /// rendered instead so the body is not lost — see [`a_line`].
+    /// rendered instead so the body is not lost — see [`a_line_with`].
     #[test]
     fn an_alias_is_a_using_line() {
         assert_eq!(
@@ -1129,7 +1151,7 @@ mod tests {
 
     /// **A `const` written on a type is printed back**, whichever side of the name it is on.
     ///
-    /// `Type` answers *which class* a spelling names, so `const std::string&` and `std::string&` are the same `Type` —
+    /// `ComputedType` answers *which class* a spelling names, so `const std::string&` and `std::string&` are the same `ComputedType` —
     /// correct for a member lookup and wrong for a popup, where the qualifier is the one word that says whether the
     /// object may be written through. Measured: `a_type("std::string const&")` printed `std::string&` and
     /// `a_type("auto const&")` printed `auto&`, which is how `[](auto const& value)` hovered as `auto& value` and

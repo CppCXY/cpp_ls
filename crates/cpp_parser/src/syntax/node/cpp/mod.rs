@@ -553,6 +553,42 @@ impl CppDeclSpecifierSeq {
         wrapped.children().find_map(CppNameExpr::cast)
     }
 
+    /// **The type-constraint written before a deduced placeholder** — the `std::integral` of
+    /// `template <std::integral auto N>` and the `C<T>` of `template <C<T> auto M>`.
+    ///
+    /// A constrained non-type parameter is written as a **type-constraint followed by `auto`**, and the grammar
+    /// records both in the parameter's specifier sequence:
+    ///
+    /// ```text
+    /// DeclSpecifierSeq "std::integral auto"
+    ///   NamedType "std::integral"
+    ///   BuiltinType "auto"
+    /// ```
+    ///
+    /// The sequence's lowered type is the placeholder, so the constraint is not recoverable from the type and
+    /// [`CppDeclSpecifierSeq::get_type_name`] does not say it is one. This returns the `NamedType`/`TemplateType`
+    /// child that directly precedes an `auto` builtin, and `None` for every other sequence — `typename T`, `int N`,
+    /// the placeholder alone (`auto x`), and a `decltype(auto)` parameter. It is deliberately narrow: a name is a
+    /// constraint only when a placeholder follows it.
+    pub fn get_type_constraint(&self) -> Option<CppSyntaxNode> {
+        // The last name before the placeholder is the constraint: a specifier sequence may carry a macro or a
+        // qualifier between the two, and `const std::integral auto` still writes one name in front of the `auto`.
+        let mut before_the_auto = None;
+        for child in self.syntax().children_with_tokens() {
+            let Some(node) = child.into_node() else {
+                continue;
+            };
+            match CppSyntaxKind::from(node.kind()) {
+                CppSyntaxKind::NamedType | CppSyntaxKind::TemplateType => {
+                    before_the_auto = Some(node);
+                }
+                CppSyntaxKind::BuiltinType if writes_auto(&node) => return before_the_auto,
+                _ => {}
+            }
+        }
+        None
+    }
+
     /// The class-like definition this specifier sequence defines, if any.
     pub fn get_class_def(&self) -> Option<CppClassDef> {
         self.child()
@@ -613,6 +649,24 @@ impl CppDeclSpecifierSeq {
     pub fn get_type_text(&self) -> String {
         syntax::node::traits::subtree_text_spaced(self.syntax())
     }
+}
+
+/// **Does this `BuiltinType` write the `auto` placeholder?** — `auto` (and GNU's `__auto_type`, the same keyword
+/// kind), but not `decltype(auto)`, whose first token is the `decltype` keyword.
+///
+/// Asked by [`CppDeclSpecifierSeq::get_type_constraint`], which is the only caller: a name is a *constraint* only
+/// when the placeholder follows it, so the placeholder has to be told apart from every other builtin.
+fn writes_auto(builtin: &CppSyntaxNode) -> bool {
+    builtin
+        .children_with_tokens()
+        .filter_map(|child| child.into_token())
+        .find(|token| {
+            !matches!(
+                CppTokenKind::from(token.kind()),
+                CppTokenKind::Whitespace | CppTokenKind::Newline
+            )
+        })
+        .is_some_and(|token| token.kind() == CppKind::Token(CppTokenKind::AutoKeyword))
 }
 
 /// A built-in type specifier: `int`, `const char`, `decltype(x)`.
@@ -1368,6 +1422,19 @@ impl CppRequiresClause {
     pub fn get_clause_text(&self) -> String {
         syntax::node::traits::subtree_text_spaced(self.syntax())
     }
+
+    /// **The condition the clause states**, as the typed expression the grammar built — `None` when the clause holds
+    /// no expression this layer can name.
+    ///
+    /// The condition is a *logical-or-expression* ([temp.pre]), and the expression grammar reads it into its own nodes
+    /// (`BinaryExpr` for `C<T> && C2<T>`, `NameExpr` for `C<T>`, `UnaryExpr` for `!C<T>`). This accessor is the one a
+    /// reader uses: it hands over that node rather than a string, so no caller has to re-parse the clause's spelling.
+    /// A `requires`-expression (`requires { … }`) is itself an expression node — see [`CppRequiresExpr`] — and is
+    /// returned as such; the layer that decides constraints refuses it because it asks whether statements compile
+    /// rather than stating a condition.
+    pub fn get_condition(&self) -> Option<CppExpr> {
+        self.syntax().children().find_map(CppExpr::cast)
+    }
 }
 
 /// An attribute list: `[[maybe_unused]]`, `[[nodiscard("why")]]`, `[[gnu::always_inline]]`.
@@ -1438,7 +1505,13 @@ impl CppParamList {
         self.children()
     }
 
-    /// Is the list `(...)` — an old-style variadic function?
+    /// **Does the list write the C-style `...`** — `void f(...)` and `void f(int, ...)` alike?
+    ///
+    /// The ellipsis is a **token of the list**, written between the parentheses and after every parameter, so this
+    /// asks the list's own direct children. A **parameter pack** is the other spelling of `...` and is *not* this:
+    /// `T... rest` and `Args&&... args` put the marker inside the `Parameter` node, and [`CppParam`] records it as
+    /// the parameter's own pack bit. The two are different syntax, and a consumer that needs "accepts any number of
+    /// arguments" combines this bit with the parameters' pack flags.
     pub fn is_variadic(&self) -> bool {
         self.syntax()
             .children_with_tokens()
@@ -1477,8 +1550,46 @@ impl CppParam {
     }
 
     /// The parameter name. Unnamed parameters (`void f(int)`) have none.
+    ///
+    /// **A pack declarator has no direct name on this tree**: `T... rest` puts the name inside the pack expansion, so
+    /// the declarator search answers `None` while the name is still there. The fallback is the last name before the
+    /// default initializer — the same rule as a non-type template parameter.
     pub fn get_name(&self) -> Option<CppNameToken> {
-        self.get_declarator()?.get_name()
+        if let Some(name) = self
+            .get_declarator()
+            .and_then(|declarator| declarator.get_name())
+        {
+            return Some(name);
+        }
+        // **Only a pack needs the fallback.** A function-pointer parameter's nested parameters are `CppParam`s too;
+        // letting one search its subtree names the inner `ctx` as a parameter of the outer declaration.
+        let pack = self
+            .syntax()
+            .descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .any(|token| CppTokenKind::from(token.kind()) == CppTokenKind::Ellipsis);
+        if !pack {
+            return None;
+        }
+        let default = self
+            .get_default_value()
+            .map(|initializer| initializer.syntax().text_range().start());
+        let names: Vec<CppNameExpr> = self
+            .syntax()
+            .descendants()
+            .filter_map(CppNameExpr::cast)
+            .collect();
+        names
+            .iter()
+            .rev()
+            .find(|name| default.is_none_or(|default| name.syntax().text_range().end() <= default))
+            .and_then(CppNameExpr::get_name_token)
+    }
+
+    /// **The parameter's spelling with runs of whitespace collapsed**, for a one-line signature label. This is a
+    /// parser-owned display helper; callers do not split the node text themselves.
+    pub fn one_line_text(&self) -> String {
+        syntax::node::traits::subtree_text_spaced(self.syntax())
     }
 
     /// The parameter's name as text, for comparing one name against another.

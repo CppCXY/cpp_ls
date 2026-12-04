@@ -28,11 +28,16 @@
 //! [`Ambiguous`]: crate::UnknownReason::Ambiguous
 
 use crate::DeclKind;
+use crate::index::types::ComputedType;
 use crate::sema;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-use cpp_parser::{CppDocComment, CppSyntaxElement, CppSyntaxKind, CppSyntaxNode, CppTokenKind};
+use cpp_parser::CppParam;
+use cpp_parser::CppParamList;
+use cpp_parser::{
+    CppAstNode, CppDocComment, CppSyntaxElement, CppSyntaxKind, CppSyntaxNode, CppTokenKind,
+};
 
 use crate::index::project::{Callee, callees_of_a_call};
 use crate::sema::call_syntax::{arguments_of, parameter_list_of};
@@ -150,10 +155,12 @@ where
     let mut parsed: std::collections::HashMap<PathBuf, Option<FileView>> =
         std::collections::HashMap::new();
     let mut signatures = Vec::new();
-    // **The parameter spellings the ranking should see**, aligned with `signatures`. For a plain function they are the
-    // declaration's own; for a template they are **substituted** once the call's argument types are known, which is
-    // what makes `f(T)` and `f(int)` the same candidate for `f(1)`.
-    let mut rankable: Vec<(Vec<String>, Vec<String>)> = Vec::new();
+    // **The parameter types the ranking should see**, aligned with `signatures`. For a plain function they are read
+    // from the declaration's own parameter nodes; for a template they are **substituted** once the call's argument
+    // types are known, which is what makes `f(T)` and `f(int)` the same candidate for `f(1)`. The label beside each
+    // signature stays text, because the popup prints it — and the third element is the list's `...`, which is a fact
+    // read from the `CppParamList` rather than something the ranking re-derives from that label.
+    let mut rankable: Vec<(Vec<ComputedType>, Vec<String>, bool)> = Vec::new();
 
     for candidate in candidates {
         // The file being edited is already parsed; every other file is parsed once and kept for the rest of this
@@ -165,45 +172,11 @@ where
                 .entry(candidate.file.clone())
                 .or_insert_with(|| view_of(&candidate.file));
             let Some(held) = held.as_ref() else {
-                // **The declaration's *rendering* is not built yet — and the popup is not allowed to wait for it.**
-                // A rendering is a unit walk, a preprocess and a render (65–190 ms for a header), so a query queues
-                // one and answers `None`; the next request would find it. For a signature popup "the next request"
-                // never comes — a client asks once per `(` — so the answer here is built from what the **index**
-                // already holds: the declaration's parameter list, which every fact carries.
-                //
-                // Measured on a C++23 module project: `math::add(` answered **nothing** on the first `(` and
-                // everything on the second, which is exactly the shape of "signature help almost never appears".
-                //
-                // **The fallback's spans come from a synthetic declaration**, not from the file's rendering: the
-                // fact's parameter list is parsed as `void __hint(…);`, so a comparison in a default argument or a
-                // function-pointer list is split by the grammar. A shape that parse cannot read leaves the spans empty
-                // rather than pointing a client at the wrong bytes; the label, the count and the active parameter
-                // remain right — unlike parsing the file's own text at a *rendering* offset, which would name the
-                // wrong declaration in any file with a macro above it.
-                if let Some(parameters) = &candidate.parameters {
-                    let (tidy, _) = sema::call_syntax::tidy_list_text(parameters);
-                    let label = format!("{spelling}{tidy}");
-                    signatures.push(CallSignature {
-                        parameters: parameters_from_a_written_list(&tidy, spelling.len()),
-                        label,
-                        active_parameter: active,
-                        declared_in: candidate.file.clone(),
-                        declared_at: candidate.name_offset,
-                        documentation: None,
-                    });
-                    rankable.push((Vec::new(), Vec::new()));
-                } else {
-                    // **A class with no rendering**: `LuaParser p(file, std::move(…))` is a constructor call, and a
-                    // class fact carries no parameter list of its own — its constructors do, and the index files them
-                    // under the class's name. Without this the popup was empty for the most ordinary line of code
-                    // there is, in every header the session has not cooked.
-                    let from_the_index =
-                        constructors_in_the_index(index, &view.path, spelling, active);
-                    if !from_the_index.is_empty() {
-                        signatures.extend(from_the_index);
-                        rankable.push((Vec::new(), Vec::new()));
-                    }
-                }
+                // **The declaration's rendering is not built.** `view_of` already tried the file's own parsed
+                // tree as a second source; if neither exists there is no CST to read, so this candidate contributes
+                // nothing rather than parsing a stored parameter-list string.
+                // **No synthetic fact fallback.** A file with neither a rendering nor its own parsed tree has no
+                // signature; this branch is reached only when the session has no source for the declaration.
                 continue;
             };
             held
@@ -232,7 +205,7 @@ where
             let from_the_index = constructors_in_the_index(index, &view.path, spelling, active);
             if !from_the_index.is_empty() {
                 signatures.extend(from_the_index);
-                rankable.push((Vec::new(), Vec::new()));
+                rankable.push((Vec::new(), Vec::new(), false));
                 continue;
             }
         }
@@ -243,23 +216,6 @@ where
         // measured on a real project, `SetupStyle(style, options);` answered no signature while the fact beside it
         // carried `(LuaStyle &style, const FormattingOptions &options)`. The fact is the same fallback the other-file
         // branch uses, so the label, the count and the active parameter are right even without the parameter spans.
-        if sources.is_empty()
-            && let Some(parameters) = &candidate.parameters
-        {
-            let (tidy, _) = sema::call_syntax::tidy_list_text(parameters);
-            let label = format!("{spelling}{tidy}");
-            signatures.push(CallSignature {
-                parameters: parameters_from_a_written_list(&tidy, spelling.len()),
-                label,
-                active_parameter: active,
-                declared_in: candidate.file.clone(),
-                declared_at: candidate.name_offset,
-                documentation: None,
-            });
-            rankable.push((Vec::new(), Vec::new()));
-            continue;
-        }
-
         for source in sources {
             let Some(list) = parameter_list_of(declared_in, source.name_offset) else {
                 continue;
@@ -269,38 +225,42 @@ where
             // file (MSVC wraps three of `basic_string::append`'s nine overloads), and a popup label with a newline in it
             // is a popup with a broken signature — so the same tidying the fact's `parameter_list` gets is applied here,
             // *with its byte map*, because the spans a client bolds are offsets into this label.
-            let list_text = list.text().to_string();
-            let list_text = list_text.trim_end();
-            let list_begin = usize::from(list.text_range().start());
-            let raw: Vec<(Range<usize>, String)> = parameters_of(&list)
-                .into_iter()
-                .map(|(parameter, _)| {
-                    let text = parameter.text().to_string();
-                    let text = text.trim_end();
-                    let start = usize::from(parameter.text_range().start()) - list_begin;
-                    (start..start + text.len(), text.to_string())
-                })
-                .collect();
+            // **Label and spans from the CST parameter nodes.** No text layout pass: each parameter's own source
+            // span is what a client bolds, and its text is collapsed only at this display boundary.
+            let mut label = format!("{spelling}(");
+            let mut parameters: Vec<(Range<usize>, String)> = Vec::new();
+            // **The structured parameter types, from the same nodes the label is made of.** A parameter this layer
+            // cannot shape keeps its written form as the type's *name* — `type_of_declaration`'s own honest reading —
+            // so its arity is still counted and its ranking is `Unranked` rather than wrong.
+            let mut plain: Vec<ComputedType> = Vec::new();
+            for (at, (parameter, _)) in parameters_of(&list).into_iter().enumerate() {
+                let mut text = parameter.text().to_string();
+                text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                if at > 0 {
+                    label.push_str(", ");
+                }
+                let start = label.len();
+                label.push_str(&text);
+                parameters.push((start..label.len(), text.clone()));
+                let written = CppParam::cast(parameter)
+                    .and_then(|parameter| sema::types::type_of_a_parameter(&parameter));
+                plain.push(written.unwrap_or_else(|| ComputedType::named(text, Vec::new())));
+            }
+            // **The list's own `...` is a token of the list, not a parameter node**, so the loop above cannot see
+            // it: `void f(int, ...)` has one `CppParam` and the marker beside it, and `void f(...)` has none. It is
+            // appended to the label here — the one place a display spelling is written — and travels to the ranking
+            // as a flag rather than as a suffix of this label.
+            let variadic = CppParamList::cast(list.clone()).is_some_and(|list| list.is_variadic());
+            if variadic {
+                if !parameters.is_empty() {
+                    label.push_str(", ");
+                }
+                label.push_str("...");
+            }
+            label.push(')');
 
-            let (tidy, moved) = sema::call_syntax::tidy_list_text(list_text);
-            let list_start = spelling.len();
-            let label = format!("{spelling}{tidy}");
-            let parameters: Vec<(Range<usize>, String)> = raw
-                .into_iter()
-                .map(|(range, text)| {
-                    (
-                        list_start + moved[range.start]..list_start + moved[range.end],
-                        text,
-                    )
-                })
-                .collect();
-
-            // The declaration's own parameter texts, names dropped, and the template header it owns — the last read
+            // The declaration's own parameter types, and the template header it owns — the last read
             // from the text before the declaration, which is a heuristic and is stated as one below.
-            let plain: Vec<String> = parameters
-                .iter()
-                .map(|(_, text)| sema::overload::a_type_without_its_name(text))
-                .collect();
             let templates = sema::deduction::template_parameters_before(
                 &declared_in.source,
                 source.name_offset,
@@ -314,7 +274,7 @@ where
                 declared_at: source.name_offset,
                 documentation: None,
             });
-            rankable.push((plain, templates));
+            rankable.push((plain, templates, variadic));
         }
     }
 
@@ -348,38 +308,34 @@ where
         // Every node of this file's own text, traversed once: `inlay::arguments_of` is the crate's answer to "where are
         // this call's arguments", and the `SemanticModel` is what types them.
         let arguments = arguments_of(&call).unwrap_or_default();
-        let types: Vec<Known<String>> = arguments
+        let types: Vec<Known<ComputedType>> = arguments
             .iter()
             .map(|argument| match model.type_of(argument) {
-                Known::Yes((a_type, _)) => Known::Yes(a_type.to_string()),
+                Known::Yes((a_type, _)) => Known::Yes(a_type),
                 Known::No => Known::No,
                 Known::Unknown(reason) => Known::Unknown(reason),
             })
             .collect();
         // **Deduce, then substitute, then rank.** A template candidate whose arguments the call fixes is ranked as the
-        // function it instantiates; one whose arguments the call does not fix keeps its declared spellings, and the
+        // function it instantiates; one whose arguments the call does not fix keeps its declared types, and the
         // resolver reads those as `Match::Unranked` — which is the quiet direction, and the right one: a template this
-        // analysis cannot deduce is a template whose ranking it does not know.
+        // analysis cannot deduce is a template whose ranking it does not know. Both the deduction and the substitution
+        // are structural; the label is the only text involved.
         let ranked: Vec<sema::overload::Candidate> = signatures
             .iter()
             .enumerate()
             .map(|(at, signature)| {
-                let (plain, templates) = rankable.get(at).cloned().unwrap_or_default();
+                let (plain, templates, variadic) = rankable.get(at).cloned().unwrap_or_default();
                 let plain_for_ordering = plain.clone();
                 let parameters = match sema::deduction::deduce(&templates, &plain, &types) {
-                    Some(arguments) => plain
+                    Some(deduced) => plain
                         .iter()
-                        .map(|spelling| {
-                            sema::types::substituted_spelling(spelling, &templates, &arguments)
-                        })
+                        .map(|type_of| sema::deduction::substituted(type_of, &templates, &deduced))
                         .collect(),
                     None => plain,
                 };
-                let candidate = sema::overload::Candidate::new(
-                    parameters,
-                    signature.label.trim_end().ends_with("...)"),
-                    signature.label.clone(),
-                );
+                let candidate =
+                    sema::overload::Candidate::new(parameters, variadic, signature.label.clone());
                 candidate.with_declaration(plain_for_ordering, templates.clone())
             })
             .collect();
@@ -603,20 +559,6 @@ where
     })
 }
 
-/// **The parameters of a tidy list, with their spans in that list.**
-///
-/// A fallback signature has the declaration's `parameter_list` text and no tree to ask, so the text is parsed as a
-/// synthetic declaration by [`sema::call_syntax::parameters_in_a_written_list`]. That matters for the shapes a
-/// top-level comma walk gets wrong: a default argument with a comma, a function pointer's nested list, and a
-/// comparison such as `bool ok = 1 < 2`, whose `<` is not a template bracket.
-fn parameters_from_a_written_list(tidy: &str, base: usize) -> Vec<(Range<usize>, String)> {
-    sema::call_syntax::parameters_in_a_written_list(tidy)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|(range, text)| (base + range.start..base + range.end, text))
-        .collect()
-}
-
 /// The `)` that closes the `(` at `open`, in `text`.
 fn matching_paren(text: &str, open: usize) -> Option<usize> {
     let mut depth = 0usize;
@@ -787,29 +729,64 @@ fn constructors_in_the_index(
     };
     let mut constructors = Vec::new();
     for declaration in &found.found {
-        if declaration.fact.name != class {
+        let Some(fact) = index.definition_fact(declaration) else {
+            continue;
+        };
+        let Some(file) = index.definition_path(declaration) else {
+            continue;
+        };
+        if fact.name != class {
             continue;
         }
-        if declaration.fact.kind != DeclKind::Function {
+        if fact.kind != DeclKind::Function {
             continue;
         }
-        let Some(scope) = declaration.fact.scope.as_deref() else {
+        let Some(scope) = fact.scope.as_deref() else {
             continue;
         };
         if scope.rsplit("::").next().map(str::trim) != Some(class) {
             continue;
         }
-        let Some(parameters) = declaration.fact.parameter_list() else {
+        let facts = index.parameter_facts_of(file, fact);
+        if facts.is_empty() {
             continue;
-        };
-        let (tidy, _) = sema::call_syntax::tidy_list_text(parameters);
-        let label = format!("{class}{tidy}");
+        }
+        let mut label = format!("{class}(");
+        let mut parameters: Vec<(Range<usize>, String)> = Vec::new();
+        for (at, parameter) in facts.iter().enumerate() {
+            // **The display spelling, at the popup's own boundary.** The type is resolved structurally by
+            // [`crate::ProjectIndex::parameter_spelling`]; this label is the one place the text is written.
+            let Some(spelling) = index.parameter_spelling(parameter) else {
+                parameters.clear();
+                break;
+            };
+            if at > 0 {
+                label.push_str(", ");
+            }
+            let mut text = spelling.to_string();
+            if let Some(name) = parameter.name.as_deref() {
+                text.push(' ');
+                text.push_str(name);
+            }
+            let start = label.len();
+            label.push_str(&text);
+            parameters.push((start..label.len(), text));
+        }
+        if parameters.is_empty() {
+            continue;
+        }
+        // **The list's own `...`** — from the fact, not from the label being built: `Widget(int, ...)` has one
+        // parameter fact and the marker is a token of the list. See [`crate::DeclFact::variadic_parameters`].
+        if fact.variadic_parameters {
+            label.push_str(", ...");
+        }
+        label.push(')');
         constructors.push(CallSignature {
-            parameters: parameters_from_a_written_list(&tidy, class.len()),
+            parameters,
             label,
             active_parameter: active,
-            declared_in: declaration.file.clone(),
-            declared_at: declaration.fact.name_range.start_offset,
+            declared_in: file.to_path_buf(),
+            declared_at: fact.name_range.start_offset,
             documentation: None,
         });
     }

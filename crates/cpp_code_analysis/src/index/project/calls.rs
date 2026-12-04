@@ -12,6 +12,7 @@ use crate::DeclModifiers;
 use crate::FileView;
 use crate::ScopeTree;
 use crate::completion;
+use crate::index;
 use crate::sema;
 use cpp_parser::CppSyntaxNode;
 
@@ -44,11 +45,18 @@ pub(crate) fn declaration_of_expression(
             // A finished type only: a member of a template base whose arguments the member list could not read is
             // refused rather than answered with the parameter's spelling.
             if let Some(member) =
-                a_member_of_the_enclosing_class(index, scopes, root, path, expression, true)
+                a_member_row_of_the_enclosing_class(index, scopes, root, path, expression, true)
+                && let (Some(fact), Some(file)) = (
+                    // **The row as a reader of this class sees it** — a base's `T *` is `Node *` here, and the
+                    // `NamedDeclaration` below reads a spelling. The declaration itself is never rewritten; this is
+                    // the display edge's copy of it.
+                    index.member_display_fact(&member),
+                    index.member_path(&member).map(Path::to_path_buf),
+                )
             {
                 return Known::Yes(NamedDeclaration::Indexed(
-                    member.fact,
-                    member.file,
+                    fact,
+                    file,
                     TypeBindings::default(),
                 ));
             }
@@ -103,7 +111,9 @@ pub(crate) fn declaration_of_expression(
             let mut was_ambiguous = false;
             for candidate in candidates {
                 let found: Option<(DeclFact, PathBuf)> = match index.definition(candidate, path) {
-                    Known::Yes(found) => Some((found.fact, found.file)),
+                    Known::Yes(found) => index
+                        .definition_parts(&found)
+                        .map(|(fact, file)| (fact.clone(), file.to_path_buf())),
                     // **Several declarations of one name, and one type between them.** A name query answers
                     // `Ambiguous` when more than one declaration is visible, and that is right for "where is this
                     // declared" — but the question here is *what type it has*, and a type is not ambiguous when
@@ -174,12 +184,12 @@ pub(crate) fn declaration_of_expression(
 ///
 /// `int (*fp)(int)` is a `Pointer` to a `Function`, and calling `fp(3)` has what that function returns. `None` for every other
 /// type, which is the ordinary case: a name whose type is not a function pointer is not called through one.
-pub(crate) fn a_function_pointer_returns(a_type: &Type) -> Option<Type> {
-    let Type::Pointer { to } = a_type else {
+pub(crate) fn a_function_pointer_returns(a_type: &ComputedType) -> Option<ComputedType> {
+    let ComputedType::Pointer(to) = a_type else {
         return None;
     };
     match to.as_ref() {
-        Type::Function { returns, .. } => Some(returns.as_ref().clone()),
+        ComputedType::Function(function) => Some((*function.returns).clone()),
         // A pointer to a *pointer* to a function is not this: C++ would need the intermediate dereference, and answering
         // the deep return type would make `(**fpp)(1)` and `fpp(1)` the same call.
         _ => None,
@@ -198,7 +208,7 @@ pub(crate) fn a_lambdas_body_the_callee_names(
     root: &CppSyntaxNode,
     scopes: &ScopeTree,
     callee: &CppSyntaxNode,
-    argument_types: &[Type],
+    argument_types: &[ComputedType],
 ) -> Option<String> {
     let inside = callee.text_range();
     let Known::Yes(binding) = sema::resolve::definition_at(scopes, root, inside.start().into())
@@ -233,7 +243,7 @@ pub(crate) fn type_of_a_call(
     // is typed by typing that call (see [`the_return_the_body_gives_back`]), which is one more question of the same
     // kind. Without the bound, `auto f() { return g(); } auto g() { return f(); }` is an infinite walk.
     depth: usize,
-) -> Known<(Type, PathBuf)> {
+) -> Known<(ComputedType, PathBuf)> {
     let written = call.text().to_string();
     let written = written.trim();
 
@@ -292,7 +302,7 @@ pub(crate) fn type_of_a_call(
     // parameters stand for — and the way the standard library uses almost everywhere: `_Get_unwrapped(_First)`
     // never writes `<int*>`, it passes one. Computed only when nothing was written, which is the only case it is
     // used in, because typing every argument of every call is not free.
-    let argument_types: Vec<Type> = if written_arguments.is_empty() {
+    let argument_types: Vec<ComputedType> = if written_arguments.is_empty() {
         sema::call_syntax::arguments_of(call)
             .unwrap_or_default()
             .iter()
@@ -365,7 +375,10 @@ pub(crate) fn type_of_a_call(
         && let Known::Yes((callee_type, file)) = type_of_expression_memoed(
             memo, shapes, index, declaring, scopes, root, path, &callee, 0,
         )
-        && matches!(callee_type, Type::Named { .. })
+        && matches!(
+            callee_type,
+            ComputedType::Named(_) | ComputedType::Generic(_)
+        )
         && let Some(returns) = operator_returns_of_with_arguments(
             index,
             declaring,
@@ -378,7 +391,7 @@ pub(crate) fn type_of_a_call(
             sema::call_syntax::arguments_of(call).map(|arguments| arguments.len()),
         )
     {
-        return Known::Yes((parse_type_spelling(&returns), file));
+        return Known::Yes((returns, file));
     }
 
     // **The standard library's factories, whose return type the standard fixes.** `make_shared<T>(args…)` is a
@@ -391,7 +404,7 @@ pub(crate) fn type_of_a_call(
         && let Some(argument) = written_arguments.first()
     {
         return Known::Yes((
-            parse_type_spelling(&format!("{pointer}<{argument}>")),
+            ComputedType::named(pointer, vec![argument.clone()]),
             path.to_path_buf(),
         ));
     }
@@ -418,17 +431,19 @@ pub(crate) fn type_of_a_call(
         )
         && let Some(element) = range_element_of(as_a_range(&argument))
     {
-        let element = parse_type_spelling(&element);
-        let element = Arc::new(Type::Qualified {
-            of: Arc::new(element),
-            qualifiers: sema::types::Qualifiers::CONST,
-        });
-        let array = Arc::new(Type::Array {
+        let element = Arc::new(ComputedType::Qualified(Arc::new(
+            index::types::QualifiedType {
+                of: Arc::new(element),
+                is_const: true,
+                is_volatile: false,
+            },
+        )));
+        let array = Arc::new(ComputedType::Array {
             of: element,
-            extent: None,
+            extent: index::types::ArrayExtent::Unspecified,
         });
         return Known::Yes((
-            Type::Reference {
+            ComputedType::Reference {
                 to: array,
                 rvalue: false,
             },
@@ -453,10 +468,16 @@ pub(crate) fn type_of_a_call(
                 }
             }
             "count" | "count_if" | "distance" | "ssize" => {
-                return Known::Yes((parse_type_spelling("std::ptrdiff_t"), path.to_path_buf()));
+                return Known::Yes((
+                    ComputedType::named("std::ptrdiff_t", Vec::new()),
+                    path.to_path_buf(),
+                ));
             }
             "size" => {
-                return Known::Yes((parse_type_spelling("std::size_t"), path.to_path_buf()));
+                return Known::Yes((
+                    ComputedType::named("std::size_t", Vec::new()),
+                    path.to_path_buf(),
+                ));
             }
             "subrange" => {
                 if let Some(first) = arguments.first()
@@ -647,14 +668,17 @@ pub(crate) fn a_callee_that_names_a_type(
         None => spelled,
     };
     let names_a_type = match index.definition(bare, path) {
-        Known::Yes(found) => found.fact.kind == DeclKind::Type,
+        Known::Yes(found) => index
+            .definition_fact(&found)
+            .is_some_and(|fact| fact.kind == DeclKind::Type),
         Known::Unknown(UnknownReason::Ambiguous(_)) => {
             index.definitions(bare, path).value().is_some_and(|found| {
                 !found.found.is_empty()
-                    && found
-                        .found
-                        .iter()
-                        .all(|declaration| declaration.fact.kind == DeclKind::Type)
+                    && found.found.iter().all(|declaration| {
+                        index
+                            .definition_fact(declaration)
+                            .is_some_and(|fact| fact.kind == DeclKind::Type)
+                    })
             })
         }
         Known::Unknown(_) | Known::No => false,
@@ -687,7 +711,7 @@ pub(crate) fn the_names_the_call_may_use(callee: &CppSyntaxNode) -> Vec<String> 
 /// guess:
 ///
 /// * **can this candidate be called this way** — the arity fits and every parameter takes the argument in its position. Only
-///   a *definite* refusal drops a candidate (`sema::convert::conversion`'s `Refused`); one this layer cannot compare keeps
+///   a *definite* refusal drops a candidate (`sema::convert::conversion_to`'s `Refused`); one this layer cannot compare keeps
 ///   its place, because dropping it would be the same guess in the other direction;
 /// * **do the survivors say the same type** — their return spellings, with the call's **written** template arguments
 ///   substituted in, read as `auto` would read them (no top-level reference, no `const`).
@@ -702,8 +726,8 @@ pub(crate) fn the_return_the_overloads_agree_on(
     index: &ProjectIndex,
     path: &Path,
     names: &[String],
-    written_arguments: &[Type],
-    argument_types: &[Type],
+    written_arguments: &[ComputedType],
+    argument_types: &[ComputedType],
     how_many_arguments: usize,
     memo: &TypeMemo,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
@@ -717,16 +741,19 @@ pub(crate) fn the_return_the_overloads_agree_on(
         };
         let mut agreed: Option<String> = None;
         let mut any = false;
-        for candidate in found
-            .found
-            .iter()
-            .filter(|declaration| declaration.fact.kind == DeclKind::Function)
-        {
+        for candidate in found.found.iter().filter(|declaration| {
+            index
+                .definition_fact(declaration)
+                .is_some_and(|fact| fact.kind == DeclKind::Function)
+        }) {
+            let Some(candidate_fact) = index.definition_fact(candidate) else {
+                continue;
+            };
             // **A deleted function is not a candidate** — [dcl.fct.def.delete]: it participates in overload resolution
             // only to make the call ill-formed. `std::make_unique` declares
             // `template <class T, class... Args> void make_unique(Args&&...) = delete;` to stop `make_unique<T[]>(…)`,
             // and keeping it made the set disagree with the two real overloads around it.
-            if candidate.fact.modifiers.contains(DeclModifiers::DELETED) {
+            if candidate_fact.modifiers.contains(DeclModifiers::DELETED) {
                 continue;
             }
             // **A function the summary has no return type for may still have one in its body.** The summary types a
@@ -734,7 +761,7 @@ pub(crate) fn the_return_the_overloads_agree_on(
             // make_thing(); }` and `auto field(W w) { return w.member; }` have no `returns` at all, and every call to
             // them was untyped. Here the declaring file's own view and scopes are in reach, so the expression is
             // typed with the machinery a use in that file gets. See [`the_return_the_body_gives_back`].
-            let written: String = match candidate.fact.returns.as_deref() {
+            let written: String = match index.returns_spelling_of(candidate_fact) {
                 Some(written) => written.to_string(),
                 None => match the_return_the_body_gives_back(
                     memo, index, declaring, scopes, root, path, depth, candidate,
@@ -743,15 +770,30 @@ pub(crate) fn the_return_the_overloads_agree_on(
                     None => continue,
                 },
             };
+            // **The declaration's parameters, structurally** — or `None` when this reading recorded no list at all
+            // (a declaration the fact layer could not reach), which is the one answer that has no vote. The *presence*
+            // of the list is the display field's job; its **content** is resolved as types.
+            let file = index.definition_path(candidate).unwrap_or(path);
+            let parameters = candidate_fact
+                .parameter_list()
+                .is_some()
+                .then(|| index.parameter_types_of(file, candidate_fact));
+            // **The list-level `...` is the fact's bit, and a pack is a parameter's.** A candidate accepts a variable
+            // number of arguments for either reason, so the two are combined here rather than at the ranking, which
+            // takes one flag: `void f(int, ...)` writes the first, `void f(T... rest)` the second.
+            let list = index.parameter_facts_of(file, candidate_fact);
+            let variadic =
+                candidate_fact.variadic_parameters || list.iter().any(|parameter| parameter.pack);
             if !a_candidate_that_can_be_called_this_way(
-                candidate.fact.parameter_list(),
+                parameters.as_deref(),
+                variadic,
                 argument_types,
                 how_many_arguments,
             ) {
                 continue;
             }
             let substituted = if written_arguments.is_empty()
-                || candidate.fact.parameters().is_empty()
+                || candidate_fact.parameters().is_empty()
             {
                 written.clone()
             } else {
@@ -759,15 +801,15 @@ pub(crate) fn the_return_the_overloads_agree_on(
                     .iter()
                     .map(|one| one.to_string())
                     .collect();
-                sema::types::substituted_spelling(&written, candidate.fact.parameters(), &arguments)
+                sema::types::substituted_spelling(&written, candidate_fact.parameters(), &arguments)
             };
             // **A spelling that still names one of the candidate's own parameters could not be substituted** —
             // `variant_alternative_t<int, variant<_Types...>>` keeps `_Types` — and comparing it with a concrete
             // answer would make every set holding such an overload disagree for a reason that is not about the type.
-            let still_unsubstituted =
-                candidate.fact.parameters().iter().any(|parameter| {
-                    !parameter.is_empty() && substituted.contains(parameter.as_str())
-                });
+            let still_unsubstituted = candidate_fact
+                .parameters()
+                .iter()
+                .any(|parameter| !parameter.is_empty() && substituted.contains(parameter.as_str()));
             if still_unsubstituted {
                 continue;
             }
@@ -789,27 +831,31 @@ pub(crate) fn the_return_the_overloads_agree_on(
     None
 }
 
-/// **Can a call with this many arguments, of these types, reach this parameter list?**
+/// **Can a call with this many arguments, of these types, reach this candidate?**
 ///
 /// Arity first — a **parameter pack** accepts any count from its position on — and then each parameter in turn, when the
 /// arguments could be typed at all. A call that wrote its template arguments (`std::get<int>(either)`) has no
 /// `argument_types` to compare, and its arity is still known: the counts are checked, the conversions are not.
+///
+/// `parameters` are the declaration's **structured** types and `variadic` is the list-level `...`; a declaration with
+/// no recorded list has no vote. The conversion question takes the parameter structurally (no spelling, no parse) and
+/// answers the C record rule only from the type's own tag; the caller passes no language, so that rule does not apply
+/// here.
 pub(crate) fn a_candidate_that_can_be_called_this_way(
-    parameter_list: Option<&str>,
-    argument_types: &[Type],
+    parameters: Option<&[ComputedType]>,
+    variadic: bool,
+    argument_types: &[ComputedType],
     how_many_arguments: usize,
 ) -> bool {
-    let Some(parameter_list) = parameter_list else {
-        // **A declaration with no recorded list has no vote.** It cannot be refused either, so it is skipped rather
-        // than kept: `std::make_unique` has a `void`-returning declaration with no parameter list recorded, and keeping
-        // it made every set holding such a declaration disagree with the concrete answers around it.
+    // **A declaration with nothing recorded has no vote.** It cannot be refused either, so it is skipped rather
+    // than kept: `std::make_unique` has a `void`-returning declaration with no parameter list recorded, and keeping
+    // it made every set holding such a declaration disagree with the concrete answers around it.
+    let Some(parameters) = parameters else {
         return false;
     };
-    let parameters = sema::overload::parameters_in(parameter_list).0;
-    // **A pack is recognised from the written list**, because `parameters_in` strips the `...`: `(_Types&&... _Args)`
-    // comes back as one parameter, `_Types&&`, and reading that as an exact arity dropped every variadic candidate
-    // — measured, `std::make_unique<Closing>()` answered nothing while two of its three overloads agree on the type.
-    let a_pack = parameter_list.contains("...");
+    // **A pack is recognised from the declaration's own flag**, because the element type is what the list holds: a
+    // pack accepts any count from its position on.
+    let a_pack = variadic;
     if a_pack {
         let fixed = parameters.len().saturating_sub(1);
         if how_many_arguments < fixed {
@@ -827,7 +873,10 @@ pub(crate) fn a_candidate_that_can_be_called_this_way(
         .iter()
         .zip(argument_types)
         .all(|(parameter, argument)| {
-            !sema::convert::conversion(argument, parameter, None, |_| None).is_refused()
+            // **The parameter is a `ComputedType` already** — the declaration layer lowered it from its parameter node
+            // and the fact resolved it structurally. Nothing here parses, and the conversion question takes the value.
+            let target = parameter;
+            !sema::convert::conversion_to(argument, target, None, |_| None).is_refused()
         })
 }
 
@@ -859,7 +908,7 @@ pub(crate) fn iterator_element_type(
     root: &CppSyntaxNode,
     path: &Path,
     callee: &CppSyntaxNode,
-) -> Option<Known<(Type, PathBuf)>> {
+) -> Option<Known<(ComputedType, PathBuf)>> {
     let member = sema::resolve::member_access_at(root, end_of_the_written_name(callee))?;
     if !matches!(
         member.member.as_str(),
@@ -891,10 +940,10 @@ pub(crate) fn iterator_element_type(
     };
 
     let element = range_element_of(&object)?;
-    Some(Known::Yes((parse_type_spelling(&element), file)))
+    Some(Known::Yes((element, file)))
 }
 
-pub(crate) fn written_template_arguments(callee: &CppSyntaxNode) -> Vec<Type> {
+pub(crate) fn written_template_arguments(callee: &CppSyntaxNode) -> Vec<ComputedType> {
     let Some(list) = callee
         .descendants()
         .find(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::TemplateArgumentList)
@@ -1028,20 +1077,24 @@ pub(crate) fn declaration_of_a_callee(
             Some(&written_arguments),
         );
         // **A `const` object can only call a `const` member**: a candidate it could not call is not a candidate.
-        let callable: Vec<(DeclFact, PathBuf)> = declared
+        // Each survivor arrived with its parameters resolved — from the arena that issued its fact, or from the view
+        // that synthesized it — so the ranking is handed structures rather than the declaration's spelling.
+        let callable: Vec<CandidateDeclaration> = declared
             .into_iter()
-            .filter(|(fact, _)| !object.is_const() || fact.modifiers.contains(DeclModifiers::CONST))
+            .filter(|candidate| {
+                !object.is_const() || candidate.fact.modifiers.contains(DeclModifiers::CONST)
+            })
             .collect();
         if callable.len() > 1
             && let Some(call) = the_call_around(callee)
             && let Some(types) =
                 the_types_of_the_arguments(memo, index, declaring, scopes, root, path, &call)
             && let Some(chosen) = the_one_the_arguments_select(&types, &callable, &[])
-            && let Some((fact, file)) = callable.get(chosen)
+            && let Some(candidate) = callable.get(chosen)
         {
             return Known::Yes(NamedDeclaration::Indexed(
-                fact.clone(),
-                file.clone(),
+                candidate.fact.clone(),
+                candidate.file.clone(),
                 bindings,
             ));
         }
@@ -1073,28 +1126,32 @@ pub(crate) fn declaration_of_a_callee(
         && let Some(types) =
             the_types_of_the_arguments(memo, index, declaring, scopes, root, path, &call)
     {
-        let candidates: Vec<(DeclFact, PathBuf)> = bindings
+        // **The candidates are this buffer's own binding facts**, so their parameter lists are the ones the synthesizer
+        // returned beside the fact — no summary owns them and no store was written for them. They are handed to the
+        // ranking directly, `ComputedType`s from the same structural lowering every other fact gets.
+        let candidates: Vec<CandidateDeclaration> = bindings
             .iter()
             .map(|binding| {
-                (
-                    fact_from_binding_with(
-                        sema::declarations::shapes_from(shapes, root),
-                        root,
-                        "",
-                        binding,
-                    ),
-                    path.to_path_buf(),
+                let synthesized = fact_from_binding_with(
+                    sema::declarations::shapes_from(shapes, root),
+                    root,
+                    "",
+                    binding,
+                );
+                CandidateDeclaration::with_parameters(
+                    path,
+                    synthesized.fact,
+                    &synthesized.parameters,
+                    index,
                 )
             })
             .collect();
-        let explicit_arguments: Vec<String> = call
+        let explicit_arguments: Vec<ComputedType> = call
             .children()
             .next()
             .map(|callee| written_template_arguments(&callee))
             .unwrap_or_default()
-            .iter()
-            .map(Type::to_string)
-            .collect();
+            .to_vec();
         if let Some(chosen) = the_one_the_arguments_select(&types, &candidates, &explicit_arguments)
             && let Some(binding) = bindings.get(chosen)
         {
@@ -1117,11 +1174,15 @@ pub(crate) fn declaration_of_a_callee(
         sema::resolve::definition_at(scopes, root, end_of_the_written_name(callee)),
         Known::No | Known::Unknown(UnknownReason::NotDeclaredHere(_))
     ) && let Some(member) =
-        a_member_of_the_enclosing_class(index, scopes, root, path, callee, true)
+        a_member_row_of_the_enclosing_class(index, scopes, root, path, callee, true)
+        && let (Some(fact), Some(file)) = (
+            index.member_display_fact(&member),
+            index.member_path(&member).map(Path::to_path_buf),
+        )
     {
         return Known::Yes(NamedDeclaration::Indexed(
-            member.fact,
-            member.file,
+            fact,
+            file,
             TypeBindings::new(Vec::new(), Vec::new()),
         ));
     }
@@ -1145,11 +1206,18 @@ pub(crate) fn declaration_of_a_callee(
                     match sema::resolve::definition_at(scopes, root, start + bare.len()) {
                         Known::Yes(binding) => Known::Yes(NamedDeclaration::Here(binding)),
                         _ => match index.definition(&bare, path) {
-                            Known::Yes(found) => Known::Yes(NamedDeclaration::Indexed(
-                                found.fact,
-                                found.file,
-                                TypeBindings::new(Vec::new(), Vec::new()),
-                            )),
+                            Known::Yes(found) => Known::Yes(match index.definition_parts(&found) {
+                                Some((fact, file)) => NamedDeclaration::Indexed(
+                                    fact.clone(),
+                                    file.to_path_buf(),
+                                    TypeBindings::new(Vec::new(), Vec::new()),
+                                ),
+                                None => {
+                                    return Known::Unknown(UnknownReason::NotDeclaredHere(
+                                        Box::from(bare),
+                                    ));
+                                }
+                            }),
                             Known::Unknown(reason) => Known::Unknown(reason),
                             Known::No => Known::No,
                         },
@@ -1304,10 +1372,13 @@ pub(crate) fn callees_of_a_call(
                 found
                     .found
                     .iter()
-                    .map(|declaration| Callee {
-                        file: declaration.file.clone(),
-                        name_offset: declaration.fact.name_range.start_offset,
-                        parameters: declaration.fact.parameter_list().map(str::to_string),
+                    .filter_map(|declaration| {
+                        let (fact, file) = index.definition_parts(declaration)?;
+                        Some(Callee {
+                            file: file.to_path_buf(),
+                            name_offset: fact.name_range.start_offset,
+                            parameters: fact.parameter_list().map(str::to_string),
+                        })
                     })
                     .collect(),
             ),
@@ -1362,22 +1433,24 @@ pub(crate) fn the_declaration_the_arguments_pick(
     if definitions.found.len() < 2 {
         return None;
     }
-    let candidates: Vec<(DeclFact, PathBuf)> = definitions
+    let candidates: Vec<CandidateDeclaration> = definitions
         .found
         .iter()
-        .map(|definition| (definition.fact.clone(), definition.file.clone()))
+        .filter_map(|definition| {
+            let (fact, file) = index.definition_parts(definition)?;
+            Some(CandidateDeclaration::resolved(index, file, fact))
+        })
         .collect();
     let types = the_types_of_the_arguments(memo, index, declaring, scopes, root, path, call)?;
-    let explicit_arguments: Vec<String> = call
+    let explicit_arguments: Vec<ComputedType> = call
         .children()
         .next()
         .map(|callee| written_template_arguments(&callee))
         .unwrap_or_default()
-        .iter()
-        .map(Type::to_string)
-        .collect();
+        .to_vec();
     let chosen = the_one_the_arguments_select(&types, &candidates, &explicit_arguments)?;
-    candidates.get(chosen).cloned()
+    let candidate = candidates.get(chosen)?;
+    Some((candidate.fact.clone(), candidate.file.clone()))
 }
 
 /// **A call's callee without the template arguments the call wrote** — the spelling the index keys a name on.
@@ -1410,7 +1483,8 @@ pub(crate) fn the_name_without_its_arguments(written: &str) -> &str {
     }
     written
 }
-/// **The types of a call's arguments**, as spellings — `Unknown` for an argument whose type the engine cannot read.
+/// **The types of a call's arguments**, as the computation layer works on them — `Unknown` for an argument whose type
+/// the engine cannot read. The engine's answer is a `ComputedType`; this converts the representation and parses nothing.
 pub(crate) fn the_types_of_the_arguments(
     memo: &TypeMemo,
     index: &ProjectIndex,
@@ -1419,7 +1493,7 @@ pub(crate) fn the_types_of_the_arguments(
     root: &CppSyntaxNode,
     path: &Path,
     call: &CppSyntaxNode,
-) -> Option<Vec<Known<String>>> {
+) -> Option<Vec<Known<ComputedType>>> {
     let arguments = sema::call_syntax::arguments_of(call)?;
     Some(
         arguments
@@ -1436,13 +1510,67 @@ pub(crate) fn the_types_of_the_arguments(
                     argument,
                     0,
                 ) {
-                    Known::Yes((type_of, _)) => Known::Yes(type_of.to_string()),
+                    Known::Yes((type_of, _)) => Known::Yes(type_of),
                     Known::No => Known::No,
                     Known::Unknown(reason) => Known::Unknown(reason),
                 }
             })
             .collect(),
     )
+}
+
+/// **A declaration an overload ranking compares**, with its parameters already resolved.
+///
+/// A resolver that took only `(DeclFact, PathBuf)` had to resolve each candidate's parameters itself, through the
+/// index — which cannot answer for a fact built from a buffer's own scopes (its list is in the synthetic arena, not in
+/// a summary). The caller that holds that fact has the parameter list in hand
+/// ([`crate::index::project::SynthesizedFact`]), so it hands the resolved value over with the rest.
+#[derive(Clone)]
+pub(crate) struct CandidateDeclaration {
+    pub(crate) fact: DeclFact,
+    pub(crate) file: PathBuf,
+    pub(crate) parameters: sema::overload::DeclaredParameters,
+}
+
+impl CandidateDeclaration {
+    /// **A candidate whose parameters the index can resolve** — the ordinary case: a declaration a summary or a
+    /// cooked reading filed.
+    pub(crate) fn resolved(index: &ProjectIndex, file: &Path, fact: &DeclFact) -> Self {
+        // **The list-level `...` comes from the fact, and a pack from its parameters** — the two syntaxes that make a
+        // callee accept a variable number of arguments, combined into the one flag the ranking takes. See
+        // [`DeclFact::variadic_parameters`].
+        let facts = index.parameter_facts_of(file, fact);
+        let variadic = fact.variadic_parameters || facts.iter().any(|parameter| parameter.pack);
+        let types = facts
+            .iter()
+            .filter_map(|parameter| index.parameter_type(parameter))
+            .collect();
+        CandidateDeclaration {
+            fact: fact.clone(),
+            file: file.to_path_buf(),
+            parameters: sema::overload::DeclaredParameters::new(types, variadic),
+        }
+    }
+
+    /// **A candidate whose parameters the caller already has** — a fact built from a view, whose list no store owns.
+    pub(crate) fn with_parameters(
+        file: &Path,
+        fact: DeclFact,
+        parameters: &[index::params::ParameterFact],
+        index: &ProjectIndex,
+    ) -> Self {
+        let types = parameters
+            .iter()
+            .filter_map(|parameter| index.parameter_type(parameter))
+            .collect();
+        let variadic =
+            fact.variadic_parameters || parameters.iter().any(|parameter| parameter.pack);
+        CandidateDeclaration {
+            fact,
+            file: file.to_path_buf(),
+            parameters: sema::overload::DeclaredParameters::new(types, variadic),
+        }
+    }
 }
 
 /// **Which of these declarations the arguments select**, as an index into `candidates`.
@@ -1458,16 +1586,21 @@ pub(crate) fn the_types_of_the_arguments(
 /// are (or none is definite), the tie stands and the caller keeps its `Ambiguous`: a tie between two candidates of the
 /// same width is a real one.
 pub(crate) fn the_one_the_arguments_select(
-    types: &[Known<String>],
-    candidates: &[(DeclFact, PathBuf)],
-    explicit_arguments: &[String],
+    types: &[Known<ComputedType>],
+    candidates: &[CandidateDeclaration],
+    explicit_arguments: &[ComputedType],
 ) -> Option<usize> {
     // **A deleted declaration cannot be the meaning of a call this layer reports.** `std::make_unique` has a third
     // overload `= delete`d so that arrays are rejected ([memory.syn]); it ties with the real one on every argument, and
     // keeping it in the running is what made `auto unique = std::make_unique<Resource>(1);` ambiguous and left the
     // variable with no type. `usable` holds the original indices, in the order the ranking sees them.
     let usable: Vec<usize> = (0..candidates.len())
-        .filter(|at| !candidates[*at].0.modifiers.contains(DeclModifiers::DELETED))
+        .filter(|at| {
+            !candidates[*at]
+                .fact
+                .modifiers
+                .contains(DeclModifiers::DELETED)
+        })
         .collect();
     if usable.is_empty() {
         // Every candidate is deleted: the call is ill-formed whichever one it means, and "no answer" is the honest
@@ -1477,13 +1610,18 @@ pub(crate) fn the_one_the_arguments_select(
     let built: Vec<sema::overload::Candidate> = usable
         .iter()
         .enumerate()
-        .map(|(at, &index)| {
-            let (fact, _) = &candidates[index];
-            let (declared, variadic) = fact
-                .parameter_list()
-                .map(sema::overload::parameters_in)
-                .unwrap_or_default();
-            let names = fact.parameters().to_vec();
+        .map(|(at, &candidate_at)| {
+            let candidate = &candidates[candidate_at];
+            // **The declaration's parameters as structures**, handed over by the caller: a summary's fact resolved
+            // them through the one store, a view fact carries its own. Nothing here parses a parameter list.
+            let declared = candidate.parameters.types.clone();
+            let variadic = candidate.parameters.variadic;
+            let names: Vec<String> = candidate
+                .fact
+                .parameters()
+                .iter()
+                .map(ToString::to_string)
+                .collect();
             let declared_for_ordering = declared.clone();
             // **The deduction starts from what the call wrote.** `std::make_unique<Resource>(1)` states `_Tp` as
             // `Resource`; without that seed the candidate's every parameter stayed unbound and it ranked `Unranked`.
@@ -1496,10 +1634,8 @@ pub(crate) fn the_one_the_arguments_select(
                 Some(deduced) => (
                     declared
                         .iter()
-                        .map(|spelling| {
-                            sema::types::substituted_spelling(spelling, &names, &deduced)
-                        })
-                        .collect::<Vec<String>>(),
+                        .map(|type_of| sema::deduction::substituted(type_of, &names, &deduced))
+                        .collect::<Vec<_>>(),
                     true,
                 ),
                 None => (declared, !names.is_empty()),
@@ -1510,7 +1646,7 @@ pub(crate) fn the_one_the_arguments_select(
                 format!("declaration {at}"),
             );
             if substituted.1 {
-                candidate.with_declaration(declared_for_ordering, names.to_vec())
+                candidate.with_declaration(declared_for_ordering, names)
             } else {
                 candidate
             }
@@ -1524,16 +1660,19 @@ pub(crate) fn the_one_the_arguments_select(
         sema::overload::Choice::One(at) => usable.get(at).copied(),
         sema::overload::Choice::Ambiguous => {
             let written = types.iter().find_map(|argument| match argument {
-                Known::Yes(spelling) => the_character_width(spelling),
+                Known::Yes(argument) => the_character_width(argument),
                 _ => None,
             })?;
             let definite: Vec<usize> = usable
                 .iter()
                 .filter(|at| {
-                    let (fact, _) = &candidates[**at];
-                    fact.parameter_list()
-                        .and_then(|list| sema::overload::parameters_in(list).0.into_iter().next())
-                        .and_then(|first| the_character_width(&first))
+                    // **The candidate's first parameter, structurally** — the tie-break asks which character family
+                    // its *types* name, not how the declaration spell them.
+                    candidates[**at]
+                        .parameters
+                        .types
+                        .first()
+                        .and_then(the_character_width)
                         == Some(written)
                 })
                 .copied()
@@ -1546,23 +1685,64 @@ pub(crate) fn the_one_the_arguments_select(
         sema::overload::Choice::None => None,
     }
 }
-/// **Is this spelling written for wide characters, narrow ones, or neither?** — the tie-break
+/// **Is this type written for wide characters, narrow ones, or neither?** — the tie-break
 /// [`the_declaration_the_arguments_pick`] uses, and nothing else does.
 ///
-/// `wchar_t` contains `char` and `wstring` contains `string`, so the wide spellings are asked first. `None` for a
-/// spelling that says neither (`int`, `pair<A, B>`), which keeps such a candidate in the running.
-pub(crate) fn the_character_width(spelling: &str) -> Option<bool> {
-    if spelling.contains("wchar_t")
-        || spelling.contains("wstring")
-        || spelling.contains("wformat")
-        || spelling.contains("wint_t")
+/// `wchar_t` contains `char` and `wstring` contains `string`, so the wide names are asked first. The question is asked
+/// of the **type's names**, structurally: `std::wstring` answers wide because its class name says so, and `int` answers
+/// nothing, which keeps such a candidate in the running.
+pub(crate) fn the_character_width(type_of: &ComputedType) -> Option<bool> {
+    let mut wide = false;
+    let mut narrow = false;
+    let mut pending = vec![type_of];
+    while let Some(current) = pending.pop() {
+        match current {
+            ComputedType::Primary(primary) => {
+                width_of_a_name(primary.spelling(), &mut wide, &mut narrow);
+            }
+            ComputedType::TemplateParameter(name) => {
+                width_of_a_name(name, &mut wide, &mut narrow);
+            }
+            ComputedType::Named(name) => {
+                width_of_a_name(name, &mut wide, &mut narrow);
+            }
+            ComputedType::Generic(generic) => {
+                width_of_a_name(&generic.name, &mut wide, &mut narrow);
+                pending.extend(generic.arguments.iter());
+            }
+            ComputedType::Pointer(to)
+            | ComputedType::Pack(to)
+            | ComputedType::ElaboratedRecord { of: to, .. } => pending.push(to),
+            ComputedType::Reference { to, .. } | ComputedType::Array { of: to, .. } => {
+                pending.push(to)
+            }
+            ComputedType::Function(function) => {
+                pending.push(&function.returns);
+                pending.extend(function.parameters.iter());
+            }
+            ComputedType::Qualified(qualified) => pending.push(&qualified.of),
+        }
+    }
+    if wide {
+        Some(true)
+    } else if narrow {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// Record the character family one name mentions — the wide spellings first, because `wchar_t` contains `char`.
+fn width_of_a_name(name: &str, wide: &mut bool, narrow: &mut bool) {
+    if name.contains("wchar_t")
+        || name.contains("wstring")
+        || name.contains("wformat")
+        || name.contains("wint_t")
     {
-        return Some(true);
+        *wide = true;
+    } else if name.contains("char") || name.contains("string") {
+        *narrow = true;
     }
-    if spelling.contains("char") || spelling.contains("string") {
-        return Some(false);
-    }
-    None
 }
 /// **Every declaration of one member name in the object's class** — the member-call half of [`callees_of_a_call`].
 ///
@@ -1619,11 +1799,13 @@ pub(crate) fn member_callees(
     let candidates: Vec<Callee> = found
         .members
         .iter()
-        .filter(|member| member.fact.name == wanted)
-        .map(|member| Callee {
-            file: member.file.clone(),
-            name_offset: member.fact.name_range.start_offset,
-            parameters: member.fact.parameter_list().map(str::to_string),
+        .filter(|member| index.member_name(member) == wanted)
+        .filter_map(|member| {
+            Some(Callee {
+                file: index.member_path(member)?.to_path_buf(),
+                name_offset: index.member_fact(member)?.name_range.start_offset,
+                parameters: index.member_parameter_list(member),
+            })
         })
         .collect();
 
@@ -1687,7 +1869,7 @@ pub(crate) fn callee_of_a_call(
 ///
 /// One level, like the pointer rule: an object whose `operator->` returns another handle is a shape this layer does
 /// not follow twice, and a second level would be a guess about which `operator->` the language picked.
-/// **A member's written answer, read as a type in the class the member belongs to.**
+/// **A member's written answer, read as a type in the class the member belongs to** — structurally.
 ///
 /// `std::vector<T>::operator[]` is declared `reference operator[](size_type)`, and `reference` is `T&` — an alias
 /// *inside the class*. Two things have to happen before that is a type a member lookup can ask about:
@@ -1700,214 +1882,768 @@ pub(crate) fn callee_of_a_call(
 /// the one whose member was asked. Measured on EmmyLuaCodeStyle's `Mark.cpp`, where `events[Pos].U` on a
 /// `std::vector<MarkEvent>` answered `Unknown(NotDeclaredHere("_Ty"))`: the alias was followed to a *different* class's
 /// `reference`, whose `_Ty` nothing substitutes.
+///
+/// # The walk is structural
+///
+/// Every step is a [`ComputedType`]'s own shape: the member is found in the class's member list (which already carries
+/// the class's substitution — see [`ProjectIndex::member_computed_type`]), the answer replaces the *named core* the
+/// member was asked about while keeping the declarator's operators around it, and the walk continues on the result.
+/// No `ComputedType` is printed and parsed on this path: the alias chain of `std::vector<int>::reference` is followed
+/// as values. The one remaining spelling-level piece is a **dependent qualified name** — `ComputedType` has no node
+/// for `A<args>::template name<args2>`, so such a name arrives as one `Named` string; the walk reads its last `::`
+/// segment and resolves the qualifier as a type, and stops when the qualifier is itself a member *template* of an
+/// instantiation (see [`names_a_member_of_an_instantiation`]).
 pub(crate) fn a_members_answer_as_a_type(
     index: &ProjectIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
-    class_type: &Type,
-    returns: &str,
-) -> String {
-    // **An alias has no parameters of its own; its target has them.** `std::string` is
-    // `using string = basic_string<char, char_traits<char>, allocator<char>>`, so `template_parameters_for("std::string")`
-    // answers `[]` — and the members whose spellings this resolves are `basic_string`'s (`reference` is `value_type&`,
-    // `value_type` is `_Elem`). Measured on the server: `s[0]` on a `std::string&` answered **`_Elem&`**, and the trace
-    // showed the two alias steps with `(class "std::string", parameters [], arguments [])`. One step to the target is
-    // enough — the recursion ends at a class, whose declaration carries no `type_of` — and it is the same step
-    // [`operator_returns_of_with_arguments`] takes for an alias's operators.
-    let mut class_type = class_type.clone();
-    for _ in 0..4 {
-        let Some(name) = class_type.class_name().map(str::to_string) else {
-            return returns.to_string();
-        };
-        let Some(target) = index
-            .files_declaring(&name, path)
-            .into_iter()
-            .find(|declared| {
-                declared.fact.kind == DeclKind::Type && declared.fact.type_of.is_some()
-            })
-            .and_then(|declared| declared.fact.type_of.clone())
-        else {
-            break;
-        };
-        let resolved = parse_type_spelling(&target);
-        let Some(resolved_name) = resolved.class_name() else {
-            break;
-        };
-        // **The target is written unqualified**, and the class it names is looked up by the index's own spelling:
-        // `basic_string` in `<string>` is `std::basic_string`, and asking a member question about the bare name found
-        // no class at all — the substitution then answered `reference`, the alias's *name*, which is no type either.
-        let qualified = qualified_from_the_index(index, path, resolved_name)
-            .unwrap_or_else(|| resolved_name.to_string());
-        if qualified == name {
-            break;
-        }
-        let arguments: Vec<String> = resolved
-            .arguments()
-            .iter()
-            .map(|argument| argument.to_string())
-            .collect();
-        // **The qualifier is written on the use, so it is put back on the target** — see the same step in
-        // [`operator_returns_of_with_arguments`]: a `const std::string&` resolved to `basic_string<char, …>`
-        // unqualified and the member choice then treated the object as non-const.
-        let resolved = parse_type_spelling(&match arguments.is_empty() {
-            true => qualified,
-            false => format!("{qualified}<{}>", arguments.join(", ")),
-        });
-        class_type = match class_type.is_const() && !resolved.is_const() {
-            true => Type::Qualified {
-                of: Arc::new(resolved),
-                qualifiers: sema::types::Qualifiers::CONST,
-            },
-            false => resolved,
-        };
-    }
-    let Some(class) = class_type.class_name() else {
-        return returns.to_string();
-    };
-    let arguments: Vec<String> = class_type
-        .arguments()
-        .iter()
-        .map(|argument| argument.to_string())
-        .collect();
-    let parameters = index.template_parameters_for(class, path, &arguments);
-    // **A use that writes fewer arguments than the declaration has parameters**, which is the ordinary case:
-    // `std::vector<int>` names one of two. The defaults are what the rest stand for — see
-    // [`crate::substituted_spelling_with_defaults`], and `lineStartOffset` for the chain that needed it.
-    let defaults = index.template_parameter_defaults_for(class, path, &arguments);
-    let substituted = sema::types::substituted_spelling_with_defaults(
+    class_type: &ComputedType,
+    returns: &ComputedType,
+) -> ComputedType {
+    // **A type with no class name asks no member question.** A fundamental, a function and an array are already the
+    // answer — the walk below splits a name and the declarator operators around it, and none of the three is a name
+    // it could resolve — so the common case never crosses this boundary at all.
+    if matches!(
         returns,
-        &parameters,
-        &defaults,
-        &arguments,
-    );
-
-    // **The operators and qualifiers the spelling around the name carries**: `const reference&` is `const T&`, and
-    // replacing only the name must keep both ends.
-    let (leading, core, trailing) = split_the_operators_of(&substituted);
-    if core.is_empty()
-        || !core
-            .chars()
-            .all(|character| character.is_alphanumeric() || character == '_')
-    {
-        return substituted;
+        ComputedType::Primary(_) | ComputedType::Function(_) | ComputedType::Array { .. }
+    ) {
+        return returns.clone();
     }
+    let Some(name) = returns.bare_name() else {
+        return returns.clone();
+    };
+    if index::types::PrimaryType::from_spelling(name).is_some() {
+        return returns.clone();
+    }
+    // **A concrete class is already the answer.** When the name is declared as a class (not as an alias carrying its
+    // own type), the structural return already names it; only a dependent member (`reference` in a class body) or an
+    // alias target needs the member walk. This keeps the common subscript answer — `operator[]` returning a class —
+    // from paying for a member list. The check is on the declaration the index files for the *name*: a class member
+    // alias that shadows a like-named class in another class would be missed, and that is the trade this fast path
+    // has always made.
+    if !returns.depends_on_a_parameter() {
+        let declared: Vec<_> = index.files_declaring(name, path);
+        if declared
+            .iter()
+            .any(|declaration| declaration.fact.kind == DeclKind::Type)
+            && !declared
+                .iter()
+                .any(|declaration| declaration.fact.has_type_of())
+        {
+            return returns.clone();
+        }
+    }
+    // **The class the member belongs to, with a class alias followed through its own declaration** — `std::string`
+    // is `basic_string<char, char_traits<char>, allocator<char>>`, and the members whose types are resolved here are
+    // `basic_string`'s. The qualifier is written on the *use*, so it is put back on the target: a `const std::string`
+    // must stay const, or the member choice treats the object as mutable.
+    let class = a_class_through_its_aliases(index, path, class_type);
+    let resolved =
+        a_type_through_the_members(index, scopes, root, path, &class, returns, &[], &[], 0);
 
-    // **The class's own declaration of that name**, which is the only one whose parameters are the ones in hand.
-    let Known::Yes((fact, _)) = member_fact(
-        &sema::declarations::ShapeTable::new(),
-        index,
-        scopes,
-        root,
-        path,
-        &the_class_spelling(&class_type),
-        &core,
-        None,
-    ) else {
-        return substituted;
-    };
-    let Some(target) = fact.type_of.as_deref() else {
-        return substituted;
-    };
-    let target =
-        sema::types::substituted_spelling_with_defaults(target, &parameters, &defaults, &arguments);
-    // **And the target is a *name* too**, so it is followed before it is answered: `pointer` is `_Val*` in the class
-    // that declares it, and `_Alloc_traits::reference` is whatever that alias names. Answering the spelling instead
-    // is what made `map::find(text)->second` look `second` up in `_Rb_tree_iterator` rather than in its `pair`.
-    let target = a_spelling_through_the_aliases(
-        index,
-        scopes,
-        root,
-        path,
-        &class_type,
-        &[],
-        &target,
-        MAX_ALIAS_HOPS,
-    );
-    // **The substitution runs again, because the aliases put parameter names back.** `std::string`'s `operator[]`
-    // returns `reference`, which is `value_type&`, and `value_type` is `_Elem` — so the first substitution cannot
-    // reach it (no parameter is written in `reference`) and the alias walk hands back `_Elem&`: a spelling no reader
-    // can use. Measured through the server, `s[0]` on a `std::string&` answered **`_Elem&`** where a compiler answers
-    // `char&`; the second pass is one call and turns it into `char&`.
-    let target = sema::types::substituted_spelling_with_defaults(
-        &target,
-        &parameters,
-        &defaults,
-        &arguments,
-    );
-    // **`reference` is `value_type&`** — the standard's definition for every container, and the one an allocator's
-    // alias chain can hide. See [`a_reference_resolved_through_its_value_type`].
-    let target = a_reference_resolved_through_its_value_type(
-        index,
-        scopes,
-        root,
-        path,
-        &class_type,
-        &core,
-        &target,
-        &parameters,
-        &defaults,
-        &arguments,
-    )
-    .unwrap_or(target);
-    format!("{leading}{target}{trailing}")
+    // **`reference` is `value_type&`** — the standard's own definition for every container, and the one an
+    // implementation's allocator alias chain can hide. When the walk still ends on the name `value_type`, the class's
+    // own `value_type` is the answer: libstdc++'s chain goes through `_Tp_alloc_type::value_type`, which names the
+    // very alias the member list has already substituted for this instantiation. Nothing is printed or parsed: the
+    // unresolved core is replaced by the member's computed type, and the reference wrapper the alias wrote around it
+    // is kept.
+    if let Some(kind) = a_reference_alias(returns)
+        && names_a_value_type(&resolved)
+        && let Some(value_type) = a_member_of_the_class(
+            index,
+            scopes,
+            root,
+            path,
+            &class,
+            "value_type",
+            &[],
+            &[],
+            &[],
+            0,
+        )
+    {
+        let value_type = match kind {
+            ReferenceAlias::Const => a_qualified(value_type, true, false),
+            ReferenceAlias::Mutable => value_type,
+        };
+        return replace_bare_core(&resolved, &a_name_ends_in_value_type, &value_type);
+    }
+    resolved
 }
 
-/// **`reference` is `value_type&`** — the standard's own definition for every container, and the one an
-/// implementation's allocator alias chain can hide.
+/// **Which `reference` alias a return type names**, when it names one — the standard's two, and nothing else.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReferenceAlias {
+    Mutable,
+    Const,
+}
+
+fn a_reference_alias(type_of: &ComputedType) -> Option<ReferenceAlias> {
+    match type_of.bare_name() {
+        Some("reference") => Some(ReferenceAlias::Mutable),
+        Some("const_reference") => Some(ReferenceAlias::Const),
+        _ => None,
+    }
+}
+
+/// **The class a use names, with its class alias followed** — `std::string` → `basic_string<char, …>`.
 ///
-/// libstdc++ writes `vector::reference` as `_Alloc_traits::reference` →
-/// `__alloc_traits<_Tp_alloc_type>::reference` → `value_type&` → `_Tp_alloc_type::value_type`, and `_Tp_alloc_type`
-/// is `__alloc_traits<…>::rebind_alloc<_Tp>` — a `rebind` through a partial specialization, which this layer does not
-/// instantiate. The walk therefore hands back `_Tp_alloc_type::value_type&`: a spelling no reader can use, and one
-/// that names **`value_type`**, the very name the standard defines `reference` in terms of — and which the member
-/// list has already substituted for the instantiation the reader wrote.
+/// One step per declaration, bounded by [`MAX_ALIAS_HOPS`] because a corpus can write `using A = A;`. The target's
+/// own class name is qualified through the index (`basic_string` in `<string>` is `std::basic_string`), and the
+/// use's `const`/`volatile` is re-applied to it — the qualifier is a property of the *use*, not of the alias.
+fn a_class_through_its_aliases(
+    index: &ProjectIndex,
+    path: &Path,
+    class_type: &ComputedType,
+) -> ComputedType {
+    let mut current = class_type.clone();
+    for _ in 0..MAX_ALIAS_HOPS {
+        let Some(name) = current.class_name().map(str::to_string) else {
+            break;
+        };
+        let Some(target) = a_class_alias_target(index, path, &name, current.arguments()) else {
+            break;
+        };
+        let target = a_class_named_with_the_index(index, path, target);
+        let qualifiers = current.qualifiers();
+        let needs_a_qualifier = (qualifiers.is_const() && !target.is_const())
+            || (qualifiers.is_volatile() && !target.is_volatile());
+        let target = match needs_a_qualifier {
+            true => a_qualified(target, qualifiers.is_const(), qualifiers.is_volatile()),
+            false => target,
+        };
+        // **An alias that names itself ends the walk**, the same rule the spelling walk applies to `using A = A;`.
+        if target.class_name() == Some(name.as_str()) {
+            break;
+        }
+        current = target;
+    }
+    current
+}
+
+/// **A class alias's target as the computation layer holds it**, or `None` when the name is not a class alias.
 ///
-/// So when a `reference`/`const_reference` alias still names `value_type` after the walk, the class's own
-/// `value_type` is the answer: `std::vector<T>`'s is `std::vector<T>`, `std::map`'s is `pair<const K, V>`, and both
-/// are what the standard says. A container whose `reference` is written out — `basic_string`'s `_CharT&` — resolves
-/// in the walk and never reaches this, because the trigger is the **unresolved** spelling.
-#[allow(clippy::too_many_arguments)]
-fn a_reference_resolved_through_its_value_type(
+/// The target is the alias declaration's own `type_of` (an alias's target *is* its type, see `declared_alias_target`),
+/// with the alias's parameters paired with the arguments the use wrote. No spelling is parsed.
+fn a_class_alias_target(
+    index: &ProjectIndex,
+    path: &Path,
+    name: &str,
+    arguments: &[ComputedType],
+) -> Option<ComputedType> {
+    let declared = index.files_declaring(name, path);
+    let alias = declared
+        .iter()
+        .find(|declared| declared.fact.kind == DeclKind::Type && declared.fact.has_type_of())?;
+    let target = index.computed_type_of(alias.fact)?;
+    let pairing: Vec<(smol_str::SmolStr, ComputedType)> = alias
+        .fact
+        .parameters()
+        .iter()
+        .cloned()
+        .zip(arguments.iter().cloned())
+        .collect();
+    Some(match pairing.is_empty() {
+        true => target,
+        false => target.substituted_by_bindings(&pairing),
+    })
+}
+
+/// **A class name the index files qualified** — `basic_string` → `std::basic_string`.
+///
+/// An alias's target is written where the alias is declared, often unqualified, while a member question is asked with
+/// the name the index keys. Only a `Named`/`Generic` class is qualified; a fundamental or an unnamed shape is kept.
+fn a_class_named_with_the_index(
+    index: &ProjectIndex,
+    path: &Path,
+    type_of: ComputedType,
+) -> ComputedType {
+    match &type_of {
+        ComputedType::Named(name) if !name.contains("::") => {
+            match qualified_from_the_index(index, path, name) {
+                Some(qualified) if qualified != name.as_str() => {
+                    ComputedType::named(qualified, Vec::new())
+                }
+                _ => type_of,
+            }
+        }
+        ComputedType::Generic(generic) if !generic.name.contains("::") => {
+            match qualified_from_the_index(index, path, &generic.name) {
+                Some(qualified) if qualified != generic.name.as_str() => {
+                    ComputedType::named(qualified, generic.arguments.to_vec())
+                }
+                _ => type_of,
+            }
+        }
+        _ => type_of,
+    }
+}
+
+/// **One type with every bare *name* resolved as a member of `class`** — the structural heart of the walk.
+///
+/// The declarator's operators are transparent: a `Reference`, `Pointer`, `Array`, `Pack`, `Qualified` or
+/// `ElaboratedRecord` around a name is copied with its inside resolved, so `Reference { Named("value_type") }` becomes
+/// `Reference { Primary(int) }` — the reference the alias wrote is kept, and only the name inside it changes.
+///
+/// `visited` is the classes the walk has already left (outermost first) and `bindings` the names already paired in the
+/// scope (a class's template parameters, a member's own): both are what resolve a name that the current class does not
+/// declare, the same two pieces the spelling walk carries. `depth` bounds the recursion at [`MAX_ALIAS_HOPS`].
+fn a_type_through_the_members(
     index: &ProjectIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
-    class_type: &Type,
-    member: &str,
-    target: &str,
-    parameters: &[String],
-    defaults: &[String],
-    arguments: &[String],
-) -> Option<String> {
-    let is_const = match member {
-        "reference" => false,
-        "const_reference" => true,
-        _ => return None,
-    };
-    if !target.contains("::value_type") {
+    class: &ComputedType,
+    type_of: &ComputedType,
+    visited: &[ComputedType],
+    bindings: &[(smol_str::SmolStr, ComputedType)],
+    depth: usize,
+) -> ComputedType {
+    if depth > MAX_ALIAS_HOPS {
+        return type_of.clone();
+    }
+    match type_of {
+        ComputedType::Primary(_) | ComputedType::TemplateParameter(_) => type_of.clone(),
+        ComputedType::Named(name) => match a_name_through_the_members(
+            index,
+            scopes,
+            root,
+            path,
+            class,
+            name,
+            &[],
+            visited,
+            bindings,
+            depth,
+        ) {
+            Some(resolved) => resolved,
+            None => type_of.clone(),
+        },
+        ComputedType::Generic(generic) => {
+            // **The arguments are written in this class's scope too** — `alloc_traits<tp_alloc_type>`'s argument is
+            // an alias of the class whose member is being resolved, and it has to be concrete before the class can be
+            // asked about.
+            let arguments: Vec<ComputedType> = generic
+                .arguments
+                .iter()
+                .map(|argument| {
+                    a_type_through_the_members(
+                        index,
+                        scopes,
+                        root,
+                        path,
+                        class,
+                        argument,
+                        visited,
+                        bindings,
+                        depth + 1,
+                    )
+                })
+                .collect();
+            match a_name_through_the_members(
+                index,
+                scopes,
+                root,
+                path,
+                class,
+                &generic.name,
+                &arguments,
+                visited,
+                bindings,
+                depth,
+            ) {
+                Some(resolved) => resolved,
+                None => ComputedType::Generic(Arc::new(index::types::GenericType {
+                    name: generic.name.clone(),
+                    arguments: arguments.into_boxed_slice(),
+                })),
+            }
+        }
+        ComputedType::ElaboratedRecord { tag, of } => ComputedType::ElaboratedRecord {
+            tag: *tag,
+            of: Arc::new(a_type_through_the_members(
+                index, scopes, root, path, class, of, visited, bindings, depth,
+            )),
+        },
+        ComputedType::Pointer(to) => ComputedType::Pointer(Arc::new(a_type_through_the_members(
+            index, scopes, root, path, class, to, visited, bindings, depth,
+        ))),
+        ComputedType::Reference { to, rvalue } => ComputedType::Reference {
+            to: Arc::new(a_type_through_the_members(
+                index, scopes, root, path, class, to, visited, bindings, depth,
+            )),
+            rvalue: *rvalue,
+        },
+        ComputedType::Array { of, extent } => ComputedType::Array {
+            of: Arc::new(a_type_through_the_members(
+                index, scopes, root, path, class, of, visited, bindings, depth,
+            )),
+            extent: extent.clone(),
+        },
+        ComputedType::Function(function) => {
+            ComputedType::Function(Arc::new(index::types::FunctionType {
+                returns: Arc::new(a_type_through_the_members(
+                    index,
+                    scopes,
+                    root,
+                    path,
+                    class,
+                    &function.returns,
+                    visited,
+                    bindings,
+                    depth,
+                )),
+                parameters: function
+                    .parameters
+                    .iter()
+                    .map(|parameter| {
+                        a_type_through_the_members(
+                            index, scopes, root, path, class, parameter, visited, bindings, depth,
+                        )
+                    })
+                    .collect(),
+            }))
+        }
+        ComputedType::Pack(of) => ComputedType::Pack(Arc::new(a_type_through_the_members(
+            index, scopes, root, path, class, of, visited, bindings, depth,
+        ))),
+        ComputedType::Qualified(qualified) => {
+            ComputedType::Qualified(Arc::new(index::types::QualifiedType {
+                of: Arc::new(a_type_through_the_members(
+                    index,
+                    scopes,
+                    root,
+                    path,
+                    class,
+                    &qualified.of,
+                    visited,
+                    bindings,
+                    depth,
+                )),
+                is_const: qualified.is_const,
+                is_volatile: qualified.is_volatile,
+            }))
+        }
+    }
+}
+
+/// **One name read as a member of `class`**, or `None` when this layer cannot place it.
+///
+/// The shapes, in the order C++ looks at them:
+///
+/// ```text
+/// A                        a member of this class (or of a class the walk came through)
+/// A<args>                  the same, with an alias template's own parameters paired with `args`
+/// X::A                     a member of the class `X` names — including a namespace-qualified `std::A`
+/// A<args>::value_type      the standard's `reference` chain, when `X` cannot be resolved (see below)
+/// ```
+///
+/// The last shape is the one the model cannot hold structurally: a **dependent qualified name** arrives as one
+/// [`ComputedType::Named`] string, so this is where its last `::` segment is read. That is a *name* split, not a type
+/// parse: the qualifier is resolved as a type through the same walk, and the answer is the member's computed type.
+/// When the qualifier is itself a member template of an instantiation (`A<args>::template rebind<t>::other`), the walk
+/// stops and reports the gap rather than guessing.
+fn a_name_through_the_members(
+    index: &ProjectIndex,
+    scopes: &ScopeTree,
+    root: &CppSyntaxNode,
+    path: &Path,
+    class: &ComputedType,
+    written: &str,
+    arguments: &[ComputedType],
+    visited: &[ComputedType],
+    bindings: &[(smol_str::SmolStr, ComputedType)],
+    depth: usize,
+) -> Option<ComputedType> {
+    if depth > MAX_ALIAS_HOPS {
         return None;
     }
-    let Known::Yes((fact, _)) = member_fact(
-        &sema::declarations::ShapeTable::new(),
+    // **The keywords a qualified name may carry are not its name** — `typename _Ty`, `template rebind`, `class A`.
+    let name = the_member_name(written.trim());
+    if name.is_empty() {
+        return None;
+    }
+    // **A name already paired in this scope is the type it stands for** — a class template's parameter, or a name a
+    // member's own declaration bound (`A` in `typename A::value_type` after `alloc_traits<allocator<int>>`).
+    if arguments.is_empty()
+        && let Some((_, bound)) = bindings.iter().find(|(bound, _)| bound == name)
+    {
+        return Some(bound.clone());
+    }
+    // **A qualified name is a member of whatever the qualifier names** — and the qualifier is resolved first, because
+    // it is often a member alias of the class in hand (`tp_alloc`, `_Alloc_traits`) or a template parameter.
+    if let Some((qualifier, member)) = split_at_the_last_scope(name) {
+        if let Some(owner) = a_qualifier_through_the_members(
+            index, scopes, root, path, class, &qualifier, visited, bindings, depth,
+        ) {
+            let owner = a_class_through_its_aliases(index, path, &owner);
+            if let Some(found) = a_member_of_the_class(
+                index,
+                scopes,
+                root,
+                path,
+                &owner,
+                the_member_name(&member),
+                arguments,
+                visited,
+                bindings,
+                depth,
+            ) {
+                return Some(found);
+            }
+        }
+        // **`reference` is `value_type&`** — when the qualifier is a dependent name this layer cannot instantiate
+        // (`some_allocator<T>`), the member the standard defines everything in terms of is the class's own
+        // `value_type`, and it *is* substituted in the member list.
+        if the_member_name(&member) == "value_type" {
+            return a_member_of_the_class(
+                index,
+                scopes,
+                root,
+                path,
+                class,
+                "value_type",
+                &[],
+                visited,
+                bindings,
+                depth,
+            );
+        }
+        return None;
+    }
+    // **An unqualified name is a member of this class first, then of the classes the walk came through** — the same
+    // order the spelling walk uses, and the reason a library's `_Tp_alloc_type` written three classes back is still
+    // found by the class that wrote it.
+    for scope in std::iter::once(class).chain(visited.iter().rev()) {
+        if let Some(found) = a_member_of_the_class(
+            index, scopes, root, path, scope, name, arguments, visited, bindings, depth,
+        ) {
+            return Some(found);
+        }
+    }
+    // **A concrete class name is already the type it names.** It is kept as written, so a return type that is a
+    // class — the common subscript answer — never reaches an alias lookup at all.
+    if index
+        .files_declaring(name, path)
+        .iter()
+        .any(|declared| declared.fact.kind == DeclKind::Type && !declared.fact.has_type_of())
+    {
+        return Some(ComputedType::named(name, arguments.to_vec()));
+    }
+    None
+}
+
+/// **The class a qualifier names**, resolved the way a name in the class's scope is: a template parameter already
+/// paired, a member alias, a class alias, or a class the index knows (`std::allocator`).
+#[allow(clippy::too_many_arguments)]
+fn a_qualifier_through_the_members(
+    index: &ProjectIndex,
+    scopes: &ScopeTree,
+    root: &CppSyntaxNode,
+    path: &Path,
+    class: &ComputedType,
+    qualifier: &str,
+    visited: &[ComputedType],
+    bindings: &[(smol_str::SmolStr, ComputedType)],
+    depth: usize,
+) -> Option<ComputedType> {
+    let qualifier = the_member_name(qualifier.trim());
+    if qualifier.is_empty() {
+        return None;
+    }
+    if let Some((_, bound)) = bindings.iter().find(|(bound, _)| bound == qualifier) {
+        return Some(bound.clone());
+    }
+    // **`A<args>::template name<args2>` is the one shape the model cannot hold**: the qualifier is a member *template*
+    // of an instantiation, and the index's member list answers the nested class by a spelling it does not store
+    // structurally (`A<args>::name<args2>`). Reported rather than reconstructed.
+    if names_a_member_of_an_instantiation(qualifier) {
+        return None;
+    }
+    let (head, written_arguments) = the_name_and_its_arguments(qualifier);
+    let arguments: Vec<ComputedType> = written_arguments
+        .iter()
+        .map(|argument| {
+            an_argument_through_the_members(
+                index, scopes, root, path, class, argument, visited, bindings, depth,
+            )
+        })
+        .collect::<Option<Vec<_>>>()?;
+    // **A member alias of this class, or of a class the walk came through** — `tp_alloc` is a member of `vector`
+    // even when the use is written three classes deeper.
+    for scope in std::iter::once(class).chain(visited.iter().rev()) {
+        if let Some(found) = a_member_of_the_class(
+            index, scopes, root, path, scope, head, &arguments, visited, bindings, depth,
+        ) && found.class_name().is_some()
+        {
+            return Some(found);
+        }
+    }
+    // **A class alias used as a qualifier** — `std::string::reference`.
+    if let Some(target) = a_class_alias_target(index, path, head, &arguments) {
+        return Some(a_class_named_with_the_index(index, path, target));
+    }
+    // **A class the index knows** — `std::allocator<int>`, a nested `Outer::Inner`, or a plain `Widget`.
+    let named = ComputedType::named(head, arguments);
+    let known = index
+        .files_declaring(head, path)
+        .iter()
+        .any(|declared| declared.fact.kind == DeclKind::Type)
+        || matches!(
+            members_of_computed(index, scopes, root, path, &named),
+            Known::Yes(_)
+        );
+    known.then_some(named)
+}
+
+/// **One template argument written in `class`'s scope**, as the type it names.
+///
+/// The arguments the walk meets are names (`_Tp_alloc_type`, `Alloc`, `value_type`) — a member alias, a template
+/// parameter, or a class. Anything with an operator or a space in it is a *type* this name-level reader does not
+/// lower, and the caller then leaves the qualifier unresolved rather than guessing: `None`.
+#[allow(clippy::too_many_arguments)]
+fn an_argument_through_the_members(
+    index: &ProjectIndex,
+    scopes: &ScopeTree,
+    root: &CppSyntaxNode,
+    path: &Path,
+    class: &ComputedType,
+    written: &str,
+    visited: &[ComputedType],
+    bindings: &[(smol_str::SmolStr, ComputedType)],
+    depth: usize,
+) -> Option<ComputedType> {
+    let written = written.trim();
+    if written.is_empty() {
+        return None;
+    }
+    if let Some(primary) = index::types::PrimaryType::from_spelling(written) {
+        return Some(ComputedType::Primary(primary));
+    }
+    // **A plain name only.** `unsigned long` is handled above; `const char*` is not a name, and its qualifiers and
+    // operators are a type's shape this reader does not reconstruct.
+    if !written
+        .chars()
+        .all(|character| character.is_alphanumeric() || matches!(character, '_' | ':'))
+    {
+        return None;
+    }
+    match a_name_through_the_members(
         index,
         scopes,
         root,
         path,
-        &the_class_spelling(class_type),
-        "value_type",
-        None,
-    ) else {
+        class,
+        written,
+        &[],
+        visited,
+        bindings,
+        depth + 1,
+    ) {
+        Some(resolved) => Some(resolved),
+        None => Some(ComputedType::Named(written.into())),
+    }
+}
+
+/// **One member of `class`, with the class's substitution already applied** — the step both the name and qualifier
+/// readers are made of.
+///
+/// `arguments` pair with the member's *own* parameters when it is an alias template (`rebind_alloc<T>`), and the
+/// target is resolved in the class's scope, with the member's own bindings added to the names already paired: a
+/// member of `alloc_traits<allocator<int>>` writes `value_type` as `typename A::value_type`, and `A` is only known
+/// from the row's substitution.
+#[allow(clippy::too_many_arguments)]
+fn a_member_of_the_class(
+    index: &ProjectIndex,
+    scopes: &ScopeTree,
+    root: &CppSyntaxNode,
+    path: &Path,
+    class: &ComputedType,
+    name: &str,
+    arguments: &[ComputedType],
+    visited: &[ComputedType],
+    bindings: &[(smol_str::SmolStr, ComputedType)],
+    depth: usize,
+) -> Option<ComputedType> {
+    let Known::Yes(list) = members_of_computed(index, scopes, root, path, class) else {
         return None;
     };
-    let written = fact.type_of.as_deref()?;
-    let value_type =
-        sema::types::substituted_spelling_with_defaults(written, parameters, defaults, arguments);
-    if value_type.trim().is_empty() || value_type.contains("::value_type") {
-        return None;
+    let found = list.members.iter().find(|member| {
+        index.member_name(member) == name && index.member_computed_type(member).is_some()
+    })?;
+    let mut target = index.member_computed_type(found)?;
+    // **An alias template's own parameters pair with the arguments written on it** — `rebind_alloc<_Other>` is
+    // `allocator<_Other>`, and the use wrote the `<…>`.
+    if !arguments.is_empty()
+        && let Some(fact) = index.member_fact(found)
+        && !fact.parameters().is_empty()
+    {
+        let pairing: Vec<(smol_str::SmolStr, ComputedType)> = fact
+            .parameters()
+            .iter()
+            .cloned()
+            .zip(arguments.iter().cloned())
+            .collect();
+        target = target.substituted_by_bindings(&pairing);
     }
-    Some(match is_const {
-        true => format!("const {value_type}&"),
-        false => format!("{value_type}&"),
-    })
+    // **The names the row's substitution paired are in scope for its target** — a member inherited from a base
+    // carries both instantiations' bindings, and its target was written where *that* class's parameters are names.
+    let mut here = bindings.to_vec();
+    if let Some(substitution) = &found.substitution {
+        here.extend(substitution.bindings.iter().cloned());
+    }
+    // **The class the member was declared in stays on the visited list** when it is not the class asked about, so a
+    // name the leaving class wrote can still be resolved by the walk below.
+    let mut deeper = visited.to_vec();
+    if found.declared_in != class.class_name().unwrap_or_default() {
+        deeper.push(class.clone());
+    }
+    Some(a_type_through_the_members(
+        index,
+        scopes,
+        root,
+        path,
+        class,
+        &target,
+        &deeper,
+        &here,
+        depth + 1,
+    ))
+}
+
+/// **A class type with a `const`/`volatile` qualifier around it**, unless it already carries it.
+fn a_qualified(type_of: ComputedType, is_const: bool, is_volatile: bool) -> ComputedType {
+    let is_const = is_const && !type_of.is_const();
+    let is_volatile = is_volatile && !type_of.is_volatile();
+    if !is_const && !is_volatile {
+        return type_of;
+    }
+    ComputedType::Qualified(Arc::new(index::types::QualifiedType {
+        of: Arc::new(type_of),
+        is_const,
+        is_volatile,
+    }))
+}
+
+/// **Does this type still name the standard's `value_type` anywhere?** — the trigger for the `reference` fallback.
+///
+/// A name that reached here was not resolved by the member walk (a concrete alias would have been replaced), so it is
+/// the dependent `_Tp_alloc_type::value_type`-shaped tail the fallback exists for. `value_type` as a *whole* name is
+/// included: a class whose member list could not be read still answers the standard's definition.
+fn names_a_value_type(type_of: &ComputedType) -> bool {
+    match type_of {
+        ComputedType::Named(name) | ComputedType::TemplateParameter(name) => {
+            a_name_ends_in_value_type(name)
+        }
+        ComputedType::Generic(generic) => {
+            a_name_ends_in_value_type(&generic.name)
+                || generic.arguments.iter().any(names_a_value_type)
+        }
+        ComputedType::ElaboratedRecord { of, .. }
+        | ComputedType::Pointer(of)
+        | ComputedType::Reference { to: of, .. }
+        | ComputedType::Array { of, .. }
+        | ComputedType::Pack(of) => names_a_value_type(of),
+        ComputedType::Qualified(qualified) => names_a_value_type(&qualified.of),
+        ComputedType::Primary(_) | ComputedType::Function(_) => false,
+    }
+}
+
+/// **This type with the bare core its name satisfies replaced** — `Reference { Named("_Alloc::value_type") }` becomes
+/// `Reference { Primary(int) }` when `matches` accepts `_Alloc::value_type`: the declarator's operators stay where the
+/// alias wrote them, and only the named core changes. This is the small structural replace the fallback at the end of
+/// [`a_members_answer_as_a_type`] is made of; the walk itself resolves a core in place
+/// ([`a_type_through_the_members`]).
+fn replace_bare_core(
+    type_of: &ComputedType,
+    matches: &dyn Fn(&str) -> bool,
+    with: &ComputedType,
+) -> ComputedType {
+    match type_of {
+        ComputedType::Named(name) if matches(name) => with.clone(),
+        ComputedType::Generic(generic) if matches(&generic.name) => with.clone(),
+        ComputedType::Generic(generic) => {
+            ComputedType::Generic(Arc::new(index::types::GenericType {
+                name: generic.name.clone(),
+                arguments: generic
+                    .arguments
+                    .iter()
+                    .map(|argument| replace_bare_core(argument, matches, with))
+                    .collect(),
+            }))
+        }
+        ComputedType::ElaboratedRecord { tag, of } => ComputedType::ElaboratedRecord {
+            tag: *tag,
+            of: Arc::new(replace_bare_core(of, matches, with)),
+        },
+        ComputedType::Pointer(to) => {
+            ComputedType::Pointer(Arc::new(replace_bare_core(to, matches, with)))
+        }
+        ComputedType::Reference { to, rvalue } => ComputedType::Reference {
+            to: Arc::new(replace_bare_core(to, matches, with)),
+            rvalue: *rvalue,
+        },
+        ComputedType::Array { of, extent } => ComputedType::Array {
+            of: Arc::new(replace_bare_core(of, matches, with)),
+            extent: extent.clone(),
+        },
+        ComputedType::Function(function) => {
+            ComputedType::Function(Arc::new(index::types::FunctionType {
+                returns: Arc::new(replace_bare_core(&function.returns, matches, with)),
+                parameters: function
+                    .parameters
+                    .iter()
+                    .map(|parameter| replace_bare_core(parameter, matches, with))
+                    .collect(),
+            }))
+        }
+        ComputedType::Pack(of) => {
+            ComputedType::Pack(Arc::new(replace_bare_core(of, matches, with)))
+        }
+        ComputedType::Qualified(qualified) => {
+            ComputedType::Qualified(Arc::new(index::types::QualifiedType {
+                of: Arc::new(replace_bare_core(&qualified.of, matches, with)),
+                is_const: qualified.is_const,
+                is_volatile: qualified.is_volatile,
+            }))
+        }
+        ComputedType::Primary(_) | ComputedType::Named(_) | ComputedType::TemplateParameter(_) => {
+            type_of.clone()
+        }
+    }
+}
+
+/// **Does a (possibly qualified) name end in `value_type`?** — `typename A::value_type` and `value_type` both do.
+fn a_name_ends_in_value_type(name: &str) -> bool {
+    match split_at_the_last_scope(name) {
+        Some((_, last)) => the_member_name(&last) == "value_type",
+        None => the_member_name(name) == "value_type",
+    }
+}
+
+/// **Is this name a member of an instantiation** — `A<args>::member`, `A<args>::template member<args2>`?
+///
+/// The one shape the computed type cannot hold: `ComputedType` has no *qualified name* node, so a dependent name is
+/// flattened to a `Named` string, and a member of `A<args>` would have to be looked up in a class the model cannot
+/// describe without the enclosing instantiation's bindings. The walk reports the gap by stopping here rather than
+/// reconstructing the spelling.
+fn names_a_member_of_an_instantiation(name: &str) -> bool {
+    let Some(open) = name.find('<') else {
+        return false;
+    };
+    let mut depth = 0usize;
+    for (at, character) in name[open..].char_indices() {
+        match character {
+            '<' => depth += 1,
+            '>' => {
+                depth -= 1;
+                if depth == 0 {
+                    return name[open + at + 1..].trim_start().starts_with("::");
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }

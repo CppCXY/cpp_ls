@@ -1469,6 +1469,8 @@ template <class... Args>
 void forward_plain(Args... args);
 
 void classic(const char* format, ...);
+
+void only_ellipsis(...);
 ";
     let calls = "\
 #include \"other.h\"
@@ -1477,6 +1479,7 @@ void use() {
     forward_all(1, 2, 3);
     forward_plain(1, 2, 3);
     classic(\"%d %d %d\", 1, 2, 3);
+    only_ellipsis(1, 2, 3);
 }
 ";
     let codes = codes_with_two_files(calls, declarations);
@@ -2097,14 +2100,13 @@ void f() {
     );
 }
 
-/// **A named parameter is not checked, and that is a gap rather than a rule.**
+/// **A named parameter is checked like an unnamed one**, because the type is read from the parameter's own node.
 ///
-/// `parameter_spellings_of` returns the parameter as the file wrote it — `int width` — and `parse_type_spelling` reads a
-/// *type*, so the comparison sees a spelling it cannot parse and says nothing. Measured: the same call is reported when
-/// the parameter is unnamed (`void resize(int)`) and silent when it is named, which is the shape every real codebase
-/// writes. `sema::overload::parameters_in` already strips the name (`a_type_without_its_name`), so the fix is to read the
-/// spellings through it — recorded here rather than asserted, because changing it makes this check fire on code it has
-/// never judged before, which is a census to run first.
+/// The check used to read the declaration's parameter *text* — `int width` — and parse it as a type, so it saw a
+/// spelling it could not read and said nothing: the same call was reported when the parameter was unnamed
+/// (`void resize(int)`) and silent when it was named, which is the shape every real codebase writes. The type is now
+/// lowered from the `CppParam` — the specifier sequence plus the declarator, with the name a separate part of the tree
+/// — so a parameter's name cannot reach the type at all.
 #[test]
 fn a_named_parameter_is_checked_too() {
     let source = "\
@@ -2224,12 +2226,16 @@ int main()
         match session.members_of(&view, "std::vector<int>") {
             Known::Yes(list) => {
                 for member in &list.members {
+                    let fact = session
+                        .index()
+                        .member_fact(member)
+                        .expect("the row names a declaration the index holds");
                     eprintln!(
                         "PROBE {:?} kind {:?} params {:?} type_of {:?}",
-                        member.fact.name,
-                        member.fact.kind,
-                        member.fact.parameter_list(),
-                        member.fact.type_of
+                        fact.name,
+                        fact.kind,
+                        fact.parameter_list(),
+                        session.index().type_spelling_of(fact)
                     );
                 }
             }
@@ -4253,7 +4259,7 @@ int free_function() { }
 ///
 /// `_Ty` is `std::vector`'s own parameter, and what it accepts is decided by the call — there is nothing to compare an
 /// argument against. The relation answered `No` (the target names a type nothing declares), and that refusal is what
-/// the diagnostic was made of; `convert::conversion`'s template-parameter rule sits in the `Unknown` arm and never ran
+/// the diagnostic was made of; `convert::conversion_to`'s template-parameter rule sits in the `Unknown` arm and never
 /// for a `No`.
 #[test]
 fn a_template_parameter_parameter_is_never_a_mismatch() {
@@ -4409,7 +4415,7 @@ int *find(int n) {
 
 /// **In C a record is nobody else's type.** `struct second` is not a `struct first`, and `int *` is not a
 /// `struct point *`: C has no inheritance, no converting constructor and no overload, so the pair is decided from
-/// the two spellings and the tag keyword C writes for it.
+/// the two types and the tag keyword C writes on the target.
 ///
 /// The negative half is the point of the language gate: in C++ the same pair is a *hierarchy* question — a base
 /// pointer converts, and a converting constructor may exist — so it stays `Unknown` there, as it did before.
@@ -4444,12 +4450,53 @@ static int caller(void) { struct second other = {0}; return take(other); }
     );
 }
 
+/// **A `union` writes a record tag too.** The C rule is about the keyword C writes before a name, and `union value`
+/// is as much a record as `struct point`: an `int *` is not a `union value *`, an `int` is not a `union value`, and a
+/// `union value` converts to itself. The functions are **definitions**, so both sides of each call are lowered from
+/// the CST rather than resolved from a stored spelling — which is the path the tag now travels structurally.
+#[test]
+fn a_union_is_a_record_type_in_c() {
+    let through_a_pointer = "\
+union value { int integer; double real; };
+static void takes_value(union value *value) { (void)value; }
+static void caller(void) { int number = 0; takes_value(&number); }
+";
+    assert!(
+        codes_of_a_file("/p/a.c", through_a_pointer).contains(&DiagnosticCode::ParamTypeCheck),
+        "an `int *` is not a `union value *`: {:?}",
+        codes_of_a_file("/p/a.c", through_a_pointer)
+    );
+
+    let by_value = "\
+union value { int integer; double real; };
+static void takes_value(union value value) { (void)value; }
+static void caller(void) { takes_value(1); }
+";
+    assert!(
+        codes_of_a_file("/p/b.c", by_value).contains(&DiagnosticCode::ParamTypeCheck),
+        "an `int` is not a `union value`: {:?}",
+        codes_of_a_file("/p/b.c", by_value)
+    );
+
+    let the_same_record = "\
+union value { int integer; double real; };
+static void takes_value(union value value) { (void)value; }
+static void caller(union value v) { takes_value(v); }
+";
+    assert!(
+        !codes_of_a_file("/p/c.c", the_same_record).contains(&DiagnosticCode::ParamTypeCheck),
+        "a `union value` converts to itself: {:?}",
+        codes_of_a_file("/p/c.c", the_same_record)
+    );
+}
+
 /// **The tag is the evidence, not the name.** A `typedef` that hides a builtin is not a record — `size_t` is an
 /// `unsigned long long` — and a `void *` converts to any object pointer in C.
 ///
 /// Measured doing it the other way: the first version asked the index "is this name a class?", and `members_of`
 /// answers `Yes` for a typedef's underlying type, so `takes_size_t(1)` was reported as a record conversion. The
-/// spelling `struct …` cannot be written by a typedef, which is why the rule reads the *spelling*.
+/// keyword `struct …` cannot be written by a typedef, and the type carries it as `Type::ElaboratedRecord`, which is
+/// why the rule reads the *type* rather than a name.
 #[test]
 fn a_typedef_and_a_void_pointer_are_not_refused_as_records() {
     let typedef_hidden = "\

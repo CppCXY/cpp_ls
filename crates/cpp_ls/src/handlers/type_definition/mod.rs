@@ -44,6 +44,7 @@
 use cpp_code_analysis::DeclKind;
 use cpp_code_analysis::FileView;
 use cpp_code_analysis::file;
+use cpp_code_analysis::index::types::ComputedType;
 use cpp_code_analysis::sema;
 use cpp_code_analysis::{FileProvider, Known, Session};
 use cpp_parser::SourceRange;
@@ -130,8 +131,12 @@ pub fn type_definitions_of<F: FileProvider + Clone>(
         else {
             continue;
         };
-        let spelling = found.type_of.to_string();
-        if let Some(locations) = declarations_of_a_type(session, view, &spelling) {
+        if let Some(locations) = found
+            .type_value
+            .as_ref()
+            .and_then(|type_of| declarations_of_a_type_value(session, view, type_of))
+            .or_else(|| declarations_of_a_type(session, view, &found.type_of))
+        {
             return locations;
         }
     }
@@ -155,8 +160,12 @@ pub fn type_definitions_of<F: FileProvider + Clone>(
             let Known::Yes(found) = session.type_at(&rendering, at) else {
                 continue;
             };
-            let spelling = found.type_of.to_string();
-            if let Some(locations) = declarations_of_a_type(session, view, &spelling) {
+            if let Some(locations) = found
+                .type_value
+                .as_ref()
+                .and_then(|type_of| declarations_of_a_type_value(session, view, type_of))
+                .or_else(|| declarations_of_a_type(session, view, &found.type_of))
+            {
                 return locations;
             }
         }
@@ -170,10 +179,13 @@ pub fn type_definitions_of<F: FileProvider + Clone>(
     };
     let mut found = Vec::new();
     for definition in &defined.found {
-        if !matches!(definition.fact.kind, DeclKind::Type) {
+        let Some((file, fact)) = session.definition_parts(definition) else {
+            continue;
+        };
+        if !matches!(fact.kind, DeclKind::Type) {
             continue;
         }
-        if let Some(location) = location_of(session, &definition.file, definition.fact.name_range) {
+        if let Some(location) = location_of(session, &file, fact.name_range) {
             found.push(location);
         }
     }
@@ -186,23 +198,42 @@ pub fn type_definitions_of<F: FileProvider + Clone>(
 /// `const Widget&`, `ns::Widget`, `Widget<T>`. The lookup is by the **last segment without its template arguments**,
 /// which is the name a declaration is filed under; the filter to `DeclKind::Type` is what keeps a function of the same
 /// name from answering.
+fn declarations_of_a_type_value<F: FileProvider + Clone>(
+    session: &Session<F>,
+    view: &FileView,
+    type_of: &ComputedType,
+) -> Option<Vec<Location>> {
+    declarations_of_a_type_name(session, view, type_of.class_name()?)
+}
+
 fn declarations_of_a_type<F: FileProvider + Clone>(
     session: &Session<F>,
     view: &FileView,
     spelling: &str,
 ) -> Option<Vec<Location>> {
     let name = the_name_of_a_type(spelling)?;
+    declarations_of_a_type_name(session, view, &name)
+}
+
+fn declarations_of_a_type_name<F: FileProvider + Clone>(
+    session: &Session<F>,
+    view: &FileView,
+    name: &str,
+) -> Option<Vec<Location>> {
     // **One query, the same one every other name lookup makes**: the index answers with the declarations visible from
     // this file, "own file wins" included.
     let mut found = Vec::new();
-    let Known::Yes(defined) = session.index().definitions(&name, &view.path) else {
+    let Known::Yes(defined) = session.index().definitions(name, &view.path) else {
         return None;
     };
     for definition in &defined.found {
-        if !matches!(definition.fact.kind, DeclKind::Type) {
+        let Some((file, fact)) = session.definition_parts(definition) else {
+            continue;
+        };
+        if !matches!(fact.kind, DeclKind::Type) {
             continue;
         }
-        if let Some(location) = location_of(session, &definition.file, definition.fact.name_range) {
+        if let Some(location) = location_of(session, &file, fact.name_range) {
             found.push(location);
         }
     }
@@ -305,13 +336,11 @@ fn the_members_type<F: FileProvider + Clone>(
     let member = listed
         .members
         .iter()
-        .find(|member| member.fact.name == *access.member)?;
-    member
-        .fact
-        .returns
-        .as_deref()
-        .map(str::to_string)
-        .or_else(|| member.fact.type_of.clone().map(|ty| ty.to_string()))
+        .find(|member| session.index().member_name(member) == access.member.as_str())?;
+    session
+        .index()
+        .member_returns_spelling(member)
+        .or_else(|| session.index().member_type_spelling(member))
 }
 #[cfg(test)]
 mod tests {

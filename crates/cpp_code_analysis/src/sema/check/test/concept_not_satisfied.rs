@@ -92,6 +92,44 @@ fn an_overload_set_is_silent() {
     );
 }
 
+/// **`std::same_as` compares the argument's type structurally** — the constraint's argument is a `ComputedType` the
+/// fact carries, so `same_as<int>` is satisfied by `int` and refused by `long` (which converts, but is not the same
+/// type).
+#[test]
+fn same_as_compares_the_type_the_constraint_names() {
+    let codes = codes_of(
+        "template <std::same_as<int> T>\nT keep(T value);\n\n\
+         int f() {\n    int number = 0;\n    long wide = 0;\n    keep(number);\n    keep(wide);\n    return 0;\n}\n",
+    );
+    assert_eq!(
+        codes
+            .iter()
+            .filter(|code| **code == DiagnosticCode::ConceptNotSatisfied)
+            .count(),
+        1,
+        "`keep(number)` is the same type and silent; `keep(wide)` is not: {codes:?}"
+    );
+}
+
+/// **`std::convertible_to` asks the crate's one conversion relation** — an arithmetic widening converts and stays
+/// silent, while a pointer to an `int` does not and is reported. The constraint's argument is the `ComputedType` the
+/// fact holds; nothing is parsed at the call site.
+#[test]
+fn convertible_to_uses_the_conversion_relation() {
+    let codes = codes_of(
+        "template <std::convertible_to<int> T>\nT take(T value);\n\n\
+         int f() {\n    double real = 1.0;\n    const char* text = \"x\";\n    take(real);\n    take(text);\n    return 0;\n}\n",
+    );
+    assert_eq!(
+        codes
+            .iter()
+            .filter(|code| **code == DiagnosticCode::ConceptNotSatisfied)
+            .count(),
+        1,
+        "`double` converts to `int`; `const char*` does not: {codes:?}"
+    );
+}
+
 /// **An "object" concept over a value type is silence**: a class's answer needs its constructors, which this layer does
 /// not read, so only a reference is definitely not an object type.
 #[test]
@@ -104,5 +142,25 @@ fn an_object_concept_over_a_value_type_is_silent() {
         &codes,
         DiagnosticCode::ConceptNotSatisfied,
         "a value type is not answered about",
+    );
+}
+
+/// **A value argument makes a type concept's question unanswerable**, and the check stays silent.
+///
+/// `template <SomeConcept<42> T>` is a user-written concept, so it was silent before this arm existed. The case that
+/// pins the new representation is `std::same_as<42>`: it is a concept this check decides, and its first argument is
+/// a **value**, not a type. There is no type to compare `int` against, so the honest answer is "not known" — the old
+/// representation handed the check a fake type *named* `42` to compare against instead of no type at all.
+#[test]
+fn a_value_argument_is_not_a_type_to_compare() {
+    let codes = codes_of(
+        "template <SomeConcept<42> T>\nvoid take(T value);\n\n\
+         template <std::same_as<42> U>\nvoid keep(U value);\n\n\
+         int f() {\n    int number = 0;\n    take(1.0);\n    keep(number);\n    return 0;\n}\n",
+    );
+    assert_silent_about(
+        &codes,
+        DiagnosticCode::ConceptNotSatisfied,
+        "`SomeConcept<42>` is not evaluated, and `same_as<42>` asks about a value",
     );
 }

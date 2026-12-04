@@ -208,6 +208,53 @@ fn a_call_through_a_variable_is_not_a_free_function_of_that_name() {
     );
 }
 
+/// **A member call reads the list-level `...` from the fact, and a member without one keeps its arity.**
+///
+/// The member path is the one that resolves a member's parameters through the index
+/// (`ProjectIndex::parameter_facts_of`) rather than through a definition node, so it is where the fact's
+/// [`crate::DeclFact::variadic_parameters`] is the answer: no text is scanned, and `void f(...)` — variadic with no
+/// parameter at all — is representable because the bit is not a parameter fact. A member without the bit and without a
+/// pack is still judged at its written arity, which is the half that says the change did not make every callee
+/// variadic.
+#[test]
+fn a_member_call_reads_the_lists_ellipsis_from_the_fact() {
+    let variadic = codes_of(
+        "struct Logger {\n\
+         \x20   void log(const char* format, ...);\n\
+         };\n\
+         void g(Logger& logger) { logger.log(\"%d %d\", 1, 2); }\n",
+    );
+    assert_silent_about(
+        &variadic,
+        DiagnosticCode::ArgumentCount,
+        "`...` leaves room for the extra arguments",
+    );
+
+    let pack = codes_of(
+        "struct Logger {\n\
+         \x20   template <class... Args> void forward(Args&&... args);\n\
+         };\n\
+         void g(Logger& logger) { logger.forward(1, 2, 3); }\n",
+    );
+    assert_silent_about(
+        &pack,
+        DiagnosticCode::ArgumentCount,
+        "a pack leaves room for the rest",
+    );
+
+    let fixed = codes_of(
+        "struct Logger {\n\
+         \x20   void log(const char* format, int value);\n\
+         };\n\
+         void g(Logger& logger) { logger.log(\"%d\", 1, 2); }\n",
+    );
+    assert_reported(
+        &fixed,
+        DiagnosticCode::ArgumentCount,
+        "two parameters and three arguments is the finding",
+    );
+}
+
 /// **A comparison in a default argument does not swallow the rest of the parameter list.**
 ///
 /// The old text walk treated every `<` as a template depth; `bool ok = 1 < 2` therefore left the depth open and

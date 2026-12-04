@@ -101,7 +101,7 @@ fn a_definition_inside_an_if_reaches_the_rendering() {
         .find(|fact| fact.qualified_name() == "Widget::first")
         .expect("the fact");
     assert_eq!(
-        first.type_of.as_deref(),
+        session.index().type_spelling_of(first).as_deref(),
         Some("int"),
         "the type is the one the taken branch wrote"
     );

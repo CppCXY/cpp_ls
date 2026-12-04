@@ -18,11 +18,10 @@ use crate::FileView;
 use crate::preprocess;
 use cpp_parser::CppAstNode;
 use cpp_parser::CppEnumerator;
-use cpp_parser::CppParser;
-use cpp_parser::ParserConfig;
 use cpp_parser::is_trivia;
 use cpp_parser::token_at;
 use cpp_parser::{CppSyntaxKind, CppSyntaxNode, CppTokenKind};
+use cpp_parser::{LexerConfig, lex};
 
 /// **How many names one value may be followed through** — `A = B + 1`, `B = C << 2`, … A cycle (`const int a = b;
 /// const int b = a;`) is not something anyone writes, and a language server meets whatever is written: past this depth
@@ -56,47 +55,59 @@ pub fn value_at(
     }
 }
 
-/// Is this declarator's declaration `const` or `constexpr`? — read from the declaration's own text, up to the name.
+/// Is this declarator's declaration `const` or `constexpr`? — read from the declaration's **tokens**, up to the name.
 ///
 /// Up to the name and no further: a `const` in a *sibling* declarator (`int a = 1, b = 2;` after a `const int c = 3;`
 /// in the same statement) is that sibling's, and reading the whole statement would claim it here.
+///
+/// The question is asked of the tokens the tree already holds (`const` and `constexpr` are token kinds, not words to
+/// find), so a comment that mentions `const` before the name cannot make an ordinary variable look constant.
 fn is_a_constant_declaration(declarator: &CppSyntaxNode) -> bool {
-    let mut node = declarator.parent();
-    let declaration = loop {
-        let Some(inner) = node else {
-            return false;
-        };
-        if matches!(
-            CppSyntaxKind::from(inner.kind()),
+    let Some(declaration) = declarator.ancestors().skip(1).find(|node| {
+        matches!(
+            CppSyntaxKind::from(node.kind()),
             CppSyntaxKind::Declaration | CppSyntaxKind::InitDeclarator
-        ) {
-            break inner;
-        }
-        node = inner.parent();
+        )
+    }) else {
+        return false;
     };
-    let together = declaration.text_range().start();
-    let up_to_the_name = declarator
-        .text_range()
-        .start()
-        .checked_sub(together)
-        .and_then(|offset| {
-            declaration
-                .text()
-                .to_string()
-                .get(..usize::from(offset))
-                .map(str::to_string)
+    let up_to_the_name = declarator.text_range().start();
+    declaration
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .take_while(|token| token.text_range().start() < up_to_the_name)
+        .map(|token| CppTokenKind::from(token.kind()))
+        .any(|kind| {
+            matches!(
+                kind,
+                CppTokenKind::ConstKeyword
+                    | CppTokenKind::ConstexprKeyword
+                    | CppTokenKind::ConstevalKeyword
+                    | CppTokenKind::ConstinitKeyword
+            )
         })
-        .unwrap_or_default();
-    up_to_the_name
-        .split(|character: char| !character.is_alphanumeric() && character != '_')
-        .any(|word| matches!(word, "const" | "constexpr" | "consteval" | "constinit"))
 }
 
-/// **The value of a constant expression written as text**, with `names` answering for the identifiers in it.
+/// **The value of a constant expression written as text** — the **lexer boundary**, and only that.
+///
+/// A macro body is not a CST node in this crate: a caller's macro table hands one over as text, so it has to be lexed
+/// before the token evaluator can fold it. This function does exactly that one step and nothing else — it does **not**
+/// parse a declaration, and it is not the analysis path. The analysis path is [`value_of_tokens`] with the CST's own
+/// tokens; a **test** may use this because a test starts from a spelling, and this file's own `#define` bodies are read
+/// as tokens already ([`own_macro_body`]), so the only caller left is the macro body another file supplies.
 pub fn value_of(written: &str, names: &mut dyn FnMut(&str) -> Option<i64>) -> Option<i64> {
     let tokens = tokens_of(written);
+    value_of_tokens(&tokens, names)
+}
+
+/// **The value of a token sequence**, with `names` answering for the identifiers in it. No parse and no string
+/// reconstruction: the tokens come from the CST or from the lexer.
+pub fn value_of_tokens(
+    tokens: &[(CppTokenKind, String)],
+    names: &mut dyn FnMut(&str) -> Option<i64>,
+) -> Option<i64> {
     let mut at = 0usize;
-    let value = an_expression(&tokens, &mut at, names)?;
+    let value = an_expression(tokens, &mut at, names)?;
     (at == tokens.len()).then_some(value)
 }
 
@@ -119,8 +130,7 @@ fn an_enumerators_value(
         let after_the_name = tokens_after_the_name(&each)?;
         match after_the_name.first() {
             Some((kind, _)) if *kind == CppTokenKind::Assign => {
-                let written = join(&after_the_name[1..]);
-                value = value_of(&written, &mut |name| {
+                value = value_of_tokens(&after_the_name[1..], &mut |name| {
                     a_names_value(view, name, macro_body, depth + 1)
                 })?;
             }
@@ -146,7 +156,7 @@ fn a_declarators_value(
         return None;
     }
     let written = initialiser_of(declarator)?;
-    value_of(&written, &mut |name| {
+    value_of_tokens(&written, &mut |name| {
         a_names_value(view, name, macro_body, depth + 1)
     })
 }
@@ -162,7 +172,14 @@ fn a_names_value(
         return None;
     }
     // **A macro first**, because that is what the preprocessor would have done: `UCHAR_MAX` is `0xff` to the compiler.
-    if let Some(body) = own_macro_body(view, name).or_else(|| macro_body(name)) {
+    // This file's own `#define` is already a token list, so it goes straight to the evaluator; a macro body the caller
+    // reads out of another file arrives as text and is lexed at that boundary (see [`value_of`]).
+    if let Some(body) = own_macro_body(view, name) {
+        return value_of_tokens(&body, &mut |inner| {
+            a_names_value(view, inner, macro_body, depth + 1)
+        });
+    }
+    if let Some(body) = macro_body(name) {
         return value_of(&body, &mut |inner| {
             a_names_value(view, inner, macro_body, depth + 1)
         });
@@ -189,8 +206,9 @@ fn a_names_value(
     }
 }
 
-/// **This file's own object-like macro**, when it writes one with that name — the body is the text after the name.
-fn own_macro_body(view: &FileView, name: &str) -> Option<String> {
+/// **This file's own object-like macro**, when it writes one with that name — the body as the **tokens** the
+/// preprocessor read, never as one concatenated string.
+fn own_macro_body(view: &FileView, name: &str) -> Option<Vec<(CppTokenKind, String)>> {
     let preprocessing = preprocess(&view.source, view.tree.get_tokens());
     for spanned in &preprocessing.directives {
         if let preprocess::directive::Directive::Define(define) = &spanned.directive
@@ -201,14 +219,16 @@ fn own_macro_body(view: &FileView, name: &str) -> Option<String> {
                 .as_ref()
                 .is_none_or(|params| params.is_empty())
         {
-            // The body is **tokens**, and their own text is the spelling the folder reads: `0xff`, `1 << 4`.
+            // The body is already a token list — `0xff`, `1`, `<<`, `4` — and the evaluator reads tokens. Keeping the
+            // boundaries is also what makes `0xff` one literal rather than a spelling that has to be re-lexed.
             return Some(
                 definition
                     .body
                     .tokens
                     .iter()
-                    .map(|token| token.text.as_ref())
-                    .collect::<String>(),
+                    .filter(|token| !is_trivia(token.kind))
+                    .map(|token| (token.kind, token.text.to_string()))
+                    .collect(),
             );
         }
     }
@@ -216,13 +236,13 @@ fn own_macro_body(view: &FileView, name: &str) -> Option<String> {
 }
 
 /// **The initialiser a declarator writes**, as text — everything after its `=` and before its `,`/`;`.
-fn initialiser_of(declarator: &CppSyntaxNode) -> Option<String> {
+fn initialiser_of(declarator: &CppSyntaxNode) -> Option<Vec<(CppTokenKind, String)>> {
     let tokens = tokens_of_the_node(declarator);
     let equals = tokens
         .iter()
         .position(|(kind, _)| *kind == CppTokenKind::Assign)?;
     let mut depth = 0i32;
-    let mut written = String::new();
+    let mut written = Vec::new();
     for (kind, text) in &tokens[equals + 1..] {
         match text.as_str() {
             "(" | "[" | "{" | "<" => depth += 1,
@@ -230,11 +250,9 @@ fn initialiser_of(declarator: &CppSyntaxNode) -> Option<String> {
             "," | ";" if depth == 0 => break,
             _ => {}
         }
-        let _ = kind;
-        written.push_str(text);
-        written.push(' ');
+        written.push((*kind, text.clone()));
     }
-    (!written.trim().is_empty()).then(|| written.trim().to_string())
+    (!written.is_empty()).then_some(written)
 }
 
 /// The tokens after a declaration's own name, trivia dropped.
@@ -254,29 +272,19 @@ fn tokens_of_the_node(node: &CppSyntaxNode) -> Vec<(CppTokenKind, String)> {
         .collect()
 }
 
-fn join(tokens: &[(CppTokenKind, String)]) -> String {
-    tokens
-        .iter()
-        .map(|(_, text)| text.as_str())
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
 /// A constant expression's tokens, read by the crate's own lexer rather than split by hand: `0xff` and `'a'` are one
 /// token each, and `<<` is one operator.
 fn tokens_of(written: &str) -> Vec<(CppTokenKind, String)> {
-    let tree = CppParser::parse(written, ParserConfig::default());
-    let source = written.to_string();
-    tree.get_tokens()
-        .iter()
-        .filter(|token| {
-            let kind = token.kind;
-            !is_trivia(kind)
-        })
+    // **The lexer, not a synthetic parse.** A constant expression is a token sequence; parsing it as a declaration
+    // adds a grammar and a configuration for no answer the evaluator does not already have.
+    let (tokens, _errors) = lex(written, &LexerConfig::default());
+    tokens
+        .into_iter()
+        .filter(|token| !is_trivia(token.kind))
         .map(|token| {
-            let start = token.range.start_offset.min(source.len());
-            let end = token.range.end_offset().min(source.len());
-            (token.kind, source[start..end].to_string())
+            let start = token.range.start_offset.min(written.len());
+            let end = token.range.end_offset().min(written.len());
+            (token.kind, written[start..end].to_string())
         })
         .collect()
 }
@@ -465,38 +473,26 @@ mod tests {
             "FIRST_RESERVED" => Some(256),
             _ => None,
         };
+        // **The evaluator's input is tokens.** `tokens_of` is the lexer helper this module's boundary uses, and a test
+        // that started from a spelling would otherwise not exercise the token path at all.
+        let fold = |written: &str, names: &mut dyn FnMut(&str) -> Option<i64>| {
+            value_of_tokens(&tokens_of(written), names)
+        };
+        assert_eq!(fold("UCHAR_MAX + 1", &mut names), Some(256));
+        assert_eq!(fold("FIRST_RESERVED", &mut names), Some(256));
+        assert_eq!(fold("1 << 4", &mut names), Some(16));
+        assert_eq!(fold("0xff", &mut names), Some(255));
+        assert_eq!(fold("(1 + 2) * 3", &mut names), Some(9));
+        assert_eq!(fold("'a'", &mut names), Some(97));
+        assert_eq!(fold("10 / 3", &mut names), Some(3));
+        assert_eq!(
+            fold("1 +", &mut names),
+            None,
+            "a truncated expression is not a value"
+        );
+        assert_eq!(fold("1.5", &mut names), None, "a float is not this layer's");
+        assert_eq!(fold("unknown + 1", &mut names), None);
+        // …and the lexer boundary is the same evaluator over the same tokens.
         assert_eq!(value_of("UCHAR_MAX + 1", &mut names), Some(256));
-        assert_eq!(value_of("FIRST_RESERVED", &mut names), Some(256));
-        assert_eq!(value_of("1 << 4", &mut names), Some(16));
-        assert_eq!(value_of("0xff", &mut names), Some(255));
-        assert_eq!(value_of("(1 + 2) * 3", &mut names), Some(9));
-        assert_eq!(value_of("'a'", &mut names), Some(97));
-        assert_eq!(value_of("10 / 3", &mut names), Some(3));
-        assert_eq!(
-            value_of("1 +", &mut names),
-            None,
-            "a truncated expression is not a value"
-        );
-        assert_eq!(
-            value_of("1.5", &mut names),
-            None,
-            "a float is not this layer's"
-        );
-        assert_eq!(value_of("unknown + 1", &mut names), None);
-        assert_eq!(value_of("0xff", &mut names), Some(255));
-        assert_eq!(value_of("(1 + 2) * 3", &mut names), Some(9));
-        assert_eq!(value_of("'a'", &mut names), Some(97));
-        assert_eq!(value_of("10 / 3", &mut names), Some(3));
-        assert_eq!(
-            value_of("1 +", &mut names),
-            None,
-            "a truncated expression is not a value"
-        );
-        assert_eq!(
-            value_of("1.5", &mut names),
-            None,
-            "a float is not this layer's"
-        );
-        assert_eq!(value_of("unknown + 1", &mut names), None);
     }
 }

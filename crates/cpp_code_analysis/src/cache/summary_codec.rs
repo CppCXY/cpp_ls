@@ -23,14 +23,20 @@
 //! saying anything about whether it is *correct*.
 
 use crate::DeclModifiers;
+use crate::DeclaredType;
 use crate::DirectiveKind;
 use crate::FORMAT_VERSION;
 use crate::READING_FINGERPRINT;
+use crate::index;
+use crate::index::types::{ArrayExtent, ComputedType, FunctionType, PrimaryType, QualifiedType};
 use crate::macros;
 use crate::preprocess;
+use crate::sema::types::RecordTag;
 use crate::summary;
+use cpp_parser::CppSyntaxId;
 use smol_str::SmolStr;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use cpp_parser::SymbolKind;
 use cpp_parser::{MacroBody, SourceRange};
@@ -40,9 +46,9 @@ use crate::index::CookedFile;
 use crate::preprocess::directive::IncludeForm;
 use crate::summary::CookedDiagnostic;
 use crate::summary::{
-    Access, ConditionalRegion, DeclFact, DeclKind, FactGuard, FileSummary, GuardBranch,
-    IncludeFact, MacroFact, MacroKind, MacroScopeReading, ModuleReading, SummaryGuards,
-    TranslationUnit, TuEvent, TuFrame,
+    Access, ConditionalRegion, ConstraintArgument, DeclFact, DeclKind, FactGuard, FileSummary,
+    GuardBranch, IncludeFact, MacroFact, MacroKind, MacroScopeReading, ModuleReading,
+    SummaryGuards, TranslationUnit, TuEvent, TuFrame,
 };
 
 /// The eight bytes a summary file starts with.
@@ -282,7 +288,105 @@ const MAGIC: &[u8; 8] = b"CPPLSSUM";
 /// A declaration fact gained its **enumerator** byte, written last — see [`DeclFact::enumerator`]. A fact
 /// decoded from an older summary is not wrong about its other fields; it simply answers `false`, which is the
 /// answer that made an anonymous enum's members look like variables.
-pub const CODEC_VERSION: u32 = 40;
+///
+/// # Version 44
+///
+/// **A declaration fact's type is one handle per field, with no spelling beside it.** The record used to write
+/// `type_of`/`returns` as optional strings *and* their handles; the strings are gone from [`DeclFact`], and the
+/// spelling lives only in the summary's type table (or, for a cooked reading, in that record's own table). An entry
+/// written before this has two string fields where this decoder expects the second handle, so the whole record is
+/// unreachable — which is what a version bump is for.
+///
+/// # The `DeclaredType` enum, and why the number did not move again
+///
+/// The two handles became one enum-valued field per type ([`DeclaredType`]), because a synthesized fact carries a
+/// `ComputedType` where an ordinary one carries a `TypeId`. **The bytes did not move**: the writer still emits the
+/// same two `u32`s in the same places — a stored handle as itself, a computed or absent type as `NONE` — and the
+/// reader maps `NONE` back to `DeclaredType::None`. An entry written before the enum therefore decodes into the same
+/// facts it always did, so [`CODEC_VERSION`] stays where it is.
+///
+/// # Removing `DeclDetail::parameter_facts`, and why the number still did not move
+///
+/// That field was a **build-time** duplicate of the summary's parameter table: [`put_declaration`] never wrote it and
+/// the decoder never read it, so deleting it changes the in-memory shape of a fact and not one byte of the record.
+/// Parameter facts travel exactly where they always travelled — in the summary's `ParamsStore`, written by
+/// [`put_params_store`] — and a decoded detail has no build-time copy (it never did). A **cooked reading** is a
+/// different record with its own table, which is new, so [`COOKED_VERSION`] moved to 8.
+///
+/// # Version 45
+///
+/// **A declaration fact carries the parameter list's own `...`** — see [`DeclFact::variadic_parameters`]. It is the
+/// list's token rather than a parameter's flag (`void f(int, ...)` has one parameter and the marker beside it, and
+/// `void f(...)` has none), so the parameter table cannot answer it and a view/synthetic fact has no table at all. The
+/// byte is appended after the definition/enumerator flags. An entry written before this would decode the byte from
+/// whatever follows, so the record is refused rather than misread — the ordinary case for a new field, which is what
+/// moving the number is for. A cooked reading and a unit's filed facts carry the same declaration record, so their
+/// numbers move with it ([`COOKED_VERSION`] 9, [`crate::cache::unit_codec::UNIT_CODEC_VERSION`] 8).
+///
+/// # Version 46
+///
+/// **The type table can hold a C record's tag** — see `EncodedTypeKind::ElaboratedRecord`. The tag was previously
+/// dropped at the declaration reader, so this is the first record that can write it; the new kind is the explicit
+/// discriminant `11`, with the tag as its own byte. An older build refuses the record on its version rather than
+/// reading the kind as a node of a different shape. A cooked reading and a unit's filed facts carry the same type
+/// table, so their numbers move with it ([`COOKED_VERSION`] 10).
+///
+/// # Version 47
+///
+/// **A fact carries its types as values, not as handles into a table.** The `TypeStore`/`TypeTable` pair is gone:
+/// each declaration record writes its `type_of` and `returns` as an [`ENCODED_COMPUTED_TYPE`] value (or a zero byte
+/// for "no type"), and each parameter record writes its type the same way. A record written before this holds two
+/// `u32` handles where this decoder expects type values, so it is refused rather than misread. A cooked reading and
+/// a unit's filed facts carry the same declaration and parameter records, so their numbers move with it
+/// ([`COOKED_VERSION`] 11, [`crate::cache::unit_codec::UNIT_CODEC_VERSION`] 9).
+///
+/// # Version 48
+///
+/// **A declaration fact carries its template-head constraints structurally** — see [`crate::ConstraintFact`]. After
+/// the display spellings, the record writes one optional fact per parameter: its concept name and its type arguments
+/// as [`ENCODED_COMPUTED_TYPE`] values. That is the form the `concept-not-satisfied` check reads, so a call site no
+/// longer splits the spelling and parses the arguments back into types. A record written before this has the
+/// `requires_clause` field where this decoder expects the first structured slot (or a count of zero followed by the
+/// clause's presence byte), so it is refused rather than misread — the ordinary case for a field inserted after the
+/// constraint strings. A cooked reading and a unit's filed facts carry the same declaration record, so their numbers
+/// move with it ([`COOKED_VERSION`] 12, [`crate::cache::unit_codec::UNIT_CODEC_VERSION`] 10).
+/// # Version 49
+///
+/// **An array type carries its bound structurally** — see [`crate::index::types::ArrayExtent`]. Where version 48
+/// wrote a presence byte for `Option<u64>` (`0` for `[]` and for a dimension the reader could not evaluate, `1` and a
+/// `u64` for a literal), the array record now writes `0` for `[]`, `1` and a `u64` for a literal, and `2` and a
+/// string for a **named or expression dimension** — `COUNT`, `('z' - 'a' + 1)`. Tags `0` and `1` keep their old
+/// meaning, so the extension is readable in one direction; a record written before it holds `0` where a name would
+/// be, which is exactly the answer this version stops accepting as equivalent. A cooked reading and a unit's filed
+/// facts carry the same declaration and parameter records, so their numbers move with it
+/// ([`COOKED_VERSION`] 13, [`crate::cache::unit_codec::UNIT_CODEC_VERSION`] 11).
+///
+/// # Version 50
+///
+/// **A constraint's arguments are typed as arguments, not as types** — see [`crate::ConstraintArgument`]. Version 48
+/// wrote every concept argument as an [`ENCODED_COMPUTED_TYPE`] value, so `template <SomeConcept<42> T>` recorded
+/// `42` as a type *named* `42`; the record now writes a tag per argument, `1` for a type (the bytes version 49
+/// wrote) and `2` for a value followed by its text. An old record that holds a value argument decodes as a type,
+/// which is a wrong answer rather than a missing one, so the whole record is refused on the number. A cooked
+/// reading and a unit's filed facts carry the same declaration record, so their numbers move with it
+/// ([`COOKED_VERSION`] 14, [`crate::cache::unit_codec::UNIT_CODEC_VERSION`] 12).
+pub const CODEC_VERSION: u32 = 50;
+
+/// **The version of the `ComputedType` grammar written inside a fact or parameter record.**
+///
+/// Every encoded type is introduced by this byte (and `0` alone means [`crate::DeclaredType::None`]), so a future
+/// change to the tag table can be read as a different grammar instead of as a node of the old one. The value is
+/// written beside each type rather than once per file: a record is decoded independently, and a type is the unit
+/// that changed.
+pub(crate) const ENCODED_COMPUTED_TYPE: u8 = 1;
+
+/// **The tag that introduces one [`crate::ConstraintArgument`]** — a type or a value.
+///
+/// A type keeps the byte version 49 already wrote ([`ENCODED_COMPUTED_TYPE`]), so a type argument's bytes are
+/// unchanged; a value is the new tag `2` followed by the argument's text. The distinction is on the record because
+/// a decoder cannot tell `42`-as-a-type from `42`-as-a-value in the type grammar — that was the defect.
+const CONSTRAINT_ARGUMENT_IS_A_TYPE: u8 = ENCODED_COMPUTED_TYPE;
+const CONSTRAINT_ARGUMENT_IS_A_VALUE: u8 = 2;
 
 /// Write a summary as bytes.
 ///
@@ -397,6 +501,8 @@ pub fn encode(summary: &FileSummary) -> Vec<u8> {
     // [`crate::FileSummary::use_filter`].
     put_u32(&mut out, summary.use_filter.len() as u32);
     out.extend_from_slice(&summary.use_filter);
+
+    put_params_store(&mut out, &summary.parameters);
 
     out
 }
@@ -542,7 +648,7 @@ pub fn decode_translation_unit(
     let event_count = reader.count()?;
     let mut events = Vec::with_capacity(event_count);
     for _ in 0..event_count {
-        let name: std::sync::Arc<str> = std::sync::Arc::from(reader.string()?);
+        let name: Arc<str> = Arc::from(reader.string()?);
         let function_like = match reader.u8()? {
             0 => None,
             1 => Some(false),
@@ -554,8 +660,8 @@ pub fn decode_translation_unit(
             1 => Some(macro_body_from(reader.u8()?)?),
             _ => return Err(DecodeError::BadDiscriminant),
         };
-        let body_text = reader.optional_string()?.map(std::sync::Arc::from);
-        let parameters = reader.optional_string()?.map(std::sync::Arc::from);
+        let body_text = reader.optional_string()?.map(Arc::from);
+        let parameters = reader.optional_string()?.map(Arc::from);
         let body_range = match reader.u8()? {
             0 => None,
             1 => Some(SourceRange::new(
@@ -786,6 +892,8 @@ pub fn decode(bytes: &[u8]) -> Result<FileSummary, DecodeError> {
         bytes
     };
 
+    let parameters = get_params_store(&mut reader)?;
+
     // Trailing bytes mean the file was written by something this decoder does not agree with — a newer producer,
     // or two records where one was expected. Ignoring them would be accepting a file whose *content* is not what
     // its own encoding says, which is the one thing a cache must not do.
@@ -797,6 +905,7 @@ pub fn decode(bytes: &[u8]) -> Result<FileSummary, DecodeError> {
         path,
         key,
         declarations,
+        parameters,
         macros,
         includes,
         guards,
@@ -969,6 +1078,329 @@ fn put_u64(out: &mut Vec<u8>, value: u64) {
 fn put_str(out: &mut Vec<u8>, value: &str) {
     put_u32(out, value.len() as u32);
     out.extend_from_slice(value.as_bytes());
+}
+
+/// **The byte a C record tag is written as** — an explicit number, like every other discriminant in this codec, so
+/// that a reordered enum cannot silently change the record's meaning.
+fn encoded_record_tag(tag: RecordTag) -> u8 {
+    match tag {
+        RecordTag::Struct => 0,
+        RecordTag::Union => 1,
+    }
+}
+
+/// The tag a byte names, or `None` for a value this build never wrote.
+fn decoded_record_tag(byte: u8) -> Option<RecordTag> {
+    match byte {
+        0 => Some(RecordTag::Struct),
+        1 => Some(RecordTag::Union),
+        _ => None,
+    }
+}
+
+/// **The byte a primary type is written as** — explicit, like every other discriminant here, so a reordered enum
+/// cannot silently change a record's meaning.
+fn encoded_primary(primary: PrimaryType) -> u8 {
+    match primary {
+        PrimaryType::Void => 0,
+        PrimaryType::Bool => 1,
+        PrimaryType::Char => 2,
+        PrimaryType::SignedChar => 3,
+        PrimaryType::UnsignedChar => 4,
+        PrimaryType::Short => 5,
+        PrimaryType::UnsignedShort => 6,
+        PrimaryType::Int => 7,
+        PrimaryType::UnsignedInt => 8,
+        PrimaryType::Long => 9,
+        PrimaryType::UnsignedLong => 10,
+        PrimaryType::LongLong => 11,
+        PrimaryType::UnsignedLongLong => 12,
+        PrimaryType::Float => 13,
+        PrimaryType::Double => 14,
+        PrimaryType::LongDouble => 15,
+        PrimaryType::WChar => 16,
+        PrimaryType::Char8 => 17,
+        PrimaryType::Char16 => 18,
+        PrimaryType::Char32 => 19,
+        PrimaryType::Auto => 20,
+        PrimaryType::DecltypeAuto => 21,
+    }
+}
+
+/// The primary a byte names, or `None` for a value this build never wrote.
+fn decoded_primary(byte: u8) -> Option<PrimaryType> {
+    Some(match byte {
+        0 => PrimaryType::Void,
+        1 => PrimaryType::Bool,
+        2 => PrimaryType::Char,
+        3 => PrimaryType::SignedChar,
+        4 => PrimaryType::UnsignedChar,
+        5 => PrimaryType::Short,
+        6 => PrimaryType::UnsignedShort,
+        7 => PrimaryType::Int,
+        8 => PrimaryType::UnsignedInt,
+        9 => PrimaryType::Long,
+        10 => PrimaryType::UnsignedLong,
+        11 => PrimaryType::LongLong,
+        12 => PrimaryType::UnsignedLongLong,
+        13 => PrimaryType::Float,
+        14 => PrimaryType::Double,
+        15 => PrimaryType::LongDouble,
+        16 => PrimaryType::WChar,
+        17 => PrimaryType::Char8,
+        18 => PrimaryType::Char16,
+        19 => PrimaryType::Char32,
+        20 => PrimaryType::Auto,
+        21 => PrimaryType::DecltypeAuto,
+        _ => return None,
+    })
+}
+
+/// **A `DeclaredType` as bytes.** `0` alone is "no type"; every other record begins with
+/// [`ENCODED_COMPUTED_TYPE`] and then the type itself.
+fn put_declared_type(out: &mut Vec<u8>, value: &DeclaredType) {
+    match value.computed() {
+        None => put_u8(out, 0),
+        Some(computed) => {
+            put_u8(out, ENCODED_COMPUTED_TYPE);
+            put_computed_type(out, computed);
+        }
+    }
+}
+
+/// Read one [`DeclaredType`], the reader half of [`put_declared_type`].
+fn get_declared_type(reader: &mut Reader<'_>) -> Result<DeclaredType, DecodeError> {
+    match reader.u8()? {
+        0 => Ok(DeclaredType::None),
+        ENCODED_COMPUTED_TYPE => Ok(DeclaredType::Computed(Arc::new(get_computed_type(
+            reader, 0,
+        )?))),
+        _ => Err(DecodeError::BadDiscriminant),
+    }
+}
+
+/// **One `ComputedType`, written as a tagged tree.** The value is self-contained: names travel as strings and
+/// children follow their parent, so no table, id or source spelling accompanies it.
+///
+/// Tags are explicit numbers for the same reason the other discriminants are, and the grammar is versioned by
+/// [`ENCODED_COMPUTED_TYPE`] at the enclosing record.
+fn put_computed_type(out: &mut Vec<u8>, value: &ComputedType) {
+    match value {
+        ComputedType::Primary(primary) => {
+            put_u8(out, 0);
+            put_u8(out, encoded_primary(*primary));
+        }
+        ComputedType::Named(name) => {
+            put_u8(out, 1);
+            put_str(out, name);
+        }
+        ComputedType::Generic(generic) => {
+            put_u8(out, 2);
+            put_str(out, &generic.name);
+            put_u32(out, generic.arguments.len() as u32);
+            for argument in &generic.arguments {
+                put_computed_type(out, argument);
+            }
+        }
+        ComputedType::TemplateParameter(name) => {
+            put_u8(out, 3);
+            put_str(out, name);
+        }
+        ComputedType::ElaboratedRecord { tag, of } => {
+            put_u8(out, 4);
+            put_u8(out, encoded_record_tag(*tag));
+            put_computed_type(out, of);
+        }
+        ComputedType::Pointer(to) => {
+            put_u8(out, 5);
+            put_computed_type(out, to);
+        }
+        ComputedType::Reference { to, rvalue } => {
+            put_u8(out, 6);
+            put_computed_type(out, to);
+            put_u8(out, u8::from(*rvalue));
+        }
+        ComputedType::Array { of, extent } => {
+            put_u8(out, 7);
+            put_computed_type(out, of);
+            // **The dimension is part of the grammar** — a name is a value the record carries, not a spelling a
+            // consumer has to find again. `0`/`1` were the pre-name tags and keep their meaning.
+            match extent {
+                ArrayExtent::Unspecified => put_u8(out, 0),
+                ArrayExtent::Literal(extent) => {
+                    put_u8(out, 1);
+                    put_u64(out, *extent);
+                }
+                ArrayExtent::Written(written) => {
+                    put_u8(out, 2);
+                    put_str(out, written);
+                }
+            }
+        }
+        ComputedType::Function(function) => {
+            put_u8(out, 8);
+            put_computed_type(out, &function.returns);
+            put_u32(out, function.parameters.len() as u32);
+            for parameter in &function.parameters {
+                put_computed_type(out, parameter);
+            }
+        }
+        ComputedType::Pack(of) => {
+            put_u8(out, 9);
+            put_computed_type(out, of);
+        }
+        ComputedType::Qualified(qualified) => {
+            put_u8(out, 10);
+            put_computed_type(out, &qualified.of);
+            put_u8(out, u8::from(qualified.is_const));
+            put_u8(out, u8::from(qualified.is_volatile));
+        }
+    }
+}
+
+/// The deepest a decoded type may nest. A type is a tree read from one source declaration, so this is bounded by
+/// the program that produced it; the limit keeps corrupt bytes from recursing the decoder into a stack overflow.
+const MAX_ENCODED_TYPE_DEPTH: u32 = 64;
+
+/// Read one `ComputedType` written by [`put_computed_type`].
+fn get_computed_type(reader: &mut Reader<'_>, depth: u32) -> Result<ComputedType, DecodeError> {
+    if depth >= MAX_ENCODED_TYPE_DEPTH {
+        return Err(DecodeError::Implausible);
+    }
+    Ok(match reader.u8()? {
+        0 => ComputedType::Primary(
+            decoded_primary(reader.u8()?).ok_or(DecodeError::BadDiscriminant)?,
+        ),
+        1 => ComputedType::Named(SmolStr::from(reader.string()?)),
+        2 => {
+            let name = SmolStr::from(reader.string()?);
+            let count = reader.count()?;
+            let mut arguments = Vec::with_capacity(count.min(64 * 1024));
+            for _ in 0..count {
+                arguments.push(get_computed_type(reader, depth + 1)?);
+            }
+            ComputedType::named(name, arguments)
+        }
+        3 => ComputedType::TemplateParameter(SmolStr::from(reader.string()?)),
+        4 => ComputedType::ElaboratedRecord {
+            tag: decoded_record_tag(reader.u8()?).ok_or(DecodeError::BadDiscriminant)?,
+            of: Arc::new(get_computed_type(reader, depth + 1)?),
+        },
+        5 => ComputedType::Pointer(Arc::new(get_computed_type(reader, depth + 1)?)),
+        6 => ComputedType::Reference {
+            to: Arc::new(get_computed_type(reader, depth + 1)?),
+            rvalue: reader.u8()? != 0,
+        },
+        7 => {
+            let of = Arc::new(get_computed_type(reader, depth + 1)?);
+            let extent = match reader.u8()? {
+                0 => ArrayExtent::Unspecified,
+                1 => ArrayExtent::Literal(reader.u64()?),
+                2 => ArrayExtent::written(reader.string()?),
+                _ => return Err(DecodeError::BadDiscriminant),
+            };
+            ComputedType::Array { of, extent }
+        }
+        8 => {
+            let returns = Arc::new(get_computed_type(reader, depth + 1)?);
+            let count = reader.count()?;
+            let mut parameters = Vec::with_capacity(count.min(64 * 1024));
+            for _ in 0..count {
+                parameters.push(get_computed_type(reader, depth + 1)?);
+            }
+            ComputedType::Function(Arc::new(FunctionType {
+                returns,
+                parameters: parameters.into_boxed_slice(),
+            }))
+        }
+        9 => ComputedType::Pack(Arc::new(get_computed_type(reader, depth + 1)?)),
+        10 => ComputedType::Qualified(Arc::new(QualifiedType {
+            of: Arc::new(get_computed_type(reader, depth + 1)?),
+            is_const: reader.u8()? != 0,
+            is_volatile: reader.u8()? != 0,
+        })),
+        _ => return Err(DecodeError::BadDiscriminant),
+    })
+}
+
+fn put_parameter_facts(out: &mut Vec<u8>, facts: &[index::params::ParameterFact]) {
+    put_u32(out, facts.len() as u32);
+    for fact in facts {
+        put_opt_str(out, fact.name.as_deref());
+        let (kind, start, end) = fact.declaration.to_raw_parts();
+        put_u32(out, u32::from(kind));
+        put_u32(out, start);
+        put_u32(out, end);
+        match fact.default_value {
+            Some(default) => {
+                let (kind, start, end) = default.to_raw_parts();
+                put_u8(out, 1);
+                put_u32(out, u32::from(kind));
+                put_u32(out, start);
+                put_u32(out, end);
+            }
+            None => put_u8(out, 0),
+        }
+        put_u8(out, u8::from(fact.pack));
+        // **The type itself**, encoded in the record — a parameter carries the same `DeclaredType` a declaration
+        // does, and there is no table beside the record for a handle to name.
+        put_declared_type(out, &fact.type_of);
+    }
+}
+
+fn get_parameter_facts(
+    reader: &mut Reader<'_>,
+) -> Result<Vec<index::params::ParameterFact>, DecodeError> {
+    let count = reader.count()?;
+    let mut facts = Vec::with_capacity(count.min(64 * 1024));
+    for _ in 0..count {
+        let name = reader.optional_string()?.map(SmolStr::from);
+        let kind = u16::try_from(reader.u32()?).map_err(|_| DecodeError::BadDiscriminant)?;
+        let start = reader.u32()?;
+        let end = reader.u32()?;
+        let declaration =
+            CppSyntaxId::from_raw_parts(kind, start, end).ok_or(DecodeError::BadDiscriminant)?;
+        let default_value = match reader.u8()? {
+            0 => None,
+            1 => {
+                let kind =
+                    u16::try_from(reader.u32()?).map_err(|_| DecodeError::BadDiscriminant)?;
+                let start = reader.u32()?;
+                let end = reader.u32()?;
+                Some(
+                    CppSyntaxId::from_raw_parts(kind, start, end)
+                        .ok_or(DecodeError::BadDiscriminant)?,
+                )
+            }
+            _ => return Err(DecodeError::BadDiscriminant),
+        };
+        let pack = reader.u8()? != 0;
+        let type_of = get_declared_type(reader)?;
+        facts.push(index::params::ParameterFact {
+            name,
+            declaration,
+            default_value,
+            pack,
+            type_of,
+        });
+    }
+    Ok(facts)
+}
+
+fn put_params_store(out: &mut Vec<u8>, store: &index::params::ParamsStore) {
+    put_u32(out, store.entries().len() as u32);
+    for facts in store.entries() {
+        put_parameter_facts(out, facts);
+    }
+}
+
+fn get_params_store(reader: &mut Reader<'_>) -> Result<index::params::ParamsStore, DecodeError> {
+    let count = reader.count()?;
+    let mut entries = Vec::with_capacity(count.min(64 * 1024));
+    for _ in 0..count {
+        entries.push(get_parameter_facts(reader)?.into_boxed_slice());
+    }
+    Ok(index::params::ParamsStore::from_entries(entries))
 }
 
 fn put_opt_str(out: &mut Vec<u8>, value: Option<&str>) {
@@ -1175,14 +1607,21 @@ fn symbol_kind_code(kind: SymbolKind) -> u8 {
 
 #[cfg(test)]
 mod tests {
+    use crate::index;
+    use crate::sema;
+    use std::sync::Arc;
+
     use super::Access;
     use super::ModuleReading;
     use super::{CODEC_VERSION, DecodeError, MAGIC, decl_kind_code, decode, encode};
+    use crate::ConstraintArgument;
     use crate::DeclModifiers;
     use crate::DirectiveKind;
     use crate::cache::SummaryKey;
+    use crate::index::types::{ArrayExtent, ComputedType, PrimaryType};
     use crate::preprocess::directive::IncludeForm;
     use crate::summary;
+    use crate::summary::DeclaredType;
     use crate::summary::MacroKind;
     use crate::summary::{
         ConditionalRegion, DeclFact, DeclKind, FactGuard, FileSummary, GuardBranch, IncludeFact,
@@ -1195,6 +1634,11 @@ mod tests {
         SourceRange::new(start, length)
     }
 
+    /// One lowered type, as the value a fact carries.
+    fn computed(value: ComputedType) -> DeclaredType {
+        DeclaredType::Computed(Arc::new(value))
+    }
+
     /// A summary that uses every field, so that a round trip covers the whole format rather than a sample of it.
     fn every_field() -> FileSummary {
         FileSummary {
@@ -1204,6 +1648,7 @@ mod tests {
             // file") and a populated one (which is allowed to say no). A field tested at one size is a field whose
             // other size is untested, and the empty case is the one every summary written before this field has.
             use_filter: vec![0x00, 0xff, 0x55, 0xaa, 0x01, 0x80],
+            parameters: index::params::ParamsStore::default(),
             declarations: vec![
                 DeclFact {
                     // **The flag at `true`**, on this of the three declarations, so the byte is covered at both ends — the
@@ -1215,9 +1660,14 @@ mod tests {
                     kind: DeclKind::Type,
                     modifiers: DeclModifiers::default(),
                     // A class declares no type in `type_of`'s sense, so the `None` branch is covered here.
-                    type_of: None,
+                    type_of: DeclaredType::None,
                     // A class returns nothing either, so `None` — and the second fact below covers the other value.
-                    returns: None,
+                    returns: DeclaredType::None,
+                    parameters: index::params::ParamsId::NONE,
+                    // **The list-level `...` at `true`**, so the byte is covered at both ends — the two facts below
+                    // say `false`. Like `enumerator`, what this fixture's fact *is* is not a claim: it exists to
+                    // exercise the format.
+                    variadic_parameters: true,
                     // A member of a class, with the level its class body gave it — the one field a completion
                     // filters on, so the round trip has to carry a *some* as well as the `None`s below.
                     access: Some(Access::Protected),
@@ -1248,12 +1698,30 @@ mod tests {
                         }),
                         returns_in_the_class: None,
                         // A base list, so that branch of the format is covered too: two bases, one qualified.
-                        bases: vec!["Base".to_string(), "ns::Other".to_string()],
+                        bases: vec!["Base".into(), "ns::Other".into()],
                         // And a parameter list, which is the other list-shaped field: a class template's parameter
                         // names, in the order the declaration wrote them.
-                        parameters: vec!["_Ty".to_string(), "_Alloc".to_string()],
+                        parameters: vec!["_Ty".into(), "_Alloc".into()],
                         // The constraint in front of each parameter — empty here, and carried by the round trip.
-                        constraints: vec![String::new(), "Integral".to_string()],
+                        constraints: vec![SmolStr::default(), "Integral".into()],
+                        // **The same constraints structurally**, in the same slots: the second parameter's concept
+                        // carries **one argument of each kind**, so the round trip exercises a nested type value, a
+                        // value's text, and the tag that tells them apart. The first slot is `None`, the shape an
+                        // unconstrained parameter has.
+                        constraint_facts: vec![
+                            None,
+                            Some(summary::ConstraintFact {
+                                concept: "same_as".into(),
+                                arguments: vec![
+                                    ConstraintArgument::Type(ComputedType::named(
+                                        "std::vector",
+                                        vec![ComputedType::Primary(PrimaryType::Int)],
+                                    )),
+                                    ConstraintArgument::Value("42".into()),
+                                ]
+                                .into_boxed_slice(),
+                            }),
+                        ],
                         // A clause is the declaration's text, and this literal is a fixture with no text to read.
                         requires_clause: None,
                         parameter_defaults: Vec::new(),
@@ -1275,8 +1743,18 @@ mod tests {
                     modifiers: DeclModifiers::default(),
                     // A function declares no `type_of` — the name has no type — and its `returns` is what a *call*
                     // has. Both halves of that distinction are in this fixture on purpose.
-                    type_of: None,
-                    returns: Some("ns::Container<int>".into()),
+                    type_of: DeclaredType::None,
+                    // A value that is not a primary, so the round trip covers a tree rather than one tag.
+                    returns: computed(ComputedType::named(
+                        "std::pair",
+                        vec![
+                            ComputedType::Primary(PrimaryType::Int),
+                            ComputedType::Primary(PrimaryType::Int),
+                        ],
+                    )),
+                    parameters: index::params::ParamsId::NONE,
+                    // The `false` side of the list-level `...`, which the class above covers the other way round.
+                    variadic_parameters: false,
                     // No access level — a free function is not a member — and not exported: the `false` side of
                     // both fields, which the class above covers the other way round.
                     access: None,
@@ -1303,8 +1781,31 @@ mod tests {
                     scope: None,
                     kind: DeclKind::Other,
                     modifiers: DeclModifiers::default(),
-                    type_of: None,
-                    returns: None,
+                    type_of: computed(ComputedType::Qualified(Arc::new(
+                        index::types::QualifiedType {
+                            of: Arc::new(ComputedType::Pointer(Arc::new(ComputedType::named(
+                                "std::vector",
+                                vec![
+                                    ComputedType::ElaboratedRecord {
+                                        tag: sema::types::RecordTag::Union,
+                                        of: Arc::new(ComputedType::Named(SmolStr::new("value"))),
+                                    },
+                                    ComputedType::Array {
+                                        of: Arc::new(ComputedType::Primary(PrimaryType::Int)),
+                                        extent: ArrayExtent::Literal(4),
+                                    },
+                                    ComputedType::TemplateParameter(SmolStr::new("T")),
+                                ],
+                            )))),
+                            is_const: true,
+                            is_volatile: false,
+                        },
+                    ))),
+                    returns: DeclaredType::None,
+                    parameters: index::params::ParamsId::NONE,
+                    // The third fact has no list at all, so the flag is `false` — the value a decoded fact from an
+                    // older record would have had, which is why the version is what refuses one.
+                    variadic_parameters: false,
                     access: None,
                     exported: false,
                     // A round trip that always wrote one value would not notice a decoder that dropped the byte.
@@ -1444,6 +1945,86 @@ mod tests {
     }
 
     #[test]
+    fn a_computed_type_is_persisted_as_a_value() {
+        // Every `DeclaredType` the fact carries is written into the record, so a decoded fact answers the same
+        // type — there is no table to import and no handle to rebind.
+        let original = every_field();
+        let decoded =
+            decode(&encode(&original)).expect("the bytes this module wrote must be readable by it");
+
+        assert_eq!(
+            decoded.declarations[1].returns,
+            original.declarations[1].returns
+        );
+        assert_eq!(
+            decoded.declarations[2].type_of,
+            original.declarations[2].type_of
+        );
+    }
+
+    /// **Every variant of the type grammar, through the codec.** The fixture above exercises the common shapes; this
+    /// one walks the operator forms so that a tag the encoder writes and the decoder drops cannot hide.
+    #[test]
+    fn every_computed_type_variant_round_trips() {
+        let mut original = FileSummary::empty("/p/types.h", SummaryKey::new(0, 0));
+        let mut fact = original.declarations.first().cloned().unwrap_or_else(|| {
+            // `empty` has no declarations, so build one from the fixture and swap its types.
+            let mut fact = every_field().declarations.remove(0);
+            fact.type_of = DeclaredType::None;
+            fact.returns = DeclaredType::None;
+            fact
+        });
+        let values = [
+            ComputedType::Primary(PrimaryType::UnsignedLongLong),
+            ComputedType::Named(SmolStr::new("Widget")),
+            ComputedType::named("std::vector", vec![ComputedType::Primary(PrimaryType::Int)]),
+            ComputedType::TemplateParameter(SmolStr::new("T")),
+            ComputedType::ElaboratedRecord {
+                tag: sema::types::RecordTag::Struct,
+                of: Arc::new(ComputedType::Named(SmolStr::new("point"))),
+            },
+            ComputedType::Pointer(Arc::new(ComputedType::Primary(PrimaryType::Int))),
+            ComputedType::Reference {
+                to: Arc::new(ComputedType::Primary(PrimaryType::Double)),
+                rvalue: true,
+            },
+            ComputedType::Array {
+                of: Arc::new(ComputedType::Primary(PrimaryType::Char)),
+                extent: ArrayExtent::Unspecified,
+            },
+            // **The named dimension is its own tag**, so a bound that is not a number and one that is absent cannot
+            // decode into each other — the defect this version exists to stop.
+            ComputedType::Array {
+                of: Arc::new(ComputedType::Primary(PrimaryType::Char)),
+                extent: ArrayExtent::written("COUNT"),
+            },
+            ComputedType::Function(Arc::new(index::types::FunctionType {
+                returns: Arc::new(ComputedType::Primary(PrimaryType::Void)),
+                parameters: vec![ComputedType::Primary(PrimaryType::Int)].into_boxed_slice(),
+            })),
+            ComputedType::Pack(Arc::new(ComputedType::TemplateParameter(SmolStr::new(
+                "Args",
+            )))),
+            ComputedType::Qualified(Arc::new(index::types::QualifiedType {
+                of: Arc::new(ComputedType::Named(SmolStr::new("Widget"))),
+                is_const: true,
+                is_volatile: true,
+            })),
+        ];
+        for value in values {
+            fact.type_of = computed(value.clone());
+            fact.returns = DeclaredType::None;
+            original.declarations = vec![fact.clone()];
+            let decoded = decode(&encode(&original)).expect("a type value round-trips");
+            assert_eq!(
+                decoded.declarations[0].type_of,
+                DeclaredType::Computed(Arc::new(value.clone())),
+                "every variant survives: {value:?}"
+            );
+        }
+    }
+
+    #[test]
     fn an_empty_summary_round_trips() {
         let original = FileSummary::empty("/p/empty.h", SummaryKey::new(0, 0));
         let decoded = decode(&encode(&original)).expect("an empty summary is still a summary");
@@ -1563,8 +2144,11 @@ fn put_declaration(out: &mut Vec<u8>, fact: &DeclFact) {
     put_str(out, &fact.name);
     put_opt_str(out, fact.scope.as_deref());
     put_u8(out, decl_kind_code(fact.kind));
-    put_opt_str(out, fact.type_of.as_deref());
-    put_opt_str(out, fact.returns.as_deref());
+    // **The two types as values.** Each is a `DeclaredType`: a presence/version byte, then the type itself, or `0`
+    // for "no type". There is no type table beside the record and no local handle to rewrite after a decode.
+    put_declared_type(out, &fact.type_of);
+    put_declared_type(out, &fact.returns);
+    put_u32(out, fact.parameters.raw());
     // **The spelling `returns` refused** — see [`DeclFact::returns_in_the_class`]. Written beside it because the two
     // are one answer with two audiences, and a reader that wants the class-aware half must not have to guess.
     put_opt_str(out, fact.returns_in_the_class());
@@ -1579,6 +2163,33 @@ fn put_declaration(out: &mut Vec<u8>, fact: &DeclFact) {
     put_u32(out, fact.constraints().len() as u32);
     for constraint in fact.constraints() {
         put_str(out, constraint);
+    }
+    // **The structured half of those constraints**, in the same parameter order. Each argument is tagged as a
+    // [`crate::ConstraintArgument`]: a type is written with the same [`ENCODED_COMPUTED_TYPE`] grammar the
+    // declaration's own types use, and a value keeps the text the file wrote — no value is written as a type name,
+    // and no spelling is parsed on the way back in.
+    put_u32(out, fact.constraint_facts().len() as u32);
+    for constraint in fact.constraint_facts() {
+        match constraint {
+            Some(constraint) => {
+                put_u8(out, 1);
+                put_str(out, &constraint.concept);
+                put_u32(out, constraint.arguments.len() as u32);
+                for argument in &constraint.arguments {
+                    match argument {
+                        ConstraintArgument::Type(argument) => {
+                            put_u8(out, CONSTRAINT_ARGUMENT_IS_A_TYPE);
+                            put_computed_type(out, argument);
+                        }
+                        ConstraintArgument::Value(text) => {
+                            put_u8(out, CONSTRAINT_ARGUMENT_IS_A_VALUE);
+                            put_str(out, text);
+                        }
+                    }
+                }
+            }
+            None => put_u8(out, 0),
+        }
     }
     put_opt_str(out, fact.requires_clause());
     put_u32(out, fact.parameter_defaults().len() as u32);
@@ -1620,6 +2231,9 @@ fn put_declaration(out: &mut Vec<u8>, fact: &DeclFact) {
     // **And whether this declaration is an enumerator** — the flag whose absence made an anonymous enum's members
     // indistinguishable from variables; see [`DeclFact::enumerator`]. Last for the same reason.
     put_u8(out, u8::from(fact.enumerator));
+    // **And whether the parameter list writes `...`** — the list's own token rather than a parameter's pack bit; see
+    // [`DeclFact::variadic_parameters`]. Last for the same reason as the two above.
+    put_u8(out, u8::from(fact.variadic_parameters));
 }
 
 /// Write one macro fact — see [`put_declaration`] for why this is shared.
@@ -1649,12 +2263,41 @@ fn get_declaration(reader: &mut Reader<'_>) -> Result<DeclFact, DecodeError> {
     let name = SmolStr::from(reader.string()?);
     let scope = reader.optional_string()?.map(SmolStr::from);
     let kind = decl_kind_from(reader.u8()?)?;
-    let type_of = reader.optional_string()?.map(SmolStr::from);
-    let returns = reader.optional_string()?;
+    let type_of = get_declared_type(reader)?;
+    let returns = get_declared_type(reader)?;
+    let parameters_id = index::params::ParamsId::from_raw(reader.u32()?);
     let returns_in_the_class = reader.optional_string()?;
     let bases = get_strings(reader)?;
     let parameters = get_strings(reader)?;
     let constraints = get_strings(reader)?;
+    let constraint_count = reader.count()?;
+    let mut constraint_facts = Vec::with_capacity(constraint_count.min(1024));
+    for _ in 0..constraint_count {
+        match reader.u8()? {
+            0 => constraint_facts.push(None),
+            1 => {
+                let concept = SmolStr::from(reader.string()?);
+                let count = reader.count()?;
+                let mut arguments = Vec::with_capacity(count.min(64 * 1024));
+                for _ in 0..count {
+                    arguments.push(match reader.u8()? {
+                        CONSTRAINT_ARGUMENT_IS_A_TYPE => {
+                            ConstraintArgument::Type(get_computed_type(reader, 0)?)
+                        }
+                        CONSTRAINT_ARGUMENT_IS_A_VALUE => {
+                            ConstraintArgument::Value(SmolStr::from(reader.string()?))
+                        }
+                        _ => return Err(DecodeError::BadDiscriminant),
+                    });
+                }
+                constraint_facts.push(Some(summary::ConstraintFact {
+                    concept,
+                    arguments: arguments.into_boxed_slice(),
+                }));
+            }
+            _ => return Err(DecodeError::BadDiscriminant),
+        }
+    }
     let requires_clause = reader.optional_string()?;
     let parameter_defaults = get_strings(reader)?;
     let parameter_list = reader.optional_string()?;
@@ -1687,6 +2330,9 @@ fn get_declaration(reader: &mut Reader<'_>) -> Result<DeclFact, DecodeError> {
     };
     let definition = reader.u8()? != 0;
     let enumerator = reader.u8()? != 0;
+    // **The parameter list's own `...`** — see [`DeclFact::variadic_parameters`]. Read after the two flags it was
+    // written after; an entry from before this version is refused by the header rather than read here.
+    let variadic_parameters = reader.u8()? != 0;
 
     Ok(DeclFact {
         enumerator,
@@ -1697,7 +2343,9 @@ fn get_declaration(reader: &mut Reader<'_>) -> Result<DeclFact, DecodeError> {
         modifiers,
         frees,
         type_of,
-        returns: returns.map(SmolStr::from),
+        returns,
+        parameters: parameters_id,
+        variadic_parameters,
         split_by_a_directive,
         range,
         name_range,
@@ -1713,6 +2361,7 @@ fn get_declaration(reader: &mut Reader<'_>) -> Result<DeclFact, DecodeError> {
             reflection,
             parameters,
             constraints,
+            constraint_facts,
             requires_clause: requires_clause.map(Into::into),
             parameter_defaults,
             pattern: pattern.map(Into::into),
@@ -1722,11 +2371,11 @@ fn get_declaration(reader: &mut Reader<'_>) -> Result<DeclFact, DecodeError> {
 }
 
 /// A count-prefixed list of strings — the shape four fields of a declaration share.
-fn get_strings(reader: &mut Reader<'_>) -> Result<Vec<String>, DecodeError> {
+fn get_strings(reader: &mut Reader<'_>) -> Result<Vec<SmolStr>, DecodeError> {
     let count = reader.count()?;
     let mut found = Vec::with_capacity(count.min(1024));
     for _ in 0..count {
-        found.push(reader.string()?);
+        found.push(SmolStr::from(reader.string()?));
     }
     Ok(found)
 }
@@ -1778,7 +2427,48 @@ const COOKED_MAGIC: &[u8; 8] = b"CPPLSCKR";
 ///
 /// 5: the **exact subset** of those spans. A file can have nine branches decided by definitions and one decided by an
 /// assumption; the count alone can only suppress all ten, while the subset is what a client may paint.
-const COOKED_VERSION: u32 = 5;
+///
+/// 6: the reading carries its **local type table**, because a declaration fact's type is now a handle with no
+/// spelling beside it (see [`CODEC_VERSION`] 44). A record written before this has strings where this decoder reads
+/// the table, so it is refused rather than misread.
+///
+/// 7: a reading's handles are **store handles** once it has been filed, and the table is rewritten with them (see
+/// [`crate::ProjectIndex::insert_cooked`]). A record from the first version of this layout could hold a filed
+/// reading's handles beside its pre-filing table — two ID spaces in one record — so it is refused rather than resolved
+/// through the wrong nodes. The layout is unchanged; only records this decoder cannot trust are made unreachable.
+///
+/// 8: the reading carries its **local parameter table**, because `DeclFact::parameters` is now the only stored
+/// parameter representation (the build-time copy on `DeclDetail` was deleted). A record written before this has facts
+/// whose parameter handles name a table it never wrote, so it is refused rather than resolved through an unrelated
+/// arena — the same rule version 6 introduced for types.
+///
+/// 9: the reading's declaration records gained the parameter list's own `...` byte ([`DeclFact::variadic_parameters`],
+/// [`CODEC_VERSION`] 45). A record written before this has no such byte, so it is refused rather than decoded from the
+/// bytes that follow it.
+///
+/// 10: the reading's type table can hold a **C record's tag** (`EncodedTypeKind::ElaboratedRecord`, `CODEC_VERSION`
+/// 46). The kind is a new discriminant, so a record written by this build is refused by an older one and an older
+/// record — which can only hold the earlier kinds — would still decode; the number moves so that the two record
+/// versions stay in step, which is the rule version 6 set for the shared type table.
+///
+/// 11: the reading's declaration and parameter records carry **`ComputedType` values** rather than type-table
+/// handles (`CODEC_VERSION` 47). A record written before this has two `u32` handles where this decoder expects the
+/// first type byte, so it is refused rather than misread.
+///
+/// 12: the reading's declaration records carry their **template-head constraints structurally** (`CODEC_VERSION` 48)
+/// — one optional concept name and its type arguments per constrained parameter. A record written before this has
+/// the `requires_clause` field where this decoder expects the structured slots, so it is refused rather than
+/// misread.
+///
+/// 13: the reading's declaration records carry an array's **bound structurally** (`CODEC_VERSION` 49, the
+/// `ArrayExtent` name tag) — a record written before it has the old presence byte where a named dimension is now a
+/// string, so it is refused rather than misread.
+///
+/// 14: the reading's declaration records carry each template-head constraint argument **as an argument**
+/// (`CODEC_VERSION` 50): a tag and the type, or the value's text. A record written before it writes the type grammar
+/// tag where this decoder expects the argument tag, and a value argument of that record is a type named `42`, so it
+/// is refused rather than decoded into that wrong answer.
+const COOKED_VERSION: u32 = 14;
 
 /// **The record has its rendering with it** — see [`COOKED_VERSION`].
 const COOKED_HAS_A_RENDERING: u8 = 1;
@@ -1847,6 +2537,11 @@ fn put_cooked_body(out: &mut Vec<u8>, reading: &CookedFile) {
         put_str(out, &diagnostic.message);
     }
     put_u32(out, reading.unplaced as u32);
+    // **And its parameter table**, for exactly the same reason: a `DeclFact::parameters` handle is local to the
+    // reading that issued it, so the table has to travel with the declarations or a warm start would resolve the
+    // handles through an unrelated arena. Written after the type table because the decoder reads it there; both are
+    // imported at [`ProjectIndex::insert_cooked`].
+    put_params_store(out, &reading.parameters);
 }
 
 /// **One token of a rendering, with where it came from.** The origin is the half a `view` needs for navigation:
@@ -1929,8 +2624,11 @@ pub fn decode_the_cooked_record(
         });
     }
     let unplaced = reader.u32()? as usize;
+    // The reading's parameter table, written by [`put_cooked_body`] before the optional rendering.
+    let parameters = get_params_store(&mut reader)?;
     let reading = CookedFile {
         declarations,
+        parameters,
         macros,
         diagnostics,
         unplaced,
@@ -2025,14 +2723,31 @@ fn get_origin(reader: &mut Reader<'_>) -> Result<preprocess::expand::Origin, Dec
 #[test]
 fn a_cooked_reading_round_trips() {
     let reading = CookedFile {
+        // **The reading's own parameter table**: a fact's `ParamsId` is local to the reading, so the table travels
+        // with the record and `ProjectIndex::insert_cooked` imports it. Types need no table — each fact carries its
+        // value.
+        parameters: index::params::ParamsStore::from_entries(vec![
+            vec![index::params::ParameterFact {
+                name: Some("value".into()),
+                declaration: CppSyntaxId::from_raw_parts(0, 0, 1).expect("a syntax id"),
+                default_value: None,
+                pack: false,
+                type_of: DeclaredType::Computed(Arc::new(ComputedType::Primary(PrimaryType::Int))),
+            }]
+            .into_boxed_slice(),
+        ]),
         declarations: vec![
             DeclFact {
                 enumerator: false,
                 name: "Widget".into(),
                 scope: Some("std".into()),
                 kind: DeclKind::Type,
-                type_of: None,
-                returns: None,
+                type_of: DeclaredType::None,
+                returns: DeclaredType::None,
+                parameters: index::params::ParamsId::NONE,
+                // The class is not variadic; the function below is, which is how both values of the byte are
+                // covered by the record that carries them.
+                variadic_parameters: false,
                 range: SourceRange::new(10, 20),
                 name_range: SourceRange::new(16, 6),
                 local: false,
@@ -2047,9 +2762,10 @@ fn a_cooked_reading_round_trips() {
                 frees: 0,
                 detail: summary::DeclDetail::in_a_box(summary::DeclDetail {
                     returns_in_the_class: None,
-                    bases: vec!["Base".to_string()],
-                    parameters: vec!["T".to_string()],
+                    bases: vec!["Base".into()],
+                    parameters: vec!["T".into()],
                     constraints: Vec::new(),
+                    constraint_facts: Vec::new(),
                     requires_clause: Some("sizeof(T) > 0".into()),
                     parameter_defaults: Vec::new(),
                     parameter_list: None,
@@ -2066,8 +2782,12 @@ fn a_cooked_reading_round_trips() {
                 name: "f".into(),
                 scope: None,
                 kind: DeclKind::Function,
-                type_of: Some("int".into()),
-                returns: Some("void".into()),
+                type_of: DeclaredType::Computed(Arc::new(ComputedType::Primary(PrimaryType::Int))),
+                returns: DeclaredType::Computed(Arc::new(ComputedType::Primary(PrimaryType::Void))),
+                parameters: index::params::ParamsId::from_raw(0),
+                // **The parameter list's own `...`, at `true`** — a function whose list has a parameter and the
+                // marker beside it, which is the shape the byte exists for.
+                variadic_parameters: true,
                 range: SourceRange::new(40, 30),
                 name_range: SourceRange::new(44, 1),
                 local: true,
@@ -2084,9 +2804,16 @@ fn a_cooked_reading_round_trips() {
                     returns_in_the_class: None,
                     bases: Vec::new(),
                     parameters: Vec::new(),
-                    constraints: vec!["Copyable<T>".to_string()],
+                    constraints: vec!["SomeConcept<42>".into()],
+                    // **A value argument travels through the cooked record too**, because a program read's facts
+                    // are the same declaration records a summary holds — a decoder that dropped the tag here would
+                    // answer `42` as a type on a warm start only.
+                    constraint_facts: vec![Some(summary::ConstraintFact {
+                        concept: "SomeConcept".into(),
+                        arguments: vec![ConstraintArgument::Value("42".into())].into_boxed_slice(),
+                    })],
                     requires_clause: None,
-                    parameter_defaults: vec!["0".to_string()],
+                    parameter_defaults: vec!["0".into()],
                     parameter_list: Some("(int a)".into()),
                     pattern: None,
                     in_namespace: None,
@@ -2125,6 +2852,15 @@ fn a_cooked_reading_round_trips() {
         Some("sizeof(T) > 0")
     );
     assert_eq!(back.declarations[0].pattern(), Some("Widget<T>"));
+    // **A constraint's value argument comes back as a value**, not as a type named `42`: the record carries the
+    // argument tag, and the cooked path is the one a warm start reads.
+    assert_eq!(
+        back.declarations[1].constraint_facts()[0]
+            .as_ref()
+            .map(|constraint| constraint.arguments.as_ref()),
+        Some([ConstraintArgument::Value("42".into())].as_slice()),
+        "the value argument survives the cooked record"
+    );
     assert_eq!(back.declarations[0].range, SourceRange::new(10, 20));
     assert_eq!(back.declarations[0].access, Some(Access::Public));
     assert_eq!(
@@ -2136,6 +2872,10 @@ fn a_cooked_reading_round_trips() {
     assert_eq!(back.declarations[1].frees, 3);
     assert!(back.declarations[1].local);
     assert!(back.declarations[1].split_by_a_directive);
+    // **The list-level `...` survives the record**, at both values — the class above says `false`, the function
+    // here says `true`, and a decoder that dropped the byte would answer `false` for both.
+    assert!(!back.declarations[0].variadic_parameters);
+    assert!(back.declarations[1].variadic_parameters);
     assert_eq!(back.macros.len(), 1);
     assert_eq!(back.macros[0].name, "_STD_BEGIN");
     assert_eq!(back.macros[0].body_range, Some(SourceRange::new(20, 14)));
@@ -2143,6 +2883,29 @@ fn a_cooked_reading_round_trips() {
     assert_eq!(back.diagnostics.len(), 1);
     assert_eq!(back.diagnostics[0].message, "expected `;`");
     assert_eq!(back.unplaced, 2);
+    // **The parameter table travels with the facts that name it**, and the types travel as values on the facts.
+    assert_eq!(
+        back.parameters, reading.parameters,
+        "the parameter table travels with the facts that name it"
+    );
+    assert_eq!(
+        back.parameters
+            .parameters(back.declarations[1].parameters)
+            .first()
+            .and_then(|parameter| parameter.name.as_deref()),
+        Some("value"),
+        "and the decoded fact's handle still names its entry"
+    );
+    assert_eq!(
+        back.declarations[1].type_of,
+        DeclaredType::Computed(Arc::new(ComputedType::Primary(PrimaryType::Int))),
+        "the decoded fact carries its type value"
+    );
+    assert_eq!(
+        back.declarations[1].returns,
+        DeclaredType::Computed(Arc::new(ComputedType::Primary(PrimaryType::Void))),
+        "and its return value"
+    );
 
     // **The format's own guards**, which is what the magic and the version are for: a record from another
     // producer, or from a different layout, must be refused rather than decoded into facts nobody wrote.

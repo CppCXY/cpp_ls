@@ -33,7 +33,9 @@
 //! rest of the crate follows, and the reason [`IncludeFact`](crate::summary::IncludeFact) carries a guard at all.
 
 use crate::CookedDiagnostic;
+use crate::FileId;
 use crate::IndexedRendering;
+use crate::index;
 use cpp_parser::SourceRange;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -45,9 +47,10 @@ use super::names::{NameIndex, Posting};
 use crate::Visibility;
 use crate::file::paths::normalize_path;
 use crate::include::graph::Marked;
+use crate::index::types::ComputedType;
 use crate::preprocess::directive::IncludeForm;
-use crate::sema::types::{Type, TypeBindings, parse_type_spelling};
-use crate::summary::{DeclFact, DeclKind, FactGuard, FileSummary, MacroFact};
+use crate::sema::types::{TypeBindings, parse_type_spelling};
+use crate::summary::{DeclFact, DeclKind, DeclaredType, FactGuard, FileSummary, MacroFact};
 use crate::symbol::{Known, UnknownReason};
 
 #[cfg(test)]
@@ -108,6 +111,16 @@ pub const DEFAULT_COOKED_BUDGET_BYTES: usize = 256 * 1024 * 1024;
 pub struct CookedFile {
     /// The declarations the rendering read as, every range mapped back into the file.
     pub declarations: Vec<DeclFact>,
+    /// **The reading's local parameter table**, indexed by [`DeclFact::parameters`] — the same contract a
+    /// [`crate::FileSummary`]'s table has, and for the same reason: a rendering is parsed into *its own* summary, so
+    /// its facts name `ParamsId`s in that summary's store, and that store has to travel with the declarations or the
+    /// handles would be resolved against an unrelated table. [`crate::ProjectIndex::insert_cooked`] imports this
+    /// table once. (Types need no matching table: each fact carries its immutable `ComputedType`.)
+    ///
+    /// This is not a second global store: a fact of a cooked reading is resolved by the reading that filed it (see
+    /// [`crate::ProjectIndex::parameter_facts_of`]), and a reading built by hand may leave the table empty — its
+    /// facts then resolve through the file's summary entry for the same declaration.
+    pub parameters: index::params::ParamsStore,
     /// **The macros the rendering was read with** — and this is the half that answers a question the file's own
     /// reading cannot.
     ///
@@ -141,6 +154,7 @@ impl CookedFile {
     pub fn declarations(declarations: Vec<DeclFact>) -> Self {
         CookedFile {
             declarations,
+            parameters: index::params::ParamsStore::default(),
             macros: Vec::new(),
             diagnostics: Vec::new(),
             unplaced: 0,
@@ -155,14 +169,15 @@ impl CookedFile {
                 .iter()
                 .map(DeclFact::heap_bytes)
                 .sum::<usize>()
+            + self.parameters.accounting()
             + self.macros.iter().map(MacroFact::heap_bytes).sum::<usize>()
             + self.diagnostics.len() * size_of::<CookedDiagnostic>()
     }
 }
 
 impl From<IndexedRendering> for CookedFile {
-    /// What the index keeps of a rendering's reading: the declarations, **the macros it was read with**, the errors
-    /// this file can show, and the count of the ones it cannot.
+    /// What the index keeps of a rendering's reading: the declarations, **the type values they carry**, the
+    /// macros it was read with, the errors this file can show, and the count of the ones it cannot.
     ///
     /// The summary itself is still not kept, and the reason stands: a rendering's **directives and includes** are
     /// empty, because that text was spelled out by this crate rather than by the file, and keeping them would invite
@@ -171,6 +186,7 @@ impl From<IndexedRendering> for CookedFile {
     fn from(indexed: IndexedRendering) -> Self {
         CookedFile {
             declarations: indexed.summary.declarations,
+            parameters: indexed.summary.parameters,
             macros: indexed.summary.macros,
             diagnostics: indexed.diagnostics,
             unplaced: indexed.unplaced,
@@ -262,12 +278,116 @@ impl Readings {
     }
 }
 
+/// **The high bit of a runtime [`crate::FileId`] the index minted itself** — see [`ProjectIndex::file_id_of`].
+///
+/// A `FileId` has three possible origins, and the top bits are what keeps their ranges apart without changing the
+/// id's type:
+///
+/// ```text
+/// 0x0000_0000 ..= 0x7FFF_FFFF   the session VFS's own ids, registered through `register_file_id`
+/// 0x8000_0000 ..= 0xFFFF_FFFD   a fallback id: the index's insertion sequence, high bit set
+/// 0xFFFF_FFFE and downward      a view id (see `ViewFactPaths`)
+/// ```
+///
+/// The split is what lets [`ProjectIndex::path_of`] decode an id without a tag: the VFS table is asked first, the
+/// view table second, and only a number left over after those two can be a fallback sequence. It is also why
+/// [`ProjectIndex::register_file_id`] refuses an id in the fallback half — a VFS that had read `2^31` distinct files
+/// would otherwise hand out an id the index would have to read as its own numbering. That many files cannot be held
+/// by the VFS (one `Option<VfsFile>` per id, and an id is never reused), and a view would have to go through two
+/// billion files before its downward allocation met the fallback range, so the ranges are disjoint at every size a
+/// session can reach.
+const FALLBACK_FILE_ID_BIT: u32 = 0x8000_0000;
+
+/// The largest insertion sequence a fallback id may encode — see [`FALLBACK_FILE_ID_BIT`].
+///
+/// The cap is what keeps a fallback id out of the top two numbers, which the view table allocates from. A project
+/// would need two thousand million files before a sequence reached it.
+const FALLBACK_SEQUENCE_LIMIT: u32 = FALLBACK_FILE_ID_BIT - 3;
+
+/// Encode an insertion sequence as a fallback runtime [`crate::FileId`] — see [`FALLBACK_FILE_ID_BIT`].
+fn fallback_file_id(sequence: u32) -> Option<FileId> {
+    (sequence <= FALLBACK_SEQUENCE_LIMIT).then(|| FileId::new(FALLBACK_FILE_ID_BIT | sequence))
+}
+
+/// The insertion sequence a fallback [`crate::FileId`] encodes.
+///
+/// `None` for an id in the VFS or view half. The caller still asks those tables first — this only says whether the
+/// number *may* be a fallback id, not that it is one.
+fn fallback_sequence(file: FileId) -> Option<u32> {
+    let number = file.index() as u32;
+    (number & FALLBACK_FILE_ID_BIT != 0).then_some(number & !FALLBACK_FILE_ID_BIT)
+}
+
+/// **The session VFS's path↔id table, as the index keeps it** — see [`ProjectIndex::register_file_id`].
+///
+/// Two maps because both directions are asked on the way through a query: `by_path` when a fact is filed under a
+/// path and `by_id` when a [`FactRef`] names a file. The key is the index's normalized spelling; the answer to
+/// `path_of` prefers the summary's filed spelling when the file has one, and falls back to the normalized key for a
+/// file the VFS has loaded but the index has not read (or has forgotten).
+///
+/// **Registration is first-wins per side, and a conflict leaves both maps untouched.** A VFS that renumbers a path
+/// — which it does not — or hands one id to two paths would otherwise make `path_of` answer a file whose facts
+/// belong to another, and there is no repair for that after the fact; refusing the registration keeps every answer
+/// the table already gave true.
+#[derive(Debug, Default)]
+struct FileIdTable {
+    by_path: HashMap<String, FileId>,
+    by_id: HashMap<FileId, String>,
+}
+
+impl FileIdTable {
+    /// The VFS id of a path, if the session registered one.
+    fn id_of(&self, path: &Path) -> Option<FileId> {
+        self.by_path.get(&normalize(path)).copied()
+    }
+
+    /// The normalized key an id was registered under, if any.
+    fn key_of(&self, id: FileId) -> Option<&str> {
+        self.by_id.get(&id).map(String::as_str)
+    }
+
+    /// Record one `path → id` pair, answering whether the table now holds it.
+    ///
+    /// Refused, with both maps unchanged, when:
+    ///
+    /// * the id is in the index's own fallback half ([`FALLBACK_FILE_ID_BIT`]) — the two namespaces would stop being
+    ///   separable in [`ProjectIndex::path_of`];
+    /// * the path is already registered to a **different** id — the first registration is the answer a fact filed
+    ///   under that path already names;
+    /// * the id is already registered to a **different** path — the fact arena behind that id belongs to that path.
+    ///
+    /// Registering the same pair again is a no-op that answers `true`, so the session may register on every entry to
+    /// a file without checking first.
+    fn register(&mut self, path: &Path, id: FileId) -> bool {
+        if fallback_sequence(id).is_some() {
+            return false;
+        }
+        let key = normalize(path);
+        match (self.by_path.get(&key), self.by_id.get(&id)) {
+            (Some(&known), _) => known == id,
+            (None, Some(known)) => known == &key,
+            (None, None) => {
+                self.by_path.insert(key.clone(), id);
+                self.by_id.insert(id, key);
+                true
+            }
+        }
+    }
+}
+
 /// A project's summaries, and the queries that need more than one of them.
 ///
 /// Built incrementally: [`ProjectIndex::insert`] takes a summary that some other layer produced, which is what
 /// keeps this type free of any opinion about parsing, caching or the filesystem.
 #[derive(Debug, Default)]
 pub struct ProjectIndex {
+    /// **The session VFS's path↔id table** — registered by whoever holds the VFS, never minted here.
+    ///
+    /// This is the only path→[`crate::FileId`] map outside the VFS itself: a runtime reference to a file names the
+    /// VFS's own id, and this table is how a query that has only a path (or only an id) gets to the other side. A
+    /// file with no registration — a hand-built index, a test, a caller with no VFS — still gets an id from the
+    /// insertion sequence, in the high-bit namespace [`ProjectIndex::file_id_of`] documents.
+    file_ids: FileIdTable,
     /// The summaries, by normalized path.
     summaries: HashMap<String, FileSummary>,
     /// The paths **by sequence number**, which is insertion order: a query over all of them is deterministic rather
@@ -343,6 +463,8 @@ pub struct ProjectIndex {
     /// still does for a caller that builds an index by hand. See [`crate::index::environment`] for what the field
     /// is complete about and what it deliberately is not.
     macros: Marked,
+    /// The interned parameter lists of every declaration this index has inserted.
+    parameters: index::params::ParamsStore,
     /// **What the cooked reading found**, by normalized path — the declarations a compiler sees, and the errors the
     /// parse of the rendering reported.
     ///
@@ -466,7 +588,7 @@ pub struct ProjectIndex {
     /// above have — **every insert and every forget clears it** — so a hit is always an answer about the index as it
     /// stands. Bounded, and cleared when it reaches the bound: an answer is cheap to recompute and a map that grows with
     /// a session is not.
-    type_answers: std::sync::Mutex<HashMap<u64, Known<(Type, PathBuf)>>>,
+    type_answers: std::sync::Mutex<HashMap<u64, Known<(ComputedType, PathBuf)>>>,
     /// How many questions the memo answered and how many it had to compute — what says whether it is earning its map.
     type_hits: std::sync::atomic::AtomicU64,
     type_misses: std::sync::atomic::AtomicU64,
@@ -554,6 +676,78 @@ pub struct ProjectIndex {
     /// entry per contributor, and a closure here is over a thousand files, so hashing their includes and macro facts
     /// on every query would cost more than the walk it is validating.
     walk_inputs: HashMap<String, u64>,
+    /// **Facts a query synthesized and the index interned for it** — the arena [`FactRef::SYNTHETIC_READING`] names.
+    ///
+    /// A [`FactRef`] has to name an arena entry, and a row a query *made up* — Unreal's generated `Super`/`ThisClass`
+    /// members are one case, a buffer's members before the pump has read it the other — has no file reading behind
+    /// it. Interning it here is what keeps the rule "constructors mint references through the index, never guess ids"
+    /// true for those rows too. Append-only; tiny in practice, because equal facts for one file share an entry.
+    ///
+    /// # Why each entry carries a parameter list
+    ///
+    /// A fact's `parameters` is a `ParamsId` in the [`crate::index::params::ParamsStore`] that issued it, and a
+    /// synthesized fact has no such table: a view has no summary, and a generated member belongs to a class whose
+    /// table is the summary's. So the list travels **beside the fact**, in this arena, and
+    /// [`ProjectIndex::parameter_facts_of`] resolves it by the fact's identity. This is deliberately not a second
+    /// `ParamsStore`: there is no id space to collide with the summary's, and nothing is interned beyond the list a
+    /// synthesized declaration already had to build. The parameters are leaked with the fact because `fact()` and
+    /// `parameter_facts_of()` answer with borrows; equal facts are deduplicated, so the arena grows with the
+    /// project's synthesized declarations, not with the number of queries.
+    synthetic_facts: std::sync::Mutex<Vec<SyntheticFactEntry>>,
+    /// **Files a query has synthesized facts for but the index has not read** — the buffer a completion is asked
+    /// about between the client's edit and the pump's read, or a view a test built without indexing.
+    ///
+    /// Such a file has no entry in `sequence`/`order`, so it has no [`crate::FileId`] the normal path can name. Rather
+    /// than drop its members — which is what "a reference row needs an arena" would otherwise mean — the index mints
+    /// an id for it and keeps the path here, so [`ProjectIndex::path_of`] and [`ProjectIndex::member_path`] can name
+    /// it. The ids are allocated downward from the top of the range, away from the summary numbering, and the path is
+    /// leaked only so that `path_of` can hand out a borrow; a session has a handful of open buffers, not thousands.
+    view_paths: std::sync::Mutex<ViewFactPaths>,
+}
+
+/// The lazily minted file ids and their paths — see [`ProjectIndex::view_paths`].
+#[derive(Debug, Default)]
+struct ViewFactPaths {
+    next: u32,
+    by_path: HashMap<String, u32>,
+    by_id: HashMap<u32, &'static Path>,
+}
+
+impl ViewFactPaths {
+    /// The id this path was given, minting one the first time it is asked for.
+    fn id_of(&mut self, path: &Path) -> u32 {
+        let key = normalize(path);
+        if let Some(id) = self.by_path.get(&key) {
+            return *id;
+        }
+        if self.next == 0 {
+            // The summary numbering starts at zero and grows; this starts at the top and shrinks. `u32::MAX` is not
+            // used so a future sentinel has room.
+            self.next = u32::MAX - 1;
+        }
+        let id = self.next;
+        self.next = id.saturating_sub(1);
+        let leaked: &'static Path = Box::leak(path.to_path_buf().into_boxed_path());
+        self.by_path.insert(key, id);
+        self.by_id.insert(id, leaked);
+        id
+    }
+
+    /// The id this path **was** given, without minting one — what a read-only query needs.
+    fn get(&self, path: &Path) -> Option<u32> {
+        self.by_path.get(&normalize(path)).copied()
+    }
+}
+
+/// One entry of the synthetic fact arena — a fact a query built, and the parameter list that has no `ParamsStore`.
+///
+/// The list belongs to the entry rather than to the fact because `DeclFact` carries a handle, not an owned list; see
+/// [`ProjectIndex`]'s `synthetic_facts` field for why this is an arena and not a second store.
+#[derive(Debug)]
+struct SyntheticFactEntry {
+    file: FileId,
+    fact: &'static DeclFact,
+    parameters: &'static [index::params::ParameterFact],
 }
 
 /// One entry of [`ProjectIndex::member_lists`]: the members, and **what the answer was made of**.
@@ -610,6 +804,10 @@ struct CachedMacroState {
 pub(crate) struct OwnedVisibleDeclaration {
     pub file: PathBuf,
     pub fact: DeclFact,
+    /// The arena entry the owned `fact` was copied from — what a [`crate::OfferedName`] row points at. Carried
+    /// beside the copy for the same reason [`VisibleDeclaration::reference`] is: a fact is resolved through the
+    /// index, never found again by comparing its fields.
+    pub reference: FactRef,
     pub visibility: IncludeVisibility,
 }
 

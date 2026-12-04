@@ -45,16 +45,15 @@ fn at_a_place(text: &str, offset: usize) -> String {
 
 /// One declaration's own location — the **declaring** file's coordinates, which are not this file's.
 fn where_a_declaration(session: &Session<DiskFiles>, definition: &ProjectDefinition) -> String {
-    let name = definition
-        .file
+    let Some((file, fact)) = session.definition_parts(definition) else {
+        return "(unresolved)".to_string();
+    };
+    let name = file
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| definition.file.display().to_string());
-    match session.text(&definition.file) {
-        Some(text) => format!(
-            "{name}:{}",
-            at_a_place(&text, definition.fact.name_range.start_offset)
-        ),
+        .unwrap_or_else(|| file.display().to_string());
+    match session.text(&file) {
+        Some(text) => format!("{name}:{}", at_a_place(&text, fact.name_range.start_offset)),
         None => name,
     }
 }
@@ -71,20 +70,20 @@ fn kind_of(kind: DeclKind) -> &'static str {
 }
 
 /// The fields of a fact a reader asks about, in one line.
-fn a_fact_and_what_it_says(fact: &DeclFact) -> String {
-    format!("{:<28} {}", fact.name, what_it_says(fact))
+fn a_fact_and_what_it_says(session: &Session<DiskFiles>, fact: &DeclFact) -> String {
+    format!("{:<28} {}", fact.name, what_it_says(session, fact))
 }
 
 /// The same, without the name — for a caller that prints the name in a column of its own.
-fn what_it_says(fact: &DeclFact) -> String {
+fn what_it_says(session: &Session<DiskFiles>, fact: &DeclFact) -> String {
     let mut said = kind_of(fact.kind).to_string();
     if let Some(scope) = &fact.scope {
         said.push_str(&format!(" in {scope}"));
     }
-    if let Some(type_of) = &fact.type_of {
+    if let Some(type_of) = session.index().type_spelling_of(fact) {
         said.push_str(&format!(" type `{type_of}`"));
     }
-    if let Some(returns) = &fact.returns {
+    if let Some(returns) = session.index().returns_spelling_of(fact) {
         said.push_str(&format!(" returns `{returns}`"));
     }
     if let Some(parameters) = fact.parameter_list() {
@@ -108,20 +107,23 @@ fn what_it_says(fact: &DeclFact) -> String {
 }
 
 fn declaration_value(session: &Session<DiskFiles>, definition: &ProjectDefinition) -> Value {
+    let Some((file, fact)) = session.definition_parts(definition) else {
+        return json!({ "unresolved": true });
+    };
     json!({
-        "file": definition.file.display().to_string(),
+        "file": file.display().to_string(),
         "where": where_a_declaration(session, definition),
-        "name": definition.fact.name,
-        "kind": kind_of(definition.fact.kind),
-        "scope": definition.fact.scope,
-        "type_of": definition.fact.type_of,
-        "returns": definition.fact.returns,
-        "parameter_list": definition.fact.parameter_list(),
-        "parameters": definition.fact.parameters(),
-        "requires_clause": definition.fact.requires_clause(),
-        "bases": definition.fact.bases(),
-        "reflection": definition.fact.reflection().map(|reflection| reflection.said()),
-        "modifiers": definition.fact.modifiers.bits(),
+        "name": fact.name,
+        "kind": kind_of(fact.kind),
+        "scope": fact.scope,
+        "type_of": session.index().type_spelling_of(fact).map(|spelled| spelled.to_string()),
+        "returns": session.index().returns_spelling_of(fact).map(|spelled| spelled.to_string()),
+        "parameter_list": fact.parameter_list(),
+        "parameters": fact.parameters(),
+        "requires_clause": fact.requires_clause(),
+        "bases": fact.bases(),
+        "reflection": fact.reflection().map(|reflection| reflection.said()),
+        "modifiers": fact.modifiers.bits(),
     })
 }
 
@@ -214,10 +216,14 @@ pub fn what_it_names(opened: &Opened, place: &Place) -> Result<Answer, String> {
     match &picked {
         Known::Yes(definition) => {
             picked_value = declaration_value(session, definition);
+            let fact = session.definition_fact(definition);
             text.push_str(&format!(
                 "  picked   {:<40} {}\n",
                 where_a_declaration(session, definition),
-                a_fact_and_what_it_says(&definition.fact)
+                fact.map_or_else(
+                    || "(unresolved)".to_string(),
+                    |fact| a_fact_and_what_it_says(session, fact)
+                )
             ));
         }
         Known::Unknown(reason) => text.push_str(&format!("  picked   unknown — {reason:?}\n")),
@@ -229,7 +235,10 @@ pub fn what_it_names(opened: &Opened, place: &Place) -> Result<Answer, String> {
                 text.push_str(&format!(
                     "  found    {:<40} {}\n",
                     where_a_declaration(session, definition),
-                    a_fact_and_what_it_says(&definition.fact)
+                    session.definition_fact(definition).map_or_else(
+                        || "(unresolved)".to_string(),
+                        |fact| a_fact_and_what_it_says(session, fact)
+                    )
                 ));
             }
             if found.found.is_empty() {
@@ -284,18 +293,22 @@ pub fn the_members(opened: &Opened, class: &str, limit: usize) -> Result<Answer,
                 "class": class,
                 "count": list.members.len(),
                 "unlisted": list.unlisted.iter().map(|base| json!({ "spelling": base.spelling, "reason": format!("{:?}", base.reason) })).collect::<Vec<_>>(),
-                "members": list.members.iter().take(shown).map(|member| json!({
-                    "name": member.fact.name,
-                    "kind": kind_of(member.fact.kind),
-                    "declared_in": member.declared_in,
-                    "depth": member.depth,
-                    "file": member.file.display().to_string(),
-                    "type_of": member.fact.type_of,
-                    "returns": member.fact.returns,
-                    "parameter_list": member.fact.parameter_list(),
-                    "requires_clause": member.fact.requires_clause(),
-                    "modifiers": member.fact.modifiers.bits(),
-                })).collect::<Vec<_>>(),
+                "members": list.members.iter().take(shown).map(|member| {
+                    let index = session.index();
+                    let fact = index.member_fact(member);
+                    json!({
+                        "name": index.member_name(member),
+                        "kind": fact.map(|fact| kind_of(fact.kind)),
+                        "declared_in": member.declared_in,
+                        "depth": member.depth,
+                        "file": index.member_path(member).map(|path| path.display().to_string()),
+                        "type_of": index.member_type_spelling(member),
+                        "returns": index.member_returns_spelling(member),
+                        "parameter_list": index.member_parameter_list(member),
+                        "requires_clause": fact.and_then(|fact| fact.requires_clause()),
+                        "modifiers": fact.map(|fact| fact.modifiers.bits()),
+                    })
+                }).collect::<Vec<_>>(),
             })
         }
         Known::Unknown(reason) => {
@@ -311,19 +324,26 @@ pub fn the_members(opened: &Opened, class: &str, limit: usize) -> Result<Answer,
 }
 
 fn a_member_and_where_it_is(session: &Session<DiskFiles>, member: &ProjectMember) -> String {
-    let where_is = match session.text(&member.file) {
-        Some(text) => at_a_place(&text, member.fact.name_range.start_offset),
-        None => String::new(),
+    let index = session.index();
+    let Some(fact) = index.member_fact(member) else {
+        return String::new();
     };
-    let name = member
-        .file
-        .file_name()
+    let path = index.member_path(member);
+    let where_is = path
+        .and_then(|path| session.text(path))
+        .map(|text| at_a_place(&text, fact.name_range.start_offset))
+        .unwrap_or_default();
+    let name = path
+        .and_then(|path| path.file_name())
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
+    let shown = index
+        .member_display_fact(member)
+        .unwrap_or_else(|| fact.clone());
     format!(
         "{:<28} {:<40} (declared in `{}`) {name}:{where_is}",
-        member.fact.name,
-        what_it_says(&member.fact),
+        shown.name,
+        what_it_says(session, &shown),
         member.declared_in
     )
 }
@@ -459,7 +479,7 @@ pub fn the_facts(opened: &Opened, filters: &FactFilters<'_>) -> Result<Answer, S
             "  {}:{}  {}\n",
             line_col(&opened.text, fact.name_range.start_offset).0,
             line_col(&opened.text, fact.name_range.start_offset).1,
-            a_fact_and_what_it_says(fact)
+            a_fact_and_what_it_says(&opened.session, fact)
         ));
     }
     let value = json!({
@@ -470,8 +490,8 @@ pub fn the_facts(opened: &Opened, filters: &FactFilters<'_>) -> Result<Answer, S
             "name": fact.name,
             "kind": kind_of(fact.kind),
             "scope": fact.scope,
-            "type_of": fact.type_of,
-            "returns": fact.returns,
+            "type_of": opened.session.index().type_spelling_of(fact).map(|spelled| spelled.to_string()),
+            "returns": opened.session.index().returns_spelling_of(fact).map(|spelled| spelled.to_string()),
             "parameter_list": fact.parameter_list(),
             "parameters": fact.parameters(),
             "requires_clause": fact.requires_clause(),

@@ -39,6 +39,7 @@ use cpp_code_analysis::HeaderTarget;
 use cpp_code_analysis::IncludeForm;
 use cpp_code_analysis::MacroFact;
 use cpp_code_analysis::ProjectDefinitions;
+use cpp_code_analysis::ProjectIndex;
 use cpp_code_analysis::ProjectMember;
 use cpp_code_analysis::WrittenAttribute;
 use cpp_code_analysis::doc;
@@ -47,8 +48,8 @@ use cpp_code_analysis::normalize_path;
 use cpp_code_analysis::sema;
 use cpp_code_analysis::session;
 use cpp_code_analysis::{
-    DeclFact, DeclKind, DiskFiles, FactGuard, FileView, Known, ProjectDefinition, ProjectMacro,
-    Session, UnknownReason,
+    DeclFact, DeclKind, DeclaredType, DiskFiles, FactGuard, FileView, Known, ProjectDefinition,
+    ProjectMacro, Session, UnknownReason,
 };
 use cpp_parser::CppDeclaration;
 use cpp_parser::CppDocComment;
@@ -449,13 +450,14 @@ pub fn hover(
                 && let Some(one) = found
                     .found
                     .iter()
-                    .find(|one| one.fact.name_range.start_offset == in_the_file.get())
+                    .find(|one| {
+                        session
+                            .definition_fact(one)
+                            .is_some_and(|fact| fact.name_range.start_offset == in_the_file.get())
+                    })
                     .or_else(|| found.found.first())
             {
-                let definition = ProjectDefinition {
-                    file: one.file.clone(),
-                    fact: one.fact.clone(),
-                };
+                let definition = one.clone();
                 return Some(markdown(declaration_markdown(
                     session,
                     view,
@@ -827,8 +829,9 @@ fn hover_of_the_program(
             // **A declaration found for the *alias name* is not a declaration of its member.** The ordinary lookup
             // can resolve `Viewer` and hand back the alias itself when the member is dependent; say what the cursor
             // is on rather than leaving the reader with a card about a different name.
-            if found.fact.kind == DeclKind::Type
-                && found.fact.type_of.is_some()
+            if let Some(fact) = session.definition_fact(&found)
+                && fact.kind == DeclKind::Type
+                && fact.has_type_of()
                 && let Some((member, alias)) = a_member_of_a_template_alias(view, offset)
             {
                 card.push_str(&format!(
@@ -851,8 +854,12 @@ fn hover_of_the_program(
                 // `LuaLexer`'s and told the reader "which one a call means is decided by the arguments" — about a
                 // **data member**, which has no arguments and no second reading. Find References and Go to Definition
                 // narrow by the cursor's class; this is the same rule, at the same offset.
-                let found =
-                    handlers::references::narrowed_to_the_cursors_class(view, offset.get(), found);
+                let found = handlers::references::narrowed_to_the_cursors_class(
+                    view,
+                    offset.get(),
+                    found,
+                    session.index(),
+                );
                 // **A class name is one declaration, not an overload set.** `LuaParser p(…)` hovers three facts — the
                 // class and its two constructors, which are filed under the same name because a constructor's name is
                 // its class's — and the answer listed the constructors as if a call were meant ("3 declarations …
@@ -873,16 +880,21 @@ fn hover_of_the_program(
                 if let Some(the_type) = found
                     .found
                     .iter()
-                    .filter(|definition| matches!(definition.fact.kind, DeclKind::Type))
+                    .filter(|definition| {
+                        session
+                            .definition_fact(definition)
+                            .is_some_and(|fact| matches!(fact.kind, DeclKind::Type))
+                    })
                     .max_by_key(|definition| {
                         // **More template parameters is the more general declaration** — `fact.parameters()` is the
                         // template head's own names, and it is what says which fact a partial specialization is:
                         // the primary's are `[_Tp, _Alloc]`, `vector<bool>`'s are `[_Alloc]`, and a forward
                         // declaration's are the empty names of `template <typename, typename>`. (`pattern` is `None`
                         // for all three here, so it cannot separate them — measured, not assumed.)
+                        let fact = session.definition_fact(definition);
                         (
-                            definition.fact.definition,
-                            definition.fact.parameters().len(),
+                            fact.is_some_and(|fact| fact.definition),
+                            fact.map_or(0, |fact| fact.parameters().len()),
                         )
                     })
                 {
@@ -917,8 +929,21 @@ fn hover_of_the_program(
         // member list, substituted; without this the hover had **no content at all** for the call (reported, with a
         // screenshot of an empty popup).
         Known::No | Known::Unknown(_) => {
-            match session.member_of_the_enclosing_class(view, offset) {
-                Some(found) => Some(markdown(declaration_markdown(session, view, &found, None))),
+            match session.member_row_of_the_enclosing_class(view, offset) {
+                Some(row) => {
+                    let found = ProjectDefinition {
+                        file: row.fact.file,
+                        fact: row.fact,
+                    };
+                    let shown = session.index().member_display_fact(&row);
+                    Some(markdown(declaration_markdown_with(
+                        session,
+                        view,
+                        &found,
+                        shown.as_ref(),
+                        None,
+                    )))
+                }
                 // The cursor may still be *in* something the analysis can type — `this`, `*p`, `f(1)` — which is a
                 // different question about the same position, and the one a reader on a keyword is asking.
                 None => expression_markdown(session, view, offset).map(markdown),
@@ -999,18 +1024,32 @@ fn dependent_alias_member_markdown(
         return None;
     };
     let alias = definitions.found.iter().find(|definition| {
-        definition.fact.kind == DeclKind::Type && definition.fact.type_of.is_some()
+        session
+            .definition_fact(definition)
+            .is_some_and(|fact| fact.kind == DeclKind::Type && fact.has_type_of())
     })?;
+    let alias_fact = session.definition_fact(alias)?;
 
     // **The instantiated half.** `Viewer = Wrapper<U>` with the default substituted gives `Wrapper<T>`; an alias
     // chain such as `Text<U>::StrV` is followed by the index's alias walk before the member is asked. The declaration
     // is then `Wrapper::Type`, which the index can answer without a C++ evaluator.
-    let target = alias.fact.type_of.as_deref().unwrap_or("its target");
+    let target_spelling = session.index().type_spelling_of(alias_fact);
+    let target = target_spelling.as_deref().unwrap_or("its target");
+    let parameters: Vec<String> = alias_fact
+        .parameters()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    let defaults: Vec<String> = alias_fact
+        .parameter_defaults()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
     let substituted = sema::types::substituted_spelling_with_defaults(
         target,
-        alias.fact.parameters(),
-        alias.fact.parameter_defaults(),
-        &[],
+        &parameters,
+        &defaults,
+        &[] as &[String],
     );
     if let Some(class) = the_class_an_alias_target_names(session, view, &substituted)
         && let Known::Yes(found) = session
@@ -1089,7 +1128,10 @@ fn member_markdown(
         // the card said "the type of `ci_func(ci)` is not known here" beside a member the project's own headers
         // declare. The rendering holds the expansion, and the chain types there. The card still spells the object the
         // way the **file** writes it — the expansion is a compiler's text, not the reader's.
-        _ => session.the_type_of_an_expression_in_the_rendering(&view.path, &access.object),
+        _ if expression_contains_a_macro_call(&access.object) => {
+            session.the_type_of_an_expression_in_the_rendering(&view.path, &access.object)
+        }
+        _ => None,
     };
     // **A generic lambda's parameter is narrowed by the `if constexpr` around it** — `std::visit([](auto const&
     // value) { if constexpr (std::is_same_v<T, Circle>) { … value.radius … } }, shape)`. The parameter has no type of
@@ -1106,6 +1148,7 @@ fn member_markdown(
             access.member, access.member
         );
     };
+    let found_type = found.type_value.clone();
     let written = found.type_of;
     // **An arrow reaches the pointee's members**, and the completion already says so (`the_class_after_the_operator`):
     // `ptr->c_str` on a `std::shared_ptr<std::string>` is `std::string`'s `c_str`, and asking `members_of` about the
@@ -1129,12 +1172,23 @@ fn member_markdown(
     // `std::string` (measured). The written type is the one whose arguments are known, and `members_of` substitutes
     // them; the arrow's class is the fallback for a member the handle does not have (`ptr->twin` on a
     // `shared_ptr<Node>`), which is why it is still asked.
-    for class in std::iter::once(&written).chain(reached.iter()) {
-        if let Known::Yes(candidates) = session.members_of(view, class) {
+    let own = found_type
+        .as_ref()
+        .map(|class| session.members_of_type(view, class));
+    for candidates in own
+        .into_iter()
+        .chain(std::iter::once_with(|| session.members_of(view, &written)))
+        .chain(
+            reached
+                .iter()
+                .map(|class| session.members_of_type(view, class)),
+        )
+    {
+        if let Known::Yes(candidates) = candidates {
             if candidates
                 .members
                 .iter()
-                .any(|member| member.fact.name == access.member)
+                .any(|member| session.index().member_name(member) == access.member)
             {
                 list = Some(candidates);
                 break;
@@ -1175,12 +1229,12 @@ fn member_markdown(
         .filter(|raw| {
             raw.members
                 .iter()
-                .any(|member| member.fact.name == access.member)
+                .any(|member| session.index().member_name(member) == access.member)
         })
         .map_or(&list.members, |raw| &raw.members);
     let candidates: Vec<&ProjectMember> = members
         .iter()
-        .filter(|member| member.fact.name == access.member)
+        .filter(|member| session.index().member_name(member) == access.member)
         .collect();
 
     // **Which of them this call can reach**, when the cursor is on one. Members are where a reader meets an overload set
@@ -1189,19 +1243,34 @@ fn member_markdown(
     // `parameter_list` spellings.
     let call_selected: Option<Vec<usize>> = (candidates.len() > 1)
         .then(|| {
-            let parameter_lists: Vec<Option<String>> = candidates
+            // **Each candidate's parameters, structurally** — resolved through the index, so the resolver is handed
+            // types rather than the declaration's spelling.
+            let parameters: Vec<sema::overload::DeclaredParameters> = candidates
                 .iter()
-                .map(|candidate| candidate.fact.parameter_list().map(str::to_string))
+                .map(|candidate| {
+                    let Some(fact) = session.index().member_fact(candidate) else {
+                        return sema::overload::DeclaredParameters::default();
+                    };
+                    let Some(file) = session.index().member_path(candidate) else {
+                        return sema::overload::DeclaredParameters::default();
+                    };
+                    session.declared_parameters_of(file, fact)
+                })
                 .collect();
             let template_parameters: Vec<Vec<String>> = candidates
                 .iter()
                 .map(|candidate| {
                     session
-                        .text(&candidate.file)
+                        .index()
+                        .member_path(candidate)
+                        .and_then(|path| session.text(path))
                         .map(|text| {
                             sema::deduction::template_parameters_before(
                                 &text,
-                                candidate.fact.name_range.start_offset,
+                                session
+                                    .index()
+                                    .member_fact(candidate)
+                                    .map_or(0, |fact| fact.name_range.start_offset),
                             )
                         })
                         .unwrap_or_default()
@@ -1210,7 +1279,7 @@ fn member_markdown(
             session.the_declarations_a_call_means(
                 view,
                 file::coordinates::ReadingOffset::new(access.member_range.start_offset),
-                &parameter_lists,
+                &parameters,
                 &template_parameters,
             )
         })
@@ -1224,10 +1293,11 @@ fn member_markdown(
         && let Some(member) = candidates.get(selected[0])
     {
         let definition = ProjectDefinition {
-            file: member.file.clone(),
-            fact: member.fact.clone(),
+            file: member.fact.file,
+            fact: member.fact,
         };
-        return declaration_markdown(session, view, &definition, None);
+        let shown = session.index().member_display_fact(member);
+        return declaration_markdown_with(session, view, &definition, shown.as_ref(), None);
     }
 
     // **Several can take the call, or the cursor is not on one** — print what the call can reach, or all of them.
@@ -1258,7 +1328,12 @@ fn member_markdown(
         let const_ones: Vec<&ProjectMember> = shown
             .iter()
             .copied()
-            .filter(|candidate| candidate.fact.modifiers.contains(DeclModifiers::CONST))
+            .filter(|candidate| {
+                session
+                    .index()
+                    .member_modifiers(candidate)
+                    .is_some_and(|modifiers| modifiers.contains(DeclModifiers::CONST))
+            })
             .collect();
         // **Only when one is left**: a class that declares no `const` overload at all (`std::list::remove`) is a
         // member no `const` object can call, and that is a *finding* about the code rather than a reason to empty the
@@ -1271,21 +1346,31 @@ fn member_markdown(
         && let Some(member) = shown.first()
     {
         let definition = ProjectDefinition {
-            file: member.file.clone(),
-            fact: member.fact.clone(),
+            file: member.fact.file,
+            fact: member.fact,
         };
-        return declaration_markdown(session, view, &definition, None);
+        let displayed = session.index().member_display_fact(member);
+        return declaration_markdown_with(session, view, &definition, displayed.as_ref(), None);
     }
     if shown.len() > 1 {
         let mut out = String::from("```cpp\n");
         for candidate in &shown {
-            out.push_str(&a_line(&candidate.fact));
+            let Some(fact) = session.index().member_display_fact(candidate) else {
+                continue;
+            };
+            out.push_str(&a_line(session, &fact));
             out.push('\n');
         }
         out.push_str("```\n\n");
         let scope = shown
             .iter()
-            .find_map(|candidate| candidate.fact.scope.clone().map(|scope| scope.to_string()))
+            .find_map(|candidate| {
+                session
+                    .index()
+                    .member_fact(candidate)
+                    .and_then(|fact| fact.scope.as_ref())
+                    .map(ToString::to_string)
+            })
             .unwrap_or_else(|| written.clone());
         let sentence = if call_selected.is_some() {
             format!(
@@ -1310,7 +1395,7 @@ fn member_markdown(
     let Some(member) = candidates.first().copied().or_else(|| {
         list.members
             .iter()
-            .find(|member| member.fact.name == access.member)
+            .find(|member| session.index().member_name(member) == access.member)
     }) else {
         // **A member written through a macro is not a missing member**, and this is C's ordinary way of renaming a
         // field: neovim writes `#define b_fnum handle` *inside* `struct file_buffer`, so `buf->b_fnum` is
@@ -1335,10 +1420,11 @@ fn member_markdown(
     };
 
     let definition = ProjectDefinition {
-        file: member.file.clone(),
-        fact: member.fact.clone(),
+        file: member.fact.file,
+        fact: member.fact,
     };
-    declaration_markdown(session, view, &definition, None)
+    let displayed = session.index().member_display_fact(member);
+    declaration_markdown_with(session, view, &definition, displayed.as_ref(), None)
 }
 
 /// **Every declaration of one name**, as one popup — what a hover says about an overloaded function.
@@ -1368,22 +1454,39 @@ fn overloads_markdown(
     // declarations of `basic_string::append`, several of which cannot accept one argument at all — a page about a call
     // that cannot be that call.
     let call_selected: Option<Vec<usize>> = view.and_then(|view| {
-        let parameter_lists: Vec<Option<String>> = found
+        // **The declarations' parameters, structurally.** The resolver takes types, so each declaration's facts are
+        // resolved once through the index — `declared_parameters_of` also says whether the list ends in `...` — and
+        // nothing here reads a parameter list's text.
+        let parameters: Vec<sema::overload::DeclaredParameters> = found
             .found
             .iter()
-            .map(|declaration| declaration.fact.parameter_list().map(str::to_string))
+            .map(|declaration| {
+                let Some(fact) = session.definition_fact(declaration) else {
+                    return sema::overload::DeclaredParameters::default();
+                };
+                let Some(file) = session.definition_path(declaration) else {
+                    return sema::overload::DeclaredParameters::default();
+                };
+                session.declared_parameters_of(&file, fact)
+            })
             .collect();
         // One `text` read per declaration, and the files are held afterwards.
         let template_parameters: Vec<Vec<String>> = found
             .found
             .iter()
             .map(|declaration| {
+                let Some(fact) = session.definition_fact(declaration) else {
+                    return Vec::new();
+                };
+                let Some(file) = session.definition_path(declaration) else {
+                    return Vec::new();
+                };
                 session
-                    .text(&declaration.file)
+                    .text(file)
                     .map(|text| {
                         sema::deduction::template_parameters_before(
                             &text,
-                            declaration.fact.name_range.start_offset,
+                            fact.name_range.start_offset,
                         )
                     })
                     .unwrap_or_default()
@@ -1393,7 +1496,7 @@ fn overloads_markdown(
         let selected = session.the_declarations_a_call_means(
             view,
             offset,
-            &parameter_lists,
+            &parameters,
             &template_parameters,
         )?;
         (!selected.is_empty()).then_some(selected)
@@ -1422,43 +1525,50 @@ fn overloads_markdown(
     for index in &shown {
         let declaration = &found.found[*index];
         let is_the_one = chosen_index == Some(*index);
+        let Some(declaration_fact) = session.definition_fact(declaration) else {
+            continue;
+        };
+        let Some(declaration_file) = session.definition_path(declaration) else {
+            continue;
+        };
         // **A declaration the file's own text splits across a directive has no written type** — see
         // [`DeclFact::split_by_a_directive`]. The handler holds the session, so it asks the reading where the
         // directive is *resolved*: `bits/stl_bvector.h` writes `emplace_back` returning `reference` under
         // `#if __cplusplus > 201402L` and `void` under `#else`, and only the rendering knows which one this
         // compilation means.
-        let mut fact = declaration.fact.clone();
+        let mut fact = declaration_fact.clone();
         if fact.split_by_a_directive
             && let Some(read) = session.fact_from_the_rendering(
-                &declaration.file,
+                &declaration_file,
                 &fact.name,
                 fact.scope.as_deref(),
             )
         {
-            fact.returns = read.returns;
-            fact.type_of = read.type_of;
+            // **The rendering's facts are synthesized**, so they carry computed types rather than handles into a
+            // table this copy could not resolve. Adopting them clears the stale handles — see
+            // [`DeclFact::use_the_types_of`].
+            fact.use_the_types_of(&read);
         }
-        let mut line = a_line(&fact);
+        let mut line = a_line(session, &fact);
         if is_the_one
             && let Some(view) = view
-            && let Some(text) = session.text(&declaration.file)
+            && let Some(text) = session.text(&declaration_file)
         {
             // **The instantiated spelling, when the call fixes it.** `take(T* value)` is what the declaration says and
             // `take(int* value)` is what this call means; a reader who sees only the first cannot tell that the analysis
-            // deduced anything. The substitution is whole-word (`types::substituted_spelling`), so `T` does not reach
-            // into `Trait`.
+            // deduced anything. The deduction is structural — the declaration's parameter **types**, resolved from its
+            // facts, and the call's argument types — and only the substituted line is text, because the card prints it.
             let names = sema::deduction::template_parameters_before(
                 &text,
-                declaration.fact.name_range.start_offset,
+                declaration_fact.name_range.start_offset,
             );
-            let (parameters, _) = declaration
-                .fact
-                .parameter_list()
-                .map(sema::overload::parameters_in)
-                .unwrap_or_default();
+            let parameters = session
+                .index()
+                .parameter_types_of(&declaration_file, declaration_fact);
             if let Some(arguments) =
                 session.the_deduced_arguments(view, offset, &names, &parameters)
             {
+                let arguments: Vec<String> = arguments.iter().map(ToString::to_string).collect();
                 line = sema::types::substituted_spelling(&line, &names, &arguments);
             }
         }
@@ -1479,7 +1589,10 @@ fn overloads_markdown(
     // **The file a reader is sent to** is the declaration the card is about: the one the call selects when it selects
     // one, and the first declaration otherwise.
     let first = &found.found[chosen_index.unwrap_or(0)];
-    let qualified = first.fact.qualified_name();
+    let first_fact = session.definition_fact(first);
+    let qualified = first_fact
+        .map(|fact| fact.qualified_name())
+        .unwrap_or_default();
     let distinct = shown_lines
         .iter()
         .map(|line| line.trim_start_matches("→ ").trim_start_matches("  "))
@@ -1521,18 +1634,21 @@ fn overloads_markdown(
         ));
     }
 
-    let files: std::collections::BTreeSet<&std::path::Path> = found
+    let files: std::collections::BTreeSet<std::path::PathBuf> = found
         .found
         .iter()
-        .map(|declaration| declaration.file.as_path())
+        .filter_map(|declaration| session.definition_path(declaration))
         .collect();
+    let first_file = session.definition_path(first);
     out.push_str(&format!(
         "\nDeclared in {}",
         where_clause(
             session,
             view,
-            first.file.as_path(),
-            first.fact.name_range.start_offset
+            first_file
+                .as_deref()
+                .unwrap_or_else(|| std::path::Path::new("")),
+            first_fact.map_or(0, |fact| fact.name_range.start_offset)
         )
     ));
     if files.len() > 1 {
@@ -1692,9 +1808,67 @@ fn is_a_specifier_word(word: &str) -> bool {
 /// **The declaration's line, rebuilt** — the renderer's single-line form, for a card or an overload list.
 ///
 /// The type writer and the parameter parser live in [`cpp_code_analysis::sema::render`], so a line printed in a list and
-/// the same line printed above a card are the same line, generated the same way.
-fn a_line(fact: &DeclFact) -> String {
-    sema::render::a_line(fact, None, None)
+/// the same line printed above a card are the same line, generated the same way. The two type spellings are asked of
+/// the index: a stored fact's handle is printed from the store, a synthesized fact's computed value is printed directly.
+fn a_line(session: &Session<DiskFiles>, fact: &DeclFact) -> String {
+    let index = session.index();
+    sema::render::a_line_with(
+        fact,
+        None,
+        None,
+        &|fact| {
+            index
+                .type_spelling_of(fact)
+                .map(|spelled| spelled.to_string())
+        },
+        &|fact| {
+            index
+                .returns_spelling_of(fact)
+                .map(|spelled| spelled.to_string())
+        },
+    )
+}
+
+/// Does this expression contain a macro invocation? See the session's matching helper; the hover fallback into
+/// the rendering is for those expressions only.
+fn expression_contains_a_macro_call(expression: &CppSyntaxNode) -> bool {
+    CppSyntaxKind::from(expression.kind()) == CppSyntaxKind::MacroCall
+        || expression
+            .descendants()
+            .any(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::MacroCall)
+}
+
+/// **A fact's type as the card prints it** — the stored handle printed from the index's store, or the synthesized
+/// value printed directly. This is the display edge; nothing is parsed.
+fn shown_type_of(index: &ProjectIndex, fact: &DeclFact) -> Option<String> {
+    index
+        .type_spelling_of(fact)
+        .map(|spelled| spelled.to_string())
+}
+
+/// [`shown_type_of`] for a function's return type.
+fn shown_returns_of(index: &ProjectIndex, fact: &DeclFact) -> Option<String> {
+    index
+        .returns_spelling_of(fact)
+        .map(|spelled| spelled.to_string())
+}
+
+/// **Replace a display copy's type with a spelling produced here** — a deduced type, a macro-stripped one, a type with
+/// the declaration's qualifiers put back.
+///
+/// The copy is synthesized for one card and has no arena to hold a handle, so the spelling is parsed **once, at this
+/// edge**, into the computation-layer value the rest of the path reads. No store is minted for it.
+fn set_the_written_type(fact: &mut DeclFact, written: String) {
+    fact.type_of = DeclaredType::Computed(std::sync::Arc::new(sema::types::parse_type_spelling(
+        &written,
+    )));
+}
+
+/// [`set_the_written_type`] for a function's return type.
+fn set_the_written_returns(fact: &mut DeclFact, written: String) {
+    fact.returns = DeclaredType::Computed(std::sync::Arc::new(sema::types::parse_type_spelling(
+        &written,
+    )));
 }
 
 pub(crate) fn markdown(value: String) -> Hover {
@@ -1975,6 +2149,31 @@ fn declaration_markdown(
     found: &ProjectDefinition,
     written: Option<&str>,
 ) -> String {
+    declaration_markdown_with(session, view, found, None, written)
+}
+
+/// The same card, with an **already-substituted fact** when the caller has one.
+///
+/// A [`ProjectDefinition`] is a reference to the declaration's own arena entry, which is the unsubstituted spelling
+/// (`std::optional<V>`); a member accessed through `Box<int>` is `std::optional<int>`, and that fact exists only in the
+/// member list. Display is where the substitution is allowed to be materialized — the same reason a `ComputedType` is.
+fn declaration_markdown_with(
+    session: &Session<DiskFiles>,
+    view: &FileView,
+    found: &ProjectDefinition,
+    substituted: Option<&DeclFact>,
+    written: Option<&str>,
+) -> String {
+    let Some(found_fact) = substituted
+        .cloned()
+        .or_else(|| session.definition_fact(found).cloned())
+    else {
+        return code_block("the answer does not resolve through the index");
+    };
+    let Some(found_file) = session.definition_path(found) else {
+        return code_block("the answer names a file the index does not hold");
+    };
+    let found_fact = &found_fact;
     // **A return type read as a macro's name is corrected here.** `wincon.h` writes
     //
     // ```c
@@ -2019,11 +2218,8 @@ fn declaration_markdown(
     // `std::vector<std::string>`'s card was a forward declaration in `<format>` and then the `vector<bool>`
     // specialization, never the definition the hover had just selected (`CPPLS_TRACE_HOVER=1` shows
     // `[card] heard vector … => indexed stl_bvector.h:vector`). See `docs/worklog.md`.
-    let indexed = if !found.fact.local
-        && !matches!(
-            found.fact.kind,
-            DeclKind::Type | DeclKind::Namespace
-        )
+    let indexed = if !found_fact.local
+        && !matches!(found_fact.kind, DeclKind::Type | DeclKind::Namespace)
         // **Nothing to render at all**, which is what a *binding* leaves behind: a binding is a place to jump to and
         // carries no type, no return type, no parameter list and no annotation.
         //
@@ -2035,25 +2231,33 @@ fn declaration_markdown(
         // whose `Box<int>` arguments had already been substituted through it. Measured: `members_of("Box<int>")`
         // answered `returns: Some("std::optional<int>")`, and the card printed `std::optional<V>` because of this
         // `||`. A conjunction asks exactly the question the comment asks — "does this fact have nothing at all".
-        && found.fact.type_of.is_none()
-        && found.fact.returns.is_none()
-        && found.fact.parameter_list().is_none()
-        && found.fact.reflection().is_none()
+        && !found_fact.has_type_of()
+        && !found_fact.has_returns()
+        && found_fact.parameter_list().is_none()
+        && found_fact.reflection().is_none()
     {
         session
             .index()
-            .definition(&found.fact.qualified_name(), &found.file)
+            .definition(&found_fact.qualified_name(), &found_file)
             .value()
     } else {
         None
     };
 
-    let found = match &indexed {
-        Some(indexed) => indexed,
-        None => found,
+    let (found_file, found_fact) = match &indexed {
+        Some(indexed) => (
+            session
+                .definition_path(indexed)
+                .unwrap_or_else(|| found_file.clone()),
+            session
+                .definition_fact(indexed)
+                .cloned()
+                .unwrap_or_else(|| found_fact.clone()),
+        ),
+        None => (found_file, found_fact.clone()),
     };
 
-    let mut corrected = found.fact.clone();
+    let mut corrected = found_fact.clone();
     // **A binding is a place to jump to, and the card is about the declaration.** `definitions` answers a *binding*
     // while the file's summary is still being built — the first hover after a file is opened — and a binding records
     // no return type and no parameter list, so the card printed `name_of(…)`: a signature with the two things a
@@ -2069,14 +2273,14 @@ fn declaration_markdown(
     // `clean` and its guard, and read "a type template over `_Ty`, `_Alloc`" beside two warnings about a conditional
     // block and a parse recovery that the cooked reading does not have (measured: `vector` cooked reports **0**
     // errors). A class is exactly the fact the index holds best; nothing here can complete it.
-    if corrected.type_of.is_none()
-        && corrected.returns.is_none()
+    if !corrected.has_type_of()
+        && !corrected.has_returns()
         && corrected.parameter_list().is_none()
         && !(corrected.definition && matches!(corrected.kind, DeclKind::Type | DeclKind::Namespace))
-        && let Some(the_view) = if found.file == view.path {
+        && let Some(the_view) = if found_file == view.path {
             Some(view.clone())
         } else {
-            session.view_of_the_file(&found.file)
+            session.view_of_the_file(&found_file)
         }
         && let Some(complete) = session
             .facts_of_the_view(&the_view)
@@ -2096,31 +2300,35 @@ fn declaration_markdown(
     //
     // The spelling replaces the written one **whole**: the deduced type already carries the `&` (or `&&`) that the
     // declarator writes, so nothing is appended beside it and nothing of `auto` is kept.
+    let written_type = shown_type_of(session.index(), &corrected);
     if matches!(corrected.kind, DeclKind::Variable)
-        && corrected.type_of.as_deref().is_none_or(|written| {
+        && written_type.as_deref().is_none_or(|written| {
             sema::types::is_a_deduced_type(written) || is_a_structured_binding_type(written)
         })
-        && is_the_viewed_file(view, &found.file)
+        && is_the_viewed_file(view, &found_file)
         && let Known::Yes(deduced) = session.type_at(
             view,
             file::coordinates::ReadingOffset::new(corrected.name_range.start_offset),
         )
+        // **An empty type is "no answer", not `void`.** A declaration whose type has no spelling — an anonymous
+        // struct's variable — reaches this point with the empty `ComputedType`, and parsing that spelling is the one
+        // way this layer can turn "nothing was written" into the *type* `void`.
+        && !deduced.type_of.trim().is_empty()
     {
         // **The reference belongs to the binding, not to the element type.** `type_at` decomposes the pattern to the
         // element (`const std::string`); the `&` in `const auto& [key, value]` is still what the name denotes.
-        let reference =
-            structured_binding_reference(corrected.type_of.as_deref().unwrap_or_default());
+        let reference = structured_binding_reference(written_type.as_deref().unwrap_or_default());
         let deduced = if reference.is_empty() || deduced.type_of.ends_with('&') {
             deduced.type_of
         } else {
             format!("{}{reference}", deduced.type_of)
         };
-        corrected.type_of = Some(deduced.into());
+        set_the_written_type(&mut corrected, deduced);
     }
-    if let Some(returns) = corrected.returns.clone()
-        && let Some(better) = the_type_the_macros_leave(session, &found.file, &corrected, &returns)
+    if let Some(returns) = shown_returns_of(session.index(), &corrected)
+        && let Some(better) = the_type_the_macros_leave(session, &found_file, &corrected, &returns)
     {
-        corrected.returns = Some(better.into());
+        set_the_written_returns(&mut corrected, better);
     }
     // **The annotation the file writes, when the index has not recorded it yet.** `UCLASS(Blueprintable)` is read into
     // the fact from the file's text, and the summary that holds it is built by the pump — a hover can arrive first.
@@ -2128,7 +2336,7 @@ fn declaration_markdown(
     // the summary would hold, so the card reads them rather than showing a class with no annotation.
     if corrected.reflection().is_none()
         && let Some(facts) = session
-            .view_of_the_file(&found.file)
+            .view_of_the_file(&found_file)
             .map(|view| session.facts_of_the_view(&view))
         && let Some(the_files) = facts
             .iter()
@@ -2158,12 +2366,13 @@ fn declaration_markdown(
         && let Known::Yes(list) = session.members_of(view, class)
         && let Some(the_member) = list.members.iter().find(|member| {
             member.depth == 0
-                && member.fact.name == fact.name
-                && member.fact.kind == DeclKind::Function
+                && session.index().member_name(member) == fact.name
+                && session.index().member_kind(member) == Some(DeclKind::Function)
         })
-        && the_member.fact.returns.is_some()
+        && let Some(displayed) = session.index().member_display_fact(the_member)
+        && displayed.has_returns()
     {
-        *fact = the_member.fact.clone();
+        *fact = displayed;
     }
 
     let mut out = String::new();
@@ -2205,13 +2414,13 @@ fn declaration_markdown(
     // passing them to the cursor's view found another enumerator's body — neovim's `EVENT_BUFADD` (= 0) was drawn
     // as `= 3` from whatever declaration happened to sit at that offset in `buffer.c`.
     let enumerator = session
-        .view_of_the_file(&found.file)
+        .view_of_the_file(&found_file)
         .and_then(|declaring_view| enumerator_value(&declaring_view, fact.name_range.start_offset));
     // **The value is folded in the unit where the declaration is read**, not in the file the cursor happens to be
     // in: a header's `UCHAR_MAX` comes from `<climits>`, which the header itself need not include — every `.cpp` that
     // includes it does. See [`cpp_code_analysis::Session::constant_value_of_a_declaration`].
     let constant_value = enumerator.or_else(|| {
-        session.constant_value_of_a_declaration(&found.file, fact.name_range, &view.path)
+        session.constant_value_of_a_declaration(&found_file, fact.name_range, &view.path)
     });
 
     // **The code block is generated from the model** — see [`cpp_code_analysis::sema::render`]. Not the declaration's
@@ -2243,7 +2452,7 @@ fn declaration_markdown(
     let annotations = if fact.local {
         Vec::new()
     } else {
-        session.the_attributes_before_a_declaration(&found.file, fact.range.start_offset)
+        session.the_attributes_before_a_declaration(&found_file, fact.range.start_offset)
     };
     let (attributes, specifiers) = the_annotations_as_the_card_shows_them(&annotations);
     // **The declaration's node, from the name when the range starts before it.** A typedef's fact starts at its
@@ -2251,8 +2460,8 @@ fn declaration_markdown(
     // start found no declaration at all, so `an_item` got no syntax and a typedef of a class rendered as
     // `using T = T;`. The name's own offset is inside the `TypedefDecl` both spellings share.
     let node = session
-        .the_declaration_node(&found.file, fact.range.start_offset)
-        .or_else(|| session.the_declaration_node(&found.file, fact.name_range.start_offset));
+        .the_declaration_node(&found_file, fact.range.start_offset)
+        .or_else(|| session.the_declaration_node(&found_file, fact.name_range.start_offset));
     // **The qualifiers a declaration keeps in its own specifier sequence.** They are not in the fact: `type_of` is a
     // name for lookup and drops the specifier words on purpose (`static const Widget` records `Widget`, so a lookup by
     // name finds the class). The node has them, and it is the *parameter's* node here even for a parameter — the
@@ -2272,14 +2481,12 @@ fn declaration_markdown(
     if matches!(fact.kind, DeclKind::Variable)
         && let Some(qualifiers) = Some(sema::render::the_qualifiers_of_node(node.as_ref()))
             .filter(|qualifiers| !qualifiers.is_empty())
-        && let Some(written) = fact
-            .type_of
-            .clone()
-            .filter(|written| !written.trim().is_empty())
+        && let Some(written) =
+            shown_type_of(session.index(), fact).filter(|written| !written.trim().is_empty())
         && !written.starts_with("const")
         && !written.starts_with("volatile")
     {
-        fact.type_of = Some(format!("{qualifiers}{written}").into());
+        set_the_written_type(fact, format!("{qualifiers}{written}"));
     }
     let the_declaration = node.as_ref().and_then(|node| {
         use cpp_parser::CppAstNode as _;
@@ -2290,7 +2497,23 @@ fn declaration_markdown(
             // typedef of a class rendered as `using T = T;` — the self-alias the ancestor can explain.
             .or_else(|| node.ancestors().find_map(CppDeclaration::cast))
     });
-    let mut declaration = sema::render::an_item(fact, the_declaration.as_ref(), constant_value);
+    let mut declaration = sema::render::an_item_with(
+        fact,
+        the_declaration.as_ref(),
+        constant_value,
+        &|fact| {
+            session
+                .index()
+                .type_spelling_of(fact)
+                .map(|spelled| spelled.to_string())
+        },
+        &|fact| {
+            session
+                .index()
+                .returns_spelling_of(fact)
+                .map(|spelled| spelled.to_string())
+        },
+    );
     if !attributes.is_empty() {
         declaration.insert(0, attributes.join(" "));
     }
@@ -2301,7 +2524,7 @@ fn declaration_markdown(
         // **A word the line already carries is not repeated.** A declaration written `inline NESTED int f()` renders
         // with its `inline` from the fact and would get a second one from the macro's expansion.
         let mut fresh: Vec<&str> = Vec::new();
-        for specifier in specifiers.iter().map(String::as_str) {
+        for specifier in specifiers.iter().map(|specifier| specifier.as_str()) {
             if fresh.contains(&specifier) || line.split_whitespace().any(|word| word == specifier) {
                 continue;
             }
@@ -2332,7 +2555,15 @@ fn declaration_markdown(
             qualified,
             fact.scope.as_deref().unwrap_or("(an anonymous enum)")
         )),
-        None => out.push_str(&format!("\n`{}` — {}\n", qualified, kind_words(fact))),
+        None => {
+            let written_type = shown_type_of(session.index(), fact);
+            let written_returns = shown_returns_of(session.index(), fact);
+            out.push_str(&format!(
+                "\n`{}` — {}\n",
+                qualified,
+                kind_words(fact, written_type.as_deref(), written_returns.as_deref())
+            ));
+        }
     }
 
     // **A variable whose type is deduced from an initializer that could not be typed** — say why, rather than
@@ -2340,12 +2571,12 @@ fn declaration_markdown(
     // exactly this: the card said "a variable" and nothing else, and the reason the analysis had — `std::format` is
     // declared more than once in what this file can see, with nothing choosing between the declarations — was never
     // shown. The sentence is the analysis's own (`UnknownReason::describe`), not a second opinion.
+    let written_type = shown_type_of(session.index(), fact);
     if matches!(fact.kind, DeclKind::Variable)
-        && fact
-            .type_of
+        && written_type
             .as_deref()
             .is_none_or(|written| written == "auto")
-        && is_the_viewed_file(view, &found.file)
+        && is_the_viewed_file(view, &found_file)
         && let Known::Unknown(reason) = session.type_at(
             view,
             file::coordinates::ReadingOffset::new(fact.name_range.start_offset),
@@ -2369,7 +2600,7 @@ fn declaration_markdown(
     // The comment the file writes above the declaration, in the place clangd and the C++ extension put it: after
     // the signature, before where it was declared from.
     if let Some(documentation) =
-        documentation_of_a_fact(session, view, &found.file, fact.range.start_offset)
+        documentation_of_a_fact(session, view, &found_file, fact.range.start_offset)
     {
         out.push_str(&format!("\n{documentation}\n"));
     }
@@ -2379,7 +2610,7 @@ fn declaration_markdown(
         where_clause(
             session,
             Some(view),
-            &found.file,
+            &found_file,
             fact.name_range.start_offset
         )
     ));
@@ -2891,7 +3122,11 @@ fn an_integer(text: &str) -> Option<i64> {
     i64::from_str_radix(digits, radix).ok()
 }
 
-fn kind_words(fact: &DeclFact) -> String {
+fn kind_words(
+    fact: &DeclFact,
+    written_type: Option<&str>,
+    written_returns: Option<&str>,
+) -> String {
     let kind = match fact.kind {
         DeclKind::Type => "a type",
         DeclKind::Function => "a function",
@@ -2916,7 +3151,7 @@ fn kind_words(fact: &DeclFact) -> String {
         .parameters()
         .iter()
         .filter(|name| !name.is_empty())
-        .map(String::as_str)
+        .map(|name| name.as_str())
         .collect();
     // **Only when the declaration is the template.** A *member* of a class template carries the class's parameters in
     // this field — the member-list builder fills them so a use's arguments can be paired — so printing them as the
@@ -2941,10 +3176,10 @@ fn kind_words(fact: &DeclFact) -> String {
     // `a_type` parses the spelling and prints it from the model, so the qualifiers, the references and the arguments
     // come out the way every other type in the card does. `const char * const` → `const char*` is the same normalization
     // the card has had since the renderer landed.
-    match (&fact.type_of, &fact.returns) {
+    match (written_type, written_returns) {
         // **A typedef of a class records its own name as its type**, so "a type of type `T`" said nothing that the
         // code block does not say better. The alias's target is only prose when it is a different spelling.
-        (Some(written), _) if written.trim() != fact.name => {
+        (Some(written), _) if written.trim() != fact.name.as_str() => {
             words.push_str(&format!(" of type `{}`", sema::render::a_type(written)))
         }
         (Some(_), _) => {}
@@ -3297,24 +3532,29 @@ mod tests {
             })
             .expect("the declaration")
             .clone();
+        let written_returns = session
+            .index()
+            .returns_spelling_of(&fact)
+            .map(|spelled| spelled.to_string());
         let corrected = the_type_the_macros_leave(
             &session,
             std::path::Path::new("/p/wincon.h"),
             &fact,
-            fact.returns.as_deref().unwrap_or_default(),
+            written_returns.as_deref().unwrap_or_default(),
         );
         assert_eq!(
             corrected.as_deref(),
             Some("WINBOOL"),
-            "the two macro names drop out and the type that is left is `WINBOOL` (the fact said {:?})",
-            fact.returns
+            "the two macro names drop out and the type that is left is `WINBOOL` (the fact said {written_returns:?})"
         );
 
         // **And a name that is not a macro is left alone.** `std::size_t` has no definers, so the card keeps the
-        // fact's spelling rather than reconstructing anything.
+        // fact's spelling rather than reconstructing anything. The fixture is a display copy, which has no arena, so
+        // its return type is the computed value — exactly the shape `set_the_written_returns` produces.
         let other = DeclFact {
-            enumerator: false,
-            returns: Some("std::size_t".into()),
+            returns: DeclaredType::Computed(std::sync::Arc::new(sema::types::parse_type_spelling(
+                "std::size_t",
+            ))),
             ..fact.clone()
         };
         assert_eq!(

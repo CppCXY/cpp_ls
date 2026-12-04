@@ -66,8 +66,8 @@
 //! turned the channel off; the switch makes that a decision rather than a habit.
 
 use crate::DeclFact;
+use crate::ProjectIndex;
 use crate::file;
-use crate::sema::call_syntax::parameters_in_a_written_list;
 use std::path::Path;
 
 use super::{Check, CheckContext, DeclarationSource, DiagnosticCode};
@@ -128,7 +128,7 @@ impl Check for MissingInclude {
             if fact.local || matches!(fact.kind, DeclKind::MacroLike | DeclKind::Other) {
                 continue;
             }
-            for spelling in types_this_declaration_uses(fact) {
+            for spelling in types_this_declaration_uses(context.index(), &path, fact) {
                 // **A qualified spelling is not this rule's** — `asio::io_context` would name `asio` (a namespace),
                 // and the fix cannot express "include the header for a nested name" without guessing. Measured on a
                 // real project: without this, `function`, `less` and `asio` were reported from qualified spellings.
@@ -306,25 +306,25 @@ pub(super) fn is_ours(context: &CheckContext<'_>, file: &Path) -> bool {
 }
 
 /// The type spellings a declaration uses — its own type, its return type, and the types in its parameter list.
-pub(super) fn types_this_declaration_uses(fact: &DeclFact) -> Vec<String> {
+pub(super) fn types_this_declaration_uses(
+    index: &ProjectIndex,
+    file: &Path,
+    fact: &DeclFact,
+) -> Vec<String> {
     let mut spellings: Vec<String> = Vec::new();
-    if let Some(of) = &fact.type_of {
+    if let Some(of) = index.type_spelling_of(fact) {
         spellings.push(of.to_string());
     }
-    // **A function's return type is a spelling too.** `OnlyHere* make();` uses the type exactly as `OnlyHere x;` does,
-    // and the fact records it (`DeclFact::returns`) — but only `type_of` and the parameter list were read here, so no
-    // function's return type could ever be reported. Measured on the corpus: `auto returns_one() -> OnlyHere;` was
-    // silent while `OnlyHere a_variable;` on the line above was reported.
-    if let Some(returns) = &fact.returns {
+    if let Some(returns) = index.returns_spelling_of(fact) {
         spellings.push(returns.to_string());
     }
-    if let Some(parameters) = &fact.parameter_list() {
-        // **A comma walk is not the language's split.** `std::pair<int, int>` is one parameter and a function
-        // pointer's list is one parameter too. The synthetic declaration is the same one the signature fallback
-        // uses; when it cannot read the spelling, keep the old split rather than losing the whole parameter list.
-        match parameters_in_a_written_list(parameters) {
-            Some(parsed) => spellings.extend(parsed.into_iter().map(|(_, text)| text)),
-            None => spellings.extend(parameters.split(',').map(|one| one.trim().to_string())),
+    for parameter in index.parameter_facts_of(file, fact) {
+        // **The display spelling, read at this edge.** The check asks what *words* a declaration writes, which is a
+        // question about text; the parameter's type itself is structured and is never parsed here.
+        if let Some(spelling) = index.parameter_spelling(parameter)
+            && !spelling.trim().is_empty()
+        {
+            spellings.push(spelling.to_string());
         }
     }
     spellings

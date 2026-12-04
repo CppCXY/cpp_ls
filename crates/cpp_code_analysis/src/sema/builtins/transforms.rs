@@ -15,7 +15,7 @@
 //! # What a real transform would look like
 //!
 //! The shape is ready for one: [`apply`] takes the written arguments and answers an [`Answer`], and the type algebra
-//! it needs already exists (`Type::Pointer`, `Type::Reference`, `Type::Array`, and the pack variant). The two names
+//! it needs already exists (`ComputedType::Pointer`, `ComputedType::Reference`, `ComputedType::Array`, and the pack variant). The two names
 //! below are the ones that would have to be answered by something *other* than the algebra — an enum's underlying
 //! type is a fact about a declaration, and `__make_integer_seq` builds a sequence this layer has no spelling for —
 //! which is exactly why they are the two left unmodelled rather than the two that were hard to reach.

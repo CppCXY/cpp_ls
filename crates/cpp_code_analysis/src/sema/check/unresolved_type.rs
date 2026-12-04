@@ -104,7 +104,7 @@ impl Check for UnresolvedType {
         };
         let template_parameters: std::collections::HashSet<&str> = declarations
             .iter()
-            .flat_map(|fact| fact.parameters().iter().map(String::as_str))
+            .flat_map(|fact| fact.parameters().iter().map(smol_str::SmolStr::as_str))
             .collect();
         // **A macro is not a type** — `#define MYTYPE int` then `MYTYPE x;`.
         let macros: std::collections::HashSet<&str> = context
@@ -123,7 +123,7 @@ impl Check for UnresolvedType {
             if fact.local || matches!(fact.kind, DeclKind::MacroLike | DeclKind::Other) {
                 continue;
             }
-            for spelling in types_this_declaration_uses(fact) {
+            for spelling in types_this_declaration_uses(context.index(), context.path, fact) {
                 // **The declarator is not a type.** A parameter list is a string of *declarations* — `(std::vector<T>
                 // vec)` — and its last word at depth zero is the name being declared, which the rule must not ask about
                 // (`vec` is not a type, and `definitions` cannot say so in a way that reads as an answer).

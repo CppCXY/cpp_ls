@@ -44,6 +44,7 @@ use crate::ModuleUnit;
 use crate::RenderedUnit;
 use crate::directive;
 use crate::guards;
+use crate::index::params::ParamsStore;
 use crate::preprocess;
 use crate::sema;
 use crate::summary;
@@ -69,10 +70,12 @@ use cpp_parser::{CppParser, CppSyntaxTree, ParserConfig};
 pub mod effect;
 pub mod environment;
 mod names;
+pub mod params;
 pub mod project;
 pub mod references;
 pub mod store;
 pub mod surface;
+pub mod syntax;
 pub mod types;
 pub mod walk_census;
 pub mod watch;
@@ -826,9 +829,10 @@ impl<'a, F: FileProvider> FileIndexer<'a, F> {
             .map(|error| source_range(error.range))
             .collect();
 
-        let (mut declarations, mut guards) =
-            { build_facts(&scopes, &preprocessing, &root, &errors, keep_locals) };
-
+        let built = build_facts(&scopes, &preprocessing, &root, &errors, keep_locals);
+        let mut declarations = built.facts;
+        let mut guards = built.guards;
+        let parameters = built.parameters;
         let mut interner = PathInterner::new(cfg!(windows));
         // **This file's compilation, not the project's** — see `CompilerConfig::for_file`.
         let per_file = self.config.for_file(path);
@@ -959,6 +963,7 @@ impl<'a, F: FileProvider> FileIndexer<'a, F> {
             path: path.to_path_buf(),
             key,
             declarations,
+            parameters,
             macros,
             includes,
             guards,
@@ -1093,6 +1098,7 @@ impl<'a, F: FileProvider> FileIndexer<'a, F> {
             // like a real one would invite exactly that. The walk does not read it.
             key: SummaryKey::new(0, 0),
             declarations: Vec::new(),
+            parameters: ParamsStore::default(),
             macros,
             includes,
             guards,
@@ -1687,7 +1693,7 @@ fn file_what_was_found(
     // The count is not lost: [`crate::IndexedUnit::errors`] is the stream's own count, and a consumer that wants to
     // say "this program did not parse" has it. What is *not* published is a place for it, because the place the
     // stream gives does not name one.
-    let _ = (tree, files, unplaced);
+    let _ = tree;
 }
 
 /// Give `#include "local.h"` the token the parser gives it: a header name — **the shared implementation lives in

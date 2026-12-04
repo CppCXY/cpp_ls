@@ -9,10 +9,16 @@ use crate::BindingKind;
 use crate::DeclKind;
 use crate::ScopeKind;
 use crate::ScopeTree;
+use crate::index;
+use crate::index::types::ComputedType;
 use crate::sema;
 use crate::summary;
+use crate::summary::DeclaredType;
+use cpp_parser::CppAstNode;
+use cpp_parser::CppParam;
 use cpp_parser::CppSyntaxNode;
 use smol_str::SmolStr;
+use std::sync::Arc;
 
 pub(crate) fn direct_member(
     shapes: &sema::declarations::ShapeTable,
@@ -45,7 +51,8 @@ pub(crate) fn direct_member(
                 root,
                 class,
                 binding,
-            ),
+            )
+            .fact,
             path.to_path_buf(),
         ));
     }
@@ -129,7 +136,9 @@ pub(crate) fn direct_member(
     // out of line can have been filed under a spelling the class's own scope is not (`C::f` for a definition
     // written outside `C`), and that is exactly what this lookup is for.
     match index.definition(&format!("{class}::{member}"), path) {
-        Known::Yes(found) => Some((found.fact, found.file)),
+        Known::Yes(found) => index
+            .definition_parts(&found)
+            .map(|(fact, file)| (fact.clone(), file.to_path_buf())),
         Known::Unknown(_) | Known::No => None,
     }
 }
@@ -140,10 +149,10 @@ pub(crate) fn direct_member(
 /// `true`: a class with no pattern is an ordinary class and matches any use of its name, and a use whose arguments
 /// could not be read is not evidence against the declaration. That direction is deliberate — this rule removes a
 /// **wrong** answer, and a spelling it could not read must not remove a right one.
-pub(crate) fn a_pattern_matches(
+pub(crate) fn a_pattern_matches<N: AsRef<str>, W: AsRef<str>>(
     pattern: Option<&str>,
-    parameters: &[String],
-    written: Option<&[String]>,
+    parameters: &[N],
+    written: Option<&[W]>,
 ) -> bool {
     let (Some(pattern), Some(written)) = (pattern, written) else {
         return true;
@@ -165,7 +174,7 @@ pub(crate) fn a_pattern_matches(
     slots.iter().zip(written).all(|(slot, argument)| {
         // A **slot** is one of the class's own parameters, and takes whatever the use put there; anything else has
         // to **match** it. `_Ty` against `int` matches; `shared_ptr<_Ty>` against `int` does not.
-        a_slot_matches(slot, argument, parameters)
+        a_slot_matches(slot, argument.as_ref(), parameters)
     })
 }
 
@@ -181,9 +190,9 @@ pub(crate) fn a_pattern_matches(
 /// same rule [`rank_of`] and the bare-name lookups elsewhere in this file use. A head that is not a template id is
 /// compared as text: a bare name in a pattern is a name written in the pattern's own scope, and there is no second
 /// spelling of it to reconcile.
-pub(crate) fn a_slot_matches(slot: &str, argument: &str, parameters: &[String]) -> bool {
+pub(crate) fn a_slot_matches<N: AsRef<str>>(slot: &str, argument: &str, parameters: &[N]) -> bool {
     let slot = slot.trim();
-    if parameters.iter().any(|name| name == slot) {
+    if parameters.iter().any(|name| name.as_ref() == slot) {
         return true;
     }
     let argument = folded_for_matching(argument);
@@ -241,6 +250,25 @@ pub(crate) fn arguments_in_a_spelling(written: &str) -> Option<Vec<String>> {
     (!out.is_empty()).then_some(out)
 }
 
+/// **A fact a query synthesized from a view, with the parameter list no summary table owns.**
+///
+/// A view fact is built from a buffer's own tree, and there is no [`crate::FileSummary`] behind it — so its
+/// parameters have nowhere to be interned. The index's synthetic arena carries them beside the fact, keyed by the
+/// [`FactRef`] the interning call returns; [`ProjectIndex::parameter_facts_of`] resolves them from there. This is
+/// the view-side counterpart of `FileSummary::parameters`, **not** a second `ParamsStore`: there is no id space and no
+/// interning. Each parameter's type is [`crate::cache::summary::DeclaredType::Computed`] — the value the builder
+/// lowered from its own `CppParam`, so it travels with the fact like any other type value; no store or `TypeId` is
+/// second store would alias the one global store. The two halves travel together for the same reason the summary's
+/// facts and its table do — a fact whose list was dropped must not keep a handle that names nothing.
+///
+/// **The list's own `...` is not in this pair.** It is [`DeclFact::variadic_parameters`], read from the same
+/// `CppParamList` and stored on the fact, so the synthetic arena carries the parameters and nothing else — a
+/// variadic list with no parameter (`void f(...)`) needs no entry in this list to be representable.
+pub(crate) struct SynthesizedFact {
+    pub fact: DeclFact,
+    pub parameters: Box<[index::params::ParameterFact]>,
+}
+
 /// One binding as a [`DeclFact`], under the qualified name of the scope it was written in.
 ///
 /// The single reader of a binding's fact-shaped fields, shared by the single-member query and the member-list
@@ -263,7 +291,11 @@ pub(crate) fn arguments_in_a_spelling(written: &str) -> Option<Vec<String>> {
 /// and a consumer showing a member list has nothing to gain from either, which is why neither was worth
 /// threading the tree through every query for. The same applies to the facts [`member_across_files`] returns
 /// from this path.
-pub(crate) fn fact_from_binding(root: &CppSyntaxNode, class: &str, binding: &Binding) -> DeclFact {
+pub(crate) fn fact_from_binding(
+    root: &CppSyntaxNode,
+    class: &str,
+    binding: &Binding,
+) -> SynthesizedFact {
     fact_from_binding_with(
         &sema::declarations::DeclarationShapes::of(root),
         root,
@@ -281,14 +313,82 @@ pub(crate) fn fact_from_binding(root: &CppSyntaxNode, class: &str, binding: &Bin
 /// and the answers are a lookup each. Passing the table in makes the whole list cost one pass — the same defect, and
 /// the same fix, that [`DeclarationShapes`](crate::sema::declarations::DeclarationShapes) records for the index
 /// builder.
+///
+/// # Why the parameters are returned beside the fact
+///
+/// The fact's `parameters` field is a [`crate::index::params::ParamsId`], which is only meaningful with the
+/// [`crate::index::params::ParamsStore`] that issued it. A view has no summary, so there is no such store — the list
+/// is returned here and the index puts it in its synthetic arena when the fact is interned
+/// ([`ProjectIndex::intern_a_view_fact`]). A caller that only reads the fact (a type query, a member lookup) drops
+/// the list; it is the member list and the completion that intern the fact, and they are the callers that keep it.
 pub(crate) fn fact_from_binding_with(
     shapes: &sema::declarations::DeclarationShapes,
     root: &CppSyntaxNode,
     class: &str,
     binding: &Binding,
-) -> DeclFact {
+) -> SynthesizedFact {
     let _ = root;
-    DeclFact {
+    // **The two types this path can state, lowered structurally once.** The readers below answer a
+    // [`ComputedType`] from the buffer's own syntax; the fact then carries the immutable
+    // [`ComputedType`] that value denotes. No store, no id, and no second parse: the declaration's template parameters
+    // are applied to the structure before it is lowered.
+    let written_type_of =
+        sema::declarations::declared_type_of_with(shapes, binding).or_else(|| {
+            // **A member whose type is an unnamed class body**, named the way the index names it — see
+            // [crate::sema::declarations::an_unnamed_class_body_named]. The two paths that build a fact must
+            // agree, and this one is what a member query against the open file uses.
+            sema::declarations::an_unnamed_class_body_named(
+                Some(class),
+                &binding.name.text(),
+                shapes,
+                binding,
+            )
+        });
+    let written_returns = sema::declarations::declared_returns_of_in(shapes, root, binding)
+        .or_else(|| sema::declarations::declared_returns_of_with(shapes, binding));
+    // **The class's and the member's template parameters**, so a type written `T&` is a parameter rather than a
+    // class named `T`, and a member list that instantiates the class substitutes it. Read once: it is both this
+    // path's substitution key (through the computed types) and the fact's `parameters` field.
+    let template_parameters =
+        sema::declarations::declared_template_parameters_with(shapes, binding);
+    let lower = |written: Option<ComputedType>| {
+        written.map_or(DeclaredType::None, |written| {
+            let written = sema::types::with_template_parameters(written, &template_parameters);
+            DeclaredType::Computed(Arc::new(written))
+        })
+    };
+    let returns_written = written_returns.is_some();
+    if binding.name.text() == "pointer" {
+        eprintln!("[view fact] {:?}", written_type_of);
+    }
+    let type_of = lower(written_type_of);
+    let returns = lower(written_returns);
+    // **The parameter list, read once and kept beside the fact.** A view has no `ParamsStore`, so the list cannot be
+    // interned here; the index's synthetic arena owns it once the fact is interned (see [`SynthesizedFact`]). Each
+    // parameter's type is lowered **from its own `CppParam` node** into the computation layer — the same structural
+    // read the summary's builder makes, with the declaration's template parameters applied — and stored as
+    // [`DeclaredType::Computed`]: no spelling is parsed.
+    //
+    // **The list-level `...` is a fact field, not part of the list here.** It is read from the same `CppParamList` and
+    // stored on the fact as [`DeclFact::variadic_parameters`], which is why the synthetic arena needs no third piece:
+    // a view fact answers whether its callee is variadic the same way a summary's does, and `(...)` (variadic with no
+    // parameter) is representable without a list entry.
+    let declared_parameters = sema::declarations::declared_parameter_facts_with(shapes, binding);
+    let variadic_parameters = declared_parameters.variadic;
+    let parameters = {
+        let mut parameters = declared_parameters.facts;
+        for parameter in &mut parameters {
+            if let Some(node) = parameter.declaration.to_node_from_root(root)
+                && let Some(cpp) = CppParam::cast(node)
+                && let Some(written) = sema::types::type_of_a_parameter(&cpp)
+            {
+                let written = sema::types::with_template_parameters(written, &template_parameters);
+                parameter.type_of = DeclaredType::Computed(Arc::new(written));
+            }
+        }
+        parameters.into_boxed_slice()
+    };
+    let fact = DeclFact {
         enumerator: binding.kind == BindingKind::Enumerator,
         split_by_a_directive: sema::declarations::split_by_a_directive_with(shapes, binding),
         // **The spelling, the same one the index stores** — `operator[]`, `~Widget`, `operator int`.
@@ -329,32 +429,25 @@ pub(crate) fn fact_from_binding_with(
             as u16,
         // **Read by the index path too**, when a member query leaves the file: the annotation is a fact like any other,
         // and a hover on a `UPROPERTY` member should find its specifiers wherever the member is declared.
-        type_of: sema::declarations::declared_type_of_with(shapes, binding)
-            .or_else(|| {
-                // **A member whose type is an unnamed class body**, named the way the index names it — see
-                // [crate::sema::declarations::an_unnamed_class_body_named]. The two paths that build a fact must
-                // agree, and this one is what a member query against the open file uses.
-                sema::declarations::an_unnamed_class_body_named(
-                    Some(class),
-                    &binding.name.text(),
-                    shapes,
-                    binding,
-                )
-            })
-            .map(SmolStr::from),
+        //
+        // The type is a computation-side value: this fact is synthesized from a buffer, so it has no arena to intern
+        // into. See the prelude above for the one parse.
+        type_of,
         // Answered here as well, because **members** are exactly where a call happens: `fac.build().size` needs the
-        // return type of a member function that the file being edited declares. See [`DeclFact::returns`].
+        // return type of a member function that the file being edited declares.
         // **The deduction, when the file wrote no return type.** `declared_returns_of_in` answers only what is written, and
         // `auto` is not — the index's fact deduces through `declared_returns_of`, so this one must too, or the same function
         // has a return type in one answer and none in the other. Measured: `make_sized` printed `std::array<int, Size>` from
         // `facts` and "a function" from the hover.
-        // **No table is built for the fallback.** declared_returns_of_in already answers the deduction
-        // (deduced_returns_of); what it refuses is the unusable operator spelling, which the _with form still
-        // returns — the wrapper declared_returns_of would build a whole declaration table to say the same thing,
-        // and that fallback was measured at 1 000 builds for one 901-line diagnostic pass.
-        returns: sema::declarations::declared_returns_of_in(shapes, root, binding)
-            .or_else(|| sema::declarations::declared_returns_of_with(shapes, binding))
-            .map(SmolStr::from),
+        returns,
+        // **`NONE` because no store here issued an id for the list.** The list travels with the fact and the index
+        // files it in the synthetic arena; `ProjectIndex::parameter_facts_of` resolves it from there. See
+        // [`SynthesizedFact`].
+        parameters: index::params::ParamsId::NONE,
+        // **The list's own `...`** — read from the same `CppParamList` the parameter facts came from, and stored on the
+        // fact so neither the synthetic arena nor a copy of the fact has to carry a second list to answer it. See
+        // [`DeclFact::variadic_parameters`].
+        variadic_parameters,
         // **The same residue the index records**, because a member query is exactly the reader that has the class:
         // `parameters` and the class's file are both in hand here. See [`crate::DeclFact::returns_in_the_class`].
         //
@@ -365,16 +458,17 @@ pub(crate) fn fact_from_binding_with(
             // for members and a member is never a local. See [`DeclFact::in_namespace`].
             in_namespace: None,
             returns_in_the_class: {
-                let returns = sema::declarations::declared_returns_of_in(shapes, root, binding)
-                    .or_else(|| sema::declarations::declared_returns_of_with(shapes, binding));
-                if returns.is_some() {
+                if returns_written {
                     None
                 } else {
                     sema::declarations::the_returns_the_class_has_to_resolve(shapes, root, binding)
                         .map(Into::into)
                 }
             },
-            bases: sema::declarations::declared_bases_of_with(shapes, binding),
+            bases: sema::declarations::declared_bases_of_with(shapes, binding)
+                .into_iter()
+                .map(SmolStr::from)
+                .collect(),
             reflection: None,
             // **Read by the index path too**, when a member query leaves the file: the annotation is a fact like any
             // other, and a hover on a `UPROPERTY` member should find its specifiers wherever it is declared.
@@ -382,15 +476,25 @@ pub(crate) fn fact_from_binding_with(
             // produced it. These were empty here, with the argument that substitution is the caller's step.
             // Substitution still is — what these carry is the *names* to substitute and the class's written
             // **pattern**, and a caller that has the use's arguments cannot pair them without them.
-            parameters: sema::declarations::declared_template_parameters_with(shapes, binding),
+            parameters: template_parameters
+                .iter()
+                .cloned()
+                .map(SmolStr::from)
+                .collect(),
             constraints: Vec::new(),
+            // This path reads a *member*, and a member has no constraint of its own: the head that constrains a
+            // template is the class's, and the class's own fact is the one that carries it.
+            constraint_facts: Vec::new(),
             // **The clause the declaration writes**, from the same shape table the modifiers come from — the two
             // paths that build a fact must say the same thing.
             requires_clause: sema::declarations::the_requires_clause_with(shapes, binding)
                 .map(Into::into),
             parameter_defaults: sema::declarations::declared_parameter_defaults_with(
                 shapes, binding,
-            ),
+            )
+            .into_iter()
+            .map(SmolStr::from)
+            .collect(),
             pattern: sema::declarations::pattern_of(shapes, binding).map(Into::into),
             // …but the **parameter list as written** is here, because this is the path a member list's detail line is
             // built from: `size()` and `size_type size() const` are two rows a reader tells apart by exactly this.
@@ -420,7 +524,8 @@ pub(crate) fn fact_from_binding_with(
         name_range: binding.name_range,
         clean: true,
         guard: FactGuard::Unconditional,
-    }
+    };
+    SynthesizedFact { fact, parameters }
 }
 
 /// **Is this base spelling one of the class's own template parameters?** — the filter [`members_of`] applies.
@@ -543,7 +648,10 @@ pub(crate) fn bases_of_inner(
         Known::Yes(found) => {
             let mut bases: Vec<String> = Vec::new();
             for declaration in &found.found {
-                for base in lookup_names(declaration.fact.bases()) {
+                let Some(fact) = index.definition_fact(declaration) else {
+                    continue;
+                };
+                for base in lookup_names(fact.bases()) {
                     if !bases.contains(&base) {
                         bases.push(base);
                     }
@@ -591,11 +699,11 @@ pub(crate) fn bases_of_inner(
 /// only find a member one of the candidates really has, and the direction to err in is "found" rather than
 /// "missing". A language server that reports a name as undeclared because it could not evaluate a
 /// `conditional_t` is one that reports the standard library as broken.
-pub(crate) fn lookup_names(bases: &[String]) -> Vec<String> {
+pub(crate) fn lookup_names<B: AsRef<str>>(bases: &[B]) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
 
     for base in bases {
-        let parsed = parse_type_spelling(base);
+        let parsed = parse_type_spelling(base.as_ref());
         collect_class_names(&parsed, &mut names);
     }
 
@@ -607,7 +715,7 @@ pub(crate) fn lookup_names(bases: &[String]) -> Vec<String> {
 /// The walk is over the **parsed type** rather than its text, so `_Normal_allocator_traits<_Alloc>`
 /// contributes `_Normal_allocator_traits` and not `_Alloc`, and a class named inside a nested template
 /// argument is found at whatever depth it was written.
-pub(crate) fn collect_class_names(ty: &Type, into: &mut Vec<String>) {
+pub(crate) fn collect_class_names(ty: &ComputedType, into: &mut Vec<String>) {
     if let Some(name) = ty.class_name()
         && !name.is_empty()
         && !into.iter().any(|kept| kept == name)

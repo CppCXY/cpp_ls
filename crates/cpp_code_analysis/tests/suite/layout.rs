@@ -1,10 +1,12 @@
 //! **What a class costs in memory**, as the hover card shows it: the size, the alignment, and the offset of every data
 //! member — the question rust-analyzer answers on a struct and C++ readers ask constantly.
 
+use cpp_code_analysis::index::types::{ArrayExtent, ComputedType};
 use cpp_code_analysis::sema;
 use cpp_code_analysis::{
     CompilerConfig, Known, MemoryFiles, OpenDocuments, Session, SessionFiles, WatchFilter,
 };
+use std::sync::Arc;
 
 /// The layout of `name` in a one-file fixture.
 fn layout(source: &str, name: &str) -> sema::layout::ClassLayout {
@@ -21,10 +23,7 @@ fn layout(source: &str, name: &str) -> sema::layout::ClassLayout {
     session.index_everything();
     let view = session.view("/p/a.cpp").expect("the file is read");
     match session.the_layout_of(&view, name) {
-        Known::Yes(layout) => {
-            eprintln!("[layout] {name}: {layout:?}");
-            layout
-        }
+        Known::Yes(layout) => layout,
         other => panic!("`{name}` has no layout: {other:?}"),
     }
 }
@@ -62,6 +61,27 @@ struct Widget {
             ("arr", 32, 6),
         ]
     );
+}
+
+/// **An enumeration is its underlying integer**, not a class over its enumerators. `std::errc` has 78 enumerators,
+/// every one a `Variable` fact; the class-layout walk tried to size each and answered "not computed" listing them all.
+/// The enum itself is four bytes, and the enumerators are not data members.
+#[test]
+fn an_enumeration_is_sized_as_its_underlying_integer() {
+    let layout = layout(
+        "\
+enum class Error {
+    first,
+    second = 4,
+    third,
+};
+",
+        "Error",
+    );
+    assert_eq!(layout.size, 4);
+    assert_eq!(layout.alignment, 4);
+    assert!(layout.fields.is_empty());
+    assert!(layout.unknown.is_empty());
 }
 
 /// **A union** puts everything at 0 and is as large as its largest member.
@@ -546,6 +566,65 @@ struct Path {
 ",
         "Path",
     );
+    assert_eq!(layout.size, 24);
+    assert_eq!(layout.alignment, 4);
+}
+
+/// **A member's array dimension is sized from the type, not from the declaration's spelling.**
+///
+/// The declaration reader keeps a named bound (`ArrayExtent::Written("COUNT")`) instead of collapsing it to the
+/// flexible array's "no extent", so the fact itself says `Point points[COUNT]` and layout evaluates `COUNT` where the
+/// declaration stands. Before this, the dimension survived only by reassembling `Point points[COUNT]` out of the
+/// file's tree at request time.
+#[test]
+fn an_array_member_is_sized_from_its_structural_extent() {
+    let source = "\
+enum { COUNT = 3 };
+struct Point { int x; int y; };
+struct Path {
+    Point points[COUNT];
+};
+";
+    let memory = MemoryFiles::new().with_file("/p/a.cpp", source);
+    let providers = SessionFiles::new(OpenDocuments::new(), memory);
+    let mut session = Session::with_config(
+        "/p",
+        providers,
+        WatchFilter::new("/p"),
+        CompilerConfig::default(),
+    );
+    session.add_project_files([std::path::PathBuf::from("/p/a.cpp")]);
+    session.want_cooked_reading(std::path::Path::new("/p/a.cpp"));
+    session.index_everything();
+    let view = session.view("/p/a.cpp").expect("the file is read");
+
+    // **The fact carries the dimension**, as the declaration wrote it.
+    let Known::Yes(list) = session.members_of(&view, "Path") else {
+        panic!("`Path` has members");
+    };
+    let points = list
+        .members
+        .iter()
+        .find(|member| session.index().member_name(member) == "points")
+        .expect("the `points` member");
+    let type_of = session
+        .index()
+        .member_computed_type(points)
+        .expect("the member's structural type");
+    assert_eq!(
+        type_of,
+        ComputedType::Array {
+            of: Arc::new(ComputedType::named("Point", Vec::new())),
+            extent: ArrayExtent::written("COUNT"),
+        }
+    );
+
+    // **And layout sizes it through that extent**: the enumerator is 3, `Point` is 8, so the member is 24.
+    let Known::Yes(layout) = session.the_layout_of(&view, "Path") else {
+        panic!("`Path` has a layout");
+    };
+    assert_eq!(layout.fields[0].offset, 0);
+    assert_eq!(layout.fields[0].size, 24);
     assert_eq!(layout.size, 24);
     assert_eq!(layout.alignment, 4);
 }

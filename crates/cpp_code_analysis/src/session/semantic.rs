@@ -92,6 +92,7 @@ use crate::ProjectLanguage;
 use crate::Visibility;
 use crate::ascend;
 use crate::index;
+use crate::index::types::ComputedType;
 use crate::preprocess;
 use crate::sema;
 use cpp_parser::CppNameExpr;
@@ -867,11 +868,14 @@ fn member_kinds(
 
         // The same mapping the index answer goes through — see [`kind_of_index`] — so `push_back` is a method and
         // not a function, which is the difference between the colour a member gets and the one a free function does.
-        let kind = match found.fact.kind {
-            DeclKind::Function if found.fact.scope.is_some() => NameKind::Method,
+        let Some(fact) = index.definition_fact(&found) else {
+            continue;
+        };
+        let kind = match fact.kind {
+            DeclKind::Function if fact.scope.is_some() => NameKind::Method,
             DeclKind::Function => NameKind::Function,
             // **A variable with a scope is a field**, by the same reading as a function with a scope being a method.
-            DeclKind::Variable if found.fact.scope.is_some() => NameKind::Property,
+            DeclKind::Variable if fact.scope.is_some() => NameKind::Property,
             DeclKind::Variable => NameKind::Variable,
             DeclKind::Type => NameKind::Type,
             DeclKind::Namespace => NameKind::Namespace,
@@ -1049,18 +1053,25 @@ fn spell(global: bool, written: &str) -> String {
 fn denotes_a_function_pointer(index: &ProjectIndex, declaring: &Path, written: &str) -> bool {
     let mut spelling = written.trim().to_string();
     for _ in 0..4 {
-        // **The signature is the answer.** `int (*)(int, int)` and `void (*)(void)` both carry `(*`, and no other
-        // type spelling does — a pointer to a function is written exactly that way.
-        if spelling.contains("(*") {
+        // **The structured type is the answer.** A pointer to a function is `Pointer(Function(…))` — the canonical
+        // display of that shape is `int(int)*`, while an array, a plain pointer, or a function returning a pointer is
+        // a different tree. The check is structural rather than a spelling search so it cannot be fooled by an alias
+        // whose written form happens to contain `(*`.
+        if let ComputedType::Pointer(to) = sema::types::parse_type_spelling(&spelling)
+            && matches!(&*to, ComputedType::Function(_))
+        {
             return true;
         }
         let Known::Yes(found) = index.definition(&spelling, declaring) else {
             return false;
         };
-        if found.fact.kind != DeclKind::Type {
+        let Some(found) = index.definition_fact(&found) else {
+            return false;
+        };
+        if found.kind != DeclKind::Type {
             return false;
         }
-        let Some(target) = found.fact.type_of.as_deref() else {
+        let Some(target) = index.type_spelling_of(found) else {
             return false;
         };
         let target = target.to_string();
@@ -1138,8 +1149,9 @@ fn kind_of_binding(
                 sema::declarations::shapes_from(shapes, &view.root),
                 binding,
             )
-            .is_some_and(|written| denotes_a_function_pointer(index, &view.path, &written))
-            {
+            .is_some_and(|written| {
+                denotes_a_function_pointer(index, &view.path, &written.to_string())
+            }) {
                 // **A function pointer is drawn as a function.** `binary_op operation = add;` declares a *variable* —
                 // the fact says so and hover says so — but a reader scanning `operation(1, 2)` reads a call, and a
                 // theme that colours functions is where that call belongs. The type is what decides, so an ordinary

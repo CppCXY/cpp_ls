@@ -1297,6 +1297,8 @@ impl<F: FileProvider> SummaryStore<F> {
         // cooked reading (what a program saw, filed as L2). `CookedFile::from` says which four things those are.
         let cooked = CookedFile {
             declarations: indexed.summary.declarations.clone(),
+            // **And the same local parameter table**, for the same reason: `DeclFact::parameters` is a handle into it.
+            parameters: indexed.summary.parameters.clone(),
             macros: indexed.summary.macros.clone(),
             diagnostics: indexed.diagnostics,
             unplaced: indexed.unplaced,

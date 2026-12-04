@@ -45,8 +45,15 @@ pub(crate) fn a_declaration_only_a_macro_makes_is_found_once_the_session_has_coo
     let Known::Yes(found) = after else {
         panic!("the cooked reading declares it: {after:?}");
     };
-    assert_eq!(found.file, Path::new("/p/api.h"));
-    let at = found.fact.range;
+    assert_eq!(
+        session.index().definition_path(&found),
+        Some(Path::new("/p/api.h"))
+    );
+    let at = session
+        .index()
+        .definition_fact(&found)
+        .expect("the answer resolves through the index")
+        .range;
     let written = &source[at.start_offset..at.end_offset()];
     assert!(
         written.contains("DECLARE_HANDLE"),
@@ -108,8 +115,8 @@ pub(crate) fn a_header_the_user_never_opened_is_cooked_when_a_request_names_it()
         panic!("`api.h`'s cooked reading declares it: {after:?}");
     };
     assert_eq!(
-        found.file,
-        Path::new("/p/api.h"),
+        session.index().definition_path(&found),
+        Some(Path::new("/p/api.h")),
         "the file that invoked the macro, which nobody opened"
     );
 
@@ -521,7 +528,10 @@ pub(crate) fn a_unit_read_reads_the_whole_program_once() {
     let Known::Yes(found) = after else {
         panic!("`api.h`'s cooked reading declares it: {after:?}");
     };
-    assert_eq!(found.file, Path::new("/p/api.h"));
+    assert_eq!(
+        session.index().definition_path(&found),
+        Some(Path::new("/p/api.h"))
+    );
 
     // **And a file outside the program is not touched**: nothing compiles `other.cpp`, nobody opens it.
     assert!(
@@ -596,8 +606,8 @@ pub(crate) fn a_program_is_read_when_the_reader_stops_editing() {
         panic!("the macro's declaration is in the index after the program was read: {found:?}");
     };
     assert_eq!(
-        found.file,
-        Path::new("/p/api.h"),
+        session.index().definition_path(&found),
+        Some(Path::new("/p/api.h")),
         "filed under the file that invoked the macro"
     );
 }

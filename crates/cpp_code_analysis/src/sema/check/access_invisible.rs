@@ -43,6 +43,7 @@
 use super::is_a_class_definition;
 use crate::Known;
 use crate::ScopeKind;
+use crate::file::coordinates::FileOffset;
 use cpp_parser::CppSyntaxNode;
 use cpp_parser::CppTokenKind;
 use cpp_parser::source_range;
@@ -132,15 +133,24 @@ impl Check for AccessInvisible {
             let Some(member) = members
                 .members
                 .iter()
-                .find(|member| member.fact.name == access.member)
+                .find(|member| context.index().member_name(member) == access.member)
             else {
                 // Not this rule's question: a name that is not there is `undefined-field`'s.
                 continue;
             };
+            let Some(member_range) = context
+                .index()
+                .member_fact(member)
+                .map(|fact| fact.range.start_offset)
+            else {
+                continue;
+            };
 
             // **The declaration of that member, in this file** — found by the range the member list reports, which
-            // is the name's. A member declared in another file is not here, and this check does not judge it, so the
-            // node must also be one this file wrote (see `own_syntax_nodes`).
+            // is the name's. The range is the **file's** (the fact belongs to the file's arena), and this check's
+            // tree is the rendering, so it is mapped before it is used as a tree offset. A member declared in
+            // another file is not here, and this check does not judge it, so the node must also be one this file
+            // wrote (see `own_syntax_nodes`).
             //
             // **Not `own_syntax_nodes().find(..)`**, which is what this was: that iterator walks the whole file's
             // tree, and it did so **once per member access**. Measured on `LuaSyntaxTree.cpp` — a 2 800-line file
@@ -148,9 +158,14 @@ impl Check for AccessInvisible {
             // `CPPLS_NO_INFERENCE=1` makes the rule answer before it ever gets here, so the A/B that attributed
             // 96% of the layer to inference did not see it. A token at the offset and its ancestors reach the same
             // node in O(depth).
-            let Some(declaration) =
-                declaration_starting_at(context, member.fact.range.start_offset)
+            let Some(in_the_rendering) = context
+                .view
+                .reading_offset_of(FileOffset::new(member_range))
             else {
+                continue;
+            };
+            let member_range = in_the_rendering.get();
+            let Some(declaration) = declaration_starting_at(context, member_range) else {
                 continue;
             };
             if !context
@@ -163,7 +178,7 @@ impl Check for AccessInvisible {
                 continue;
             };
 
-            let visibility = visibility_of(&class, member.fact.range.start_offset);
+            let visibility = visibility_of(&class, member_range);
             if visibility == Access::Public {
                 continue;
             }

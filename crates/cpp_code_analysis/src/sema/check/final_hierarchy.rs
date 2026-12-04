@@ -57,7 +57,10 @@ impl Check for FinalHierarchy {
             .map(|fact| {
                 (
                     fact.name.to_string(),
-                    fact.bases().to_vec(),
+                    fact.bases()
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>(),
                     fact.name_range,
                 )
             })
@@ -70,7 +73,11 @@ impl Check for FinalHierarchy {
                 let Known::Yes(declared) = context.index().definition(base, context.path) else {
                     continue;
                 };
-                if !declared.fact.modifiers.contains(DeclModifiers::FINAL) {
+                if !context
+                    .index()
+                    .definition_fact(&declared)
+                    .is_some_and(|fact| fact.modifiers.contains(DeclModifiers::FINAL))
+                {
                     continue;
                 }
                 context.add_in_the_file(
@@ -120,11 +127,17 @@ impl Check for FinalHierarchy {
                             could_not_read_a_base = true;
                         }
                         for member in &list.members {
-                            if member.fact.kind != DeclKind::Function || member.fact.name != *name {
+                            let index = context.index();
+                            if index.member_kind(member) != Some(DeclKind::Function)
+                                || index.member_name(member) != *name
+                            {
                                 continue;
                             }
                             any_overridable = true;
-                            if !member.fact.modifiers.contains(DeclModifiers::FINAL) {
+                            if !index
+                                .member_modifiers(member)
+                                .is_some_and(|modifiers| modifiers.contains(DeclModifiers::FINAL))
+                            {
                                 all_final = false;
                             }
                         }

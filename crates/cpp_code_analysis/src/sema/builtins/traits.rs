@@ -23,6 +23,7 @@
 //! is right" — see the note on `DeclFact::pattern`.
 
 use super::{Answer, Builtin, Kind};
+use crate::index::types::ComputedType;
 use crate::sema;
 
 /// **Which question a trait asks.** One variant per question this layer can tell apart, because two intrinsics that
@@ -284,13 +285,15 @@ fn same(arguments: &[String]) -> Option<bool> {
 fn shape(written: &str) -> Shape<'_> {
     let written = written.trim();
     match sema::types::parse_type_spelling(written) {
-        sema::types::Type::Pointer { .. } => Shape::Pointer,
-        sema::types::Type::Reference { rvalue, .. } => Shape::Reference { rvalue },
-        sema::types::Type::Array { extent, .. } => Shape::Array(extent.is_some()),
-        sema::types::Type::Function { .. } => Shape::Function,
+        ComputedType::Pointer(_) => Shape::Pointer,
+        ComputedType::Reference { rvalue, .. } => Shape::Reference { rvalue },
+        // **A named bound is a bound**: `int a[COUNT]` is a bounded array even though this layer does not know
+        // `COUNT`, and `int a[]` is the unbounded one.
+        ComputedType::Array { extent, .. } => Shape::Array(extent.is_specified()),
+        ComputedType::Function(_) => Shape::Function,
         // The name a builtin was written with, read back off the spelling rather than off the parsed type: the
         // parsed type of `void` carries the same word, and this keeps the two spellings' agreement obvious.
-        sema::types::Type::Builtin { .. } => Shape::Builtin(written),
+        ComputedType::Primary(_) => Shape::Builtin(written),
         _ => Shape::Open,
     }
 }

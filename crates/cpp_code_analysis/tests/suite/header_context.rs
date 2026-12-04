@@ -84,9 +84,12 @@ fn a_declaration_a_macro_unlocks_in_a_header_is_visible_from_the_unit_that_inclu
     let Known::Yes(found) = &found else {
         panic!("`dollar_vcol` is declared in `globals.h`: {found:?}");
     };
-    assert_eq!(found.fact.name.as_str(), "dollar_vcol");
+    let fact = session
+        .definition_fact(found)
+        .expect("the answer resolves through the index");
+    assert_eq!(fact.name.as_str(), "dollar_vcol");
     assert_eq!(
-        found.fact.type_of.as_deref(),
+        session.index().type_spelling_of(fact).as_deref(),
         Some("colnr_T"),
         "the type the header writes"
     );

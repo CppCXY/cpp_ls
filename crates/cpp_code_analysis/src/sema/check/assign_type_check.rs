@@ -17,7 +17,7 @@
 //!                                                     is what the model answers for `x`
 //! ```
 //!
-//! Both end in the same comparison against [`Type::convertible_to`], so this is one rule rather than two.
+//! Both end in the same comparison against [`ComputedType::convertible_to`], so this is one rule rather than two.
 //!
 //! # What is not reported
 //!
@@ -46,6 +46,7 @@ use super::a_literal_zero;
 use super::callee_name_of;
 use crate::DeclKind;
 use crate::Known;
+use crate::index::types::ComputedType;
 use crate::sema;
 use cpp_parser::CppBinaryExpr;
 use cpp_parser::CppCallExpr;
@@ -99,21 +100,36 @@ impl Check for AssignTypeCheck {
         let declarations = context
             .declarations(DeclarationSource::Cooked)
             .unwrap_or_default();
-        let mut declared: HashMap<&str, Option<&str>> = HashMap::new();
+        let mut declared: HashMap<&str, Option<Target>> = HashMap::new();
         for fact in declarations {
             if fact.kind != DeclKind::Variable {
                 continue;
             }
-            let Some(written) = fact.type_of.as_deref() else {
+            // **The type the fact carries**, structurally — the one place this check crosses from a fact into the
+            // conversion question. A stored or synthesized type resolves through [`crate::ProjectIndex::computed_type_of`];
+            // a deduced `auto` is the type's own placeholder rather than a word compared against a string.
+            let Some(type_of) = context.index().computed_type_of(fact) else {
                 continue;
             };
-            let written = (!is_a_deduced_auto(written)).then_some(written);
+            let written = (!type_of.is_a_placeholder()).then(|| {
+                context
+                    .index()
+                    .type_spelling_of(fact)
+                    .unwrap_or_else(|| smol_str::SmolStr::new(type_of.to_string()))
+            });
+            eprintln!(
+                "[decl] {} : {} -> {:?}",
+                fact.name,
+                type_of,
+                written.as_deref()
+            );
+            let target = written.and_then(|written| Target::of(&type_of, &written));
             match declared.entry(fact.name.as_str()) {
                 std::collections::hash_map::Entry::Vacant(entry) => {
-                    entry.insert(written);
+                    entry.insert(target);
                 }
                 std::collections::hash_map::Entry::Occupied(mut entry) => {
-                    if *entry.get() != written {
+                    if *entry.get() != target {
                         entry.insert(None);
                     }
                 }
@@ -183,7 +199,7 @@ impl Check for AssignTypeCheck {
             else {
                 continue;
             };
-            let Some(Some(written)) = declared.get(name.as_str()).copied() else {
+            let Some(Some(target)) = declared.get(name.as_str()).cloned() else {
                 continue;
             };
 
@@ -211,7 +227,7 @@ impl Check for AssignTypeCheck {
             // `LineSpace line_space_after_if_statement = LineSpace(LineSpaceType::Keep);` produced ten findings. The
             // initialiser is a call to the type's **own name**, and what the type engine answers for that call is not
             // the type it constructs — so there is nothing here for this rule to compare.
-            if constructs_the_written_type(&expression, written) {
+            if constructs_the_written_type(&expression, &target) {
                 continue;
             }
 
@@ -227,7 +243,7 @@ impl Check for AssignTypeCheck {
                 continue;
             }
 
-            report_if_it_does_not_convert(context, &expression, written, &name, "initialised");
+            report_if_it_does_not_convert(context, &expression, &target, &name, "initialised");
         }
 
         // **And the assignments**: `x = expr;`. Which object it is comes from the left-hand side being **a name and
@@ -269,11 +285,11 @@ impl Check for AssignTypeCheck {
             else {
                 continue;
             };
-            let Some(Some(written)) = declared.get(name.as_str()).copied() else {
+            let Some(Some(target)) = declared.get(name.as_str()).cloned() else {
                 continue;
             };
 
-            report_if_it_does_not_convert(context, right.syntax(), written, &name, "assigned");
+            report_if_it_does_not_convert(context, right.syntax(), &target, &name, "assigned");
         }
 
         // **A designated initialiser names the member it initialises**, so the question is *that member's* type:
@@ -297,16 +313,26 @@ impl Check for AssignTypeCheck {
                 continue;
             };
             let name = member.get_name_text().to_string();
-            let Some(declared) = members
+            // **The member's type, computed** — the row's substitution applied structurally to the declaration's own
+            // type. The spelling is the popup's display edge; the comparison reads the value.
+            let Some(found) = members
                 .members
                 .iter()
-                .find(|found| found.fact.name.as_str() == name)
-                .and_then(|found| found.fact.type_of.as_deref())
+                .find(|found| context.index().member_name(found) == name)
             else {
                 continue;
             };
-            let written = declared.to_string();
-            report_if_it_does_not_convert(context, value.syntax(), &written, &name, "initialised");
+            let Some(type_of) = context.index().member_computed_type(found) else {
+                continue;
+            };
+            let written = context
+                .index()
+                .member_type_spelling(found)
+                .map_or_else(|| smol_str::SmolStr::new(type_of.to_string()), Into::into);
+            let Some(target) = Target::of(&type_of, &written) else {
+                continue;
+            };
+            report_if_it_does_not_convert(context, value.syntax(), &target, &name, "initialised");
         }
 
         // **The object an assignment writes to has to be writable at all.** The loop above judges the *value*
@@ -370,26 +396,51 @@ enum NotAssignable {
     AnArray,
 }
 
-fn not_assignable(type_of: &sema::types::Type) -> Option<NotAssignable> {
+fn not_assignable(type_of: &ComputedType) -> Option<NotAssignable> {
     match type_of {
-        sema::types::Type::Qualified { qualifiers, .. } if qualifiers.is_const() => {
-            Some(NotAssignable::Const)
-        }
-        sema::types::Type::Array { .. } => Some(NotAssignable::AnArray),
+        ComputedType::Qualified(qualified) if qualified.is_const => Some(NotAssignable::Const),
+        ComputedType::Array { .. } => Some(NotAssignable::AnArray),
         _ => None,
     }
 }
 
-/// **A type the compiler deduces is not a conversion this check may judge** — `auto`, and every spelling of it.
+// **A type the compiler deduces is not a conversion this check may judge** — `auto`, and every form of it.
+//
+// The rule itself is [`crate::sema::types::is_a_deduced_type`], because the hover card asks the same question ("is
+// the written type the whole answer, or is there a deduced one to show?"). What was measured here: the first version
+// compared the written type against exactly `"auto"` and `"decltype(auto)"`, so `auto&`, `const auto&` and `auto&&`
+// were judged as *written* types — reported from an editor, `auto& config = configs.emplace_back(…)` was underlined
+// as "`config` is initialised with a value that does not convert to `auto&`", which is a claim about a type that is
+// not the type.
+//
+// The structural twin is [`crate::index::types::ComputedType::is_a_placeholder`], which is what this check reads now:
+// a fact's type is a value, and "is this a placeholder?" is a question about its variants.
+
+/// **A type a value is being put into** — the structure the conversion question takes, plus the spelling a message
+/// quotes.
 ///
-/// The rule itself is [`crate::sema::types::is_a_deduced_type`], because the hover card asks the same question ("is
-/// the written type the whole answer, or is there a deduced one to show?"). What was measured here: the first version
-/// compared the written type against exactly `"auto"` and `"decltype(auto)"`, so `auto&`, `const auto&` and `auto&&`
-/// were judged as *written* types — reported from an editor, `auto& config = configs.emplace_back(…)` was underlined
-/// as "`config` is initialised with a value that does not convert to `auto&`", which is a claim about a type that is
-/// not the type.
-fn is_a_deduced_auto(written: &str) -> bool {
-    sema::types::is_a_deduced_type(written)
+/// Built once per declaration, from the fact's [`DeclaredType`](crate::cache::summary::DeclaredType): the type is
+/// resolved structurally (never parsed), and the spelling is the display edge. Two declarations of one name are
+/// compared by their **types**, which is the honest rule — `typedef int count;` and `int count;` are one type written
+/// two ways.
+#[derive(Clone, PartialEq, Eq)]
+struct Target {
+    type_of: ComputedType,
+    written: smol_str::SmolStr,
+}
+
+impl Target {
+    /// From a computed type and the spelling the file wrote. `None` for a type this layer cannot name at all — an
+    /// empty spelling is "no type", the same answer as a declaration that states none.
+    fn of(computed: &ComputedType, written: &str) -> Option<Target> {
+        if written.trim().is_empty() {
+            return None;
+        }
+        Some(Target {
+            type_of: computed.clone(),
+            written: smol_str::SmolStr::new(written.trim()),
+        })
+    }
 }
 
 /// **One place a value enters an object whose type is written down**, reported when it does not convert.
@@ -399,7 +450,7 @@ fn is_a_deduced_auto(written: &str) -> bool {
 fn report_if_it_does_not_convert(
     context: &CheckContext<'_>,
     expression: &CppSyntaxNode,
-    written: &str,
+    target: &Target,
     name: &str,
     how: &str,
 ) {
@@ -413,22 +464,22 @@ fn report_if_it_does_not_convert(
         return;
     }
     let known_from = context.type_of(expression);
-    let target = sema::types::parse_type_spelling(written);
     let Known::Yes((from, _)) = known_from else {
         return;
     };
-    // **One facility, shared with `param-type-check`** — `sema::convert` normalises the spelling (a `const std::string&`
-    // assignment target is `Reference { to: Named(..) }`, and `class_name()` answers `None` for a reference), asks the type
-    // relation first and the index only for the class question, and answers `Unknown` — silence — when neither can speak.
+    // **One facility, shared with `param-type-check`** — `sema::convert` asks the type relation first and the index
+    // only for the class question, and answers `Unknown` — silence — when neither can speak. The target is the fact's
+    // own **type**, resolved once above, and C's tag is part of it — nothing here reads a spelling for it.
     // **C's string-literal rule** — see [`CheckContext::a_string_literal_in_a_char_pointer_position`].
-    if context.a_string_literal_in_a_char_pointer_position(expression, written) {
+    if context.a_string_literal_in_a_char_pointer_position(expression, &target.type_of) {
         return;
     }
-    if sema::convert::conversion(&from, written, context.language.family(), |class| {
+    eprintln!("[convert] from={from} to={}", target.type_of);
+    if sema::convert::conversion_to(&from, &target.type_of, context.language.family(), |class| {
         a_class_can_be_built_from(context, class, &from)
     }) == sema::convert::Conversion::Refused
     {
-        report(context, expression, name, how, written);
+        report(context, expression, name, how, &target.written);
         return;
     }
 
@@ -436,15 +487,17 @@ fn report_if_it_does_not_convert(
     // cannot see a declaration, so a class target always answers `Unknown` — the honest answer to "can this convert",
     // and the *wrong* answer to "does this class have a constructor that could take this".
     //
-    // The question therefore goes to the **index**: `a_class_can_be_built_from` reads the class's member facts, whose
-    // `parameter_list` is the parameter list as the declaring file spells it. That field exists for exactly this — a
-    // query holds one file and the parameters are written in another — so the answer is a fact the cook already
-    // produced rather than a walk over a rendered header. A class from `<string>` is as answerable as one written two
-    // lines up, which is the point: **the finding is about this file, the knowledge is the project's.**
-    if a_class_can_be_built_from(context, target.class_name().unwrap_or_default(), &from)
-        == Some(false)
+    // The question therefore goes to the **index**: `a_class_can_be_built_from` reads the class's members' parameter
+    // **facts**, whose types are structured, so the answer is a fact the cook already produced rather than a walk
+    // over a rendered header. A class from `<string>` is as answerable as one written two lines up, which is the
+    // point: **the finding is about this file, the knowledge is the project's.**
+    if a_class_can_be_built_from(
+        context,
+        target.type_of.class_name().unwrap_or_default(),
+        &from,
+    ) == Some(false)
     {
-        report(context, expression, name, how, written);
+        report(context, expression, name, how, &target.written);
     }
 }
 
@@ -471,8 +524,10 @@ fn report(
 
 /// **Is this expression a call to the very type it is assigned to?** — `LineSpace(…)` for a `LineSpace`.
 ///
-/// The last component of a qualified spelling is what a construction writes: `std::string(…)` for a `std::string`.
-fn constructs_the_written_type(expression: &CppSyntaxNode, written: &str) -> bool {
+/// The class the target's own type names is what a construction writes: `std::string(…)` for a `std::string`. The
+/// class name comes from the **type**, and the written spelling is compared too so a spelling this layer cannot shape
+/// still keeps the exemption.
+fn constructs_the_written_type(expression: &CppSyntaxNode, target: &Target) -> bool {
     let Some(call) = CppCallExpr::cast(expression.clone()) else {
         return false;
     };
@@ -482,8 +537,14 @@ fn constructs_the_written_type(expression: &CppSyntaxNode, written: &str) -> boo
     let Some(spelled) = callee_name_of(&callee) else {
         return false;
     };
-    let target = written.rsplit("::").next().unwrap_or(written).trim();
-    spelled.trim() == written.trim() || spelled.trim() == target
+    let spelled = spelled.trim();
+    let bare = target
+        .type_of
+        .class_name()
+        .and_then(|class| class.rsplit("::").next())
+        .map(str::trim)
+        .unwrap_or_default();
+    spelled == target.written.trim() || (!bare.is_empty() && spelled == bare)
 }
 /// **The aggregate a designated initialiser belongs to** — the class name of the declaration's own type.
 ///

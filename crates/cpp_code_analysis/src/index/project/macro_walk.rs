@@ -5,13 +5,17 @@
 //! decided which branch was taken, and the order the files were included in.
 
 use super::*;
+use crate::DeclModifiers;
 use crate::FactGuard;
+use crate::FileId;
 use crate::MacroKind;
 use crate::ProjectMember;
 use crate::UnlistedBase;
 use crate::Visibility;
 use crate::cache;
 use crate::index;
+use crate::index::params::{ParameterFact, ParamsStore};
+use crate::index::types::ComputedType;
 use crate::summary::DeclarationAccounting;
 use cpp_parser::CppSyntaxNode;
 
@@ -149,10 +153,10 @@ impl ProjectIndex {
         let path = normalize(Path::new(path));
         if let Ok(mut answers) = self.definition_answers.lock() {
             answers.retain(|_, answer| match answer {
-                Known::Yes(definitions) => definitions
-                    .found
-                    .iter()
-                    .all(|declaration| normalize(&declaration.file) != path),
+                Known::Yes(definitions) => definitions.found.iter().all(|declaration| {
+                    self.path_of(declaration.file)
+                        .is_none_or(|file| normalize(file) != path)
+                }),
                 _ => true,
             });
         }
@@ -218,6 +222,7 @@ impl ProjectIndex {
             names.push(OwnedVisibleDeclaration {
                 file: declaration.file,
                 fact: declaration.fact.clone(),
+                reference: declaration.reference,
                 visibility: declaration.visibility,
             });
         }
@@ -373,6 +378,751 @@ impl ProjectIndex {
         } else {
             answers.clear();
         }
+    }
+
+    /// **The index-wide parameter arena**, append-only. It is not the resolver for a stored fact: a fact's
+    /// `ParamsId` is local to the arena that issued it, and [`ProjectIndex::parameter_facts_of`] is the query that
+    /// finds that arena — a summary's table, a cooked reading's, or the synthetic arena a view fact was interned into.
+    ///
+    /// There is no matching `types()`: a declaration's type is an immutable [`ComputedType`] value on the fact, not a
+    /// handle into an index-side arena.
+    pub fn parameters(&self) -> &ParamsStore {
+        &self.parameters
+    }
+
+    /// **The parameter facts a fact names**, resolved through the arena that owns its `ParamsId` — the summary that
+    /// filed the fact, the cooked reading it came from, or the synthetic arena a view query interned it in. No text
+    /// fallback.
+    ///
+    /// # Which arena, and why in this order
+    ///
+    /// A `ParamsId` is local to one [`ParamsStore`], so the fact has to be resolved through the table that issued it:
+    ///
+    /// * **The synthetic arena first.** A synthesized fact may name a file the index *has* read (Unreal's generated
+    ///   members do), and its handle is `NONE` or belongs to another arena — asking the summary first would resolve it
+    ///   against the wrong table. The fact is matched by pointer identity, then by equality, because a caller may hold
+    ///   a clone (`member_display_fact`, a completion's chosen fact).
+    /// * **A pointer-identical summary fact** resolves through the summary's own store. This is the ordinary case.
+    /// * **A cooked fact** resolves through its reading's `CookedFile::parameters`; a reading built by hand may carry
+    ///   no table, and the last step is the file's own summary entry for the same declaration (same `name` and
+    ///   `name_range`) — the two readings are about one declaration.
+    /// * **A copy of a summary fact** reaches the same final step, because it is not pointer-identical.
+    pub fn parameter_facts_of(&self, file: &Path, fact: &DeclFact) -> &[ParameterFact] {
+        // **A synthesized fact answers from its own entry.** See `ProjectIndex::synthetic_facts` for why the list is
+        // beside the fact rather than in a store.
+        if let Some(parameters) = self.synthetic_parameter_facts(fact) {
+            return parameters;
+        }
+        let key = normalize(file);
+        let summary = self.summaries.get(&key);
+        // **`NONE` means "this fact names no table"** — a copy a query built from a buffer's scopes
+        // ([`crate::sema::declarations::facts_with_their_types`] clears the handle, because the store it named does
+        // not travel with the copy). The declaration itself is the file's, so the file's own reading is asked for the
+        // list: the identity is `name` + `name_range`, the same one the last step below uses. Only when there is no
+        // such declaration does the empty answer stand.
+        if fact.parameters.is_none() {
+            let Some(summary) = summary else {
+                return &[];
+            };
+            return summary
+                .declarations
+                .iter()
+                .find(|candidate| {
+                    candidate.name == fact.name
+                        && candidate.name_range == fact.name_range
+                        && candidate.kind == fact.kind
+                })
+                .map_or(&[], |candidate| summary.parameter_facts(candidate));
+        }
+        let Some(summary) = summary else {
+            return &[];
+        };
+        if summary
+            .declarations
+            .iter()
+            .any(|candidate| std::ptr::eq(candidate, fact))
+        {
+            return summary.parameter_facts(fact);
+        }
+        // **A cooked fact carries a handle into the rendering's own table.** That table is the reading's, so it is
+        // asked first; a reading built by hand (or one read back from a record before the table travelled with it)
+        // leaves the handle unresolved, and the summary's entry for the same declaration is the fallback.
+        if let Some(readings) = self.cooked.get(&key) {
+            for (_, reading) in readings.every() {
+                if reading
+                    .declarations
+                    .iter()
+                    .any(|candidate| std::ptr::eq(candidate, fact))
+                    && let Some(parameters) = reading.parameters.get(fact.parameters)
+                {
+                    return parameters;
+                }
+            }
+        }
+        summary
+            .declarations
+            .iter()
+            .find(|candidate| {
+                candidate.name == fact.name && candidate.name_range == fact.name_range
+            })
+            .map_or(&[], |candidate| summary.parameter_facts(candidate))
+    }
+
+    /// **The parameters a synthesized fact's arena entry carries**, when this fact is one of them.
+    ///
+    /// Pointer identity is the precise answer and the one the constructors produce; equality is for a caller holding
+    /// a clone of an interned fact (a display copy). Both answer with a `&'static` slice the arena leaked when it
+    /// filed the fact, so the answer outlives the lock.
+    fn synthetic_parameter_facts(&self, fact: &DeclFact) -> Option<&[ParameterFact]> {
+        let arena = self.synthetic_facts.lock().ok()?;
+        if let Some(entry) = arena.iter().find(|entry| std::ptr::eq(entry.fact, fact)) {
+            return Some(entry.parameters);
+        }
+        arena
+            .iter()
+            .find(|entry| *entry.fact == *fact)
+            .map(|entry| entry.parameters)
+    }
+
+    /// **Record the session VFS's id for a path** — the one registration edge between the two tables.
+    ///
+    /// The index never mints a `FileId`: [`crate::Vfs::load`] does, and this is how the owner of that VFS tells the
+    /// index which id a path got. Every runtime reference the index hands out (`FactRef`, `ProjectDefinition`,
+    /// `ProjectMember`, `OfferedName`, `VisibleDeclaration`) names the VFS id for a registered file, so a consumer can
+    /// ask the VFS about it or compare it with one the VFS handed out.
+    ///
+    /// Called by the session for every file it loads before indexing it — see `Session::index_one`. Registering the
+    /// same pair again is a no-op. A **conflicting** registration (one id for two paths, one path for two ids) is
+    /// refused and leaves both maps unchanged; so is an id in the fallback half, which is the index's own namespace
+    /// (see [`FALLBACK_FILE_ID_BIT`]). The rule is deliberately first-wins: facts already filed under the first
+    /// answer name it, and silently re-pointing them would make a definition jump land in a file whose facts belong
+    /// to another.
+    pub fn register_file_id(&mut self, path: &Path, id: FileId) {
+        self.file_ids.register(path, id);
+    }
+
+    /// **The runtime file id a path is named by.** A registered VFS id wins; a path with none — a hand-built index,
+    /// a test, a caller with no VFS — gets its insertion sequence encoded in the index's own high-bit namespace.
+    ///
+    /// ```text
+    /// VFS registered     the id `register_file_id` was given
+    /// no registration    FileId(0x8000_0000 | sequence)
+    /// ```
+    ///
+    /// The high bit is what keeps a fallback sequence from being mistaken for a VFS id (or a view id, which is
+    /// allocated downward from the top of the range): [`ProjectIndex::path_of`] can therefore decide which table an
+    /// id came from by looking at the number. The sequence is the same number the name index's postings carry, which
+    /// is why the fallback keeps it rather than minting a second numbering.
+    pub fn file_id_of(&self, path: &Path) -> Option<FileId> {
+        if let Some(id) = self.file_ids.id_of(path) {
+            return Some(id);
+        }
+        let sequence = self.sequence.get(&normalize(path)).copied()?;
+        fallback_file_id(sequence)
+    }
+
+    /// **The path a runtime file id names**, in the spelling every other query keys on.
+    ///
+    /// The inverse of [`ProjectIndex::file_id_of`], and the only way a consumer of a [`ProjectDefinition`] can name the
+    /// file it points into: an answer stores a [`crate::FileId`], never a `PathBuf`.
+    ///
+    /// The three tables are asked in the order the id's namespace says they must be:
+    ///
+    /// 1. **the session VFS's table** — the id a registered file was read under;
+    /// 2. **the view table** — a file a query synthesized facts for but the index never read;
+    /// 3. **the fallback sequence table** — the high-bit encoding [`ProjectIndex::file_id_of`] mints.
+    ///
+    /// The **filed spelling** comes from the summary, not from the normalized key the maps search by — a client was
+    /// given the path the project listed, and the two differ by case and separator on Windows. A file that has been
+    /// forgotten keeps only the normalized key, and its facts no longer resolve anyway.
+    pub fn path_of(&self, file: FileId) -> Option<&Path> {
+        // **The VFS's own namespace.** Asked first, because a registered id is the truth even when the file was
+        // loaded before it was indexed (or after it was forgotten).
+        if let Some(key) = self.file_ids.key_of(file) {
+            return Some(match self.summaries.get(key) {
+                Some(summary) => summary.path.as_path(),
+                None => Path::new(key),
+            });
+        }
+        // **A file a query synthesized facts for but the index has not read** — see
+        // [`ProjectIndex::intern_a_view_fact`]. Its id is in the view table, not the summary one.
+        let number = file.index() as u32;
+        if let Ok(viewed) = self.view_paths.lock()
+            && let Some(path) = viewed.by_id.get(&number).copied()
+        {
+            return Some(path);
+        }
+        // **The index's own fallback numbering**, decoded through the high bit it was minted with.
+        let key = self.order.get(&fallback_sequence(file)?)?;
+        match self.summaries.get(key) {
+            Some(summary) => Some(summary.path.as_path()),
+            None => Some(Path::new(key.as_str())),
+        }
+    }
+
+    /// **The reference to one declaration in its arena.** `None` when the fact is not in the summary filed at
+    /// `path` or in any cooked reading of it — see [`ProjectIndex::fact_ref_matching`] for the same question asked of
+    /// a fact the caller copied rather than borrowed.
+    pub fn fact_ref(&self, path: &Path, fact: &DeclFact) -> Option<FactRef> {
+        let file = self.file_id_of(path)?;
+        let key = normalize(path);
+        if let Some(summary) = self.summaries.get(&key)
+            && let Some(at) = summary
+                .declarations
+                .iter()
+                .position(|candidate| std::ptr::eq(candidate, fact))
+        {
+            return Some(FactRef {
+                file,
+                reading: 0,
+                fact: DeclFactId::from_index(at),
+            });
+        }
+        let readings = self.cooked.get(&key)?;
+        for (reading, cooked) in readings.every() {
+            if let Some(at) = cooked
+                .declarations
+                .iter()
+                .position(|candidate| std::ptr::eq(candidate, fact))
+            {
+                return Some(FactRef {
+                    file,
+                    reading,
+                    fact: DeclFactId::from_index(at),
+                });
+            }
+        }
+        None
+    }
+
+    /// **The reference to one declaration the caller owns a copy of** — what a constructor that has a `DeclFact` and a
+    /// path (a binding-derived shape, a member row, a view-built fact) uses instead of fabricating an id.
+    ///
+    /// The match runs in four narrowing steps, so that the exact arena entry a copy came from is found before a
+    /// declaration that merely sits at the same place: pointer identity, then full equality, then the identity a
+    /// declaration is named by (`name`, `name_range`, `kind`, `scope`), then the two positional fields alone. The
+    /// last step is what matches a binding-derived shape, which records no scope when the caller did not know one.
+    pub fn fact_ref_matching(&self, path: &Path, fact: &DeclFact) -> Option<FactRef> {
+        let file = self.file_id_of(path)?;
+        let key = normalize(path);
+        // **The summary first**, because it is the arena that outlives a cook — a file cooked again replaces its
+        // readings in place, while the summary is what a query without a program falls back to.
+        let summary = self.summaries.get(&key);
+        let readings: Vec<(u32, &[DeclFact])> = self
+            .cooked
+            .get(&key)
+            .map(|readings| {
+                readings
+                    .every()
+                    .map(|(reading, cooked)| (reading, cooked.declarations.as_slice()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let arenas = || {
+            summary
+                .map(|summary| (0u32, summary.declarations.as_slice()))
+                .into_iter()
+                .chain(readings.iter().copied())
+        };
+
+        for (reading, facts) in arenas() {
+            if let Some(at) = facts
+                .iter()
+                .position(|candidate| std::ptr::eq(candidate, fact))
+            {
+                return Some(FactRef {
+                    file,
+                    reading,
+                    fact: DeclFactId::from_index(at),
+                });
+            }
+        }
+        for (reading, facts) in arenas() {
+            if let Some(at) = facts.iter().position(|candidate| candidate == fact) {
+                return Some(FactRef {
+                    file,
+                    reading,
+                    fact: DeclFactId::from_index(at),
+                });
+            }
+        }
+        let named = |candidate: &DeclFact| {
+            candidate.name == fact.name
+                && candidate.name_range == fact.name_range
+                && candidate.kind == fact.kind
+                && candidate.scope == fact.scope
+        };
+        for (reading, facts) in arenas() {
+            if let Some(at) = facts.iter().position(named) {
+                return Some(FactRef {
+                    file,
+                    reading,
+                    fact: DeclFactId::from_index(at),
+                });
+            }
+        }
+        let at_the_site = |candidate: &DeclFact| {
+            candidate.name == fact.name && candidate.name_range == fact.name_range
+        };
+        for (reading, facts) in arenas() {
+            if let Some(at) = facts.iter().position(at_the_site) {
+                return Some(FactRef {
+                    file,
+                    reading,
+                    fact: DeclFactId::from_index(at),
+                });
+            }
+        }
+        // **A shape whose ranges are in a rendering's coordinates, not the file's.** A binding-derived fact comes
+        // from the tree the cursor is in, and a rendering's whitespace is not the file's — the cook collapses it, so
+        // an offset from that tree can name a different place in the file. The declaration's own identity is still
+        // exact, so the arena entry is found by comparing the fields that make it the declaration it is. Only a
+        // **unique** match counts: two candidates that agree in every one of these fields are two declarations this
+        // cannot tell apart, and answering either would be a guess.
+        let by_identity = |candidate: &DeclFact| {
+            candidate.name == fact.name
+                && candidate.kind == fact.kind
+                && candidate.scope == fact.scope
+                && candidate.parameter_list() == fact.parameter_list()
+                && candidate.type_of == fact.type_of
+                && candidate.returns == fact.returns
+                && candidate.requires_clause() == fact.requires_clause()
+                && candidate.parameters() == fact.parameters()
+                && candidate.modifiers == fact.modifiers
+        };
+        // Only a **unique** match counts: two declarations in one arena that agree in every one of these fields are
+        // two this cannot tell apart, and answering either would be a guess. The same declaration read twice — the
+        // file's summary and its cooked reading — is one declaration, so the first arena that holds it answers.
+        let mut chosen: Option<(u32, usize)> = None;
+        for (reading, facts) in arenas() {
+            let mut matching = facts
+                .iter()
+                .enumerate()
+                .filter(|(_, candidate)| by_identity(candidate))
+                .map(|(at, _)| at);
+            let Some(at) = matching.next() else {
+                continue;
+            };
+            if matching.next().is_some() {
+                return None;
+            }
+            chosen.get_or_insert((reading, at));
+        }
+        chosen.map(|(reading, at)| FactRef {
+            file,
+            reading,
+            fact: DeclFactId::from_index(at),
+        })
+    }
+
+    /// **The reference to one declaration in a file's own summary**, by the position it occupies in that summary's
+    /// declaration list — reading `0`, because a summary is its file's first fact arena.
+    ///
+    /// The caller already holds the summary (a completion's root names are read from it), so this is the precise way
+    /// to name one entry without scanning the arena for it: the index checks that the filed summary is still the
+    /// one at `path` and that the position is in range, and answers `None` for a stale summary or a position past
+    /// its end — never a guess.
+    pub fn summary_fact_ref(&self, path: &Path, at: usize) -> Option<FactRef> {
+        let file = self.file_id_of(path)?;
+        let key = normalize(path);
+        let summary = self.summaries.get(&key)?;
+        if at >= summary.declarations.len() {
+            return None;
+        }
+        Some(FactRef {
+            file,
+            reading: 0,
+            fact: DeclFactId::from_index(at),
+        })
+    }
+
+    /// **Resolve a `FactRef` to the immutable declaration.** The path is recovered through
+    /// [`ProjectIndex::path_of`], never from the fact itself — so a reference minted with a VFS id and one minted with
+    /// a fallback sequence id resolve through the same edge.
+    pub fn fact(&self, reference: FactRef) -> Option<&DeclFact> {
+        // **A synthesized fact belongs to the index, not to a file's reading** — see
+        // [`ProjectIndex::intern_synthetic_fact`]. Its arena holds leaked entries so that the borrow this method
+        // answers with stays valid for as long as the index does; the leak is bounded by the distinct generated
+        // members a project has, not by the number of queries.
+        if reference.reading == FactRef::SYNTHETIC_READING {
+            return self
+                .synthetic_facts
+                .lock()
+                .ok()?
+                .get(reference.fact.index())
+                .map(|entry| entry.fact);
+        }
+        let key = normalize(self.path_of(reference.file)?);
+        if reference.reading == 0 {
+            return self
+                .summaries
+                .get(&key)?
+                .declarations
+                .get(reference.fact.index());
+        }
+        self.cooked
+            .get(&key)?
+            .reading(reference.reading)?
+            .declarations
+            .get(reference.fact.index())
+    }
+
+    /// **Intern a fact a query synthesized**, giving it a real [`FactRef`] in the index's synthetic arena.
+    ///
+    /// The reference names `file` so that a consumer showing "where this member is declared" still names the file the
+    /// row belongs to, but the fact itself is not in that file's reading — it is a generated member, and the arena is
+    /// the only place it exists. Equal facts **for one file** share one entry, so a query that regenerates the same
+    /// member on every keystroke does not grow the arena.
+    ///
+    /// `parameters` is the declaration's parameter list: a synthesized fact has no `ParamsStore` to name, so the arena
+    /// carries the list beside the fact and [`ProjectIndex::parameter_facts_of`] resolves it from here. A caller with
+    /// no list (a macro, a generated member) passes the empty one.
+    pub fn intern_synthetic_fact(
+        &self,
+        file: FileId,
+        fact: DeclFact,
+        parameters: Box<[ParameterFact]>,
+    ) -> FactRef {
+        let mut arena = self
+            .synthetic_facts
+            .lock()
+            .expect("the synthetic fact arena is not poisoned");
+        let at = match arena.iter().position(|held| {
+            held.file == file && *held.fact == fact && held.parameters == &*parameters
+        }) {
+            Some(at) => at,
+            None => {
+                // **Leaked on purpose**, and bounded: `fact()` and `parameter_facts_of` answer with borrows, so the
+                // arena has to hand out references that outlive the lock. The alternative — an owned answer for one
+                // arena and a borrowed one for the others — would make every consumer carry a `Cow` for a case only
+                // a generated member reaches. Equal facts are deduplicated above, so this grows with the project's
+                // synthesized declarations, not with its queries.
+                let leaked_fact: &'static DeclFact = Box::leak(Box::new(fact));
+                let leaked_parameters: &'static [ParameterFact] = Box::leak(parameters);
+                arena.push(SyntheticFactEntry {
+                    file,
+                    fact: leaked_fact,
+                    parameters: leaked_parameters,
+                });
+                arena.len() - 1
+            }
+        };
+        FactRef {
+            file,
+            reading: FactRef::SYNTHETIC_READING,
+            fact: DeclFactId::from_index(at),
+        }
+    }
+
+    /// **Intern a fact a query synthesized from a view the index has not read** — the buffer between a client's edit
+    /// and the pump's read, or a view a test built without indexing.
+    ///
+    /// Such a file has no summary, so [`ProjectIndex::fact_ref_matching`] cannot mint a reference for it. A file the
+    /// session has loaded into its VFS **does** have an id, though, and this uses it — a reference minted while the
+    /// pump has not caught up must name the same file the next reading will. Only a path with no VFS registration at
+    /// all (a test fixture, a caller with no VFS) gets an id from the view table
+    /// ([`ProjectIndex::view_paths`]), which keeps the path beside it so the row still answers "which file" and
+    /// "which declaration". The fact and its parameter list are stored in the synthetic arena — a view has no
+    /// `ParamsStore` to intern the list into. A file the index *has* read goes through
+    /// [`ProjectIndex::fact_ref_matching`] instead — this is the fallback that keeps a buffer's members from
+    /// disappearing before its summary exists.
+    pub fn intern_a_view_fact(
+        &self,
+        path: &Path,
+        fact: DeclFact,
+        parameters: Box<[ParameterFact]>,
+    ) -> FactRef {
+        let file = match self.file_id_of(path) {
+            Some(file) => file,
+            None => {
+                let mut paths = self
+                    .view_paths
+                    .lock()
+                    .expect("the view fact table is not poisoned");
+                FileId::new(paths.id_of(path))
+            }
+        };
+        self.intern_synthetic_fact(file, fact, parameters)
+    }
+
+    /// **The declaration a [`ProjectDefinition`] answers with.**
+    pub fn definition_fact(&self, definition: &ProjectDefinition) -> Option<&DeclFact> {
+        self.fact(definition.fact)
+    }
+
+    /// **The file a [`ProjectDefinition`] points into.**
+    pub fn definition_path(&self, definition: &ProjectDefinition) -> Option<&Path> {
+        self.path_of(definition.file)
+    }
+
+    /// **Both halves at once** — the pair the older owned answer carried, for a consumer that needs the fact and the
+    /// path together (a fact's ranges are only meaningful in its own file's coordinates).
+    pub fn definition_parts(&self, definition: &ProjectDefinition) -> Option<(&DeclFact, &Path)> {
+        Some((
+            self.definition_fact(definition)?,
+            self.definition_path(definition)?,
+        ))
+    }
+
+    /// **The declaration a member row names.** The row stores a [`FactRef`]; this is the one resolver for it.
+    pub fn member_fact(&self, member: &ProjectMember) -> Option<&DeclFact> {
+        self.fact(member.fact)
+    }
+
+    /// **The file a member row was declared in**, as the spelling the index files it under.
+    pub fn member_path(&self, member: &ProjectMember) -> Option<&Path> {
+        self.path_of(member.fact.file)
+    }
+
+    /// **The declaration an offered name names.** The row stores a [`FactRef`]; this is its resolver.
+    pub fn offered_fact(&self, name: &OfferedName) -> Option<&DeclFact> {
+        self.fact(name.fact)
+    }
+
+    /// **The file an offered name was written in**, as the spelling the index files it under — the path half of the
+    /// `(file, offset)` identity a completion item hands back to the client.
+    pub fn offered_path(&self, name: &OfferedName) -> Option<&Path> {
+        self.path_of(name.file)
+    }
+
+    /// **An offered name's spelling**, or `""` for a row the index cannot resolve — a state a constructor that mints
+    /// through the index cannot produce. Borrowed rather than copied: ranking and hiding read it per row.
+    pub fn offered_name<'a>(&'a self, name: &OfferedName) -> &'a str {
+        self.offered_fact(name)
+            .map_or("", |fact| fact.name.as_str())
+    }
+
+    /// **An offered name's kind**, resolved through the index.
+    pub fn offered_kind(&self, name: &OfferedName) -> Option<DeclKind> {
+        Some(self.offered_fact(name)?.kind)
+    }
+
+    /// **A member's name**, or `""` for a row whose fact the index cannot resolve — which is a state a constructor
+    /// minted from the index cannot produce, so the empty answer is only ever a spelling with no name.
+    pub fn member_name<'a>(&'a self, member: &ProjectMember) -> &'a str {
+        self.member_fact(member)
+            .map_or("", |fact| fact.name.as_str())
+    }
+
+    /// **A member's kind**, resolved through the index.
+    pub fn member_kind(&self, member: &ProjectMember) -> Option<DeclKind> {
+        Some(self.member_fact(member)?.kind)
+    }
+
+    /// **A member's modifiers**, resolved through the index.
+    pub fn member_modifiers(&self, member: &ProjectMember) -> Option<DeclModifiers> {
+        Some(self.member_fact(member)?.modifiers)
+    }
+
+    /// **A member's written `type_of`, substituted with its instantiation** — the display/spelling edge.
+    ///
+    /// The stored fact is never rewritten; this applies [`MemberSubstitution`] to the spelling and answers a new
+    /// string. A consumer that needs the *unsubstituted* declaration asks [`ProjectIndex::member_fact`].
+    pub fn member_type_spelling(&self, member: &ProjectMember) -> Option<String> {
+        let fact = self.member_fact(member)?;
+        let written = self.type_spelling_of(fact)?.to_string();
+        Some(self.substituted_spelling_of(member, fact, &written))
+    }
+
+    /// **A member's written return type, substituted with its instantiation** — see
+    /// [`ProjectIndex::member_type_spelling`].
+    pub fn member_returns_spelling(&self, member: &ProjectMember) -> Option<String> {
+        let fact = self.member_fact(member)?;
+        let written = self.returns_spelling_of(fact)?.to_string();
+        Some(self.substituted_spelling_of(member, fact, &written))
+    }
+
+    /// **A member's parameter list, substituted with its instantiation** — `(int value)` for `push_back` on a
+    /// `std::vector<int>`.
+    pub fn member_parameter_list(&self, member: &ProjectMember) -> Option<String> {
+        let fact = self.member_fact(member)?;
+        let written = fact.parameter_list()?.to_string();
+        Some(self.substituted_spelling_of(member, fact, &written))
+    }
+
+    /// **[`Self::member_type_spelling`] in the computation layer**: the fact's type — a stored handle materialized,
+    /// or a synthesized fact's own computed value — then this row's instantiation applied structurally. No spelling
+    /// is parsed.
+    pub fn member_computed_type(&self, member: &ProjectMember) -> Option<ComputedType> {
+        let fact = self.member_fact(member)?;
+        let base = self.computed_type_of(fact)?;
+        Some(match &member.substitution {
+            Some(substitution) => base.substituted_by_bindings(&substitution.bindings),
+            None => base,
+        })
+    }
+
+    /// **[`Self::member_returns_spelling`] in the computation layer** — the return type, stored or synthesized, with
+    /// this row's instantiation applied structurally.
+    pub fn member_computed_returns(&self, member: &ProjectMember) -> Option<ComputedType> {
+        let fact = self.member_fact(member)?;
+        let base = self.computed_returns_of(fact)?;
+        Some(match &member.substitution {
+            Some(substitution) => base.substituted_by_bindings(&substitution.bindings),
+            None => base,
+        })
+    }
+
+    /// **A member row's declaration as a display boundary wants it** — the arena fact with this row's instantiation
+    /// applied to the three spellings a card prints.
+    ///
+    /// This is the one place a *substituted copy* is allowed to exist: it is built by a display consumer for a single
+    /// answer and never stored in a row, a list or a cache — the row keeps its [`FactRef`] and its substitution, and
+    /// the stored declaration is never rewritten. A consumer that only prints a name or a kind should use the
+    /// `member_*` accessors instead.
+    ///
+    /// **The copy carries computed types, never spellings.** The substitution is applied structurally to the fact's
+    /// `ComputedType` (stored or synthesized), and the result is attached as this copy's [`DeclaredType::Computed`],
+    /// so a consumer printing it goes through the same display edge as any other fact. No handle is minted and no
+    /// spelling is parsed.
+    pub fn member_display_fact(&self, member: &ProjectMember) -> Option<DeclFact> {
+        let fact = self.member_fact(member)?;
+        if member.substitution.is_none() {
+            return Some(fact.clone());
+        }
+        let mut shown = fact.clone();
+        shown.type_of = self
+            .member_computed_type(member)
+            .map_or(DeclaredType::None, |computed| {
+                DeclaredType::Computed(Arc::new(computed))
+            });
+        shown.returns = self
+            .member_computed_returns(member)
+            .map_or(DeclaredType::None, |computed| {
+                DeclaredType::Computed(Arc::new(computed))
+            });
+        if let Some(parameters) = self.member_parameter_list(member) {
+            shown.detail_mut().parameter_list = Some(parameters.into());
+        }
+        Some(shown)
+    }
+
+    /// One spelling with a member row's substitution applied — the shared step of the three `member_*_spelling`
+    /// accessors.
+    fn substituted_spelling_of(
+        &self,
+        member: &ProjectMember,
+        fact: &DeclFact,
+        written: &str,
+    ) -> String {
+        match &member.substitution {
+            Some(substitution) => substitution.applied_to_spelling(written, fact),
+            None => written.to_string(),
+        }
+    }
+
+    /// **The parameter facts of the declaration whose name starts at `offset`**, through whichever arena holds the
+    /// file's reading: its summary, the synthetic arena a view query interned into, or a cooked reading. This is what
+    /// a fact-only signature fallback uses when it has a file and an offset rather than a `DeclFact`.
+    ///
+    /// The summary is asked first because it is the file's own reading — a cooked declaration at the same offset is
+    /// the same declaration, and the summary's parameters are the answer either way. The synthetic arena is asked for
+    /// a file no summary covers (a buffer between an edit and the pump's read), and a cooked reading answers the
+    /// declarations only it holds (a name a macro produced, which the file's own reading never sees).
+    pub fn parameter_facts_at(&self, file: &Path, offset: usize) -> &[ParameterFact] {
+        let key = normalize(file);
+        if let Some(summary) = self.summaries.get(&key)
+            && let Some(fact) = summary
+                .declarations
+                .iter()
+                .find(|fact| fact.name_range.start_offset == offset)
+        {
+            return summary.parameter_facts(fact);
+        }
+        // **Either id the file may have been interned under** — the VFS's (or the fallback encoding of the summary
+        // sequence), and a view id a query minted before the file was registered. A buffer's chain can hold both:
+        // the completion between an edit and the pump's read interns into the view table, and the re-read registers
+        // the VFS id for the same path. Both name the same file, so both are asked.
+        let mut ids: Vec<FileId> = Vec::new();
+        if let Some(id) = self.file_id_of(file) {
+            ids.push(id);
+        }
+        if let Ok(viewed) = self.view_paths.lock()
+            && let Some(id) = viewed.get(file).map(FileId::new)
+            && !ids.contains(&id)
+        {
+            ids.push(id);
+        }
+        if !ids.is_empty()
+            && let Ok(arena) = self.synthetic_facts.lock()
+            && let Some(entry) = arena.iter().find(|entry| {
+                ids.contains(&entry.file) && entry.fact.name_range.start_offset == offset
+            })
+        {
+            return entry.parameters;
+        }
+        if let Some(readings) = self.cooked.get(&key) {
+            for (_, reading) in readings.every() {
+                if let Some(fact) = reading
+                    .declarations
+                    .iter()
+                    .find(|fact| fact.name_range.start_offset == offset)
+                    && let Some(parameters) = reading.parameters.get(fact.parameters)
+                {
+                    return parameters;
+                }
+            }
+        }
+        &[]
+    }
+
+    /// **The canonical display spelling of a fact's type**, for a display consumer — an owned string produced at
+    /// this edge.
+    ///
+    /// [`ComputedType`]'s `Display` is the canonical form: a written alias (`short int`) prints as its primary
+    /// (`short`), and a C record's tag prints on the type that carries it. **Nothing is parsed here**, and no
+    /// spelling is stored on the fact; a computation consumer that needs the type itself asks
+    /// [`ProjectIndex::computed_type_of`] and gets the value.
+    pub fn type_spelling_of(&self, fact: &DeclFact) -> Option<smol_str::SmolStr> {
+        fact.type_of
+            .computed()
+            .map(|computed| smol_str::SmolStr::new(computed.to_string()))
+    }
+
+    /// The canonical return spelling of a fact, by the same rule as [`ProjectIndex::type_spelling_of`].
+    pub fn returns_spelling_of(&self, fact: &DeclFact) -> Option<smol_str::SmolStr> {
+        fact.returns
+            .computed()
+            .map(|computed| smol_str::SmolStr::new(computed.to_string()))
+    }
+
+    /// **The computation-side type of a declaration's `type_of`.** The value is already on the fact: it is cloned,
+    /// never materialized from a table.
+    pub fn computed_type_of(&self, fact: &DeclFact) -> Option<ComputedType> {
+        fact.type_of.as_computed()
+    }
+
+    /// **The computation-side return type of a declaration**, by the same rule as
+    /// [`ProjectIndex::computed_type_of`].
+    pub fn computed_returns_of(&self, fact: &DeclFact) -> Option<ComputedType> {
+        fact.returns.as_computed()
+    }
+
+    /// **One parameter's type as computation sees it.** The value is already on the parameter fact: it is cloned,
+    /// never materialized from a table, and **no spelling is parsed** — this is the resolver every consumer of a
+    /// [`ParameterFact`] asks instead of reading [`DeclFact::parameter_list`](crate::DeclFact::parameter_list).
+    pub fn parameter_type(&self, parameter: &ParameterFact) -> Option<ComputedType> {
+        parameter.type_of.as_computed()
+    }
+
+    /// **Every parameter of a fact's list, as computation sees it** — [`ProjectIndex::parameter_type`] for each. A
+    /// parameter whose type this reading could not lower (an unreadable one) is left out, which is the same answer the
+    /// spelling-level reader gave for a parameter whose type had no name.
+    pub fn parameter_types_of(&self, file: &Path, fact: &DeclFact) -> Vec<ComputedType> {
+        self.parameter_facts_of(file, fact)
+            .iter()
+            .filter_map(|parameter| self.parameter_type(parameter))
+            .collect()
+    }
+
+    /// **The canonical spelling of one parameter's type**, for the display edge — a message quotes it, and
+    /// **nothing parses it**. Every computation consumer asks [`ProjectIndex::parameter_type`], whose
+    /// `ComputedType` carries the tag structurally.
+    pub fn parameter_spelling(&self, parameter: &ParameterFact) -> Option<smol_str::SmolStr> {
+        parameter
+            .type_of
+            .computed()
+            .map(|computed| smol_str::SmolStr::new(computed.to_string()))
     }
 
     /// Add or replace one file's summary.
@@ -639,7 +1389,7 @@ impl ProjectIndex {
         &self,
         path: &Path,
         expression: &CppSyntaxNode,
-    ) -> Option<Known<(Type, PathBuf)>> {
+    ) -> Option<Known<(ComputedType, PathBuf)>> {
         let key = the_type_key(path, expression);
         let remembered = self
             .type_answers
@@ -670,7 +1420,7 @@ impl ProjectIndex {
         &self,
         path: &Path,
         expression: &CppSyntaxNode,
-        answer: &Known<(Type, PathBuf)>,
+        answer: &Known<(ComputedType, PathBuf)>,
     ) {
         let key = the_type_key(path, expression);
         if let Ok(mut answers) = self.type_answers.lock() {
@@ -822,6 +1572,8 @@ impl ProjectIndex {
         reading: CookedFile,
     ) {
         let path = normalize(path);
+        // **Its type handles are local to the reading until here.** Import the table into the index's one store and
+        // rewrite the facts' IDs, exactly as a summary's handles are bound on insertion.
 
         // **An empty reading never displaces one with declarations.** A render that declines — a provisional unit, a
         // program whose closure is not in hand — produces a `CookedFile` with nothing in it, and filing it under the
@@ -1131,8 +1883,8 @@ impl ProjectIndex {
             .iter()
             .map(|(name, path)| name.len() + path.len() + 2 * size_of::<String>())
             .sum();
-        // **The three memos that outlive a request.** `member_lists` is the big one — a list is hundreds of
-        // `ProjectMember`s, each carrying a `DeclFact` — and it is bounded at `MAX_CACHED_MEMBER_LISTS`.
+        // **The memos that outlive a request.** `member_lists` is the one worth counting: a list is hundreds of
+        // rows, and a row is a `FactRef` plus its substitution — the declarations themselves belong to the summaries.
         let (member_list_entries, member_lists, member_list_bytes) = self
             .member_lists
             .lock()
@@ -1146,7 +1898,12 @@ impl ProjectIndex {
                             .members
                             .iter()
                             .map(|member| {
-                                size_of::<ProjectMember>() + DeclFact::heap_bytes(&member.fact)
+                                size_of::<ProjectMember>()
+                                    + member.declared_in.len()
+                                    + member
+                                        .substitution
+                                        .as_ref()
+                                        .map_or(0, |held| held.heap_bytes())
                             })
                             .sum();
                         let unlisted = held.list.unlisted.len() * size_of::<UnlistedBase>();
@@ -1207,6 +1964,8 @@ impl ProjectIndex {
             })
             .unwrap_or_default();
         // **The paths, twice**: `order` for iteration, `sequence` for identity. Both hold the file's own spelling.
+        // And the session's path↔id table, which holds one normalized key on each side of the pair — see
+        // [`ProjectIndex::register_file_id`].
         let path_bytes: usize = self
             .order
             .values()
@@ -1216,6 +1975,18 @@ impl ProjectIndex {
                 .sequence
                 .keys()
                 .map(|path| path.len() + size_of::<String>())
+                .sum::<usize>()
+            + self
+                .file_ids
+                .by_path
+                .keys()
+                .map(|path| path.len() + size_of::<String>() + size_of::<FileId>())
+                .sum::<usize>()
+            + self
+                .file_ids
+                .by_id
+                .values()
+                .map(|path| path.len() + size_of::<String>() + size_of::<FileId>())
                 .sum::<usize>();
 
         TableCost {
@@ -1615,8 +2386,8 @@ impl ProjectIndex {
     /// with — `["_Ty", "_Alloc"]` for `std::vector`.
     ///
     /// The half of substitution that is a *lookup*: the arguments are written at the use (`std::vector<int>`, which
-    /// is the `Type` a caller has), and the names are written at the declaration, once. Pairing them is
-    /// [`crate::Type::substituted`], and this is where the names come from.
+    /// is the `ComputedType` a caller has), and the names are written at the declaration, once. Pairing them is
+    /// [`crate::ComputedType::substituted`], and this is where the names come from.
     ///
     /// # Why this reads a fact rather than a tree
     ///
@@ -1722,8 +2493,18 @@ impl ProjectIndex {
             })
             .map(|found| {
                 (
-                    found.fact.parameters().to_vec(),
-                    found.fact.parameter_defaults().to_vec(),
+                    found
+                        .fact
+                        .parameters()
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect(),
+                    found
+                        .fact
+                        .parameter_defaults()
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect(),
                 )
             })
     }
@@ -1741,7 +2522,12 @@ impl ProjectIndex {
             .iter()
             .map(|found| found.fact.parameters())
             .find(|parameters| !parameters.is_empty())
-            .map(<[String]>::to_vec)
+            .map(|parameters| {
+                parameters
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+            })
             .unwrap_or_default()
     }
     /// The files in which `name` is visible, in insertion order.
@@ -2149,20 +2935,35 @@ impl ProjectIndex {
                 None => (summary.declarations.as_slice(), 0),
             };
 
-            let candidates: Box<dyn Iterator<Item = &DeclFact> + '_> = match group {
-                None => Box::new(facts.iter()),
+            let candidates: Box<dyn Iterator<Item = (usize, &DeclFact)> + '_> = match group {
+                None => Box::new(facts.iter().enumerate()),
                 Some(group) => Box::new(
                     group
                         .iter()
                         .filter(|posting| posting.reading == reading)
-                        .filter_map(|posting| facts.get(posting.index())),
+                        .filter_map(|posting| {
+                            facts
+                                .get(posting.index())
+                                .map(|fact| (posting.index(), fact))
+                        }),
                 ),
             };
 
-            for fact in candidates.filter(|fact| contributes(fact)) {
+            // **The file's runtime id, from the one table that issues them** — the VFS id when the session has one,
+            // the fallback sequence encoding otherwise. Never the raw sequence number: a `FactRef` is resolved by
+            // [`ProjectIndex::path_of`], which expects the namespace this mints.
+            let Some(visible_file) = self.file_id_of(&summary.path) else {
+                continue;
+            };
+            for (at, fact) in candidates.filter(|(_, fact)| contributes(fact)) {
                 found.push(VisibleDeclaration {
                     file: summary.path.clone(),
                     fact,
+                    reference: FactRef {
+                        file: visible_file,
+                        reading,
+                        fact: DeclFactId::from_index(at),
+                    },
                     visibility,
                 });
             }
@@ -2970,9 +3771,11 @@ impl ProjectIndex {
             // Dropping the synonyms is not a guess about which declaration is meant: after the drop either exactly
             // one entity remains (the answer) or the name really does have several, and `Ambiguous` stays honest.
             Known::Yes(mut found) => {
-                found
-                    .found
-                    .retain(|declaration| declaration.fact.kind != DeclKind::Other);
+                found.found.retain(|declaration| {
+                    !self
+                        .definition_fact(declaration)
+                        .is_some_and(|fact| fact.kind == DeclKind::Other)
+                });
                 // **Which *entity* the spelling names.** A class template asked without arguments is the fact with no
                 // pattern; `vector<bool>` is a partial specialization with one. Mixing the two is what made a hover on
                 // `std::vector` answer `Ambiguous` with four candidates listed: two forward declarations, the primary
@@ -2982,7 +3785,10 @@ impl ProjectIndex {
                         .found
                         .iter()
                         .enumerate()
-                        .filter(|(_, declaration)| declaration.fact.pattern().is_none())
+                        .filter(|(_, declaration)| {
+                            self.definition_fact(declaration)
+                                .is_some_and(|fact| fact.pattern().is_none())
+                        })
                         .map(|(at, _)| at)
                         .collect();
                     if plain.is_empty() {
@@ -3000,7 +3806,10 @@ impl ProjectIndex {
                 let definitions: Vec<usize> = group
                     .iter()
                     .copied()
-                    .filter(|at| found.found[*at].fact.definition)
+                    .filter(|at| {
+                        self.definition_fact(&found.found[*at])
+                            .is_some_and(|fact| fact.definition)
+                    })
                     .collect();
                 if definitions.len() == 1 {
                     return Known::Yes(found.found.remove(definitions[0]));
@@ -3051,7 +3860,7 @@ impl ProjectIndex {
     /// It does not substitute template arguments and it does not instantiate: `_Alloc_ptr_t` is
     /// `typename allocator_traits<_Alloc>::pointer`, and **finding the alias is not the same as finishing its
     /// type** — the answer here is the alias's own declaration, which is what a caller needs to say where the
-    /// name comes from. Substitution is [`crate::Type::substituted`], driven by a caller that has the arguments,
+    /// name comes from. Substitution is [`crate::ComputedType::substituted`], driven by a caller that has the arguments,
     /// and nothing drives it yet. Nor does it follow a **base class**: a name inherited from a base is written
     /// unqualified too, and finding it means walking the bases of every class on the chain.
     pub fn definition_where_written(
@@ -3214,8 +4023,8 @@ impl ProjectIndex {
             found: certain
                 .into_iter()
                 .map(|found| ProjectDefinition {
-                    file: found.file,
-                    fact: found.fact,
+                    file: found.reference.file,
+                    fact: found.reference,
                 })
                 .collect(),
             conditional,
@@ -3277,7 +4086,10 @@ impl ProjectIndex {
             .is_some_and(|extension| extension == "c");
 
         for declaration in found.found {
-            let Some(scope) = declaration.fact.scope.clone() else {
+            let Some(fact) = self.definition_fact(&declaration) else {
+                continue;
+            };
+            let Some(scope) = fact.scope.clone() else {
                 // File scope: exactly where a bare name looks.
                 kept.push(declaration);
                 continue;
@@ -3292,7 +4104,7 @@ impl ProjectIndex {
                 }
             };
 
-            if !a_class || (c_file && declaration.fact.enumerator) {
+            if !a_class || (c_file && fact.enumerator) {
                 kept.push(declaration);
             }
         }
@@ -3650,7 +4462,7 @@ impl ProjectIndex {
                 // rewrite. Measured: `std::views::filter` answered `NotDeclaredHere` while `std::ranges::views::filter`
                 // was declared in `<ranges>` all along.
                 if alias.fact.kind == DeclKind::Namespace
-                    && let Some(written_target) = alias.fact.type_of.as_deref()
+                    && let Some(written_target) = self.type_spelling_of(alias.fact)
                 {
                     let qualified = if written_target.contains("::") {
                         written_target.to_string()
@@ -3668,7 +4480,7 @@ impl ProjectIndex {
                 if alias.fact.kind != DeclKind::Type {
                     return None;
                 }
-                let target = parse_type_spelling(alias.fact.type_of.as_deref()?);
+                let target = self.computed_type_of(alias.fact)?;
                 let class = target.class_name()?;
 
                 let qualified = if class.contains("::") {

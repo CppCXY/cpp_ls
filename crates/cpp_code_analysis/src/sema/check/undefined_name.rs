@@ -59,7 +59,7 @@ use crate::ScopeKind;
 use crate::UnknownReason;
 use crate::file::coordinates::ReadingOffset;
 use crate::index;
-use crate::sema;
+use crate::index::types::ComputedType;
 use cpp_parser::CppCallExpr;
 use cpp_parser::CppDeclSpecifierSeq;
 use cpp_parser::CppDeclaration;
@@ -352,13 +352,17 @@ fn the_declaration_is_a_value(context: &CheckContext<'_>, name: &str, at: usize)
     // declaration in a header. Only a definite answer is used: an unread header may declare the function this calls.
     match context.model.index().definitions(name, context.path) {
         Known::Yes(found) => {
+            let index = context.model.index();
             let mut is_a_value = false;
             for declaration in found
                 .found
                 .iter()
-                .filter(|entry| entry.file != context.path)
+                .filter(|entry| index.path_of(entry.file) != Some(context.path))
             {
-                if declaration.fact.kind == DeclKind::Function {
+                if index
+                    .definition_fact(declaration)
+                    .is_some_and(|fact| fact.kind == DeclKind::Function)
+                {
                     return false;
                 }
                 is_a_value = true;
@@ -378,19 +382,15 @@ fn the_declaration_is_a_value(context: &CheckContext<'_>, name: &str, at: usize)
 /// project writes (measured: two findings in this very corpus). Only a `Builtin` — a number — and a pointer to one are
 /// certainly not callable. Both shapes of a callable are real: the model answers `Pointer { to: Function }` for
 /// `int (*p)(int)` in some places and a bare `Function` in others (see `param_type_check`'s note on it).
-fn whether_it_can_be_called(type_of: &sema::types::Type) -> Option<bool> {
+fn whether_it_can_be_called(type_of: &ComputedType) -> Option<bool> {
     match type_of {
-        sema::types::Type::Qualified { of, .. } => whether_it_can_be_called(of),
-        sema::types::Type::Reference { to, .. } => whether_it_can_be_called(to),
-        sema::types::Type::Function { .. } => Some(true),
+        ComputedType::Qualified(qualified) => whether_it_can_be_called(&qualified.of),
+        ComputedType::Reference { to, .. } => whether_it_can_be_called(to),
+        ComputedType::Function(_) => Some(true),
         // A pointer to a function is the one callable pointer; a pointer to a *name* may be one through a typedef, and
         // this layer cannot see through it.
-        sema::types::Type::Pointer { to } => whether_it_can_be_called(to),
-        sema::types::Type::Builtin { spelling }
-            if !matches!(spelling.as_str(), "void" | "auto" | "decltype(auto)") =>
-        {
-            Some(false)
-        }
+        ComputedType::Pointer(to) => whether_it_can_be_called(to),
+        ComputedType::Primary(primary) if primary.is_arithmetic() => Some(false),
         _ => None,
     }
 }
@@ -648,7 +648,7 @@ fn a_declaration_is_visible(context: &CheckContext<'_>, name: &str, at: usize) -
         && members
             .members
             .iter()
-            .any(|member| member.fact.name.as_str() == name)
+            .any(|member| context.index().member_name(member) == name)
     {
         return true;
     }
@@ -657,10 +657,9 @@ fn a_declaration_is_visible(context: &CheckContext<'_>, name: &str, at: usize) -
     // is the scope tree's answer above, in the rendering's coordinates — the index records the file's own offsets,
     // and the two are not comparable one by one once a directive has been expanded.
     match context.model.index().definitions(name, context.path) {
-        Known::Yes(found) => found
-            .found
-            .iter()
-            .any(|declaration| declaration.file != context.path),
+        Known::Yes(found) => found.found.iter().any(|declaration| {
+            context.model.index().path_of(declaration.file) != Some(context.path)
+        }),
         // **"Not declared here" is the answer this rule exists for**, and it is an `Unknown` — the index does not
         // claim absence unless it was asked and found nothing. Every other reason is a name this layer cannot speak
         // about: ambiguous (declared twice), behind an unread include, in a module the project does not contain —

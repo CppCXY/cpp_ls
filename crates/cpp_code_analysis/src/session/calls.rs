@@ -6,9 +6,11 @@ use super::*;
 use crate::DeclFact;
 use crate::DeclKind;
 use crate::DeclModifiers;
+use crate::DeclaredType;
 use crate::Known;
 use crate::ProjectIndex;
 use crate::build_facts;
+use crate::facts_with_their_types;
 use crate::index;
 use crate::outline_of;
 use crate::preprocess;
@@ -405,9 +407,13 @@ fn the_nearest_class_keyword(before: &str) -> Option<&str> {
 }
 
 impl<F: FileProvider + Clone> Session<F> {
-    /// **The declarations a call at this offset can reach** — indices into `parameter_lists`.
+    /// **The declarations a call at this offset can reach** — indices into `parameters`.
     /// The same resolution the argument checks and the signature popup use, asked over the declarations a caller already
     /// holds: a hover has the facts of the name under the cursor and needs to know which of them the call can mean.
+    ///
+    /// `parameters` are each declaration's **resolved** parameter types
+    /// ([`sema::overload::DeclaredParameters`], from [`Session::declared_parameters_of`]) — the resolver never sees a
+    /// parameter list's text.
     ///
     /// ```text
     ///   one index     the resolution decided (`Choice::One`)
@@ -421,11 +427,11 @@ impl<F: FileProvider + Clone> Session<F> {
         &self,
         view: &FileView,
         offset: ReadingOffset,
-        parameter_lists: &[Option<String>],
+        parameters: &[sema::overload::DeclaredParameters],
         template_parameters: &[Vec<String>],
     ) -> Option<Vec<usize>> {
         let (types, candidates) =
-            self.the_candidates_of_a_call(view, offset, parameter_lists, template_parameters)?;
+            self.the_candidates_of_a_call(view, offset, parameters, template_parameters)?;
         match sema::overload::choose(&types, &candidates) {
             sema::overload::Choice::One(chosen) => Some(vec![chosen]),
             // **Nothing decides between them**, so the viable set is the answer: every one of them can accept this call,
@@ -443,15 +449,39 @@ impl<F: FileProvider + Clone> Session<F> {
         &self,
         view: &FileView,
         offset: ReadingOffset,
-        parameter_lists: &[Option<String>],
+        parameters: &[sema::overload::DeclaredParameters],
         template_parameters: &[Vec<String>],
     ) -> Option<usize> {
         let (types, candidates) =
-            self.the_candidates_of_a_call(view, offset, parameter_lists, template_parameters)?;
+            self.the_candidates_of_a_call(view, offset, parameters, template_parameters)?;
         match sema::overload::choose(&types, &candidates) {
             sema::overload::Choice::One(chosen) => Some(chosen),
             _ => None,
         }
+    }
+
+    /// **A declaration's parameters as the resolver takes them** — the structured types materialized from its facts,
+    /// and the two syntaxes that make the list accept a variable number of arguments: the fact's
+    /// [`DeclFact::variadic_parameters`] (a C-style `...`, a token of the list) and a parameter's
+    /// [`crate::index::params::ParameterFact::pack`] (a pack's marker, written inside the parameter). The one step
+    /// every caller of the two methods above needs, in one place.
+    ///
+    /// The types themselves never pass through text: they are resolved from each parameter's `DeclaredType`.
+    pub fn declared_parameters_of(
+        &self,
+        file: &Path,
+        fact: &DeclFact,
+    ) -> sema::overload::DeclaredParameters {
+        let index = self.store.index();
+        let parameters = index.parameter_facts_of(file, fact);
+        let types = parameters
+            .iter()
+            .filter_map(|parameter| index.parameter_type(parameter))
+            .collect();
+        sema::overload::DeclaredParameters::new(
+            types,
+            fact.variadic_parameters || parameters.iter().any(|parameter| parameter.pack),
+        )
     }
 
     /// **The declarations and the argument types of the call at `offset`** — the one walk the two questions above share.
@@ -459,17 +489,17 @@ impl<F: FileProvider + Clone> Session<F> {
         &self,
         view: &FileView,
         offset: ReadingOffset,
-        parameter_lists: &[Option<String>],
+        parameters: &[sema::overload::DeclaredParameters],
         template_parameters: &[Vec<String>],
-    ) -> Option<(Vec<Known<String>>, Vec<sema::overload::Candidate>)> {
+    ) -> Option<(Vec<Known<ComputedType>>, Vec<sema::overload::Candidate>)> {
         let token = token_at(&view.root, offset.get())?;
         let call = token
             .parent_ancestors()
             .find(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::CallExpr)?;
         let arguments = sema::call_syntax::arguments_of(&call)?;
 
-        // The engine answers with a parsed `Type` and the file it came from; the resolver ranks spellings, which is the
-        // same information the facts carry.
+        // The engine answers with a parsed `ComputedType` and the file it came from; the resolver ranks structures, which is
+        // the same information the facts carry, so the conversion here is representation rather than a parse.
         let session: &Session<F> = self;
         let index: &ProjectIndex = session.store.index();
         let resolver =
@@ -482,23 +512,20 @@ impl<F: FileProvider + Clone> Session<F> {
             &view.path,
             resolver,
         );
-        let types: Vec<Known<String>> = arguments
+        let types: Vec<Known<ComputedType>> = arguments
             .iter()
             .map(|argument| match model.type_of(argument) {
-                Known::Yes((a_type, _)) => Known::Yes(a_type.to_string()),
+                Known::Yes((a_type, _)) => Known::Yes(a_type),
                 Known::No => Known::No,
                 Known::Unknown(reason) => Known::Unknown(reason),
             })
             .collect();
 
-        let candidates: Vec<sema::overload::Candidate> = parameter_lists
+        let candidates: Vec<sema::overload::Candidate> = parameters
             .iter()
             .enumerate()
-            .map(|(at, parameters)| {
-                let (declared, variadic) = parameters
-                    .as_deref()
-                    .map(sema::overload::parameters_in)
-                    .unwrap_or_default();
+            .map(|(at, declared)| {
+                let declared = declared.types.clone();
                 // **A template candidate is ranked as what the call instantiates**, when the caller
                 // could read its header: `take(T*)` and `take(T)` say nothing about an `int*`, and
                 // deduced they say `int*` and `int`.
@@ -508,19 +535,22 @@ impl<F: FileProvider + Clone> Session<F> {
                 let declared_for_ordering = declared.clone();
                 let (types, is_a_template) =
                     match sema::deduction::deduce(&names, &declared, &types) {
-                        Some(arguments) => (
+                        Some(deduced) => (
                             declared
                                 .iter()
-                                .map(|spelling| {
-                                    sema::types::substituted_spelling(spelling, &names, &arguments)
+                                .map(|type_of| {
+                                    sema::deduction::substituted(type_of, &names, &deduced)
                                 })
                                 .collect(),
                             true,
                         ),
                         None => (declared, !names.is_empty()),
                     };
-                let candidate =
-                    sema::overload::Candidate::new(types, variadic, format!("declaration {at}"));
+                let candidate = sema::overload::Candidate::new(
+                    types,
+                    parameters[at].variadic,
+                    format!("declaration {at}"),
+                );
                 if is_a_template {
                     candidate.with_declaration(declared_for_ordering, names.clone())
                 } else {
@@ -548,7 +578,13 @@ impl<F: FileProvider + Clone> Session<F> {
             .iter()
             .map(|error| source_range(error.range))
             .collect();
-        build_facts(&view.scopes, &preprocessing, &view.root, &errors, true).0
+        facts_with_their_types(build_facts(
+            &view.scopes,
+            &preprocessing,
+            &view.root,
+            &errors,
+            true,
+        ))
     }
 
     /// **The declaration's own node**, for a fact that names one — the syntax a rendering needs.
@@ -587,7 +623,9 @@ impl<F: FileProvider + Clone> Session<F> {
     /// **The template arguments a call fixes**, for a declaration the caller already holds.
     ///
     /// Deduction needs the call's argument types, which is what a `SemanticModel` is for; the names come from the
-    /// declaration's own text ([`crate::sema::deduction::template_parameters_before`]) and the parameters from its fact.
+    /// declaration's own text ([`crate::sema::deduction::template_parameters_before`]) and the parameters are the
+    /// **types** the declaration's facts resolved (`ProjectIndex::parameter_types_of`), because the deduction compares
+    /// structures.
     /// `None` when the declaration is not a template, when the offset is not on a call, or when the call does not fix
     /// every parameter — the three answers for which nothing should be shown as an instantiation.
     pub fn the_deduced_arguments(
@@ -595,8 +633,8 @@ impl<F: FileProvider + Clone> Session<F> {
         view: &FileView,
         offset: ReadingOffset,
         template_parameters: &[String],
-        parameters: &[String],
-    ) -> Option<Vec<String>> {
+        parameters: &[ComputedType],
+    ) -> Option<Vec<ComputedType>> {
         if template_parameters.is_empty() {
             return None;
         }
@@ -618,10 +656,10 @@ impl<F: FileProvider + Clone> Session<F> {
             &view.path,
             resolver,
         );
-        let types: Vec<Known<String>> = arguments
+        let types: Vec<Known<ComputedType>> = arguments
             .iter()
             .map(|argument| match model.type_of(argument) {
-                Known::Yes((a_type, _)) => Known::Yes(a_type.to_string()),
+                Known::Yes((a_type, _)) => Known::Yes(a_type),
                 Known::No => Known::No,
                 Known::Unknown(reason) => Known::Unknown(reason),
             })
@@ -644,6 +682,19 @@ impl<F: FileProvider + Clone> Session<F> {
         // **The class's arguments, written through its members** — see [`substituted_members`].
         let listed = substituted_members(self.store.index(), &view.path, written_type, listed);
         self.the_generated_members(written_type, &view.path, listed)
+    }
+
+    /// [`Session::members_of`] for a type this layer already holds structurally. The written-spelling entry
+    /// remains for API callers that only have text; this one never splits or parses it.
+    pub fn members_of_type(&self, view: &FileView, class: &ComputedType) -> Known<MemberList> {
+        let listed = crate::index::project::members_of_computed(
+            self.store.index(),
+            &view.scopes,
+            &view.root,
+            &view.path,
+            class,
+        );
+        self.the_generated_members(&class.to_string(), &view.path, listed)
     }
 
     /// **What a class costs in memory**: its size, its alignment, and where each data member sits — see
@@ -715,6 +766,22 @@ impl<F: FileProvider + Clone> Session<F> {
                 _ => Known::No,
             };
         };
+        // **An enumeration is not a class layout.** Its enumerators are facts of kind `Variable`, but they occupy
+        // no storage in the enum value; the type is its underlying integer. Without this arm the member walk tried
+        // to size every enumerator, so `std::errc`'s card listed all 78 names as "cannot be sized here" instead of
+        // answering the four bytes the enumeration actually is. Every own member being an enumerator is the shape
+        // only an enum has; a class cannot contain an enumerator as a data member.
+        let own: Vec<_> = list.own().collect();
+        if !own.is_empty()
+            && own.iter().all(|member| {
+                self.store
+                    .index()
+                    .member_fact(member)
+                    .is_some_and(|fact| fact.enumerator)
+            })
+        {
+            return Known::Yes(a_scalar_layout(4, 4));
+        }
         if list.members.is_empty() {
             match self.the_size_of_an_alias(view, &head) {
                 Some(Some((size, alignment))) => {
@@ -753,8 +820,12 @@ impl<F: FileProvider + Clone> Session<F> {
         let data_members = list
             .own()
             .filter(|member| {
-                member.fact.kind == DeclKind::Variable
-                    && !member.fact.modifiers.contains(DeclModifiers::STATIC)
+                self.store.index().member_kind(member) == Some(DeclKind::Variable)
+                    && self
+                        .store
+                        .index()
+                        .member_modifiers(member)
+                        .is_some_and(|modifiers| !modifiers.contains(DeclModifiers::STATIC))
             })
             .count();
 
@@ -789,23 +860,36 @@ impl<F: FileProvider + Clone> Session<F> {
         // **Declaration order**, which is what decides the offsets: `members_of` answers in the index's own order
         // (names sorted, because a lookup by name is what it is for), and a layout computed in that order is a
         // different class. A member's own declaration offset is the only thing that says where it was written.
+        let index = self.store.index();
         let mut own: Vec<&index::ProjectMember> = list.own().collect();
         own.sort_by(|left, right| {
-            left.file.cmp(&right.file).then(
-                left.fact
-                    .range
-                    .start_offset
-                    .cmp(&right.fact.range.start_offset),
-            )
+            let at = |member: &index::ProjectMember| {
+                index
+                    .member_fact(member)
+                    .map_or(0, |fact| fact.range.start_offset)
+            };
+            left.fact
+                .file
+                .cmp(&right.fact.file)
+                .then(at(left).cmp(&at(right)))
         });
         for member in own {
-            let fact = &member.fact;
+            let Some(fact) = index.member_fact(member) else {
+                continue;
+            };
             // **Data members only**: a member function, a nested type, a `static` — none of them take a byte in the
             // object, and `sizeof` does not count them.
-            if fact.kind != DeclKind::Variable || fact.modifiers.contains(DeclModifiers::STATIC) {
+            if fact.kind != DeclKind::Variable
+                || fact.enumerator
+                || fact.modifiers.contains(DeclModifiers::STATIC)
+            {
                 continue;
             }
-            let Some(type_of) = fact.type_of.as_deref() else {
+            // **The member's type as its fact carries it, structurally.** An array dimension that is a macro or an
+            // enumerator is part of the type now (`ArrayExtent::Written`), so layout evaluates it where it stands;
+            // the declaration's own spelling is not reassembled from the tree, and the walk over the view that used
+            // to build it is gone.
+            let Some(type_of) = index.member_computed_type(member) else {
                 unknown.push(fact.name.to_string());
                 continue;
             };
@@ -833,21 +917,26 @@ impl<F: FileProvider + Clone> Session<F> {
                 unknown.push(fact.name.to_string());
                 continue;
             }
-            // **A type spelled through a macro.** `volatile l_signalT trap;` with `#define l_signalT sig_atomic_t`:
+            // **A type named through a macro.** `volatile l_signalT trap;` with `#define l_signalT sig_atomic_t`:
             // the fact records what was *written*, and only expanding it reaches a name the index can size. The
             // expansion is asked at the member's own offset in its own file, which is where the `#define` in force
             // is the one a compiler had. Measured on Lua 5.5.0's `lstate.h`: `trap` and `hookmask` are both spelled
             // `const l_signalT`, and with them unsized `CallInfo`, `lua_State::transferinfo`'s parents and finally
             // `lua_State` itself all withheld their layout.
+            //
+            // This is the **only string fallback left in the member sizing**: the structural type is asked first,
+            // and only a name that is itself a macro reaches the expansion. An array's dimension is no longer part
+            // of that spelling — it is in the type — so the fallback is never invited to reassemble the declaration.
             let measured = self
-                .the_size_of_a_type_in(view, type_of, depth, Some(&instantiation))
+                .the_size_of_a_computed_type_in(view, &type_of, depth, Some(&instantiation))
                 .or_else(|| {
+                    let spelled = index.member_type_spelling(member)?;
                     let expanded = self.the_type_with_its_macros_expanded(
-                        &member.file,
+                        index.member_path(member)?,
                         fact.range.start_offset,
-                        type_of,
+                        &spelled,
                     )?;
-                    if expanded == type_of {
+                    if expanded == spelled {
                         return None;
                     }
                     self.the_size_of_a_type_in(view, &expanded, depth, Some(&instantiation))
@@ -923,8 +1012,9 @@ impl<F: FileProvider + Clone> Session<F> {
             if let Some(value) = self.the_constant_a_declaration_writes(&found) {
                 return Some(value);
             }
-            if let Some(value) =
-                self.constant_value_of_a_declaration(&found.file, found.fact.name_range, &view.path)
+            if let Some((file, fact)) = self.definition_parts(&found)
+                && let Some(value) =
+                    self.constant_value_of_a_declaration(&file, fact.name_range, &view.path)
                 && value >= 0
             {
                 return Some(value as usize);
@@ -942,8 +1032,9 @@ impl<F: FileProvider + Clone> Session<F> {
     /// is the declaration's own; no `=` there means an enumerator that inherits its value, which this leaves to the
     /// folder rather than counting by hand.
     fn the_constant_a_declaration_writes(&self, found: &ProjectDefinition) -> Option<usize> {
-        let text = self.text(&found.file)?;
-        let after = text.get(found.fact.name_range.end_offset()..)?;
+        let (file, fact) = self.definition_parts(found)?;
+        let text = self.text(file)?;
+        let after = text.get(fact.name_range.end_offset()..)?;
         let boundary = after.find([',', ';', '}', '{'])?;
         let declaration = &after[..boundary];
         let equals = declaration.find('=')?;
@@ -982,10 +1073,12 @@ impl<F: FileProvider + Clone> Session<F> {
         let Known::Yes(alias) = self.store.index().definition(head, &view.path) else {
             return None;
         };
-        if alias.fact.kind != DeclKind::Type {
+        let alias_fact = self.store.index().definition_fact(&alias)?;
+        if alias_fact.kind != DeclKind::Type {
             return None;
         }
-        let target = alias.fact.type_of.as_deref()?.trim();
+        let target = self.store.index().type_spelling_of(alias_fact)?;
+        let target = target.trim();
         if target.is_empty() || target == head.trim() {
             return None;
         }
@@ -1031,8 +1124,9 @@ impl<F: FileProvider + Clone> Session<F> {
             .index()
             .definition(written_type, asked_from)
             .value()?;
-        let text = self.files.read(&found.file)?;
-        let summary = self.store.index().summary(&found.file)?;
+        let path = self.definition_path(&found)?;
+        let text = self.text(&path)?;
+        let summary = self.store.index().summary(&path)?;
         let simple = written_type.rsplit("::").next().unwrap_or(written_type);
         let class = summary.declarations.iter().find(|fact| {
             fact.name == simple && fact.kind == DeclKind::Type && fact.parameter_list().is_none()
@@ -1055,9 +1149,13 @@ impl<F: FileProvider + Clone> Session<F> {
             text: text.to_string(),
             class_at: class.name_range.start_offset,
             members,
-            parameters: class.parameters().to_vec(),
-            parameter_defaults: class.parameter_defaults().to_vec(),
-            bases: class.bases().to_vec(),
+            parameters: class.parameters().iter().map(ToString::to_string).collect(),
+            parameter_defaults: class
+                .parameter_defaults()
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+            bases: class.bases().iter().map(ToString::to_string).collect(),
         })
     }
 
@@ -1099,6 +1197,98 @@ impl<F: FileProvider + Clone> Session<F> {
             return None;
         }
         digits.parse().ok()
+    }
+
+    /// **The size and alignment of a member's structured type**, in the instantiation the member is written in —
+    /// the computation-layer twin of [`Session::the_size_of_a_type_in`], and the entry layout now uses.
+    ///
+    /// The shape that made the string path necessary is the **array dimension**: a fact carries it as
+    /// [`ArrayExtent`], so `Point points[COUNT]` is sized by evaluating `COUNT` where the declaration stands — a
+    /// literal, a macro, an enumerator, or a template argument — and multiplying the element's size. A flexible array
+    /// `Point points[]` is a zero-extent tail (C's `sizeof` leaves it out) and stays distinguishable from the named
+    /// bound, which the string path had already lost before it started.
+    ///
+    /// Everything the shape alone settles is answered here: a pointer and a reference are a word, a qualifier and
+    /// C's record tag are transparent, and a builtin is the table [`sema::layout::a_builtin_in_memory`] reads. Only a
+    /// **name** — a class, a typedef, a member alias — needs the index, and that lookup takes a spelling; the
+    /// conversion is [`ComputedType`]'s own `Display` of that name and its structural arguments, never the
+    /// declaration's text and never the whole array.
+    fn the_size_of_a_computed_type_in(
+        &self,
+        view: &FileView,
+        type_of: &ComputedType,
+        depth: usize,
+        instantiation: Option<&Instantiation<'_>>,
+    ) -> Option<(usize, usize)> {
+        if depth > 8 {
+            return None;
+        }
+        match type_of {
+            // **The array first**, because the dimension is the one thing a spelling loses and the reason this
+            // entry exists. An `Unspecified` bound is a flexible array: zero elements, so the member occupies no
+            // storage of its own.
+            ComputedType::Array { of, extent } => {
+                let count = match extent {
+                    index::types::ArrayExtent::Unspecified => 0,
+                    index::types::ArrayExtent::Literal(count) => usize::try_from(*count).ok()?,
+                    index::types::ArrayExtent::Written(written) => {
+                        self.the_value_of_a_written_extent(view, written, instantiation)?
+                    }
+                };
+                let (element_size, element_alignment) =
+                    self.the_size_of_a_computed_type_in(view, of, depth + 1, instantiation)?;
+                element_size
+                    .checked_mul(count)
+                    .map(|size| (size, element_alignment))
+            }
+            // **A pointer or a reference is a word**, whatever it names — eight bytes on the x64 ABI the card states.
+            ComputedType::Pointer(_) | ComputedType::Reference { .. } => Some((8, 8)),
+            // **A qualifier is not part of what the type is.** `const Widget` has the size of `Widget`.
+            ComputedType::Qualified(qualified) => {
+                self.the_size_of_a_computed_type_in(view, &qualified.of, depth + 1, instantiation)
+            }
+            // **C's tag is transparent**: `struct point` is the record `point`, and that is what has a size.
+            ComputedType::ElaboratedRecord { of, .. } => {
+                self.the_size_of_a_computed_type_in(view, of, depth + 1, instantiation)
+            }
+            ComputedType::Primary(primary) => sema::layout::a_builtin_in_memory(primary.spelling()),
+            // **A name needs the index**, and a class/typedef lookup takes a spelling. The narrow conversion is
+            // this one: the structural name, with its structural arguments if any — the declaration's own operators
+            // were consumed by this walk, and the array dimension was evaluated above.
+            ComputedType::Named(_) | ComputedType::Generic(_) => {
+                self.the_size_of_a_type_in(view, &type_of.to_string(), depth + 1, instantiation)
+            }
+            // A template parameter has a size only once a use binds it, which the member substitution above does;
+            // a function and a pack are not objects.
+            ComputedType::TemplateParameter(_)
+            | ComputedType::Function(_)
+            | ComputedType::Pack(_) => None,
+        }
+    }
+
+    /// **The value of a dimension the declaration wrote as a name or an expression** — an `ArrayExtent::Written`.
+    ///
+    /// It is evaluated by the same reader the string path uses ([`Session::the_value_of_an_array_dimension`]): a
+    /// literal, a constant expression such as neovim's `('z' - 'a' + 1)`, a macro in force, or an enumerator the
+    /// index holds. A **template argument** is substituted first, because `_Elems[_Size]` is the shape the standard
+    /// containers write and `_Size` is a value parameter rather than a macro. That substitution is one name in one
+    /// dimension — no declaration is reassembled and no fragment is parsed.
+    fn the_value_of_a_written_extent(
+        &self,
+        view: &FileView,
+        written: &str,
+        instantiation: Option<&Instantiation<'_>>,
+    ) -> Option<usize> {
+        let written = match instantiation {
+            Some(environment) => sema::types::substituted_spelling_with_defaults(
+                written,
+                environment.parameters,
+                environment.defaults,
+                environment.arguments,
+            ),
+            None => written.to_string(),
+        };
+        self.the_value_of_an_array_dimension(view, &written)
     }
 
     /// The size and alignment of a member's written type, **in the instantiation the member is written in**.
@@ -1167,11 +1357,15 @@ impl<F: FileProvider + Clone> Session<F> {
         }
         if let Some(environment) = instantiation
             && let Some(alias) = environment.members.iter().find(|member| {
-                member.fact.kind == DeclKind::Type
-                    && member.fact.name == spelled
-                    && member.fact.parameter_list().is_none()
+                self.store.index().member_kind(member) == Some(DeclKind::Type)
+                    && self.store.index().member_name(member) == spelled
+                    && self
+                        .store
+                        .index()
+                        .member_fact(member)
+                        .is_some_and(|fact| fact.parameter_list().is_none())
             })
-            && let Some(target) = alias.fact.type_of.clone()
+            && let Some(target) = self.store.index().member_type_spelling(alias)
         {
             return self.the_size_of_a_type_in(view, &target, depth + 1, instantiation);
         }
@@ -1216,11 +1410,12 @@ impl<F: FileProvider + Clone> Session<F> {
         // `pos_T b_op_start`, `handle_T handle`, `memline_T b_ml` — so without this the layout of most real structs
         // is "not computed". The alias's own fact holds the spelling it expands to.
         if let Known::Yes(aliased) = self.store.index().definition(spelled, &view.path)
-            && let Some(target) = aliased.fact.type_of.as_deref()
-            && target != spelled
+            && let Some(aliased_fact) = self.store.index().definition_fact(&aliased)
+            && let Some(target) = self.store.index().type_spelling_of(aliased_fact)
+            && target.as_str() != spelled
             && depth <= 8
         {
-            return self.the_size_of_a_type_in(view, target, depth + 1, instantiation);
+            return self.the_size_of_a_type_in(view, &target, depth + 1, instantiation);
         }
         let Known::Yes(nested) = self.the_layout_of_a_class_with(view, spelled, &[], depth + 1)
         else {
@@ -1248,16 +1443,18 @@ impl<F: FileProvider + Clone> Session<F> {
         let Known::Yes(list) = self.members_of(view, owner) else {
             return None;
         };
+        let index = self.store.index();
         let alias = list.members.iter().find(|candidate| {
-            candidate.fact.name == member
-                && candidate.fact.kind == DeclKind::Type
-                && candidate.fact.type_of.is_some()
+            index.member_name(candidate) == member
+                && index.member_kind(candidate) == Some(DeclKind::Type)
+                && index.member_type_spelling(candidate).is_some()
         })?;
-        let written = alias.fact.type_of.as_deref()?;
+        let written = index.member_type_spelling(alias)?;
+        let alias_fact = index.member_fact(alias)?;
         let target = sema::types::substituted_spelling_with_defaults(
-            written,
-            alias.fact.parameters(),
-            alias.fact.parameter_defaults(),
+            &written,
+            alias_fact.parameters(),
+            alias_fact.parameter_defaults(),
             arguments,
         );
         // **A member whose type *is itself* declares an anonymous class in place.** `struct CallInfo { union { struct
@@ -1303,16 +1500,19 @@ impl<F: FileProvider + Clone> Session<F> {
             environment.defaults,
             environment.arguments,
         );
+        let index = self.store.index();
         let Some(alias) = environment.members.iter().find(|member| {
-            member.fact.kind == DeclKind::Type
-                && member.fact.name == spelled.trim()
-                && member.fact.parameter_list().is_none()
+            index.member_kind(member) == Some(DeclKind::Type)
+                && index.member_name(member) == spelled.trim()
+                && index
+                    .member_fact(member)
+                    .is_some_and(|fact| fact.parameter_list().is_none())
         }) else {
             return spelled;
         };
-        match alias.fact.type_of.as_deref() {
+        match index.member_type_spelling(alias) {
             Some(target) => sema::types::substituted_spelling_with_defaults(
-                target,
+                &target,
                 environment.parameters,
                 environment.defaults,
                 environment.arguments,
@@ -1330,14 +1530,15 @@ impl<F: FileProvider + Clone> Session<F> {
         path: &Path,
     ) -> Option<String> {
         let known = self.store.index().definition(head, path).value()?;
-        let written = known.fact.type_of.as_deref()?;
-        if known.fact.parameters().is_empty() {
+        let known = self.store.index().definition_fact(&known)?;
+        let written = self.store.index().type_spelling_of(known)?;
+        if known.parameters().is_empty() {
             return None;
         }
         let target = sema::types::substituted_spelling_with_defaults(
-            written,
-            known.fact.parameters(),
-            known.fact.parameter_defaults(),
+            &written,
+            known.parameters(),
+            known.parameter_defaults(),
             arguments,
         );
         (target != head).then_some(target)
@@ -1372,34 +1573,55 @@ impl<F: FileProvider + Clone> Session<F> {
         let Known::Yes(mut list) = listed else {
             return listed;
         };
+        let index = self.store.index();
         let declares_static_class = list
             .members
             .iter()
-            .any(|member| member.fact.name == "StaticClass");
+            .any(|member| index.member_name(member) == "StaticClass");
         let already_generated = list
             .members
             .iter()
-            .any(|member| member.fact.name == "ThisClass");
+            .any(|member| index.member_name(member) == "ThisClass");
         if !declares_static_class || already_generated {
             return Known::Yes(list);
         }
-        let Known::Yes(declared) = self.store.index().definition(written_type, path) else {
+        let Known::Yes(declared) = index.definition(written_type, path) else {
+            return Known::Yes(list);
+        };
+        let Some((_declared_in, declared_fact)) = self.definition_parts(&declared) else {
             return Known::Yes(list);
         };
         // The synthetic members point at the class's own declaration: that is where the macro that generates them is
         // written, and it is the honest place for a hover to open.
-        let class_fact = declared.fact.clone();
+        let class_fact = declared_fact.clone();
         let class_name = class_fact.name.to_string();
-        for (name, type_of) in project::ue::generated_members(&class_name, class_fact.bases()) {
+        for (name, type_of) in project::ue::generated_members(
+            &class_name,
+            &class_fact
+                .bases()
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>(),
+        ) {
             let mut fact = class_fact.clone();
             fact.name = name.into();
             fact.kind = DeclKind::Type;
-            fact.type_of = Some(type_of.into());
+            // **A generated member's type is synthesized, so it is computed, not interned.** There is no file arena
+            // for this member to point into and no second store to mint a `TypeId` from; the spelling the generator
+            // wrote is parsed **once, here**, and the value is stored on the fact. Every later reader materializes it
+            // through `ProjectIndex::computed_type_of`.
+            fact.type_of =
+                DeclaredType::Computed(Arc::new(crate::sema::types::parse_type_spelling(&type_of)));
+            fact.returns = DeclaredType::None;
             // A generated member is not a member of a **namespace**: it belongs to the class it was generated for.
             fact.scope = Some(class_name.as_str().into());
+            // **The index mints the reference**, in the arena it keeps for facts a query synthesized: the row must
+            // name a real arena entry even though no file declares this member. A generated member has no parameter
+            // list of its own, so the arena carries the empty one beside it.
+            let reference = index.intern_synthetic_fact(declared.file, fact, Box::default());
             list.members.push(index::ProjectMember {
-                file: declared.file.clone(),
-                fact,
+                fact: reference,
+                substitution: None,
                 declared_in: class_name.to_string(),
                 depth: 0,
                 ambiguous: false,
@@ -1504,7 +1726,7 @@ impl<F: FileProvider + Clone> Session<F> {
         let mut found = list
             .members
             .iter()
-            .filter(|found| found.fact.name == member);
+            .filter(|found| self.store.index().member_name(found) == member);
 
         let Some(only) = found.next() else {
             // Nothing in the chain declares it, and the honest answer is the one the direct lookup gave: the
@@ -1520,8 +1742,8 @@ impl<F: FileProvider + Clone> Session<F> {
         }
 
         Known::Yes(ProjectDefinition {
-            file: only.file.clone(),
-            fact: only.fact.clone(),
+            file: only.fact.file,
+            fact: only.fact,
         })
     }
 
@@ -1552,7 +1774,13 @@ impl<F: FileProvider + Clone> Session<F> {
             .iter()
             .map(|error| source_range(error.range))
             .collect();
-        let (facts, _guards) = build_facts(&view.scopes, &preprocessing, &view.root, &errors, true);
+        let facts = facts_with_their_types(build_facts(
+            &view.scopes,
+            &preprocessing,
+            &view.root,
+            &errors,
+            true,
+        ));
 
         outline_of(&facts)
     }

@@ -126,8 +126,8 @@ pub(crate) fn member_across_files_with(
     // **No template substitution here**, and the boundary is worth stating: this query answers "where is this
     // member declared", which is a *place* rather than a type. The pairing that finishes a member of a class
     // template is applied by the callers that ask for its type — see [`NamedDeclaration::type_of`] — and applying
-    // it here as well would have to rewrite the fact's own spelling, which is what
-    // `DeclFact::type_of` is documented to be *as the file wrote it*.
+    // it here as well would have to rewrite the fact's own declaration, while the store keeps the spelling the
+    // file wrote beside the handle.
     let found = member_fact(
         shapes,
         index,
@@ -145,14 +145,23 @@ pub(crate) fn member_across_files_with(
         return Known::Unknown(reason);
     };
 
-    Known::Yes(ProjectDefinition { file, fact })
+    let Some(reference) = index.fact_ref_matching(&file, &fact) else {
+        return Known::Unknown(UnknownReason::NotDeclaredHere(Box::from(format!(
+            "{class}::{}",
+            access.member
+        ))));
+    };
+    Known::Yes(ProjectDefinition {
+        file: reference.file,
+        fact: reference,
+    })
 }
 
 /// **The class a member access is asked of** — the type's own class, or the class it points at.
 ///
 /// `p->size` and `(*p).size` are the same question, and a language server cannot ask the user to write the
 /// second one: a pointer's member access reaches through the pointer, and every consumer of this layer wants
-/// the class on the other side. A **reference** is already seen through by [`Type::class_name`], because C++
+/// the class on the other side. A **reference** is already seen through by [`ComputedType::class_name`], because C++
 /// does that for free; a **pointer** is not, because reaching a pointee is otherwise a `*` the caller writes.
 ///
 /// One level, which is the language's own rule: a `Widget**` needs two `*`s, and a query that kept descending
@@ -186,21 +195,17 @@ pub(crate) fn the_braced_initialiser_of(
         .find(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::InitListExpr)
 }
 
-/// **A member of the class the cursor is inside** — the second half of C++'s unqualified name lookup.
-///
-/// Only a bare identifier is considered: `std::make` is qualified, and a qualified name is not looked up among a class's
-/// members. The member list is the query that answers (`members_of` walks the bases and substitutes the class's
-/// arguments), which is why a member inherited through a template base comes back with a finished type.
-pub(crate) fn a_member_of_the_enclosing_class(
+/// **A member row of the class the cursor is inside** — the second half of C++'s unqualified name lookup. The row
+/// keeps the substituted fact (`Node *` for a base's `T *`), which a definition reference cannot: a
+/// [`ProjectDefinition`] points at the declaration's own arena entry.
+pub(crate) fn a_member_row_of_the_enclosing_class(
     index: &ProjectIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
     callee: &CppSyntaxNode,
-    // **What the caller does with it.** The card wants the declaration and can show a type the header wrote with the
-    // base's parameter in it; the type engine cannot use one, and a wrong type is worse than a refusal.
     a_finished_type_only: bool,
-) -> Option<ProjectDefinition> {
+) -> Option<ProjectMember> {
     let name = callee.text().to_string();
     let name = name.trim();
     let bare = !name.is_empty()
@@ -218,42 +223,34 @@ pub(crate) fn a_member_of_the_enclosing_class(
     let member = listed
         .members
         .iter()
-        .find(|member| member.fact.name == name)?;
+        .find(|member| index.member_name(member) == name)?;
     // **A member of a base that is itself a template is not finished here.** `enable_shared_from_this<Node>`'s
     // `shared_from_this` is `_Tp`, and the member list does not carry the base's arguments — printing `_Tp (*)()` (which
     // is what a call of it answered) is worse than saying the type is not known. The refusal is the same one every other
     // unreadable spelling gets.
+    let parameters = index.member_fact(member)?.parameters();
     let names_a_parameter = |written: &str| {
         written
             .split(|character: char| !character.is_alphanumeric() && character != '_')
             .any(|word| {
-                member
-                    .fact
-                    .parameters()
+                parameters
                     .iter()
                     .any(|parameter| !parameter.is_empty() && parameter == word)
             })
     };
     if a_finished_type_only
-        && (member
-            .fact
-            .returns
-            .as_deref()
-            .is_some_and(names_a_parameter)
-            || member
-                .fact
-                .type_of
-                .as_deref()
-                .is_some_and(names_a_parameter))
+        && (index
+            .member_returns_spelling(member)
+            .is_some_and(|written| names_a_parameter(&written))
+            || index
+                .member_type_spelling(member)
+                .is_some_and(|written| names_a_parameter(&written)))
     {
         return None;
     }
     // **No class argument pairing here**: `members_of` has already substituted the class's arguments through its
-    // members, so the fact's types are the ones a reader of this class sees.
-    Some(ProjectDefinition {
-        file: member.file.clone(),
-        fact: member.fact.clone(),
-    })
+    // members, so the row's substitution is the one a reader of this class sees.
+    Some(member.clone())
 }
 
 /// **The values of a braced list, flat** — `{1, 2.5}` and `std::pair{1, 2.5}` are the same values.
@@ -291,7 +288,9 @@ pub(crate) fn a_type_the_expression_names(
         return Some(spelled.to_string());
     }
     let names_a_type = match index.definition(spelled, path) {
-        Known::Yes(found) => found.fact.kind == DeclKind::Type,
+        Known::Yes(found) => index
+            .definition_fact(&found)
+            .is_some_and(|fact| fact.kind == DeclKind::Type),
         // **A name is a type when one of its declarations is one.** `std::string` is an alias (a `Type`) and also has a
         // constructor named `string`, so the name query answers `Ambiguous`; requiring *every* candidate to be a type
         // refused the head of `std::string{"three"}` and, with it, the whole `std::tuple{1, 2.5, std::string{"three"}}`
@@ -301,10 +300,11 @@ pub(crate) fn a_type_the_expression_names(
             .definitions(spelled, path)
             .value()
             .is_some_and(|found| {
-                found
-                    .found
-                    .iter()
-                    .any(|declaration| declaration.fact.kind == DeclKind::Type)
+                found.found.iter().any(|declaration| {
+                    index
+                        .definition_fact(declaration)
+                        .is_some_and(|fact| fact.kind == DeclKind::Type)
+                })
             }),
         // **An inline namespace is not part of the name a reader writes.** `std::string` is
         // `using string = basic_string<char>;` inside `std::__cxx11`, so its qualified name is `std::__cxx11::string` and
@@ -315,10 +315,11 @@ pub(crate) fn a_type_the_expression_names(
             let bare = spelled.rsplit("::").next().unwrap_or(spelled);
             bare != spelled
                 && index.definitions(bare, path).value().is_some_and(|found| {
-                    found
-                        .found
-                        .iter()
-                        .any(|declaration| declaration.fact.kind == DeclKind::Type)
+                    found.found.iter().any(|declaration| {
+                        index
+                            .definition_fact(declaration)
+                            .is_some_and(|fact| fact.kind == DeclKind::Type)
+                    })
                 })
         }
     };
@@ -337,14 +338,17 @@ pub(crate) fn a_namespace_aliass_target(
     class: &str,
 ) -> Option<String> {
     let found = index.definition(class, path).value()?;
-    if found.fact.kind != DeclKind::Namespace {
+    let found_fact = index.definition_fact(&found)?;
+    if found_fact.kind != DeclKind::Namespace {
         return None;
     }
-    let written = found.fact.type_of.clone()?.to_string();
+    let written = index
+        .computed_type_of(found_fact)
+        .map(|computed| computed.to_string())?;
     if written.contains("::") || written.is_empty() {
         return Some(written);
     }
-    match &found.fact.scope {
+    match &found_fact.scope {
         Some(scope) => Some(format!("{scope}::{written}")),
         None => Some(written),
     }
@@ -363,8 +367,8 @@ pub(crate) fn a_namespace_aliass_target(
 pub(crate) fn the_deduction_the_standard_fixes(
     name: &str,
     class_as_written: &str,
-    element_types: &[Type],
-) -> Option<Vec<Type>> {
+    element_types: &[ComputedType],
+) -> Option<Vec<ComputedType>> {
     let plain = class_as_written
         .rsplit("::")
         .next()
@@ -433,20 +437,17 @@ pub(crate) fn the_arguments_a_braced_initialisation_deduces(
     elements: &[CppSyntaxNode],
     spelled: &str,
     depth: usize,
-) -> Option<Type> {
+) -> Option<ComputedType> {
     // The written spelling must be a bare class name: a template-id has its arguments already.
     if spelled.contains('<') {
         return None;
     }
     let class = parse_type_spelling(spelled);
-    let Type::Named { name, arguments } = &class else {
+    let ComputedType::Named(name) = &class else {
         return None;
     };
-    if !arguments.is_empty() {
-        return None;
-    }
 
-    let element_types: Vec<Type> = elements
+    let element_types: Vec<ComputedType> = elements
         .iter()
         .filter_map(|element| {
             match type_of_expression_memoed(
@@ -485,15 +486,18 @@ pub(crate) fn the_arguments_a_braced_initialisation_deduces(
         .definitions(name, path)
         .value()
         .and_then(|found| {
-            found
-                .found
-                .into_iter()
-                .find(|declaration| !declaration.fact.parameters().is_empty())
+            found.found.into_iter().find(|declaration| {
+                index
+                    .definition_fact(declaration)
+                    .is_some_and(|fact| !fact.parameters().is_empty())
+            })
         })
         .or_else(|| index.definition(name, path).value());
     let class_as_written = match &declared {
-        Some(declaration) => declaration.fact.qualified_name(),
-        None => name.clone(),
+        Some(declaration) => index
+            .definition_fact(declaration)
+            .map_or_else(|| name.to_string(), |fact| fact.qualified_name()),
+        None => name.to_string(),
     };
 
     // **The standard's own guides, before the walk that reads a class's members.** The library's constructors are
@@ -509,10 +513,7 @@ pub(crate) fn the_arguments_a_braced_initialisation_deduces(
     // started: a table that exists so that a walk is unnecessary cannot be read after it.
     if let Some(deduced) = the_deduction_the_standard_fixes(name, &class_as_written, &element_types)
     {
-        return Some(Type::Named {
-            name: class_as_written,
-            arguments: deduced,
-        });
+        return Some(ComputedType::named(class_as_written, deduced));
     }
     let constructor_name = class_as_written
         .rsplit("::")
@@ -523,36 +524,42 @@ pub(crate) fn the_arguments_a_braced_initialisation_deduces(
         return None;
     };
     let parameters = match declared {
-        Some(declaration) if !declaration.fact.parameters().is_empty() => {
-            declaration.fact.parameters().to_vec()
+        Some(declaration)
+            if index
+                .definition_fact(&declaration)
+                .is_some_and(|fact| !fact.parameters().is_empty()) =>
+        {
+            index
+                .definition_fact(&declaration)
+                .map(|fact| fact.parameters().to_vec())
+                .unwrap_or_default()
         }
-        _ => listed
-            .members
-            .iter()
-            .find(|member| !member.fact.parameters().is_empty())
-            .map(|member| member.fact.parameters().to_vec())?,
+        _ => listed.members.iter().find_map(|member| {
+            let parameters = index.member_fact(member)?.parameters();
+            (!parameters.is_empty()).then(|| parameters.to_vec())
+        })?,
     };
 
     if parameters.is_empty() {
         return None;
     }
 
-    let mut agreed: Option<Vec<Type>> = None;
+    let mut agreed: Option<Vec<ComputedType>> = None;
     for constructor in listed
         .members
         .iter()
-        .filter(|member| member.fact.kind == DeclKind::Function)
-        .filter(|member| member.fact.name == constructor_name)
+        .filter(|member| index.member_kind(member) == Some(DeclKind::Function))
+        .filter(|member| index.member_name(member) == constructor_name)
     {
         let deduced = deduce_the_parameters(
             &parameters,
-            constructor.fact.parameter_list(),
+            index.member_parameter_list(constructor).as_deref(),
             &element_types,
         );
         // Every parameter must have been replaced: one left standing is not a deduction.
         let every = deduced.iter().all(|argument| {
-            !matches!(argument, Type::Named { name, .. }
-                if parameters.iter().any(|parameter| parameter == name))
+            !matches!(argument, ComputedType::Named(found)
+                if parameters.iter().any(|parameter| parameter == found))
         });
         if !every {
             continue;
@@ -564,10 +571,7 @@ pub(crate) fn the_arguments_a_braced_initialisation_deduces(
         }
     }
 
-    agreed.map(|arguments| Type::Named {
-        name: name.clone(),
-        arguments,
-    })
+    agreed.map(|arguments| ComputedType::named(name.clone(), arguments))
 }
 
 /// **What a pointer-like class's arrow reaches** — its `element_type`, with the class's parameters substituted.
@@ -585,8 +589,8 @@ pub(crate) fn the_pointee_of_a_handle(
     root: &CppSyntaxNode,
     path: &Path,
     class: &str,
-    arguments: &[Type],
-) -> Option<(String, Vec<Type>)> {
+    arguments: &[ComputedType],
+) -> Option<(String, Vec<ComputedType>)> {
     let written: Vec<String> = arguments
         .iter()
         .map(|argument| argument.to_string())
@@ -603,9 +607,11 @@ pub(crate) fn the_pointee_of_a_handle(
     ) else {
         return None;
     };
-    let written_type = fact.type_of.as_deref()?;
+    // **The fact's type is materialized, not parsed.** A fact from the index carries its handle (or a synthesized
+    // value); there is no spelling in between.
+    let written_type = index.computed_type_of(&fact)?;
     let bindings = member_bindings(index, scopes, root, path, class, arguments);
-    let finished = bindings.applied_to(&parse_type_spelling(written_type));
+    let finished = bindings.applied_to(&written_type);
     // **A nested spelling is followed**, which is the ordinary shape in the standard library: `shared_ptr` inherits
     // `__shared_ptr<_Tp>` and `element_type` is written there as `_Tp`, so the fact found through the base walk says
     // `__shared_ptr<_Tp>::element_type`. Substituted, that is `__shared_ptr<Node>::element_type` — a member of the class
@@ -628,18 +634,25 @@ pub(crate) fn the_pointee_of_a_handle(
     // `test_cpp`'s `smart_pointers.cpp`, the hover asked for members of that invented name and said
     // "`shared_ptr<Resource>` has no member `identifier`".
     match finished.0 {
-        Type::Named { name, arguments } => {
+        ComputedType::Named(name) => {
             let declared = index.files_declaring(base_type_name(&name), path);
             declared
                 .iter()
                 .any(|declaration| declaration.fact.kind == DeclKind::Type)
-                .then_some((name, arguments))
+                .then_some((name.to_string(), Vec::new()))
+        }
+        ComputedType::Generic(generic) => {
+            let declared = index.files_declaring(base_type_name(&generic.name), path);
+            declared
+                .iter()
+                .any(|declaration| declaration.fact.kind == DeclKind::Type)
+                .then_some((generic.name.to_string(), generic.arguments.to_vec()))
         }
         _ => None,
     }
 }
 
-pub(crate) fn member_access_class(written: &Type) -> Option<String> {
+pub(crate) fn member_access_class(written: &ComputedType) -> Option<String> {
     if let Some(class) = written.class_name() {
         return Some(class.to_string());
     }
@@ -661,10 +674,10 @@ pub(crate) fn member_access_class(written: &Type) -> Option<String> {
 ///
 /// The recursion is the whole rule: a reference and a qualifier are transparent (C++ says so — a member of a
 /// `const Widget&` is a member of `Widget`), and anything else is its own spelling.
-pub(crate) fn the_class_spelling(type_of: &Type) -> String {
+pub(crate) fn the_class_spelling(type_of: &ComputedType) -> String {
     match type_of {
-        Type::Reference { to, .. } => the_class_spelling(to),
-        Type::Qualified { of, .. } => the_class_spelling(of),
+        ComputedType::Reference { to, .. } => the_class_spelling(to),
+        ComputedType::Qualified(qualified) => the_class_spelling(&qualified.of),
         other => other.to_string(),
     }
 }
@@ -687,8 +700,8 @@ pub(crate) fn member_access_class_and_arguments(
     root: &CppSyntaxNode,
     path: &Path,
     class: &str,
-    written: &Type,
-) -> (String, Vec<Type>) {
+    written: &ComputedType,
+) -> (String, Vec<ComputedType>) {
     let (class, from_the_alias) =
         resolve_aliases_with_arguments(shapes, index, scopes, root, path, class);
 
@@ -731,24 +744,27 @@ pub(crate) fn offerable_members(
     offset: usize,
     members: &mut MemberList,
 ) -> usize {
-    members
-        .members
-        .retain(|member| !is_reserved_to_the_implementation(&member.fact));
+    members.members.retain(|member| {
+        index
+            .member_fact(member)
+            .is_none_or(|fact| !is_reserved_to_the_implementation(fact))
+    });
 
     let open_to_the_cursor = classes_the_cursor_is_in(index, scopes, root, path, offset);
     let before = members.members.len();
 
     members.members.retain(|member| {
-        let Some(access) = member.fact.access else {
+        let Some(fact) = index.member_fact(member) else {
+            return false;
+        };
+        let Some(access) = fact.access else {
             return true;
         };
         if access.is_open_to_everyone() {
             return true;
         }
 
-        member
-            .fact
-            .scope
+        fact.scope
             .as_deref()
             .is_some_and(|owner| open_to_the_cursor.iter().any(|seen| seen == owner))
     });
@@ -897,7 +913,7 @@ pub fn own_members_of(
     root: &CppSyntaxNode,
     path: &Path,
     class: &str,
-) -> Known<Vec<(PathBuf, DeclFact)>> {
+) -> Known<Vec<FactRef>> {
     own_members_of_with(
         &sema::declarations::ShapeTable::new(),
         index,
@@ -916,7 +932,7 @@ pub fn own_members_of_with(
     root: &CppSyntaxNode,
     path: &Path,
     class: &str,
-) -> Known<Vec<(PathBuf, DeclFact)>> {
+) -> Known<Vec<FactRef>> {
     direct_members(shapes, index, scopes, root, path, class)
 }
 
@@ -940,6 +956,26 @@ pub fn members_of(
         path,
         class,
     )
+}
+
+/// **The computation-layer entry**: the class is already a `ComputedType`, so its name and arguments are
+/// taken from the structure rather than from a spelling that would have to be split again.
+pub fn members_of_computed(
+    index: &ProjectIndex,
+    scopes: &ScopeTree,
+    root: &CppSyntaxNode,
+    path: &Path,
+    class: &ComputedType,
+) -> Known<MemberList> {
+    let listed = members_of_inner(
+        &sema::declarations::ShapeTable::new(),
+        index,
+        scopes,
+        root,
+        path,
+        &class.to_string(),
+    );
+    substituted_members_for(index, path, class, listed)
 }
 
 /// [`members_of`], with the file's declaration table threaded in — see [`crate::sema::declarations::ShapeTable`].
@@ -1074,8 +1110,11 @@ impl ProjectIndex {
 
         let mut contributors: Vec<PathBuf> = Vec::new();
         for member in &list.members {
-            if !contributors.contains(&member.file) {
-                contributors.push(member.file.clone());
+            let Some(file) = self.path_of(member.fact.file) else {
+                continue;
+            };
+            if !contributors.iter().any(|held| held == file) {
+                contributors.push(file.to_path_buf());
             }
         }
         // **A list made of not-yet-cooked facts is cached like any other**, and the invalidation rule is what makes
@@ -1353,25 +1392,25 @@ pub(crate) fn members_of_inner(
     // *hide*, and a base is only reached after them.
     let mut own: Vec<ProjectMember> = own
         .into_iter()
-        .map(|(file, fact)| ProjectMember {
-            file,
+        .map(|fact| ProjectMember {
             fact,
+            substitution: None,
             declared_in: class.to_string(),
             depth: 0,
             ambiguous: false,
         })
         .collect();
-    own.sort_by(|one, other| one.fact.name.cmp(&other.fact.name));
-    mark_ambiguity(&mut own);
-    hidden.extend(recorded_names(&own));
+    own.sort_by(|one, other| index.member_name(one).cmp(index.member_name(other)));
+    mark_ambiguity(index, &mut own);
+    hidden.extend(recorded_names(index, &own));
     list.members.extend(own);
 
     // **The names a using-declaration writes**, which are not names that hide — see the `retain` in the base walk.
     let re_exposed: HashSet<String> = list
         .members
         .iter()
-        .filter(|member| member.fact.kind == DeclKind::Other)
-        .map(|member| member.fact.name.to_string())
+        .filter(|member| index.member_kind(member) == Some(DeclKind::Other))
+        .map(|member| index.member_name(member).to_string())
         .collect();
 
     // Then outward, one level of bases at a time — which is the order C++ hides in: a base's member is hidden by
@@ -1482,7 +1521,8 @@ pub(crate) fn members_of_inner(
                 .files_declaring(&head, path)
                 .into_iter()
                 .any(|declared| {
-                    declared.fact.kind == DeclKind::Type && declared.fact.type_of.is_some()
+                    declared.fact.kind == DeclKind::Type
+                        && index.type_spelling_of(declared.fact).is_some()
                 });
             if head_is_an_alias {
                 let candidates = the_classes_a_base_clause_names(index, path, &written);
@@ -1531,9 +1571,9 @@ pub(crate) fn members_of_inner(
             let listed = MemberList {
                 members: members
                     .into_iter()
-                    .map(|(file, fact)| ProjectMember {
-                        file,
+                    .map(|fact| ProjectMember {
                         fact,
+                        substitution: None,
                         declared_in: shown.clone(),
                         depth,
                         ambiguous: false,
@@ -1586,12 +1626,12 @@ pub(crate) fn members_of_inner(
         // that compiles. The name a using-declaration writes is therefore **not** a name that hides: what it brings
         // in is exactly the base's declarations, and they are the ones the list is missing.
         found.retain(|member| {
-            !hidden.contains(member.fact.name.as_str())
-                || re_exposed.contains(member.fact.name.as_str())
+            !hidden.contains(index.member_name(member))
+                || re_exposed.contains(index.member_name(member))
         });
-        found.sort_by(|one, other| one.fact.name.cmp(&other.fact.name));
-        mark_ambiguity(&mut found);
-        hidden.extend(recorded_names(&found));
+        found.sort_by(|one, other| index.member_name(one).cmp(index.member_name(other)));
+        mark_ambiguity(index, &mut found);
+        hidden.extend(recorded_names(index, &found));
         list.members.extend(found);
 
         level = next;
@@ -1665,7 +1705,14 @@ pub(crate) fn the_base_clauses_of(
         .position(|declared| is_a_type(declared) && declared.fact.definition)
         .or_else(|| candidates.iter().position(is_a_type));
     if let Some(at) = chosen {
-        return Known::Yes(candidates[at].fact.bases().to_vec());
+        return Known::Yes(
+            candidates[at]
+                .fact
+                .bases()
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+        );
     }
     bases_of(index, scopes, root, path, class)
 }
@@ -1729,19 +1776,24 @@ fn the_file_of_a_class_body(index: &ProjectIndex, path: &Path, class: &str) -> O
     let mut types: Vec<&ProjectDefinition> = decl
         .found
         .iter()
-        .filter(|one| one.fact.kind == DeclKind::Type)
+        .filter(|one| {
+            index
+                .definition_fact(one)
+                .is_some_and(|fact| fact.kind == DeclKind::Type)
+        })
         .collect();
     if types.is_empty() {
         return None;
     }
     // A definition beats a declaration, and the general template beats a specialization.
     types.sort_by_key(|one| {
+        let fact = index.definition_fact(one);
         (
-            !one.fact.definition,
-            std::cmp::Reverse(one.fact.parameters().len()),
+            !fact.is_some_and(|fact| fact.definition),
+            std::cmp::Reverse(fact.map_or(0, |fact| fact.parameters().len())),
         )
     });
-    Some(normalize(&types[0].file))
+    index.definition_path(types[0]).map(normalize)
 }
 
 /// [`direct_members`]' answer, **restricted to the class body the spelling names** — see [`the_file_of_a_class_body`].
@@ -1868,8 +1920,8 @@ pub(crate) fn the_classes_a_base_clause_names(
             let scope = index
                 .definition(bare, path)
                 .value()
-                .map(|found| found.fact.qualified_name())
-                .unwrap_or_else(|| head.clone());
+                .and_then(|found| index.definition_fact(&found))
+                .map_or_else(|| head.clone(), |fact| fact.qualified_name());
             let Some(fact) = index
                 .declarations_in(&scope, path)
                 .into_iter()
@@ -1877,7 +1929,7 @@ pub(crate) fn the_classes_a_base_clause_names(
             else {
                 return Vec::new();
             };
-            let Some(target) = fact.fact.type_of.clone() else {
+            let Some(target) = index.type_spelling_of(fact.fact) else {
                 return Vec::new();
             };
             let substituted = sema::types::substituted_spelling(&target, &parameters, &arguments);
@@ -1894,9 +1946,9 @@ pub(crate) fn the_classes_a_base_clause_names(
         };
         let declared = index.files_declaring(&head, path);
         if let Some(alias) = declared.iter().find(|declared| {
-            declared.fact.kind == DeclKind::Type && declared.fact.type_of.is_some()
+            declared.fact.kind == DeclKind::Type && index.type_spelling_of(declared.fact).is_some()
         }) {
-            let Some(target) = alias.fact.type_of.clone() else {
+            let Some(target) = index.type_spelling_of(alias.fact) else {
                 return Vec::new();
             };
             let substituted =
@@ -1988,7 +2040,7 @@ pub(crate) fn direct_members(
     root: &CppSyntaxNode,
     path: &Path,
     class: &str,
-) -> Known<Vec<(PathBuf, DeclFact)>> {
+) -> Known<Vec<FactRef>> {
     // Followed here as well as in `direct_member`, for the same reason it is there: the members of `std::string`
     // are the members of `std::basic_string`, and the member-list query and the single-member query must not
     // disagree about which class a spelling names.
@@ -2020,10 +2072,21 @@ pub(crate) fn direct_members(
             data.bindings
                 .iter()
                 .map(|binding| {
-                    (
-                        path.to_path_buf(),
-                        fact_from_binding_with(shapes, root, class, binding),
-                    )
+                    // **The arena entry, never a guessed id.** A binding is a place in the scope tree, and the fact
+                    // it describes belongs to the file's reading — the index is the only thing that can say which
+                    // arena entry that is. The synthesized parameters travel only when the fact has no arena (the
+                    // buffer the index has not read yet); see [`ProjectIndex::intern_a_view_fact`].
+                    let synthesized = fact_from_binding_with(shapes, root, class, binding);
+                    match index.fact_ref_matching(path, &synthesized.fact) {
+                        Some(reference) => reference,
+                        // **The buffer the index has not read yet.** A member row has to name an arena entry, and a
+                        // file between an edit and the pump's read has no summary; the index mints a view id and
+                        // interns the fact rather than dropping the member. See
+                        // [`ProjectIndex::intern_a_view_fact`].
+                        None => {
+                            index.intern_a_view_fact(path, synthesized.fact, synthesized.parameters)
+                        }
+                    }
                 })
                 .collect(),
         );
@@ -2054,10 +2117,13 @@ pub(crate) fn direct_members(
             data.bindings
                 .iter()
                 .map(|binding| {
-                    (
-                        path.to_path_buf(),
-                        fact_from_binding_with(shapes, root, &qualified, binding),
-                    )
+                    let synthesized = fact_from_binding_with(shapes, root, &qualified, binding);
+                    match index.fact_ref_matching(path, &synthesized.fact) {
+                        Some(reference) => reference,
+                        None => {
+                            index.intern_a_view_fact(path, synthesized.fact, synthesized.parameters)
+                        }
+                    }
                 })
                 .collect(),
         );
@@ -2086,7 +2152,7 @@ pub(crate) fn direct_members(
         return Known::Yes(
             found
                 .into_iter()
-                .map(|declaration| (declaration.file.clone(), declaration.fact.clone()))
+                .map(|declaration| declaration.reference)
                 .collect(),
         );
     }
@@ -2115,18 +2181,20 @@ pub(crate) fn direct_members(
     // `NotDeclaredHere`, which is why a retry that skipped this step changed nothing at all. The arguments are what
     // [`super::member_bindings`] pairs with the class's parameters *after* the class is found; they are not part of
     // its name.
-    if let Known::Yes(resolved) = index.definition(without_arguments(class), path) {
-        let qualified = resolved.fact.qualified_name();
-        if qualified != *class {
-            let found = index.declarations_in(&qualified, path);
-            if !found.is_empty() {
-                return Known::Yes(
-                    found
-                        .into_iter()
-                        .map(|declaration| (declaration.file.clone(), declaration.fact.clone()))
-                        .collect(),
-                );
-            }
+    if let Known::Yes(resolved) = index.definition(without_arguments(class), path)
+        && let Some(qualified) = index
+            .definition_fact(&resolved)
+            .map(|fact| fact.qualified_name())
+        && qualified != *class
+    {
+        let found = index.declarations_in(&qualified, path);
+        if !found.is_empty() {
+            return Known::Yes(
+                found
+                    .into_iter()
+                    .map(|declaration| declaration.reference)
+                    .collect(),
+            );
         }
     }
 
@@ -2142,7 +2210,13 @@ pub(crate) fn direct_members(
     // the truthful answer is "that class, and it has nothing written directly in it": the members are one
     // level out, which is what the base walk above is for.
     match index.definition(class, path) {
-        Known::Yes(found) if found.fact.qualified_name() == *class => Known::Yes(Vec::new()),
+        Known::Yes(found)
+            if index
+                .definition_fact(&found)
+                .is_some_and(|fact| fact.qualified_name() == *class) =>
+        {
+            Known::Yes(Vec::new())
+        }
         // **One class written twice is not two classes.** A class template that is forward-declared and then
         // defined is two declarations and one entity — `std::shared_ptr` is declared in `bits/shared_ptr.h` and
         // defined in `shared_ptr.h` — and the letter of "ambiguous" answered *"that class has nothing written in
@@ -2159,8 +2233,10 @@ pub(crate) fn direct_members(
                 let names: BTreeSet<String> = found
                     .found
                     .iter()
-                    .filter(|declaration| declaration.fact.kind == DeclKind::Type)
-                    .map(|declaration| declaration.fact.qualified_name())
+                    .filter_map(|declaration| {
+                        let fact = index.definition_fact(declaration)?;
+                        (fact.kind == DeclKind::Type).then(|| fact.qualified_name())
+                    })
                     .collect();
                 if let [qualified] = names.iter().collect::<Vec<_>>().as_slice() {
                     let found = index.declarations_in(qualified, path);
@@ -2168,9 +2244,7 @@ pub(crate) fn direct_members(
                         return Known::Yes(
                             found
                                 .into_iter()
-                                .map(|declaration| {
-                                    (declaration.file.clone(), declaration.fact.clone())
-                                })
+                                .map(|declaration| declaration.reference)
                                 .collect(),
                         );
                     }
@@ -2223,10 +2297,13 @@ pub(crate) fn a_class_nested_in_another(scopes: &ScopeTree, class: &str) -> Opti
 ///
 /// What is still left out is a member with **no** name at all, which a fact now has only where the source has no
 /// spelling to read.
-pub(crate) fn recorded_names(members: &[ProjectMember]) -> impl Iterator<Item = String> + '_ {
+pub(crate) fn recorded_names<'a>(
+    index: &'a ProjectIndex,
+    members: &'a [ProjectMember],
+) -> impl Iterator<Item = String> + 'a {
     members
         .iter()
-        .map(|member| member.fact.name.to_string())
+        .map(|member| index.member_name(member).to_string())
         .filter(|name| !name.is_empty())
 }
 
@@ -2243,20 +2320,24 @@ pub(crate) fn recorded_names(members: &[ProjectMember]) -> impl Iterator<Item = 
 /// A member with no recorded name is skipped for the same reason it takes no part in hiding — see
 /// [`recorded_names`] — and skipping it is the conservative direction: claiming two declarations are one contested
 /// name would be a definite statement about a name this layer cannot read.
-pub(crate) fn mark_ambiguity(members: &mut [ProjectMember]) {
+pub(crate) fn mark_ambiguity(index: &ProjectIndex, members: &mut [ProjectMember]) {
     let mut declaring: HashMap<String, HashSet<String>> = HashMap::new();
 
-    for member in members.iter().filter(|member| !member.fact.name.is_empty()) {
+    for member in members
+        .iter()
+        .filter(|member| !index.member_name(member).is_empty())
+    {
         declaring
-            .entry(member.fact.name.to_string())
+            .entry(index.member_name(member).to_string())
             .or_default()
             .insert(member.declared_in.clone());
     }
 
     for member in members.iter_mut() {
-        member.ambiguous = !member.fact.name.is_empty()
+        let name = index.member_name(member).to_string();
+        member.ambiguous = !name.is_empty()
             && declaring
-                .get(member.fact.name.as_str())
+                .get(&name)
                 .is_some_and(|classes| classes.len() > 1);
     }
 }

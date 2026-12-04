@@ -15,7 +15,7 @@
 //!   not reported  a function whose return type is `auto` — a deduction question, not a conversion one
 //! ```
 //!
-//! # Why the conversion question is asked of [`Type::convertible_to`]
+//! # Why the conversion question is asked of [`ComputedType::convertible_to`]
 //!
 //! Because that is the crate's single answer to "can a value of this type be used where that one is declared", and
 //! a check with an opinion of its own would be a second answer that drifts from the first. It is `Known`-valued, so
@@ -28,10 +28,11 @@
 
 use super::a_class_can_be_built_from;
 use super::a_literal_zero;
+use super::function_head;
 use super::is_a_function_definition;
-use super::return_type_written_by;
 use super::the_returns_in;
 use super::{Check, CheckContext, DiagnosticCode};
+use crate::DeclKind;
 use crate::Known;
 use crate::sema;
 use cpp_parser::CppAstNode;
@@ -51,13 +52,35 @@ impl Check for ReturnTypeMismatch {
             .filter(is_a_function_definition)
             .collect::<Vec<_>>()
         {
-            let Some(declared) = return_type_written_by(&function) else {
+            // **The type the declaration's fact recorded**, not the text before the name: `static int f()` is
+            // `int` and `explicit S(int)` is no return type at all, and the fact is the layer that already decided
+            // both — it holds a [`DeclaredType`](crate::cache::summary::DeclaredType) resolved once when the file
+            // was read. The node's name range finds the fact, in the file's own coordinates.
+            let Some(head) = function_head(&function) else {
                 continue;
             };
-            // A placeholder is a deduction question, not a conversion one.
-            if declared == "auto" || declared == "decltype(auto)" {
+            let Some(fact) = context
+                .fact_declared_at(head.name_range)
+                .filter(|fact| fact.kind == DeclKind::Function)
+            else {
+                continue;
+            };
+            let Some(computed) = context.index().computed_returns_of(fact) else {
+                continue;
+            };
+            // A placeholder is a deduction question, not a conversion one — asked of the **type's variants**, so
+            // `auto&` is the same answer as `auto`.
+            if computed.is_a_placeholder() {
                 continue;
             }
+            // **The return type as the conversion question takes it**, and the spelling the message quotes. The two
+            // come from the same fact, and the type carries C's tag (`struct point`) — nothing here reads the
+            // spelling for it.
+            let declared = context
+                .index()
+                .returns_spelling_of(fact)
+                .map_or_else(|| computed.to_string(), |written| written.to_string());
+            let declared_type = computed.clone();
 
             for returned in the_returns_in(&function) {
                 // **A `co_return` is the coroutine promise`s business, not a conversion.** The parser files
@@ -85,7 +108,7 @@ impl Check for ReturnTypeMismatch {
                     // defines it is absent: measured on sqlite's JNI binding, every `return;` in such a function was
                     // reported. `parse_type_spelling` drops the convention, and `is_void` is the question.
                     None => {
-                        if !sema::types::parse_type_spelling(&declared).is_void() {
+                        if !declared_type.is_void() {
                             context.add(
                                 DiagnosticCode::ReturnTypeMismatch,
                                 source_range(returned.get_range()),
@@ -97,7 +120,7 @@ impl Check for ReturnTypeMismatch {
                             );
                         }
                     }
-                    Some(_) if declared == "void" => {
+                    Some(_) if declared_type.is_void() => {
                         // A value from a `void` function is legal when the expression is itself `void` — which is
                         // the common shape `return f();` — and this layer does not distinguish them.
                     }
@@ -118,21 +141,22 @@ impl Check for ReturnTypeMismatch {
                             continue;
                         };
                         // **C's string-literal rule** — see
-                        // [`CheckContext::a_string_literal_in_a_char_pointer_position`].
+                        // [`CheckContext::a_string_literal_in_a_char_pointer_position`]. The target is the fact's
+                        // **type**, asked structurally.
                         if context.a_string_literal_in_a_char_pointer_position(
                             expression.syntax(),
-                            &declared,
+                            &declared_type,
                         ) {
                             continue;
                         }
-                        // **The shared facility**, the same one `param-type-check` and `assign-type-check` ask: it normalises
-                        // the spelling (a return type written `const std::string&` is a reference, and `class_name()` answers
-                        // `None` for one), asks the type relation first and the index only for the class question. Only
-                        // `Refused` reports, so an unread class stays quiet — which is the rule the module's own note above
-                        // is about.
-                        let conversion = sema::convert::conversion(
+                        // **The shared facility**, the same one `param-type-check` and `assign-type-check` ask. It
+                        // takes the parsed return type — the shape a reference or a qualifier is transparent
+                        // through — asks the type relation first and the index only for the class question. Only
+                        // `Refused` reports, so an unread class stays quiet — which is the rule the module's own
+                        // note above is about.
+                        let conversion = sema::convert::conversion_to(
                             &from,
-                            &declared,
+                            &declared_type,
                             context.language.family(),
                             |class| a_class_can_be_built_from(context, class, &from),
                         );

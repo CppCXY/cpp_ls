@@ -35,9 +35,10 @@
 //! ranking it as `Exact` would let it win an argument it knows nothing about. So it is its own rank: it neither wins
 //! nor loses, and a candidate that has one can win only by being the sole viable candidate.
 
+use crate::index;
+use crate::index::types::{ComputedType, PrimaryType};
 use crate::sema;
 use crate::sema::symbol::Known;
-use crate::sema::types::parse_type_spelling;
 
 /// **How well one argument matches one parameter**, best first.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -55,12 +56,32 @@ pub(crate) enum Match {
     NotViable,
 }
 
+/// **A declaration's parameters as a caller hands them to the resolver** — the structured types in order, and the
+/// list-level `...`, which is a property of the declaration rather than of any one parameter.
+///
+/// This is the boundary type of [`crate::Session::the_declaration_a_call_means`]: a caller that holds a declaration's
+/// facts resolves them once with [`crate::ProjectIndex::parameter_type`]
+/// ([`crate::ProjectIndex::parameter_types_of`] does the whole list) and passes the values. There is deliberately no
+/// spelling here — a resolver that took text would be a resolver that parsed it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DeclaredParameters {
+    pub types: Vec<ComputedType>,
+    pub variadic: bool,
+}
+
+impl DeclaredParameters {
+    pub fn new(types: Vec<ComputedType>, variadic: bool) -> DeclaredParameters {
+        DeclaredParameters { types, variadic }
+    }
+}
+
 /// **One candidate** — a declaration a call could be calling.
 #[derive(Clone, Debug)]
 pub(crate) struct Candidate {
-    /// The parameter spellings, in order. A spelling rather than a [`crate::sema::types::Type`] because the callers
-    /// have spellings and the parse is cheap; see [`rank`].
-    pub(crate) parameters: Vec<String>,
+    /// The parameter types, in order, **as structures**. The callers that have a declaration's facts materialize
+    /// them once ([`crate::ProjectIndex::parameter_type`]); the CST callers read them from the parameter nodes. A
+    /// spelling is never the input here: [`rank`] compares types, not text.
+    pub(crate) parameters: Vec<ComputedType>,
     /// Does the parameter list end in `...`? Then any number of arguments may follow.
     pub(crate) variadic: bool,
     /// What to show a reader when this candidate is chosen: the spelling of the signature.
@@ -69,20 +90,20 @@ pub(crate) struct Candidate {
     /// [`choose`] — which is the language's rule and the reason `f(1)` means `f(int)` when both `f(int)` and a
     /// `template <typename T> f(T)` are in view.
     pub(crate) is_a_template: bool,
-    /// **What the declaration wrote**, before substitution — the spellings partial ordering compares. Empty for an
-    /// ordinary function.
-    pub(crate) declared: Vec<String>,
-    /// The template's parameter names, for deducing one declaration's spellings from another's.
+    /// **What the declaration wrote**, before substitution — the types partial ordering compares, structurally. Empty
+    /// for an ordinary function.
+    pub(crate) declared: Vec<ComputedType>,
+    /// The template's parameter names, for deducing one declaration's types from another's.
     pub(crate) template_parameters: Vec<String>,
     /// **How many parameters a call must supply** — the ones without a default argument. Equal to
     /// `parameters.len()` until a caller says otherwise, because the defaulted count is not in the type
-    /// spellings this candidate is built from.
+    /// structures this candidate is built from.
     pub(crate) required: usize,
 }
 
 impl Candidate {
-    /// The candidate an ordinary declaration writes: `void f(int, ...)` as `["int"]` and `variadic`.
-    pub(crate) fn new(parameters: Vec<String>, variadic: bool, signature: String) -> Self {
+    /// The candidate an ordinary declaration writes: `void f(int, ...)` as `[int]` and `variadic`.
+    pub(crate) fn new(parameters: Vec<ComputedType>, variadic: bool, signature: String) -> Self {
         Self {
             required: parameters.len(),
             parameters,
@@ -95,8 +116,8 @@ impl Candidate {
     }
 
     /// **The same candidate, with the parameters a call must supply.** A caller that has the declaration's
-    /// *spelling* can count the defaulted parameters — see [`defaults_in`] — and a defaulted tail is exactly what
-    /// makes a two-parameter overload reachable from a one-argument call.
+    /// [`crate::index::params::ParameterFact`]s knows which ones carry a default (`default_value`), and a defaulted
+    /// tail is exactly what makes a two-parameter overload reachable from a one-argument call.
     pub(crate) fn with_required(mut self, required: usize) -> Self {
         self.required = required.min(self.parameters.len());
         self
@@ -108,11 +129,11 @@ impl Candidate {
         self
     }
 
-    /// **The same candidate, with what the declaration wrote** — the spellings and the template names partial ordering
-    /// needs, kept beside the substituted ones the ranking uses.
+    /// **The same candidate, with what the declaration wrote** — the structured types and the template names partial
+    /// ordering needs, kept beside the substituted ones the ranking uses.
     pub(crate) fn with_declaration(
         mut self,
-        declared: Vec<String>,
+        declared: Vec<ComputedType>,
         template_parameters: Vec<String>,
     ) -> Self {
         self.is_a_template = !template_parameters.is_empty();
@@ -124,11 +145,11 @@ impl Candidate {
     /// **Can a call with this many arguments reach this candidate?**
     ///
     /// One rule is stated in the conservative direction: a parameter list that is longer than the argument list is
-    /// **viable**, because the extra parameters may have defaults and the default arguments are not in the spelling
+    /// **viable**, because the extra parameters may have defaults and the default arguments are not in the structure
     /// this reads. Treating them as "no" would delete the overload a program chose — `void f(int, int = 0);` is a
     /// real candidate for `f(1)`.
     fn takes(&self, arguments: usize) -> bool {
-        // **A default argument is a parameter the call may leave off, and the spelling says which ones.** Without the
+        // **A default argument is a parameter the call may leave off, and the fact says which ones.** Without the
         // count, `append(const _StringViewIsh&, size_type, size_type = npos)` was "viable" for `append(x)` and every
         // two- and three-parameter overload survived an arity filter it should not have.
         self.variadic || (arguments >= self.required && arguments <= self.parameters.len())
@@ -153,7 +174,7 @@ pub(crate) enum Choice {
 /// **The declarations a call can reach** — the candidates whose parameter list the arguments fit, in declaration
 /// order. The set [`choose`] ranks; a caller that shows a hover wants exactly these when nothing decides between them.
 pub(crate) fn viable_candidates(
-    argument_types: &[Known<String>],
+    argument_types: &[Known<ComputedType>],
     candidates: &[Candidate],
 ) -> Vec<usize> {
     (0..candidates.len())
@@ -171,7 +192,7 @@ pub(crate) fn viable_candidates(
         .collect()
 }
 
-pub(crate) fn choose(argument_types: &[Known<String>], candidates: &[Candidate]) -> Choice {
+pub(crate) fn choose(argument_types: &[Known<ComputedType>], candidates: &[Candidate]) -> Choice {
     let viable = viable_candidates(argument_types, candidates);
 
     if viable.is_empty() {
@@ -285,7 +306,11 @@ fn better(mine: &[Match], theirs: &[Match]) -> bool {
 }
 
 /// **How well one argument matches one parameter** — see [`Match`].
-pub(crate) fn rank(parameter: &str, argument: &Known<String>) -> Match {
+///
+/// Both sides are **structured types**. The caller materializes a declaration's parameter from its
+/// [`crate::index::params::ParameterFact`] and the argument from the inference engine, and nothing here parses a
+/// spelling: the shape comparison, the promotion test and the conversion relation all read the structure.
+pub(crate) fn rank(parameter: &ComputedType, argument: &Known<ComputedType>) -> Match {
     let argument = match argument {
         Known::Yes(argument) => argument,
         Known::No => return Match::NotViable,
@@ -298,46 +323,36 @@ pub(crate) fn rank(parameter: &str, argument: &Known<String>) -> Match {
         return Match::Exact;
     }
 
-    if is_a_promotion(&argument_shape, &parameter_shape) {
+    if is_a_promotion(argument_shape, parameter_shape) {
         return Match::Promotion;
     }
 
-    match parse_type_spelling(argument).convertible_to(&parse_type_spelling(parameter)) {
+    // The relation asks the question of the types themselves — the reference-and-`const` peel `the_shape_of` made is
+    // for *shape*, and the conversion question keeps the qualifiers that decide it.
+    match argument.convertible_to(parameter) {
         Known::Yes(()) => Match::Conversion,
         Known::No => Match::NotViable,
         Known::Unknown(_) => Match::Unranked,
     }
 }
 
-/// **A type without the things a call does not choose on**: top-level `const`, a reference, and the whitespace around
-/// them. `const T&` and `T` are one type as far as which overload a call picks.
-fn the_shape_of(spelling: &str) -> String {
-    let mut text = spelling.trim().to_string();
-    // Pointers and arrays are shape: strip the reference markers only.
+/// **A type without the things a call does not choose on**: top-level `const`/`volatile` and a reference. `const T&`
+/// and `T` are one type as far as which overload a call picks.
+fn the_shape_of(type_of: &ComputedType) -> &ComputedType {
+    let mut shape = type_of;
     loop {
-        let trimmed = text.trim();
-        if let Some(before) = trimmed
-            .strip_suffix("&&")
-            .or_else(|| trimmed.strip_suffix('&'))
-        {
-            text = before.trim_end().to_string();
-        } else {
-            break;
-        }
+        shape = match shape {
+            ComputedType::Reference { to, .. } => to,
+            ComputedType::Qualified(qualified) if qualified.is_const || qualified.is_volatile => {
+                &qualified.of
+            }
+            // **C's record tag is not a shape a call chooses on.** `struct point` and a `point` written without the
+            // keyword are one type to the language, and the tag is evidence for `sema::convert` rather than a
+            // difference between two candidates.
+            ComputedType::ElaboratedRecord { of, .. } => of,
+            other => return other,
+        };
     }
-    // A leading `const`/`volatile` on the object itself is not part of the choice.
-    loop {
-        let trimmed = text.trim_start();
-        if let Some(after) = trimmed
-            .strip_prefix("const ")
-            .or_else(|| trimmed.strip_prefix("volatile "))
-        {
-            text = after.trim_start().to_string();
-        } else {
-            break;
-        }
-    }
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// The promotions a compiler ranks above a conversion, and only those.
@@ -346,18 +361,20 @@ fn the_shape_of(spelling: &str) -> String {
 /// promotion, and the first version of this function said otherwise (it listed every wider integral type as a
 /// destination) — which made `f(long)` preferred over `f(int)` for a `short`, the opposite of what the language says.
 /// The other promotion is `float` to `double`.
-fn is_a_promotion(from: &str, to: &str) -> bool {
-    const NARROW: [&str; 6] = [
-        "char",
-        "signed char",
-        "unsigned char",
-        "short",
-        "short int",
-        "unsigned short",
-    ];
-    const TO_INT: [&str; 2] = ["int", "unsigned int"];
+fn is_a_promotion(from: &ComputedType, to: &ComputedType) -> bool {
+    let (ComputedType::Primary(from), ComputedType::Primary(to)) = (from, to) else {
+        return false;
+    };
 
-    (NARROW.contains(&from) && TO_INT.contains(&to)) || (from == "float" && to == "double")
+    (matches!(
+        from,
+        PrimaryType::Char
+            | PrimaryType::SignedChar
+            | PrimaryType::UnsignedChar
+            | PrimaryType::Short
+            | PrimaryType::UnsignedShort
+    ) && matches!(to, PrimaryType::Int | PrimaryType::UnsignedInt))
+        || (*from == PrimaryType::Float && *to == PrimaryType::Double)
 }
 
 #[cfg(test)]
@@ -365,15 +382,18 @@ mod tests {
     use super::*;
     use crate::sema;
 
-    fn a_type(spelling: &str) -> Known<String> {
-        Known::Yes(spelling.to_string())
+    /// **The tests' own notation for a type.** A product path never parses a spelling — this module's inputs are
+    /// `ComputedType`s built from facts or from the inference engine — but a unit test says `int` more readably than a
+    /// constructor tree would.
+    fn a_type(spelling: &str) -> Known<ComputedType> {
+        Known::Yes(sema::types::parse_type_spelling(spelling))
     }
 
     fn candidate(parameters: &[&str]) -> Candidate {
         Candidate::new(
             parameters
                 .iter()
-                .map(|parameter| (*parameter).to_string())
+                .map(|parameter| sema::types::parse_type_spelling(parameter))
                 .collect(),
             false,
             parameters.join(", "),
@@ -494,7 +514,7 @@ mod tests {
     }
 
     #[test]
-    fn a_more_parameterful_candidate_stays_viable_because_defaults_are_not_in_the_spelling() {
+    fn a_more_parameterful_candidate_stays_viable_because_defaults_are_not_in_the_structure() {
         let candidates = vec![candidate(&["int"]), candidate(&["int", "int"])];
         assert_eq!(
             choose(&[a_type("int")], &candidates),
@@ -504,222 +524,37 @@ mod tests {
     }
 }
 
-/// **A parameter's type without its name.**
+/// **The parameter types from CST facts**, with no parameter list parsing and no spelling in sight.
 ///
-/// `int n` and `const char* s` are how parameters are written, and a type comparison has to see `int` and
-/// `const char*`. The name is the last identifier when what precedes it is a type — a `const char* s` keeps its `*`,
-/// which is before the name. A heuristic, stated as one: a parameter this cannot separate keeps its whole spelling, and
-/// the resolver reads the pair as `Match::Unranked`, which is the quiet direction.
-pub(crate) fn a_type_without_its_name(parameter: &str) -> String {
-    let parameter = parameter.split('=').next().unwrap_or(parameter).trim();
-    let Some(last) = parameter.split_whitespace().last() else {
-        return parameter.to_string();
-    };
-    if last == parameter {
-        return parameter.to_string();
-    }
-    // **A name the pointer operators are attached to** — `char *text` is how most C writes a parameter, and the
-    // whitespace split leaves `*text` as the last token: not an identifier, so the existing test below failed, the
-    // name survived, and the spelling became a type *containing* a name. `parse_type_spelling("char *text")`
-    // answers a `Named` that no comparison can use, so every call through such a declaration answered `Unknown`:
-    // measured on a C project, `void takes(char *text);` declared and never defined — the ordinary header shape —
-    // made `param-type-check` blind to `takes(42)`. The operators stay with the type: `char *text` minus `text` is
-    // `char *`.
-    let operators = last
-        .chars()
-        .take_while(|character| *character == '*' || *character == '&')
-        .count();
-    if operators > 0 {
-        let name = &last[operators..];
-        if is_an_identifier(name) {
-            return parameter[..parameter.len() - name.len()]
-                .trim_end()
-                .to_string();
-        }
-    }
-    // **A name written inside parentheses** — `int (*callback)(int)`, `double (*row)[4]`. The declarator puts the
-    // name between `(*` and its `)`, and the type is the same spelling with the name taken out: `int (*)(int)`,
-    // `double (*)[4]`. Left in, the whole spelling is a `Named` that no comparison can use — the same failure the
-    // pointer case above records, for the shape a C header uses for every callback parameter.
-    if let Some(without) = a_pointer_to_a_named_thing(parameter) {
-        return without;
-    }
-    let is_a_name = is_an_identifier(last);
-    if is_a_name {
-        return parameter[..parameter.len() - last.len()]
-            .trim_end()
-            .to_string();
-    }
-    parameter.to_string()
-}
-
-/// **The same spelling with a parenthesised declarator's name taken out** — `int (*callback)(int)` →
-/// `int (*)(int)`, `double (*row)[4]` → `double (*)[4]`.
+/// Each fact already carries its lowered [`ComputedType`] — a declaration's parameters are values, not handles into
+/// a table — so this clones it. `c_style_variadic` is the list-level `...`, which is not a parameter and therefore has
+/// no fact of its own: the caller passes the bit the declaration recorded.
 ///
-/// `None` when the parentheses hold something that is not one identifier (`(*)(int)` needs nothing, and
-/// `(*a, b)` is not a declarator).
-fn a_pointer_to_a_named_thing(parameter: &str) -> Option<String> {
-    let open = parameter.find("(*")?;
-    let rest = &parameter[open + 2..];
-    let close = rest.find(')')?;
-    let name = rest[..close].trim();
-    if !is_an_identifier(name) {
-        return None;
-    }
-    Some(format!("{}(*){}", &parameter[..open], &rest[close + 1..]))
-}
-
-/// Is this the spelling of one identifier — a parameter's own name?
-fn is_an_identifier(text: &str) -> bool {
-    text.chars()
-        .next()
-        .is_some_and(|character| character.is_alphabetic() || character == '_')
-        && text
-            .chars()
-            .all(|character| character.is_alphanumeric() || character == '_')
-}
-
-/// **How many parameters of a `parameter_list` spelling have a default argument** — the arguments a call may leave
-/// off.
-///
-/// Counted at the spelling level, at the same top-level commas [`parameters_in`] splits on, because a default value
-/// carries commas of its own: `void f(std::map<int, int> m = {})` has one defaulted parameter, not two parameters.
-pub fn defaults_in(parameter_list: &str) -> usize {
-    let inner = parameter_list
-        .trim()
-        .trim_start_matches('(')
-        .trim_end_matches(')');
-    let mut defaults = 0usize;
-    let mut depth = 0i32;
-    let mut current = String::new();
-    let count = |parameter: &str, defaults: &mut usize| {
-        let outside = {
-            let mut without = String::new();
-            let mut depth = 0i32;
-            for character in parameter.trim().chars() {
-                match character {
-                    '<' | '(' | '[' => depth += 1,
-                    '>' | ')' | ']' => depth -= 1,
-                    _ if depth > 0 => continue,
-                    _ => {}
-                }
-                without.push(character);
-            }
-            without
-        };
-        if outside.contains('=') {
-            *defaults += 1;
-        }
-    };
-    for character in inner.chars() {
-        match character {
-            '<' | '(' | '[' => depth += 1,
-            '>' | ')' | ']' => depth -= 1,
-            ',' if depth == 0 => {
-                count(&current, &mut defaults);
-                current.clear();
-                continue;
-            }
-            _ => {}
-        }
-        current.push(character);
-    }
-    if !current.trim().is_empty() && current.trim() != "..." {
-        count(&current, &mut defaults);
-    }
-    defaults
-}
-
-/// **The parameter types in a `parameter_list` spelling**, and whether it ends in `...`.
-///
-/// `(int a, const char* b = 0)` is `["int", "const char*"]`; `(Args&&... args)` is `([], true)`. The split is at a
-/// comma at depth zero, because `std::pair<int, int>` is one parameter; the default and the parameter's own name are
-/// dropped by [`a_type_without_its_name`]. A spelling whose parentheses are unbalanced answers what it could read —
-/// a caller that cannot parse a declaration is a caller that should rank it as `Unranked`, not that should panic.
-pub fn parameters_in(parameter_list: &str) -> (Vec<String>, bool) {
-    let inner = parameter_list
-        .trim()
-        .trim_start_matches('(')
-        .trim_end_matches(')');
-
+/// A **pack** is one parameter whose `...` belongs to its declaration rather than to its type: the element type is
+/// what the ranking compares an argument against, and a `Pack` wrapper a structural reading produced is peeled here.
+pub fn parameters_in_facts(
+    facts: &[index::params::ParameterFact],
+    c_style_variadic: bool,
+) -> (Vec<ComputedType>, bool) {
     let mut parameters = Vec::new();
-    let mut variadic = false;
-    let mut depth = 0i32;
-    let mut current = String::new();
-    let take = |parameter: &str, parameters: &mut Vec<String>, variadic: &mut bool| {
-        let parameter = parameter.trim();
-        if parameter.is_empty() {
-            return;
-        }
-        // **`...` declares a pack only where the parameter writes one.** `const format_string<_Types...> _Fmt` has a
-        // *template* argument pack inside its type and is an ordinary parameter — dropping it as the pack erased the
-        // whole list for `std::format`: measured, `(const format_string<_Types...> _Fmt, _Types&&... _Args)` came back
-        // `([], true)` and the locale overload kept only its first parameter, which left the ranking with nothing to
-        // compare and `auto enenn = std::format(…)` with no type. The angles are skipped before the question is asked.
-        let outside_the_arguments = {
-            let mut without = String::new();
-            let mut depth = 0i32;
-            for character in parameter.chars() {
-                match character {
-                    '<' => depth += 1,
-                    '>' => depth -= 1,
-                    _ if depth > 0 => continue,
-                    _ => {}
-                }
-                without.push(character);
-            }
-            without
+    let mut variadic = c_style_variadic;
+    for fact in facts {
+        let Some(type_of) = fact.type_of.as_computed() else {
+            continue;
         };
-        if outside_the_arguments.contains("...") {
-            *variadic = true;
+        if fact.pack {
+            variadic = true;
             // **A pack is ranked by its element type.** `_Args&&... _Args` faces as many arguments as the call writes,
-            // and every one of them is `_Args&&` — so the spelling without the `...` and without the parameter's own
-            // name is what the ranking compares an argument against. Dropped whole (as it was), the candidate had no
-            // parameters at all: measured on libstdc++'s `make_unique`, whose `_Args&&...` overload ranked `Unranked`
-            // against a plain `size_t` one, so the call was ambiguous and `auto unique = std::make_unique<Resource>(1);`
-            // had no type. A C-style `...` writes no type, and its element is empty — it still ends the list and adds no
-            // parameter.
-            let element = a_type_without_its_name(&outside_the_arguments.replace("...", ""));
-            if !element.trim().is_empty() {
-                parameters.push(element);
-            }
-            return;
-        }
-        parameters.push(a_type_without_its_name(parameter));
-    };
-
-    // **The list is split by the parser when it can be**, so a comparison in a default argument (`bool ok = 1 < 2`)
-    // and a function-pointer parameter are one parameter each. The old walk is kept as the fallback for a spelling
-    // the synthetic declaration cannot parse. A C-style `...` is a token rather than a `CppParam`, so the whole-list
-    // guard below still supplies it.
-    let parsed = sema::call_syntax::parameters_in_a_written_list(parameter_list);
-    if parsed.is_some() {
-        variadic |= parameter_list.contains("...");
-    }
-    match parsed {
-        Some(parts) => {
-            for (_, parameter) in parts {
-                take(&parameter, &mut parameters, &mut variadic);
-            }
-        }
-        None => {
-            for character in inner.chars() {
-                match character {
-                    '<' | '(' | '[' => depth += 1,
-                    '>' | ')' | ']' => depth -= 1,
-                    ',' if depth == 0 => {
-                        take(&current, &mut parameters, &mut variadic);
-                        current.clear();
-                        continue;
-                    }
-                    _ => {}
-                }
-                current.push(character);
-            }
-            take(&current, &mut parameters, &mut variadic);
+            // and every one of them is `_Args&&`, so the element — not the pack — is what an argument is compared
+            // against. A C-style `...` writes no parameter at all and never reaches this arm.
+            parameters.push(match type_of {
+                ComputedType::Pack(of) => (*of).clone(),
+                other => other,
+            });
+        } else {
+            parameters.push(type_of);
         }
     }
-
     (parameters, variadic)
 }
 
@@ -740,11 +575,11 @@ pub(crate) fn more_specialized(mine: &Candidate, theirs: &Candidate) -> bool {
                 .declared
                 .iter()
                 .zip(&to.declared)
-                .all(|(from_spelling, to_spelling)| {
+                .all(|(from_type, to_type)| {
                     sema::deduction::deduce(
                         &from.template_parameters,
-                        std::slice::from_ref(from_spelling),
-                        &[Known::Yes(to_spelling.clone())],
+                        std::slice::from_ref(from_type),
+                        &[Known::Yes(to_type.clone())],
                     )
                     .is_some()
                 })
@@ -755,98 +590,125 @@ pub(crate) fn more_specialized(mine: &Candidate, theirs: &Candidate) -> bool {
     theirs_deduces_into_mine && !mine_deduces_into_theirs
 }
 
+fn lowered(source: &str) -> (Vec<ComputedType>, bool) {
+    use crate::cache::summary::DeclaredType;
+    use crate::index::params::parameter_facts_of;
+    use cpp_parser::{CppAstNode, CppParam, CppParamList, CppParser, ParserConfig};
+
+    let tree = CppParser::parse(source, ParserConfig::default());
+    let root = tree.get_red_root();
+    let list = root
+        .descendants()
+        .find_map(CppParamList::cast)
+        .expect("a parameter list");
+    let mut facts = parameter_facts_of(&list);
+    for fact in &mut facts {
+        let node = fact
+            .declaration
+            .to_node_from_root(&root)
+            .expect("the parameter node");
+        let parameter = CppParam::cast(node).expect("typed parameter");
+        let written = sema::types::type_of_a_parameter(&parameter).expect("a parameter type");
+        fact.type_of = DeclaredType::Computed(std::sync::Arc::new(written));
+    }
+    parameters_in_facts(&facts, list.is_variadic())
+}
+
 #[test]
 fn a_template_argument_pack_inside_a_parameter_is_not_the_parameter_pack() {
-    // `std::format`'s own spelling, and the bug the reader had: **any** `...` dropped the parameter, so both of its
-    // overloads came back with an empty list and the ranking had nothing to compare. Measured before the fix:
-    // `(const format_string<_Types...> _Fmt, _Types&&... _Args)` → `([], true)`.
-    //
-    // The trailing pack now contributes its **element** (`_Types&&`) rather than nothing — see `parameters_in`'s note on
-    // `make_unique` — while the pack *inside* `format_string<_Types...>` is still part of that parameter's own spelling.
+    // `std::format`'s own declaration, and the bug the spelling reader had: **any** `...` dropped the parameter, so
+    // both overloads came back with an empty list and the ranking had nothing to compare. The trailing pack now
+    // contributes its **element** (`_Types&&`) while the pack *inside* `format_string<_Types...>` is part of that
+    // parameter's own type.
+    let (parameters, variadic) =
+        lowered("void f(const format_string<_Types...> _Fmt, _Types&&... _Args);\n");
+    assert_eq!(parameters.len(), 2);
+    assert_eq!(parameters[0].class_name(), Some("format_string"));
+    assert_eq!(parameters[0].arguments().len(), 1);
     assert_eq!(
-        parameters_in("(const format_string<_Types...> _Fmt, _Types&&... _Args)"),
-        (
-            vec![
-                "const format_string<_Types...>".to_string(),
-                "_Types&&".to_string()
-            ],
-            true
-        )
+        parameters[1].to_string(),
+        "_Types&&",
+        "a pack is ranked by its element type"
     );
-    assert_eq!(
-        parameters_in(
-            "(const locale& _Loc, const wformat_string<_Types...> _Fmt, _Types&&... _Args)"
-        ),
-        (
-            vec![
-                "const locale&".to_string(),
-                "const wformat_string<_Types...>".to_string(),
-                "_Types&&".to_string()
-            ],
-            true
-        )
-    );
+    assert!(variadic);
 
     // **An ordinary parameter is still ordinary**, and a real pack is still the pack — the two halves the fix has to
     // keep apart.
+    let (parameters, variadic) = lowered("void f(int first, bool ok = 1 < 2, int last);\n");
     assert_eq!(
-        parameters_in("(int a, double b)"),
-        (vec!["int".to_string(), "double".to_string()], false)
+        parameters.len(),
+        3,
+        "a comparison in a default is not a bracket"
     );
-    // **A comparison in a default argument is not a template bracket.** The old depth walk never closed it and
-    // merged the parameters after it; the parser keeps the list.
     assert_eq!(
-        parameters_in("(int first, bool ok = 1 < 2, int last)"),
-        (
-            vec!["int".to_string(), "bool".to_string(), "int".to_string()],
-            false
-        )
+        parameters,
+        vec![
+            ComputedType::Primary(PrimaryType::Int),
+            ComputedType::Primary(PrimaryType::Bool),
+            ComputedType::Primary(PrimaryType::Int),
+        ]
     );
-    // **The parameter's name is not part of its type, even with no space in front of it.** `const char *format` is
-    // how most C writes a parameter: the whitespace split leaves `*format` as the last token, which is not an
-    // identifier, so the name used to survive — and a spelling that contains a name is a `Named` no comparison can
-    // use, which made `param-type-check` blind to every function *declared* (rather than defined) with a pointer
-    // parameter. Measured on a C project: `static void takes(char *text);` with `takes(42)` was silent.
-    assert_eq!(
-        parameters_in("(const char *format, ...)"),
-        (vec!["const char *".to_string()], true),
-        "a C-style variadic still ends the list, and the name goes: {:?}",
-        parameters_in("(const char *format, ...)")
-    );
-    assert_eq!(a_type_without_its_name("char *text"), "char *");
-    assert_eq!(a_type_without_its_name("char **text"), "char **");
-    assert_eq!(a_type_without_its_name("const char *text"), "const char *");
-    assert_eq!(a_type_without_its_name("int &value"), "int &");
-    assert_eq!(a_type_without_its_name("void *"), "void *");
-    // **A name inside parentheses comes out too**, and the type it leaves is a type-id a spelling parser reads:
-    // `int (*)(int)` is a pointer to a function, `double (*)[4]` a pointer to an array. The name had stayed in, which
-    // made the whole spelling a `Named` no comparison could use — every callback parameter of a header-declared
-    // function answered `Unknown`.
-    assert_eq!(
-        a_type_without_its_name("int (*callback)(int)"),
-        "int (*)(int)"
-    );
-    assert_eq!(a_type_without_its_name("double (*row)[4]"), "double (*)[4]");
-    assert_eq!(
-        a_type_without_its_name("void (*handler)(int, const char *)"),
-        "void (*)(int, const char *)"
-    );
-    // **A pack keeps its element type.** The test used to assert an empty list here, which is what made every pack
-    // candidate compare equal to every other one — see `parameters_in`'s note on `make_unique`.
-    assert_eq!(
-        parameters_in("(Args &&... args)"),
-        (vec!["Args &&".to_string()], true)
+    assert!(!variadic);
+
+    // **The parameter's name is not part of its type**: `const char *format` is `const char*`, read from the node's
+    // own specifier sequence and declarator.
+    let (parameters, variadic) = lowered("void f(const char *format, ...);\n");
+    assert_eq!(parameters.len(), 1);
+    assert_eq!(parameters[0].class_name(), None, "a pointer is not a class");
+    assert_eq!(parameters[0].to_string(), "const char*");
+    assert!(variadic, "a C-style variadic still ends the list");
+}
+
+#[test]
+fn a_parameter_written_with_the_declarations_template_parameter_is_a_parameter() {
+    use crate::DeclaredType;
+    use crate::index::params::parameter_facts_of;
+    use cpp_parser::{CppAstNode, CppParam, CppParamList, CppParser, ParserConfig};
+
+    // The declaration's own template parameter names applied to the **structured** type — the structural form of
+    // `with_template_parameters`, which is what makes a member's `T&&` substitutable.
+    let tree = CppParser::parse("void f(T&& value);\n", ParserConfig::default());
+    let root = tree.get_red_root();
+    let list = root
+        .descendants()
+        .find_map(CppParamList::cast)
+        .expect("a parameter list");
+    let mut facts = parameter_facts_of(&list);
+    let node = facts[0]
+        .declaration
+        .to_node_from_root(&root)
+        .expect("the parameter node");
+    let parameter = CppParam::cast(node).expect("typed parameter");
+    let written = sema::types::type_of_a_parameter(&parameter).expect("a parameter type");
+    let written = sema::types::with_template_parameters(written, &["T".to_string()]);
+    facts[0].type_of = DeclaredType::Computed(std::sync::Arc::new(written));
+
+    let (parameters, _) = parameters_in_facts(&facts, false);
+    assert_eq!(parameters.len(), 1);
+    assert!(
+        matches!(
+            &parameters[0],
+            ComputedType::Reference { to, rvalue: true } if matches!(&**to, ComputedType::TemplateParameter(name) if name == "T")
+        ),
+        "`T&&` is a reference to the template parameter, not to a class called `T`: {parameters:?}"
     );
 }
 
 #[test]
 fn the_more_specialized_of_two_templates_wins() {
+    // **A declaration's written type carries its template parameters structurally** — the fact builder applies
+    // `with_template_parameters`, and this notation does the same for a hand-built candidate.
+    let a_written_type = |spelling: &str| {
+        let parsed = sema::types::parse_type_spelling(spelling);
+        sema::types::with_template_parameters(parsed, &["T".to_string()])
+    };
+    let an_argument = |spelling: &str| Known::Yes(sema::types::parse_type_spelling(spelling));
     // The shape that needed it: `take(T*)` and `take(T)` both deduce to `int*` for an `int*` argument, so the
     // ranking ties and the language's answer is partial ordering — `T*` is more specialized.
-    let by_pointer = Candidate::new(vec!["int*".to_string()], false, "take(T*)".to_string())
-        .with_declaration(vec!["T*".to_string()], vec!["T".to_string()]);
-    let by_value = Candidate::new(vec!["int*".to_string()], false, "take(T)".to_string())
-        .with_declaration(vec!["T".to_string()], vec!["T".to_string()]);
+    let by_pointer = Candidate::new(vec![a_written_type("int*")], false, "take(T*)".to_string())
+        .with_declaration(vec![a_written_type("T*")], vec!["T".to_string()]);
+    let by_value = Candidate::new(vec![a_written_type("int*")], false, "take(T)".to_string())
+        .with_declaration(vec![a_written_type("T")], vec!["T".to_string()]);
 
     assert!(
         more_specialized(&by_pointer, &by_value),
@@ -858,7 +720,7 @@ fn the_more_specialized_of_two_templates_wins() {
     );
 
     let chosen = choose(
-        &[Known::Yes("int*".to_string())],
+        &[an_argument("int*")],
         &[by_pointer.clone(), by_value.clone()],
     );
     assert_eq!(
@@ -871,7 +733,7 @@ fn the_more_specialized_of_two_templates_wins() {
     assert!(!more_specialized(&by_value, &by_value));
     assert_eq!(
         choose(
-            &[Known::Yes("int*".to_string())],
+            &[an_argument("int*")],
             &[by_value.clone(), by_value.clone()]
         ),
         Choice::Ambiguous

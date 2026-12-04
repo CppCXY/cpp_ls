@@ -77,19 +77,29 @@ impl Check for PureVirtualNotOverridden {
             // **Every pure virtual the hierarchy shows**, minus the ones something below already implemented.
             let mut missing: Vec<String> = Vec::new();
             for member in &list.members {
-                if member.fact.kind != DeclKind::Function
-                    || !member.fact.modifiers.contains(DeclModifiers::PURE)
+                if context.index().member_kind(member) != Some(DeclKind::Function)
+                    || !context
+                        .index()
+                        .member_modifiers(member)
+                        .is_some_and(|modifiers| modifiers.contains(DeclModifiers::PURE))
                 {
                     continue;
                 }
                 let overridden = list.members.iter().any(|other| {
-                    other.fact.kind == DeclKind::Function
-                        && other.fact.name == member.fact.name
+                    context.index().member_kind(other) == Some(DeclKind::Function)
+                        && context.index().member_name(other) == context.index().member_name(member)
                         && other.depth < member.depth
-                        && !other.fact.modifiers.contains(DeclModifiers::PURE)
+                        && context
+                            .index()
+                            .member_modifiers(other)
+                            .is_some_and(|modifiers| !modifiers.contains(DeclModifiers::PURE))
                 });
-                if !overridden && !missing.iter().any(|name| name == member.fact.name.as_str()) {
-                    missing.push(member.fact.name.to_string());
+                if !overridden
+                    && !missing
+                        .iter()
+                        .any(|name| name == context.index().member_name(member))
+                {
+                    missing.push(context.index().member_name(member).to_string());
                 }
             }
             if missing.is_empty() {

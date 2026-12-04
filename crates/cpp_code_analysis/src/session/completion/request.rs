@@ -8,6 +8,7 @@ use crate::DeclKind;
 use crate::DeclModifiers;
 use crate::HeaderIndex;
 use crate::Known;
+use crate::ProjectMember;
 use crate::completion;
 use crate::doc;
 use crate::file;
@@ -557,11 +558,17 @@ impl<F: FileProvider + Clone> Session<F> {
             expression,
             0,
         ) {
-            Known::Yes((type_of, file)) => Known::Yes(ExpressionType {
-                expression: written,
-                type_of: type_of.to_string(),
-                file,
-            }),
+            Known::Yes((type_of, file)) => {
+                if written.contains("transform") {
+                    eprintln!("[expr transform] written={:?} type={:?}", written, type_of);
+                }
+                Known::Yes(ExpressionType {
+                    expression: written,
+                    type_of: type_of.to_string(),
+                    type_value: Some(type_of),
+                    file,
+                })
+            }
             Known::Unknown(reason) => Known::Unknown(reason),
             Known::No => Known::No,
         }
@@ -591,6 +598,7 @@ impl<F: FileProvider + Clone> Session<F> {
         Some(ExpressionType {
             expression: object.text().to_string().trim().to_string(),
             type_of: type_of.to_string(),
+            type_value: Some(type_of),
             file,
         })
     }
@@ -652,6 +660,7 @@ impl<F: FileProvider + Clone> Session<F> {
             Known::Yes((type_of, file)) => Known::Yes(ExpressionType {
                 expression: written.clone(),
                 type_of: type_of.to_string(),
+                type_value: Some(type_of),
                 file,
             }),
             Known::Unknown(reason) => Known::Unknown(reason),
@@ -665,7 +674,7 @@ impl<F: FileProvider + Clone> Session<F> {
         // Only when both are true: this reading has **nothing** to say, and the expression **contains an invocation**.
         // A crossing on anything else would be a second reading of the same text, and the two can disagree — that is
         // what a `#if` is for.
-        if matches!(answer, Known::Unknown(_)) {
+        if matches!(answer, Known::Unknown(_)) && expression_contains_a_macro_call(&expression) {
             // **A member of a macro's expansion is asked as a member, not as an expression.** A span cannot cross the
             // expansion exactly — the writer maps the invocation's trailing bytes to the end of what it expanded — so
             // asking the whole `tsvalue(o)->shrlen` in the rendering answered the *object*'s type (`TString*`) rather
@@ -674,17 +683,26 @@ impl<F: FileProvider + Clone> Session<F> {
             if let Some(access) = sema::resolve::member_access_of(&expression)
                 && let Some(object_type) =
                     self.the_type_of_an_expression_in_the_rendering(&view.path, &access.object)
-                && let Known::Yes(list) = self.members_of(view, &object_type.type_of)
+                && let Known::Yes(list) = match &object_type.type_value {
+                    Some(class) => self.members_of_type(view, class),
+                    None => self.members_of(view, &object_type.type_of),
+                }
                 && let Some(member) = list
                     .members
                     .iter()
-                    .find(|member| member.fact.name == access.member)
-                && let Some(spelled) = member.fact.type_of.clone()
+                    .find(|member| self.store.index().member_name(member) == access.member)
+                && let Some(file) = self
+                    .store
+                    .index()
+                    .member_path(member)
+                    .map(Path::to_path_buf)
+                && let Some(spelled) = self.store.index().member_type_spelling(member)
             {
                 return Known::Yes(ExpressionType {
                     expression: written,
                     type_of: spelled.to_string(),
-                    file: member.file.clone(),
+                    type_value: None,
+                    file,
                 });
             }
             // **A name alone is a declaration question, not a span.** A macro's name has no rendering counterpart at
@@ -719,8 +737,22 @@ impl<F: FileProvider + Clone> Session<F> {
         view: &FileView,
         offset: ReadingOffset,
     ) -> Option<ProjectDefinition> {
+        let member = self.member_row_of_the_enclosing_class(view, offset)?;
+        Some(ProjectDefinition {
+            file: member.fact.file,
+            fact: member.fact,
+        })
+    }
+
+    /// **The same member as a row**, for a display consumer that wants the *substituted* fact — the card shows
+    /// `Node *` for a base's `T *`, and a [`ProjectDefinition`] is a reference to the declaration's own arena entry.
+    pub fn member_row_of_the_enclosing_class(
+        &self,
+        view: &FileView,
+        offset: ReadingOffset,
+    ) -> Option<ProjectMember> {
         let callee = sema::resolve::name_node_at(&view.root, offset.get())?;
-        index::project::a_member_of_the_enclosing_class(
+        index::project::a_member_row_of_the_enclosing_class(
             self.store.index(),
             &view.scopes,
             &view.root,
@@ -806,26 +838,41 @@ impl<F: FileProvider + Clone> Session<F> {
         else {
             return None;
         };
-        // **A binding is a place to jump to, not the declaration's facts.** `definition` answers the call's name from
-        // the file's own scope tree, and a binding records no parameter list or template parameters — the index's fact
-        // is the one that does. The same split the hover's card already makes.
+        // **A definition answer is a reference, not the declaration's facts.** `definition` answers the call's name
+        // from the file's own scope tree; the arena fact is the one that carries the parameter list and template
+        // parameters. The same split the hover's card already makes.
+        let fact_file = self.definition_path(&found)?;
+        let found_fact = self.definition_fact(&found)?;
         let fact = match self
             .store
             .index()
-            .definition(&found.fact.qualified_name(), &view.path)
+            .definition(&found_fact.qualified_name(), &view.path)
         {
-            Known::Yes(indexed) => indexed.fact,
-            _ => found.fact,
+            Known::Yes(indexed) => self.definition_fact(&indexed).unwrap_or(found_fact),
+            _ => found_fact,
         };
         if fact.kind != DeclKind::Function || fact.parameters().is_empty() {
             return None;
         }
-        let parameter_list = fact.parameter_list()?;
-        let parameter_types = inlay::parameter_types_in_a_written_list(parameter_list);
+        // **The inserted summary already has parameter types.** A fact's parameter resolves to the computation layer
+        // through [`crate::ProjectIndex::parameter_type`] — a stored handle materialized read-only, so a
+        // template-argument hint costs no parse and no write to the type store — and the hint quotes it.
+        let parameter_types: Vec<String> = self
+            .store
+            .index()
+            .parameter_facts_of(&fact_file, fact)
+            .iter()
+            .filter_map(|parameter| self.store.index().parameter_type(parameter))
+            .map(|computed| computed.to_string())
+            .collect();
         if parameter_types.is_empty() {
             return None;
         }
-        Some((end, fact.parameters().to_vec(), parameter_types))
+        Some((
+            end,
+            fact.parameters().iter().map(ToString::to_string).collect(),
+            parameter_types,
+        ))
     }
 
     pub fn type_hints(&self, view: &FileView, range: SourceRange) -> Vec<inlay::TypeHint> {
@@ -843,16 +890,28 @@ impl<F: FileProvider + Clone> Session<F> {
             |at| {
                 let local = self.definition(view, ReadingOffset::new(at)).value();
                 let indexed = local.as_ref().and_then(|found| {
+                    let fact = self.definition_fact(found)?;
                     self.store
                         .index()
-                        .definition(&found.fact.qualified_name(), &view.path)
+                        .definition(&fact.qualified_name(), &view.path)
                         .value()
                 });
                 indexed
-                    .and_then(|found| found.fact.returns.map(|returns| returns.to_string()))
+                    .and_then(|found| {
+                        let fact = self.definition_fact(&found)?;
+                        self.store
+                            .index()
+                            .returns_spelling_of(fact)
+                            .map(|spelled| spelled.to_string())
+                    })
                     .or_else(|| {
-                        local
-                            .and_then(|found| found.fact.returns.map(|returns| returns.to_string()))
+                        local.and_then(|found| {
+                            let fact = self.definition_fact(&found)?;
+                            self.store
+                                .index()
+                                .returns_spelling_of(fact)
+                                .map(|spelled| spelled.to_string())
+                        })
                     })
             },
         );
@@ -949,15 +1008,19 @@ impl<F: FileProvider + Clone> Session<F> {
         let object_is_const = self.the_object_is_const(view, object_at);
         let object_is_const = object_is_const?;
 
-        let members = self.members_of(view, &object.type_of);
+        let members = match &object.type_value {
+            Some(class) => self.members_of_type(view, class),
+            None => self.members_of(view, &object.type_of),
+        };
         let Known::Yes(list) = members else {
             return None;
         };
-        let mut candidates: Vec<&index::project::ProjectMember> = list
+        let index = self.store.index();
+        let mut candidates: Vec<&ProjectMember> = list
             .members
             .iter()
-            .filter(|member| member.fact.kind == DeclKind::Function)
-            .filter(|member| member.fact.name == access.member)
+            .filter(|member| index.member_kind(member) == Some(DeclKind::Function))
+            .filter(|member| index.member_name(member) == access.member)
             // **The argument has to be a *template parameter* of the callee.** `call(std::function<void(Foo&)>)`
             // needs no deduction — the type is written — so a candidate with a concrete parameter is not this
             // question's.
@@ -965,40 +1028,41 @@ impl<F: FileProvider + Clone> Session<F> {
                 // **A parameter the callee *declares as a template parameter*** — its own head names it, which is a
                 // question about that declaration rather than the naming convention a check reads
                 // (`names_a_template_parameter_for_a_check` knows `T` and `_Ty`, and `Fn` is neither).
-                let Some(list) = member.fact.parameter_list() else {
+                let Some(fact) = index.member_fact(member) else {
                     return false;
                 };
-                let types = sema::overload::parameters_in(list).0;
-                let Some(written) = types.get(at) else {
+                // **The parameter's own type, structurally.** A member's list is a fact like any other; each
+                // parameter carries its lowered type, and the name a template parameter is compared against is the
+                // type's bare name — no spelling is parsed and no text is split into words.
+                let file = index.member_path(member).unwrap_or(Path::new(""));
+                let (parameters, _) = sema::overload::parameters_in_facts(
+                    index.parameter_facts_of(file, fact),
+                    false,
+                );
+                let Some(parameter) = parameters.get(at) else {
                     return false;
                 };
-                // **The type is the first word** — `parameters_in` keeps the parameter's name (`"Fn &&fn"`), and
-                // `const` may stand in front of the type rather than after it.
-                let mut words = written.split_whitespace();
-                let mut first = words.next().unwrap_or_default();
-                if first == "const" {
-                    first = words.next().unwrap_or_default();
-                }
-                let core = first.trim_end_matches(['&', '*']);
-                member
-                    .fact
-                    .parameters()
-                    .iter()
-                    .any(|parameter| parameter == core)
+                let Some(core) = parameter.bare_name() else {
+                    return false;
+                };
+                fact.parameters().iter().any(|name| name == core)
             })
             // Rule 1: a `const` object reaches only the `const` members.
             .filter(|member| {
-                !object_is_const || member.fact.modifiers.contains(DeclModifiers::CONST)
+                !object_is_const
+                    || index
+                        .member_modifiers(member)
+                        .is_some_and(|modifiers| modifiers.contains(DeclModifiers::CONST))
             })
             .collect();
         if candidates.is_empty() {
             return None;
         }
         // Rule 3: a constraint that cannot be evaluated leaves the choice open, while more than one survives.
-        let constrained = |member: &&index::project::ProjectMember| {
-            member
-                .fact
-                .requires_clause()
+        let constrained = |member: &&ProjectMember| {
+            index
+                .member_fact(member)
+                .and_then(|fact| fact.requires_clause())
                 .is_some_and(|clause| !clause.trim().is_empty())
         };
         if candidates.len() > 1 && candidates.iter().any(constrained) {
@@ -1006,28 +1070,38 @@ impl<F: FileProvider + Clone> Session<F> {
         }
         // Rule 2: on a non-`const` object the non-`const` member is the better match.
         if !object_is_const
-            && candidates
-                .iter()
-                .any(|member| !member.fact.modifiers.contains(DeclModifiers::CONST))
+            && candidates.iter().any(|member| {
+                !index
+                    .member_modifiers(member)
+                    .is_some_and(|modifiers| modifiers.contains(DeclModifiers::CONST))
+            })
         {
-            candidates.retain(|member| !member.fact.modifiers.contains(DeclModifiers::CONST));
+            candidates.retain(|member| {
+                !index
+                    .member_modifiers(member)
+                    .is_some_and(|modifiers| modifiers.contains(DeclModifiers::CONST))
+            });
         }
         if candidates.len() != 1 {
             return None;
         }
         let chosen = candidates[0];
+        let chosen_fact = index.member_fact(chosen)?.clone();
+        let chosen_file = index.member_path(chosen)?.to_path_buf();
 
         // Rule 4: the parameter's name, and the body's call of it.
-        let name = sema::call_syntax::parameter_names_from_text(chosen.fact.parameter_list()?)?
-            .get(at)
-            .cloned()
-            .flatten()?;
-        let declaring = self.view_of_the_file(&chosen.file)?;
+        let name = sema::call_syntax::parameter_names_of_fact(
+            index.parameter_facts_of(&chosen_file, &chosen_fact),
+        )?
+        .get(at)
+        .cloned()
+        .flatten()?;
+        let declaring = self.view_of_the_file(&chosen_file)?;
         // **That member's own body**, not the file: the first call named `fn` in a file that declares two classes is
         // the other class's, and the report this answers is a project where it was — `cbar.call(…)` was answered with
         // the type `Foo::call` passes its callback.
         let declared_at = self
-            .the_declaration_node(&chosen.file, chosen.fact.name_range.start_offset)
+            .the_declaration_node(&chosen_file, chosen_fact.name_range.start_offset)
             .unwrap_or_else(|| declaring.root.clone());
         let (argument, spelled) = the_argument_the_body_passes(&declaring, &declared_at, &name)?;
         let Known::Yes(passed) = self.type_at(
@@ -1039,7 +1113,7 @@ impl<F: FileProvider + Clone> Session<F> {
         // **`*this` is `const T` in a `const` member** — the one qualifier the type of `this` does not carry here, and
         // the difference between `Foo&` and `const Foo&`, which is the whole answer for `cfoo.call(…)`.
         let mut deduced = passed.type_of;
-        if spelled.trim() == "*this" && chosen.fact.modifiers.contains(DeclModifiers::CONST) {
+        if spelled.trim() == "*this" && chosen_fact.modifiers.contains(DeclModifiers::CONST) {
             deduced = format!("const {deduced}");
         }
         let lvalue = spelled.trim().starts_with('*') || is_a_name_expression(&argument);
@@ -1135,4 +1209,15 @@ fn is_a_name_expression(argument: &CppSyntaxNode) -> bool {
         CppSyntaxKind::from(argument.kind()),
         CppSyntaxKind::NameExpr | CppSyntaxKind::MemberExpr
     )
+}
+
+/// **Does this expression contain a macro invocation?** The rendering fallback is for macros: their expansion
+/// is in the cooked text, while the file's own tree has only a `MacroCall`. Crossing for an ordinary expression
+/// can land on an unrelated expression when offsets map across an inlined header (measured: a monadic
+/// `optional::transform` chain answered `divide(6, 2)`'s `int`).
+fn expression_contains_a_macro_call(expression: &CppSyntaxNode) -> bool {
+    CppSyntaxKind::from(expression.kind()) == CppSyntaxKind::MacroCall
+        || expression
+            .descendants()
+            .any(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::MacroCall)
 }

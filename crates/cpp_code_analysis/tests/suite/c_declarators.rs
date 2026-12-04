@@ -115,7 +115,9 @@ fn a_parenthesised_declarators_parameters_are_locals() {
     let at = source.find("int a").expect("the parameter") + "int ".len();
     match session.definitions(&view, ReadingOffset::new(at)) {
         Known::Yes(found) => {
-            let parameter = &found.found[0].fact;
+            let parameter = session
+                .definition_fact(&found.found[0])
+                .expect("the answer resolves through the index");
             assert_eq!(parameter.name, "a");
             assert!(
                 parameter.local,

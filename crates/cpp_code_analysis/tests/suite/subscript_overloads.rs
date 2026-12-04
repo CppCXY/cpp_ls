@@ -77,9 +77,13 @@ fn session_with(files: &[(&str, &str)]) -> Session<MemoryFiles> {
 
 /// The type of the subscript whose spelling is `expression` — the offset is the byte of its `[`, so the question lands
 /// on the index expression rather than on the base or the index.
-fn the_subscripts_type(session: &Session<MemoryFiles>, expression: &str) -> String {
+fn the_type_of_the_subscript(
+    session: &Session<MemoryFiles>,
+    source: &str,
+    expression: &str,
+) -> String {
     let view = session.view("/p/a.cpp").expect("the file has a rendering");
-    let at = SOURCE
+    let at = source
         .find(expression)
         .unwrap_or_else(|| panic!("{expression} is written"));
     let bracket = at + expression.find('[').expect("a bracket");
@@ -97,12 +101,12 @@ fn the_arguments_choose_the_overload_through_an_alias() {
     let session = session_with(&[("/p/t.h", HEADER), ("/p/a.cpp", SOURCE)]);
 
     assert_eq!(
-        the_subscripts_type(&session, "table[0]"),
+        the_type_of_the_subscript(&session, SOURCE, "table[0]"),
         "int&",
         "an `int` index selects `int& operator[](int)`"
     );
     assert_eq!(
-        the_subscripts_type(&session, "table[\"k\"]"),
+        the_type_of_the_subscript(&session, SOURCE, "table[\"k\"]"),
         "double&",
         "a `const char*` key selects `double& operator[](const char*)`, the second declaration"
     );
@@ -113,13 +117,97 @@ fn the_objects_constness_chooses_the_overload_through_an_alias() {
     let session = session_with(&[("/p/t.h", HEADER), ("/p/a.cpp", SOURCE)]);
 
     assert_eq!(
-        the_subscripts_type(&session, "crate[0]"),
+        the_type_of_the_subscript(&session, SOURCE, "crate[0]"),
         "const int&",
         "a `const` object can only call the `const` overload"
     );
     assert_eq!(
-        the_subscripts_type(&session, "boxed[0]"),
+        the_type_of_the_subscript(&session, SOURCE, "boxed[0]"),
         "int&",
         "while a mutable object keeps the non-const one"
+    );
+}
+
+/// **The standard containers' `reference` chain, answered structurally** — `std::string` is
+/// `basic_string<char>`, and `reference` is the class's own `value_type&`.
+///
+/// ```text
+/// string::operator[]          reference
+///   string                    basic_string<char>       a class alias
+///     basic_string::reference value_type&
+///       value_type            char
+/// ```
+///
+/// Every step is a member's computed type and a class alias; nothing is printed and parsed. The `const` case goes
+/// through the same alias step and must keep the qualifier the *use* wrote (`const std::string`), which is why the
+/// `const` overload is the one chosen.
+#[test]
+fn the_standard_reference_chain_answers_the_element_type() {
+    const HEADER: &str = "\
+#pragma once
+namespace std {
+
+template <class Char>
+class basic_string {
+public:
+    using value_type = Char;
+    using reference = value_type&;
+    using const_reference = const value_type&;
+
+    reference operator[](unsigned long at);
+    const_reference operator[](unsigned long at) const;
+};
+
+using string = basic_string<char>;
+
+template <class T>
+class vector {
+public:
+    using value_type = T;
+    using reference = value_type&;
+    using const_reference = const value_type&;
+
+    reference operator[](unsigned long at);
+    const_reference operator[](unsigned long at) const;
+};
+
+}
+";
+
+    const SOURCE: &str = "\
+#include \"t.h\"
+
+std::string text;
+const std::string fixed_text;
+std::vector<int> numbers;
+const std::vector<int> fixed_numbers;
+
+char &mutable_char() { return text[0]; }
+const char &constant_char() { return fixed_text[0]; }
+int &mutable_number() { return numbers[0]; }
+const int &constant_number() { return fixed_numbers[0]; }
+";
+
+    let session = session_with(&[("/p/t.h", HEADER), ("/p/a.cpp", SOURCE)]);
+
+    assert_eq!(
+        the_type_of_the_subscript(&session, SOURCE, "text[0]"),
+        "char&",
+        "`std::string`'s `reference` is `char&` once the class alias and `value_type` are resolved"
+    );
+    assert_eq!(
+        the_type_of_the_subscript(&session, SOURCE, "fixed_text[0]"),
+        "const char&",
+        "a `const std::string` calls the `const_reference` overload and stays const"
+    );
+    assert_eq!(
+        the_type_of_the_subscript(&session, SOURCE, "numbers[0]"),
+        "int&",
+        "`std::vector<int>::reference` is `value_type&` with `T = int`"
+    );
+    assert_eq!(
+        the_type_of_the_subscript(&session, SOURCE, "fixed_numbers[0]"),
+        "const int&",
+        "and the `const` vector's is `const int&`"
     );
 }

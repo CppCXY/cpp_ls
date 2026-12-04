@@ -168,24 +168,29 @@ fn the_promise_of_a_name(context: &CheckContext<'_>, spelling: &str, depth: usiz
     let Known::Yes(known) = context.index().definition(spelled, context.path) else {
         return Promise::NotKnown;
     };
-    let fact = &known.fact;
+    let Some(fact) = context.index().definition_fact(&known) else {
+        return Promise::NotKnown;
+    };
     // A class, a struct, an enum — something with a size, which is a value.
     if fact.kind != DeclKind::Type {
         return Promise::AValue;
     }
-    match fact.type_of.as_deref().map(str::trim) {
+    let Some(spelled) = context.index().type_spelling_of(fact) else {
+        return Promise::AValue;
+    };
+    match spelled.trim() {
         // A type declared through its own name (`class Widget;`) is an ordinary class.
-        None | Some("") => Promise::AValue,
-        Some("void") => Promise::Nothing,
+        "" => Promise::AValue,
+        "void" => Promise::Nothing,
         // **A built-in target is a value** — `typedef int myint;` — and a pointer to anything is a value too.
-        Some(target)
+        target
             if target.contains('*')
                 || target.contains('&')
                 || sema::layout::a_builtin_in_memory(target).is_some() =>
         {
             Promise::AValue
         }
-        Some(target) => the_promise_of_a_name(context, target, depth + 1),
+        target => the_promise_of_a_name(context, target, depth + 1),
     }
 }
 impl Check for MissingReturn {

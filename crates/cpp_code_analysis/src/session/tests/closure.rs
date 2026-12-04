@@ -429,7 +429,7 @@ pub(crate) fn an_implementation_unit_sees_its_interface_units_declarations() {
             .members
             .members
             .iter()
-            .map(|member| member.fact.name.as_str())
+            .map(|member| session.index().member_name(member))
             .collect();
         assert!(
             names.contains(&"x_") || names.contains(&"square"),
@@ -510,7 +510,7 @@ pub(crate) fn a_modules_includes_define_what_a_later_condition_asks() {
             .members
             .members
             .iter()
-            .map(|member| member.fact.name.as_str())
+            .map(|member| session.index().member_name(member))
             .collect::<Vec<_>>()
     );
 }
@@ -701,11 +701,14 @@ pub(crate) fn a_parameter_of_an_out_of_class_definition_is_declared() {
     let Known::Yes(found) = found else {
         unreachable!()
     };
+    let fact = session
+        .index()
+        .definition_fact(&found)
+        .expect("the answer resolves through the index");
     assert_eq!(
-        found.fact.name.as_str(),
+        fact.name.as_str(),
         "entry",
-        "and it is the parameter, not a type or a namespace member: {:?}",
-        found.fact
+        "and it is the parameter, not a type or a namespace member: {fact:?}"
     );
 }
 

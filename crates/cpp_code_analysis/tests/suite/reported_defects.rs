@@ -44,12 +44,12 @@ fn session_with(files: &[(&str, &str)]) -> Session<MemoryFiles> {
     session
 }
 
-fn parameters_of<'a>(summary: &'a FileSummary, name: &str) -> Option<&'a [String]> {
+fn parameters_of(summary: &FileSummary, name: &str) -> Option<Vec<String>> {
     summary
         .declarations
         .iter()
         .find(|fact| fact.name == name)
-        .map(|fact| fact.parameters())
+        .map(|fact| fact.parameters().iter().map(ToString::to_string).collect())
 }
 
 /// **§B1 — a template parameter list is names, not the keywords that introduce them.**
@@ -75,17 +75,17 @@ fn a_template_parameter_is_a_name_and_an_unnamed_one_is_a_slot() {
 
     assert_eq!(
         parameters_of(summary, "S"),
-        Some(&["A".to_string(), "B".to_string(), "N".to_string()][..]),
+        Some(vec!["A".to_string(), "B".to_string(), "N".to_string()]),
         "a named parameter answers its name"
     );
     assert_eq!(
         parameters_of(summary, "an_unnamed_one"),
-        Some(&[String::new(), String::new()][..]),
+        Some(vec![String::new(), String::new()]),
         "two slots, and no keyword pretending to be a name"
     );
     assert_eq!(
         parameters_of(summary, "partial"),
-        Some(&[String::new(), "T".to_string()][..]),
+        Some(vec![String::new(), "T".to_string()]),
         "the second slot keeps its name **and its position**"
     );
 }
@@ -105,20 +105,30 @@ fn an_anonymous_structs_variable_is_not_a_void() {
         .index()
         .summary(std::path::Path::new("/p/a.cpp"))
         .expect("indexed");
-    let facts: Vec<(&str, Option<&str>)> = summary
+    let index = session.index();
+    let facts: Vec<(&str, Option<String>)> = summary
         .declarations
         .iter()
         .filter(|fact| fact.name == "priority" || fact.name == "left" || fact.name == "right")
-        .map(|fact| (&*fact.name, fact.type_of.as_deref()))
+        .map(|fact| {
+            (
+                &*fact.name,
+                index
+                    .type_spelling_of(fact)
+                    .map(|spelled| spelled.to_string()),
+            )
+        })
         .collect();
     println!("facts: {facts:?}");
 
     assert!(
-        !facts.iter().any(|(_, type_of)| *type_of == Some("void")),
+        !facts
+            .iter()
+            .any(|(_, type_of)| type_of.as_deref() == Some("void")),
         "nothing here is a `void`: {facts:?}"
     );
     assert!(
-        facts.contains(&("left", Some("unsigned char"))),
+        facts.contains(&("left", Some("unsigned char".to_string()))),
         "and the members keep their own types: {facts:?}"
     );
 }
@@ -146,7 +156,7 @@ fn a_template_id_keeps_the_spelling_that_was_written() {
         .expect("the variable is a fact");
 
     assert_eq!(
-        table.type_of.as_deref(),
+        session.index().type_spelling_of(table).as_deref(),
         Some("std::map<int, long, int>"),
         "the type the file wrote"
     );
@@ -187,19 +197,20 @@ fn an_alias_of_a_qualified_type_is_not_a_void() {
         .iter()
         .find(|fact| fact.name == "reference" && fact.scope.as_deref() == Some("V"))
         .expect("the alias is a fact");
-    println!("V::reference type_of {:?}", alias.type_of);
+    let wrote = session
+        .index()
+        .type_spelling_of(alias)
+        .map(|spelled| spelled.to_string());
+    println!("V::reference type_of {wrote:?}");
     assert!(
-        alias.type_of.as_deref() != Some("void"),
-        "an alias's type is never `void`: {:?}",
-        alias.type_of
+        wrote.as_deref() != Some("void"),
+        "an alias's type is never `void`: {wrote:?}"
     );
     assert!(
-        alias
-            .type_of
+        wrote
             .as_deref()
             .is_some_and(|written| written.contains("Base<T>::reference")),
-        "the type the typedef wrote: {:?}",
-        alias.type_of
+        "the type the typedef wrote: {wrote:?}"
     );
 }
 
@@ -353,8 +364,8 @@ fn a_member_function_records_its_qualifiers_and_its_requires_clause() {
     assert_eq!(
         foo.members
             .iter()
-            .filter(|member| member.fact.name == "call")
-            .filter(|member| is_const(&member.fact))
+            .filter(|member| session.index().member_name(member) == "call")
+            .filter(|member| session.index().member_fact(member).is_some_and(is_const))
             .count(),
         1,
         "one const `call` in Foo's member list"
@@ -365,10 +376,14 @@ fn a_member_function_records_its_qualifiers_and_its_requires_clause() {
     for member in bar
         .members
         .iter()
-        .filter(|member| member.fact.name == "call")
+        .filter(|member| session.index().member_name(member) == "call")
     {
+        let fact = session
+            .index()
+            .member_fact(member)
+            .expect("the row names a declaration the index holds");
         assert_eq!(
-            member.fact.requires_clause(),
+            fact.requires_clause(),
             Some("requires requires { fn(*this); }"),
             "the member list's facts carry the clause too"
         );
@@ -592,12 +607,12 @@ fn a_member_of_a_template_base_is_substituted_with_the_base_arguments() {
     let member = listed
         .members
         .iter()
-        .find(|member| member.fact.name == "shared_from_this")
+        .find(|member| session.index().member_name(member) == "shared_from_this")
         .expect("the member comes through the base walk");
     assert_eq!(
-        member.fact.returns.as_deref(),
-        Some("Node *"),
-        "the base's `T` is the class it was instantiated with: {member:?}"
+        session.index().member_returns_spelling(member).as_deref(),
+        Some("Node*"),
+        "the base's `T` is the class it was instantiated with (canonical display): {member:?}"
     );
     assert_eq!(
         member.declared_in, "std::enable_shared_from_this<Node>",
@@ -787,8 +802,11 @@ fn a_returned_local_states_its_type() {
         .definition("make", path)
         .value()
         .unwrap_or_else(|| panic!("`make` is in the index"));
+    let fact = session
+        .definition_fact(&known)
+        .expect("the answer resolves through the index");
     assert_eq!(
-        known.fact.returns.as_deref(),
+        session.index().returns_spelling_of(fact).as_deref(),
         Some("std::vector<int>"),
         "the local's declaration states the type the function returns"
     );
@@ -835,7 +853,10 @@ fn a_qualified_name_is_resolved_through_a_namespace_alias() {
         panic!("the alias names a declaration: {known:?}");
     };
     assert_eq!(
-        found.fact.qualified_name(),
+        session
+            .definition_fact(&found)
+            .expect("the answer resolves through the index")
+            .qualified_name(),
         "std::ranges::views::filter",
         "the answer is the target's declaration, under the scope that actually declares it"
     );
@@ -867,7 +888,7 @@ fn a_qualified_name_is_resolved_through_a_namespace_alias() {
         listed
             .members
             .iter()
-            .map(|member| member.fact.name.as_str())
+            .map(|member| session.index().member_name(member))
             .collect::<Vec<_>>(),
         ["arity"],
         "the member is looked for in the scope that declares it"
@@ -1069,7 +1090,7 @@ struct Hashed {
     );
     assert_eq!(operator.scope.as_deref(), Some("Hashed"));
     assert_eq!(
-        operator.returns.as_deref(),
+        session.index().returns_spelling_of(operator).as_deref(),
         Some("std::size_t"),
         "and the return type is the return type"
     );

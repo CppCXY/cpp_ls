@@ -28,14 +28,17 @@
 //! directives, keeping a stack of the regions currently open. The result is the same answer for a fraction of
 //! the work, and it is the reason this module rather than `summary` owns the walk.
 
+use crate::ConstraintFact;
 use crate::DeclModifiers;
 use crate::Name;
+use crate::index;
+use crate::index::types::ComputedType;
 use crate::scopes;
 use crate::sema;
+use crate::sema::types::TypeSubstitutions;
 use crate::summary;
 use crate::token;
 use cpp_parser::CppBinaryExpr;
-use cpp_parser::CppInitializer;
 use cpp_parser::CppParam;
 use cpp_parser::CppParamList;
 use cpp_parser::CppPreprocessorDirective;
@@ -52,6 +55,7 @@ use cpp_parser::typed_ancestors_until;
 use cpp_parser::typed_children;
 use cpp_parser::typed_descendants;
 use cpp_parser::typed_previous_sibling;
+use cpp_parser::{CppInitListExpr, CppInitializer};
 use smol_str::SmolStr;
 use std::collections::{HashMap, HashSet};
 
@@ -59,8 +63,8 @@ use crate::preprocess::FilePreprocessing;
 use crate::preprocess::directive::{Directive, DirectiveKind, SpannedDirective};
 use crate::sema::symbol::{Binding, BindingKind, ScopeId, ScopeKind, ScopeTree};
 use crate::summary::{
-    Access, ConditionalRegion, DeclFact, DeclKind, FactGuard, GuardBranch, MacroFact, MacroKind,
-    SummaryGuards,
+    Access, ConditionalRegion, DeclFact, DeclKind, DeclaredType, FactGuard, GuardBranch, MacroFact,
+    MacroKind, SummaryGuards,
 };
 use cpp_parser::CppAstNode;
 use cpp_parser::CppSyntaxKind;
@@ -91,6 +95,47 @@ use cpp_parser::{CppSyntaxNode, SourceRange};
 /// [`crate::DeclFact::clean`]'s documentation warns about. An empty slice means "this file has no diagnostics",
 /// which is the truth for a file that parses cleanly and is what the tests that do not care about the field
 /// pass.
+pub struct BuiltFacts {
+    pub facts: Vec<DeclFact>,
+    pub guards: SummaryGuards,
+    /// **The parameter facts the declarations' `ParamsId`s name.** The builder interns a declaration's parameter list
+    /// here *before* the fact is pushed, so this table is the only stored parameter representation — there is no
+    /// build-time copy left on [`crate::summary::DeclDetail`]. A caller that files the facts inserts this table as the
+    /// summary's `ParamsStore` (see [`crate::FileIndexer::index_tree`]); one that only reads the facts drops it and
+    /// clears the handles ([`facts_with_their_types`]).
+    pub parameters: index::params::ParamsStore,
+}
+
+/// **A freshly built fact set for a caller that keeps no parameter store**: the parameter handle is cleared.
+///
+/// [`build_facts`] returns a **local** `ParamsStore`; a caller that files the facts in a summary hands the table to
+/// the index, but a caller that only reads the facts (a hover completed from a buffer's view, an outline) has nowhere
+/// to keep it. Leaving the local handle on those facts would let a query resolve an index into an arena that was
+/// dropped — another store's `ParamsId(3)` — so the handle is cleared here, once. The **types** are not affected:
+/// they are immutable `ComputedType` values that travel with the fact already.
+///
+/// **A cleared parameter handle is not a lost list.** The declaration is still the file's: the summary that owns it
+/// files the list, and [`crate::ProjectIndex::parameter_facts_of`] answers a handle-less copy through that reading by
+/// the declaration's own name and ranges. A caller that reads the facts directly — a member rank, a parameter check —
+/// uses the same resolver, or the [`SynthesizedFact`]'s list when it has just built the fact
+/// ([`crate::index::project::fact_from_binding_with`]).
+///
+/// [`SynthesizedFact`]: crate::index::project::SynthesizedFact
+pub fn facts_with_their_types(built: BuiltFacts) -> Vec<DeclFact> {
+    let BuiltFacts { mut facts, .. } = built;
+    for fact in &mut facts {
+        // **The parameter handle does not travel either.** The list it names lives in the builder's `ParamsStore`, and
+        // clearing the handle is what keeps a caller from resolving a local id through an arena that was dropped. A
+        // caller that needs a declaration's parameters asks the index (`ProjectIndex::parameter_facts_of`), which
+        // resolves through the summary that owns them.
+        // **The list-level `...` stays**, because it is stored on the fact rather than in the arena (see
+        // [`DeclFact::variadic_parameters`]): a copied fact keeps a fact about the declaration, and only the handle
+        // to another arena is dropped.
+        fact.parameters = index::params::ParamsId::NONE;
+    }
+    facts
+}
+
 pub fn build_facts(
     scopes: &ScopeTree,
     preprocessing: &FilePreprocessing,
@@ -101,9 +146,8 @@ pub fn build_facts(
     // reading does not: a local of an inline function in a header is a name no importer can write, and nearly
     // half of the standard library's facts are those locals (measured on `import std;`: 29 067 of 61 337).
     keep_locals: bool,
-) -> (Vec<DeclFact>, SummaryGuards) {
-    let file = DeclarationFacts::new(scopes, preprocessing, root, errors, keep_locals);
-    file.build()
+) -> BuiltFacts {
+    DeclarationFacts::new(scopes, preprocessing, root, errors, keep_locals).build()
 }
 
 /// The type a variable-like declaration was written with, as it is spelled before the name.
@@ -131,7 +175,7 @@ pub fn build_facts(
 ///
 /// `None` for a declaration that declares no type: a class, a namespace, a function, an alias. See
 /// [`DeclFact::type_of`].
-pub fn declared_type_of(root: &CppSyntaxNode, binding: &Binding) -> Option<String> {
+pub fn declared_type_of(root: &CppSyntaxNode, binding: &Binding) -> Option<ComputedType> {
     declared_type_of_with(&DeclarationShapes::of(root), binding)
 }
 
@@ -182,18 +226,20 @@ pub fn declared_type_of(root: &CppSyntaxNode, binding: &Binding) -> Option<Strin
 /// the root, measured then at 2.9 s → 24.9 s on 356 files — which is what [`DeclarationShapes`] exists to answer
 /// in one pass. A `using` declaration **is** one of the shapes, and the `TypeId` written after its `=` is recorded
 /// with it, so the same answer costs a walk up the ancestor chain.
-fn using_alias_target(shapes: &DeclarationShapes, name: SourceRange) -> Option<String> {
+/// **The type a `using` alias names**, read structurally from the `TypeId` its declaration writes.
+///
+/// The node is the grammar's own type node, so the answer is
+/// [`type_of_a_type_id`](crate::sema::types::type_of_a_type_id)'s: no spelling is assembled and none is parsed.
+fn using_alias_target(shapes: &DeclarationShapes, name: SourceRange) -> Option<ComputedType> {
     // **The innermost `using` the name is inside**: `on_the_path` visits outermost first, so the last one that
     // holds the name is the one that declares it — which is what "the smallest such node" meant when this walked.
     let mut target = None;
     shapes.on_the_path(name.start_offset, |shape| {
         if shape.kind == CppSyntaxKind::UsingDecl
             && let Some(type_id) = &shape.type_id
+            && let Some(written) = sema::types::type_of_a_type_id(type_id)
         {
-            let spelling = type_id.text().to_string().trim().to_string();
-            if !spelling.is_empty() {
-                target = Some(spelling);
-            }
+            target = Some(written);
         }
     });
     target
@@ -225,7 +271,7 @@ pub(crate) fn an_unnamed_class_body_named(
     name: &str,
     shapes: &DeclarationShapes,
     binding: &Binding,
-) -> Option<String> {
+) -> Option<ComputedType> {
     let scope = scope.filter(|scope| !scope.is_empty())?;
     if name.is_empty() {
         return None;
@@ -238,7 +284,7 @@ pub(crate) fn an_unnamed_class_body_named(
             unnamed = a_class_body_without_a_tag(specifiers);
         }
     });
-    unnamed.then(|| format!("{scope}::{name}"))
+    unnamed.then(|| ComputedType::named(format!("{scope}::{name}"), Vec::new()))
 }
 
 /// Does this specifier sequence hold an **unnamed class body** — `struct { … }` with no tag of its own?
@@ -267,7 +313,7 @@ fn reaches_the_name(node: &CppSyntaxNode, name: SourceRange) -> bool {
 pub(crate) fn declared_type_of_with(
     shapes: &DeclarationShapes,
     binding: &Binding,
-) -> Option<String> {
+) -> Option<ComputedType> {
     // **The kinds that name a type.** A field and a parameter are `Variable` too — they are what a member access is
     // asked *from* — and so is an **alias**, which is the kind this list was missing: `typedef _Ty& reference;`
     // records nothing under a rule that only allows `Variable`, so every member a class declares with its own
@@ -377,6 +423,11 @@ pub(crate) fn declared_type_of_with(
         _ if the_declarator_holds_the_name => None,
         _ => Some(binding.name.spelled()),
     };
+    // **The structure the reader produced is the answer.** It used to be printed and then re-spliced with the
+    // declarator's own operator text, because writing a complex declarator back from the shape could get C's
+    // precedence wrong (`int ([3]*)(int)` for `int (*table[3])(int);`). A fact now carries the structure itself, and
+    // display is `ComputedType`'s canonical rendering, so there is nothing to splice and nothing to parse again: the
+    // operators the shape knows about are in `ComputedType` already.
     let found = sema::types::type_of_declaration_named(
         &specifiers,
         declarator.as_ref(),
@@ -389,33 +440,9 @@ pub(crate) fn declared_type_of_with(
         // which it is, so it never builds the function type this used to strip afterwards.
         matches!(binding.kind, BindingKind::Variable),
     );
-
-    // **The operators are spliced from the declarator's own text**, and the base comes from the specifiers read as
-    // syntax. Writing the operators back from the `Type` is what produced `int ([3]*)(int)` for
-    // `int (*table[3])(int);` — the shape knows the nesting (array of three pointers to a function), but the writer
-    // that turns it back into a declarator has to reproduce C's precedence, and one nesting it does not reproduce is
-    // exactly this one. The source wrote the spelling already, and the name is the only thing to cut out of it — the
-    // same arithmetic [`without`] does for a return type.
-    let written = match declarator
-        .as_ref()
-        .filter(|node| reaches_the_name(node, binding.name_range))
-        .map(|node| the_operators_around_the_name(node, binding.name_range))
-        .map(|operators| operators.trim().to_string())
-        .filter(|operators| !operators.is_empty())
-    {
-        Some(operators) => {
-            let base = sema::types::read_specifiers_named(
-                &specifiers,
-                spelled.as_deref(),
-                source_range(specifiers.text_range()),
-            )
-            .to_string();
-            format!("{base} {operators}")
-        }
-        None => found.to_string(),
-    };
-    let written = written.split_whitespace().collect::<Vec<_>>().join(" ");
-    (!written.is_empty()).then_some(written)
+    // **An empty spelling is "no type"**, which is what a declaration specifier sequence the reader could not
+    // place produces; `ComputedType::Named("")` is the shape that means it.
+    (!found.to_string().trim().is_empty()).then_some(found)
 }
 
 /// **The modifiers a declaration is written with**, from the tokens the shape table already holds.
@@ -693,8 +720,8 @@ fn modifiers_in(node: &CppSyntaxNode) -> DeclModifiers {
     // descendant scan answered "this class is `virtual`" because a member function was — measured by
     // `the_virt_specifiers_are_bits`. The walk stops at a `ClassBody` or a `CompoundStat` and keeps everything else:
     // specifier nodes, the declarator's suffix (`override`, `final`), a parameter list, an attribute.
-    let mut stack: Vec<(CppSyntaxNode, bool)> = vec![(node.clone(), false)];
-    while let Some((current, in_a_parameter_list)) = stack.pop() {
+    let mut stack: Vec<CppSyntaxNode> = vec![node.clone()];
+    while let Some(current) = stack.pop() {
         for element in current.children_with_tokens() {
             if let Some(token) = element.as_token().cloned() {
                 let word = token.text();
@@ -717,22 +744,14 @@ fn modifiers_in(node: &CppSyntaxNode) -> DeclModifiers {
                 if let Some(bit) = bit {
                     found = found.union(bit);
                 }
-                // **A variadic parameter list**, which is the `...` of a function rather than of a pack expansion
-                // inside an expression: only a `...` inside a parameter list counts.
-                if in_a_parameter_list
-                    && cpp_parser::CppTokenKind::from(token.kind())
-                        == cpp_parser::CppTokenKind::Ellipsis
-                {
-                    found = found.union(DeclModifiers::VARIADIC);
-                }
                 continue;
             }
             let Some(child) = element.as_node().cloned() else {
                 continue;
             };
             // **A body is not the declaration's own words**: a class's specifier sequence contains its body, so the walk stops
-            // at a `ClassBody` or a `CompoundStat`. The parameter-list flag is what separates a variadic function's `...` from a
-            // pack expansion in an expression.
+            // at a `ClassBody` or a `CompoundStat`. The parameter-list `...` is no longer a modifier either — see
+            // `DeclFact::variadic_parameters` — so the walk does not descend into an old-style list for one.
             if cpp_parser::CppClassBody::can_cast(child.kind().into())
                 || cpp_parser::CppCompoundStat::can_cast(child.kind().into())
                 || matches!(
@@ -742,8 +761,7 @@ fn modifiers_in(node: &CppSyntaxNode) -> DeclModifiers {
             {
                 continue;
             }
-            let child_is_a_parameter_list = CppParamList::can_cast(child.kind().into());
-            stack.push((child, in_a_parameter_list || child_is_a_parameter_list));
+            stack.push(child);
         }
     }
 
@@ -784,9 +802,9 @@ fn the_offset_to_descend_by(binding: &Binding) -> usize {
 /// `TrailingReturnType`, `Declarator`, a `using`'s `TypeId`, a class's base names) or a kind that is a declaration
 /// in its own right (`using`/`typedef`, and the class-like definitions whose bases are read). A node with none of
 /// those is not a shape — no question in this module is answered by one.
-/// **One template parameter, as the three questions want it** — `_Alloc`, its constraint (`""` when none), and its
-/// default (`None` when none).
-pub type TemplateParameters = (String, String, Option<String>);
+/// **One template parameter, as the three questions want it** — its name, its constraint (display text and the
+/// structured fact a check reads), and its default. See [`sema::types::TemplateParameter`].
+pub type TemplateParameters = sema::types::TemplateParameter;
 
 #[derive(Default)]
 pub struct DeclarationShapes {
@@ -1381,7 +1399,7 @@ fn declared_namespace_alias_target_with(root: &CppSyntaxNode, binding: &Binding)
 ///
 /// The query layer needs the same answer for an alias declared in the buffer it is looking at, without a summary:
 /// the same reason [`declared_type_of`] is public, and the same rule about one implementation.
-pub fn declared_alias_target(root: &CppSyntaxNode, binding: &Binding) -> Option<String> {
+pub fn declared_alias_target(root: &CppSyntaxNode, binding: &Binding) -> Option<ComputedType> {
     declared_alias_target_with(&DeclarationShapes::of(root), binding)
 }
 
@@ -1389,7 +1407,7 @@ pub fn declared_alias_target(root: &CppSyntaxNode, binding: &Binding) -> Option<
 pub(crate) fn declared_alias_target_with(
     shapes: &DeclarationShapes,
     binding: &Binding,
-) -> Option<String> {
+) -> Option<ComputedType> {
     if !matches!(binding.kind, BindingKind::Alias | BindingKind::Typedef) {
         return None;
     }
@@ -1414,15 +1432,11 @@ pub(crate) fn declared_alias_target_with(
     let (kind, type_id, specifiers, declarator) = declaration?;
 
     if kind == CppSyntaxKind::UsingDecl {
-        // `using X = <TypeId>;` — the target is that node's whole text, template arguments and all.
-        return type_id
-            .as_ref()
-            .map(|target| target.text().to_string().trim().to_string())
-            .filter(|target| !target.is_empty());
+        // `using X = <TypeId>;` — the type-id node is the target, template arguments and all.
+        return type_id.as_ref().and_then(sema::types::type_of_a_type_id);
     }
 
     let specifiers = specifiers.as_ref()?;
-    let declarator = declarator.as_ref();
 
     // **A `typedef` of a class body names the class, not the body's text.**
     //
@@ -1431,35 +1445,42 @@ pub(crate) fn declared_alias_target_with(
     // typedef struct Tag { int d; } Alias;           // the members are filed under `Tag`
     // ```
     //
-    // The general rule below builds the target as "the specifiers minus the declarator's name", which for a body
-    // is the *definition's text*: `struct { int a; int b; }`. Nothing declares that spelling, so following the
-    // alias ended in a name no scope has — measured as the whole of `members_of("Object")` answering an **empty**
-    // list with `unlisted ["{inta;intb;}"]` while its two members sat under the scope `Object`, and as the
-    // **21 539 of 40 000** refusals in neovim's member questions. C declares almost every struct this way, so the
-    // shape is the common one rather than a corner.
+    // The general rule below reads the specifiers and declarator, which for a body is the *definition*: nothing
+    // declares `struct { int a; int b; }`, so following the alias ended in a name no scope has — measured as the
+    // whole of `members_of("Object")` answering an **empty** list with `unlisted ["{inta;intb;}"]` while its two
+    // members sat under the scope `Object`, and as the **21 539 of 40 000** refusals in neovim's member questions.
+    // C declares almost every struct this way, so the shape is the common one rather than a corner.
     if let Some(named) = the_class_a_typedef_body_names(specifiers, binding.name.spelled().as_ref())
     {
-        return Some(named);
+        return Some(ComputedType::named(named, Vec::new()));
     }
 
     // No declarator: `typedef struct { … } ;` has no name to bind either, so this cannot be reached with a fact
-    // to build — but returning the specifiers is the honest answer if it ever is.
+    // to build — but the specifiers are the honest answer if it ever is.
     let Some(declarator) = declarator else {
-        let spelling = strip_declaration_specifiers(&specifiers.text().to_string());
-        return (!spelling.is_empty()).then_some(spelling);
+        let written = sema::types::read_specifiers(specifiers);
+        return (!written.to_string().trim().is_empty()).then_some(written);
     };
 
-    let spelling = format!(
-        "{} {}",
-        strip_declaration_specifiers(&specifiers.text().to_string()),
-        // The same splice a variable's type takes: the name out, an initialiser and a constructor call out, and a
-        // type's parameter **names** out — `typedef int (*binary_op)(int left, int right);` names the type
-        // `int (*)(int, int)`, and a consumer that compares spellings reads the names as part of it.
-        the_operators_around_the_name(declarator, binding.name_range)
-    );
-    let spelling = spelling.split_whitespace().collect::<Vec<_>>().join(" ");
+    // **A `typedef` of a function pointer** — `typedef void (*F)(int);` — is the shape the declaration reader
+    // cannot unwrap through its ordinary declarator walk: the pointed-to function's parameter list sits *outside*
+    // the parenthesised declarator, and applying it after the pointer would answer a function returning a pointer.
+    // [`a_parenthesised_return_type`] reads the suffix-then-operator order that is the whole type here.
+    let base = sema::types::read_specifiers(specifiers);
+    if let Some(written) = a_parenthesised_return_type(&declarator, binding.name_range, &base) {
+        return Some(written);
+    }
 
-    (!spelling.is_empty()).then_some(spelling)
+    // `typedef basic_string<char> B;` and every other operator shape are the declaration reader's ordinary form:
+    // the declarator is a chain of operators around the alias's own name.
+    let written = sema::types::type_of_declaration_named(
+        specifiers,
+        Some(&declarator),
+        binding.name_range,
+        None,
+        false,
+    );
+    (!written.to_string().trim().is_empty()).then_some(written)
 }
 
 /// **The name a `typedef`'s class body gives the type it declares** — the tag when the body has one, and the
@@ -1490,99 +1511,6 @@ fn the_class_a_typedef_body_names(
     Some(tag.unwrap_or_else(|| typedef_name.trim().to_string()))
 }
 
-/// `text` with the span `name` occupies removed.
-///
-/// The one place a spelling has to be *edited* rather than read, because a `typedef`'s type is its specifiers
-/// plus its declarator and the alias's own name sits inside the second: cutting it out is what turns `(*F)(int)`
-/// into `(*)(int)`. Offsets are byte offsets into the same source, so this is arithmetic on the two ranges rather
-/// than a search for a word — a search would cut the wrong one in `typedef int int32_t;`(the second `int` is the
-/// name, and the first is the type).
-/// **The operators a declarator writes around its name** — `(*[3])(int)` for `int (*table[3])(int);`.
-///
-/// The declarator's own text with three things cut out of it: the **name**, an **initialiser** (`lock(mutex, 1)` — the
-/// call is not part of the type) and a **parameter list that belongs to the name** of an object (`T x(a, b)`, a
-/// constructor call). Everything else is the type's: the `*`, the `[3]`, the list of a function the pointer points to.
-///
-/// Written from the source rather than from the [`crate::sema::types::Type`], because turning the shape back into a
-/// declarator is a spelling problem with C's precedence in it: writing `Array { Pointer { Function } }` back gave
-/// `int ([3]*)(int)` for `int (*table[3])(int);` — the operators in the wrong order around the name — and a helper
-/// that reproduced precedence would be a second grammar. The file wrote the spelling; this keeps it.
-fn the_operators_around_the_name(declarator: &CppSyntaxNode, name: SourceRange) -> String {
-    let text = declarator.text().to_string();
-    let start = usize::from(declarator.text_range().start());
-    let mut cut: Vec<(usize, usize)> = Vec::new();
-    // The name itself.
-    let (from, to) = (
-        name.start_offset.saturating_sub(start),
-        name.end_offset().saturating_sub(start),
-    );
-    if from <= to && to <= text.len() {
-        cut.push((from, to));
-    }
-    // An initialiser, which the grammar keeps inside the declarator.
-    use cpp_parser::CppAstNode;
-    let names_the_binding = typed_children::<cpp_parser::CppNameExpr>(declarator).any(|child| {
-        let range = child.get_range();
-        usize::from(range.start()) <= name.start_offset
-            && name.start_offset + name.length <= usize::from(range.end())
-    });
-    // **What is not part of the type**: an initialiser, a parameter list that is a constructor call, and a type's
-    // parameter *names* — `int (*)(int left, int right)` is the spelling of the type, and writing the names into it
-    // makes `int (*)(int left, int right)` a different answer for consumers that compare spellings.
-    let mut replacements: Vec<(usize, usize, String)> = Vec::new();
-    for child in declarator.children() {
-        let kind = CppSyntaxKind::from(child.kind());
-        let is_initialiser = kind == CppSyntaxKind::Initializer;
-        // …and a parameter list at the name's own level is a constructor call when the declarator spells the name.
-        let is_a_constructor_call = names_the_binding && kind == CppSyntaxKind::ParameterList;
-        if is_initialiser || is_a_constructor_call {
-            let range = child.text_range();
-            let (from, to) = (
-                usize::from(range.start()).saturating_sub(start),
-                usize::from(range.end()).saturating_sub(start),
-            );
-            if from <= to && to <= text.len() {
-                cut.push((from, to));
-            }
-            continue;
-        }
-        if kind == CppSyntaxKind::ParameterList {
-            let range = child.text_range();
-            let (from, to) = (
-                usize::from(range.start()).saturating_sub(start),
-                usize::from(range.end()).saturating_sub(start),
-            );
-            if from <= to && to <= text.len() {
-                let parameters = sema::types::read_parameters(&child);
-                let spelled = parameters
-                    .iter()
-                    .map(|parameter| parameter.to_string())
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                replacements.push((from, to, format!("({spelled})")));
-                cut.push((from, to));
-            }
-        }
-    }
-    cut.sort_unstable();
-    let mut out = String::new();
-    let mut at = 0usize;
-    for (from, to) in cut {
-        if from > at {
-            out.push_str(&text[at..from]);
-        }
-        // A parameter list is **replaced** by its types rather than dropped — see `replacements`.
-        if let Some((_, _, spelled)) = replacements.iter().find(|(start, _, _)| *start == from) {
-            out.push_str(spelled);
-        }
-        at = at.max(to);
-    }
-    if at < text.len() {
-        out.push_str(&text[at..]);
-    }
-    out.trim().to_string()
-}
-
 /// The type a **function** declaration returns, as the file spells it.
 ///
 /// The sibling of [`declared_type_of`], with the same walk down to the declaration and the same two answers — a
@@ -1598,12 +1526,14 @@ fn the_operators_around_the_name(declarator: &CppSyntaxNode, name: SourceRange) 
 /// `None` for a return type the file does not *state*: a deduced `auto` is not a class to look a member up in, and
 /// recording it as one would answer `make().size` with "the type `auto` has no members" — a wrong answer where
 /// "nothing is known" is the true one. See [`DeclFact::returns`].
-pub fn declared_returns_of(root: &CppSyntaxNode, binding: &Binding) -> Option<String> {
+pub fn declared_returns_of(root: &CppSyntaxNode, binding: &Binding) -> Option<ComputedType> {
     let written = declared_returns_of_with(&DeclarationShapes::of(root), binding);
     if written.is_some() {
         return written;
     }
-    deduced_returns_of(root, binding)
+    // **A deduced answer is a spelling the deduction layer produced**, not a CST node, so this is the one
+    // construction edge that lowers it. The parse is not new: it is the same boundary the fact builder always had.
+    deduced_returns_of(root, binding).map(|spelling| sema::types::parse_type_spelling(&spelling))
 }
 
 /// **The type a function with no written return type returns** — `auto f() { … }` and `decltype(auto) f()`.
@@ -1646,13 +1576,13 @@ pub fn declared_returns_of(root: &CppSyntaxNode, binding: &Binding) -> Option<St
 /// Only the traits decidable from a **spelling** are evaluated — `is_pointer_v`, `is_integral_v`, `is_same_v` and
 /// `decay_t` over them. A condition it cannot decide leaves every branch in play, which is what this layer did before
 /// and is the honest answer: not knowing which branch a compiler takes is not a licence to pick one.
-pub fn deduced_returns_of_substituted(
+pub fn deduced_returns_of_substituted<N: AsRef<str>>(
     root: &CppSyntaxNode,
     binding: Binding,
-    substitutions: &sema::types::TypeSubstitutions<'_>,
+    substitutions: &TypeSubstitutions<'_, N>,
     // **The types the call passed**, in order — what a *pack* stands for. A fold expression widens all of them
     // (`sum_of(1, 2.5)` is a `double`), and a pack has no single substitution to read that from.
-    argument_types: &[sema::types::Type],
+    argument_types: &[ComputedType],
 ) -> Option<String> {
     if binding.kind != BindingKind::Function {
         return None;
@@ -1687,10 +1617,10 @@ pub fn deduced_returns_of_substituted(
 /// the substitutions. A condition that cannot be decided answers `true` as well — leaving the return in play is what
 /// this layer did before it could read conditions, and dropping a return because a trait was unfamiliar would turn an
 /// unknown into a wrong answer.
-fn a_branch_that_is_taken(
+fn a_branch_that_is_taken<N: AsRef<str>>(
     expression: &cpp_parser::CppExpr,
     body: &cpp_parser::CppCompoundStat,
-    substitutions: &sema::types::TypeSubstitutions<'_>,
+    substitutions: &TypeSubstitutions<'_, N>,
 ) -> bool {
     use cpp_parser::{CppAstNode, CppIfStat};
     // **The `if constexpr` statements that enclose this return**, innermost first — an ancestor walk. Asking the body for all of
@@ -1753,9 +1683,9 @@ fn constexpr_condition_of(statement: &cpp_parser::CppIfStat) -> Option<String> {
 ///                  direction that costs an answer rather than giving a wrong one.
 /// is_same_v<A, B>  the two spellings are equal after `decay_t` and whitespace.
 /// ```
-fn evaluate_a_trait(
+fn evaluate_a_trait<N: AsRef<str>>(
     condition: &str,
-    substitutions: &sema::types::TypeSubstitutions<'_>,
+    substitutions: &TypeSubstitutions<'_, N>,
 ) -> Option<bool> {
     let condition = condition.trim();
 
@@ -1823,9 +1753,9 @@ fn evaluate_a_trait(
 }
 
 /// A spelling with `decay_t<…>` applied and the template parameters substituted — see [`evaluate_a_trait`].
-fn substituted_spelling(
+fn substituted_spelling<N: AsRef<str>>(
     written: &str,
-    substitutions: &sema::types::TypeSubstitutions<'_>,
+    substitutions: &TypeSubstitutions<'_, N>,
 ) -> String {
     let mut text = written.trim();
     while let Some(inner) = text
@@ -2403,7 +2333,7 @@ fn declaration_of(root: &CppSyntaxNode, binding: &Binding) -> Option<CppSyntaxNo
 /// parameter written with another word and nothing in the call says what it stands for.
 pub fn a_lambdas_return_type(
     lambda: &CppSyntaxNode,
-    argument_types: &[sema::types::Type],
+    argument_types: &[ComputedType],
 ) -> Option<String> {
     use cpp_parser::{CppAstNode, CppLambdaExpr};
     // **The lambda's own body and parameters**, and nothing else: a lambda has no name, so the caller resolves the variable
@@ -2419,7 +2349,7 @@ pub fn a_lambdas_return_type(
     if receives_a_placeholder && placeholder_types.is_empty() {
         return None;
     }
-    let substitutions = sema::types::TypeSubstitutions::new(&[], argument_types);
+    let substitutions = TypeSubstitutions::<String>::new(&[], argument_types);
     let mut agreed: Option<String> = None;
     for statement in the_returns_of(&body, lambda.syntax()) {
         let Some(expression) = statement.get_expr() else {
@@ -2456,8 +2386,8 @@ pub fn a_lambdas_return_type(
 /// what a `return` of the name then means is the value's type.
 fn the_auto_parameters_with_their_arguments(
     parameters: &[CppParam],
-    argument_types: &[sema::types::Type],
-) -> Vec<(String, sema::types::Type)> {
+    argument_types: &[ComputedType],
+) -> Vec<(String, ComputedType)> {
     parameters
         .iter()
         .enumerate()
@@ -2506,7 +2436,7 @@ fn is_a_literal_zero(expression: &cpp_parser::CppExpr) -> bool {
 /// lambda with no `auto` parameters uses.
 fn type_with_the_auto_parameters(
     expression: &cpp_parser::CppExpr,
-    paired: &[(String, sema::types::Type)],
+    paired: &[(String, ComputedType)],
 ) -> Option<String> {
     use cpp_parser::{CppAstNode, CppExpr};
     match expression {
@@ -2609,7 +2539,7 @@ fn returned_expressions_in(body: &cpp_parser::CppCompoundStat) -> Vec<cpp_parser
 /// because that is what decides the type of a sum. A non-arithmetic operand answers `None`: `Widget + Widget` is an
 /// `operator+` this layer would have to find, and answering `Widget` for a user-defined sum is the kind of confidence that
 /// produces wrong types.
-pub(crate) fn the_widest_of(types: &[sema::types::Type]) -> Option<String> {
+pub(crate) fn the_widest_of(types: &[ComputedType]) -> Option<String> {
     let mut widest: Option<(u8, String)> = None;
     for a_type in types {
         let spelling = a_type.to_string();
@@ -2684,11 +2614,11 @@ fn a_data_member_type(expression: &CppSyntaxNode, declaration: &CppSyntaxNode) -
 /// The same reading as [`type_a_return_states`], plus the two shapes a template body writes that a plain one does not: a **fold
 /// expression** (`(values + ...)`), whose type is every argument the call passed widened by `+`, and a name that came from a
 /// template parameter, which is substituted before it is answered.
-fn type_a_return_states_with(
+fn type_a_return_states_with<N: AsRef<str>>(
     expression: &cpp_parser::CppExpr,
     declaration: &CppSyntaxNode,
-    substitutions: &sema::types::TypeSubstitutions<'_>,
-    argument_types: &[sema::types::Type],
+    substitutions: &TypeSubstitutions<'_, N>,
+    argument_types: &[ComputedType],
 ) -> Option<String> {
     use cpp_parser::{CppAstNode, CppExpr};
     match expression {
@@ -2878,7 +2808,7 @@ fn a_captures_type(expression: &CppSyntaxNode) -> Option<String> {
     type_a_return_states_with(
         &initializer,
         enclosing.syntax(),
-        &sema::types::TypeSubstitutions::new(&[], &[]),
+        &TypeSubstitutions::<String>::new(&[], &[]),
         &[],
     )
 }
@@ -2940,20 +2870,21 @@ pub(crate) fn declared_returns_of_in(
     shapes: &DeclarationShapes,
     root: &CppSyntaxNode,
     binding: &Binding,
-) -> Option<String> {
+) -> Option<ComputedType> {
     let written = declared_returns_of_with(shapes, binding);
-    if let Some(spelling) = written {
-        // **An operator's return type, when the fact's readers can resolve the spelling.** See
+    if let Some(written) = written {
+        // **An operator's return type, when the fact's readers can resolve the shape.** See
         // [`an_operator_return_is_usable`]: `std::vector<Token>::operator[]` says `reference`, a typedef inside the
         // class, and a fact that carried it typed `tokens[i]` as a class called `reference`.
         if binding.kind != BindingKind::OperatorFunction
-            || an_operator_return_is_usable(root, binding, &spelling)
+            || an_operator_return_is_usable(root, binding, &written)
         {
-            return Some(spelling);
+            return Some(written);
         }
-        return deduced_returns_of(root, binding);
+        return deduced_returns_of(root, binding)
+            .map(|spelling| sema::types::parse_type_spelling(&spelling));
     }
-    deduced_returns_of(root, binding)
+    deduced_returns_of(root, binding).map(|spelling| sema::types::parse_type_spelling(&spelling))
 }
 
 /// **The return spelling [`an_operator_return_is_usable`] refused** — [`crate::DeclFact::returns_in_the_class`].
@@ -2970,7 +2901,8 @@ pub(crate) fn the_returns_the_class_has_to_resolve(
         return None;
     }
     declared_returns_of_with(shapes, binding)
-        .filter(|spelling| !an_operator_return_is_usable(root, binding, spelling))
+        .filter(|written| !an_operator_return_is_usable(root, binding, written))
+        .map(|written| written.to_string())
 }
 
 /// **May an operator's return spelling be stored in a fact?**
@@ -2984,29 +2916,31 @@ pub(crate) fn the_returns_the_class_has_to_resolve(
 /// that declares the operator does **not** declare a name of its own with that spelling — which is the same rule as
 /// the language's (an unqualified name in a member's return type is looked up in the class first), asked of the tree
 /// instead of the scope table because this reader is handed the file's tree.
-fn an_operator_return_is_usable(root: &CppSyntaxNode, binding: &Binding, spelling: &str) -> bool {
-    fn means_the_same_everywhere(kind: &sema::types::Type) -> bool {
-        use crate::sema::types::Type;
+fn an_operator_return_is_usable(
+    root: &CppSyntaxNode,
+    binding: &Binding,
+    written: &ComputedType,
+) -> bool {
+    fn means_the_same_everywhere(kind: &ComputedType) -> bool {
         match kind {
-            Type::Builtin { .. } => true,
-            Type::Named { name, arguments } => {
-                name.contains("::") && arguments.iter().all(means_the_same_everywhere)
+            ComputedType::Primary(_) => true,
+            ComputedType::Named(name) => name.contains("::"),
+            ComputedType::Generic(generic) => {
+                generic.name.contains("::")
+                    && generic.arguments.iter().all(means_the_same_everywhere)
             }
-            Type::Pointer { to }
-            | Type::Qualified { of: to, .. }
-            | Type::Reference { to, .. }
-            | Type::Array { of: to, .. } => means_the_same_everywhere(to),
+            ComputedType::Pointer(to)
+            | ComputedType::Reference { to, .. }
+            | ComputedType::Array { of: to, .. } => means_the_same_everywhere(to),
+            ComputedType::Qualified(qualified) => means_the_same_everywhere(&qualified.of),
             _ => false,
         }
     }
 
-    if means_the_same_everywhere(&sema::types::parse_type_spelling(spelling)) {
+    if means_the_same_everywhere(written) {
         return true;
     }
-    let Some(head) = sema::types::parse_type_spelling(spelling)
-        .class_name()
-        .map(str::to_string)
-    else {
+    let Some(head) = written.class_name().map(str::to_string) else {
         return true;
     };
     !the_enclosing_body_declares(root, binding, &head)
@@ -3060,8 +2994,8 @@ fn the_enclosing_body_declares(root: &CppSyntaxNode, binding: &Binding, name: &s
 pub(crate) fn declared_returns_of_with(
     shapes: &DeclarationShapes,
     binding: &Binding,
-) -> Option<String> {
-    // **A `Function`, and an operator when the spelling cannot be a name from the class's own body.**
+) -> Option<ComputedType> {
+    // **A `Function`, and an operator when the type cannot be a name from the class's own body.**
     //
     // An operator does declare a return type, and recording every one of them was measured and rejected once:
     // `std::vector<Token>::operator[]` says `reference`, and `reference` is a *typedef inside the class* — so the
@@ -3086,11 +3020,15 @@ pub(crate) fn declared_returns_of_with(
     // The rule is the **spelling**, not the kind: the walker classifies `operator bool` as an operator, and a
     // conversion operator is the one operator whose name carries a space and a type (`operator[]` and `operator+` do
     // not match this pattern, and their return type is a real specifier).
+    //
+    // **The target is written as part of the operator's name**, not as a type node, so this one construction edge
+    // lowers the spelling the grammar hands over. It used to be interned through the type store; it is a `ComputedType` here
+    // and nothing downstream parses it back.
     let spelled = binding.name.spelled();
     if let Some(target) = spelled.trim().strip_prefix("operator ").map(str::trim)
         && !target.is_empty()
     {
-        return Some(target.to_string());
+        return Some(sema::types::parse_type_spelling(target));
     }
 
     if !matches!(
@@ -3102,10 +3040,10 @@ pub(crate) fn declared_returns_of_with(
 
     // Three things are collected on the way past the declaration, and **the direction each is kept in is not
     // decoration**: the specifier sequence and the trailing return type are the innermost on the path ("the last
-    // one seen going down"), while the declarator is the outermost — its text *before the name* is where the
-    // operators in front of it live, and the nested declarators are its pointer parts.
+    // one seen going down"), while the declarator is the outermost — its own operators are where the pointer parts
+    // in front of the name live.
     let mut specifiers = None;
-    let mut trailing = None;
+    let mut trailing: Option<CppSyntaxNode> = None;
     let mut declarator = None;
     shapes.on_the_path(the_offset_to_descend_by(binding), |shape| {
         if let Some(node) = &shape.specifiers {
@@ -3114,10 +3052,7 @@ pub(crate) fn declared_returns_of_with(
         if let Some(node) = &shape.trailing
             && let Some(type_id) = typed_children::<cpp_parser::CppTypeId>(node).next()
         {
-            let spelling = type_id.get_type_text().trim().to_string();
-            if !spelling.is_empty() {
-                trailing = Some(spelling);
-            }
+            trailing = Some(type_id.syntax().clone());
         }
         // The **outermost** declarator on the path, which is the one whose own text holds the name: the nested
         // ones are its pointer/reference parts, and reading the text before the name off the outer one gets every
@@ -3129,95 +3064,49 @@ pub(crate) fn declared_returns_of_with(
         }
     });
 
-    if let Some(trailing) = trailing {
-        let spelling = trailing.trim().to_string();
-        return (!spelling.is_empty()).then_some(spelling);
+    // **A trailing return type wins** — `auto make() -> Widget` spells the type after the parameter list, and it is
+    // a `TypeId` node: the structural reader owns it.
+    if let Some(type_id) = trailing {
+        return sema::types::type_of_a_type_id(&type_id);
     }
 
-    // **The operators written before the name are part of the return type**: `Widget* make()`, `const Widget&
-    // get()`. They live in the *declarator*, so the specifier sequence does not have them, and reading only the
-    // specifiers answered `Widget` for `Widget* make()` — a return type with no pointer on it. Everything that
-    // follows a return type reads that spelling, so `(*make()).size` looked like a member lookup on a value and
-    // `make()->size` was unanswerable.
-    //
-    // Only the operators, and only when they are *purely* operators: `int (*f)(int)` returns a function pointer
-    // and its text before the name is `(*` — a spelling this cannot assemble, so it keeps the specifiers instead
-    // of returning something that is not a type.
-    // **A function returning a function pointer** — `int (*maker(int a))(int b);` returns `int (*)(int)`, and the
-    // assembly below could not say so: the text before the name is `(*`, which is not "purely operators", so the whole
-    // thing was refused and the fact answered the bare specifiers (`returns int`). Measured on the shape this round
-    // fixed (`docs/declarator-shapes.md`): the declarator's own spelling is `(*maker(int a))(int b)` — the `(` before
-    // the `*` is the return type's, `(int a)` is the function's own list, and `(int b)` describes the pointed-to
-    // function. [`a_parenthesised_return_type`] reads exactly that.
-    let parenthesised = declarator
-        .as_ref()
-        .and_then(|declarator| a_parenthesised_return_type(declarator, binding.name_range));
-    let from_the_text = match parenthesised {
-        // A parenthesised return type is a *whole* spelling — `(*)(int b)` — so it is not put through the operator
-        // filter below, which is there to reject text that is not purely operators.
-        Some(_) => None,
-        None => declarator
-            .as_ref()
-            .map(|declarator| {
-                let text = before(
-                    &declarator.text().to_string(),
-                    declarator,
-                    binding.name_range,
-                );
-                // **A parenthesized name is not a function pointer.** Lua's C API writes
-                // `LUALIB_API const char *(luaL_tolstring) (lua_State *L, …)` — the `*` is the *return type's*, and the
-                // parentheses only wrap the name. The text before the name is `*(`, which the operator filter below
-                // refused, so the fact recorded `const char` and every call was reported as returning something that
-                // does not convert (measured: `assign-type-check` on `const char *sep = luaL_optlstring(…)`, Lua 5.5.0).
-                //
-                // `int (*f)(int)` has the same two characters — `(*` — and there the `*` **is** the declarator's (a
-                // pointer to function), which this cannot assemble. The two differ in where the `(` is: after the
-                // operators for a function returning a pointer, before them for a pointer to function. Only the first
-                // is unparenthesised here.
-                let trimmed = text.trim_end();
-                match trimmed.strip_suffix('(') {
-                    Some(rest)
-                        if rest
-                            .trim_end()
-                            .chars()
-                            .all(|c| c == '*' || c == '&' || c.is_whitespace()) =>
-                    {
-                        rest.to_string()
-                    }
-                    _ => text,
-                }
-            })
-            .filter(|operators| {
-                operators
-                    .chars()
-                    .all(|c| c == '*' || c == '&' || c.is_whitespace())
-            }),
-    };
+    // An **empty** specifier sequence is `None` rather than `void`: a constructor spells no return type, and the
+    // node-based reader's fallback (`void`) is the right answer for "this declaration wrote nothing as a type" only
+    // when there is a declaration — see the `None` half of this function's contract.
+    let specifiers = specifiers?;
+    // **The declarator's own qualified name is not a return type**, for the same reason it is not a variable's type —
+    // `std::size_t LuaSource::GetLine(std::size_t offset)` recorded `returns: LuaSource::GetLine`, and a hover
+    // showed that as the function's answer where the file wrote `std::size_t`. See
+    // [`crate::sema::types::type_of_declaration_named`].
+    let declared = binding.name.spelled();
+    let base = sema::types::read_specifiers_named(
+        &specifiers,
+        Some(declared.as_ref()),
+        source_range(specifiers.text_range()),
+    );
 
-    // **A calling convention is written *inside* the pointer**, so the text above carries its name and the operator
-    // filter refuses the whole thing. `char *__cdecl strchr(const char *, int)` is MinGW's own spelling: the tree is
-    // `Declarator { Declarator { PointerType { Star, Identifier "__cdecl" } }, NameExpr "strchr", … }`, so the text
-    // before the name is `*__cdecl` — not "purely operators" — and the fact recorded `returns: char`. Every caller
-    // then read `strchr` as returning a `char`, and redis's `char *pch = strrchr(path, '/')` was reported as a
-    // conversion that does not exist (`docs/c-support.md` §8).
-    //
-    // The operators are therefore read from the **tree** as well: one `*` per `PointerType` before the name, one `&`
-    // per `ReferenceType`. A word inside the pointer node — the convention, or a macro standing in for one
-    // (`APIENTRY`) — has no effect, because it is not a node of those kinds.
-    let pointer_operators = {
-        let mut operators = String::new();
+    // **A function returning a function pointer** — `int (*maker(int a))(int b);` returns `int (*)(int)`, and the
+    // declarator's own spelling is `(*maker(int a))(int b)` — the `(` before the `*` is the return type's, `(int a)`
+    // is the function's own list, and `(int b)` describes the pointed-to function.
+    // [`a_parenthesised_return_type`] reads exactly that, structurally.
+    if let Some(declarator) = declarator.as_ref()
+        && let Some(written) = a_parenthesised_return_type(declarator, binding.name_range, &base)
+    {
+        return Some(written);
+    }
+
+    // **The operators written before the name are the return type's** — `Widget* make()`, `const Widget& get()`.
+    // They live in the declarator, not in the specifier sequence, and there are two places to read them: the tree
+    // (`PointerType`/`ReferenceType` nodes, which survive a calling convention written inside the pointer —
+    // `char *__cdecl strchr(…)`) and the text (a bare `*` is often a token rather than a node, and
+    // `const char *(paren_name)(void)` writes one). The tree wins when it has anything; the text is the fallback.
+    let tree_operators = declarator.as_ref().map_or_else(String::new, |declarator| {
         let mut nodes: Vec<CppSyntaxNode> = declarator
-            .as_ref()
-            .map(|declarator| {
-                declarator
-                    .descendants()
-                    .filter(|node| {
-                        usize::from(node.text_range().start()) < binding.name_range.start_offset
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+            .descendants()
+            .filter(|node| usize::from(node.text_range().start()) < binding.name_range.start_offset)
+            .collect();
         nodes.sort_by_key(|node| node.text_range().start());
+        let mut operators = String::new();
         for node in nodes {
             match CppSyntaxKind::from(node.kind()) {
                 CppSyntaxKind::PointerType => operators.push('*'),
@@ -3227,61 +3116,80 @@ pub(crate) fn declared_returns_of_with(
             }
         }
         operators
-    };
-
-    // **Which reading wins, and in what order.** A parenthesised return type is a whole spelling the operators alone
-    // cannot express (`int (*)(int b)`), so it is first. Then the tree's operators, which survive a calling
-    // convention. Then the text's own filtered reading, which is what a shape with none of the above has.
-    let before_the_name = match parenthesised {
-        Some(spelling) => spelling,
-        None if !pointer_operators.is_empty() => pointer_operators,
-        None => from_the_text.unwrap_or_default(),
-    };
-
-    // **The specifiers are read as syntax, not as text**, which is the rule [`crate::sema::types::read_specifiers`]
-    // states and the one that already fixed `std::cin`: a macro standing where a specifier goes is a *name* to the
-    // grammar, no C++ type is spelled as two unqualified names in a row, so **the last name wins** — and everything
-    // that is not a type's name (attributes, `constexpr`, storage class) is dropped by node kind rather than by
-    // being on a list of keywords.
-    //
-    // What the text-based rule cost, measured on MSVC's `<xstring>`: `_NODISCARD _CONSTEXPR20 reference back()`
-    // recorded `_NODISCARD _CONSTEXPR20 reference` as the return type, because neither macro is in
-    // `DECLARATION_SPECIFIERS`. Nothing can resolve that spelling — the macros are the library's, the name is last —
-    // so `auto y = x.back()` answered with it, and `y` had no type at all. Read as syntax the same declaration says
-    // `reference`, which is a member alias the substitution step can follow (`typedef _Ty& reference` with
-    // `_Ty = char` → `char&`).
-    //
-    // An **empty** specifier sequence is still `None` rather than `void`: a constructor spells no return type, and
-    // the node-based reader's fallback (`void`) is the right answer for "this declaration wrote nothing as a type"
-    // only when there is a declaration — see the `None` half of this function's contract.
-    let specifiers = specifiers?;
-    // **The declarator's own qualified name is not a return type**, for the same reason it is not a variable's type —
-    // `std::size_t LuaSource::GetLine(std::size_t offset)` recorded `returns: Some("LuaSource::GetLine")`, and a hover
-    // showed that as the function's answer where the file wrote `std::size_t`. See
-    // [`crate::sema::types::type_of_declaration_named`].
-    let declared = binding.name.spelled();
-    let spelling = if specifiers.text().is_empty() {
-        String::new()
+    });
+    let text_operators = declarator.as_ref().map_or_else(String::new, |declarator| {
+        let text = before(
+            &declarator.text().to_string(),
+            declarator,
+            binding.name_range,
+        );
+        // **A parenthesised name is not a function pointer.** `const char *(paren_name)(void)` writes the `(` after
+        // its operator, so the text before the name is `*(`; cutting that `(` leaves the `*` the return type owns.
+        let text = match text.trim_end().strip_suffix('(') {
+            Some(rest)
+                if rest
+                    .chars()
+                    .all(|c| matches!(c, '*' | '&') || c.is_whitespace()) =>
+            {
+                rest.to_string()
+            }
+            _ => text,
+        };
+        if text
+            .chars()
+            .all(|c| matches!(c, '*' | '&') || c.is_whitespace())
+        {
+            text
+        } else {
+            String::new()
+        }
+    });
+    let before_the_name = if tree_operators.is_empty() {
+        text_operators
     } else {
-        sema::types::read_specifiers_named(
-            &specifiers,
-            Some(declared.as_ref()),
-            source_range(specifiers.text_range()),
-        )
-        .to_string()
+        tree_operators
     };
-
-    let spelling = format!("{spelling} {before_the_name}");
-    let spelling = spelling.split_whitespace().collect::<Vec<_>>().join(" ");
+    let written = with_operators(base, &before_the_name);
 
     // A **deduced** return type is not a type this layer can name. `auto` and `decltype(auto)` are the two
     // spellings, and both would otherwise be looked up as class names — answering "no member `size` in `auto`"
-    // where the honest answer is that the file never said.
-    if spelling == "auto" || spelling == "decltype(auto)" {
+    // where the honest answer is that the file never said. (`auto&` keeps its reference, and the computation layer's
+    // placeholder walk sees through it.)
+    if before_the_name.is_empty()
+        && let ComputedType::Primary(primary) = &written
+        && primary.is_a_placeholder()
+    {
         return None;
     }
 
-    (!spelling.is_empty()).then_some(spelling)
+    (!written.to_string().trim().is_empty()).then_some(written)
+}
+
+/// **Apply a declarator's written operators to a base type.** The operators come before the name in the runtime
+/// order, so `**` wraps twice and `&` makes a reference; whitespace is ignored.
+fn with_operators(base: ComputedType, operators: &str) -> ComputedType {
+    use std::sync::Arc;
+    let operators: Vec<char> = operators.chars().filter(|c| !c.is_whitespace()).collect();
+    let mut written = base;
+    let mut at = 0;
+    while at < operators.len() {
+        match operators[at] {
+            '*' => {
+                written = ComputedType::Pointer(Arc::new(written));
+                at += 1;
+            }
+            '&' => {
+                let rvalue = operators.get(at + 1) == Some(&'&');
+                written = ComputedType::Reference {
+                    to: Arc::new(written),
+                    rvalue,
+                };
+                at += if rvalue { 2 } else { 1 };
+            }
+            _ => at += 1,
+        }
+    }
+    written
 }
 
 /// `text` up to the span `name` occupies — the mirror of [`without`], which cuts the name *out*.
@@ -3302,8 +3210,13 @@ pub(crate) fn declared_returns_of_with(
 /// The operators before the name (`*`) go inside parentheses, and what follows the name's **own** parameter list is
 /// the rest — so `(int b)` stays attached in the right place. `None` for every other shape, which is what keeps the
 /// ordinary assembly ([`before`] plus its operator filter) answering `Widget *` and `const char *`.
-fn a_parenthesised_return_type(declarator: &CppSyntaxNode, name: SourceRange) -> Option<String> {
+fn a_parenthesised_return_type(
+    declarator: &CppSyntaxNode,
+    name: SourceRange,
+    base: &ComputedType,
+) -> Option<ComputedType> {
     use cpp_parser::CppAstNode;
+    use std::sync::Arc;
 
     // The declarator that names the binding: the innermost one holding the name as a direct child.
     let mut naming = declarator.clone();
@@ -3329,8 +3242,8 @@ fn a_parenthesised_return_type(declarator: &CppSyntaxNode, name: SourceRange) ->
 
     // The operators written before the name are the pointer (or reference) the function returns. Read off the
     // prefix's text rather than its nodes: a `*` in a declarator is often a bare token rather than a `PointerType`.
-    let operators: String = prefix.chars().filter(|c| matches!(c, '*' | '&')).collect();
-    if operators.trim().is_empty()
+    let operators: Vec<char> = prefix.chars().filter(|c| matches!(c, '*' | '&')).collect();
+    if operators.is_empty()
         || !prefix
             .chars()
             .all(|c| matches!(c, '(' | '*' | '&') || c.is_whitespace())
@@ -3339,14 +3252,15 @@ fn a_parenthesised_return_type(declarator: &CppSyntaxNode, name: SourceRange) ->
     }
 
     // …and what follows the name's own parameters is the pointed-to function's: the outer declarator's suffixes that
-    // are not on the path to the name.
+    // are not on the path to the name. They are **nodes**, and each one wraps the base structurally: a parameter
+    // list makes it a function type, an array type an array.
     let from = u32::try_from(name.start_offset).unwrap_or(u32::MAX);
     let to = from.saturating_add(u32::try_from(name.length).unwrap_or_default());
     let path = declarator.children().find(|child| {
         let range = child.text_range();
         u32::from(range.start()) <= from && to <= u32::from(range.end())
     })?;
-    let after: String = declarator
+    let suffixes: Vec<CppSyntaxNode> = declarator
         .children()
         .filter(|child| {
             child.text_range() != path.text_range()
@@ -3355,13 +3269,36 @@ fn a_parenthesised_return_type(declarator: &CppSyntaxNode, name: SourceRange) ->
                     CppSyntaxKind::ParameterList | CppSyntaxKind::ArrayType
                 )
         })
-        .map(|suffix| suffix.text().to_string())
-        .collect::<Vec<_>>()
-        .join("");
-    if after.trim().is_empty() {
+        .collect();
+    if suffixes.is_empty() {
         return None;
     }
-    Some(format!("({operators}){after}"))
+    let mut wrapped = base.clone();
+    for suffix in &suffixes {
+        if CppParamList::can_cast(suffix.kind().into()) {
+            wrapped = ComputedType::Function(Arc::new(index::types::FunctionType {
+                returns: Arc::new(wrapped),
+                parameters: sema::types::read_parameters(suffix).into_boxed_slice(),
+            }));
+        } else {
+            wrapped = ComputedType::Array {
+                of: Arc::new(wrapped),
+                extent: sema::types::array_extent(suffix),
+            };
+        }
+    }
+    // The pointer (or reference) the function returns is written *outside* the parentheses, so it wraps the whole
+    // suffix chain last.
+    for operator in operators {
+        wrapped = match operator {
+            '*' => ComputedType::Pointer(Arc::new(wrapped)),
+            _ => ComputedType::Reference {
+                to: Arc::new(wrapped),
+                rvalue: false,
+            },
+        };
+    }
+    Some(wrapped)
 }
 
 fn before(text: &str, node: &CppSyntaxNode, name: SourceRange) -> String {
@@ -3532,19 +3469,47 @@ pub fn parameter_list_at(root: &CppSyntaxNode, offset: usize) -> Option<String> 
     sema::call_syntax::parameter_list_text(declarator.syntax())
 }
 
-/// **The parameter list as the file spells it, read from the shape table** — `"(int a, int b)"`.
+/// **A declaration's parameter list, as CST facts — and the list's own `...`.**
 ///
-/// [`parameter_list_at`] answers the same question from a root and an offset: it asks the tree for the token at the
-/// offset and walks the ancestor chain until it meets a `Declarator`. That is a walk per **declaration**, and the
-/// `Declarator` it is looking for is already recorded on the shape ([`Shape::declarator`], collected in the pass
-/// that builds the table) — so the walk is asking the tree a question the table has already answered.
+/// The two travel together because they are one reader's answer: the `CppParamList` is in hand for both, and no
+/// consumer should have to find the list a second time to ask whether it is variadic. [`facts`](Self::facts) holds
+/// the `CppParam` nodes (a pack's marker lives on its parameter — see
+/// [`crate::index::params::ParameterFact::pack`]); [`variadic`](Self::variadic) is the list-level token, which is
+/// **not** a parameter (`void f(int, ...)` has one parameter, `void f(...)` has none).
+#[derive(Debug, Default)]
+pub(crate) struct ParameterListFacts {
+    pub facts: Vec<index::params::ParameterFact>,
+    pub variadic: bool,
+}
+
+/// **Parameters as CST facts**, from the declarator the shape table already found. This is the only builder a fact
+/// uses: the summary writer interns the list into the summary's `ParamsStore` (see [`fact_for`]), and the view-fact
+/// synthesizer hands it to the index's synthetic arena (see [`crate::ProjectIndex::intern_a_view_fact`]).
+/// [`DeclDetail::parameter_list`] is the display spelling, not a copy of these.
 ///
-/// Measured together with [`enclosing_namespaces_of`]: the two were **1576 ms of a 4562 ms `Facts` stage** over 126
-/// files of MSVC's standard library.
-pub(crate) fn declared_parameters_with(
+/// The list-level `...` is read here, from the same `CppParamList`, and becomes
+/// [`crate::DeclFact::variadic_parameters`] on the fact the caller is about to build.
+pub(crate) fn declared_parameter_facts_with(
     shapes: &DeclarationShapes,
     binding: &Binding,
-) -> Option<String> {
+) -> ParameterListFacts {
+    let Some(list) = declared_parameter_list_with(shapes, binding) else {
+        return ParameterListFacts::default();
+    };
+    ParameterListFacts {
+        facts: index::params::parameter_facts_of(&list),
+        variadic: list.is_variadic(),
+    }
+}
+
+/// **The parameter list node the declarator that names this binding owns**, from the shape table.
+///
+/// The one finder the fact and display readers share: both need the same declarator, and asking the tree twice per
+/// declaration is what [`declared_parameters_with`]'s measurement is about.
+fn declared_parameter_list_with(
+    shapes: &DeclarationShapes,
+    binding: &Binding,
+) -> Option<CppParamList> {
     let mut found = None;
     shapes.on_the_path(binding.name_range.start_offset, |shape| {
         // **The declarator that names this binding**, not merely the last one on the path.
@@ -3571,7 +3536,25 @@ pub(crate) fn declared_parameters_with(
         }
     });
 
-    sema::call_syntax::parameter_list_text(&found?)
+    sema::call_syntax::parameter_list_node(&found?)
+}
+
+/// **The parameter list as the file spells it, read from the shape table** — `"(int a, int b)"`.
+///
+/// [`parameter_list_at`] answers the same question from a root and an offset: it asks the tree for the token at the
+/// offset and walks the ancestor chain until it meets a `Declarator`. That is a walk per **declaration**, and the
+/// `Declarator` it is looking for is already recorded on the shape ([`Shape::declarator`], collected in the pass
+/// that builds the table) — so the walk is asking the tree a question the table has already answered.
+///
+/// Measured together with [`enclosing_namespaces_of`]: the two were **1576 ms of a 4562 ms `Facts` stage** over 126
+/// files of MSVC's standard library.
+pub(crate) fn declared_parameters_with(
+    shapes: &DeclarationShapes,
+    binding: &Binding,
+) -> Option<String> {
+    Some(sema::call_syntax::render_parameter_list(
+        &declared_parameter_list_with(shapes, binding)?,
+    ))
 }
 
 /// Is the **name this declarator declares** the one at `offset`?
@@ -3694,32 +3677,47 @@ pub(crate) fn declared_template_parameters_with(
     // **One parse per template head, shared by every declaration under it** — see [`DeclarationShapes`]`s note on
     // `templates`.
     match shapes.template_at(at) {
-        Some(shared) => shared.iter().map(|(name, _, _)| name.clone()).collect(),
+        Some(shared) => shared
+            .iter()
+            .map(|parameter| parameter.name.clone())
+            .collect(),
         None => Vec::new(),
     }
 }
 
-/// **The constraint that applies to each *parameter*** — `["std::integral", ""]` for
+/// **The constraints that apply to each *parameter*** — `["std::integral", ""]` and, structurally,
+/// `[Some(ConstraintFact { concept: "integral", … }), None]` for
 /// `template <std::integral T> T twice(T a, int n)`.
 ///
 /// One entry per parameter of the declaration, because that is the pairing a call site asks about ("does this
 /// argument satisfy what *its* parameter was constrained by"). It is decided here, once, from the tree — so a file's
 /// own answer and the index's answer cannot disagree, and no consumer has to re-derive the pairing by matching names
 /// in raw text.
-fn declared_constraints_with(shapes: &DeclarationShapes, binding: &Binding) -> Vec<String> {
+///
+/// The two rows are **one answer with two audiences**, read from the same template-parameter list: the spellings are
+/// display text, and the facts are what a check reads. The structured half is lowered while the head is read (see
+/// [`sema::types::TemplateParameter::constraint_fact`]), never split out of the spelling here.
+#[derive(Debug, Default)]
+pub(crate) struct DeclaredConstraints {
+    /// The constraint's display spelling per parameter, `""` where unconstrained.
+    pub spellings: Vec<String>,
+    /// The same constraint per parameter, structurally — see [`crate::ConstraintFact`].
+    pub facts: Vec<Option<ConstraintFact>>,
+}
+
+fn declared_constraints_with(shapes: &DeclarationShapes, binding: &Binding) -> DeclaredConstraints {
     let at = binding.name_range.start_offset;
 
     // **One parse per template head, shared by every declaration under it** — see the note on `templates`.
     let Some(shared) = shapes.template_at(at) else {
-        return Vec::new();
+        return DeclaredConstraints::default();
     };
-    let constrained: Vec<(String, String)> = shared
+    let constrained: Vec<&TemplateParameters> = shared
         .iter()
-        .filter(|(_, constraint, _)| !constraint.is_empty())
-        .map(|(name, constraint, _)| (name.clone(), constraint.clone()))
+        .filter(|parameter| !parameter.constraint.is_empty())
         .collect();
     if constrained.is_empty() {
-        return Vec::new();
+        return DeclaredConstraints::default();
     }
 
     // **Where the parameters are written**, found the same way the names were: the innermost shape that has a
@@ -3731,17 +3729,17 @@ fn declared_constraints_with(shapes: &DeclarationShapes, binding: &Binding) -> V
         }
     });
     let Some(declarator) = declarator else {
-        return Vec::new();
+        return DeclaredConstraints::default();
     };
     use cpp_parser::CppAstNode;
     let Some(declarator) = cpp_parser::CppDeclarator::cast(declarator) else {
-        return Vec::new();
+        return DeclaredConstraints::default();
     };
     let Some(list) = declarator.get_param_list() else {
-        return Vec::new();
+        return DeclaredConstraints::default();
     };
 
-    let mut per_parameter = Vec::new();
+    let mut found = DeclaredConstraints::default();
     for parameter in list.get_params() {
         // **The type is the template parameter**, and the question is asked of the type's *name node*: `const T& a` and `T a`
         // write the name `T`, while `T::value_type a` writes a qualified name — a different one — and `Total` was never `T`
@@ -3752,13 +3750,18 @@ fn declared_constraints_with(shapes: &DeclarationShapes, binding: &Binding) -> V
             .and_then(|name| name.get_name_text());
         let constraint = constrained
             .iter()
-            .find(|(name, _)| written.as_deref() == Some(name.as_str()))
-            .map(|(_, constraint)| constraint.clone())
-            .unwrap_or_default();
-        per_parameter.push(constraint);
+            .find(|parameter| written.as_deref() == Some(parameter.name.as_str()));
+        found.spellings.push(
+            constraint
+                .map(|parameter| parameter.constraint.clone())
+                .unwrap_or_default(),
+        );
+        found
+            .facts
+            .push(constraint.and_then(|parameter| parameter.constraint_fact.clone()));
     }
 
-    per_parameter
+    found
 }
 /// The base classes a class-like declaration was written with, in declaration order.
 ///
@@ -3806,63 +3809,58 @@ pub(crate) fn declared_bases_of_with(shapes: &DeclarationShapes, binding: &Bindi
         .collect()
 }
 
-/// The specifier keywords that can precede a type without being part of it.
-///
-/// Deliberately *not* in this list: `unsigned`, `signed`, `long`, `short`. Those four *are* the type: stripping
-/// `unsigned` from `unsigned long` leaves a different type.
-///
-/// `struct`, `class`, `union` and `enum` **are** in it, and the first version of this list had them out — on the
-/// reasoning that "stripping `struct` from `struct Widget` would leave nothing to look up". It leaves `Widget`,
-/// which is the only spelling anything looks up (`base_type_name` strips the same four keywords from every
-/// receiver): an elaborated keyword says *what kind of* name follows, not what the name is. Measured, keeping them
-/// cost `typedef struct exarg exarg_T;` its alias target — the target came out as `struct exarg`, a spelling no
-/// scope has, so `exarg_T` answered an empty member list while `struct exarg`'s thirty members sat in the index
-/// under `exarg`.
-const DECLARATION_SPECIFIERS: &[&str] = &[
-    "static",
-    "extern",
-    "inline",
-    "virtual",
-    "explicit",
-    "friend",
-    "mutable",
-    "register",
-    "thread_local",
-    "constexpr",
-    "consteval",
-    "constinit",
-    "typedef",
-    "const",
-    "volatile",
-    "struct",
-    "class",
-    "union",
-    "enum",
-];
-
-/// The type a specifier sequence spells: its own text, or — when it holds **several names** — from the last one on.
-///
-/// Remove declaration specifiers from the front of a type spelling, and trim what is left.
-fn strip_declaration_specifiers(spelling: &str) -> String {
-    let mut rest = spelling.trim();
-
-    loop {
-        let Some(word) = rest.split_whitespace().next() else {
-            return String::new();
-        };
-
-        if !DECLARATION_SPECIFIERS.contains(&word) || word.len() == rest.len() {
-            return rest.trim().to_string();
-        }
-
-        rest = rest[word.len()..].trim_start();
-    }
-}
-
 /// One fact, or `None` for a binding the index has no use for.
 ///
 /// A free function rather than a method so that the borrow of the fact list and the borrow of the scope tree
 /// cannot be confused for each other while the walk is filling one from the other.
+/// **The arguments a `std::pair`/`std::tuple` declaration's braced initialiser fixes.** The fact builder has no
+/// index, so it reads only the shapes whose type the syntax itself states: a literal element. `std::pair pair{1, 2}`
+/// is `std::pair<int, int>` before any lookup; without this the fact kept the bare class name and every member stayed
+/// `_T1`/`_T2`. Elements this cannot type leave the written name alone — a partial instantiation is worse than none.
+fn a_standard_braced_deduction(
+    root: &CppSyntaxNode,
+    binding: &Binding,
+    written: &ComputedType,
+) -> Option<ComputedType> {
+    let ComputedType::Named(name) = written else {
+        return None;
+    };
+    let plain = name.rsplit("::").next().unwrap_or(name);
+    if !matches!(plain, "pair" | "tuple") || name.contains('<') {
+        return None;
+    }
+    let declarator = sema::types::declarator_declaring(root, binding.name_range)?;
+    let parent = declarator.parent()?;
+    let initializer = parent
+        .children()
+        .find(|node| CppInitializer::can_cast(node.kind().into()))?;
+    let list = initializer
+        .children()
+        .find(|node| CppInitListExpr::can_cast(node.kind().into()))?;
+    let mut elements = Vec::new();
+    for element in list.children() {
+        let text = element.text().to_string();
+        let text = text.trim();
+        // Only the shapes whose type the syntax states. `std::string{"three"}` is a construction, not a literal,
+        // and answering `int` for it would instantiate a type the program does not have.
+        let is_a_literal = text.starts_with('"')
+            || text.starts_with('\'')
+            || text == "true"
+            || text == "false"
+            || text == "nullptr"
+            || text.starts_with(|character: char| character.is_ascii_digit())
+            || text.starts_with(['+', '-']);
+        if !is_a_literal {
+            return None;
+        }
+        elements.push(ComputedType::named(literal_type(text), Vec::new()));
+    }
+    if elements.is_empty() || (plain == "pair" && elements.len() != 2) {
+        return None;
+    }
+    Some(ComputedType::named(name.clone(), elements))
+}
+
 fn fact_for(
     root: &CppSyntaxNode,
     shapes: &DeclarationShapes,
@@ -3874,6 +3872,11 @@ fn fact_for(
     // scope in the file per declaration.
     in_namespace: Option<String>,
     declarations: &Declarations<'_>,
+    // **The summary's local parameter arena.** Each parameter's type is lowered once from its own `CppParam`
+    // (structurally) and the list itself interned into this table, *before* the fact is pushed — so the fact carries
+    // only a `ParamsId`, and no build-time copy of the list survives on the declaration. The table is returned beside
+    // the facts and becomes the summary's `ParamsStore`; see [`BuiltFacts::parameters`].
+    parameter_arena: &mut index::params::ParamsStore,
     // than the macro table, because the answer is the same for every declaration in the file and asking per
 ) -> Option<DeclFact> {
     // A binding whose name has no identifier is a destructor, an operator, or a conversion function. Its
@@ -3933,6 +3936,9 @@ fn fact_for(
     // branch: a consumer holding a **rendering** (the reading where the directive is resolved) has the real type, and
     // one that holds only this summary is told the truth.
     let split_by_a_directive = split_by_a_directive_with(shapes, binding);
+    // **The three type questions are lowered structurally, once, here.** Each reader below walks the syntax and
+    // answers a `ComputedType`; the fact then stores the immutable `ComputedType` that value denotes. No spelling is
+    // assembled, interned or parsed on this path.
     let type_of = if split_by_a_directive {
         None
     } else {
@@ -3940,8 +3946,12 @@ fn fact_for(
             .or_else(|| declared_alias_target_with(shapes, binding))
             // **A namespace alias, recognised by its shape.** See [`declared_namespace_alias_target_with`] for why the
             // character after the name cannot answer: the binding's range and the text `fact_for` is handed are not
-            // always the same ruler, and a header's alias was filed with no target because of it.
-            .or_else(|| declared_namespace_alias_target_with(root, binding))
+            // always the same ruler, and a header's alias was filed with no target because of it. A namespace name is
+            // a name as far as the type layer is concerned, so it is a `ComputedType::Named`.
+            .or_else(|| {
+                declared_namespace_alias_target_with(root, binding)
+                    .map(|name| ComputedType::named(name, Vec::new()))
+            })
             // **A member whose type is an unnamed class body** — `union { … } U;`. The type has no spelling, so
             // `type_of` was `None` and every access through the member stopped there: measured on
             // `EmmyLuaCodeStyle`, `e.U.Start.Kind` answered "the type of `e.U` is not known here". The name used is
@@ -3961,15 +3971,22 @@ fn fact_for(
         // **An operator's written return type is kept only when a fact may carry it** — see
         // [`an_operator_return_is_usable`]; this is the index's own writer, so the gate is asked here as well as in
         // [`declared_returns_of_in`].
+        //
+        // **A deduced answer is the one spelling-shaped input**: the deduction layer produces the type's text, and
+        // it is lowered once here with the same reader the old construction edge used. It is not a CST node to
+        // hand over, because the answer came from a `return` expression's own spelling.
         if split_by_a_directive {
             None
         } else {
             declared_returns_of_with(shapes, binding)
-                .filter(|spelling| {
+                .filter(|written| {
                     binding.kind != BindingKind::OperatorFunction
-                        || an_operator_return_is_usable(root, binding, spelling)
+                        || an_operator_return_is_usable(root, binding, written)
                 })
-                .or_else(|| deduced_returns_of(root, binding))
+                .or_else(|| {
+                    deduced_returns_of(root, binding)
+                        .map(|spelling| sema::types::parse_type_spelling(&spelling))
+                })
         }
     };
     // **The spelling that filter threw away**, for the one reader that can resolve it — see
@@ -3977,19 +3994,21 @@ fn fact_for(
     let returns_in_the_class = if split_by_a_directive || returns.is_some() {
         None
     } else {
-        declared_returns_of_with(shapes, binding).filter(|spelling| {
-            binding.kind == BindingKind::OperatorFunction
-                && !an_operator_return_is_usable(root, binding, spelling)
-        })
+        declared_returns_of_with(shapes, binding)
+            .filter(|written| {
+                binding.kind == BindingKind::OperatorFunction
+                    && !an_operator_return_is_usable(root, binding, written)
+            })
+            .map(|written| written.to_string())
     };
     let bases = { declared_bases_of_with(shapes, binding) };
     // The class template's parameter names, for the members whose types are written with them. Answered from the
     // shapes like the four questions above it, and on a unit read it is the reason they are all asked of a table
     // rather than of the tree — see [`declared_template_parameters_of`].
     let parameters = { declared_template_parameters_with(shapes, binding) };
-    // **The constraint in front of each of those names**, from the same head — see [`DeclFact::constraints`]. A
-    // check at another file`s call site can only ask the summary, and names without their constraints cannot say
-    // whether an argument satisfied what the declaration asked for.
+    // **The constraint in front of each of those names**, from the same head — see [`DeclFact::constraints`] and
+    // [`DeclFact::constraint_facts`]. A check at another file's call site can only ask the summary, and names without
+    // their constraints cannot say whether an argument satisfied what the declaration asked for.
     let constraints = { declared_constraints_with(shapes, binding) };
     // **And what each of them defaults to**, which is the other half of a use that writes fewer arguments than the
     // declaration has parameters — see [`DeclFact::parameter_defaults`].
@@ -4065,6 +4084,56 @@ fn fact_for(
     // scope it reports untrustworthy. A file whose macros are all inside conditions, or inside bodies, invokes none
     // at file level and keeps the file scope it earned.
 
+    // **The parameter list as CST facts, interned before the fact exists.** Each parameter's type is lowered from its
+    // own `CppParam` node — the specifier sequence and the declarator the tree already separates — so the parameter's
+    // name is never part of the type and no spelling is parsed. The declaration's template parameters are applied to
+    // the structured type, so a parameter written `T&&` is stored as a parameter rather than as a class called `T` (the
+    // structural form of [`sema::types::with_template_parameters`]). The spelling printed from the same node is kept as
+    // the store node's display value only: every consumer resolves
+    // [`crate::ProjectIndex::parameter_type`], which reads the structure.
+    //
+    // **The list-level `...` is read beside the facts**, from the same `CppParamList`: it is a token of the list rather
+    // than a parameter, so it is stored on the fact as [`crate::DeclFact::variadic_parameters`], independently of the
+    // `ParamsId` (a variadic list may have no parameter: `void f(...)`).
+    let declared_parameters = declared_parameter_facts_with(shapes, binding);
+    let variadic_parameters = declared_parameters.variadic;
+    let parameter_facts = {
+        let mut declared = declared_parameters.facts;
+        for parameter in &mut declared {
+            if let Some(node) = parameter.declaration.to_node_from_root(root)
+                && let Some(cpp) = CppParam::cast(node)
+                && let Some(written) = sema::types::type_of_a_parameter(&cpp)
+            {
+                // **The declaration's template parameters are applied structurally**, so a parameter written
+                // `T&&` is a parameter rather than a class called `T`, and a member list that instantiates the
+                // class substitutes it. The value the fact stores is the lowered `ComputedType` itself.
+                let written = sema::types::with_template_parameters(written, &parameters);
+                parameter.type_of = DeclaredType::Computed(std::sync::Arc::new(written));
+            }
+        }
+        parameter_arena.intern(declared)
+    };
+
+    // **The type values, lowered at the construction edge.** The two `ComputedType`s above are the only place this fact ever
+    // sees a type, and they are lowered here with the declaration's own template parameters applied — the same step
+    // the parameters' types take. A declaration that stated no type carries `DeclaredType::None`, and nothing below
+    // this point parses a spelling or consults a table.
+    let lower = |written: Option<ComputedType>| {
+        written.map_or(DeclaredType::None, |written| {
+            let written = sema::types::with_template_parameters(written, &parameters);
+            DeclaredType::Computed(std::sync::Arc::new(written))
+        })
+    };
+    let type_of = match binding.kind {
+        BindingKind::Variable => type_of
+            .as_ref()
+            .and_then(|written| a_standard_braced_deduction(root, binding, written))
+            .or(type_of),
+        _ => type_of,
+    };
+    let type_of = lower(type_of);
+    let returns = lower(returns);
+
     Some(DeclFact {
         kind: DeclKind::from_binding_kind(binding.kind),
         // **Read off the binding, which is the only layer that knows it** — `DeclKind` folds an enumerator into a
@@ -4087,20 +4156,29 @@ fn fact_for(
         // answer a *shape* cannot give, because `void f() { int x; }` and `void f() { }` differ by a declaration
         // that is not in a scope at all. See [`ScopeTree::declares_a_local`].
         local,
-        type_of: type_of.map(SmolStr::from),
-        returns: returns.map(SmolStr::from),
+        type_of,
+        returns,
+        parameters: parameter_facts,
+        // **The list's own `...`, read from the same `CppParamList` as the facts** — see
+        // [`DeclFact::variadic_parameters`]. A pack parameter is not this: its marker lives on the `ParameterFact`.
+        variadic_parameters,
         split_by_a_directive,
         detail: summary::DeclDetail::in_a_box(summary::DeclDetail {
             in_namespace: in_namespace.map(Into::into),
             returns_in_the_class: returns_in_the_class.map(Into::into),
-            bases,
+            bases: bases.into_iter().map(SmolStr::from).collect(),
             // **The annotation is filled after the facts exist** — see `fill_the_reflection`, which reads the file
             // text once for the whole file rather than once per declaration.
             reflection: None,
-            parameters,
-            constraints,
+            parameters: parameters.into_iter().map(SmolStr::from).collect(),
+            constraints: constraints
+                .spellings
+                .into_iter()
+                .map(SmolStr::from)
+                .collect(),
+            constraint_facts: constraints.facts,
             requires_clause: the_requires_clause_with(shapes, binding).map(Into::into),
-            parameter_defaults,
+            parameter_defaults: parameter_defaults.into_iter().map(SmolStr::from).collect(),
             pattern: pattern.map(Into::into),
             parameter_list: parameter_list.map(Into::into),
         }),
@@ -4145,10 +4223,10 @@ pub(crate) fn declared_parameter_defaults_with(
     // **A row of "no default" is not stored.** The field is cloned and compared per fact, and most templates have no
     // default at all: storing the empties would put sixteen bytes on every class template in the standard library to
     // say nothing.
-    if shared.iter().any(|(_, _, default)| default.is_some()) {
+    if shared.iter().any(|parameter| parameter.default.is_some()) {
         shared
             .iter()
-            .map(|(_, _, default)| default.clone().unwrap_or_default())
+            .map(|parameter| parameter.default.clone().unwrap_or_default())
             .collect()
     } else {
         Default::default()
@@ -4719,6 +4797,11 @@ struct DeclarationFacts<'a> {
     guards: SummaryGuards,
     /// Every fact, in the order the scopes hold them — sorted by offset once, before the guard sweep.
     facts: Vec<DeclFact>,
+    /// **The summary's local parameter arena**, filled by [`fact_for`] as each declaration's parameters are interned.
+    /// Returned beside the facts so that [`crate::FileIndexer::index_tree`] can put it in the summary, and this is the
+    /// only place the parameter list is stored — a fact holds a `ParamsId`, never the list itself. Types need no
+    /// table: they are immutable values on the fact.
+    parameters: index::params::ParamsStore,
     // **Are the declarations inside function bodies wanted?** See `build_facts`: a per-file reading needs them,
     // a program's reading does not, and nearly half of the standard library's facts are locals.
     keep_locals: bool,
@@ -4741,11 +4824,12 @@ impl<'a> DeclarationFacts<'a> {
             declarations: Declarations::of(root, errors),
             guards: SummaryGuards::default(),
             facts: Vec::new(),
+            parameters: index::params::ParamsStore::new(),
         }
     }
 
-    fn build(self) -> (Vec<DeclFact>, SummaryGuards) {
-        // Destructured so that the walk below holds the inputs and the two outputs as separate bindings: the loop
+    fn build(self) -> BuiltFacts {
+        // Destructured so that the walk below holds the inputs and the outputs as separate bindings: the loop
         // pushes into `facts` while reading `shapes` and `declarations`, which a `&mut self` method could not do.
         let DeclarationFacts {
             keep_locals,
@@ -4756,6 +4840,7 @@ impl<'a> DeclarationFacts<'a> {
             declarations,
             mut guards,
             mut facts,
+            mut parameters,
         } = self;
 
         // per declaration copies the whole file each time.
@@ -4834,6 +4919,7 @@ impl<'a> DeclarationFacts<'a> {
                     local,
                     in_namespace.clone(),
                     &declarations,
+                    &mut parameters,
                 ) {
                     facts.push(fact);
                 }
@@ -4875,7 +4961,7 @@ impl<'a> DeclarationFacts<'a> {
         } else {
             Vec::new()
         };
-        for (binding, scope, parameters) in qualified {
+        for (binding, scope, parameter_list) in qualified {
             // **The walker may already have filed this declaration, with no scope.** A definition written in the
             // declarator — `std::vector<LuaTokenError> &LuaLexer::GetErrors() { … }` — is bound by the scope walker as a
             // plain function of this file, because the class is in a header the file only includes: its fact came out
@@ -4902,12 +4988,13 @@ impl<'a> DeclarationFacts<'a> {
                 false,
                 None,
                 &declarations,
+                &mut parameters,
             ) {
                 // **The walker answered `None` for a definition's list**, because the shape it reads the declarator
                 // from has no name (a qualified definition's name is in the specifier sequence). The pass read the
                 // list from the declaration itself, so the fact a call site's signature is built from is complete.
                 if fact.parameter_list().is_none() {
-                    fact.detail_mut().parameter_list = parameters.map(Into::into);
+                    fact.detail_mut().parameter_list = parameter_list.map(Into::into);
                 }
                 by_offset
                     .entry(fact.name_range.start_offset)
@@ -4952,7 +5039,11 @@ impl<'a> DeclarationFacts<'a> {
         // **What the four halves of `build_facts` cost**, in the order they run: the one line that says whether the
         // next optimisation belongs in the scope walk, in `fact_for`, or in the sweeps.
 
-        (facts, guards)
+        BuiltFacts {
+            facts,
+            guards,
+            parameters,
+        }
     }
 }
 
@@ -5130,7 +5221,7 @@ fn qualified_declarations(root: &CppSyntaxNode) -> Vec<(Binding, String, Option<
             // shape, so a fact read through it carried `parameter_list: None` and a signature had no fallback label.
             declaration
                 .get_param_list()
-                .map(|list| sema::call_syntax::tidy_list_text(&list.syntax().text().to_string()).0),
+                .map(|list| sema::call_syntax::render_parameter_list(&list)),
         ));
     }
 
@@ -5744,9 +5835,9 @@ pub fn scope_of<'a>(scopes: &'a ScopeTree, fact: &DeclFact) -> Option<(ScopeId, 
 /// **The template parameters a declaration can name** — what keeps "not known yet" apart from "not here".
 ///
 /// A parameter and a class of the same spelling are indistinguishable **in the type's text**, and
-/// [`crate::sema::types::Type::depends_on_a_parameter`] answers only for a type that was *told* which names are
+/// [`ComputedType::depends_on_a_parameter`] answers only for a type that was *told* which names are
 /// parameters. Nothing tells it for a member of a class template: [`DeclFact::type_of`] is the `Display`
-/// rendering of a `Type` — `_Alloc` and `_Alloc::value_type` render exactly as a class of that name would — so
+/// rendering of a `ComputedType` — `_Alloc` and `_Alloc::value_type` render exactly as a class of that name would — so
 /// the question "is this type one only instantiation can finish" **cannot be asked of the summary at all**.
 ///
 /// It can be asked of the scope tree, which is where the answer lives: `template <class _Alloc>` opens a
@@ -5834,9 +5925,9 @@ pub fn split_by_a_directive_with(shapes: &DeclarationShapes, binding: &Binding) 
 
 #[cfg(test)]
 mod tests {
-    use super::tests;
     use super::{build_facts, by_name, template_parameters_for};
     use crate::NoMacroBodies;
+    use crate::index;
     use crate::preprocess::preprocess;
     use crate::sema::scopes::build_scopes;
     use crate::summary;
@@ -5887,7 +5978,7 @@ mod tests {
     /// **A parameter of an enclosing template is visible to everything inside it, and to nothing outside.**
     ///
     /// This is the predicate that keeps "not known yet" apart from "not here", and it has to be asked of the
-    /// **scope tree** rather than of the type: [`DeclFact::type_of`] is the `Display` rendering of a `Type`, so
+    /// **scope tree** rather than of the type: [`DeclFact::type_of`] is the `Display` rendering of a `ComputedType`, so
     /// `_Alloc` and a class named `_Alloc` are the same text, and `_Alloc::value_type` is a name no lookup can
     /// ever answer.
     ///
@@ -5908,13 +5999,14 @@ mod tests {
 
         let root = tree.get_red_root();
         let scopes = build_scopes(&root, &NoMacroBodies);
-        let (facts, _) = build_facts(
+        let facts = build_facts(
             &scopes,
             &preprocess(source, tree.get_tokens()),
             &root,
             &[],
             true,
-        );
+        )
+        .facts;
 
         let parameters_of = |name: &str| -> Vec<String> {
             let fact = facts
@@ -6067,7 +6159,9 @@ mod tests {
                 .find(|fact| fact.name == name)
                 .unwrap_or_else(|| panic!("{name} must be a fact"))
                 .bases()
-                .to_vec()
+                .iter()
+                .map(ToString::to_string)
+                .collect()
         };
 
         assert_eq!(
@@ -6170,20 +6264,19 @@ mod tests {
         let (facts, _) = facts(source);
 
         let type_of = |name: &str| {
-            facts
+            let fact = facts
                 .iter()
                 .find(|fact| fact.name == name)
-                .unwrap_or_else(|| panic!("{name} must be a fact"))
-                .type_of
-                .clone()
+                .unwrap_or_else(|| panic!("{name} must be a fact"));
+            type_spelling_of(fact)
         };
 
         assert_eq!(type_of("A").as_deref(), Some("basic_string<char>"));
         assert_eq!(type_of("B").as_deref(), Some("basic_string<char>"));
         assert_eq!(
             type_of("F").as_deref(),
-            Some("void (*)(int)"),
-            "the specifiers plus the declarator with the alias's own name cut out"
+            Some("void(int)*"),
+            "the alias is a pointer to a function type — the canonical display of the shape the declarator writes"
         );
         assert_eq!(type_of("int32_t").as_deref(), Some("int"));
     }
@@ -6253,7 +6346,7 @@ mod tests {
             .find(|fact| fact.name == "Widget")
             .expect("the class is a fact");
 
-        assert_eq!(widget.type_of, None);
+        assert!(!widget.has_type_of());
         assert_eq!(widget.kind, DeclKind::Type);
     }
 
@@ -6319,18 +6412,149 @@ int Box<int>::Inner::deep = 0;
         );
     }
 
+    /// **A template head's constraint is stored twice, for two audiences** — the display spelling, and the concept
+    /// name with its arguments lowered from the head's own nodes. The multi-argument case is the one worth pinning:
+    /// the check reads the first argument (the one the abbreviated syntax does not supply), but the fact keeps
+    /// **both** so nothing the file wrote is lost.
+    #[test]
+    fn a_constraint_is_recorded_structurally_beside_its_spelling() {
+        use crate::ConstraintArgument;
+        use crate::index::types::{ComputedType, PrimaryType};
+
+        let (facts, _) = facts(
+            "template <std::same_as<int, long> T>\nvoid f(T value);\n\
+             template <std::integral U>\nvoid g(U value);\n\
+             template <class V>\nvoid h(V value);\n",
+        );
+        let fact_of = |name: &str| {
+            facts
+                .iter()
+                .find(|fact| fact.name == name)
+                .unwrap_or_else(|| panic!("`{name}` must be a fact: {facts:?}"))
+        };
+
+        let f = fact_of("f");
+        assert_eq!(f.constraints(), ["std::same_as<int, long>"]);
+        let structured = f.constraint_facts()[0]
+            .as_ref()
+            .expect("`same_as<int, long>` is structured");
+        assert_eq!(structured.concept, "same_as");
+        assert_eq!(
+            structured.arguments.len(),
+            2,
+            "a multi-argument constraint keeps every argument: {structured:?}"
+        );
+        assert_eq!(
+            structured.arguments[0],
+            ConstraintArgument::Type(ComputedType::Primary(PrimaryType::Int))
+        );
+        assert_eq!(
+            structured.arguments[1],
+            ConstraintArgument::Type(ComputedType::Primary(PrimaryType::Long))
+        );
+
+        let g = fact_of("g");
+        assert_eq!(g.constraints(), ["std::integral"]);
+        let structured = g.constraint_facts()[0]
+            .as_ref()
+            .expect("`integral` is structured");
+        assert_eq!(structured.concept, "integral");
+        assert!(
+            structured.arguments.is_empty(),
+            "`std::integral` writes no type argument"
+        );
+
+        let h = fact_of("h");
+        assert!(h.constraints().is_empty(), "`class V` is unconstrained");
+        assert!(
+            h.constraint_facts().is_empty(),
+            "an unconstrained template stores no row"
+        );
+    }
+
+    /// **A value argument is a value, not a type** — `SomeConcept<42>` carries `42`, and nothing in the fact claims
+    /// `42` is a type name. The display spelling is derived from that structured argument, so the two agree.
+    #[test]
+    fn a_constraint_value_argument_stays_a_value() {
+        use crate::ConstraintArgument;
+
+        let (facts, _) = facts(
+            "template <SomeConcept<42> T>\nvoid take(T value);\n\
+             template <std::same_as<int> U>\nvoid keep(U value);\n",
+        );
+        let fact_of = |name: &str| {
+            facts
+                .iter()
+                .find(|fact| fact.name == name)
+                .unwrap_or_else(|| panic!("`{name}` must be a fact: {facts:?}"))
+        };
+
+        let take = fact_of("take");
+        assert_eq!(take.constraints(), ["SomeConcept<42>"]);
+        let structured = take.constraint_facts()[0]
+            .as_ref()
+            .expect("`SomeConcept<42>` is structured");
+        assert_eq!(structured.concept, "SomeConcept");
+        assert_eq!(
+            structured.arguments.as_ref(),
+            [ConstraintArgument::Value("42".into())],
+            "the literal is the written text, never `ComputedType::named(\"42\")`"
+        );
+
+        // **A type argument still lowers**, so the tag is not a blanket "everything is a value".
+        let keep = fact_of("keep");
+        let structured = keep.constraint_facts()[0]
+            .as_ref()
+            .expect("`same_as<int>` is structured");
+        assert!(
+            matches!(
+                structured.arguments.first(),
+                Some(ConstraintArgument::Type(_))
+            ),
+            "`same_as<int>` writes a type: {:?}",
+            structured.arguments
+        );
+    }
+
     fn facts(source: &str) -> (Vec<DeclFact>, summary::SummaryGuards) {
         let tree = CppParser::parse(source, ParserConfig::default());
         assert_eq!(tree.get_errors(), [], "the input must parse cleanly");
 
         let root = tree.get_red_root();
-        build_facts(
+        let built = build_facts(
             &build_scopes(&root, &NoMacroBodies),
             &preprocess(source, tree.get_tokens()),
             &root,
             &[],
             true,
-        )
+        );
+        (built.facts, built.guards)
+    }
+
+    /// The same facts, with the parameter table their `ParamsId`s name — what a test that reads a declaration's
+    /// parameters needs.
+    fn facts_with_parameters(source: &str) -> (Vec<DeclFact>, index::params::ParamsStore) {
+        let tree = CppParser::parse(source, ParserConfig::default());
+        assert_eq!(tree.get_errors(), [], "the input must parse cleanly");
+
+        let root = tree.get_red_root();
+        let built = build_facts(
+            &build_scopes(&root, &NoMacroBodies),
+            &preprocess(source, tree.get_tokens()),
+            &root,
+            &[],
+            true,
+        );
+        (built.facts, built.parameters)
+    }
+
+    /// **A fact's written type or return spelling**, which is now the display edge on the value the fact carries.
+    fn type_spelling_of(fact: &DeclFact) -> Option<String> {
+        fact.type_of.computed().map(|computed| computed.to_string())
+    }
+
+    fn returns_spelling_of(fact: &DeclFact) -> Option<String> {
+        fact.returns.computed().map(|computed| computed.to_string())
     }
 
     /// **The memory report's detail numbers are computed from the box, not from the struct's width.** A function's
@@ -6368,6 +6592,74 @@ int Box<int>::Inner::deep = 0;
             function.heap_bytes() > plain.heap_bytes(),
             "a fact with a detail must report more than one without it"
         );
+    }
+
+    /// **The list-level `...` is a bit on the fact, read from the declaration's own `CppParamList`.**
+    ///
+    /// Four shapes, one assertion each: `void f(int, ...)` is variadic with one parameter; `void f(...)` is variadic
+    /// with **none** (which is why the bit cannot live in the parameter table, whose empty answer is `NONE`); a pack
+    /// parameter writes its marker inside the parameter and does **not** make the list variadic; and an ordinary list
+    /// is neither. The builder reads all four from the same list node as the facts, so the two cannot disagree.
+    #[test]
+    fn a_variadic_list_is_a_bit_on_the_fact() {
+        let source = "\
+void fixed(int a);
+void named(int a, ...);
+void only_ellipsis(...);
+void forwards(double... rest);
+void dots(const char* text = \"...\");
+";
+        let (facts, parameters) = facts_with_parameters(source);
+        let fact = |name: &str| {
+            facts
+                .iter()
+                .find(|fact| fact.name == name)
+                .unwrap_or_else(|| panic!("{name} must be a fact"))
+        };
+
+        let fixed = fact("fixed");
+        assert!(!fixed.variadic_parameters, "an ordinary list has no `...`");
+        assert_eq!(parameters.parameters(fixed.parameters).len(), 1);
+
+        let named = fact("named");
+        assert!(
+            named.variadic_parameters,
+            "the trailing `...` is the list's, and the fact records it"
+        );
+        assert_eq!(
+            parameters.parameters(named.parameters).len(),
+            1,
+            "and it is not a parameter: `int a` is the only one"
+        );
+
+        let only_ellipsis = fact("only_ellipsis");
+        assert!(
+            only_ellipsis.variadic_parameters,
+            "`(...)` is a variadic list with no parameter at all"
+        );
+        assert_eq!(
+            only_ellipsis.parameters,
+            index::params::ParamsId::NONE,
+            "the empty list is `NONE`, which is exactly why the bit is on the fact"
+        );
+        assert!(parameters.parameters(only_ellipsis.parameters).is_empty());
+
+        let forwards = fact("forwards");
+        assert!(
+            !forwards.variadic_parameters,
+            "a pack is a parameter's marker, not the list's"
+        );
+        let forwarded = parameters.parameters(forwards.parameters);
+        assert_eq!(forwarded.len(), 1);
+        assert!(forwarded[0].pack, "and the parameter records it");
+
+        let dots = fact("dots");
+        assert!(
+            !dots.variadic_parameters,
+            "a `...` inside a default's string literal is not the list's token — the scan this bit replaces \
+             called `void log(const char* dots = \"...\")` variadic"
+        );
+        assert_eq!(parameters.parameters(dots.parameters).len(), 1);
     }
 
     /// **The reflection annotation a declaration was written under**, with its specifiers as the file spelled them.
@@ -6462,7 +6754,7 @@ public:
                 &errors,
                 true,
             )
-            .0,
+            .facts,
             errors,
         )
     }
@@ -6810,7 +7102,7 @@ void f(int value);
     fn a_function_records_what_it_returns_and_nothing_else_does() {
         // The other half of `type_of`, and the two are deliberately exclusive: `make` is not a `Widget` — a member
         // access on the *name* has nothing to look in — while a call of it has one.
-        let (facts, _) = facts(
+        let (declared_facts, _) = facts(
             "Widget make();\n\
              Widget w;\n\
              struct C { Widget member(); };\n\
@@ -6825,26 +7117,31 @@ void f(int value);
         );
 
         let of = |name: &str| {
-            facts
+            declared_facts
                 .iter()
                 .find(|fact| fact.name == name)
                 .unwrap_or_else(|| panic!("`{name}` is declared in the fixture"))
         };
+        let type_of = |name: &str| type_spelling_of(of(name));
+        let returns_of = |name: &str| returns_spelling_of(of(name));
 
-        // **A function returning a function pointer** — `int (*maker(int a))(int b);` returns `int (*)(int)`, and the
-        // declarator's own spelling says so (see `a_parenthesised_return_type`). Measured before: `returns int`.
-        let (returning, _) = {
-            let source = "int (*maker(int a))(int b);\nvoid (*signal(int, void (*)(int)))(int);\n";
-            tests::facts(source)
-        };
-        for (name, expected) in [("maker", "int (*)(int b)"), ("signal", "void (*)(int)")] {
+        // **A function returning a function pointer** — `int (*maker(int a))(int b);` returns a pointer to a
+        // function taking `b` and returning `int`; the parenthesised declarator shape is read structurally by
+        // `a_parenthesised_return_type`. Measured before: `returns int`.
+        let (returning, _) =
+            facts("int (*maker(int a))(int b);\nvoid (*signal(int, void (*)(int)))(int);\n");
+        for (name, expected) in [("maker", "int(int)*"), ("signal", "void(int)*")] {
             let fact = returning
                 .iter()
                 .find(|fact| fact.name == name)
                 .unwrap_or_else(|| panic!("`{name}` is declared in the fixture"));
-            assert_eq!(fact.returns.as_deref(), Some(expected), "`{name}` returns");
+            assert_eq!(
+                returns_spelling_of(fact).as_deref(),
+                Some(expected),
+                "`{name}` returns a pointer to a function — the canonical display of that shape"
+            );
         }
-        assert_eq!(of("make").returns.as_deref(), Some("Widget"));
+        assert_eq!(returns_of("make").as_deref(), Some("Widget"));
         // **A parenthesized name keeps the return type's operators.** Lua's C API writes
         // `LUALIB_API const char *(luaL_tolstring) (lua_State *L, …)`; the text before the name is `*(`, which the
         // operator filter refused, so the fact said `const char` — and every call was then reported as returning a
@@ -6852,33 +7149,29 @@ void f(int value);
         // `int (*through_pointer)(int)` has the same two characters and is the *other* shape: there the `*` is the
         // declarator's, so only a `(` **after** the operators is a parenthesized name.
         assert_eq!(
-            of("paren_name").returns.as_deref(),
-            Some("const char *"),
+            returns_of("paren_name").as_deref(),
+            Some("const char*"),
             "a parenthesized declarator name is not a function pointer"
         );
         assert_eq!(
-            of("through_pointer").type_of.as_deref(),
-            Some("int (*)(int)"),
+            type_of("through_pointer").as_deref(),
+            Some("int(int)*"),
             "…and a pointer to function keeps its own shape"
         );
+        assert_eq!(type_of("make"), None, "a function has no type of its own");
         assert_eq!(
-            of("make").type_of,
-            None,
-            "a function has no type of its own"
-        );
-        assert_eq!(
-            of("w").type_of.as_deref(),
+            type_of("w").as_deref(),
             Some("Widget"),
             "…and a variable returns nothing"
         );
-        assert_eq!(of("w").returns, None);
+        assert_eq!(returns_of("w"), None);
         assert_eq!(
-            of("decorated").returns.as_deref(),
+            returns_of("decorated").as_deref(),
             Some("Widget"),
             "declaration specifiers are stripped, as they are from `type_of`"
         );
         assert_eq!(
-            of("trailing").returns.as_deref(),
+            returns_of("trailing").as_deref(),
             Some("Widget"),
             "a trailing return type wins — it is the one the file stated, and the specifiers say `auto`"
         );
@@ -6888,24 +7181,24 @@ void f(int value);
         // line. Refusing the second is what left the hover without a return type and a caller without an input to
         // substitute into (reported, fig 5).
         assert_eq!(
-            of("deduced").returns.as_deref(),
+            returns_of("deduced").as_deref(),
             Some("Widget"),
             "a construction in a `return` states the type it returns"
         );
         assert_eq!(
-            of("unclearable").returns,
+            returns_of("unclearable"),
             None,
             "a return this layer cannot type is still refused rather than guessed"
         );
-        assert_eq!(of("plain").returns.as_deref(), Some("void"));
+        assert_eq!(returns_of("plain").as_deref(), Some("void"));
         // **A calling convention sits inside the pointer**, so the text before the name is `*__cdecl` and the
         // operator filter used to refuse it — recording `char` for MinGW's own `char *__cdecl strchr(…)`. Every
         // caller then read `strchr` as returning a `char`, and redis's `char *pch = strrchr(path, '/')` was reported
         // as a conversion that does not exist (`docs/c-support.md` §8). The operators now come from the tree, where
         // the convention is a word beside the `*` rather than part of it.
         assert_eq!(
-            of("conventional").returns.as_deref(),
-            Some("char *"),
+            returns_of("conventional").as_deref(),
+            Some("char*"),
             "a pointer whose calling convention stands before the name is still a pointer"
         );
     }

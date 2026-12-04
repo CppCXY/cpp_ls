@@ -1103,8 +1103,8 @@ extern \"C\" __global__ __aicore__ void add_kernel(GM_ADDR x) {
         .find(|item| item["label"] == json!("GetPhyAddr"))
         .expect("the LocalTensor member");
     assert_eq!(
-        address["detail"], "T * ()",
-        "the toolkit type's own signature reaches the list: {address}"
+        address["detail"], "T* ()",
+        "the toolkit type's own signature reaches the list (canonical display): {address}"
     );
 
     // **The family's vocabulary is offered too**, not only the toolkit's declarations: `__ai` lists the AICore

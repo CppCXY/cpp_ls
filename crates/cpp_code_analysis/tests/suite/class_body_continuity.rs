@@ -37,7 +37,13 @@ fn session_of(files: &[(&str, &str)]) -> Session<MemoryFiles> {
     session
 }
 
-/// **The member a name at `needle` declares**, from the index, as `scope::name` — or the refusal.
+/// **The member a name at `needle` declares**, as `scope::name` — the **scope tree's** answer, which is what "the
+/// class body stays one body" is a property of.
+///
+/// The definition query is still asked, so a name the analysis cannot place at all answers its refusal here; the
+/// *scope* comes from the binding rather than from the resolved fact, because a fact's `scope` is derived from the
+/// scope tree of the reading the index built while a binding is this view's own tree — and this fixture is exactly
+/// the shape where the two recoveries differ (see the module note: the index files the later members with no scope).
 fn declared_at(session: &Session<MemoryFiles>, path: &str, needle: &str) -> String {
     let path = std::path::Path::new(path);
     let view = session.view(path).expect("the file has a view");
@@ -49,13 +55,16 @@ fn declared_at(session: &Session<MemoryFiles>, path: &str, needle: &str) -> Stri
     let reading = view
         .reading_offset_of(FileOffset::new(at))
         .expect("the file offset is in the reading");
-    let Some(name) = session.the_name_declared_at(&view, reading.get()) else {
+    let Known::Yes(binding) =
+        cpp_code_analysis::sema::resolve::definition_at(&view.scopes, &view.root, reading.get())
+    else {
         return "no name".to_string();
     };
+    let name = binding.name.text();
     match session.definition(&view, ReadingOffset::new(reading.get())) {
-        Known::Yes(found) => match &found.fact.scope {
-            Some(scope) => format!("{scope}::{name}"),
-            None => format!("(none)::{name}"),
+        Known::Yes(_) => match view.scopes.qualified_name_of(binding.scope) {
+            Some(scope) if !scope.is_empty() => format!("{scope}::{name}"),
+            _ => format!("(none)::{name}"),
         },
         Known::Unknown(reason) => format!("unknown: {reason:?}"),
         Known::No => "no".to_string(),

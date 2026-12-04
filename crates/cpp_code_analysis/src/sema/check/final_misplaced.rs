@@ -45,7 +45,12 @@ impl Check for FinalMisplaced {
             .declarations
             .iter()
             .filter(|fact| fact.kind == DeclKind::Type)
-            .map(|fact| (fact.name.to_string(), fact.bases().to_vec()))
+            .map(|fact| {
+                (
+                    fact.name.to_string(),
+                    fact.bases().iter().map(ToString::to_string).collect(),
+                )
+            })
             .collect();
 
         let finals: Vec<(String, Option<String>, SourceRange)> = context
@@ -111,7 +116,11 @@ impl Check for FinalMisplaced {
                         if !list.unlisted.is_empty() {
                             could_not_read_a_base = true;
                         }
-                        if list.members.iter().any(|member| member.fact.name == *name) {
+                        if list
+                            .members
+                            .iter()
+                            .any(|member| context.index().member_name(member) == *name)
+                        {
                             a_base_names_it = true;
                             break;
                         }

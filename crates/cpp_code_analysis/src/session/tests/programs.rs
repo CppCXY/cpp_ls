@@ -191,16 +191,35 @@ pub(crate) fn a_files_rendering_is_its_reading_and_not_one_answer_beside_another
         found
             .found
             .iter()
-            .map(|one| one.fact.range)
+            .map(|one| session
+                .index()
+                .definition_fact(one)
+                .expect("the answer resolves through the index")
+                .range)
             .collect::<Vec<_>>()
     );
     assert_eq!(
-        found.found[0].fact.range.start_offset, taken,
+        session
+            .index()
+            .definition_fact(&found.found[0])
+            .expect("the answer resolves through the index")
+            .range
+            .start_offset,
+        taken,
         "the answer is the branch `FROM_THE_SOURCE` selects: {:?}",
-        found.found[0].fact.range
+        session
+            .index()
+            .definition_fact(&found.found[0])
+            .map(|fact| fact.range)
     );
     assert_ne!(
-        found.found[0].fact.range.start_offset, not_taken,
+        session
+            .index()
+            .definition_fact(&found.found[0])
+            .expect("the answer resolves through the index")
+            .range
+            .start_offset,
+        not_taken,
         "and not the one the file has when it is read on its own"
     );
 }
@@ -275,7 +294,12 @@ pub(crate) fn a_header_read_in_two_programs_answers_each_its_own_way() {
     let from_a = session.index().definitions("X", Path::new("/p/a.cpp"));
     let from_b = session.index().definitions("X", Path::new("/p/b.cpp"));
     let offset = |known: &Known<ProjectDefinitions>| match known {
-        Known::Yes(found) => found.found.first().map(|one| one.fact.range.start_offset),
+        Known::Yes(found) => found.found.first().and_then(|one| {
+            session
+                .index()
+                .definition_fact(one)
+                .map(|fact| fact.range.start_offset)
+        }),
         _ => None,
     };
     assert_eq!(
@@ -1149,8 +1173,18 @@ pub(crate) fn a_buffer_is_the_text_the_analysis_reads() {
 
     match session.definition(&view, ReadingOffset::new(at)) {
         Known::Yes(found) => {
-            assert_eq!(found.file, Path::new("/p/widget.h"));
-            assert_eq!(found.fact.name, "Widget");
+            assert_eq!(
+                session.index().definition_path(&found),
+                Some(Path::new("/p/widget.h"))
+            );
+            assert_eq!(
+                session
+                    .index()
+                    .definition_fact(&found)
+                    .expect("the answer resolves through the index")
+                    .name,
+                "Widget"
+            );
         }
         other => panic!("the buffer's declaration should be found, got {other:?}"),
     }
@@ -1160,7 +1194,7 @@ pub(crate) fn a_buffer_is_the_text_the_analysis_reads() {
         Known::Yes(members) => {
             let names: Vec<&str> = members
                 .own()
-                .map(|member| member.fact.name.as_str())
+                .map(|member| session.index().member_name(member))
                 .collect();
             assert_eq!(
                 names,

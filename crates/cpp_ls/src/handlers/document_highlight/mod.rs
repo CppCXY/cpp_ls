@@ -129,8 +129,11 @@ fn is_a_declaration_here<F: FileProvider + Clone>(
     };
     let normalized = file::paths::normalize_path(file, cfg!(windows));
     defined.found.iter().any(|definition| {
-        file::paths::normalize_path(&definition.file, cfg!(windows)) == normalized
-            && definition.fact.name_range == range
+        let Some((declared_in, fact)) = session.definition_parts(definition) else {
+            return false;
+        };
+        file::paths::normalize_path(&declared_in, cfg!(windows)) == normalized
+            && fact.name_range == range
     })
 }
 /// Every occurrence of the local the cursor is on — or nothing when the cursor is not on one.

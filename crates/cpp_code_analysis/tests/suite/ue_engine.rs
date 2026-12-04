@@ -287,7 +287,7 @@ public:
     let names: Vec<&str> = list
         .members
         .iter()
-        .map(|member| member.fact.name.as_str())
+        .map(|member| session.index().member_name(member))
         .collect();
     for expected in ["bIsReady", "Target", "Names", "StaticClass", "Generated"] {
         assert!(names.contains(&expected), "{expected} of {names:?}");
@@ -299,7 +299,7 @@ public:
     let generated_names: Vec<&str> = generated
         .members
         .iter()
-        .map(|member| member.fact.name.as_str())
+        .map(|member| session.index().member_name(member))
         .collect();
     assert!(generated_names.contains(&"Value"), "{generated_names:?}");
 
@@ -308,15 +308,24 @@ public:
     let super_member = list
         .members
         .iter()
-        .find(|member| member.fact.name == "Super")
+        .find(|member| session.index().member_name(member) == "Super")
         .expect("the generated `Super`");
-    assert_eq!(super_member.fact.type_of.as_deref(), Some("AActor"));
+    assert_eq!(
+        session
+            .index()
+            .member_type_spelling(super_member)
+            .as_deref(),
+        Some("AActor")
+    );
     let this_class = list
         .members
         .iter()
-        .find(|member| member.fact.name == "ThisClass")
+        .find(|member| session.index().member_name(member) == "ThisClass")
         .expect("the generated `ThisClass`");
-    assert_eq!(this_class.fact.type_of.as_deref(), Some("AMyActor"));
+    assert_eq!(
+        session.index().member_type_spelling(this_class).as_deref(),
+        Some("AMyActor")
+    );
 
     // **And they resolve inside a body**, which is the half the generated code does for a compiler: `Super::BeginPlay()`
     // reaches the engine's `AActor::BeginPlay`, and `ThisClass` is the class the body is written in.
@@ -329,15 +338,21 @@ public:
     else {
         panic!("`Super::BeginPlay` resolves");
     };
-    assert_eq!(base.fact.name, "BeginPlay", "{:?}", base.fact);
+    let base_fact = session
+        .definition_fact(&base)
+        .expect("the answer resolves through the index");
+    let base_file = session
+        .definition_path(&base)
+        .expect("the answer names a file the index holds");
+    assert_eq!(base_fact.name, "BeginPlay", "{base_fact:?}");
     // The index spells a path in its own (lowercased) form on Windows.
     assert!(
-        base.file
+        base_file
             .to_string_lossy()
+            .replace('\\', "/")
             .to_ascii_lowercase()
             .ends_with("gameframework/actor.h"),
-        "the base's own declaration: {:?}",
-        base.file
+        "the base's own declaration: {base_file:?}"
     );
 
     let this_at = source.find("ThisClass* Self").expect("the class itself");
@@ -345,14 +360,20 @@ public:
     else {
         panic!("`ThisClass` resolves");
     };
-    assert_eq!(own.fact.name, "AMyActor", "{:?}", own.fact);
+    let own_fact = session
+        .definition_fact(&own)
+        .expect("the answer resolves through the index");
+    let own_file = session
+        .definition_path(&own)
+        .expect("the answer names a file the index holds");
+    assert_eq!(own_fact.name, "AMyActor", "{own_fact:?}");
     assert!(
-        own.file
+        own_file
             .to_string_lossy()
+            .replace('\\', "/")
             .to_ascii_lowercase()
             .ends_with("myactor.h"),
-        "{:?}",
-        own.file
+        "{own_file:?}"
     );
 }
 
@@ -387,7 +408,7 @@ struct FMyData
     let names: Vec<&str> = list
         .members
         .iter()
-        .map(|member| member.fact.name.as_str())
+        .map(|member| session.index().member_name(member))
         .collect();
     assert!(names.contains(&"ThisClass"), "{names:?}");
     assert!(!names.contains(&"Super"), "a struct has no base: {names:?}");

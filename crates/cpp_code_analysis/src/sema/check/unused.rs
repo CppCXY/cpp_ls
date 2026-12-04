@@ -74,10 +74,11 @@ fn is_deliberately_unused(name: &str) -> bool {
 ///
 /// The declared type is the evidence and the only evidence: `auto` says nothing about a destructor either, so a local
 /// whose type the fact did not record is left alone.
-fn its_type_cannot_have_a_destructor(fact: &DeclFact) -> bool {
-    fact.type_of
-        .as_deref()
-        .is_some_and(undefined_name::is_a_builtin_spelling)
+fn its_type_cannot_have_a_destructor(context: &CheckContext<'_>, fact: &DeclFact) -> bool {
+    context
+        .index()
+        .type_spelling_of(fact)
+        .is_some_and(|spelled| undefined_name::is_a_builtin_spelling(&spelled))
 }
 /// A name that is not worth asking about: a keyword-shaped spelling, or nothing at all.
 fn is_a_candidate(name: &str) -> bool {
@@ -220,7 +221,7 @@ impl Check for Unused {
             // [`its_type_cannot_have_a_destructor`]. `Guard guard(counter);` and `std::shared_lock reader(mutex);`
             // were the two findings on `exceptions.cpp` and `concurrency.cpp` of the C++ corpus, and both are objects
             // whose whole use is the side effect of their lifetime.
-            if !its_type_cannot_have_a_destructor(fact) {
+            if !its_type_cannot_have_a_destructor(context, fact) {
                 continue;
             }
 
