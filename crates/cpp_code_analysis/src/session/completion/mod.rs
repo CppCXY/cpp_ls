@@ -876,7 +876,7 @@ pub(crate) fn the_type_after_the_operator(
                 // are the honest answer for a reader who typed one by mistake.
                 return Some((current, followed_a_pointer));
             };
-            current = sema::types::parse_type_spelling(&returns);
+            current = returns;
             if !arrow {
                 followed_a_pointer = true;
             }

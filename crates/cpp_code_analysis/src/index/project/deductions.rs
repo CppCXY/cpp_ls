@@ -1364,14 +1364,6 @@ pub(crate) fn auto_substituted(
     Some(type_of)
 }
 
-/// Is this a return spelling the *body* decides — `auto`, `auto&`, `decltype(auto)`?
-pub(crate) fn is_a_placeholder(written: &str) -> bool {
-    matches!(
-        written.trim(),
-        "auto" | "auto&" | "auto&&" | "const auto" | "const auto&" | "decltype(auto)"
-    )
-}
-
 pub(crate) fn what_a_call_has_in(index: &ProjectIndex, fact: &DeclFact) -> Option<ComputedType> {
     match fact.kind {
         // `Widget()` is a temporary of `Widget`, so a call of a class has the class. `DeclKind::Type` is exactly

@@ -2098,6 +2098,67 @@ int f() {
     );
 }
 
+/// **An operator's return type is substituted structurally, not as a spelling.** `Box<Widget>::operator[]` is
+/// declared `T&` and `Box<Widget>::operator+` is declared `T*`; the answer must be a **reference** whose pointee is
+/// `Widget` and a **pointer** to it — the class the argument named, as a value.
+///
+/// The assertions are on the `ComputedType` variants rather than on the printed spelling, which is what says the
+/// substitution happened *inside* the type: an implementation that answered the declaration's `T&` would parse to a
+/// reference to a class called `T`, and one that printed and re-parsed a substituted spelling would still have to
+/// produce these variants. The argument is a class — not an `int` — so a substitution that only ever reached a
+/// builtin's spelling would be answered here as a class named `T`.
+#[test]
+fn an_operators_return_type_is_substituted_structurally() {
+    use cpp_code_analysis::index::types::ComputedType;
+    let source = "\
+struct Widget { int size; };
+template <class T>
+struct Box {
+    T& operator[](int at) const;
+    T* operator+(const Box& other) const;
+};
+void f() {
+    Box<Widget> b;
+    auto& element = b[0];
+    auto pointed = b + b;
+    (void)element;
+    (void)pointed;
+}
+";
+    let session = session_with(&[("/p/a.cpp", source)]);
+    let view = session.view("/p/a.cpp").expect("the file is cooked");
+    let answered = |needle: &str, into: usize| {
+        let at = source.find(needle).expect("the fixture writes it") + into;
+        let reading = view
+            .reading_offset_of(file::coordinates::FileOffset::new(at))
+            .expect("the offset is in the file");
+        match session.type_at(&view, reading) {
+            Known::Yes(found) => found.type_value,
+            other => panic!("`{needle}` has a type: {other:?}"),
+        }
+    };
+
+    // **`b[0]` is `T&` at `Widget`** — a reference whose pointee is the class the argument named.
+    match answered("b[0]", 1) {
+        Some(ComputedType::Reference { to, rvalue: false }) => assert_eq!(
+            to.class_name(),
+            Some("Widget"),
+            "the element is a reference to the class the argument named: {to:?}"
+        ),
+        other => panic!("`b[0]` is `Widget&`, structurally: {other:?}"),
+    }
+
+    // **`b + b` is `T*` at `Widget`** — a pointer to that same class, not a pointer to the parameter's name.
+    match answered("b + b", 2) {
+        Some(ComputedType::Pointer(to)) => assert_eq!(
+            to.class_name(),
+            Some("Widget"),
+            "the answer is a pointer to the class the argument named: {to:?}"
+        ),
+        other => panic!("`b + b` is `Widget*`, structurally: {other:?}"),
+    }
+}
+
 /// **`typedef struct { … } Name;`** — C's ordinary way of naming a struct, and the shape whose members were missing.
 ///
 /// Three questions, and all three are the same one asked of a different spelling:

@@ -361,7 +361,7 @@ pub(crate) fn type_of_expression_inner(
             depth + 1,
         );
         if let Known::Yes((awaiter, _)) = awaited
-            && let Some(returns) = operator_returns_of(
+            && let Some(settled) = operator_returns_of(
                 index,
                 declaring,
                 scopes,
@@ -370,9 +370,7 @@ pub(crate) fn type_of_expression_inner(
                 &awaiter,
                 "await_resume",
             )
-            && !returns.trim().is_empty()
         {
-            let settled = parse_type_spelling(&returns);
             return Known::Yes((settled, path.to_path_buf()));
         }
         return Known::Unknown(UnknownReason::UnknownType(Box::from(written)));
@@ -902,7 +900,7 @@ pub(crate) fn type_of_expression_inner(
                 &format!("operator{operator}"),
             )
         {
-            return Known::Yes((parse_type_spelling(&returns), file));
+            return Known::Yes((returns, file));
         }
 
         if matches!(
@@ -1031,7 +1029,7 @@ pub(crate) fn type_of_expression_inner(
                         &type_of,
                         "operator*",
                     ) {
-                        return Known::Yes((parse_type_spelling(&returns), file));
+                        return Known::Yes((returns, file));
                     }
                     // **The iterator model**, for a class with no `operator*` that came from `begin()`: it is a
                     // view of its container's element, so `*it` is the element the type already is.
@@ -1127,7 +1125,7 @@ pub(crate) fn type_of_expression_inner(
                         &format!("operator{symbol}"),
                     )
                 {
-                    return Known::Yes((parse_type_spelling(&returns), file));
+                    return Known::Yes((returns, file));
                 }
                 if symbol == "!" {
                     Known::Yes((ComputedType::named("bool", Vec::new()), path.to_path_buf()))
@@ -1267,11 +1265,11 @@ pub(crate) fn type_of_expression_inner(
                             // **The answer is a *type*, not the spelling the member wrote.** `reference` is the class's
                             // own alias for `T&`, and both halves — the alias and the parameter — are what this reads;
                             // see [`a_members_answer_as_a_type`] for the measurement.
-                            let written = a_members_answer_as_a_type(
+                            let settled = a_members_answer_as_a_type(
                                 index, scopes, root, path, &type_of, &returns,
                             );
 
-                            Known::Yes((parse_type_spelling(&written), file))
+                            Known::Yes((settled, file))
                         }
                         // A class with no `operator[]`: nothing this layer can say, and saying nothing is the rule.
                         None => Known::Unknown(UnknownReason::UnknownType(Box::from(written))),
@@ -1921,9 +1919,11 @@ fn is_a_view_spelling(written: &str) -> bool {
 /// **What a class's `operator<name>` returns** — the member's own return type, read from the file that declares the
 /// class, which is the only place its member list can be read from.
 ///
-/// `None` for a class that declares no such operator, for one nobody declared (a template parameter, a name from a
-/// header the project never read), and for an operator whose declaration did not spell a return type. Every `None`
-/// means "this layer has no answer", never "the program has no answer".
+/// The answer is a **type**, not a spelling: the fact carries the declaration's `ComputedType`, and the class's
+/// template parameters are paired with the object type's arguments structurally. `None` for a class that declares no
+/// such operator, for one nobody declared (a template parameter, a name from a header the project never read), and
+/// for an operator whose declaration did not spell a return type. Every `None` means "this layer has no answer",
+/// never "the program has no answer".
 pub(crate) fn operator_returns_of(
     index: &ProjectIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
@@ -1932,7 +1932,7 @@ pub(crate) fn operator_returns_of(
     path: &Path,
     class_type: &ComputedType,
     operator: &str,
-) -> Option<String> {
+) -> Option<ComputedType> {
     operator_returns_of_with_arguments(
         index,
         declaring,
@@ -1961,7 +1961,7 @@ pub(crate) fn operator_returns_of_with_arguments(
     // **How many arguments the call wrote** — the types can be fewer, because a lambda's type is unnamed and a
     // conversion that failed records nothing. The count is what picks an overload; the types are what fill it in.
     argument_count: Option<usize>,
-) -> Option<String> {
+) -> Option<ComputedType> {
     let class = class_type.class_name()?.to_string();
     // **A name that is an alias is not a class, and asking for its operator parses a file.** `files_declaring`
     // answers with the declarations of the *name*, and the next step asks the session for the view of the file the
@@ -2251,6 +2251,7 @@ pub(crate) fn operator_returns_of_with_arguments(
                     .as_deref()
                     .unwrap_or_else(|| Path::new(&member_file)),
                 parameter_names,
+                class_type.arguments(),
                 &written_arguments,
                 argument_types,
             )
@@ -2298,6 +2299,7 @@ pub(crate) fn operator_returns_of_with_arguments(
                 &fact,
                 member_file.as_path(),
                 parameter_names,
+                class_type.arguments(),
                 &written_arguments,
                 argument_types,
             ) {
@@ -2342,9 +2344,12 @@ pub(crate) fn operator_returns_of_with_arguments(
                 != object_is_const
         })?;
     let found_fact = index.member_fact(found)?;
+    // **The declaration's return type is a value.** `DeclFact::returns` is the stored `ComputedType`; the one
+    // spelling a fact keeps *for the class* — `reference operator[]`, which a reader with no class cannot resolve —
+    // is read here once, at that boundary. Nothing below turns a type back into text.
     let returns = index
-        .member_returns_spelling(found)
-        .or_else(|| found_fact.returns_in_the_class().map(str::to_string))?;
+        .computed_returns_of(found_fact)
+        .or_else(|| found_fact.returns_in_the_class().and_then(a_type_spelling));
 
     // **An operator inherited from a base answers in the base's spelling.** `template <class T> struct Base { T*
     // operator->(); }; template <class T> struct Ptr : Base<T> {};` — `Ptr<S>`'s arrow is `Base<S>::operator->`,
@@ -2353,7 +2358,15 @@ pub(crate) fn operator_returns_of_with_arguments(
     // through the derived class's own), which is what this asks before the class's own parameters are tried.
     // Measured on that fixture: 0 items before, the pointee's members after; the same shape is libstdc++'s
     // `shared_ptr`, whose `operator->` is declared in `__shared_ptr<_Tp, _Lp>`.
+    //
+    // The base clause is written as spellings (`Base<T>`), so this one fallback works on a spelling and parses its
+    // answer once at its own boundary ([`a_base_operators_return`]); the declaration's own spelling comes from the
+    // fact, never from the structured `returns` above.
     if found.declared_in != class
+        && let Some(written) = index
+            .returns_spelling_of(found_fact)
+            .map(|spelled| spelled.to_string())
+            .or_else(|| found_fact.returns_in_the_class().map(str::to_string))
         && let Some(substituted) = a_base_operators_return(
             index,
             scopes,
@@ -2361,7 +2374,7 @@ pub(crate) fn operator_returns_of_with_arguments(
             path,
             &class,
             &found.declared_in,
-            &returns,
+            &written,
             parameter_names,
             &written_arguments,
         )
@@ -2369,19 +2382,47 @@ pub(crate) fn operator_returns_of_with_arguments(
         return Some(substituted);
     }
 
-    Some(sema::types::substituted_spelling(
-        &returns,
-        parameter_names,
-        &written_arguments,
-    ))
+    // **The class's parameters against the use's arguments, structurally.** `T&` is stored as a reference to a
+    // template parameter, and the pairing replaces it with the argument type — the same substitution
+    // [`ComputedType::substituted_by_bindings`] performs everywhere else. No spelling is written or read.
+    Some(
+        returns?
+            .substituted_by_bindings(&the_class_bindings(parameter_names, class_type.arguments())),
+    )
+}
+
+/// **A spelling a fact kept, as the type it names** — the one parse at the boundary of a fact whose return type only
+/// the class can resolve (`reference operator[]`, see [`crate::DeclFact::returns_in_the_class`]).
+///
+/// `None` for a spelling with nothing in it: that is "no type to answer", not the type `void`.
+fn a_type_spelling(written: &str) -> Option<ComputedType> {
+    let written = written.trim();
+    (!written.is_empty()).then(|| parse_type_spelling(written))
+}
+
+/// **The class's template parameters paired with the arguments the use wrote**, as the structural substitution
+/// [`ComputedType::substituted_by_bindings`] takes.
+///
+/// The names are the declaration's own and the arguments are the object type's values — nothing is written out and
+/// read back. A use that wrote fewer arguments than the class declares leaves the rest of the names unbound, which
+/// is the same answer the spelling-level pairing gave: a parameter with nothing to stand for stays itself.
+fn the_class_bindings(
+    parameter_names: &[String],
+    arguments: &[ComputedType],
+) -> Vec<(smol_str::SmolStr, ComputedType)> {
+    parameter_names
+        .iter()
+        .zip(arguments)
+        .map(|(parameter, argument)| (smol_str::SmolStr::new(parameter.as_str()), argument.clone()))
+        .collect()
 }
 
 /// **What one member returns, by its written type or by its body.**
 ///
-/// A member whose return type is written returns that spelling, substituted with the class's arguments; one whose
-/// type is the placeholder `auto` — every range adaptor's `operator()` — has its body read instead. Both the
-/// first-declaration path and the arity-matched path of [`operator_returns_of_with_arguments`] go through here, so
-/// the two cannot disagree about the same declaration.
+/// A member whose return type is written answers that type, substituted with the class's arguments; one whose type is
+/// the placeholder `auto` — every range adaptor's `operator()` — has its body read instead. Both the first-declaration
+/// path and the arity-matched path of [`operator_returns_of_with_arguments`] go through here, so the two cannot
+/// disagree about the same declaration.
 #[allow(clippy::too_many_arguments)]
 fn the_members_return(
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
@@ -2392,15 +2433,17 @@ fn the_members_return(
     fact: &DeclFact,
     member_file: &Path,
     parameter_names: &[String],
+    class_arguments: &[ComputedType],
     written_arguments: &[String],
     argument_types: &[ComputedType],
-) -> Option<String> {
+) -> Option<ComputedType> {
     let _ = (index, scopes, root, path);
+    // **The declaration's return type as a value**, with the one spelling a fact keeps for the class parsed once
+    // here — see [`a_type_spelling`].
     let returns = index
-        .returns_spelling_of(fact)
-        .map(|spelled| spelled.to_string())
-        .or_else(|| fact.returns_in_the_class().map(str::to_string));
-    if returns.as_deref().is_none_or(is_a_placeholder)
+        .computed_returns_of(fact)
+        .or_else(|| fact.returns_in_the_class().and_then(a_type_spelling));
+    if returns.as_ref().is_none_or(ComputedType::is_a_placeholder)
         && let Some(deduced) = deduced_returns_of_the_member(
             declaring,
             fact,
@@ -2413,11 +2456,7 @@ fn the_members_return(
         return Some(deduced);
     }
     let returns = returns?;
-    Some(sema::types::substituted_spelling(
-        &returns,
-        parameter_names,
-        written_arguments,
-    ))
+    Some(returns.substituted_by_bindings(&the_class_bindings(parameter_names, class_arguments)))
 }
 
 /// **How many parameters a fact's declaration takes**, from the names it recorded or the list it wrote.
@@ -2528,7 +2567,7 @@ fn deduced_returns_of_the_member(
     parameter_names: &[String],
     written_arguments: &[String],
     argument_types: &[ComputedType],
-) -> Option<String> {
+) -> Option<ComputedType> {
     // **The fact's offset is a *file* offset; the tree speaks the *reading*.** The same translation the `Indexed`
     // arm of `what_a_call_has_in` makes, for the same reason: `name_range` comes from the index and counts the
     // file's own bytes, while `definition_at` walks a tree whose offsets count the rendered text (the file with its
@@ -2605,11 +2644,13 @@ fn deduced_returns_of_the_member(
         .map(|argument| argument.to_string())
         .collect();
     let deduced = sema::types::substituted_spelling(&deduced, fact.parameters(), &as_written);
-    Some(sema::types::substituted_spelling(
+    // **Parsed once, here**, at this fallback's own boundary: what the body wrote is a spelling, and from this point
+    // on the answer is the type it names.
+    Some(parse_type_spelling(&sema::types::substituted_spelling(
         &deduced,
         parameter_names,
         written_arguments,
-    ))
+    )))
 }
 
 /// **The operand of a `co_await`, when this node is one.**
@@ -2657,8 +2698,11 @@ pub(crate) fn a_bare_type_and_its_operators(written: &str) -> Option<(&str, Stri
 }
 
 /// **A base's operator return, read through the base clause's arguments.** `None` when the clause that names this
-/// base cannot be found or its arguments cannot be read — the caller then answers with the spelling as written, which
-/// is what this function refines.
+/// base cannot be found or its arguments cannot be read — the caller then answers from the class's own parameters,
+/// which is what this function refines.
+///
+/// The base clause is written as spellings (`Base<T>`), so the composition along it is spelling-level; the answer is
+/// parsed **once, at the end of this function**, and the caller gets a type.
 pub(crate) fn a_base_operators_return(
     index: &ProjectIndex,
     scopes: &ScopeTree,
@@ -2669,7 +2713,7 @@ pub(crate) fn a_base_operators_return(
     returns: &str,
     parameter_names: &[String],
     written_arguments: &[String],
-) -> Option<String> {
+) -> Option<ComputedType> {
     // The base list is asked for as a **precondition**: this returns before any substitution when the class's clause
     // cannot be read. The value is dropped on purpose — [`the_arguments_of_a_base`] below reads what is in it.
     let Known::Yes(_) = bases_of(index, scopes, root, path, class) else {
@@ -2714,14 +2758,14 @@ pub(crate) fn a_base_operators_return(
         && let Some(target) = index.type_spelling_of(&alias)
     {
         let substituted = sema::types::substituted_spelling(&target, &parameters, &arguments);
-        return Some(format!("{substituted}{suffix}"));
+        return Some(parse_type_spelling(&format!("{substituted}{suffix}")));
     }
 
-    Some(sema::types::substituted_spelling(
+    Some(parse_type_spelling(&sema::types::substituted_spelling(
         returns,
         &parameters,
         &arguments,
-    ))
+    )))
 }
 
 /// **The substitution that reaches `wanted` from `class` along the base clauses** — its template parameters and their

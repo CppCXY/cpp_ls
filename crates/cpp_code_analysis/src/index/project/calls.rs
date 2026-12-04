@@ -387,7 +387,7 @@ pub(crate) fn type_of_a_call(
             sema::call_syntax::arguments_of(call).map(|arguments| arguments.len()),
         )
     {
-        return Known::Yes((parse_type_spelling(&returns), file));
+        return Known::Yes((returns, file));
     }
 
     // **The standard library's factories, whose return type the standard fixes.** `make_shared<T>(args…)` is a
@@ -1869,7 +1869,44 @@ pub(crate) fn callee_of_a_call(
 /// the one whose member was asked. Measured on EmmyLuaCodeStyle's `Mark.cpp`, where `events[Pos].U` on a
 /// `std::vector<MarkEvent>` answered `Unknown(NotDeclaredHere("_Ty"))`: the alias was followed to a *different* class's
 /// `reference`, whose `_Ty` nothing substitutes.
+///
+/// # Why the walk itself is spelling-level
+///
+/// An operator's return type is a value ([`crate::index::types::ComputedType`]), but the chain this follows is not:
+/// `typename some_allocator<T>::value_type&` is a **dependent name** — a template's argument list inside a qualified
+/// name — and the model has no structural form for one, so the alias has to be read by the spelling the declaration
+/// wrote. The one conversion happens here, at this fallback's boundary, and the answer is parsed once at the end:
+/// a caller gets a type and never a spelling.
 pub(crate) fn a_members_answer_as_a_type(
+    index: &ProjectIndex,
+    scopes: &ScopeTree,
+    root: &CppSyntaxNode,
+    path: &Path,
+    class_type: &ComputedType,
+    returns: &ComputedType,
+) -> ComputedType {
+    // **A type with no class name asks no member question.** A fundamental, a function and an array are already the
+    // answer — the walk below splits a name and the declarator operators around it, and none of the three is a name
+    // it could resolve — so the common case never crosses this boundary at all.
+    if matches!(
+        returns,
+        ComputedType::Primary(_) | ComputedType::Function(_) | ComputedType::Array { .. }
+    ) {
+        return returns.clone();
+    }
+    let Some(name) = returns.bare_name() else {
+        return returns.clone();
+    };
+    if crate::index::types::PrimaryType::from_spelling(name).is_some() {
+        return returns.clone();
+    }
+    let written =
+        a_members_answer_as_a_spelling(index, scopes, root, path, class_type, &returns.to_string());
+    parse_type_spelling(&written)
+}
+
+/// [`a_members_answer_as_a_type`]'s spelling-level half — see the note there on why this walk is a spelling one.
+fn a_members_answer_as_a_spelling(
     index: &ProjectIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
