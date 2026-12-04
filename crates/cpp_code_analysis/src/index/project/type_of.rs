@@ -387,7 +387,7 @@ pub(crate) fn type_of_expression_inner(
     // The spelling is the standard's, and the header that declares it (`<meta>`) is not one this machine has: the
     // answer names the type rather than resolving it, exactly as it would for a type from a header nobody read.
     if CppSyntaxKind::from(expression.kind()) == CppSyntaxKind::ReflectExpr {
-        let info = parse_type_spelling("std::meta::info");
+        let info = ComputedType::named("std::meta::info", Vec::new());
         return Known::Yes((info, path.to_path_buf()));
     }
 

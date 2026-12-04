@@ -465,10 +465,10 @@ pub(crate) fn type_of_a_call(
                 }
             }
             "count" | "count_if" | "distance" | "ssize" => {
-                return Known::Yes((parse_type_spelling("std::ptrdiff_t"), path.to_path_buf()));
+                return Known::Yes((ComputedType::named("std::ptrdiff_t", Vec::new()), path.to_path_buf()));
             }
             "size" => {
-                return Known::Yes((parse_type_spelling("std::size_t"), path.to_path_buf()));
+                return Known::Yes((ComputedType::named("std::size_t", Vec::new()), path.to_path_buf()));
             }
             "subrange" => {
                 if let Some(first) = arguments.first()
