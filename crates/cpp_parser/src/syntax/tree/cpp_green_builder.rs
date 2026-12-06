@@ -100,21 +100,29 @@ impl CppGreenNodeBuilder<'_> {
     /// `tests/doc_owner.rs` says the shape should be the other one — a comment between two members belongs to the class
     /// body, where a reader sees it.
     ///
-    /// The correction is a property of the **node kind**, decided once, here:
+    /// The correction is a property of the **node kind**, decided once, here — the same shape as the reference
+    /// `lua_green_builder.rs`, with one C++ addition (a block has a closing token, so it can give back what follows it):
     ///
     /// ```text
-    /// Block, Chunk            comes forward over the trivia before it   the trivia between two members belongs to
-    ///                         (child_start -= 1)                        the block that holds both of them
+    /// Block                   comes forward over the trivia before it   the trivia between two members belongs to
+    ///                         and gives back what follows its `}`       the block; what follows the block is the
+    ///                                                                   parent's
+    /// Chunk                   comes forward over the trivia before it   the root has no closing token, so its trailing
+    ///                                                                   trivia is its own
     /// Comment                 gives back only its outer whitespace      its interior is the text a reader reads
-    /// everything else         gives back the trivia at both edges       anything else's trailing layout is the next
-    ///                                                                   construct's leading layout
+    /// everything else         gives back the trivia at both edges       a trailing comment is the next construct's
+    ///                                                                   leading comment, not this node's tail
     /// ```
     ///
-    /// **A comment is content and whitespace is layout**, and the two must not be conflated: a rule that gives back
-    /// "the trivia at this edge" without that distinction gives back the comment too, and then the comment is emitted
-    /// by the parent as a sibling of the construct it documents — which reads as a comment that documents nothing.
-    /// A version that went further and *dropped* the trimmed range deleted every comment in the file, and the tree
-    /// stayed well-formed and diagnostic-free while it did.
+    /// **Trivia is layout and comments both** (*the reference's `is_trivia`*), and that is the whole point: a comment
+    /// after `int x;` is a sibling in the body that holds it, not the tail of `x`'s declaration, so a consumer can read
+    /// it as the next construct's leading comment — which is what `tests/doc_owner.rs` asserts and what `documentation_of`
+    /// walks. The distinction that remains is one level down: **inside a comment subtree every byte is content**, so the
+    /// `///`/`/**` markers of a `DocCommentBody` are never trimmed (the reference gets that for free because a Lua
+    /// comment is one token node; ours is a subtree, so the rule is asked of the open-node stack).
+    ///
+    /// **A comment is never dropped.** An earlier version trimmed the range and then deleted it, which removed every
+    /// comment in the file while the tree stayed well-formed and diagnostic-free.
     #[inline]
     pub fn finish_node(&mut self) {
         let Some((kind, recorded_start)) = self.open_nodes.pop() else {
@@ -129,13 +137,45 @@ impl CppGreenNodeBuilder<'_> {
         let mut child_end = self.children.len().saturating_sub(1);
         let child_count = self.children.len();
 
+        // **Inside a comment every byte is content.** The documentation layer nests nodes (`DocCommentBody`,
+        // `DocCommand`, …) whose leading `///` and `/**` markers are comment *tokens*; trimming them at an edge would
+        // cut the markers off the text a hover shows. The reference does not meet this because a Lua comment is one
+        // token node; ours is a subtree, so the question is asked of the open-node stack.
+        let inside_a_comment = self.open_nodes.iter().any(|(kind, _)| {
+            matches!(
+                kind,
+                CppSyntaxKind::DocComment
+                    | CppSyntaxKind::LineComment
+                    | CppSyntaxKind::BlockComment
+            )
+        });
+
         match kind {
             // **The trivia before this node is its own.** A block holds the layout between its statements, and the
             // statement about to be closed is the first place that layout could be said to belong to. Reaching back is
             // what puts a comment written above a statement *inside* the block rather than in front of it — which is
             // what makes `documentation_of` find it from the statement below.
-            CppSyntaxKind::CompoundStat | CppSyntaxKind::TranslationUnit => {
-                while child_start > 0 && self.is_layout(self.children[child_start - 1]) {
+            //
+            // **The trivia after the closing `}` is *not* the block's.** A C++ block ends with an explicit token, so
+            // everything after it — the newline, a comment on the same line, the comments below — belongs to whatever
+            // contains the block. The comment *before* the `}` stays: it is interior, and the walk below stops at the
+            // brace. (The Lua reference keeps the end of a `Block` because its blocks have no closing token; ours do.)
+            CppSyntaxKind::CompoundStat => {
+                while child_start > 0
+                    && self.is_edge_trivia(self.children[child_start - 1], inside_a_comment)
+                {
+                    child_start -= 1;
+                }
+                while child_end > child_start
+                    && self.is_edge_trivia(self.children[child_end], inside_a_comment)
+                {
+                    child_end -= 1;
+                }
+            }
+            // **The translation unit is the root, and has no closing token.** Its trailing trivia is its own — and
+            // `finish` needs the unit to be the only root, so it must not hand anything back past its end.
+            CppSyntaxKind::TranslationUnit => {
+                while child_start > 0 && self.is_trivia(self.children[child_start - 1]) {
                     child_start -= 1;
                 }
             }
@@ -151,13 +191,19 @@ impl CppGreenNodeBuilder<'_> {
                     child_end -= 1;
                 }
             }
-            // Everything else gives back the layout at both edges: it belongs to the parent, which is where a reader
-            // sees the layout between two constructs.
+            // Everything else gives back the **trivia** at both edges — the layout and the comments alike. That is
+            // what makes a comment independent of the node beside it: after `int x; /// The y.` the comment is a
+            // sibling in the class body, not the tail of `x`'s declaration. The reference's `is_trivia` is the same
+            // set (whitespace, line breaks, and comment nodes).
             _ => {
-                while child_start < child_count && self.is_layout(self.children[child_start]) {
+                while child_start < child_count
+                    && self.is_edge_trivia(self.children[child_start], inside_a_comment)
+                {
                     child_start += 1;
                 }
-                while child_end > child_start && self.is_layout(self.children[child_end]) {
+                while child_end > child_start
+                    && self.is_edge_trivia(self.children[child_end], inside_a_comment)
+                {
                     child_end -= 1;
                 }
             }
@@ -265,6 +311,45 @@ impl CppGreenNodeBuilder<'_> {
                 ..
             })
         )
+    }
+
+    /// **Is this element trivia — layout *or* a comment?**
+    ///
+    /// The reference's `is_trivia`, and the set a finished node gives back at its edges: whitespace and line breaks
+    /// are layout, a comment is content, and both are *outside* a node's own range. The distinction still matters one
+    /// level down — a comment node keeps its interior and gives back only the whitespace at its own ends — which is
+    /// why there are two predicates rather than one.
+    fn is_trivia(&self, at: usize) -> bool {
+        self.is_layout(at) || self.is_a_comment(at)
+    }
+
+    /// **What a node's edge gives back** — trivia outside a comment, layout inside one. The comment subtree's
+    /// markers are content, and everything outside it treats a whole comment as an independent element.
+    fn is_edge_trivia(&self, at: usize, inside_a_comment: bool) -> bool {
+        if inside_a_comment {
+            self.is_layout(at)
+        } else {
+            self.is_trivia(at)
+        }
+    }
+
+    /// Is this element a comment, written as a node or as a bare token?
+    ///
+    /// A `///` group reaches here as a node once the documentation layer has grouped it, while the lexer's bare
+    /// comment token is the spelling a single comment arrives in. Both reach the pass, so both are recognised.
+    fn is_a_comment(&self, at: usize) -> bool {
+        match self.elements.get(at) {
+            Some(CppGreenElement::Node { kind, .. }) => matches!(
+                kind,
+                CppSyntaxKind::DocComment
+                    | CppSyntaxKind::LineComment
+                    | CppSyntaxKind::BlockComment
+            ),
+            Some(CppGreenElement::Token { kind, .. }) => {
+                matches!(kind, CppTokenKind::LineComment | CppTokenKind::BlockComment)
+            }
+            _ => false,
+        }
     }
 
     /// Number of nodes still open. The tree is only complete when this is zero.
@@ -564,6 +649,86 @@ mod tests {
             );
             assert!(!is_a_comment(&layout), "{kind:?} is not a comment");
         }
+    }
+
+    /// **A comment at a node's edge is given back to the parent.** `int x; /// The y.` must not leave the comment
+    /// inside `x`'s declaration: a comment between two members belongs to the body that holds both, and a reader
+    /// sees it there. The layout and the comment are both trivia at the edge, which is the reference's `is_trivia`.
+    #[test]
+    fn a_trailing_comment_is_given_back_to_the_parent() {
+        let text = "a; // y\n";
+        let mut builder = CppGreenNodeBuilder::new();
+        builder.start_node(CppSyntaxKind::TranslationUnit);
+        builder.start_node(CppSyntaxKind::Declaration);
+        builder.token(CppTokenKind::Identifier, SourceRange::new(0, 1));
+        builder.token(CppTokenKind::Semicolon, SourceRange::new(1, 1));
+        // Attached to the declaration only because the parser was still inside it.
+        builder.token(CppTokenKind::Whitespace, SourceRange::new(2, 1));
+        builder.token(CppTokenKind::LineComment, SourceRange::new(3, 4));
+        builder.token(CppTokenKind::Newline, SourceRange::new(7, 1));
+        builder.finish_node();
+        builder.finish_node();
+        let green = builder.finish(text);
+
+        let declaration = green
+            .children()
+            .find_map(|child| match child {
+                rowan::NodeOrToken::Node(node)
+                    if node.kind() == CppSyntaxKind::Declaration.into() =>
+                {
+                    Some(node)
+                }
+                _ => None,
+            })
+            .expect("the declaration");
+        assert_eq!(
+            declaration.to_string(),
+            "a;",
+            "the comment is not the declaration's"
+        );
+        assert_eq!(green.to_string(), text, "the comment is still in the tree");
+    }
+
+    /// **A block keeps the comment before its `}` and gives back the one after it.** The block ends with its own
+    /// brace, so the walk at the end stops there: `// inside` is interior, `// after` belongs to the parent.
+    #[test]
+    fn a_block_keeps_its_interior_comment_and_gives_back_the_rest() {
+        let text = "{ a; // inside\n} // after\n";
+        let mut builder = CppGreenNodeBuilder::new();
+        builder.start_node(CppSyntaxKind::TranslationUnit);
+        builder.start_node(CppSyntaxKind::CompoundStat);
+        builder.token(CppTokenKind::LeftBrace, SourceRange::new(0, 1));
+        builder.token(CppTokenKind::Whitespace, SourceRange::new(1, 1));
+        builder.token(CppTokenKind::Identifier, SourceRange::new(2, 1));
+        builder.token(CppTokenKind::Semicolon, SourceRange::new(3, 1));
+        builder.token(CppTokenKind::Whitespace, SourceRange::new(4, 1));
+        builder.token(CppTokenKind::LineComment, SourceRange::new(5, 9));
+        builder.token(CppTokenKind::Newline, SourceRange::new(14, 1));
+        builder.token(CppTokenKind::RightBrace, SourceRange::new(15, 1));
+        builder.token(CppTokenKind::Whitespace, SourceRange::new(16, 1));
+        builder.token(CppTokenKind::LineComment, SourceRange::new(17, 8));
+        builder.token(CppTokenKind::Newline, SourceRange::new(25, 1));
+        builder.finish_node();
+        builder.finish_node();
+        let green = builder.finish(text);
+
+        let block = green
+            .children()
+            .find_map(|child| match child {
+                rowan::NodeOrToken::Node(node)
+                    if node.kind() == CppSyntaxKind::CompoundStat.into() =>
+                {
+                    Some(node)
+                }
+                _ => None,
+            })
+            .expect("the block");
+        assert_eq!(
+            block.to_string(),
+            "{ a; // inside\n}",
+            "the comment before the brace is the block's; the one after it is not"
+        );
+        assert_eq!(green.to_string(), text);
     }
 
     #[test]

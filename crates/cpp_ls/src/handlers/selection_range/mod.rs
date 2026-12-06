@@ -152,9 +152,13 @@ mod tests {
         // now, where the trailing newline — layout, not part of the statement — used to be glued inside it. The old
         // expectation, `(1, 2)`, was the newline's line; the range a client gets is the statement a reader would select
         // by double-clicking, which is this one.
+        // **The function's rung ends at its `}` too.** It used to end at the *next* line, because the trailing
+        // newline was glued inside the declaration — the same defect the statement had, and the trivia pass gives
+        // both back now (see `cpp_green_builder::CppGreenNodeBuilder::finish_node`). The file's rung still ends at
+        // line 3: the translation unit has no closing token, so its trailing layout is its own.
         assert_eq!(
             rungs(&nested),
-            vec![(1, 1), (1, 1), (0, 3), (0, 3)],
+            vec![(1, 1), (1, 1), (0, 2), (0, 2), (0, 3)],
             "the token, the statement, the function, and the file: {nested:?}"
         );
 

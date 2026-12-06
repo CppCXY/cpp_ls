@@ -3568,25 +3568,89 @@ mod tests {
             None
         );
     }
-    /// **中文表加载成功，而且和英文表用的是同一组 key。**
+    /// **中文表和英文表用的是同一组 key。**
     ///
     /// 一张译文表最容易出的错不是翻译错，而是 key 拼错或漏了 —— 那样 rust-i18n 会安静地回落成英文，看起来像
-    /// "翻译没生效"。所以这条测试直接比较两种语言下同一个 key 的结果：不同、且都不等于 key 本身。
+    /// "翻译没生效"。所以这条测试比较两张表在 `keyword` 和 `command` 两节里的 key。
+    ///
+    /// **It reads the two files and does not switch the process-wide locale.** An earlier version called
+    /// `rust_i18n::set_locale("zh-CN")` and back, which raced every other test in this binary that renders a
+    /// translated name: `a_documented_function_is_rendered_as_blocks` renders `@note`, and while the locale was
+    /// Chinese it saw `注意`. The tables are the files; comparing them needs no global.
     #[test]
-    fn the_chinese_table_translates_the_same_keys() {
-        let english = (t!("keyword.constexpr"), t!("command.param"));
-        rust_i18n::set_locale("zh-CN");
-        let chinese = (t!("keyword.constexpr"), t!("command.param"));
-        rust_i18n::set_locale("en");
+    fn the_chinese_table_has_the_same_keys_as_english() {
+        let english = include_str!("../../../locales/en.yml");
+        let chinese = include_str!("../../../locales/zh-CN.yml");
 
-        assert_ne!(
-            english.0, chinese.0,
-            "`keyword.constexpr` has a translation"
+        /// `keyword.constexpr`-style keys, from the two sections both tables share.
+        fn keys(text: &str) -> Vec<String> {
+            let mut section = String::new();
+            let mut keys = Vec::new();
+            for line in text.lines() {
+                let trimmed = line.trim_end();
+                if trimmed.is_empty() || trimmed.trim_start().starts_with('#') {
+                    continue;
+                }
+                if !trimmed.starts_with(' ') {
+                    section = trimmed.strip_suffix(':').unwrap_or_default().to_string();
+                    continue;
+                }
+                if !matches!(section.as_str(), "keyword" | "command") {
+                    continue;
+                }
+                if let Some((name, _)) = trimmed.trim_start().split_once(": ") {
+                    keys.push(format!("{section}.{}", name.trim()));
+                }
+            }
+            keys.sort();
+            keys
+        }
+
+        /// The value a key is given, without its YAML quotes.
+        fn value_of(text: &str, key: &str) -> Option<String> {
+            let (section, name) = key.split_once('.')?;
+            let mut in_section = false;
+            for line in text.lines() {
+                let trimmed = line.trim_end();
+                if trimmed.is_empty() || trimmed.trim_start().starts_with('#') {
+                    continue;
+                }
+                if !trimmed.starts_with(' ') {
+                    in_section = trimmed.strip_suffix(':') == Some(section);
+                    continue;
+                }
+                if in_section
+                    && let Some((written, value)) = trimmed.trim_start().split_once(": ")
+                    && written.trim() == name
+                {
+                    return Some(value.trim().trim_matches('"').to_string());
+                }
+            }
+            None
+        }
+
+        let english_keys = keys(english);
+        assert!(
+            english_keys.contains(&"keyword.constexpr".to_string())
+                && english_keys.contains(&"command.param".to_string()),
+            "the extractor finds the sampled keys: {} key(s)",
+            english_keys.len()
         );
-        assert_ne!(english.1, chinese.1, "`command.param` has a translation");
-        assert!(chinese.0.starts_with("**`constexpr`**"), "{chinese:?}");
-        assert!(chinese.1.contains("@param"), "{chinese:?}");
-        println!("en: {english:?}\nzh: {chinese:?}");
+        assert_eq!(
+            english_keys,
+            keys(chinese),
+            "the two tables must name the same keys, or a missing one falls back to English silently"
+        );
+
+        for key in ["keyword.constexpr", "command.param"] {
+            let english = value_of(english, key).expect("the key is in the English table");
+            let chinese = value_of(chinese, key).expect("the key is in the Chinese table");
+            assert_ne!(english, chinese, "`{key}` has a translation");
+            assert!(
+                chinese.contains("**`") || chinese.contains("**"),
+                "the Chinese value is vocabulary, not a key: {chinese:?}"
+            );
+        }
     }
 
     /// **The two vocabularies answer, and the file they live in is the one that was embedded.**

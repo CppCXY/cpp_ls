@@ -378,14 +378,19 @@ fn a_selection_expands_one_rung_at_a_time() {
     // `int f() {`, so the body's range covers it. The rule is the one the reference implementation states, and the
     // cost is a selection that starts one character left of the brace on the one line where a function's `{` is
     // written after a space.
+    // **The body and the definition end at the `}` too.** They used to run to `(3, 0)`, the line after the brace,
+    // because the trailing newline was glued inside both nodes — the same defect the statement had, and the trivia
+    // pass gives it back for every node whose last token is a real one. The file's rung still ends at `(3, 0)`: the
+    // translation unit has no closing token, so its trailing layout is its own.
     assert_eq!(
         rungs,
         vec![
             (1, 13, 1, 17), // `size`
             (1, 11, 1, 17), // `w.size`
             (1, 4, 1, 18),  // `return w.size;`
-            (0, 7, 3, 0),   // the function body, including the space before its `{`
-            (0, 0, 3, 0),   // the function definition
+            (0, 7, 2, 1),   // the function body, including the space before its `{`
+            (0, 0, 2, 1),   // the function definition
+            (0, 0, 3, 0),   // the file
         ],
         "the chain, innermost first: {answer}"
     );
