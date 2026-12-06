@@ -7,6 +7,7 @@
 //! own. This fixture is that shape, and it asserts the later member still belongs to the class.
 
 use cpp_code_analysis::file::coordinates::{FileOffset, ReadingOffset};
+use cpp_code_analysis::sema;
 use cpp_code_analysis::{
     CompilerConfig, Known, MemoryFiles, OpenDocuments, Session, SessionFiles, WatchFilter,
 };
@@ -55,8 +56,7 @@ fn declared_at(session: &Session<MemoryFiles>, path: &str, needle: &str) -> Stri
     let reading = view
         .reading_offset_of(FileOffset::new(at))
         .expect("the file offset is in the reading");
-    let Known::Yes(binding) =
-        cpp_code_analysis::sema::resolve::definition_at(&view.scopes, &view.root, reading.get())
+    let Known::Yes(binding) = sema::resolve::definition_at(&view.scopes, &view.root, reading.get())
     else {
         return "no name".to_string();
     };

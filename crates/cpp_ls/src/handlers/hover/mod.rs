@@ -44,6 +44,7 @@ use cpp_code_analysis::ProjectMember;
 use cpp_code_analysis::WrittenAttribute;
 use cpp_code_analysis::doc;
 use cpp_code_analysis::file;
+use cpp_code_analysis::members_of;
 use cpp_code_analysis::normalize_path;
 use cpp_code_analysis::sema;
 use cpp_code_analysis::session;
@@ -1215,7 +1216,7 @@ fn member_markdown(
     let standard = written.starts_with("std::") || written.starts_with("__gnu_cxx::");
     let raw = standard
         .then(|| {
-            cpp_code_analysis::members_of(
+            members_of(
                 session.index(),
                 &view.scopes,
                 &view.root,

@@ -29,6 +29,7 @@ use cpp_code_analysis::FileProvider;
 use cpp_code_analysis::FileView;
 use cpp_code_analysis::ProjectDefinition;
 use cpp_code_analysis::ProjectDefinitions;
+use cpp_code_analysis::ProjectIndex;
 use cpp_code_analysis::ReferenceBudget;
 use cpp_code_analysis::ScopeKind;
 use cpp_code_analysis::ScopeTree;
@@ -972,7 +973,7 @@ pub(crate) fn narrowed_to_the_cursors_class(
     view: &FileView,
     offset: usize,
     found: ProjectDefinitions,
-    index: &cpp_code_analysis::ProjectIndex,
+    index: &ProjectIndex,
 ) -> ProjectDefinitions {
     let Some(class) = the_class_the_cursor_is_in(&view.scopes, &view.root, offset) else {
         return found;

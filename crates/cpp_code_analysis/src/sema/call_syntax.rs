@@ -18,6 +18,7 @@ use crate::index;
 use cpp_parser::CppDeclarator;
 use cpp_parser::CppParam;
 use cpp_parser::CppParamList;
+use cpp_parser::CppTokenKind;
 use cpp_parser::token_at;
 use cpp_parser::{CppAstNode, CppSyntaxKind, CppSyntaxNode};
 
@@ -37,9 +38,7 @@ pub(crate) fn parameter_list_has_a_pack(list: &CppParamList) -> bool {
     list.syntax()
         .descendants_with_tokens()
         .filter_map(|element| element.into_token())
-        .any(|token| {
-            cpp_parser::CppTokenKind::from(token.kind()) == cpp_parser::CppTokenKind::Ellipsis
-        })
+        .any(|token| CppTokenKind::from(token.kind()) == CppTokenKind::Ellipsis)
 }
 
 /// The names of a declaration's parameters, from the **index-resolved** CST facts.

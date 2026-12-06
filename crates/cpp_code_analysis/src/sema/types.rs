@@ -83,8 +83,10 @@ use cpp_parser::CppParam;
 use cpp_parser::CppParamList;
 use cpp_parser::CppTemplateArg;
 use cpp_parser::CppTemplateParam;
+use cpp_parser::CppTokenKind;
 use cpp_parser::CppTypeId;
 use cpp_parser::SourceRange;
+use cpp_parser::is_trivia;
 use cpp_parser::source_range;
 use cpp_parser::subtree_text_spaced;
 use cpp_parser::typed_descendants;
@@ -892,13 +894,13 @@ pub fn template_parameters_with_defaults(list: &CppSyntaxNode) -> Vec<TemplatePa
             .descendants_with_tokens()
             .filter_map(|element| element.into_token())
         {
-            let kind = cpp_parser::CppTokenKind::from(token.kind());
+            let kind = CppTokenKind::from(token.kind());
             // The default argument starts here, and everything after it is a *value* rather than the parameter's
             // name — `class _Alloc = allocator<_Ty>` must not answer `_Ty`.
-            if kind == cpp_parser::CppTokenKind::Assign {
+            if kind == CppTokenKind::Assign {
                 break;
             }
-            if kind == cpp_parser::CppTokenKind::Identifier {
+            if kind == CppTokenKind::Identifier {
                 name = Some(token.text().to_string());
             }
         }
@@ -972,10 +974,10 @@ fn constrained_by(parameter: &CppTemplateParam) -> Option<(ConstraintFact, Strin
     let first = node
         .descendants_with_tokens()
         .filter_map(|element| element.into_token())
-        .find(|token| !cpp_parser::is_trivia(cpp_parser::CppTokenKind::from(token.kind())))?;
+        .find(|token| !is_trivia(CppTokenKind::from(token.kind())))?;
     if !matches!(
-        cpp_parser::CppTokenKind::from(first.kind()),
-        cpp_parser::CppTokenKind::Identifier | cpp_parser::CppTokenKind::Scope
+        CppTokenKind::from(first.kind()),
+        CppTokenKind::Identifier | CppTokenKind::Scope
     ) {
         return None;
     }
@@ -1501,7 +1503,6 @@ pub(crate) fn read_specifiers(specifiers: &CppSyntaxNode) -> ComputedType {
 /// contextual spellings are compared here because no kind exists for them, and `__auto_type` is GNU's `auto`
 /// (`__auto_type x = f();` is the shape that appears in the macro bodies of real C headers).
 fn specifiers_deduce_the_type(specifiers: &CppSyntaxNode) -> bool {
-    use cpp_parser::CppTokenKind;
     let first = specifiers.descendants_with_tokens().find_map(|element| {
         let token = element.into_token()?;
         match CppTokenKind::from(token.kind()) {
