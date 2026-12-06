@@ -483,12 +483,16 @@ fn is_a_type_spelling(label: &str) -> bool {
 /// not one: the markers below are libstdc++'s `decltype` machinery, and printing them is worse than silence. The real
 /// fix is to substitute the call's deduced arguments into the return type; until then the hint is dropped.
 fn names_only_implementation_machinery(label: &str) -> bool {
-    const MACHINERY: [&str; 5] = [
+    const MACHINERY: [&str; 6] = [
+        // libstdc++'s `decltype` plumbing.
         "__decay_and_strip",
         "__decay_t",
         "__remove_reference_t",
         "__type_identity_t",
         "::__type",
+        // MSVC's, measured on the same shape: `auto pair = std::make_pair(1, 2.0)` answered
+        // `pair<_Unrefwrap_t<int>, _Unrefwrap_t<double>>` in a `<utility>` closure.
+        "_Unrefwrap_t",
     ];
     MACHINERY.iter().any(|marker| label.contains(marker))
 }
@@ -1699,6 +1703,11 @@ mod tests {
             "pair<__decay_and_strip<_T1>::__type, __decay_and_strip<_T2>::__type>"
         ));
         assert!(names_only_implementation_machinery("__decay_t<int>"));
+        // MSVC's spelling of the same machinery, measured on `<utility>`: `auto pair = std::make_pair(1, 2.0)`
+        // answered `pair<_Unrefwrap_t<int>, _Unrefwrap_t<double>>`.
+        assert!(names_only_implementation_machinery(
+            "pair<_Unrefwrap_t<int>, _Unrefwrap_t<double>>"
+        ));
         assert!(!names_only_implementation_machinery(
             "std::pair<int, double>"
         ));

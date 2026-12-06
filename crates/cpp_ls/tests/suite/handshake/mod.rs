@@ -41,6 +41,7 @@
 //!              and the cooked-index questions that feed completion
 //! projects     watches, reloads, modules, CUDA, Ascend and the CLI
 //! inactive     textDocument/inactiveRegions
+//! inlay        every inlay-hint category, and the tooltip `inlayHint/resolve` answers
 //! ```
 //!
 //! Each file imports `super::support::*` and `super::fixtures::*`; a new test should do the same rather than creating
@@ -52,6 +53,7 @@ mod features;
 mod fixtures;
 mod hover;
 mod inactive;
+mod inlay;
 mod navigation;
 mod projects;
 mod support;

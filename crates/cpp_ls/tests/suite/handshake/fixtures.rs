@@ -355,3 +355,228 @@ int main() {
     w.
 }
 ";
+
+/// **The inlay-hint project's header** — the declarations the categories name: a constructor with three parameters and
+/// one with two, an aggregate, and an enumeration whose middle value is written.
+///
+/// **No `#include`**, deliberately: the ported checklist has to run in a debug build. The standard library's shapes
+/// arrive from `fake_std.h`, which is a header this project owns, and the one test that needs the *real* `<vector>` is
+/// [`every_standard_library_inlay_hint_answers`] — `#[ignore]`d for the debug profile, like the suite's other
+/// standard-library tests.
+pub(crate) const INLAY_PROJECT_H: &str = r#"#pragma once
+
+namespace demo {
+
+/// A widget with a size and a name.
+class Widget {
+public:
+  Widget(int count, double scale, const char *name);
+  Widget(int count, double scale);
+  Widget() = default;
+
+  void resize(int width, int height);
+  double area() const;
+  int count() const;
+
+private:
+  int count_ = 0;
+  double scale_ = 1.0;
+  char name_[32] = {};
+};
+
+/// A point, for the structured-binding hint.
+struct Point {
+  double x = 0.0;
+  double y = 0.0;
+};
+
+enum class Color : int {
+  Red,
+  Green = 4,
+  Blue,
+};
+
+/// Declared here so `main.cpp` can call them before their definitions.
+void take_double(double value);
+void take_int(int value);
+
+} // namespace demo
+"#;
+
+/// **The standard library's shapes, declared locally.** A `std::` class whose member is called is the regression this
+/// fixture pins — the server used to refuse every member call on a class whose name started with `std::` — and a
+/// project-owned header exercises that path without reading a standard-library closure a debug build cannot afford.
+pub(crate) const INLAY_FAKE_STD_H: &str = r#"#pragma once
+
+namespace std {
+
+template <class T>
+class initializer_list {};
+
+template <class T>
+struct vector {
+  vector(std::initializer_list<int> values);
+  vector(int count, int first, int second);
+  void insert(int where, T value);
+};
+
+} // namespace std
+"#;
+
+/// **The inlay-hint project's source** — one function per category, so a failure names the shape that broke.
+pub(crate) const INLAY_PROJECT_CPP: &str = r#"#include "fake_std.h"
+#include "widget.h"
+
+namespace demo {
+
+/// A function template the template-argument hint names: `pair_up(1, 2.0)` gets `<T = int, U = double>`.
+template <typename T, typename U>
+void pair_up(T first, U second);
+
+void take_double(double value) { (void)value; }
+
+void take_int(int value) { (void)value; }
+
+/// Long enough to carry a closing-brace hint (25 lines is the default budget).
+double total_area(const Widget *widgets, int count) {
+  double total = 0.0;
+  for (int i = 0; i < count; ++i) {
+    total += widgets[i].area();
+  }
+  if (total < 0.0) {
+    total = 0.0;
+  }
+  if (total > 1000.0) {
+    total = 1000.0;
+  }
+  if (total > 500.0) {
+    total *= 0.9;
+  }
+  if (total > 100.0) {
+    total *= 0.95;
+  }
+  if (total > 10.0) {
+    total *= 0.99;
+  }
+  for (int i = 0; i < 3; ++i) {
+    total += 0.5;
+  }
+  for (int i = 0; i < 3; ++i) {
+    total += 0.25;
+  }
+  for (int i = 0; i < 3; ++i) {
+    total += 0.125;
+  }
+
+  return total;
+}
+
+/// Every parameter hint shape: a constructor with parentheses, one with braces,
+/// one deduced, and a member call.
+void parameters() {
+  Widget first(3, 0.5, "first");
+  Widget(6, 0.75, "temporary");
+  Widget second{4, 1.5};
+  auto third = Widget{5, 2.5};
+  first.resize(7, 9);
+  (void)second;
+  (void)third;
+}
+
+/// Every type-hint shape: `auto`, a structured binding, a range-for element, a
+/// deduced return, template arguments and an enumerator's value.
+void types() {
+  auto count = 3;
+  pair_up(1, 2.0);
+  Widget shelf[2];
+  for (const auto &widget : shelf) {
+    (void)widget;
+  }
+  auto add = [](int x, int y) { return x + y; };
+  (void)count;
+  (void)add;
+  Color color = Color::Red;
+  (void)color;
+}
+
+/// The conversion hints: an int used where a double is expected, a double where
+/// an int is expected, and one that needs no conversion at all.
+void conversions() {
+  take_double(2);
+  take_int(1.5);
+  take_int(2);
+  Widget widget(3, 0.5);
+  widget.resize(3.7, 4);
+}
+
+/// **A value converted by the declaration it is written in**: `1.5` into an `int`, `2` into a `double`, `3` into a
+/// `long` — and a `return` that converts the same way.
+void declaration_conversions() {
+  int whole = 1.5;
+  double fraction = 2;
+  long wide = 3;
+  (void)whole;
+  (void)fraction;
+  (void)wide;
+}
+
+int rounded() { return 1.5; }
+
+/// **An `initializer_list` constructor takes the whole brace list**, so no element of it is named.
+void list_initialization() {
+  std::vector<int> literals{1, 2, 3};
+  (void)literals;
+}
+
+/// **A member call on a `std::` class**: the declaration's names are found by qualified name.
+void stdlib_members() {
+  std::vector<int> numbers;
+  numbers.insert(0, 1);
+}
+
+/// A braced construction is a call too, and the aggregate it names has no
+/// constructor: only `Widget` is hinted.
+void aggregates() {
+  Point p{1.0, 2.0};
+  (void)p;
+}
+
+} // namespace demo
+
+/// A file-scope aggregate: the structured binding's element types are read from
+/// its members, and the hint is produced where the binding is.
+struct Sample {
+  int number;
+  double weight;
+};
+
+void bindings() {
+  Sample sample{3, 1.5};
+  auto [a, b] = sample;
+  (void)a;
+  (void)b;
+}
+
+int main() {
+  demo::parameters();
+  demo::types();
+  demo::conversions();
+  demo::aggregates();
+  bindings();
+  return 0;
+}
+"#;
+
+/// **The real standard library**, for the one test that needs it: `std::make_pair`'s deduced template arguments and
+/// `<vector>`'s own parameter names. `#[ignore]`d for the debug profile — a `<utility>`/`<vector>` closure is minutes
+/// in a debug build and seconds in a release one.
+pub(crate) const INLAY_STD_CPP: &str = r#"#include <utility>
+#include <vector>
+
+void f() {
+  auto pair = std::make_pair(1, 2.0);
+  std::vector<int> numbers;
+  numbers.insert(numbers.begin(), 1);
+  (void)pair;
+}
+"#;
