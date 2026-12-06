@@ -28,6 +28,7 @@
 //! Because everything a link needs is known when the line is read: the range from the fact and the target from the
 //! resolution. A `resolve` round trip would be a second request to learn what the first answer already held.
 
+use cpp_code_analysis::IncludeFact;
 use cpp_code_analysis::ModuleImport;
 use cpp_code_analysis::VfsFile;
 use cpp_parser::SourceRange;
@@ -87,7 +88,7 @@ pub async fn on_document_link(
 /// reader can no longer click.
 pub fn document_link_of(
     file: &VfsFile,
-    include: &cpp_code_analysis::IncludeFact,
+    include: &IncludeFact,
     name: Option<SourceRange>,
 ) -> Option<DocumentLink> {
     let resolved = include.resolved.as_ref()?;

@@ -51,6 +51,7 @@ use crate::context;
 use cpp_code_analysis::DeclFact;
 use cpp_code_analysis::FileProvider;
 use cpp_code_analysis::FileView;
+use cpp_code_analysis::Session;
 use cpp_code_analysis::{DeclKind, Known};
 use cpp_parser::SourceRange;
 use lsp_types::{
@@ -103,7 +104,7 @@ pub async fn on_code_lens(
 
 /// **The lens list without counts** — one anchor per eligible function, with the data [`on_code_lens_resolve`] needs.
 fn anchor_lenses_of<F: FileProvider + Clone>(
-    session: &cpp_code_analysis::Session<F>,
+    session: &Session<F>,
     view: &FileView,
     uri: &Uri,
 ) -> Option<Vec<CodeLens>> {
@@ -196,7 +197,7 @@ fn eligible_functions(declarations: &[DeclFact]) -> impl Iterator<Item = &DeclFa
 /// partial list; see [`complete_lenses_of`] and `on_code_lens`.
 #[cfg(test)]
 pub fn lenses_of<F: FileProvider + Clone>(
-    session: &cpp_code_analysis::Session<F>,
+    session: &Session<F>,
     view: &FileView,
     uri: &Uri,
     client: ClientId,
@@ -208,7 +209,7 @@ pub fn lenses_of<F: FileProvider + Clone>(
 /// synchronous shape. Production goes through [`anchor_lenses_of`] and [`on_code_lens_resolve`].
 #[cfg(test)]
 fn complete_lenses_of<F: FileProvider + Clone>(
-    session: &cpp_code_analysis::Session<F>,
+    session: &Session<F>,
     view: &FileView,
     uri: &Uri,
     client: ClientId,
@@ -282,7 +283,7 @@ fn complete_lenses_of<F: FileProvider + Clone>(
 /// A file the session cannot hold is skipped rather than guessed at: the count still says how many there are, and a
 /// missing entry in a list is better than a location nobody can show.
 fn locations_of<F: FileProvider + Clone>(
-    session: &cpp_code_analysis::Session<F>,
+    session: &Session<F>,
     places: &[(std::path::PathBuf, SourceRange)],
 ) -> Vec<Location> {
     let mut locations = Vec::new();

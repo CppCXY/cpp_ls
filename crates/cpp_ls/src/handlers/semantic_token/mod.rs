@@ -46,6 +46,7 @@ use crate::handlers;
 use cpp_code_analysis::format;
 use cpp_code_analysis::semantic::{Name, NameKind};
 use cpp_parser::CppSyntaxKind;
+use cpp_parser::CppTokenKind;
 use cpp_parser::command_kind;
 use cpp_parser::is_keyword;
 use cpp_parser::source_range;
@@ -189,7 +190,7 @@ fn push_keywords(builder: &mut Builder<'_>, view: Option<&FileView>) {
         let drawn = match token.kind {
             // The lexer deliberately leaves these as identifiers — `int requires;` compiles — so the **spelling**
             // is the only thing that can tell a keyword from a name, and only these tokens need it.
-            cpp_parser::CppTokenKind::Identifier => {
+            CppTokenKind::Identifier => {
                 let Some(text) = view.get_token_text(token.range) else {
                     continue;
                 };
@@ -201,7 +202,7 @@ fn push_keywords(builder: &mut Builder<'_>, view: Option<&FileView>) {
             // **`bool` shares its kind with `true`/`false`** — the lexer's table says `"bool" => BoolLiteral` and
             // the literals have kinds of their own only for `true`/`false`, so this is the one lexer keyword whose
             // colour lives in its spelling: the type is drawn as a type and the literals as values.
-            cpp_parser::CppTokenKind::BoolLiteral => match view.get_token_text(token.range) {
+            CppTokenKind::BoolLiteral => match view.get_token_text(token.range) {
                 Some("bool") => TypeKind::Type,
                 _ => TypeKind::Variable,
             },
@@ -295,9 +296,7 @@ fn push_module_declarations(builder: &mut Builder<'_>, view: Option<&FileView>) 
                 "module" | "import" | "export" => TypeKind::Keyword,
                 // A dotted module name is one `ModuleName` node whose parts are identifiers, and every part is part
                 // of the name: `std.compat` is two segments of one module.
-                _ if in_a_module_name
-                    && token.kind() == cpp_parser::CppTokenKind::Identifier.into() =>
-                {
+                _ if in_a_module_name && token.kind() == CppTokenKind::Identifier.into() => {
                     TypeKind::Namespace
                 }
                 _ => continue,
@@ -423,9 +422,7 @@ fn is_contextual_keyword(text: &str) -> bool {
 /// **`final` and `override` are not here at all.** The lexer leaves them identifiers because code that predates
 /// C++11 uses them as names ([`is_contextual_keyword`] says the same about `requires`), and reserving them for
 /// colour would underline a variable called `final`.
-fn kind_of_keyword(kind: cpp_parser::CppTokenKind) -> Option<TypeKind> {
-    use cpp_parser::CppTokenKind;
-
+fn kind_of_keyword(kind: CppTokenKind) -> Option<TypeKind> {
     Some(match kind {
         CppTokenKind::CharKeyword
         | CppTokenKind::ShortKeyword

@@ -5,7 +5,9 @@
 
 use crate::common::assert_all_parse;
 use cpp_parser::CppDeclaration;
+use cpp_parser::CppParser;
 use cpp_parser::CppSyntaxNode;
+use cpp_parser::ParserConfig;
 
 const CONSTRUCTS: &[(&str, &str)] = &[
     ("__attribute__", "__attribute__((always_inline)) void f();"),
@@ -213,11 +215,11 @@ struct bits {
     }
 
     for (name, language) in languages {
-        let mut config = cpp_parser::ParserConfig::default();
+        let mut config = ParserConfig::default();
         if let Some(language) = language {
             config = config.with_language(language);
         }
-        let tree = cpp_parser::CppParser::parse(BITS, config);
+        let tree = CppParser::parse(BITS, config);
         assert!(
             tree.get_errors().is_empty(),
             "{name}: the struct did not parse: {:?}",
@@ -244,7 +246,7 @@ struct bits {
 #[test]
 fn dump_a_function_pointer_declaration() {
     let source = "void f() {\n    int (*fp)(int) = negate;\n}\n";
-    let tree = cpp_parser::CppParser::parse(source, cpp_parser::ParserConfig::default());
+    let tree = CppParser::parse(source, ParserConfig::default());
     fn walk(node: &CppSyntaxNode, depth: usize) {
         eprintln!(
             "{}{:?} {:?}",
@@ -284,7 +286,7 @@ fn the_complex_operators_do_not_swallow_the_rest_of_the_class() {
     use cpp_parser::CppAstNode;
 
     let text = "struct C {\n    float real() const { return __real__ 1; }\n    float imag() const { return __imag__ 1; }\n    void next();\n};\n";
-    let tree = cpp_parser::CppParser::parse(text, cpp_parser::ParserConfig::default());
+    let tree = CppParser::parse(text, ParserConfig::default());
     let names: Vec<String> = tree
         .get_red_root()
         .descendants()

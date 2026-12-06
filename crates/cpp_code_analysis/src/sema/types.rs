@@ -75,6 +75,7 @@ use crate::sema;
 use crate::summary::{ConstraintArgument, ConstraintFact};
 use cpp_parser::CppArrayType;
 use cpp_parser::CppAstNode;
+use cpp_parser::CppDeclSpecifierSeq;
 use cpp_parser::CppDeclaration;
 use cpp_parser::CppDeclarator;
 use cpp_parser::CppInitDeclarator;
@@ -1392,7 +1393,7 @@ pub fn type_of_a_parameter(parameter: &CppParam) -> Option<ComputedType> {
 pub fn type_of_a_type_id(type_id: &CppSyntaxNode) -> Option<ComputedType> {
     let specifiers = type_id
         .children()
-        .find(|child| cpp_parser::CppDeclSpecifierSeq::can_cast(child.kind().into()))?;
+        .find(|child| CppDeclSpecifierSeq::can_cast(child.kind().into()))?;
     let mut wrapped = read_specifiers(&specifiers);
     if wrapped.to_string().is_empty() {
         return None;
@@ -1476,14 +1477,14 @@ fn the_type_a_typeof_names(node: &CppSyntaxNode) -> Option<ComputedType> {
     // DeclSpecifierSeq, which is the node this reader understands.
     let payload = node.descendants().find(|child| {
         CppTypeId::can_cast(child.kind().into())
-            || cpp_parser::CppDeclSpecifierSeq::can_cast(child.kind().into())
+            || CppDeclSpecifierSeq::can_cast(child.kind().into())
     })?;
-    let specifiers = if cpp_parser::CppDeclSpecifierSeq::can_cast(payload.kind().into()) {
+    let specifiers = if CppDeclSpecifierSeq::can_cast(payload.kind().into()) {
         payload
     } else {
         payload
             .children()
-            .find(|child| cpp_parser::CppDeclSpecifierSeq::can_cast(child.kind().into()))?
+            .find(|child| CppDeclSpecifierSeq::can_cast(child.kind().into()))?
     };
     let read = read_specifiers_named(&specifiers, None, source_range(specifiers.text_range()));
     // An elaborated name keeps its keyword on the type: `struct point` reaches this reader as a specifier sequence
@@ -2197,7 +2198,7 @@ pub(crate) fn read_parameters(list: &CppSyntaxNode) -> Vec<ComputedType> {
 
         let specifiers = parameter
             .children()
-            .find(|child| cpp_parser::CppDeclSpecifierSeq::can_cast(child.kind().into()));
+            .find(|child| CppDeclSpecifierSeq::can_cast(child.kind().into()));
         let declarator = parameter
             .children()
             .find(|child| CppDeclarator::can_cast(child.kind().into()));

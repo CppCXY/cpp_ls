@@ -97,16 +97,25 @@ use crate::file;
 use crate::index;
 use crate::index::types::ComputedType;
 use crate::sema;
+use cpp_parser::CppAstNode;
 use cpp_parser::CppAttributeList;
+use cpp_parser::CppCallExpr;
+use cpp_parser::CppClassDef;
+use cpp_parser::CppDeclaration;
 use cpp_parser::CppDeclarator;
+use cpp_parser::CppExpr;
+use cpp_parser::CppLambdaExpr;
 use cpp_parser::CppLiteralExpr;
+use cpp_parser::CppParamList;
 use cpp_parser::CppParenExpr;
 use cpp_parser::CppParseError;
 use cpp_parser::CppReturnStat;
+use cpp_parser::CppSyntaxKind;
 use cpp_parser::CppSyntaxNode;
 use cpp_parser::CppSyntaxToken;
 use cpp_parser::CppTemplateParamList;
 use cpp_parser::CppTokenData;
+use cpp_parser::CppTokenKind;
 use cpp_parser::CppTranslationUnit;
 use cpp_parser::LexerConfig;
 use cpp_parser::features;
@@ -540,10 +549,10 @@ impl<'a> CheckContext<'a> {
             .filter(|token| {
                 matches!(
                     token.kind,
-                    cpp_parser::CppTokenKind::LineComment
-                        | cpp_parser::CppTokenKind::BlockComment
-                        | cpp_parser::CppTokenKind::StringLiteral
-                        | cpp_parser::CppTokenKind::CharLiteral
+                    CppTokenKind::LineComment
+                        | CppTokenKind::BlockComment
+                        | CppTokenKind::StringLiteral
+                        | CppTokenKind::CharLiteral
                 )
             })
             .map(|token| token.range)
@@ -696,7 +705,6 @@ impl<'a> CheckContext<'a> {
     /// translation unit, which is a state this analysis cannot be handed.
     pub fn root(&self) -> Option<CppTranslationUnit> {
         // The trait has to be in scope for `cast`, which is where the typed layer puts it.
-        use cpp_parser::CppAstNode;
         CppTranslationUnit::cast(self.tree().clone())
     }
     /// **The type of an expression** — the model's, remembered per node for as long as this request lasts.
@@ -772,11 +780,10 @@ impl<'a> CheckContext<'a> {
     /// of their own.
     pub fn functions(&self) -> &[CppSyntaxNode] {
         self.functions.get_or_init(|| {
-            use cpp_parser::CppAstNode;
             // **Declarations first, then the shape question.** Only a `Declaration` can define a function, and asking
             // the predicate of every node in the file — names, literals, specifiers — is what this walk did: the
             // predicate casts to a declaration and returns `false` for all of them.
-            self.own::<cpp_parser::CppDeclaration>()
+            self.own::<CppDeclaration>()
                 .map(|declaration| declaration.syntax().clone())
                 .filter(is_a_function_definition)
                 .collect()
@@ -803,7 +810,7 @@ impl<'a> CheckContext<'a> {
     /// that", and a check that asks it cannot be wrong about a shape the parser owns. The hand-written kind
     /// comparisons this replaces went quiet twice — a definition is not a `FunctionDef`, and `struct` is a
     /// `StructDef` — while compiling and looking correct.
-    pub fn own<T: cpp_parser::CppAstNode + 'static>(&self) -> impl Iterator<Item = T> + '_ {
+    pub fn own<T: CppAstNode + 'static>(&self) -> impl Iterator<Item = T> + '_ {
         self.own_syntax_nodes().filter_map(T::cast)
     }
 
@@ -827,7 +834,6 @@ impl<'a> CheckContext<'a> {
     /// rather than a child list per node — `CppIndexExpr`/`CppMemberExpr` would be two casts per node, and this is
     /// the hot path of four checks.
     pub fn member_accesses(&self) -> Vec<(CppSyntaxNode, sema::resolve::MemberAccess)> {
-        use cpp_parser::CppSyntaxKind;
         self.own_syntax_nodes()
             .filter(|node| {
                 matches!(
@@ -893,7 +899,6 @@ impl<'a> CheckContext<'a> {
 pub fn condition_of(statement: &CppSyntaxNode) -> Option<CppSyntaxNode> {
     // **The typed layer's node for a parenthesised condition**, rather than "the first child that is not the body":
     // `CppParenExpr` is the parser's own answer, and `a < b` inside it cannot be mistaken for a bracket.
-    use cpp_parser::CppAstNode;
     CppParenExpr::cast(statement.clone())
         .is_some()
         .then(|| statement.clone())
@@ -915,8 +920,6 @@ pub fn condition_of(statement: &CppSyntaxNode) -> Option<CppSyntaxNode> {
 /// so a token's kind is only usable once unwrapped. `examples/token_kinds.rs` prints both halves for any source,
 /// which is how a round spent believing the wrong thing about this API was settled.
 pub fn literal_condition_of(condition: &CppSyntaxNode) -> Option<String> {
-    use cpp_parser::CppTokenKind;
-
     let mut words = Vec::new();
     for token in condition
         .descendants_with_tokens()
@@ -949,8 +952,7 @@ pub fn literal_condition_of(condition: &CppSyntaxNode) -> Option<String> {
 /// types are. Measured with `cpp_dump`: `struct MyString { … }` is a **`StructDef`**. The typed layer had known that
 /// all along; this layer was re-deriving a worse answer from a node kind.
 pub fn is_a_class_definition(node: &CppSyntaxNode) -> bool {
-    use cpp_parser::CppAstNode;
-    cpp_parser::CppClassDef::cast(node.clone()).is_some()
+    CppClassDef::cast(node.clone()).is_some()
 }
 
 /// **Is this node a function definition?** See [`function_definitions`] for why the question is about shape.
@@ -999,7 +1001,7 @@ pub fn is_a_function_definition(node: &CppSyntaxNode) -> bool {
 /// lambda answered two parameters). The walk of the whole body was also the cost: three checks ask this per function.
 ///
 /// A node that is not a declaration keeps the typed descendant walk, which is what a caller handing in a lambda's body needs.
-fn function_parameters(function: &CppSyntaxNode) -> Option<cpp_parser::CppParamList> {
+fn function_parameters(function: &CppSyntaxNode) -> Option<CppParamList> {
     use cpp_parser::{CppAstNode, CppDeclaration, CppLambdaExpr, CppParamList};
     if let Some(declaration) = CppDeclaration::cast(function.clone()) {
         return declaration.get_param_list();
@@ -1015,10 +1017,9 @@ fn function_parameters(function: &CppSyntaxNode) -> Option<cpp_parser::CppParamL
 /// A closure's result type is deduced from its own `return`s, so a rule judging *this* function's return type must not read them —
 /// and `descendants()` has no way to skip a subtree. The walk stops at a `CppLambdaExpr`.
 pub fn the_returns_in(function: &CppSyntaxNode) -> Vec<CppReturnStat> {
-    use cpp_parser::CppAstNode;
     let mut found = Vec::new();
-    let body = cpp_parser::CppDeclaration::cast(function.clone())
-        .and_then(|declaration| declaration.get_body());
+    let body =
+        CppDeclaration::cast(function.clone()).and_then(|declaration| declaration.get_body());
     if let Some(body) = body {
         collect_returns(body.syntax(), &mut found);
     }
@@ -1026,13 +1027,12 @@ pub fn the_returns_in(function: &CppSyntaxNode) -> Vec<CppReturnStat> {
 }
 
 fn collect_returns(node: &CppSyntaxNode, found: &mut Vec<CppReturnStat>) {
-    use cpp_parser::CppAstNode;
     if let Some(returned) = CppReturnStat::cast(node.clone()) {
         found.push(returned);
         return;
     }
     for child in node.children() {
-        if cpp_parser::CppLambdaExpr::can_cast(child.kind().into()) {
+        if CppLambdaExpr::can_cast(child.kind().into()) {
             continue;
         }
         collect_returns(&child, found);
@@ -1179,8 +1179,6 @@ pub fn return_type_written_by(function: &CppSyntaxNode) -> Option<String> {
 
 /// Read a function's head — see [`FunctionHead`].
 pub fn function_head(function: &CppSyntaxNode) -> Option<FunctionHead> {
-    use cpp_parser::CppAstNode;
-
     // **Anchored on the parameter list**, found through the typed AST: a function's name is written immediately
     // before its `(`, in every spelling. `CppParamList::cast` rather than a kind comparison, because the node is
     // `ParameterList` — a kind this grammar does not have under that name, so a kind comparison matched nothing.
@@ -1214,7 +1212,7 @@ pub fn function_head(function: &CppSyntaxNode) -> Option<FunctionHead> {
         .descendants_with_tokens()
         .filter_map(|element| element.into_token())
         .filter(|token| usize::from(token.text_range().end()) <= open)
-        .filter(|token| !is_trivia(cpp_parser::CppTokenKind::from(token.kind())))
+        .filter(|token| !is_trivia(CppTokenKind::from(token.kind())))
         .filter(|token| {
             let range = token.text_range();
             let (start, end) = (usize::from(range.start()), usize::from(range.end()));
@@ -1245,9 +1243,9 @@ pub fn function_head(function: &CppSyntaxNode) -> Option<FunctionHead> {
                 )
             }
             None => {
-                let at = head.iter().rposition(|token| {
-                    token.kind() == cpp_parser::CppTokenKind::Identifier.into()
-                })?;
+                let at = head
+                    .iter()
+                    .rposition(|token| token.kind() == CppTokenKind::Identifier.into())?;
                 // A leading `~` belongs to the name: `~S` is a destructor, and a caller comparing the name with the
                 // enclosing class has to see the same spelling the reader wrote.
                 let start = if at > 0 && head[at - 1].text() == "~" {
@@ -1415,8 +1413,6 @@ fn source_between(function_text: &str, function_starts: usize, from: usize, to: 
 /// The wrapper node's own text starts at the `->`, so the text is read from the `TypeId` inside it — which is the
 /// type itself, and the reason `get_trailing_return_type` returns that node rather than the wrapper.
 fn trailing_return_type_written_by(function: &CppSyntaxNode) -> Option<String> {
-    use cpp_parser::CppAstNode;
-
     let declarator = function
         .descendants()
         .find(|node| CppDeclarator::can_cast(node.kind().into()))?;
@@ -1482,7 +1478,7 @@ fn declares_the_enclosing_class_named(function: &CppSyntaxNode, name: &str) -> b
 pub fn spelling_of(node: &CppSyntaxNode) -> Option<String> {
     node.descendants_with_tokens()
         .filter_map(|element| element.into_token())
-        .filter(|token| token.kind() == cpp_parser::CppTokenKind::Identifier.into())
+        .filter(|token| token.kind() == CppTokenKind::Identifier.into())
         .last()
         .map(|token| token.text().to_string())
 }
@@ -1491,8 +1487,7 @@ pub fn spelling_of(node: &CppSyntaxNode) -> Option<String> {
 ///
 /// Asked of the callee's **expression**, not of the last identifier written inside it: `(*p)(x)` is a call through a pointer,
 /// and the last identifier in it is `p` — a name the call does not name, which a token walk would look up as a function.
-pub fn callee_name_of(callee: &cpp_parser::CppExpr) -> Option<String> {
-    use cpp_parser::CppExpr;
+pub fn callee_name_of(callee: &CppExpr) -> Option<String> {
     let token = match callee {
         CppExpr::NameExpr(name) => name.get_last_name_token(),
         CppExpr::IndexExpr(index) => index.get_member_name(),
@@ -1532,8 +1527,6 @@ pub fn callee_name_of(callee: &cpp_parser::CppExpr) -> Option<String> {
 /// The **token** is returned rather than its text, because the two callers want different halves of it and both are
 /// cheaper from here: [`name_declared_by`] takes the spelling, and a diagnostic takes the range.
 pub fn name_token_of(function: &CppSyntaxNode) -> Option<CppSyntaxToken> {
-    use cpp_parser::CppAstNode;
-
     let parameters = function_parameters(function)?;
     let open = usize::from(parameters.syntax().text_range().start());
 
@@ -1541,8 +1534,8 @@ pub fn name_token_of(function: &CppSyntaxNode) -> Option<CppSyntaxToken> {
         .descendants_with_tokens()
         .filter_map(|element| element.into_token())
         .filter(|token| usize::from(token.text_range().end()) <= open)
-        .filter(|token| !is_trivia(cpp_parser::CppTokenKind::from(token.kind())))
-        .filter(|token| token.kind() == cpp_parser::CppTokenKind::Identifier.into())
+        .filter(|token| !is_trivia(CppTokenKind::from(token.kind())))
+        .filter(|token| token.kind() == CppTokenKind::Identifier.into())
         .last()
 }
 
@@ -1590,13 +1583,11 @@ fn is_a_string_literal(expression: &CppSyntaxNode) -> bool {
         .filter_map(|element| element.into_token())
         .find(|token| {
             !matches!(
-                cpp_parser::CppTokenKind::from(token.kind()),
-                cpp_parser::CppTokenKind::Whitespace | cpp_parser::CppTokenKind::Newline
+                CppTokenKind::from(token.kind()),
+                CppTokenKind::Whitespace | CppTokenKind::Newline
             )
         })
-        .is_some_and(|token| {
-            cpp_parser::CppTokenKind::from(token.kind()) == cpp_parser::CppTokenKind::StringLiteral
-        })
+        .is_some_and(|token| CppTokenKind::from(token.kind()) == CppTokenKind::StringLiteral)
 }
 
 /// **Is this type `char *`**, once the top-level qualifiers are off? `const char *` converts already, and
@@ -2054,7 +2045,7 @@ pub fn member_access_above(node: &CppSyntaxNode) -> Option<sema::resolve::Member
             return Some(access);
         }
         let parent = node.parent()?;
-        if cpp_parser::CppSyntaxKind::from(parent.kind()) == cpp_parser::CppSyntaxKind::CallExpr {
+        if CppCallExpr::can_cast(parent.kind().into()) {
             return None;
         }
         current = Some(parent);
@@ -2071,7 +2062,6 @@ pub fn member_access_above(node: &CppSyntaxNode) -> Option<sema::resolve::Member
 /// A **literal node**, not a trimmed string: the parser has a node for a literal, and its text is its token, so this
 /// cannot see a `0` inside a comment or a `"0"` string, which a text test could.
 pub fn a_literal_zero(expression: &CppSyntaxNode) -> bool {
-    use cpp_parser::CppAstNode;
     CppLiteralExpr::cast(expression.clone()).is_some_and(|literal| {
         literal
             .get_literal_token()

@@ -466,6 +466,8 @@ void last_one() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cpp_code_analysis::MemoryFiles;
+    use cpp_code_analysis::Session;
     use cpp_parser::LineIndex;
 
     /// **The two ranges, on the shapes that used to get them wrong.**
@@ -942,12 +944,7 @@ public:
     }
 
     /// A workspace holding one file, so the outline comes from the file's own declarations.
-    pub(super) fn a_session(
-        text: &str,
-    ) -> (
-        cpp_code_analysis::Session<cpp_code_analysis::MemoryFiles>,
-        std::path::PathBuf,
-    ) {
+    pub(super) fn a_session(text: &str) -> (Session<MemoryFiles>, std::path::PathBuf) {
         use cpp_code_analysis::{
             CompilerConfig, MemoryFiles, OpenDocuments, Session, SessionFiles, WatchFilter,
         };

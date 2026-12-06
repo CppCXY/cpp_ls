@@ -16,6 +16,7 @@
 use cpp_code_analysis::DeclFact;
 use cpp_code_analysis::DeclKind;
 use cpp_code_analysis::FileView;
+use cpp_code_analysis::Known;
 use cpp_code_analysis::{
     CompilerConfig, MemoryFiles, OpenDocuments, Session, SessionFiles, WatchFilter,
 };
@@ -90,7 +91,6 @@ void  plain (int a, char *b);
 /// anywhere, and a rename edits every use).
 #[test]
 fn a_parenthesised_declarators_parameters_are_locals() {
-    use cpp_code_analysis::Known;
     use cpp_code_analysis::file::coordinates::ReadingOffset;
 
     let source = "void (foo) (int a, char *b);\n";
@@ -171,7 +171,7 @@ int g(StkId s) { return s->val; }
         let at = source.find(needle).expect("the chain") + needle.find("val").expect("the member");
         let found = session.type_at(&view, ReadingOffset::new(at));
         match found {
-            cpp_code_analysis::Known::Yes(found) => assert_eq!(found.type_of, expected),
+            Known::Yes(found) => assert_eq!(found.type_of, expected),
             other => panic!("{needle}: {other:?}"),
         }
     }
@@ -216,7 +216,7 @@ int f(void *object) {
 
     let at = source.find("nup;").expect("the member") + 1;
     match session.type_at(&view, ReadingOffset::new(at)) {
-        cpp_code_analysis::Known::Yes(found) => assert_eq!(found.type_of, "int"),
+        Known::Yes(found) => assert_eq!(found.type_of, "int"),
         other => panic!("`->nup` through an elaborated cast: {other:?}"),
     }
 }

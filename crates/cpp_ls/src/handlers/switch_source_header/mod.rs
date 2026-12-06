@@ -41,6 +41,7 @@
 //! printing a wrong file would move the reader somewhere the language does not name.
 
 use cpp_code_analysis::FileProvider;
+use cpp_code_analysis::Session;
 use cpp_parser::features;
 use lsp_types::{ClientCapabilities, ServerCapabilities, TextDocumentIdentifier, Uri};
 use tokio_util::sync::CancellationToken;
@@ -197,7 +198,7 @@ impl Kind {
 
 /// **The file that pairs with this one**, in the order the module documentation gives.
 pub(crate) fn the_counterpart_of<F>(
-    session: &cpp_code_analysis::Session<F>,
+    session: &Session<F>,
     path: &std::path::Path,
 ) -> Option<std::path::PathBuf>
 where
@@ -269,7 +270,7 @@ where
 /// The second half is what makes the twin-by-name step work for a file a project knows and the disk does not show (a file
 /// held in memory, a fixture, a virtual file system): the session's own list is the answer the index uses, so asking it here
 /// is the same question.
-fn exists<F>(session: &cpp_code_analysis::Session<F>, path: &std::path::Path) -> bool
+fn exists<F>(session: &Session<F>, path: &std::path::Path) -> bool
 where
     F: FileProvider + Clone,
 {
@@ -285,11 +286,7 @@ where
 
 /// **Does `file` include `target`?** — asked of the index's resolved includes, which is the same answer the compiler's
 /// search gives.
-fn includes<F>(
-    session: &cpp_code_analysis::Session<F>,
-    file: &std::path::Path,
-    target: &std::path::Path,
-) -> bool
+fn includes<F>(session: &Session<F>, file: &std::path::Path, target: &std::path::Path) -> bool
 where
     F: FileProvider + Clone,
 {

@@ -51,8 +51,10 @@ use crate::summary;
 use crate::summary_codec;
 use cpp_parser::CppSyntaxNode;
 use cpp_parser::CppTokenData;
+use cpp_parser::CppTokenKind;
 use cpp_parser::LexerConfig;
 use cpp_parser::MacroBodies;
+use cpp_parser::MacroBody;
 use cpp_parser::MacroFacts;
 use cpp_parser::SourceRange;
 use cpp_parser::lex;
@@ -1280,7 +1282,7 @@ fn macro_fact(spanned: &SpannedDirective) -> Option<MacroFact> {
             kind: summary::MacroKind::Undefinition,
             function_like: false,
             // Nothing to say about a body, and saying `Unknown` is the honest way to say it.
-            body: cpp_parser::MacroBody::Unknown,
+            body: MacroBody::Unknown,
             // An `#undef` has no value: the name stops being a macro, which is the whole of what it says.
             value: None,
             alias: None,
@@ -1314,7 +1316,7 @@ fn macro_value(definition: &preprocess::macros::MacroDef) -> Option<Box<str>> {
         return None;
     }
 
-    (only.kind == cpp_parser::CppTokenKind::IntegerLiteral).then(|| only.text.as_str().into())
+    (only.kind == CppTokenKind::IntegerLiteral).then(|| only.text.as_str().into())
 }
 
 /// **The one name a macro's body *is*, when the body is exactly one identifier** — `#define A B`.
@@ -1340,7 +1342,7 @@ fn macro_alias(definition: &preprocess::macros::MacroDef) -> Option<Box<str>> {
         return None;
     }
 
-    (only.kind == cpp_parser::CppTokenKind::Identifier).then(|| Box::from(only.text()))
+    (only.kind == CppTokenKind::Identifier).then(|| Box::from(only.text()))
 }
 
 /// The region a file's own include guard opens, when it has one.
@@ -1454,10 +1456,7 @@ fn body_range_of(definition: &preprocess::macros::MacroDef) -> Option<SourceRang
     };
     Some(SourceRange::new(start, end.saturating_sub(start)))
 }
-fn macro_body_shape(definition: &preprocess::macros::MacroDef) -> cpp_parser::MacroBody {
-    use cpp_parser::CppTokenKind;
-    use cpp_parser::MacroBody;
-
+fn macro_body_shape(definition: &preprocess::macros::MacroDef) -> MacroBody {
     let tokens: Vec<CppTokenKind> = definition
         .body
         .significant()
@@ -1523,7 +1522,7 @@ fn macro_body_shape(definition: &preprocess::macros::MacroDef) -> cpp_parser::Ma
 }
 
 /// Is this token only ever a declaration specifier?
-fn is_specifier_like(kind: cpp_parser::CppTokenKind) -> bool {
+fn is_specifier_like(kind: CppTokenKind) -> bool {
     use cpp_parser::CppTokenKind as K;
 
     matches!(
@@ -1542,7 +1541,7 @@ fn is_specifier_like(kind: cpp_parser::CppTokenKind) -> bool {
 }
 
 /// Is this token a word that can name a type on its own?
-fn is_type_word(kind: cpp_parser::CppTokenKind) -> bool {
+fn is_type_word(kind: CppTokenKind) -> bool {
     use cpp_parser::CppTokenKind as K;
 
     matches!(
@@ -1570,7 +1569,7 @@ fn is_type_word(kind: cpp_parser::CppTokenKind) -> bool {
 /// Recognised **by name** rather than by shape alone, because the shape is shared with every other function-like
 /// macro: `MAX(a, b)` is also an identifier and a parenthesised group, and calling that a specifier would make
 /// `MAX(1, 2)` a declaration. The names are the compilers', so the list does not grow with user code.
-fn is_compiler_specifier_macro(tokens: &[cpp_parser::CppTokenKind], spelling: &str) -> bool {
+fn is_compiler_specifier_macro(tokens: &[CppTokenKind], spelling: &str) -> bool {
     use cpp_parser::CppTokenKind as K;
 
     if tokens.first().copied() != Some(K::Identifier)
@@ -1597,7 +1596,7 @@ fn first_spelling(definition: &preprocess::macros::MacroDef) -> &str {
 }
 
 /// Is the whole body wrapped in one pair of parentheses?
-fn is_one_parenthesised_group(tokens: &[cpp_parser::CppTokenKind]) -> bool {
+fn is_one_parenthesised_group(tokens: &[CppTokenKind]) -> bool {
     use cpp_parser::CppTokenKind as K;
 
     if tokens.first().copied() != Some(K::LeftParen)

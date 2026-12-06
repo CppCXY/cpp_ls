@@ -7,6 +7,7 @@
 //! name the files that must be re-analysed without re-scanning the project.
 
 use cpp_code_analysis::IncludePath;
+use cpp_code_analysis::Known;
 use cpp_code_analysis::file;
 use cpp_code_analysis::{
     CompilerConfig, FileProvider, ImportEdge, ImportOutcome, ImportTarget, MAX_IMPORT_DEPTH,
@@ -1446,7 +1447,7 @@ fn the_standard_module_is_found_in_gcc_include_tree() {
         .index()
         .definitions("std::vector", Path::new("/p/std_demo.cpp"));
     assert!(
-        matches!(found, cpp_code_analysis::Known::Yes(_)),
+        matches!(found, Known::Yes(_)),
         "so a name the module exports is in the index for the importer: {found:?}"
     );
 }

@@ -2,6 +2,8 @@
 
 use crate::common::assert_all_parse;
 use cpp_parser::CppDeclaration;
+use cpp_parser::CppParser;
+use cpp_parser::ParserConfig;
 
 const CONSTRUCTS: &[(&str, &str)] = &[
     ("__declspec", "__declspec(dllexport) void f();"),
@@ -108,7 +110,7 @@ fn a_definition_whose_head_is_globally_qualified_keeps_its_parameter_list() {
     use cpp_parser::CppAstNode;
 
     let text = "inline bool ::Platform::Guid::Equals(::Platform::Guid g) { return true; }\n";
-    let tree = cpp_parser::CppParser::parse(text, cpp_parser::ParserConfig::default());
+    let tree = CppParser::parse(text, ParserConfig::default());
     assert!(
         tree.get_errors().is_empty(),
         "the definition parses: {:?}",

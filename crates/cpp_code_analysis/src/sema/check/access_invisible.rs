@@ -44,6 +44,7 @@ use super::is_a_class_definition;
 use crate::Known;
 use crate::ScopeKind;
 use crate::file::coordinates::FileOffset;
+use cpp_parser::CppClassDef;
 use cpp_parser::CppSyntaxNode;
 use cpp_parser::CppTokenKind;
 use cpp_parser::source_range;
@@ -307,7 +308,7 @@ fn declares_the_friend(declaring: &CppSyntaxNode, accessing: &CppSyntaxNode) -> 
 /// **The class's own name** — the definition's name, not the first word of its text.
 fn first_word_after_the_keyword(definition: &CppSyntaxNode) -> Option<String> {
     use cpp_parser::CppAstNode;
-    cpp_parser::CppClassDef::cast(definition.clone()).and_then(|class| class.get_name_text())
+    CppClassDef::cast(definition.clone()).and_then(|class| class.get_name_text())
 }
 
 fn enclosing_definition(node: &CppSyntaxNode) -> Option<CppSyntaxNode> {
@@ -358,7 +359,7 @@ fn visibility_of(class: &CppSyntaxNode, offset: usize) -> Access {
 
     let mut in_force = default_access_of(class);
 
-    let Some(body) = cpp_parser::CppClassDef::cast(class.clone())
+    let Some(body) = CppClassDef::cast(class.clone())
         .and_then(|definition| definition.children::<CppClassBody>().next())
     else {
         return in_force;

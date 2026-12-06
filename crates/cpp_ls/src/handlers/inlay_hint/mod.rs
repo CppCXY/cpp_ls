@@ -36,6 +36,8 @@
 //! past the last line), so the ends are clamped rather than refused, and a start past the end simply selects no
 //! calls.
 
+use cpp_code_analysis::TypeHint;
+use cpp_code_analysis::TypeHintKind;
 use cpp_code_analysis::file;
 use cpp_code_analysis::{FileView, ParameterHint, VfsFile};
 use cpp_parser::SourceRange;
@@ -118,8 +120,8 @@ pub async fn on_inlay_hint(
         hints.retain_mut(|hint| clip_label(&mut hint.name, max_length));
         types.retain_mut(|hint| {
             let wanted = match hint.kind {
-                cpp_code_analysis::TypeHintKind::TemplateArgument => inlay.template_arguments(),
-                cpp_code_analysis::TypeHintKind::EnumValue => inlay.enum_values(),
+                TypeHintKind::TemplateArgument => inlay.template_arguments(),
+                TypeHintKind::EnumValue => inlay.enum_values(),
                 _ => inlay.types(),
             };
             wanted && clip_label(&mut hint.label, max_length)
@@ -196,16 +198,16 @@ pub fn inlay_hint_of(file: &VfsFile, hint: ParameterHint) -> Option<InlayHint> {
 /// The punctuation differs by shape and that is deliberate: a variable's type goes where a type would be written
 /// (`auto n: int`), while a deduced return goes where a trailing return type would (`auto f() -> int`). Both are drawn
 /// with no padding on the left — the label carries its own space — and the editor's font makes them look like the code.
-pub fn type_hint_of(file: &VfsFile, hint: cpp_code_analysis::TypeHint) -> Option<InlayHint> {
+pub fn type_hint_of(file: &VfsFile, hint: TypeHint) -> Option<InlayHint> {
     let position = position_in_file(file, hint.offset)?;
     let label = match hint.kind {
-        cpp_code_analysis::TypeHintKind::Auto
-        | cpp_code_analysis::TypeHintKind::StructuredBinding
-        | cpp_code_analysis::TypeHintKind::LambdaParameter => format!(": {}", hint.label),
-        cpp_code_analysis::TypeHintKind::DeducedReturn => format!(" -> {}", hint.label),
-        cpp_code_analysis::TypeHintKind::TemplateArgument => format!("<{}>", hint.label),
+        TypeHintKind::Auto | TypeHintKind::StructuredBinding | TypeHintKind::LambdaParameter => {
+            format!(": {}", hint.label)
+        }
+        TypeHintKind::DeducedReturn => format!(" -> {}", hint.label),
+        TypeHintKind::TemplateArgument => format!("<{}>", hint.label),
         // The label already carries `= 0`; one space is what separates it from the enumerator's name.
-        cpp_code_analysis::TypeHintKind::EnumValue => format!(" {}", hint.label),
+        TypeHintKind::EnumValue => format!(" {}", hint.label),
     };
     Some(InlayHint {
         position,

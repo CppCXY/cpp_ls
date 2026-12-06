@@ -12,10 +12,13 @@ use crate::FileView;
 use crate::ScopeTree;
 use crate::index;
 use crate::sema;
+use cpp_parser::CppLambdaExpr;
 use cpp_parser::CppNameExpr;
 use cpp_parser::CppParam;
 use cpp_parser::CppReturnStat;
+use cpp_parser::CppSyntaxElement;
 use cpp_parser::CppSyntaxNode;
+use cpp_parser::CppTokenKind;
 use cpp_parser::SourceRange;
 use cpp_parser::source_range;
 use cpp_parser::token_at;
@@ -307,9 +310,7 @@ pub(crate) fn the_element_a_lambda_parameter_receives(
     // **The lambda this name is a parameter of, and which parameter it is.** The element goes to the callable's first
     // argument; any other position is a shape this table does not answer (`sort`'s comparator takes two elements).
     let token = token_at(root, binding.name_range.start_offset)?;
-    let lambda = token
-        .parent_ancestors()
-        .find_map(cpp_parser::CppLambdaExpr::cast)?;
+    let lambda = token.parent_ancestors().find_map(CppLambdaExpr::cast)?;
     let list = lambda.get_params()?;
     let at = binding.name_range.start_offset;
     let mut position = None;
@@ -573,7 +574,7 @@ fn the_alternatives_a_visit_hands(
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
-    lambda: &cpp_parser::CppLambdaExpr,
+    lambda: &CppLambdaExpr,
     depth: usize,
 ) -> Option<Vec<String>> {
     use cpp_parser::CppAstNode;
@@ -708,7 +709,7 @@ pub(crate) fn adapted_element(
             {
                 return Some(label);
             }
-            let lambda = cpp_parser::CppLambdaExpr::cast(lambda)?;
+            let lambda = CppLambdaExpr::cast(lambda)?;
             the_member_a_lambdas_return_names(&lambda, element, index, scopes, root, path)
         });
         return match label {
@@ -758,7 +759,7 @@ pub(crate) fn adapted_element(
 /// answer, and the member must be a **data** member. Anything else is `None`, which leaves the caller's refusal in
 /// place rather than offering a member the class does not have.
 fn the_member_a_lambdas_return_names(
-    lambda: &cpp_parser::CppLambdaExpr,
+    lambda: &CppLambdaExpr,
     element: &ComputedType,
     index: &ProjectIndex,
     scopes: &ScopeTree,
@@ -1556,8 +1557,6 @@ pub(crate) fn is_in_the_head_of(loop_node: &CppSyntaxNode, offset: usize) -> boo
 
 /// The expression after the `:` of the range-based `for` this pattern is a binding of.
 pub(crate) fn range_expression_of_the_pattern(binding: &CppSyntaxNode) -> Option<CppSyntaxNode> {
-    use cpp_parser::CppTokenKind;
-
     let loop_node = binding
         .ancestors()
         .find(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::RangeForStat)?;
@@ -1565,12 +1564,12 @@ pub(crate) fn range_expression_of_the_pattern(binding: &CppSyntaxNode) -> Option
     let mut after_the_colon = false;
     for child in loop_node.children_with_tokens() {
         match child {
-            cpp_parser::CppSyntaxElement::Token(token) => {
+            CppSyntaxElement::Token(token) => {
                 if CppTokenKind::from(token.kind()) == CppTokenKind::Colon {
                     after_the_colon = true;
                 }
             }
-            cpp_parser::CppSyntaxElement::Node(node) => {
+            CppSyntaxElement::Node(node) => {
                 if after_the_colon && node != *binding {
                     return Some(node);
                 }
@@ -1588,8 +1587,6 @@ pub(crate) fn range_expression_of_the_pattern(binding: &CppSyntaxNode) -> Option
 /// then made up a spelling (`int()` for both names). The declarator is asked first and the declaration is the fallback for a
 /// tree that writes the initializer one level up.
 pub(crate) fn initializer_of_the_pattern(pattern: &CppSyntaxNode) -> Option<CppSyntaxNode> {
-    use cpp_parser::CppTokenKind;
-
     let holders: Vec<CppSyntaxNode> = pattern
         .ancestors()
         .take_while(|node| {
@@ -1610,13 +1607,13 @@ pub(crate) fn initializer_of_the_pattern(pattern: &CppSyntaxNode) -> Option<CppS
         let mut after_the_equals = false;
         for child in holder.children_with_tokens() {
             match child {
-                cpp_parser::CppSyntaxElement::Token(token) => {
+                CppSyntaxElement::Token(token) => {
                     if CppTokenKind::from(token.kind()) == CppTokenKind::Assign {
                         after_the_equals = true;
                     }
                 }
-                cpp_parser::CppSyntaxElement::Node(node) if after_the_equals => return Some(node),
-                cpp_parser::CppSyntaxElement::Node(_) => {}
+                CppSyntaxElement::Node(node) if after_the_equals => return Some(node),
+                CppSyntaxElement::Node(_) => {}
             }
         }
     }
@@ -1896,7 +1893,7 @@ pub(crate) fn end_of_the_written_name(expression: &CppSyntaxNode) -> usize {
         let Some(token) = element.into_token() else {
             continue;
         };
-        if cpp_parser::CppTokenKind::from(token.kind()) != cpp_parser::CppTokenKind::Identifier {
+        if CppTokenKind::from(token.kind()) != CppTokenKind::Identifier {
             continue;
         }
         if token

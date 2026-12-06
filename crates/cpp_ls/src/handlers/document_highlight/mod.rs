@@ -21,6 +21,8 @@
 use crate::handlers;
 use cpp_code_analysis::FileProvider;
 use cpp_code_analysis::FileView;
+use cpp_code_analysis::Known;
+use cpp_code_analysis::Session;
 use cpp_code_analysis::VfsFile;
 use cpp_code_analysis::file;
 use cpp_code_analysis::sema::declarations::{LocalReferences, local_references_of};
@@ -78,12 +80,10 @@ pub async fn on_document_highlight(
 /// wants a *kind* per range, so the declaration's own name is a `Write` and the rest are `Read`s; which one is a
 /// declaration is asked of the same facts that produced the list.
 fn symbol_highlights<F: FileProvider + Clone>(
-    session: &cpp_code_analysis::Session<F>,
+    session: &Session<F>,
     view: &FileView,
     offset: file::coordinates::ReadingOffset,
 ) -> Vec<DocumentHighlight> {
-    use cpp_code_analysis::Known;
-
     if !matches!(session.definitions(view, offset), Known::Yes(_)) {
         return Vec::new();
     }
@@ -118,13 +118,13 @@ fn symbol_highlights<F: FileProvider + Clone>(
 
 /// Is `(file, range)` one of the declarations the cursor's name resolves to?
 fn is_a_declaration_here<F: FileProvider + Clone>(
-    session: &cpp_code_analysis::Session<F>,
+    session: &Session<F>,
     view: &FileView,
     offset: file::coordinates::ReadingOffset,
     file: &std::path::Path,
     range: SourceRange,
 ) -> bool {
-    let cpp_code_analysis::Known::Yes(defined) = session.definitions(view, offset) else {
+    let Known::Yes(defined) = session.definitions(view, offset) else {
         return false;
     };
     let normalized = file::paths::normalize_path(file, cfg!(windows));

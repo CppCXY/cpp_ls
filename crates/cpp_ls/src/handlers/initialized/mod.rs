@@ -28,6 +28,7 @@ use crate::context::LoadIndicator;
 use crate::handlers;
 use cpp_code_analysis::DEFAULT_FORMATTER;
 use cpp_code_analysis::DiskFiles;
+use cpp_code_analysis::Session;
 use cpp_code_analysis::StepOutcome;
 use cpp_code_analysis::session;
 use cpp_code_analysis::summary_codec;
@@ -324,7 +325,7 @@ async fn open_session(context: &ServerContextSnapshot) -> Option<(PathBuf, i64, 
 
 async fn install_prepared_session(
     context: &ServerContextSnapshot,
-    mut session: cpp_code_analysis::Session<DiskFiles>,
+    mut session: Session<DiskFiles>,
     version: i64,
     generation: u64,
 ) -> bool {
@@ -1255,9 +1256,7 @@ async fn index_in_background(context: ServerContextSnapshot, version: i64, load:
             if pending == 0
                 && let Some(wait) = context
                     .analysis()
-                    .with_snapshot(
-                        cpp_code_analysis::Session::the_wait_before_a_program_may_be_read,
-                    )
+                    .with_snapshot(Session::the_wait_before_a_program_may_be_read)
                     .flatten()
             {
                 if wait.is_zero() {

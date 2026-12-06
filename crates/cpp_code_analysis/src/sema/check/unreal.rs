@@ -20,6 +20,8 @@ use super::CheckContext;
 use cpp_parser::CppAstNode;
 use cpp_parser::CppClassBody;
 use cpp_parser::CppCompoundStat;
+use cpp_parser::CppDeclaration;
+use cpp_parser::CppEnumDef;
 use cpp_parser::CppSyntaxNode;
 use cpp_parser::SourceRange;
 use cpp_parser::source_range;
@@ -54,7 +56,7 @@ pub(crate) fn annotated_declarations(
     // That is the right rule for a check that reports on a header's code, and the wrong one here: the **annotation** is
     // what says this file owns the declaration, and it is read from this file's own text below.
     for node in context.tree().children() {
-        if !cpp_parser::CppDeclaration::can_cast(node.kind().into()) {
+        if !CppDeclaration::can_cast(node.kind().into()) {
             continue;
         }
         // **The first token decides ownership**: a declaration whose opening keyword is not this file's belongs to an
@@ -71,7 +73,7 @@ pub(crate) fn annotated_declarations(
         // **A class body or an enumeration body** — the two annotations that name a type. `CppEnumDef::get_body` is the
         // enumeration's own body node (`enum class State : uint8 { Idle }` puts it inside the specifier's builtin type), and
         // a class's is a `CppClassBody`.
-        let enumeration = typed_descendants::<cpp_parser::CppEnumDef>(&node)
+        let enumeration = typed_descendants::<CppEnumDef>(&node)
             .find(|definition| definition.get_body().is_some());
         let body = enumeration
             .as_ref()

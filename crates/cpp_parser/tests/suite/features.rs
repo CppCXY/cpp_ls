@@ -4,6 +4,7 @@
 //! vendor whose compiler built it, and a parser that models the standard alone refuses the project's own headers.
 
 use cpp_parser::CppDeclaration;
+use cpp_parser::CppTokenKind;
 use cpp_parser::features::{Feature, LanguageConfig, STANDARDS, Standard, Vendor};
 
 /// **`-std=gnu++23`: the standard and the extensions at once.** The case the single enum could not state.
@@ -954,7 +955,7 @@ fn a_strict_standard_refuses_the_vendor_spellings() {
     assert!(
         !tokens
             .iter()
-            .any(|token| token.kind == cpp_parser::CppTokenKind::Spaceship),
+            .any(|token| token.kind == CppTokenKind::Spaceship),
         "no spaceship token in C++17"
     );
 
@@ -964,7 +965,7 @@ fn a_strict_standard_refuses_the_vendor_spellings() {
     assert!(
         tokens
             .iter()
-            .any(|token| token.kind == cpp_parser::CppTokenKind::Spaceship),
+            .any(|token| token.kind == CppTokenKind::Spaceship),
         "C++23 lexes it as one token"
     );
 }

@@ -64,6 +64,7 @@ use crate::file;
 use crate::include;
 use crate::index;
 use crate::sema;
+use cpp_parser::DocCommandKind;
 use cpp_parser::every_command;
 pub mod context;
 pub mod includes;
@@ -1960,10 +1961,8 @@ fn doc_comments(
     path: &Path,
     written: &str,
     range: SourceRange,
-    wants: Option<cpp_parser::DocCommandKind>,
+    wants: Option<DocCommandKind>,
 ) -> CompletionSet {
-    use cpp_parser::DocCommandKind;
-
     let mut items: Vec<CompletionItem> = Vec::new();
     match wants {
         // **The name the command takes.** `@param`/`@tparam` want a parameter of the documented declaration, and
