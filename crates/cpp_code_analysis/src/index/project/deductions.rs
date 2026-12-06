@@ -1492,37 +1492,55 @@ pub(crate) fn structured_binding_type(
     // two, and `members_of` has their types — substituted with the container's arguments, so `Pair<int, double>` binds
     // `int` and `double` and not the parameters it was declared with. The order is asked by **name** rather than by
     // position: the member list is sorted, so "the first data member" is not a question it can answer.
-    let element = element_of(&container, position).or_else(|| {
-        let name: &str = match &container {
-            ComputedType::Named(name) => name.as_str(),
-            ComputedType::Generic(generic) => generic.name.as_str(),
-            _ => return None,
-        };
-        let wanted = match position {
-            0 => "first",
-            1 => "second",
-            _ => return None,
-        };
-        let Known::Yes(listed) = members_of(index, scopes, root, path, name) else {
-            return None;
-        };
-        // **And the container's arguments substituted through it.** The session's `members_of` does this for a caller that
-        // asked with a template-id (`Pair<int, double>`); a caller here holds the list *before* that step, so it runs it —
-        // the same function, so the two cannot disagree about what `first` is.
-        let Known::Yes(listed) =
-            substituted_members(index, path, &container.to_string(), Known::Yes(listed))
-        else {
-            return None;
-        };
-        listed
-            .members
-            .iter()
-            .find(|member| {
-                index.member_name(member) == wanted
-                    && index.member_kind(member) == Some(DeclKind::Variable)
-            })
-            .and_then(|member| index.member_computed_type(member))
-    });
+    let element = element_of(&container, position)
+        .or_else(|| {
+            let name: &str = match &container {
+                ComputedType::Named(name) => name.as_str(),
+                ComputedType::Generic(generic) => generic.name.as_str(),
+                _ => return None,
+            };
+            let wanted = match position {
+                0 => "first",
+                1 => "second",
+                _ => return None,
+            };
+            let Known::Yes(listed) = members_of(index, scopes, root, path, name) else {
+                return None;
+            };
+            // **And the container's arguments substituted through it.** The session's `members_of` does this for a caller that
+            // asked with a template-id (`Pair<int, double>`); a caller here holds the list *before* that step, so it runs it —
+            // the same function, so the two cannot disagree about what `first` is.
+            let Known::Yes(listed) =
+                substituted_members(index, path, &container.to_string(), Known::Yes(listed))
+            else {
+                return None;
+            };
+            listed
+                .members
+                .iter()
+                .find(|member| {
+                    index.member_name(member) == wanted
+                        && index.member_kind(member) == Some(DeclKind::Variable)
+                })
+                .and_then(|member| index.member_computed_type(member))
+        })
+        .or_else(|| {
+            // **A project aggregate's field, by position.** `struct Sample { int number; double weight; };` binds
+            // `[a, b]` to `number` then `weight` — the declaration's order, which `members_of` does not keep (its list is
+            // sorted by name). `aggregate_fields_of` is that order and answers `None` for a class that is not an
+            // aggregate, so the question is not guessed at. A template-id is left to the pair-like branch above: its
+            // members are written with the parameters, and substituting them is that branch's substitution, not this one.
+            let class = match &container {
+                ComputedType::Named(name) => name.as_str(),
+                ComputedType::Generic(generic) if generic.arguments.is_empty() => {
+                    generic.name.as_str()
+                }
+                _ => return None,
+            };
+            let fields = aggregate_fields_of(index, scopes, root, path, class)?;
+            let (_, written) = fields.get(position)?;
+            Some(parse_type_spelling(written))
+        });
 
     Some(match element {
         Some(element) => Known::Yes((element, file)),

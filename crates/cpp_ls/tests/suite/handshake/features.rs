@@ -1107,8 +1107,8 @@ void use() {
                 })
                 .unwrap_or_default();
             labels.contains(&" = 0")
-                && labels.contains(&" = 5")
                 && labels.contains(&" = 6")
+                && !labels.contains(&" = 5")
                 && labels.iter().any(|label| label.starts_with("<T = int"))
         },
     );
@@ -1125,6 +1125,11 @@ void use() {
     assert!(
         labels.contains(&" = 0".to_string()) && labels.contains(&" = 6".to_string()),
         "the enumerators' values: {answer}"
+    );
+    // **`Green = 5` writes its value, so nothing is drawn there**: the hint exists for the value the language supplies.
+    assert!(
+        !labels.contains(&" = 5".to_string()),
+        "an enumerator with a written value gets no hint: {answer}"
     );
 
     server.request(999, "shutdown", Value::Null);

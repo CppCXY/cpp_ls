@@ -53,7 +53,7 @@ use cpp_code_analysis::ClosingBraceHint;
 use cpp_code_analysis::TypeHint;
 use cpp_code_analysis::TypeHintKind;
 use cpp_code_analysis::file;
-use cpp_code_analysis::{FileView, ParameterHint, VfsFile};
+use cpp_code_analysis::{FileView, ParameterHint, ParameterStyle, VfsFile};
 use cpp_parser::SourceRange;
 use lsp_types::{
     ClientCapabilities, InlayHint, InlayHintKind, InlayHintLabel, InlayHintParams,
@@ -227,23 +227,35 @@ fn visible_range(view: &FileView, range: lsp_types::Range) -> Option<SourceRange
 /// never asks pays for neither the full text nor the explanation.
 pub fn inlay_hint_of(file: &VfsFile, hint: &ParameterHint, max_length: usize) -> Option<InlayHint> {
     let position = position_in_file(file, hint.offset)?;
-    let detail = match &hint.type_of {
-        Some(type_of) => format!("{}: {type_of}", hint.name),
-        None => hint.name.clone(),
+    // **The punctuation is the kind's own**: an argument reads `count: 3`, an aggregate element reads `.count = 3` —
+    // the spelling a designated initializer writes, which is exactly the form the reader would otherwise write by hand.
+    let (label, kind, detail) = match hint.style {
+        ParameterStyle::Named => {
+            let detail = match &hint.type_of {
+                Some(type_of) => format!("{}: {type_of}", hint.name),
+                None => hint.name.clone(),
+            };
+            (format!("{}:", hint.name), "parameter", detail)
+        }
+        ParameterStyle::Field => {
+            let detail = match &hint.type_of {
+                Some(type_of) => format!(".{} = {type_of}", hint.name),
+                None => format!(".{} =", hint.name),
+            };
+            (format!(".{} =", hint.name), "field", detail)
+        }
     };
 
     Some(InlayHint {
         position,
-        // The colon is this layer's punctuation: the analysis says which parameter the argument lands in, and the
-        // wire format decides how that is written.
-        label: InlayHintLabel::String(clipped(&format!("{}:", hint.name), max_length)),
+        label: InlayHintLabel::String(clipped(&label, max_length)),
         kind: Some(InlayHintKind::PARAMETER),
         text_edits: None,
         tooltip: None,
         padding_left: None,
-        // The hint is drawn *in front of* the argument, so the space belongs after it: `count: 3`.
+        // The hint is drawn *in front of* the argument or element, so the space belongs after it: `count: 3`.
         padding_right: Some(true),
-        data: data_of("parameter", detail),
+        data: data_of(kind, detail),
     })
 }
 
@@ -313,6 +325,9 @@ fn tooltip_of(data: &HintData) -> String {
     let detail = data.detail.trim();
     match data.kind.as_str() {
         "parameter" => format!("`{detail}` — a parameter's name and type"),
+        "field" => {
+            format!("`{detail}` — an aggregate field, written as a designated initializer")
+        }
         "auto" => format!("`{detail}`\n\ninferred from the initializer"),
         "structured-binding" => format!("`{detail}`\n\nan element of the structured binding"),
         "deduced-return" => format!("`{detail}`\n\ndeduced from the function's body"),
@@ -369,8 +384,8 @@ impl RegisterCapabilities for InlayHintCapabilities {
 #[cfg(test)]
 mod tests {
     use super::{
-        ClosingBraceHint, HintData, ParameterHint, TypeHint, TypeHintKind, closing_brace_hint_of,
-        inlay_hint_of, tooltip_of, type_hint_of,
+        ClosingBraceHint, HintData, ParameterHint, ParameterStyle, TypeHint, TypeHintKind,
+        closing_brace_hint_of, inlay_hint_of, tooltip_of, type_hint_of,
     };
     use cpp_code_analysis::{
         CompilerConfig, MemoryFiles, OpenDocuments, Session, SessionFiles, WatchFilter,
@@ -573,6 +588,7 @@ mod tests {
                 offset: text.find('3').expect("the fixture"),
                 name: "count".to_string(),
                 type_of: Some("int".to_string()),
+                style: ParameterStyle::Named,
             },
             0,
         )
@@ -601,11 +617,44 @@ mod tests {
                     offset: text.len() + 10,
                     name: "count".to_string(),
                     type_of: None,
+                    style: ParameterStyle::Named,
                 },
                 0,
             )
             .is_none()
         );
+    }
+
+    /// **An aggregate's element is named the way a designated initializer writes it.** `.count =` — not a call's
+    /// `count:` — because that is the form the reader would have to type, and the value follows the equals sign.
+    #[test]
+    fn an_aggregate_field_is_drawn_as_a_designator() {
+        let text = "struct S { int count; double scale; };\nS s{3, 1.5};\n";
+        let (session, path) = a_held_file(text);
+        let file = session.files().held(&path).expect("the file is held");
+
+        let hint = inlay_hint_of(
+            file,
+            &ParameterHint {
+                offset: text.find("3, ").expect("the fixture"),
+                name: "count".to_string(),
+                type_of: Some("int".to_string()),
+                style: ParameterStyle::Field,
+            },
+            0,
+        )
+        .expect("the offset is in the file");
+
+        match &hint.label {
+            lsp_types::InlayHintLabel::String(label) => assert_eq!(label, ".count ="),
+            other => panic!("a plain label was expected, not label parts: {other:?}"),
+        }
+        assert_eq!(hint.kind, Some(lsp_types::InlayHintKind::PARAMETER));
+        assert_eq!(hint.padding_right, Some(true), "the space goes after `=`");
+        let data = data_of(&hint);
+        assert_eq!(data.kind, "field");
+        assert_eq!(data.detail, ".count = int");
+        assert!(tooltip_of(&data).contains("designated initializer"));
     }
 
     /// **A closing brace is labelled after the brace, with the space before it** — and the payload names what it

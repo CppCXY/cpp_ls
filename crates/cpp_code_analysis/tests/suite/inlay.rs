@@ -7,6 +7,7 @@
 //! in the middle of the user's code, where nothing tells them it was a guess.
 
 use cpp_code_analysis::Known;
+use cpp_code_analysis::ParameterStyle;
 use cpp_code_analysis::TypeHintKind;
 use cpp_code_analysis::file;
 use cpp_code_analysis::{
@@ -318,9 +319,13 @@ int f() {
     );
 }
 
-/// **A class with no constructor written has no parameters to name**, and a field's name is not one.
+/// **A class with no constructor is an aggregate: its braced elements name its fields, in declaration order.**
+///
+/// `Widget{3, 4}` is `{width, height}`, and the caller draws it as `.width = 3` — the analysis says which field each
+/// element is, and the LSP layer decides the designated-initializer punctuation. The old answer was silence, because
+/// a field's name is not a parameter's; it still is not, which is why the style is a separate fact from the name.
 #[test]
-fn a_class_with_no_constructor_is_not_hinted() {
+fn an_aggregate_names_its_fields_in_declaration_order() {
     let source = "\
 struct Widget {
     int width;
@@ -328,7 +333,77 @@ struct Widget {
 };
 Widget make() { return Widget{3, 4}; }
 ";
-    assert!(hints_of(source).is_empty());
+    let open = source.find("Widget{3, 4}").expect("the fixture") + "Widget{".len();
+    assert_eq!(
+        hints_of(source),
+        vec![
+            (open, "width".to_string()),
+            (open + "3, ".len(), "height".to_string()),
+        ]
+    );
+}
+
+/// **The two styles are told apart**: a call's argument is `Named`, an aggregate's element is `Field`.
+#[test]
+fn an_aggregate_element_is_a_field_style_hint() {
+    let source = "\
+struct Widget { int width; int height; };
+void f() {
+    Widget w{3, 4};
+}
+";
+    let session = session_with(&[("/p/a.cpp", source)]);
+    let view = session.view("/p/a.cpp").expect("the file is held");
+    let hints = session.inlay_hints(&view, SourceRange::new(0, view.source.len()));
+
+    assert_eq!(hints.len(), 2, "{hints:?}");
+    assert_eq!(hints[0].name, "width");
+    assert_eq!(hints[1].name, "height");
+    assert!(
+        hints.iter().all(|hint| hint.style == ParameterStyle::Field),
+        "an aggregate's element is a field, not a call argument: {hints:?}"
+    );
+}
+
+/// **An enumerator that writes its value gets no hint** — the value is on the line already, and the hint is for the
+/// one the language supplies.
+#[test]
+fn an_enumerator_that_writes_its_value_is_not_hinted() {
+    let source = "enum Color { Red, Green = 5, Blue };\n";
+    let session = session_with(&[("/p/a.cpp", source)]);
+    let view = session.view("/p/a.cpp").expect("the file is held");
+    let hints = session.type_hints(&view, SourceRange::new(0, view.source.len()));
+
+    let labels: Vec<&str> = hints.iter().map(|hint| hint.label.as_str()).collect();
+    assert_eq!(labels, vec!["= 0", "= 6"], "{hints:?}");
+}
+
+/// **A structured binding of a project aggregate** — the fields in declaration order, the way the standard decomposes
+/// one. The pair-like branch above it only knows `first`/`second`, which a project struct does not have to write.
+#[test]
+fn a_structured_binding_of_an_aggregate_names_each_fields_type() {
+    let source = "\
+struct Sample {
+    int number;
+    double weight;
+};
+void f() {
+    Sample sample{3, 1.5};
+    auto [a, b] = sample;
+    (void)a;
+    (void)b;
+}
+";
+    let session = session_with(&[("/p/a.cpp", source)]);
+    let view = session.view("/p/a.cpp").expect("the file is held");
+    let hints = session.type_hints(&view, SourceRange::new(0, view.source.len()));
+
+    let labels: Vec<&str> = hints
+        .iter()
+        .filter(|hint| hint.kind == TypeHintKind::StructuredBinding)
+        .map(|hint| hint.label.as_str())
+        .collect();
+    assert_eq!(labels, vec!["int", "double"], "{hints:?}");
 }
 
 /// A callee this analysis cannot place is not guessed at: a function pointer's parameters are its type's, and this

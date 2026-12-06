@@ -6,6 +6,7 @@
 
 use super::*;
 use crate::DeclKind;
+use crate::DeclModifiers;
 use crate::FactGuard;
 use crate::FileView;
 use crate::ScopeId;
@@ -921,6 +922,86 @@ pub fn own_members_of(
         root,
         path,
         class,
+    )
+}
+
+/// **The class name a written type spells**, without its qualifiers, tags or pointer decorations.
+///
+/// `const ns::Widget*` names `Widget`; `struct Sample` names `Sample`. The aggregate question below and the brace-init
+/// hint both hold a *spelling* and need the class, and neither wants to parse it.
+pub(crate) fn the_class_name(written_type: &str) -> &str {
+    let written_type = written_type.trim();
+    let written_type = written_type.trim_end_matches(['*', '&']);
+    let written_type = written_type.trim().trim_end_matches("const").trim();
+    let last = written_type.rsplit("::").next().unwrap_or(written_type);
+    last.split_whitespace().last().unwrap_or(last)
+}
+
+/// **The non-static data members of a class, in declaration order** — an aggregate's fields.
+///
+/// [`members_of`] answers a *reader's* question ("what can I write after `.`") and sorts its answer by name; an
+/// aggregate's initialisation is **positional**, so the order is the declaration's, and the name ranges are what sort
+/// them back into it. Results are `(name, written type)` pairs, the type substituted with the member row's own
+/// instantiation context.
+///
+/// `None` when the class is **not an aggregate**: it declares a constructor (a brace list would call it, and the names
+/// come from its parameters), it has a base class (whose members the list also covers), or it declares no data member
+/// that could be named (an empty list has nothing to label). A `static` member is skipped rather than disqualifying:
+/// it is not part of the positional list.
+pub(crate) fn aggregate_fields_of(
+    index: &ProjectIndex,
+    scopes: &ScopeTree,
+    root: &CppSyntaxNode,
+    path: &Path,
+    written_type: &str,
+) -> Option<Vec<(String, String)>> {
+    // A template-id's members are written with the template's parameters; substituting them is the member list's job and
+    // a positional field is not worth a second reading of it here — answer "not this kind of class" instead.
+    if written_type.contains('<') || written_type.contains('>') {
+        return None;
+    }
+    let class = the_class_name(written_type);
+    if class.is_empty() {
+        return None;
+    }
+    let Known::Yes(listed) = members_of(index, scopes, root, path, class) else {
+        return None;
+    };
+    // **A base class means the brace list can name the base's members too**, which the standard does not call an
+    // aggregate; a row at a depth is exactly that fact.
+    if listed.members.iter().any(|member| member.depth > 0) {
+        return None;
+    }
+
+    let mut fields = Vec::new();
+    for member in &listed.members {
+        let Some(fact) = index.member_fact(member) else {
+            continue;
+        };
+        if fact.kind == DeclKind::Function {
+            // A constructor named after the class: `S s{1}` is that constructor's call, not a field list.
+            if fact.name == class {
+                return None;
+            }
+            continue;
+        }
+        if fact.kind != DeclKind::Variable || fact.modifiers.contains(DeclModifiers::STATIC) {
+            continue;
+        }
+        let Some(written) = index.member_type_spelling(member) else {
+            continue;
+        };
+        fields.push((fact.name_range.start_offset, fact.name.to_string(), written));
+    }
+    fields.sort_by_key(|(at, _, _)| *at);
+    if fields.is_empty() {
+        return None;
+    }
+    Some(
+        fields
+            .into_iter()
+            .map(|(_, name, written)| (name, written))
+            .collect(),
     )
 }
 

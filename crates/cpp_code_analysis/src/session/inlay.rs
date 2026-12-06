@@ -68,7 +68,7 @@ use std::path::{Path, PathBuf};
 
 use cpp_parser::{CppSyntaxKind, CppSyntaxNode, SourceRange};
 
-use crate::index::project::{Callee, callee_of_a_call};
+use crate::index::project::{Callee, aggregate_fields_of, callee_of_a_call};
 use crate::index::types::ComputedType;
 use crate::sema::call_syntax::{arguments_of, parameter_list_has_a_pack, parameter_list_of};
 use crate::sema::convert::Conversion;
@@ -76,6 +76,19 @@ use crate::sema::scopes::parameters_of;
 use crate::{FileView, Known, ProjectIndex};
 use cpp_parser::CppAstNode;
 use cpp_parser::CppAstToken;
+
+/// **How a name hint is drawn** — a parameter's name (`count:`) or an aggregate field's designator (`.count =`).
+///
+/// The two call for different punctuation and different tooltips: a parameter is named at a call, a field at a brace
+/// list that would otherwise need `{.count = 1}` written out. The analysis knows which is which; the LSP layer knows
+/// what to draw.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParameterStyle {
+    /// A call argument: `count:` before the value.
+    Named,
+    /// An aggregate's braced element: `.count =` before the value.
+    Field,
+}
 
 /// One parameter name, at the argument it belongs to.
 ///
@@ -92,6 +105,8 @@ pub struct ParameterHint {
     /// (`count: int`). `None` when the declaration was read from a tree that writes no type node, which is an empty
     /// tooltip rather than a guessed one.
     pub type_of: Option<String>,
+    /// Whether the name is a parameter's (`count:`) or an aggregate field's (`.count =`).
+    pub style: ParameterStyle,
 }
 
 /// **A type the file does not write**, at the place it would be written.
@@ -628,6 +643,7 @@ where
                 offset: argument.text_range().start().into(),
                 name: name.clone(),
                 type_of: type_of.clone(),
+                style: ParameterStyle::Named,
             });
         }
     }
@@ -962,6 +978,11 @@ where
             continue;
         }
         for enumerator in enumeration.get_enumerators() {
+            // **An enumerator that already writes its value says it.** `Green = 4` gets no `= 4` hint: the hint is
+            // for the value the language supplies, and this one is on the line.
+            if enumerator.get_value_expr().is_some() {
+                continue;
+            }
             let Some(name) = enumerator.get_name() else {
                 continue;
             };
@@ -1102,9 +1123,26 @@ pub fn braced_parameter_hints(
             let head = written.split('{').next().unwrap_or_default().to_string();
             (head, element_starts(&inner))
         };
-        let Some(shapes) = constructor_parameter_shapes(index, view, &class, elements.len()) else {
-            continue;
-        };
+        // **A constructor's parameters first, an aggregate's fields after.** A class with a matching constructor is
+        // initialised by it. One without a constructor is an aggregate, whose elements go to its data members in
+        // declaration order — and those are drawn as `.number =`, the spelling a designated initializer writes, not as
+        // a call's `number:`. `aggregate_fields_of` answers `None` for a class that is not an aggregate.
+        let (shapes, style) =
+            match constructor_parameter_shapes(index, view, &class, elements.len()) {
+                Some(shapes) => (shapes, ParameterStyle::Named),
+                None => {
+                    let Some(fields) =
+                        aggregate_fields_of(index, &view.scopes, &view.root, &view.path, &class)
+                    else {
+                        continue;
+                    };
+                    let shapes = fields
+                        .into_iter()
+                        .map(|(name, written)| Some((name, Some(written))))
+                        .collect();
+                    (shapes, ParameterStyle::Field)
+                }
+            };
         for (at, shape) in elements.iter().zip(shapes.iter()) {
             let Some((name, type_of)) = shape else {
                 continue;
@@ -1116,6 +1154,7 @@ pub fn braced_parameter_hints(
                 offset: *at,
                 name: name.clone(),
                 type_of: type_of.clone(),
+                style,
             });
         }
     }
