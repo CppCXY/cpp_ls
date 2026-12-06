@@ -768,3 +768,45 @@ fn an_unresolved_callee_gets_no_conversion_hint() {
     let whole = SourceRange::new(0, view.source.len());
     assert!(session.conversion_hints(&view, whole).is_empty());
 }
+
+/// **A closing brace is labelled on its own line, just after the `}`** — not after the node, whose trailing trivia
+/// (the newline) put the label on the following line: measured on the test project as `41:1` for a brace on line 40.
+#[test]
+fn a_closing_brace_hint_sits_just_after_the_brace() {
+    let mut source = String::from("namespace ns {\n");
+    for index in 0..30 {
+        source.push_str(&format!("int value_{index};\n"));
+    }
+    source.push_str("}\n");
+
+    let session = session_with(&[("/p/a.cpp", &source)]);
+    let view = session.view("/p/a.cpp").expect("the file is held");
+    let whole = SourceRange::new(0, view.source.len());
+    let hints = session.closing_brace_hints(&view, whole, 25);
+    assert_eq!(hints.len(), 1);
+    let just_after_the_brace = source.find("}\n").expect("the fixture") + 1;
+    assert_eq!(
+        hints[0].offset, just_after_the_brace,
+        "the offset is the `}}` token's end, not the body node's (which includes the newline)"
+    );
+}
+
+/// **A brace that already carries a comment gets no hint.** The file says `}}  // namespace ns`; a second label would
+/// repeat the line back at the reader. The length budget and the comment are independent: a long item still gets no
+/// hint when its brace is annotated.
+#[test]
+fn a_comment_on_the_brace_needs_no_hint() {
+    let mut source = String::from("namespace ns {\n");
+    for index in 0..30 {
+        source.push_str(&format!("int value_{index};\n"));
+    }
+    source.push_str("}  // namespace ns\n");
+
+    let session = session_with(&[("/p/a.cpp", &source)]);
+    let view = session.view("/p/a.cpp").expect("the file is held");
+    let whole = SourceRange::new(0, view.source.len());
+    assert!(
+        session.closing_brace_hints(&view, whole, 25).is_empty(),
+        "the line already says what the brace closes"
+    );
+}

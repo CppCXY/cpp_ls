@@ -394,7 +394,28 @@ fn the_name_of_a_declarator(node: &CppSyntaxNode) -> Option<CppSyntaxNode> {
 /// placeholder's spelling.
 fn is_a_type_spelling(label: &str) -> bool {
     let label = label.trim();
-    !label.is_empty() && label != "auto" && !label.contains("auto")
+    !label.is_empty()
+        && label != "auto"
+        && !label.contains("auto")
+        && !names_only_implementation_machinery(label)
+}
+
+/// **Does this spelling name a header's implementation rather than a type a reader can write?**
+///
+/// `auto pair = std::make_pair(1, 2.0)` was answered
+/// `pair<__decay_and_strip<_T1>::__type, __decay_and_strip<_T2>::__type>` — the *declaration's* return spelling, with
+/// its own template parameters unsubstituted. A hint exists to show a type a reader could write down, and that is
+/// not one: the markers below are libstdc++'s `decltype` machinery, and printing them is worse than silence. The real
+/// fix is to substitute the call's deduced arguments into the return type; until then the hint is dropped.
+fn names_only_implementation_machinery(label: &str) -> bool {
+    const MACHINERY: [&str; 5] = [
+        "__decay_and_strip",
+        "__decay_t",
+        "__remove_reference_t",
+        "__type_identity_t",
+        "::__type",
+    ];
+    MACHINERY.iter().any(|marker| label.contains(marker))
 }
 
 /// **Is this call a member call on a standard-library class?** A cheap shape test before the expensive member-list
@@ -1141,7 +1162,7 @@ pub fn closing_brace_hints(
     let mut hints = Vec::new();
     for node in view.root.descendants() {
         let kind = CppSyntaxKind::from(node.kind());
-        let (offset, label) =
+        let (body, label) =
             match kind {
                 CppSyntaxKind::NamespaceDecl => {
                     let Some(namespace) = CppNamespaceDecl::cast(node.clone()) else {
@@ -1153,10 +1174,7 @@ pub fn closing_brace_hints(
                     let Some(name) = namespace.get_name_text() else {
                         continue;
                     };
-                    (
-                        usize::from(body.syntax().text_range().end()),
-                        format!("namespace {name}"),
-                    )
+                    (body.syntax().clone(), format!("namespace {name}"))
                 }
                 CppSyntaxKind::ClassDef | CppSyntaxKind::StructDef | CppSyntaxKind::UnionDef => {
                     let Some(class) = CppClassDef::cast(node.clone()) else {
@@ -1175,10 +1193,7 @@ pub fn closing_brace_hints(
                     } else {
                         "class"
                     };
-                    (
-                        usize::from(body.syntax().text_range().end()),
-                        format!("{keyword} {name}"),
-                    )
+                    (body.syntax().clone(), format!("{keyword} {name}"))
                 }
                 CppSyntaxKind::EnumDef | CppSyntaxKind::EnumClassDef => {
                     let Some(enumeration) = CppEnumDef::cast(node.clone()) else {
@@ -1193,7 +1208,7 @@ pub fn closing_brace_hints(
                     else {
                         continue;
                     };
-                    (usize::from(body.text_range().end()), format!("enum {name}"))
+                    (body, format!("enum {name}"))
                 }
                 CppSyntaxKind::Declaration | CppSyntaxKind::FunctionDef => {
                     let Some(body) = node.children().find(|child| {
@@ -1209,40 +1224,68 @@ pub fn closing_brace_hints(
                     let Some(name) = the_name_of_a_declarator(&node) else {
                         continue;
                     };
-                    (
-                        usize::from(body.text_range().end()),
-                        format!("{}()", name.text().to_string().trim()),
-                    )
+                    (body, format!("{}()", name.text().to_string().trim()))
                 }
                 _ => continue,
             };
-        let start = usize::from(node.text_range().start());
-        // **The range is the reading's; the answer is the file's.** A view of a rendering has two coordinate systems,
-        // and the requested range arrives in the reading's (it is what the tree walk used) while the hint is drawn in
-        // the reader's buffer. The check is therefore made in the reading, and the two offsets are moved afterwards.
-        if !contains(range, offset.saturating_sub(1)) {
+        // **The `}` token's own end, not the body node's.** Trivia — the newline after the brace — belongs to the
+        // node, so a node's end placed the label on the *following* line: measured on the test project as `41:1`
+        // for a brace written at the end of line 40.
+        let Some(end) = body
+            .descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .filter(|token| CppTokenKind::from(token.kind()) == CppTokenKind::RightBrace)
+            .map(|token| usize::from(token.text_range().end()))
+            .last()
+        else {
+            continue;
+        };
+        // **The range is the reading's; the answer is the file's** — see the coordinate note in `type_hints`.
+        if !contains(range, end.saturating_sub(1)) {
             continue;
         }
-        // **The item is measured in the text the reader sees**, not in the rendering: a cook removes comments and line
-        // breaks, so a 30-line namespace would read as one line. The identity when the view is the file's own.
-        let (Some(start), Some(offset)) = (
+        let start = usize::from(node.text_range().start());
+        let (Some(start), Some(end)) = (
             view.file_offset_of(file::coordinates::ReadingOffset::new(start)),
-            view.file_offset_of(file::coordinates::ReadingOffset::new(offset)),
+            the_file_end_of(view, end),
         ) else {
             continue;
         };
-        let (start, offset) = (start.get(), offset.get());
+        let (start, end) = (start.get(), end);
         let written = view.written_text().unwrap_or(&view.source);
-        if offset <= start || offset > written.len() {
+        if end <= start || end > written.len() {
             continue;
         }
-        if written[start..offset].matches('\n').count() < min_lines {
+        // **A comment already on the line is the label.** `} // namespace ns` written by hand needs no second copy:
+        // the hint exists for the brace a reader has lost, not to annotate code that annotates itself.
+        let line_end = written[end..]
+            .find('\n')
+            .map_or(written.len(), |at| end + at);
+        let rest = written[end..line_end].trim();
+        if rest.contains("//") || rest.starts_with("/*") {
             continue;
         }
-        hints.push(ClosingBraceHint { offset, label });
+        if written[start..end].matches('\n').count() < min_lines {
+            continue;
+        }
+        hints.push(ClosingBraceHint { offset: end, label });
     }
     hints.sort_by_key(|hint| hint.offset);
     hints
+}
+/// **Where a reading offset ends in the file**, including the last byte.
+///
+/// The mapping between a rendering and the file it was cooked from is a table of spans, and its **end** offset is
+/// one past the last span: a `}` that closes the file maps to nothing and the hint vanished. The last byte maps, so
+/// the answer is one past it.
+fn the_file_end_of(view: &FileView, in_the_reading: usize) -> Option<usize> {
+    if let Some(placed) = view.file_offset_of(file::coordinates::ReadingOffset::new(in_the_reading))
+    {
+        return Some(placed.get());
+    }
+    let last = in_the_reading.checked_sub(1)?;
+    view.file_offset_of(file::coordinates::ReadingOffset::new(last))
+        .map(|placed| placed.get() + 1)
 }
 
 /// **A value used where another type is expected** — an implicit conversion the reader cannot see, drawn after the
@@ -1295,4 +1338,29 @@ where
         }
     }
     hints
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_a_type_spelling, names_only_implementation_machinery};
+
+    /// **A deduced type that names a header's machinery is not shown.** The spelling is what a *declaration* wrote;
+    /// a reader cannot write `__decay_and_strip<_T1>::__type`, and a hint that prints it is noise.
+    #[test]
+    fn implementation_machinery_is_not_a_type_a_reader_can_write() {
+        assert!(names_only_implementation_machinery(
+            "pair<__decay_and_strip<_T1>::__type, __decay_and_strip<_T2>::__type>"
+        ));
+        assert!(names_only_implementation_machinery("__decay_t<int>"));
+        assert!(!names_only_implementation_machinery(
+            "std::pair<int, double>"
+        ));
+        assert!(!names_only_implementation_machinery(
+            "std::__cxx11::basic_string<char>"
+        ));
+
+        assert!(is_a_type_spelling("std::pair<int, double>"));
+        assert!(!is_a_type_spelling("pair<__decay_and_strip<_T1>::__type>"));
+        assert!(!is_a_type_spelling("auto"));
+    }
 }
