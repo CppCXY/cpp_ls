@@ -141,24 +141,6 @@ fn a_call_into_an_uncooked_header_is_still_hinted() {
     );
 }
 
-/// **A standard-library member call is not resolved for a parameter hint.** `std::vector<int>::insert` used to make
-/// one inlay request on `test_cpp`'s `containers.cpp` sit for tens of seconds while the member list walked the
-/// container's template bases. A project class's member call is still resolved — the test after this one covers that.
-#[test]
-fn a_standard_library_member_call_is_not_hinted() {
-    let source = "\
-namespace std { struct Widget { void scale(int count, double factor); }; }
-void f() {
-    std::Widget w;
-    w.scale(3, 0.5);
-}
-";
-    assert!(
-        hints_of(source).is_empty(),
-        "no standard-library member list is built for a hint"
-    );
-}
-
 /// A parameter list is not a call, and a hint goes at the **argument**: the declaration above writes
 /// `int value`, and the one hint is the one at `other`, named after the parameter it lands in.
 #[test]
@@ -316,6 +298,34 @@ int f() {
     assert!(
         hints_of(source).is_empty(),
         "nothing declares a one-argument call of this object"
+    );
+}
+
+/// **A member call on a `std::` class is answered like any other member call.** The old code refused every member call
+/// whose object's class started with `std::`, to avoid the substituted member-list walk that made
+/// `std::vector<int>::insert` expensive — but a hint needs the declaration's parameter *names*, which do not change
+/// with the class's template arguments. The declaration's fact answers by qualified name, and no walk is made.
+#[test]
+fn a_standard_library_member_call_reports_its_declarations_parameters() {
+    let source = "\
+namespace std {
+template <class T>
+struct vector {
+    void insert(int position, T value);
+};
+}
+void f() {
+    std::vector<int> numbers;
+    numbers.insert(0, 1);
+}
+";
+    let call = source.find("insert(0").expect("the fixture") + "insert(".len();
+    assert_eq!(
+        hints_of(source),
+        vec![
+            (call, "position".to_string()),
+            (call + "0, ".len(), "value".to_string()),
+        ]
     );
 }
 

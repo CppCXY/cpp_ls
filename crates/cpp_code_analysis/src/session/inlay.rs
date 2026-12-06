@@ -68,7 +68,7 @@ use std::path::{Path, PathBuf};
 
 use cpp_parser::{CppSyntaxKind, CppSyntaxNode, SourceRange};
 
-use crate::index::project::{Callee, aggregate_fields_of, callee_of_a_call};
+use crate::index::project::{Callee, aggregate_fields_of, callee_of_a_call, member_access_class};
 use crate::index::types::ComputedType;
 use crate::sema::call_syntax::{arguments_of, parameter_list_has_a_pack, parameter_list_of};
 use crate::sema::convert::Conversion;
@@ -433,21 +433,27 @@ fn names_only_implementation_machinery(label: &str) -> bool {
     MACHINERY.iter().any(|marker| label.contains(marker))
 }
 
-/// **Is this call a member call on a standard-library class?** A cheap shape test before the expensive member-list
-/// walk: `std::vector<int>::insert` and its neighbours live in toolchain headers whose base chain is enormous, and a
-/// parameter hint is not worth parsing it on every request. A project class's member call is still resolved.
-fn a_standard_library_member_call(
+/// **A member call's parameter shapes, from the declaration itself.**
+///
+/// A hint needs the *names* a declaration writes, and those do not change with a class's template arguments:
+/// `std::vector<int>::insert` and `std::vector<char>::insert` declare the same `position` and `value`. What used to be
+/// slow was the way the member was *found* — `members_of` on an instantiated container walks its base chain and
+/// substitutes every member's type — and a hint never needed that walk. `member_fact` answers by the qualified name
+/// `<class>::<member>` first, and only walks bases when the name is not the class's own: the right candidate, and the
+/// first one, which is all a hint has to show.
+///
+/// This is why the standard library needed no special case. The old check (`a_standard_library_member_call`) refused
+/// every member call whose object's class started with `std::`, as a way of avoiding that walk; the walk was the
+/// problem, not the library. A std header is a header, and its facts are as readable as any other file's.
+fn member_call_parameter_shapes(
+    shapes: &sema::declarations::ShapeTable,
     index: &ProjectIndex,
     view: &FileView,
     call: &CppSyntaxNode,
-) -> bool {
-    let Some(callee) = call.children().next() else {
-        return false;
-    };
-    let Some(access) = sema::resolve::member_access_of(&callee) else {
-        return false;
-    };
-    let Known::Yes((type_of, _)) = index::project::type_of_expression(
+) -> Option<Vec<ParameterShape>> {
+    let callee = call.children().next()?;
+    let access = sema::resolve::member_access_of(&callee)?;
+    let Known::Yes((object_type, _)) = index::project::type_of_expression(
         index,
         &mut |_: &Path| None,
         &view.scopes,
@@ -456,12 +462,34 @@ fn a_standard_library_member_call(
         &access.object,
         0,
     ) else {
-        return false;
+        return None;
     };
-    let Some(class) = type_of.class_name() else {
-        return false;
+    // The class a member question is asked with: a reference, a qualifier and one pointer are transparent.
+    let class = member_access_class(&object_type)?;
+    let Known::Yes((fact, file)) = index::project::member_fact(
+        shapes,
+        index,
+        &view.scopes,
+        &view.root,
+        &view.path,
+        &class,
+        &access.member,
+        None,
+    ) else {
+        return None;
     };
-    class.starts_with("std::") || class.starts_with("__gnu_cxx::")
+    let parameters = index.parameter_facts_of(&file, &fact);
+    (!parameters.is_empty()).then(|| shapes_of_facts(index, parameters))
+}
+
+/// **Is this call written `object.member(…)` / `object->member(…)`?**
+///
+/// The shape, not the class: a member call is answered from its declaration's fact (see
+/// [`member_call_parameter_shapes`]), and the callee being a member access is what says so.
+fn is_a_member_call(call: &CppSyntaxNode) -> bool {
+    call.children()
+        .next()
+        .is_some_and(|callee| sema::resolve::member_access_of(&callee).is_some())
 }
 
 /// **One parameter, as a hint needs it**: the name a label draws and the type a tooltip answers with.
@@ -591,13 +619,15 @@ where
             .unwrap_or_default();
         let constructed = constructor_parameter_shapes(index, view, &written, arguments.len());
         let names = constructed.or_else(|| {
-            // **A member of a standard-library class is not resolved for a parameter hint.** `std::vector<int>::
-            // insert` made one inlay request on `test_cpp`'s `containers.cpp` sit for tens of seconds: the member
-            // list of an instantiated container walks its own template bases, and a hint is not worth that. A
-            // project class (`w.size_of(2)`) still resolves; the check is about where the object's class comes from,
-            // not about member calls in general.
-            if a_standard_library_member_call(index, view, &call) {
-                return None;
+            // **A member call is answered from its declaration's fact first.** No member list, no type substitution:
+            // the parameter names are the declaration's, and a std header's declaration is as readable as a
+            // project's. See `member_call_parameter_shapes` — this is the path the old `std::` check was hiding. A
+            // class the fact lookup cannot place (a `this` call, a type only the buffer knows) falls through to the
+            // general resolution below, which answers the way it always did.
+            if is_a_member_call(&call)
+                && let Some(shapes) = member_call_parameter_shapes(&shapes, index, view, &call)
+            {
+                return Some(shapes);
             }
             let Known::Yes(callee) = callee_of_a_call(
                 &types,
