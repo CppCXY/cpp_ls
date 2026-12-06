@@ -3257,16 +3257,6 @@ impl NamedDeclaration {
                 // asic_string<char>::_Convert_size<size_t> - so the order does not decide the answer; it decides
                 // which name is left standing when the two lists overlap, and the function's is the nearer.
                 let started = bindings.applied_to(&returns);
-                if fact.name == "find" {
-                    eprintln!(
-                        "[find] returns={returns} started={started} bindings_args={:?}",
-                        bindings
-                            .arguments()
-                            .iter()
-                            .map(|a| a.to_string())
-                            .collect::<Vec<_>>()
-                    );
-                }
                 let started = if fact.parameters().is_empty() || written_arguments.is_empty() {
                     started
                 } else {

@@ -117,12 +117,6 @@ impl Check for AssignTypeCheck {
                     .type_spelling_of(fact)
                     .unwrap_or_else(|| smol_str::SmolStr::new(type_of.to_string()))
             });
-            eprintln!(
-                "[decl] {} : {} -> {:?}",
-                fact.name,
-                type_of,
-                written.as_deref()
-            );
             let target = written.and_then(|written| Target::of(&type_of, &written));
             match declared.entry(fact.name.as_str()) {
                 std::collections::hash_map::Entry::Vacant(entry) => {
@@ -474,7 +468,6 @@ fn report_if_it_does_not_convert(
     if context.a_string_literal_in_a_char_pointer_position(expression, &target.type_of) {
         return;
     }
-    eprintln!("[convert] from={from} to={}", target.type_of);
     if sema::convert::conversion_to(&from, &target.type_of, context.language.family(), |class| {
         a_class_can_be_built_from(context, class, &from)
     }) == sema::convert::Conversion::Refused

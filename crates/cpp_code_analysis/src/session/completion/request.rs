@@ -558,17 +558,12 @@ impl<F: FileProvider + Clone> Session<F> {
             expression,
             0,
         ) {
-            Known::Yes((type_of, file)) => {
-                if written.contains("transform") {
-                    eprintln!("[expr transform] written={:?} type={:?}", written, type_of);
-                }
-                Known::Yes(ExpressionType {
-                    expression: written,
-                    type_of: type_of.to_string(),
-                    type_value: Some(type_of),
-                    file,
-                })
-            }
+            Known::Yes((type_of, file)) => Known::Yes(ExpressionType {
+                expression: written,
+                type_of: type_of.to_string(),
+                type_value: Some(type_of),
+                file,
+            }),
             Known::Unknown(reason) => Known::Unknown(reason),
             Known::No => Known::No,
         }

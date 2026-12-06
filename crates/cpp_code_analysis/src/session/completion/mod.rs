@@ -793,7 +793,6 @@ pub(crate) fn the_type_after_the_operator(
     let mut followed_a_pointer = false;
     let mut current = written.clone();
     for _ in 0..4 {
-        eprintln!("[arrow loop] current={current}");
         if let Some(bare) = current.class_name().map(str::to_string) {
             // **The spelling the use wrote is not always the one the index keys the class on.** `auto unique =
             // std::make_unique<Resource>(1);` makes `unique`'s type `unique_ptr<Resource>`, whose class is declared as
@@ -870,7 +869,6 @@ pub(crate) fn the_type_after_the_operator(
                 // **A dot does not follow a class's `operator->`** — see the note on step 1 above.
                 None
             };
-            eprintln!("[arrow] class={class} current={current} returns={returns:?}");
             let Some(returns) = returns else {
                 // **3. Where the arrow stops.** A plain `struct` on the left of `->` is ill-formed, and its members
                 // are the honest answer for a reader who typed one by mistake.

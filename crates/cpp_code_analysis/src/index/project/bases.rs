@@ -358,9 +358,6 @@ pub(crate) fn fact_from_binding_with(
         })
     };
     let returns_written = written_returns.is_some();
-    if binding.name.text() == "pointer" {
-        eprintln!("[view fact] {:?}", written_type_of);
-    }
     let type_of = lower(written_type_of);
     let returns = lower(written_returns);
     // **The parameter list, read once and kept beside the fact.** A view has no `ParamsStore`, so the list cannot be
