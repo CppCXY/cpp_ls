@@ -78,6 +78,38 @@ class TheRuleTest(unittest.TestCase):
         text = "use cpp_parser::LexerConfig;\nmod tests {\n    fn t() { let _ = cpp_parser::LexerConfig::default(); }\n}\n"
         self.assertEqual([(3, "cpp_parser::", "LexerConfig")], occurrences(text))
 
+    def test_an_inner_scope_does_not_lend_the_outer_one_its_import(self):
+        # **The other direction, and the one that was wrong.** The file scope's own imports are the ones at column
+        # zero; a name imported inside `mod tests` (or inside one function) says nothing about the file root. The
+        # check used to accept any `use` in the file for the file scope — the whitespace test on `line[:0]` was
+        # vacuous at indent zero — so a name imported only in an inner scope silenced the rule for everything above
+        # it, and 162 occurrences across the workspace were invisible to it.
+        inside_a_module = """fn root() {
+    let _ = cpp_parser::LexerConfig::default();
+}
+mod tests {
+    use cpp_parser::LexerConfig;
+    fn t() { let _ = LexerConfig::default(); }
+}
+"""
+        self.assertEqual([(2, "cpp_parser::", "LexerConfig")], occurrences(inside_a_module))
+        inside_a_function = """fn root() {
+    let _ = cpp_parser::LexerConfig::default();
+}
+fn other() {
+    use cpp_parser::LexerConfig;
+    let _ = LexerConfig::default();
+}
+"""
+        self.assertEqual([(2, "cpp_parser::", "LexerConfig")], occurrences(inside_a_function))
+        # …and the inner scope still sees its own: shortening the path inside `mod tests` is what the rule asks.
+        shortened_inside = """mod tests {
+    use cpp_parser::LexerConfig;
+    fn t() { let _ = LexerConfig::default(); }
+}
+"""
+        self.assertEqual([], occurrences(shortened_inside))
+
     def test_a_clean_file_has_no_occurrence(self):
         clean = """//! [`crate::DocThing`] is a link.
 use crate::{Known, module};
