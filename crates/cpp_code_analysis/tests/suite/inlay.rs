@@ -843,6 +843,144 @@ void f() { takes_int(1.5); takes_int(2); }
     );
 }
 
+/// **A value converted by the declaration it is written in** — `int whole = 1.5;` draws `→ int` after the value, and
+/// `double fraction = 2;` draws `→ double` from a **bare literal token** (the parser writes no node for `2`, which is
+/// why the second shape is read separately), and `long wide = 3;` draws `→ long`.
+#[test]
+fn an_initializer_conversion_is_hinted() {
+    let source = "\
+void f() {
+    int whole = 1.5;
+    double fraction = 2;
+    long wide = 3;
+    int same = 4;
+    (void)whole; (void)fraction; (void)wide; (void)same;
+}
+";
+    let session = session_with(&[("/p/a.cpp", source)]);
+    let view = session.view("/p/a.cpp").expect("the file is held");
+    let whole = SourceRange::new(0, view.source.len());
+    // **The offsets are the rendering's; the fixture is the file's.** A cook replaces each line break with a space,
+    // so the indentation disappears and every later offset moves left — the map back is `file_offset_of`.
+    let hints: Vec<(usize, String)> = session
+        .conversion_hints(&view, whole)
+        .into_iter()
+        .map(|hint| {
+            let at = view
+                .file_offset_of(file::coordinates::ReadingOffset::new(hint.offset))
+                .map_or(hint.offset, |placed| placed.get());
+            (at, hint.label)
+        })
+        .collect();
+
+    let after = |written: &str| source.find(written).expect("the fixture") + written.len();
+    assert_eq!(
+        hints,
+        vec![
+            (after("1.5"), "int".to_string()),
+            (after("= 2"), "double".to_string()),
+            (after("= 3"), "long".to_string()),
+        ],
+        "`int same = 4;` is the same type and draws nothing"
+    );
+}
+
+/// **A `return` whose value converts is hinted too** — `int f() { return 1.5; }` draws `→ int` after the value.
+#[test]
+fn a_return_conversion_is_hinted() {
+    let source = "\
+int rounded() { return 1.5; }
+int exact() { return 2; }
+";
+    let session = session_with(&[("/p/a.cpp", source)]);
+    let view = session.view("/p/a.cpp").expect("the file is held");
+    let whole = SourceRange::new(0, view.source.len());
+    let hints: Vec<(usize, String)> = session
+        .conversion_hints(&view, whole)
+        .into_iter()
+        .map(|hint| {
+            let at = view
+                .file_offset_of(file::coordinates::ReadingOffset::new(hint.offset))
+                .map_or(hint.offset, |placed| placed.get());
+            (at, hint.label)
+        })
+        .collect();
+
+    let after = source.find("1.5").expect("the fixture") + "1.5".len();
+    assert_eq!(hints, vec![(after, "int".to_string())]);
+}
+
+/// **A lambda's `return` is not compared with the enclosing function's type.** The lambda's return type is deduced
+/// from its body, so `[](int a, int b) { return a + b; }` inside `void f()` must not draw `→ void` — a conversion the
+/// language never makes. The deduced-return hint is the one that answers there.
+#[test]
+fn a_lambdas_return_is_not_a_conversion() {
+    let source = "\
+void f() {
+    auto add = [](int a, int b) { return a + b; };
+    (void)add;
+}
+";
+    let session = session_with(&[("/p/a.cpp", source)]);
+    let view = session.view("/p/a.cpp").expect("the file is held");
+    let whole = SourceRange::new(0, view.source.len());
+    assert!(
+        session.conversion_hints(&view, whole).is_empty(),
+        "the lambda's own return type is deduced, not converted"
+    );
+}
+
+/// **An `initializer_list` constructor takes the whole brace list**, so no element is named: a class declaring both
+/// `V(std::initializer_list<int>)` and `V(int, int, int)` must not label `V v{1, 2, 3}` with the three-parameter
+/// names the language never gives it.
+#[test]
+fn an_initializer_list_construction_is_not_hinted() {
+    let source = "\
+namespace std {
+template <class T>
+class initializer_list {};
+}
+struct V {
+    V(std::initializer_list<int> values);
+    V(int n, int value, int extra);
+};
+void f() { V v{1, 2, 3}; }
+";
+    assert!(hints_of(source).is_empty(), "the list is one argument");
+}
+
+/// **A range-for binding keeps the reference its declaration writes.** `type_at` answers the element's own type, and
+/// the `&`/`&&`/`const` that binds it is the declarator's — `for (auto& w : ws)` binds a `Widget&`, `const auto&` a
+/// `const Widget&`, `auto&&` a `Widget&&`.
+#[test]
+fn a_range_for_binding_keeps_its_reference() {
+    let source = "\
+struct Widget { int width; };
+void f() {
+    std::vector<Widget> ws;
+    for (auto& w : ws) { (void)w; }
+    for (const auto& c : ws) { (void)c; }
+    for (auto&& m : ws) { (void)m; }
+}
+";
+    let session = session_with(&[("/p/a.cpp", source)]);
+    let view = session.view("/p/a.cpp").expect("the file is held");
+    let labels: Vec<String> = session
+        .type_hints(&view, SourceRange::new(0, view.source.len()))
+        .into_iter()
+        .filter(|hint| hint.kind == TypeHintKind::Auto)
+        .map(|hint| hint.label)
+        .collect();
+    assert_eq!(
+        labels,
+        vec![
+            "Widget&".to_string(),
+            "const Widget&".to_string(),
+            "Widget&&".to_string(),
+        ]
+    );
+}
+
 /// **A conversion whose callee this layer cannot name is not guessed** — a call through a function pointer knows no
 /// parameter type, and a hint in the middle of the line is worse than silence.
 #[test]

@@ -53,12 +53,18 @@ use crate::file;
 use crate::index;
 use crate::sema;
 use cpp_parser::CppClassDef;
+use cpp_parser::CppDeclSpecifierSeq;
+use cpp_parser::CppDeclaration;
+use cpp_parser::CppDeclarator;
 use cpp_parser::CppEnumDef;
+use cpp_parser::CppInitDeclarator;
 use cpp_parser::CppInitListExpr;
+use cpp_parser::CppInitializer;
 use cpp_parser::CppLambdaExpr;
 use cpp_parser::CppNamespaceDecl;
 use cpp_parser::CppParam;
 use cpp_parser::CppParamList;
+use cpp_parser::CppReturnStat;
 use cpp_parser::CppSyntaxElement;
 use cpp_parser::CppTokenKind;
 use cpp_parser::is_trivia;
@@ -214,9 +220,23 @@ where
                 if !contains(range, at) {
                     continue;
                 }
-                if let Some(label) = type_at(usize::from(name.text_range().start()))
+                if let Some(mut label) = type_at(usize::from(name.text_range().start()))
                     && is_a_type_spelling(&label)
                 {
+                    // **The declarator's own `&` is part of the binding's type, and a range-for's element deduction
+                    // drops it.** `type_at` answers the element's type — `Widget` — because the element is reached by
+                    // `operator*`, which returns a reference; the `auto&` that says how the loop binds it is the
+                    // declarator's. Measured: `for (auto& w : ws)` drew `: Widget` while `auto& r = w;` drew
+                    // `: Widget&` — the same declaration shape, answered by two paths, and only one of them added it.
+                    // `const` is the same question: `const auto& w` is `const Widget&`, and the element is not const.
+                    if let Some(reference) = the_reference_a_declarator_writes(&node)
+                        && !label.ends_with('&')
+                    {
+                        label.push_str(reference);
+                    }
+                    if the_declaration_writes_const(&node) && !label.starts_with("const") {
+                        label = format!("const {label}");
+                    }
                     hints.push(TypeHint {
                         offset: at,
                         label,
@@ -389,6 +409,46 @@ fn writes_auto_in_the_declaration(node: &CppSyntaxNode) -> bool {
                 || (kind == CppSyntaxKind::BuiltinType && child.text().to_string().trim() == "auto")
         })
     })
+}
+
+/// **The reference a declarator writes** — `&`, `&&`, or nothing.
+///
+/// The declarator's own operators are the part a deduction from the initializer does not carry: `auto& r = w` may be
+/// answered `Widget&` by the type layer already, while a range-for's element is answered as the element's own type and
+/// the `&` that binds it has to come from here.
+fn the_reference_a_declarator_writes(node: &CppSyntaxNode) -> Option<&'static str> {
+    let declarator = node
+        .children()
+        .find(|child| CppSyntaxKind::from(child.kind()) == CppSyntaxKind::Declarator)?;
+    let suffix = CppDeclarator::cast(declarator)?.get_type_suffix();
+    if suffix.contains("&&") {
+        Some("&&")
+    } else if suffix.contains('&') {
+        Some("&")
+    } else {
+        None
+    }
+}
+
+/// **Does the declaration this declarator belongs to write `const`?**
+///
+/// A binding's `const` is the declaration's, not the deduced element's: `for (const auto& w : ws)` binds a
+/// `const Widget&`, and the element type the range answers with is a plain `Widget`.
+fn the_declaration_writes_const(node: &CppSyntaxNode) -> bool {
+    node.ancestors()
+        .take(4)
+        .filter_map(|ancestor| {
+            ancestor
+                .children()
+                .find(|child| CppSyntaxKind::from(child.kind()) == CppSyntaxKind::DeclSpecifierSeq)
+        })
+        .any(|specifiers| {
+            specifiers
+                .text()
+                .to_string()
+                .split_whitespace()
+                .any(|word| word == "const")
+        })
 }
 
 /// The name a declarator declares — its innermost `NameExpr`, which is the identifier a reader sees.
@@ -617,7 +677,8 @@ where
             .next()
             .map(|callee| callee.text().to_string())
             .unwrap_or_default();
-        let constructed = constructor_parameter_shapes(index, view, &written, arguments.len());
+        let constructed =
+            constructor_parameter_shapes(index, view, &written, arguments.len(), false);
         let names = constructed.or_else(|| {
             // **A member call is answered from its declaration's fact first.** No member list, no type substitution:
             // the parameter names are the declaration's, and a std header's declaration is as readable as a
@@ -812,6 +873,9 @@ fn constructor_parameter_shapes(
     view: &FileView,
     written: &str,
     passed: usize,
+    // **A braced list is list-initialization**, where an `initializer_list` constructor is considered first and takes
+    // the whole list as one argument. A parenthesized call cannot choose one that way.
+    list_initialization: bool,
 ) -> Option<Vec<ParameterShape>> {
     // A qualified spelling names the class by its last segment: `ns::Widget(1, 2)`, and a `const Widget` declarator
     // names it by its last word.
@@ -846,9 +910,30 @@ fn constructor_parameter_shapes(
         let Some(file) = index.definition_path(declaration) else {
             continue;
         };
-        let names = shapes_of_facts(index, index.parameter_facts_of(file, fact));
+        let parameters = index.parameter_facts_of(file, fact);
+        let names = shapes_of_facts(index, parameters);
         if names.is_empty() {
             continue;
+        }
+        // **An `initializer_list` constructor consumes the whole brace list**, and a per-element hint would name the
+        // list itself at its first element: `std::vector<int> v{1, 2, 3}` used to label `1` with `__l:`, or — worse —
+        // match a three-parameter constructor and label `1, 2, 3` with names the language never gives them. Measured:
+        // a class declaring both `V(std::initializer_list<int>)` and `V(int, int, int)` answered `n:`, `value:`,
+        // `extra:` for `V v{1, 2, 3}`, while the language calls the list constructor. There is no way to draw "this
+        // element belongs to a list argument", so the construction is not hinted at all.
+        //
+        // The question is asked of the fact's **own declared type**, not of [`ProjectIndex::parameter_type`]: a
+        // parameter written `std::initializer_list<int>` may not resolve — a header this project has not indexed, or
+        // a fixture's stub — while its spelling still says what the constructor takes.
+        if list_initialization
+            && parameters.first().is_some_and(|parameter| {
+                parameter
+                    .type_of
+                    .computed()
+                    .is_some_and(|declared| declared.to_string().contains("initializer_list"))
+            })
+        {
+            return None;
         }
         if names.len() < passed {
             continue;
@@ -1158,7 +1243,7 @@ pub fn braced_parameter_hints(
         // declaration order — and those are drawn as `.number =`, the spelling a designated initializer writes, not as
         // a call's `number:`. `aggregate_fields_of` answers `None` for a class that is not an aggregate.
         let (shapes, style) =
-            match constructor_parameter_shapes(index, view, &class, elements.len()) {
+            match constructor_parameter_shapes(index, view, &class, elements.len(), true) {
                 Some(shapes) => (shapes, ParameterStyle::Named),
                 None => {
                     let Some(fields) =
@@ -1392,11 +1477,7 @@ where
             let Some(source) = argument_type(argument) else {
                 continue;
             };
-            if &source == target {
-                continue;
-            }
-            if sema::convert::conversion_to(&source, target, None, |_| None) != Conversion::Implicit
-            {
+            if !an_implicit_conversion(&source, target) {
                 continue;
             }
             hints.push(TypeHint {
@@ -1406,6 +1487,203 @@ where
             });
         }
     }
+    hints
+}
+
+/// **Does `source` become `target` implicitly, without already being it?** — the condition every conversion hint
+/// asks, wherever the value stands.
+fn an_implicit_conversion(source: &ComputedType, target: &ComputedType) -> bool {
+    source != target
+        && sema::convert::conversion_to(source, target, None, |_| None) == Conversion::Implicit
+}
+
+/// **The value an `=` introduces** — an expression node, or a bare literal token the parser writes without one.
+enum TheInitializer {
+    Expression(CppSyntaxNode),
+    Literal { kind: CppTokenKind, end: usize },
+}
+
+/// **A bare literal's type** — the token kind is the standard's answer, because there is no node to ask.
+///
+/// `double d = 2` writes `2` as a token directly under the init-declarator; the conversion `int → double` is exactly
+/// what a reader is missing there. Strings are deliberately absent: a string literal's array type would make
+/// `const char* s = "x"` a decay hint on every line, which is noise rather than information.
+fn the_literal_type(kind: CppTokenKind) -> Option<ComputedType> {
+    let spelling = match kind {
+        CppTokenKind::IntegerLiteral => "int",
+        CppTokenKind::FloatingLiteral => "double",
+        CppTokenKind::CharLiteral => "char",
+        _ => return None,
+    };
+    Some(sema::types::parse_type_spelling(spelling))
+}
+
+/// **A value converted by the declaration it is written in** — `int x = 1.5;` and `return 1.5;` in an `int`
+/// function, the two places besides a call argument where C++ converts without a word.
+///
+/// The target is read from the **written type**, because that is what the reader sees and what the language used:
+/// `get_type_text_of` for a variable's own declarator (`int*` for `int* a, b;` vs `int` for `b`), and the specifier
+/// sequence for a function's return type. The source is the expression's structural type, as it is at a call.
+///
+/// A brace list is not read: `int x{1.5}` is ill-formed (list-initialization refuses the narrowing), and `Point p{1,
+/// 2.0}` is a constructor or aggregate the brace hints already name. Direct-initialization `int x(1.5)` is a call of
+/// a builtin and is not a conversion this layer can place.
+pub fn declaration_conversion_hints<E>(
+    view: &FileView,
+    range: SourceRange,
+    mut expression_type: E,
+) -> Vec<TypeHint>
+where
+    E: FnMut(&CppSyntaxNode) -> Option<ComputedType>,
+{
+    let mut hints = Vec::new();
+
+    // **`int x = 1.5;`** — the initializer that is an assignment, not a brace list and not a call. The parser writes
+    // the value in two shapes: an `Initializer` node (`= 1.5`), or — for a bare literal — a **token** directly under
+    // the init-declarator (`= 2`), with no node at all. Both are read here, because the second is the common one.
+    for declarator in typed_descendants::<CppInitDeclarator>(&view.root) {
+        let Some(declaration) = declarator
+            .syntax()
+            .parent()
+            .filter(|parent| CppSyntaxKind::from(parent.kind()) == CppSyntaxKind::Declaration)
+            .and_then(CppDeclaration::cast)
+        else {
+            continue;
+        };
+        if writes_auto_in_the_declaration(declaration.syntax()) {
+            continue;
+        }
+        let mut after_assign = false;
+        let mut value = None;
+        for element in declarator.syntax().children_with_tokens() {
+            match element {
+                CppSyntaxElement::Token(token) => {
+                    let kind = CppTokenKind::from(token.kind());
+                    if kind == CppTokenKind::Assign {
+                        after_assign = true;
+                    } else if after_assign && !is_trivia(kind) {
+                        value = Some(TheInitializer::Literal {
+                            kind,
+                            end: usize::from(token.text_range().end()),
+                        });
+                        break;
+                    }
+                }
+                CppSyntaxElement::Node(node) if after_assign => {
+                    // An `Initializer` is a wrapper: its child is the expression, unless it is a brace list — and a
+                    // brace list is not a conversion (see the note above).
+                    let (held, is_a_list) = match CppInitializer::cast(node.clone()) {
+                        Some(initializer) => (
+                            initializer
+                                .get_expr()
+                                .map(|expression| expression.syntax().clone()),
+                            initializer.get_init_list().is_some(),
+                        ),
+                        None => (Some(node.clone()), false),
+                    };
+                    if is_a_list {
+                        break;
+                    }
+                    let Some(held) = held else {
+                        break;
+                    };
+                    value = Some(TheInitializer::Expression(held));
+                    break;
+                }
+                CppSyntaxElement::Node(_) => {}
+            }
+        }
+        let Some(value) = value else {
+            continue;
+        };
+        let (at, source) = match value {
+            TheInitializer::Expression(expression) => {
+                let Some(source) = expression_type(&expression) else {
+                    continue;
+                };
+                (usize::from(expression.text_range().end()), source)
+            }
+            TheInitializer::Literal { kind, end } => {
+                let Some(source) = the_literal_type(kind) else {
+                    continue;
+                };
+                (end, source)
+            }
+        };
+        let Some(name) = declarator
+            .get_name()
+            .map(|name| name.get_name_text().to_string())
+        else {
+            continue;
+        };
+        let Some(written) = declaration.get_type_text_of(&name) else {
+            continue;
+        };
+        let target = sema::types::parse_type_spelling(&written);
+        if !contains(range, at) || !an_implicit_conversion(&source, &target) {
+            continue;
+        }
+        hints.push(TypeHint {
+            offset: at,
+            label: target.to_string(),
+            kind: TypeHintKind::Conversion,
+        });
+    }
+
+    // **`return 1.5;` in a function returning `int`** — the declaration's return type against the value.
+    for statement in typed_descendants::<CppReturnStat>(&view.root) {
+        let Some(expression) = statement.get_expr() else {
+            continue;
+        };
+        // **The nearest function that declares a return type — and a lambda is not one.** A lambda's return type is
+        // deduced from its body, so the `return` inside `[](int x, int y) { return x + y; }` must not be compared with
+        // the enclosing function's `void`: `→ void` would be a conversion the language never makes. The walk stops at
+        // the lambda, and the deduced-return hint is the one that answers there.
+        let mut function = None;
+        for ancestor in statement.syntax().ancestors() {
+            let kind = CppSyntaxKind::from(ancestor.kind());
+            if kind == CppSyntaxKind::LambdaExpr {
+                break;
+            }
+            if matches!(
+                kind,
+                CppSyntaxKind::FunctionDef | CppSyntaxKind::Declaration
+            ) && ancestor
+                .children()
+                .any(|child| CppSyntaxKind::from(child.kind()) == CppSyntaxKind::CompoundStat)
+            {
+                function = Some(ancestor);
+                break;
+            }
+        }
+        let Some(function) = function else {
+            continue;
+        };
+        if writes_auto_in_the_declaration(&function) {
+            continue;
+        }
+        let Some(specifiers) = function.children().find_map(CppDeclSpecifierSeq::cast) else {
+            continue;
+        };
+        let written = specifiers.get_type_text();
+        if written.trim().is_empty() {
+            continue;
+        }
+        let target = sema::types::parse_type_spelling(&written);
+        let Some(source) = expression_type(expression.syntax()) else {
+            continue;
+        };
+        let at = usize::from(expression.syntax().text_range().end());
+        if !contains(range, at) || !an_implicit_conversion(&source, &target) {
+            continue;
+        }
+        hints.push(TypeHint {
+            offset: at,
+            label: target.to_string(),
+            kind: TypeHintKind::Conversion,
+        });
+    }
+
     hints
 }
 

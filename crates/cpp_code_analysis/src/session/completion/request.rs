@@ -954,7 +954,7 @@ impl<F: FileProvider + Clone> Session<F> {
     /// is the same query `template_arguments_of_a_call` uses; a call this layer cannot resolve is skipped, because a
     /// guessed conversion is a wrong hint in the middle of the line.
     pub fn conversion_hints(&self, view: &FileView, range: SourceRange) -> Vec<inlay::TypeHint> {
-        inlay::conversion_hints(
+        let mut hints = inlay::conversion_hints(
             view,
             range,
             |argument| match self.type_at(
@@ -974,7 +974,23 @@ impl<F: FileProvider + Clone> Session<F> {
                         .collect(),
                 )
             },
-        )
+        );
+        // **And the two places the declaration itself names the type**: an `=` initializer and a `return`. The
+        // question is the same one, and so is the answer's shape — `1.5 → int` — which is why they share this query
+        // rather than asking the editor for another category. The target is the written type, and the source is
+        // [`Session::type_at`]'s structural answer, exactly as it is for a call's argument.
+        hints.extend(inlay::declaration_conversion_hints(
+            view,
+            range,
+            |expression| match self.type_at(
+                view,
+                ReadingOffset::new(usize::from(expression.text_range().start())),
+            ) {
+                Known::Yes(found) => found.type_value,
+                _ => None,
+            },
+        ));
+        hints
     }
 
     /// **The single declaration a call's callee names, and the file it is written in** — what both the
