@@ -25,14 +25,6 @@ use cpp_parser::{CppAstNode, CppSyntaxKind, CppSyntaxNode};
 use crate::FileView;
 use crate::sema::scopes::parameters_of;
 
-/// **Parameter names from the CST list itself**, slot for slot.
-pub(crate) fn parameter_names_of_list(list: &CppParamList) -> Vec<Option<String>> {
-    parameters_of(list.syntax())
-        .into_iter()
-        .map(|(_, declared)| declared.map(|(name, _)| name.text()))
-        .collect()
-}
-
 /// **A parameter list with a pack expansion**, read from its tokens.
 pub(crate) fn parameter_list_has_a_pack(list: &CppParamList) -> bool {
     list.syntax()

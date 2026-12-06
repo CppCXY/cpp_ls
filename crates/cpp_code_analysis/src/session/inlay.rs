@@ -49,22 +49,29 @@
 
 use crate::BindingKind;
 use crate::DeclKind;
+use crate::file;
 use crate::index;
 use crate::sema;
+use cpp_parser::CppClassDef;
+use cpp_parser::CppEnumDef;
+use cpp_parser::CppInitListExpr;
+use cpp_parser::CppLambdaExpr;
+use cpp_parser::CppNamespaceDecl;
+use cpp_parser::CppParam;
 use cpp_parser::CppParamList;
+use cpp_parser::CppSyntaxElement;
 use cpp_parser::CppTokenKind;
+use cpp_parser::is_trivia;
 use cpp_parser::typed_descendants;
-use cpp_parser::{CppEnumDef, CppLambdaExpr};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use cpp_parser::{CppSyntaxKind, CppSyntaxNode, SourceRange};
 
 use crate::index::project::{Callee, callee_of_a_call};
-use crate::sema::call_syntax::{
-    arguments_of, parameter_list_has_a_pack, parameter_list_of, parameter_names_of_fact,
-    parameter_names_of_list,
-};
+use crate::index::types::ComputedType;
+use crate::sema::call_syntax::{arguments_of, parameter_list_has_a_pack, parameter_list_of};
+use crate::sema::convert::Conversion;
 use crate::sema::scopes::parameters_of;
 use crate::{FileView, Known, ProjectIndex};
 use cpp_parser::CppAstNode;
@@ -81,6 +88,10 @@ pub struct ParameterHint {
     pub offset: usize,
     /// The parameter's name, as the callee's declaration spells it.
     pub name: String,
+    /// **The parameter's declared type, as the declaration spells it** — what the hint's tooltip answers with
+    /// (`count: int`). `None` when the declaration was read from a tree that writes no type node, which is an empty
+    /// tooltip rather than a guessed one.
+    pub type_of: Option<String>,
 }
 
 /// **A type the file does not write**, at the place it would be written.
@@ -118,6 +129,22 @@ pub enum TypeHintKind {
     TemplateArgument,
     /// **An enumerator's value** — `Red = 0`, `Blue = 6`. The label carries the `=` and is drawn after the name.
     EnumValue,
+    /// **A value used where another type is expected** — `f(1.5)` for `void f(int)` draws `1.5 → int`. The label is
+    /// the type the value converts *to*, drawn after the expression; only a conversion that actually happens (and
+    /// that this layer can name) is hinted, so an identity or an unknown relation stays silent.
+    Conversion,
+}
+
+/// **What a closing brace closes**, at the offset just after it — `} // namespace ns`.
+///
+/// A hint about the file's own lines rather than about a type, which is why it is not a [`TypeHint`]: the LSP layer
+/// draws it as `// <label>` and adds no punctuation of its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClosingBraceHint {
+    /// Just past the `}` — the position a label is written at.
+    pub offset: usize,
+    /// `namespace ns`, `class Widget`, `enum Color`, `draw()` — what the brace closes.
+    pub label: String,
 }
 
 /// **The types a file does not write, in `range`.**
@@ -401,6 +428,49 @@ fn a_standard_library_member_call(
     class.starts_with("std::") || class.starts_with("__gnu_cxx::")
 }
 
+/// **One parameter, as a hint needs it**: the name a label draws and the type a tooltip answers with.
+///
+/// `None` in the outer option is an unnamed parameter — the position is still real, which is why the list keeps it.
+type ParameterShape = Option<(String, Option<String>)>;
+
+/// **The parameters a call through a *class* hands its arguments** — see [`constructor_parameter_shapes`].
+///
+/// A constructor's own type is the class, and the shape a reader needs is the same as any call's: the parameter's
+/// name and the type it was declared with. Read from the **fact** ([`ParameterFact::type_of`]) because the class is
+/// usually in a header and the hint must not wait for that header's rendering.
+fn shapes_of_facts(
+    index: &ProjectIndex,
+    facts: &[index::params::ParameterFact],
+) -> Vec<ParameterShape> {
+    facts
+        .iter()
+        .map(|parameter| {
+            let name = parameter.name.as_ref()?.to_string();
+            let type_of = index
+                .parameter_type(parameter)
+                .map(|known| known.to_string());
+            Some((name, type_of))
+        })
+        .collect()
+}
+
+/// **The parameters of a written list, with the types the list writes** — the tree-side counterpart of
+/// [`shapes_of_facts`]. `CppParam::get_type_text` is the same reader the return-type deduction uses, so a
+/// parameter's `const Widget&` is one spelling rather than a base specifier plus a promise about the declarator.
+fn shapes_of_list(list: &CppSyntaxNode) -> Vec<ParameterShape> {
+    parameters_of(list)
+        .into_iter()
+        .map(|(parameter, declared)| {
+            let (name, _) = declared?;
+            let type_of = CppParam::cast(parameter).map(|parameter| parameter.get_type_text());
+            Some((
+                name.text(),
+                type_of.filter(|written| !written.trim().is_empty()),
+            ))
+        })
+        .collect()
+}
+
 /// **The parameter names for the calls in `range`** — what an editor draws as inlay hints.
 ///
 /// `range` is the visible range a client asked about, in the file's own coordinates. Hints are placed at the
@@ -475,10 +545,15 @@ where
         // declares `operator()`, and a closure — which has no name for its type and is in no index, so its own
         // parameter list beside the declaration is the only evidence.
         let a_variables_call = || {
-            callable_object_parameter_names(index, view, &call, arguments.len())
-                .or_else(|| a_lambdas_parameter_names(view, &call, arguments.len()))
+            callable_object_parameter_shapes(index, view, &call, arguments.len())
+                .or_else(|| a_lambdas_parameter_shapes(view, &call, arguments.len()))
         };
-        let constructed = constructor_parameter_names(index, view, &call, arguments.len());
+        let written = call
+            .children()
+            .next()
+            .map(|callee| callee.text().to_string())
+            .unwrap_or_default();
+        let constructed = constructor_parameter_shapes(index, view, &written, arguments.len());
         let names = constructed.or_else(|| {
             // **A member of a standard-library class is not resolved for a parameter hint.** `std::vector<int>::
             // insert` made one inlay request on `test_cpp`'s `containers.cpp` sit for tens of seconds: the member
@@ -503,7 +578,7 @@ where
                 return a_variables_call();
             };
 
-            let names = parameter_names_for(view, &callee, &mut declaring, &mut view_of);
+            let names = parameter_shapes_for(view, &callee, &mut declaring, &mut view_of);
 
             let variables = a_variables_call();
             names.or(variables)
@@ -512,10 +587,10 @@ where
             continue;
         };
         // The arguments were read before the callee: they are what decides whether this call is worth resolving.
-        for (argument, name) in arguments.iter().zip(names.iter()) {
+        for (argument, shape) in arguments.iter().zip(names.iter()) {
             // A parameter with no name breaks the alignment for every parameter *after* it rather than shifting
             // them up: see `parameters_of`. Nothing is hinted for a position nothing declares.
-            let Some(name) = name else {
+            let Some((name, type_of)) = shape else {
                 continue;
             };
 
@@ -531,6 +606,7 @@ where
             hints.push(ParameterHint {
                 offset: argument.text_range().start().into(),
                 name: name.clone(),
+                type_of: type_of.clone(),
             });
         }
     }
@@ -550,12 +626,12 @@ where
 /// accepted: `_Filter` declares `operator()(_Range&&, _Pred&&)` and nothing else, so the one-argument closure form
 /// `views::filter(pred)` — which really goes through the adaptor-closure base's pack — must keep its silence rather
 /// than label the predicate `__r`.
-fn callable_object_parameter_names(
+fn callable_object_parameter_shapes(
     index: &ProjectIndex,
     view: &FileView,
     call: &CppSyntaxNode,
     passed: usize,
-) -> Option<Vec<Option<String>>> {
+) -> Option<Vec<ParameterShape>> {
     let callee = call.children().next()?;
     let Known::Yes((type_of, _)) = index::project::type_of_expression(
         index,
@@ -576,7 +652,7 @@ fn callable_object_parameter_names(
     else {
         return None;
     };
-    let mut best: Option<Vec<Option<String>>> = None;
+    let mut best: Option<Vec<ParameterShape>> = None;
     for member in &list.members {
         let Some(fact) = index.member_fact(member) else {
             continue;
@@ -584,11 +660,13 @@ fn callable_object_parameter_names(
         if fact.name != "operator()" {
             continue;
         }
-        let Some(names) =
-            parameter_names_of_fact(index.parameter_facts_of(index.member_path(member)?, fact))
-        else {
+        let names = shapes_of_facts(
+            index,
+            index.parameter_facts_of(index.member_path(member)?, fact),
+        );
+        if names.is_empty() {
             continue;
-        };
+        }
         if names.len() != passed {
             continue;
         }
@@ -615,11 +693,11 @@ fn callable_object_parameter_names(
 ///
 /// The arity has to match, and a **pack** takes any count from its position on: `[](auto... args)` is one parameter and
 /// any number of arguments, which is what `capture_pack(1, 2, 3)` passes.
-fn a_lambdas_parameter_names(
+fn a_lambdas_parameter_shapes(
     view: &FileView,
     call: &CppSyntaxNode,
     passed: usize,
-) -> Option<Vec<Option<String>>> {
+) -> Option<Vec<ParameterShape>> {
     let callee = call.children().next()?;
     // A member call is its receiver's question (`w.f(…)`), and a qualified name is not a variable of this file.
     if sema::check::member_access_above(&callee).is_some() {
@@ -638,7 +716,7 @@ fn a_lambdas_parameter_names(
     let holder = declarator.parent()?;
     let lambda = typed_descendants::<CppLambdaExpr>(&holder).next()?;
     let list = lambda.get_params()?;
-    let names = parameter_names_of_list(&list);
+    let names = shapes_of_list(list.syntax());
     let a_pack = parameter_list_has_a_pack(&list);
     if names.len() != passed && !(a_pack && names.len() < passed) {
         return None;
@@ -662,16 +740,16 @@ fn a_lambdas_parameter_names(
 ///
 /// `None` for a class that writes no constructor at all — aggregate initialization names no parameters, and a field's
 /// name is not one.
-fn constructor_parameter_names(
+fn constructor_parameter_shapes(
     index: &ProjectIndex,
     view: &FileView,
-    call: &CppSyntaxNode,
+    written: &str,
     passed: usize,
-) -> Option<Vec<Option<String>>> {
-    let callee = call.children().next()?;
-    let written = callee.text().to_string();
+) -> Option<Vec<ParameterShape>> {
+    // A qualified spelling names the class by its last segment: `ns::Widget(1, 2)`, and a `const Widget` declarator
+    // names it by its last word.
     let written = written.trim();
-    // A qualified spelling names the class by its last segment: `ns::Widget(1, 2)`.
+    let written = written.split_whitespace().last().unwrap_or(written);
     let name = written.rsplit("::").next().unwrap_or(written).trim();
     if name.is_empty()
         || !name
@@ -683,7 +761,7 @@ fn constructor_parameter_names(
     let Known::Yes(found) = index.definitions(name, &view.path) else {
         return None;
     };
-    let mut best: Option<Vec<Option<String>>> = None;
+    let mut best: Option<Vec<ParameterShape>> = None;
     for declaration in &found.found {
         let Some(fact) = index.definition_fact(declaration) else {
             continue;
@@ -701,9 +779,10 @@ fn constructor_parameter_names(
         let Some(file) = index.definition_path(declaration) else {
             continue;
         };
-        let Some(names) = parameter_names_of_fact(index.parameter_facts_of(file, fact)) else {
+        let names = shapes_of_facts(index, index.parameter_facts_of(file, fact));
+        if names.is_empty() {
             continue;
-        };
+        }
         if names.len() < passed {
             continue;
         }
@@ -714,12 +793,12 @@ fn constructor_parameter_names(
     best
 }
 
-fn parameter_names_for<F>(
+fn parameter_shapes_for<F>(
     view: &FileView,
     callee: &Callee,
     declaring: &mut HashMap<PathBuf, FileView>,
     view_of: &mut F,
-) -> Option<Vec<Option<String>>>
+) -> Option<Vec<ParameterShape>>
 where
     F: FnMut(&Path) -> Option<FileView>,
 {
@@ -735,10 +814,7 @@ where
     };
 
     let list = parameter_list_of(declared_in, callee.name_offset)?;
-    let names: Vec<Option<String>> = parameters_of(&list)
-        .into_iter()
-        .map(|(_, declared)| declared.map(|(name, _)| name.text()))
-        .collect();
+    let names = shapes_of_list(&list);
 
     (!names.is_empty()).then_some(names)
 }
@@ -944,6 +1020,278 @@ where
                     kind: TypeHintKind::LambdaParameter,
                 });
             }
+        }
+    }
+    hints
+}
+
+/// **The parameters a brace-initialised class hands its elements** — `Widget{3, 4}` is a constructor call too.
+///
+/// `W w{3, 4}` and `auto w = W{3, 4}` write no parenthesis, so [`parameter_hints`]' walk over `CallExpr` never sees
+/// them: the initializer is an `InitListExpr`, and the class is either the node's head (`W{…}`) or the declaration's
+/// specifier (`W w{…}`). The constructor is chosen by the element count — the same rule a parenthesised construction
+/// uses — and a class that declares none (an aggregate) gets no hint: a field's name is not a parameter.
+pub fn braced_parameter_hints(
+    index: &ProjectIndex,
+    view: &FileView,
+    range: SourceRange,
+) -> Vec<ParameterHint> {
+    let mut hints = Vec::new();
+    for node in view.root.descendants() {
+        if CppSyntaxKind::from(node.kind()) != CppSyntaxKind::InitListExpr {
+            continue;
+        }
+        let Some(list) = CppInitListExpr::cast(node.clone()) else {
+            continue;
+        };
+        // `{.x = 1}` writes its field names already.
+        if list.get_designators().next().is_some() {
+            continue;
+        }
+        let (class, elements) = if node.text().to_string().trim_start().starts_with('{') {
+            // `W w{…}` / `W w = {…}`: the type is the declaration's, and only a declaration's initializer counts — a
+            // bare `{…}` passed to a call names no class.
+            let Some(declaration) = node
+                .parent()
+                .filter(|parent| CppSyntaxKind::from(parent.kind()) == CppSyntaxKind::Initializer)
+                .and_then(|initializer| initializer.parent())
+                .filter(|parent| {
+                    CppSyntaxKind::from(parent.kind()) == CppSyntaxKind::InitDeclarator
+                })
+                .and_then(|declarator| declarator.parent())
+            else {
+                continue;
+            };
+            let Some(specifiers) = declaration
+                .children()
+                .find(|child| CppSyntaxKind::from(child.kind()) == CppSyntaxKind::DeclSpecifierSeq)
+            else {
+                continue;
+            };
+            (specifiers.text().to_string(), element_starts(&node))
+        } else {
+            // `W{…}`: the head is the class, and the elements are the braced list beside it.
+            let Some(inner) = node
+                .children()
+                .find(|child| CppSyntaxKind::from(child.kind()) == CppSyntaxKind::InitListExpr)
+            else {
+                continue;
+            };
+            let written = node.text().to_string();
+            let head = written.split('{').next().unwrap_or_default().to_string();
+            (head, element_starts(&inner))
+        };
+        let Some(shapes) = constructor_parameter_shapes(index, view, &class, elements.len()) else {
+            continue;
+        };
+        for (at, shape) in elements.iter().zip(shapes.iter()) {
+            let Some((name, type_of)) = shape else {
+                continue;
+            };
+            if !contains(range, *at) {
+                continue;
+            }
+            hints.push(ParameterHint {
+                offset: *at,
+                name: name.clone(),
+                type_of: type_of.clone(),
+            });
+        }
+    }
+    hints
+}
+
+/// **One start offset per braced element** — the place a name hint is drawn in front of.
+///
+/// The elements are not all nodes: `{1, 2.0}` parses `1` as a bare token and `2.0` as a `LiteralExpr`, so
+/// `InitListExpr::get_elements` would miss the first. The braces and the separators are tokens too, and they are not
+/// elements.
+fn element_starts(list: &CppSyntaxNode) -> Vec<usize> {
+    let mut starts = Vec::new();
+    for element in list.children_with_tokens() {
+        let at = match element {
+            CppSyntaxElement::Node(node) => Some(usize::from(node.text_range().start())),
+            CppSyntaxElement::Token(token) => {
+                let kind = CppTokenKind::from(token.kind());
+                (!is_trivia(kind)
+                    && !matches!(
+                        kind,
+                        CppTokenKind::LeftBrace | CppTokenKind::RightBrace | CppTokenKind::Comma
+                    ))
+                .then(|| usize::from(token.text_range().start()))
+            }
+        };
+        if let Some(at) = at {
+            starts.push(at);
+        }
+    }
+    starts
+}
+
+/// **What each closing brace of an item closes** — `} // namespace ns` for the items at least `min_lines` long.
+///
+/// rust-analyzer's `closingBraceHints`, and the reason it is a budget rather than a preference is the same here: the
+/// label earns its place only when the eye has lost the opening line. Functions, namespaces, classes, structs, unions
+/// and enums are labelled; a plain block (`if`, a loop, a lambda's body) has no name to give and is skipped.
+pub fn closing_brace_hints(
+    view: &FileView,
+    range: SourceRange,
+    min_lines: usize,
+) -> Vec<ClosingBraceHint> {
+    let mut hints = Vec::new();
+    for node in view.root.descendants() {
+        let kind = CppSyntaxKind::from(node.kind());
+        let (offset, label) =
+            match kind {
+                CppSyntaxKind::NamespaceDecl => {
+                    let Some(namespace) = CppNamespaceDecl::cast(node.clone()) else {
+                        continue;
+                    };
+                    let Some(body) = namespace.get_body() else {
+                        continue;
+                    };
+                    let Some(name) = namespace.get_name_text() else {
+                        continue;
+                    };
+                    (
+                        usize::from(body.syntax().text_range().end()),
+                        format!("namespace {name}"),
+                    )
+                }
+                CppSyntaxKind::ClassDef | CppSyntaxKind::StructDef | CppSyntaxKind::UnionDef => {
+                    let Some(class) = CppClassDef::cast(node.clone()) else {
+                        continue;
+                    };
+                    let Some(body) = class.get_body() else {
+                        continue;
+                    };
+                    let Some(name) = class.get_name_text() else {
+                        continue;
+                    };
+                    let keyword = if class.is_struct() {
+                        "struct"
+                    } else if class.is_union() {
+                        "union"
+                    } else {
+                        "class"
+                    };
+                    (
+                        usize::from(body.syntax().text_range().end()),
+                        format!("{keyword} {name}"),
+                    )
+                }
+                CppSyntaxKind::EnumDef | CppSyntaxKind::EnumClassDef => {
+                    let Some(enumeration) = CppEnumDef::cast(node.clone()) else {
+                        continue;
+                    };
+                    let Some(body) = enumeration.get_body() else {
+                        continue;
+                    };
+                    let Some(name) = enumeration
+                        .get_name()
+                        .map(|name| name.get_name_text().to_string())
+                    else {
+                        continue;
+                    };
+                    (usize::from(body.text_range().end()), format!("enum {name}"))
+                }
+                CppSyntaxKind::Declaration | CppSyntaxKind::FunctionDef => {
+                    let Some(body) = node.children().find(|child| {
+                        CppSyntaxKind::from(child.kind()) == CppSyntaxKind::CompoundStat
+                    }) else {
+                        continue;
+                    };
+                    if !node.descendants().any(|child| {
+                        CppSyntaxKind::from(child.kind()) == CppSyntaxKind::ParameterList
+                    }) {
+                        continue;
+                    }
+                    let Some(name) = the_name_of_a_declarator(&node) else {
+                        continue;
+                    };
+                    (
+                        usize::from(body.text_range().end()),
+                        format!("{}()", name.text().to_string().trim()),
+                    )
+                }
+                _ => continue,
+            };
+        let start = usize::from(node.text_range().start());
+        // **The range is the reading's; the answer is the file's.** A view of a rendering has two coordinate systems,
+        // and the requested range arrives in the reading's (it is what the tree walk used) while the hint is drawn in
+        // the reader's buffer. The check is therefore made in the reading, and the two offsets are moved afterwards.
+        if !contains(range, offset.saturating_sub(1)) {
+            continue;
+        }
+        // **The item is measured in the text the reader sees**, not in the rendering: a cook removes comments and line
+        // breaks, so a 30-line namespace would read as one line. The identity when the view is the file's own.
+        let (Some(start), Some(offset)) = (
+            view.file_offset_of(file::coordinates::ReadingOffset::new(start)),
+            view.file_offset_of(file::coordinates::ReadingOffset::new(offset)),
+        ) else {
+            continue;
+        };
+        let (start, offset) = (start.get(), offset.get());
+        let written = view.written_text().unwrap_or(&view.source);
+        if offset <= start || offset > written.len() {
+            continue;
+        }
+        if written[start..offset].matches('\n').count() < min_lines {
+            continue;
+        }
+        hints.push(ClosingBraceHint { offset, label });
+    }
+    hints.sort_by_key(|hint| hint.offset);
+    hints
+}
+
+/// **A value used where another type is expected** — an implicit conversion the reader cannot see, drawn after the
+/// expression as `→ T`.
+///
+/// The two sides come from different queries, which is why they are closures: the argument's type is `type_at` on the
+/// expression, and the parameter's is the callee's [`ParameterFact`] — a `ComputedType` on both sides, so nothing
+/// parses a spelling to compare. Only a conversion the relation names as [`Conversion::Implicit`] is hinted: `Same`
+/// is invisible by definition, and `Unknown`/`Refused` are not this layer's to report.
+pub fn conversion_hints<A, P>(
+    view: &FileView,
+    range: SourceRange,
+    mut argument_type: A,
+    mut parameters: P,
+) -> Vec<TypeHint>
+where
+    A: FnMut(&CppSyntaxNode) -> Option<ComputedType>,
+    P: FnMut(&CppSyntaxNode) -> Option<Vec<Option<ComputedType>>>,
+{
+    let mut hints = Vec::new();
+    for call in call_expressions(&view.root, range) {
+        let Some(targets) = parameters(&call) else {
+            continue;
+        };
+        let Some(arguments) = arguments_of(&call) else {
+            continue;
+        };
+        for (argument, target) in arguments.iter().zip(targets.iter()) {
+            let Some(target) = target else {
+                continue;
+            };
+            if !contains(range, usize::from(argument.text_range().start())) {
+                continue;
+            }
+            let Some(source) = argument_type(argument) else {
+                continue;
+            };
+            if &source == target {
+                continue;
+            }
+            if sema::convert::conversion_to(&source, target, None, |_| None) != Conversion::Implicit
+            {
+                continue;
+            }
+            hints.push(TypeHint {
+                offset: usize::from(argument.text_range().end()),
+                label: target.to_string(),
+                kind: TypeHintKind::Conversion,
+            });
         }
     }
     hints

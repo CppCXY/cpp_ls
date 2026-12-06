@@ -25,6 +25,19 @@
 //! call sites) and a **lambda's deduced return** (its type is unnamed and the deduction starts from a binding) — see
 //! `docs/worklog.md`.
 //!
+//! # Three more categories, and the tooltip they cost
+//!
+//! ```text
+//! take_double(2)           take_double(2 → double)      a value used as another type
+//! }                        } // namespace ns            what a long item's closing brace closes
+//! ```
+//!
+//! **Closing braces** and **conversions** join the categories above, and both are off the type walk: the first is a
+//! fact about the file's own lines, the second about a parameter's declared type. A hint carries a `data` payload with
+//! its unclipped text and its category, and **`inlayHint/resolve`** answers the tooltip from it — so a client that
+//! never hovers pays for neither, and the label can stay short (`max_length`, 25 by default). This is rust-analyzer's
+//! split: labels eager, tooltips resolved.
+//!
 //! # Offsets in, positions out
 //!
 //! The analysis answers in **byte offsets**, like every other query, and the protocol asks in lines and columns.
@@ -36,6 +49,7 @@
 //! past the last line), so the ends are clamped rather than refused, and a start past the end simply selects no
 //! calls.
 
+use cpp_code_analysis::ClosingBraceHint;
 use cpp_code_analysis::TypeHint;
 use cpp_code_analysis::TypeHintKind;
 use cpp_code_analysis::file;
@@ -43,8 +57,9 @@ use cpp_code_analysis::{FileView, ParameterHint, VfsFile};
 use cpp_parser::SourceRange;
 use lsp_types::{
     ClientCapabilities, InlayHint, InlayHintKind, InlayHintLabel, InlayHintParams,
-    InlayHintServerCapabilities, OneOf, ServerCapabilities,
+    InlayHintServerCapabilities, InlayHintTooltip, OneOf, ServerCapabilities,
 };
+use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
 use super::RegisterCapabilities;
@@ -107,34 +122,47 @@ pub async fn on_inlay_hint(
 
         // **The two heaviest calls in a request, timed apart.** A report of "inlay hints are slow" cannot say which
         // of them went to the index; this line does, and the view's own parse above is the third number.
-        let mut hints = if inlay.parameter_names() {
+        let hints = if inlay.parameter_names() {
             session.inlay_hints(&view, visible)
         } else {
             Vec::new()
         };
-        let mut types = if inlay.types() || inlay.template_arguments() || inlay.enum_values() {
+        let types = if inlay.types() || inlay.template_arguments() || inlay.enum_values() {
             session.type_hints(&view, visible)
         } else {
             Vec::new()
         };
-        hints.retain_mut(|hint| clip_label(&mut hint.name, max_length));
-        types.retain_mut(|hint| {
-            let wanted = match hint.kind {
-                TypeHintKind::TemplateArgument => inlay.template_arguments(),
-                TypeHintKind::EnumValue => inlay.enum_values(),
-                _ => inlay.types(),
-            };
-            wanted && clip_label(&mut hint.label, max_length)
+        // **The two categories that are not about a type the file failed to write**: a value that changes type on
+        // the way into a parameter (`→ int`), and the label on a long item's closing brace.
+        let conversions = if inlay.conversions() {
+            session.conversion_hints(&view, visible)
+        } else {
+            Vec::new()
+        };
+        let closing = if inlay.closing_braces() {
+            session.closing_brace_hints(&view, visible, inlay.closing_braces_min_lines())
+        } else {
+            Vec::new()
+        };
+        let types = types.into_iter().filter(|hint| match hint.kind {
+            TypeHintKind::TemplateArgument => inlay.template_arguments(),
+            TypeHintKind::EnumValue => inlay.enum_values(),
+            _ => inlay.types(),
         });
 
         Some(
             hints
-                .into_iter()
-                .filter_map(|hint| inlay_hint_of(held, hint))
+                .iter()
+                .filter_map(|hint| inlay_hint_of(held, hint, max_length))
                 .chain(
                     types
-                        .into_iter()
-                        .filter_map(|hint| type_hint_of(held, hint)),
+                        .chain(conversions)
+                        .filter_map(|hint| type_hint_of(held, &hint, max_length)),
+                )
+                .chain(
+                    closing
+                        .iter()
+                        .filter_map(|hint| closing_brace_hint_of(held, hint)),
                 )
                 .collect(),
         )
@@ -142,15 +170,37 @@ pub async fn on_inlay_hint(
     .await
 }
 
+/// **What a hint needs to answer `inlayHint/resolve`**, carried in the `data` field.
+///
+/// The label is what the editor draws and may be shortened to the project's `max_length`; the tooltip is what the
+/// reader gets on hover, and it is the one place the **unclipped** text and the explanation are kept. `kind` names
+/// the category, so a tooltip can say *why* the hint is there rather than only repeating it.
+#[derive(Debug, Serialize, Deserialize)]
+struct HintData {
+    /// `parameter`, `auto`, `structured-binding`, `deduced-return`, `lambda-parameter`, `template-argument`,
+    /// `enum-value`, `conversion`, `closing-brace`.
+    kind: String,
+    /// The full text: the label before clipping, or the parameter's `name: type`, or what a brace closes.
+    detail: String,
+}
+
 /// **Shorten a rendered label without splitting a character.** `max_length` is the project's preference; zero means
-/// no limit. The ellipsis is part of the limit, so a label of `n` bytes becomes at most `n` characters.
-fn clip_label(label: &mut String, max_length: usize) -> bool {
+/// no limit. The ellipsis is part of the limit, so a label of `n` characters becomes at most `n`.
+fn clipped(label: &str, max_length: usize) -> String {
     if max_length == 0 || label.chars().count() <= max_length {
-        return true;
+        return label.to_string();
     }
     let keep = max_length.saturating_sub(1);
-    *label = label.chars().take(keep).collect::<String>() + "…";
-    true
+    label.chars().take(keep).collect::<String>() + "…"
+}
+
+/// The `data` payload a client hands back to `inlayHint/resolve`, or `None` when the client cannot store one.
+fn data_of(kind: &str, detail: String) -> Option<serde_json::Value> {
+    serde_json::to_value(HintData {
+        kind: kind.to_string(),
+        detail,
+    })
+    .ok()
 }
 
 /// The client's visible range, as offsets in this file.
@@ -173,32 +223,37 @@ fn visible_range(view: &FileView, range: lsp_types::Range) -> Option<SourceRange
 ///
 /// A function of its own rather than a closure in the handler, because the two decisions worth testing directly are
 /// here: what the label says, and that a position the file cannot place produces **no** hint rather than one at a
-/// guessed place. No tooltip is set: the analysis answers with a name and a position, and a tooltip saying
-/// "parameter" would be a sentence with nothing in it.
-pub fn inlay_hint_of(file: &VfsFile, hint: ParameterHint) -> Option<InlayHint> {
+/// guessed place. The tooltip is **not** set here: it is what `inlayHint/resolve` answers with, so a client that
+/// never asks pays for neither the full text nor the explanation.
+pub fn inlay_hint_of(file: &VfsFile, hint: &ParameterHint, max_length: usize) -> Option<InlayHint> {
     let position = position_in_file(file, hint.offset)?;
+    let detail = match &hint.type_of {
+        Some(type_of) => format!("{}: {type_of}", hint.name),
+        None => hint.name.clone(),
+    };
 
     Some(InlayHint {
         position,
         // The colon is this layer's punctuation: the analysis says which parameter the argument lands in, and the
         // wire format decides how that is written.
-        label: InlayHintLabel::String(format!("{}:", hint.name)),
+        label: InlayHintLabel::String(clipped(&format!("{}:", hint.name), max_length)),
         kind: Some(InlayHintKind::PARAMETER),
         text_edits: None,
         tooltip: None,
         padding_left: None,
         // The hint is drawn *in front of* the argument, so the space belongs after it: `count: 3`.
         padding_right: Some(true),
-        data: None,
+        data: data_of("parameter", detail),
     })
 }
 
 /// **One type hint**, as the protocol's position and label.
 ///
 /// The punctuation differs by shape and that is deliberate: a variable's type goes where a type would be written
-/// (`auto n: int`), while a deduced return goes where a trailing return type would (`auto f() -> int`). Both are drawn
-/// with no padding on the left — the label carries its own space — and the editor's font makes them look like the code.
-pub fn type_hint_of(file: &VfsFile, hint: TypeHint) -> Option<InlayHint> {
+/// (`auto n: int`), a deduced return goes where a trailing return type would (`auto f() -> int`), and a conversion
+/// goes after the value it changes (`f(1.5 → int)`). All are drawn with no padding on the left — the label carries
+/// its own space — and the editor's font makes them look like the code.
+pub fn type_hint_of(file: &VfsFile, hint: &TypeHint, max_length: usize) -> Option<InlayHint> {
     let position = position_in_file(file, hint.offset)?;
     let label = match hint.kind {
         TypeHintKind::Auto | TypeHintKind::StructuredBinding | TypeHintKind::LambdaParameter => {
@@ -208,28 +263,103 @@ pub fn type_hint_of(file: &VfsFile, hint: TypeHint) -> Option<InlayHint> {
         TypeHintKind::TemplateArgument => format!("<{}>", hint.label),
         // The label already carries `= 0`; one space is what separates it from the enumerator's name.
         TypeHintKind::EnumValue => format!(" {}", hint.label),
+        TypeHintKind::Conversion => format!(" → {}", hint.label),
+    };
+    let kind = match hint.kind {
+        TypeHintKind::Auto => "auto",
+        TypeHintKind::StructuredBinding => "structured-binding",
+        TypeHintKind::DeducedReturn => "deduced-return",
+        TypeHintKind::LambdaParameter => "lambda-parameter",
+        TypeHintKind::TemplateArgument => "template-argument",
+        TypeHintKind::EnumValue => "enum-value",
+        TypeHintKind::Conversion => "conversion",
     };
     Some(InlayHint {
         position,
-        label: InlayHintLabel::String(label),
+        label: InlayHintLabel::String(clipped(&label, max_length)),
         kind: Some(InlayHintKind::TYPE),
         text_edits: None,
         tooltip: None,
         padding_left: None,
         padding_right: Some(true),
-        data: None,
+        data: data_of(kind, label),
     })
 }
 
-/// Nothing is resolved lazily: every hint this server sends is complete, so the client is told there is no
-/// `inlayHint/resolve` to call.
+/// **What a closing brace closes**, drawn after it: `} // namespace ns`.
+///
+/// The label is the hint's whole content, so the tooltip is the same sentence in full: `closes namespace ns`.
+pub fn closing_brace_hint_of(file: &VfsFile, hint: &ClosingBraceHint) -> Option<InlayHint> {
+    let position = position_in_file(file, hint.offset)?;
+    Some(InlayHint {
+        position,
+        label: InlayHintLabel::String(format!("// {}", hint.label)),
+        kind: Some(InlayHintKind::TYPE),
+        text_edits: None,
+        tooltip: None,
+        // The hint is drawn *after* the `}`, so the space belongs before it.
+        padding_left: Some(true),
+        padding_right: None,
+        data: data_of("closing-brace", hint.label.clone()),
+    })
+}
+
+/// **The markdown a hint's tooltip shows**, from the payload the hint carried.
+///
+/// This is the only work `inlayHint/resolve` does, which is the point: every fact in it was read when the hint was
+/// made, and the resolve round trip exists to keep the hover/popup payload out of a list a client asks for on every
+/// keystroke.
+fn tooltip_of(data: &HintData) -> String {
+    let detail = data.detail.trim();
+    match data.kind.as_str() {
+        "parameter" => format!("`{detail}` — a parameter's name and type"),
+        "auto" => format!("`{detail}`\n\ninferred from the initializer"),
+        "structured-binding" => format!("`{detail}`\n\nan element of the structured binding"),
+        "deduced-return" => format!("`{detail}`\n\ndeduced from the function's body"),
+        "lambda-parameter" => {
+            format!("`{detail}`\n\nthe type this parameter is given at the call site")
+        }
+        "template-argument" => format!("`{detail}`\n\ndeduced template arguments"),
+        "enum-value" => format!("`{detail}`\n\nthe enumerator's value"),
+        "conversion" => {
+            format!("`{detail}`\n\nan implicit conversion: the value is used as this type")
+        }
+        "closing-brace" => format!("closes `{detail}`"),
+        _ => format!("`{detail}`"),
+    }
+}
+
+/// **The hint's tooltip, on demand** — `inlayHint/resolve`.
+///
+/// Nothing is recomputed: the payload carries the unclipped text and the category, and a hint the client never
+/// resolves costs neither. A hint without a payload is answered as it stands.
+pub async fn on_inlay_hint_resolve(
+    _context: ServerContextSnapshot,
+    mut hint: InlayHint,
+    _cancel_token: CancellationToken,
+) -> RequestOutcome<InlayHint> {
+    if let Some(data) = hint
+        .data
+        .as_ref()
+        .and_then(|value| serde_json::from_value::<HintData>(value.clone()).ok())
+    {
+        hint.tooltip = Some(InlayHintTooltip::MarkupContent(lsp_types::MarkupContent {
+            kind: lsp_types::MarkupKind::Markdown,
+            value: tooltip_of(&data),
+        }));
+    }
+    RequestOutcome::Ready(hint)
+}
+
+/// `inlayHint/resolve` is advertised: the label is eager and the tooltip is not, which is the same split the protocol
+/// asks for and rust-analyzer's own.
 pub struct InlayHintCapabilities;
 
 impl RegisterCapabilities for InlayHintCapabilities {
     fn register_capabilities(server_capabilities: &mut ServerCapabilities, _: &ClientCapabilities) {
         server_capabilities.inlay_hint_provider = Some(OneOf::Right(
             InlayHintServerCapabilities::Options(lsp_types::InlayHintOptions {
-                resolve_provider: Some(false),
+                resolve_provider: Some(true),
                 ..Default::default()
             }),
         ));
@@ -238,10 +368,12 @@ impl RegisterCapabilities for InlayHintCapabilities {
 
 #[cfg(test)]
 mod tests {
-    use super::inlay_hint_of;
+    use super::{
+        ClosingBraceHint, HintData, ParameterHint, TypeHint, TypeHintKind, closing_brace_hint_of,
+        inlay_hint_of, tooltip_of, type_hint_of,
+    };
     use cpp_code_analysis::{
-        CompilerConfig, MemoryFiles, OpenDocuments, ParameterHint, Session, SessionFiles,
-        WatchFilter,
+        CompilerConfig, MemoryFiles, OpenDocuments, Session, SessionFiles, WatchFilter,
     };
 
     /// A file held by a session, so that its line index is the one the VFS built — the same one every position in
@@ -259,24 +391,27 @@ mod tests {
         (session, std::path::PathBuf::from("/p/a.cpp"))
     }
 
+    fn data_of(hint: &lsp_types::InlayHint) -> HintData {
+        serde_json::from_value(hint.data.clone().expect("every hint carries its payload"))
+            .expect("the payload is a HintData")
+    }
+
     /// **A type hint is drawn where a type would be written** — `: int` after a name, ` -> int` after a parameter
     /// list — and a position the file cannot place produces nothing at all.
     #[test]
     fn a_type_hint_becomes_a_labelled_hint_where_a_type_would_be_written() {
-        use super::type_hint_of;
-        use cpp_code_analysis::{TypeHint, TypeHintKind};
-
         let text = "auto n = 1;\nauto f() { return 1; }\n";
         let (session, path) = a_held_file(text);
         let file = session.files().held(&path).expect("the file is held");
 
         let variable = type_hint_of(
             file,
-            TypeHint {
+            &TypeHint {
                 offset: text.find('n').expect("the fixture") + 1,
                 label: "int".to_string(),
                 kind: TypeHintKind::Auto,
             },
+            0,
         )
         .expect("the offset is in the file");
         match &variable.label {
@@ -284,14 +419,17 @@ mod tests {
             other => panic!("a plain label was expected, not label parts: {other:?}"),
         }
         assert_eq!(variable.kind, Some(lsp_types::InlayHintKind::TYPE));
+        assert_eq!(data_of(&variable).kind, "auto");
+        assert_eq!(data_of(&variable).detail, ": int");
 
         let returned = type_hint_of(
             file,
-            TypeHint {
+            &TypeHint {
                 offset: text.find("()").expect("the fixture") + 2,
                 label: "int".to_string(),
                 kind: TypeHintKind::DeducedReturn,
             },
+            0,
         )
         .expect("the offset is in the file");
         match &returned.label {
@@ -302,36 +440,35 @@ mod tests {
         assert!(
             type_hint_of(
                 file,
-                TypeHint {
+                &TypeHint {
                     offset: text.len() + 5,
                     label: "int".to_string(),
                     kind: TypeHintKind::Auto,
                 },
+                0,
             )
             .is_none(),
             "a position past the end of the file produces no hint"
         );
     }
 
-    /// **The new categories are drawn as code, not as sentences.** A template-argument hint is written inside the
-    /// call's `<…>`; an enumerator's value is written where an initializer would be.
+    /// **The categories are drawn as code, not as sentences.** A template-argument hint is written inside the
+    /// call's `<…>`; an enumerator's value is written where an initializer would be; a conversion follows the value
+    /// it changes.
     #[test]
-    fn template_and_enum_hints_are_written_where_the_code_would_write_them() {
-        use super::type_hint_of;
-        use cpp_code_analysis::{TypeHint, TypeHintKind};
-
-        let text = "make_pair(1, 2.0); enum E { A };
-";
+    fn template_enum_and_conversion_hints_are_written_where_the_code_would_write_them() {
+        let text = "make_pair(1, 2.0); enum E { A }; f(1.5);\n";
         let (session, path) = a_held_file(text);
         let file = session.files().held(&path).expect("the file is held");
 
         let template = type_hint_of(
             file,
-            TypeHint {
+            &TypeHint {
                 offset: text.find('(').expect("the fixture"),
                 label: "T = int, U = double".to_string(),
                 kind: TypeHintKind::TemplateArgument,
             },
+            0,
         )
         .expect("the offset is in the file");
         match &template.label {
@@ -343,35 +480,83 @@ mod tests {
 
         let value = type_hint_of(
             file,
-            TypeHint {
+            &TypeHint {
                 offset: text.find(';').expect("the fixture"),
                 label: "= 0".to_string(),
                 kind: TypeHintKind::EnumValue,
             },
+            0,
         )
         .expect("the offset is in the file");
         match &value.label {
             lsp_types::InlayHintLabel::String(label) => assert_eq!(label, " = 0"),
             other => panic!("a plain label was expected, not label parts: {other:?}"),
         }
+
+        let conversion = type_hint_of(
+            file,
+            &TypeHint {
+                offset: text.rfind(')').expect("the fixture") + 1,
+                label: "int".to_string(),
+                kind: TypeHintKind::Conversion,
+            },
+            0,
+        )
+        .expect("the offset is in the file");
+        match &conversion.label {
+            lsp_types::InlayHintLabel::String(label) => assert_eq!(label, " → int"),
+            other => panic!("a plain label was expected, not label parts: {other:?}"),
+        }
+        assert_eq!(data_of(&conversion).kind, "conversion");
     }
 
-    /// A label longer than the project's limit is shortened at a character boundary; zero means no limit.
+    /// **A label longer than the project's limit is shortened at a character boundary, and the payload keeps the
+    /// full text** — which is what the tooltip is for.
     #[test]
     fn a_long_label_is_shortened_without_splitting_a_character() {
-        use super::clip_label;
+        let text = "auto n = 1;\n";
+        let (session, path) = a_held_file(text);
+        let file = session.files().held(&path).expect("the file is held");
 
-        let mut label = "const std::vector<std::string>&".to_string();
-        assert!(clip_label(&mut label, 0));
-        assert_eq!(label, "const std::vector<std::string>&");
+        let hint = type_hint_of(
+            file,
+            &TypeHint {
+                offset: text.find('n').expect("the fixture") + 1,
+                label: "const std::vector<std::string>&".to_string(),
+                kind: TypeHintKind::Auto,
+            },
+            12,
+        )
+        .expect("the offset is in the file");
+        match &hint.label {
+            lsp_types::InlayHintLabel::String(label) => {
+                assert_eq!(label, ": const std…");
+                assert_eq!(label.chars().count(), 12);
+            }
+            other => panic!("a plain label was expected, not label parts: {other:?}"),
+        }
+        assert_eq!(
+            data_of(&hint).detail,
+            ": const std::vector<std::string>&",
+            "the tooltip keeps what the label had to drop"
+        );
 
-        assert!(clip_label(&mut label, 12));
-        assert_eq!(label, "const std::…");
-        assert_eq!(label.chars().count(), 12);
-
-        let mut short = "int".to_string();
-        assert!(clip_label(&mut short, 8));
-        assert_eq!(short, "int");
+        let unlimited = type_hint_of(
+            file,
+            &TypeHint {
+                offset: text.find('n').expect("the fixture") + 1,
+                label: "const std::vector<std::string>&".to_string(),
+                kind: TypeHintKind::Auto,
+            },
+            0,
+        )
+        .expect("the offset is in the file");
+        match &unlimited.label {
+            lsp_types::InlayHintLabel::String(label) => {
+                assert_eq!(label, ": const std::vector<std::string>&")
+            }
+            other => panic!("a plain label was expected, not label parts: {other:?}"),
+        }
     }
 
     /// The label is the name and a colon, the kind is `Parameter`, and the padding is on the side the argument is
@@ -384,10 +569,12 @@ mod tests {
 
         let hint = inlay_hint_of(
             file,
-            ParameterHint {
+            &ParameterHint {
                 offset: text.find('3').expect("the fixture"),
                 name: "count".to_string(),
+                type_of: Some("int".to_string()),
             },
+            0,
         )
         .expect("the offset is in the file");
 
@@ -403,18 +590,71 @@ mod tests {
             Some(true),
             "the space goes after the colon"
         );
+        assert_eq!(data_of(&hint).detail, "count: int");
 
         // A hint past the end of the file is dropped rather than placed at the end: a name drawn in the wrong
         // place is worse than no name.
         assert!(
             inlay_hint_of(
                 file,
-                ParameterHint {
+                &ParameterHint {
                     offset: text.len() + 10,
                     name: "count".to_string(),
-                }
+                    type_of: None,
+                },
+                0,
             )
             .is_none()
         );
+    }
+
+    /// **A closing brace is labelled after the brace, with the space before it** — and the payload names what it
+    /// closes.
+    #[test]
+    fn a_closing_brace_is_labelled_after_the_brace() {
+        let text = "namespace ns {\n}\n";
+        let (session, path) = a_held_file(text);
+        let file = session.files().held(&path).expect("the file is held");
+
+        let hint = closing_brace_hint_of(
+            file,
+            &ClosingBraceHint {
+                offset: text.find("}\n").expect("the brace") + 1,
+                label: "namespace ns".to_string(),
+            },
+        )
+        .expect("the offset is in the file");
+        match &hint.label {
+            lsp_types::InlayHintLabel::String(label) => assert_eq!(label, "// namespace ns"),
+            other => panic!("a plain label was expected, not label parts: {other:?}"),
+        }
+        assert_eq!(hint.padding_left, Some(true));
+        assert_eq!(data_of(&hint).kind, "closing-brace");
+    }
+
+    /// **The tooltip says what the hint is**: the category explains why it is there, and the full text is what the
+    /// label may have shortened.
+    #[test]
+    fn a_tooltip_explains_the_category_and_keeps_the_full_text() {
+        let parameter = HintData {
+            kind: "parameter".to_string(),
+            detail: "count: int".to_string(),
+        };
+        assert_eq!(
+            tooltip_of(&parameter),
+            "`count: int` — a parameter's name and type"
+        );
+
+        let conversion = HintData {
+            kind: "conversion".to_string(),
+            detail: " → int".to_string(),
+        };
+        assert!(tooltip_of(&conversion).contains("implicit conversion"));
+
+        let brace = HintData {
+            kind: "closing-brace".to_string(),
+            detail: "namespace ns".to_string(),
+        };
+        assert_eq!(tooltip_of(&brace), "closes `namespace ns`");
     }
 }

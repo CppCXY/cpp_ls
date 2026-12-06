@@ -41,10 +41,10 @@ use lsp_types::request::{
     CodeActionRequest, CodeLensRequest, CodeLensResolve, Completion, DocumentDiagnosticRequest,
     DocumentHighlightRequest, DocumentLinkRequest, DocumentSymbolRequest, FoldingRangeRequest,
     Formatting, GotoDefinition, GotoImplementation, GotoTypeDefinition, HoverRequest,
-    InlayHintRequest, PrepareRenameRequest, RangeFormatting, References, Rename,
-    Request as LspRequest, ResolveCompletionItem, SelectionRangeRequest, SemanticTokensFullRequest,
-    SignatureHelpRequest, TypeHierarchyPrepare, TypeHierarchySubtypes, TypeHierarchySupertypes,
-    WillSaveWaitUntil, WorkspaceSymbolRequest,
+    InlayHintRequest, InlayHintResolveRequest, PrepareRenameRequest, RangeFormatting, References,
+    Rename, Request as LspRequest, ResolveCompletionItem, SelectionRangeRequest,
+    SemanticTokensFullRequest, SignatureHelpRequest, TypeHierarchyPrepare, TypeHierarchySubtypes,
+    TypeHierarchySupertypes, WillSaveWaitUntil, WorkspaceSymbolRequest,
 };
 
 use crate::context::ServerContext;
@@ -63,7 +63,7 @@ use super::{
     formatting::{on_formatting, on_range_formatting, on_will_save_wait_until},
     hover::on_hover,
     implementation::on_goto_implementation,
-    inlay_hint::on_inlay_hint,
+    inlay_hint::{on_inlay_hint, on_inlay_hint_resolve},
     memory_report::{MemoryReportRequest, on_memory_report},
     references::on_references,
     rename::{on_prepare_rename, on_rename},
@@ -230,6 +230,7 @@ pub async fn on_request_handler(
     WillSaveWaitUntil => on_will_save_wait_until,
     FoldingRangeRequest => on_folding_range,
     InlayHintRequest => on_inlay_hint,
+    InlayHintResolveRequest => on_inlay_hint_resolve,
     References => on_references,
     SelectionRangeRequest => on_selection_range,
     SemanticTokensFullRequest => on_semantic_tokens,

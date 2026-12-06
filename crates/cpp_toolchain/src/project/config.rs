@@ -733,6 +733,14 @@ pub struct HoverSection {
     pub enable: Option<bool>,
 }
 
+/// The label limit `[inlay]` defaults to — rust-analyzer's number, and a measurement rather than a preference: a
+/// type fit for an editor's gutter is short, and a hint that pushes a line's code off the screen is not read at all.
+pub const MAX_LABEL_LENGTH: usize = 25;
+
+/// How many lines an item must span before `[inlay]` labels its closing brace — rust-analyzer's `minLines` default,
+/// for the same reason: a three-line function's `}` needs no label, and a namespace's does.
+pub const CLOSING_BRACES_MIN_LINES: usize = 25;
+
 /// `[inlay]` — which inlay hints the editor draws, read by the language server.
 ///
 /// ```toml
@@ -742,13 +750,19 @@ pub struct HoverSection {
 /// types = true                  # `auto n: int`, structured bindings, deduced returns
 /// template_arguments = true     # `make_pair<T = int, U = double>(…)`
 /// enum_values = true            # `Red = 0`
-/// max_length = 48               # truncate a rendered label; 0 means no limit
+/// conversions = true            # `f(1.5)` where `f` takes an `int`: `1.5 → int`
+/// closing_braces = true         # `} // namespace ns`
+/// closing_braces_min_lines = 25 # only for items at least this long
+/// max_length = 25               # truncate a rendered label; 0 means no limit
 /// ```
 ///
-/// **Every switch defaults to on**, which is what the feature answered before the section existed. The three
-/// categories that can be noisy on a real codebase — template arguments, enum values and parameter names — can be
-/// turned off independently; a type hint is what most readers installed the feature for and stays on unless
-/// `types = false`.
+/// **Every switch defaults to on except the two budgets' sizes**, which follow rust-analyzer's: a label longer than
+/// `max_length` is truncated (the tooltip `inlayHint/resolve` answers carries the full text), and a closing-brace hint
+/// waits until the item is `closing_braces_min_lines` long, because a three-line function's `}` needs no label.
+///
+/// The four categories that can be noisy on a real codebase — template arguments, enum values, parameter names and
+/// implicit conversions — can be turned off independently; a type hint is what most readers installed the feature for
+/// and stays on unless `types = false`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InlaySection {
@@ -767,7 +781,18 @@ pub struct InlaySection {
     /// Enumerator values (`Red = 0`).
     #[serde(default)]
     pub enum_values: Option<bool>,
-    /// The longest rendered label; `0` or absent means no limit.
+    /// **Implicit conversions** — a value used where another type is expected, drawn as `→ T` after the expression.
+    /// Passed to a parameter, and assigned to a declared type: the two places a reader cannot see the conversion.
+    #[serde(default)]
+    pub conversions: Option<bool>,
+    /// `} // namespace ns`, `} // class Widget`, `} // draw()` — what a closing brace closes.
+    #[serde(default)]
+    pub closing_braces: Option<bool>,
+    /// How many lines an item must span before its closing brace is labelled. Absent is the crate's default (25).
+    #[serde(default)]
+    pub closing_braces_min_lines: Option<usize>,
+    /// The longest rendered label; `0` or absent means no limit. Absent is the crate's default (25), measured against
+    /// the label as it will be drawn; the full text is the hint's tooltip, so truncation costs no information.
     #[serde(default)]
     pub max_length: Option<usize>,
 }
@@ -798,9 +823,25 @@ impl InlaySection {
         self.enabled() && self.enum_values.unwrap_or(true)
     }
 
-    /// The label limit; `0` means no limit.
+    /// Are implicit-conversion hints on? Absent means yes.
+    pub fn conversions(&self) -> bool {
+        self.enabled() && self.conversions.unwrap_or(true)
+    }
+
+    /// Are closing-brace hints on? Absent means yes.
+    pub fn closing_braces(&self) -> bool {
+        self.enabled() && self.closing_braces.unwrap_or(true)
+    }
+
+    /// How long an item must span before its closing brace is labelled; the crate's default is 25, rust-analyzer's.
+    pub fn closing_braces_min_lines(&self) -> usize {
+        self.closing_braces_min_lines
+            .unwrap_or(CLOSING_BRACES_MIN_LINES)
+    }
+
+    /// The label limit; the crate's default is 25 (rust-analyzer's), and `0` means no limit.
     pub fn max_length(&self) -> usize {
-        self.max_length.unwrap_or(0)
+        self.max_length.unwrap_or(MAX_LABEL_LENGTH)
     }
 }
 
@@ -1839,7 +1880,12 @@ mod tests {
         assert!(defaults.config.inlay.types());
         assert!(defaults.config.inlay.template_arguments());
         assert!(defaults.config.inlay.enum_values());
-        assert_eq!(defaults.config.inlay.max_length(), 0);
+        assert!(defaults.config.inlay.conversions());
+        assert!(defaults.config.inlay.closing_braces());
+        // **The two budgets are rust-analyzer's defaults**: a label of 25 characters, and a closing brace labelled
+        // only when the item spans 25 lines.
+        assert_eq!(defaults.config.inlay.max_length(), 25);
+        assert_eq!(defaults.config.inlay.closing_braces_min_lines(), 25);
 
         let report = parse(
             "[inlay]
@@ -1848,6 +1894,9 @@ mod tests {
              types = false
              template_arguments = false
              enum_values = false
+             conversions = false
+             closing_braces = false
+             closing_braces_min_lines = 10
              max_length = 48
 ",
         );
@@ -1858,7 +1907,19 @@ mod tests {
         assert!(!inlay.types());
         assert!(!inlay.template_arguments());
         assert!(!inlay.enum_values());
+        assert!(!inlay.conversions());
+        assert!(!inlay.closing_braces());
         assert_eq!(inlay.max_length(), 48);
+        assert_eq!(inlay.closing_braces_min_lines(), 10);
+
+        // `max_length = 0` is "no limit", which is why the crate's default is a number rather than zero.
+        let unlimited = parse(
+            "[inlay]
+max_length = 0
+",
+        );
+        assert_eq!(problems(&unlimited), Vec::<String>::new());
+        assert_eq!(unlimited.config.inlay.max_length(), 0);
 
         // The whole feature is a single switch, and a category can never turn it back on.
         let off = parse(

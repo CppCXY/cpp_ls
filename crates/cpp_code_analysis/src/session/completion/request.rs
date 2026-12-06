@@ -4,6 +4,7 @@
 
 use super::super::*;
 use crate::CompletionSet;
+use crate::DeclFact;
 use crate::DeclKind;
 use crate::DeclModifiers;
 use crate::HeaderIndex;
@@ -779,6 +780,10 @@ impl<F: FileProvider + Clone> Session<F> {
         let mut hints = inlay::parameter_hints(self.store.index(), view, range, |path| {
             self.view_of_the_file(path)
         });
+        // **A braced construction is a call the tree does not spell as one** — `Widget{3, 4}`. Its elements are the
+        // same hint as a call's arguments, and they join the same list before the offsets are moved: a separate
+        // category would make the reader ask twice about one line.
+        hints.extend(self.braced_hints(view, range));
 
         // **The range going in is the rendering's; the offsets coming out are the file's.**
         //
@@ -827,25 +832,7 @@ impl<F: FileProvider + Clone> Session<F> {
             return None;
         }
         let end = usize::from(callee.text_range().end());
-        let cursor = end.saturating_sub(1);
-        let (_, range) = sema::resolve::name_at(&view.root, cursor)?;
-        let Known::Yes(found) = self.definition(view, ReadingOffset::new(range.start_offset))
-        else {
-            return None;
-        };
-        // **A definition answer is a reference, not the declaration's facts.** `definition` answers the call's name
-        // from the file's own scope tree; the arena fact is the one that carries the parameter list and template
-        // parameters. The same split the hover's card already makes.
-        let fact_file = self.definition_path(&found)?;
-        let found_fact = self.definition_fact(&found)?;
-        let fact = match self
-            .store
-            .index()
-            .definition(&found_fact.qualified_name(), &view.path)
-        {
-            Known::Yes(indexed) => self.definition_fact(&indexed).unwrap_or(found_fact),
-            _ => found_fact,
-        };
+        let (fact_file, fact) = self.the_callee_fact(view, call)?;
         if fact.kind != DeclKind::Function || fact.parameters().is_empty() {
             return None;
         }
@@ -941,6 +928,87 @@ impl<F: FileProvider + Clone> Session<F> {
         }
         hints
     }
+
+    /// **The parameters a brace-initialised class hands its elements** — `Widget{3, 4}` where `parameter_hints` would
+    /// have seen only a call. Folded into [`Session::inlay_hints`] because it is the same category: a parameter's
+    /// name at the value it takes.
+    fn braced_hints(&self, view: &FileView, range: SourceRange) -> Vec<ParameterHint> {
+        inlay::braced_parameter_hints(self.store.index(), view, range)
+    }
+
+    /// **What each long item's closing brace closes** — `} // namespace ns`. The length budget is the caller's
+    /// (a project preference), and the answer is protocol-less: the LSP layer draws `// <label>` from it.
+    pub fn closing_brace_hints(
+        &self,
+        view: &FileView,
+        range: SourceRange,
+        min_lines: usize,
+    ) -> Vec<inlay::ClosingBraceHint> {
+        inlay::closing_brace_hints(view, range, min_lines)
+    }
+
+    /// **The values a file passes where another type is expected** — `f(1.5)` for `void f(int)`.
+    ///
+    /// Both sides are [`ComputedType`]s: the argument's is `type_at`'s structural answer, and the parameter's is the
+    /// callee fact's ([`ProjectIndex::parameter_type`]) — so no spelling is parsed to compare them. The callee's fact
+    /// is the same query `template_arguments_of_a_call` uses; a call this layer cannot resolve is skipped, because a
+    /// guessed conversion is a wrong hint in the middle of the line.
+    pub fn conversion_hints(&self, view: &FileView, range: SourceRange) -> Vec<inlay::TypeHint> {
+        inlay::conversion_hints(
+            view,
+            range,
+            |argument| match self.type_at(
+                view,
+                ReadingOffset::new(usize::from(argument.text_range().start())),
+            ) {
+                Known::Yes(found) => found.type_value,
+                _ => None,
+            },
+            |call| {
+                let (file, fact) = self.the_callee_fact(view, call)?;
+                let parameters = self.store.index().parameter_facts_of(&file, fact);
+                Some(
+                    parameters
+                        .iter()
+                        .map(|parameter| self.store.index().parameter_type(parameter))
+                        .collect(),
+                )
+            },
+        )
+    }
+
+    /// **The single declaration a call's callee names, and the file it is written in** — what both the
+    /// template-argument and the conversion hints read their parameter types from.
+    ///
+    /// A definition answer is a *reference*, not the declaration's facts: the fact carried by the reference is the
+    /// file's own, and the index's copy is the one with the parameter lists and the deduced return types. The
+    /// re-lookup by qualified name prefers the index's fact and falls back to the reference's.
+    fn the_callee_fact<'a>(
+        &'a self,
+        view: &FileView,
+        call: &CppSyntaxNode,
+    ) -> Option<(PathBuf, &'a DeclFact)> {
+        let callee = call.children().next()?;
+        let end = usize::from(callee.text_range().end());
+        let cursor = end.saturating_sub(1);
+        let (_, range) = sema::resolve::name_at(&view.root, cursor)?;
+        let Known::Yes(found) = self.definition(view, ReadingOffset::new(range.start_offset))
+        else {
+            return None;
+        };
+        let fact_file = self.definition_path(&found)?;
+        let found_fact = self.definition_fact(&found)?;
+        let fact = match self
+            .store
+            .index()
+            .definition(&found_fact.qualified_name(), &view.path)
+        {
+            Known::Yes(indexed) => self.definition_fact(&indexed).unwrap_or(found_fact),
+            _ => found_fact,
+        };
+        Some((fact_file, fact))
+    }
+
     /// **The type a generic lambda's `auto` parameter has at the call site it is passed to.**
     ///
     /// `foo.call([](auto &&x) {})` is the shape: the closure is an **argument**, so until the callee is read there is

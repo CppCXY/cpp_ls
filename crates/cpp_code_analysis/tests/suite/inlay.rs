@@ -647,3 +647,124 @@ auto plain() const noexcept { return 3; }
         "`member` and `plain` after `const noexcept`; no hint for either trailing return, and none for a bodyless `auto`"
     );
 }
+
+/// The hints of one file's whole view, as `(offset, name, type)` — what the tooltip adds to a parameter hint.
+fn typed_hints_of(source: &str) -> Vec<(usize, String, Option<String>)> {
+    let session = session_with(&[("/p/a.cpp", source)]);
+    let view = session.view("/p/a.cpp").expect("the file is held");
+    let whole = SourceRange::new(0, view.source.len());
+    session
+        .inlay_hints(&view, whole)
+        .into_iter()
+        .map(|hint| (hint.offset, hint.name, hint.type_of))
+        .collect()
+}
+
+/// **A parameter hint's tooltip content is the parameter's declared type**, read from the same parameter list the
+/// name came from.
+#[test]
+fn a_parameter_hint_carries_the_declared_type() {
+    let source = "\
+void scale(int count, double factor);
+void f() { scale(3, 0.5); }
+";
+    assert_eq!(
+        typed_hints_of(source),
+        vec![
+            (
+                source.find("scale(3").expect("the fixture") + "scale(".len(),
+                "count".to_string(),
+                Some("int".to_string()),
+            ),
+            (
+                source.find("scale(3").expect("the fixture") + "scale(3, ".len(),
+                "factor".to_string(),
+                Some("double".to_string()),
+            ),
+        ]
+    );
+}
+
+/// **A braced construction hands its elements to the constructor**, so the same names are drawn for `Widget{3, 0.5}`
+/// as for `Widget(3, 0.5)` — the tree spells the two differently and a reader does not.
+#[test]
+fn a_braced_construction_reports_its_constructors_parameters() {
+    let source = "\
+struct Widget { Widget(int count, double scale); };
+void f() { Widget first{3, 0.5}; auto second = Widget{4, 1.5}; }
+";
+    let hints = hints_of(source);
+    let names: Vec<&str> = hints.iter().map(|(_, name)| name.as_str()).collect();
+    assert_eq!(names, vec!["count", "scale", "count", "scale"]);
+    let first = source.find("{3, 0.5}").expect("the fixture") + 1;
+    assert_eq!(hints[0].0, first);
+    let second = source.find("{4, 1.5}").expect("the fixture") + 1;
+    assert_eq!(hints[2].0, second);
+}
+
+/// **A long item's closing brace says what it closes**, and a short one's does not — the budget is `min_lines`.
+#[test]
+fn a_long_items_closing_brace_is_labelled() {
+    let mut source = String::from("namespace ns {\n");
+    for index in 0..30 {
+        source.push_str(&format!("int value_{index};\n"));
+    }
+    source.push_str("}\n");
+    // A class long enough, with a member, and a function too short to be labelled.
+    source.push_str("class Widget {\n");
+    for index in 0..30 {
+        source.push_str(&format!("  int member_{index};\n"));
+    }
+    source.push_str("};\nvoid short_one() {}\n");
+
+    let session = session_with(&[("/p/a.cpp", &source)]);
+    let view = session.view("/p/a.cpp").expect("the file is held");
+    let whole = SourceRange::new(0, view.source.len());
+    let labels: Vec<String> = session
+        .closing_brace_hints(&view, whole, 25)
+        .into_iter()
+        .map(|hint| hint.label)
+        .collect();
+    assert_eq!(
+        labels,
+        vec!["namespace ns".to_string(), "class Widget".to_string()]
+    );
+}
+
+/// **A value that changes type on its way into a parameter is hinted**, and one that does not is not: `f(1.5)` for
+/// `void f(int)` draws `→ int`, `f(2)` draws nothing.
+#[test]
+fn a_converting_argument_is_hinted_and_an_identical_one_is_not() {
+    let source = "\
+void takes_int(int n);
+void f() { takes_int(1.5); takes_int(2); }
+";
+    let session = session_with(&[("/p/a.cpp", source)]);
+    let view = session.view("/p/a.cpp").expect("the file is held");
+    let whole = SourceRange::new(0, view.source.len());
+    let hints: Vec<(usize, String)> = session
+        .conversion_hints(&view, whole)
+        .into_iter()
+        .map(|hint| (hint.offset, hint.label))
+        .collect();
+
+    let at = source.find("1.5").expect("the fixture") + "1.5".len();
+    assert_eq!(hints, vec![(at, "int".to_string())]);
+    assert!(
+        !hints
+            .iter()
+            .any(|(offset, _)| *offset > source.find("takes_int(2)").expect("the fixture")),
+        "the same-type argument gets no hint"
+    );
+}
+
+/// **A conversion whose callee this layer cannot name is not guessed** — a call through a function pointer knows no
+/// parameter type, and a hint in the middle of the line is worse than silence.
+#[test]
+fn an_unresolved_callee_gets_no_conversion_hint() {
+    let source = "void f() { unknown(1.5); }\n";
+    let session = session_with(&[("/p/a.cpp", source)]);
+    let view = session.view("/p/a.cpp").expect("the file is held");
+    let whole = SourceRange::new(0, view.source.len());
+    assert!(session.conversion_hints(&view, whole).is_empty());
+}

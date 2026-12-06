@@ -901,16 +901,10 @@ fn the_hints_survive_the_edit_that_asks_for_them() {
                 "params": { "textDocument": { "uri": main_uri }, "range": whole },
             })
         },
-        |answer| {
-            answer["result"]
-                .as_array()
-                .is_some_and(|hints| !hints.is_empty())
-        },
+        |answer| parameter_hint_count(answer) > 0,
     );
     assert!(
-        settled["result"]
-            .as_array()
-            .is_some_and(|hints| hints.len() == 1),
+        parameter_hint_count(&settled) == 1,
         "one argument that does not spell its parameter: {settled}"
     );
 
@@ -934,11 +928,20 @@ fn the_hints_survive_the_edit_that_asks_for_them() {
     let hints = after["result"]
         .as_array()
         .unwrap_or_else(|| panic!("**the hints were refused outright after an edit**: {after}"));
-    assert_eq!(
-        hints.len(),
-        1,
+    assert!(
+        parameter_hint_count(&after) == 1,
         "an edit that moves no directive changes nothing a hint depends on, and the callee is in a header: {after}"
     );
+    assert!(!hints.is_empty(), "the answer is the hint list: {after}");
+}
+
+/// **How many parameter hints an answer carries** — the conversion category does not count, because this fixture
+/// passes an `int` where a `double` is declared and that is a hint of its own.
+fn parameter_hint_count(answer: &Value) -> usize {
+    answer["result"]
+        .as_array()
+        .map(|hints| hints.iter().filter(|hint| hint["kind"] == json!(2)).count())
+        .unwrap_or(0)
 }
 
 /// Three arguments, two hints: `scale(count, …)` needs no `count:` in front of `count`, `1` is the second
@@ -971,8 +974,8 @@ fn parameter_names_are_drawn_at_the_arguments() {
     );
     assert_eq!(
         capabilities["result"]["capabilities"]["inlayHintProvider"]["resolveProvider"],
-        json!(false),
-        "the client is told the server hints, and that there is nothing to resolve: {capabilities}"
+        json!(true),
+        "the client is told the server hints, and that a tooltip is resolved on demand: {capabilities}"
     );
     server.notify("initialized", json!({}));
     server.notify(
@@ -1000,8 +1003,11 @@ fn parameter_names_are_drawn_at_the_arguments() {
     let hints = answer["result"]
         .as_array()
         .unwrap_or_else(|| panic!("an inlay hint list was expected, got {answer}"));
+    // The parameter category only: a conversion hint (`1 → double`) is a different category and another test's
+    // subject, while the labels below are the parameter names this test is about.
     let seen: Vec<(u64, String)> = hints
         .iter()
+        .filter(|hint| hint["kind"] == json!(2))
         .map(|hint| {
             (
                 hint["position"]["line"].as_u64().expect("a line"),
