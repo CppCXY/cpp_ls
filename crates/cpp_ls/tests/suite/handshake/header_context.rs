@@ -1,34 +1,60 @@
-//! **`textDocument/switchHeaderContext`** — the translation unit a header belongs to, and back.
+//! **`textDocument/switchHeaderContext`** — the environment a header is read in, over the wire.
 //!
-//! The method is an extension method (`cppls`'s own): a header has no compilation, and the analysis resolves which
-//! unit interprets it from `[header_context]`, the source beside it, or the include graph. The command behind it is
-//! what a reader wants from the right-click menu: on `widget.h`, open the unit that reads it — at the `#include` that
-//! reads it — and on `widget.cpp`, open the header it is the context of.
+//! A header has no compilation of its own. The analysis resolves one for it — `[header_context]`, the source beside
+//! it, then the include graph — and this method is how a reader changes that choice: the file's timeline,
+//! configuration, rendering and summary are dropped, it is queued again, and every answer about it afterwards is
+//! computed in the chosen unit's environment.
 //!
-//! What these tests pin is the wire answer, not the resolution (that is `cpp_code_analysis`'s own suite): the target is
-//! the first candidate, a second reader is offered rather than hidden, a hop carries the include line, and a file
-//! outside the pair answers `null` with an empty list.
+//! # What is asserted here, and what is not
+//!
+//! The **effect** on a type is the analysis's own subject (`cpp_code_analysis`'s `header_context` suite reads a header
+//! through the unit that includes it, macros and all). What a client can see through this protocol is the two halves
+//! that no unit test can show: the **list of environments** the file has, and the **refresh** the server sends when
+//! one is chosen — every category computed from the old environment has changed without the document changing, which
+//! is the one case a client cannot notice by itself. Inactive regions are the exception and are a *push*: the server
+//! publishes them again from its pump once the file is re-read, which no assertion here can order.
+//!
+//! ```text
+//! textDocument/headerContext        { chosen, candidates }        the units, the one in force first
+//! textDocument/switchHeaderContext  { chosen, candidates }        …after reading the file in the chosen one
+//!    └─ workspace/inlayHint/refresh, workspace/semanticTokens/refresh, workspace/diagnostic/refresh
+//! ```
 
 use super::support::*;
 
-#[test]
-fn a_header_answers_its_context_and_a_source_answers_its_header() {
-    const HEADER: &str = "int widget_size(void);\n";
-    const SOURCE: &str = "int widget_size(void) { return 0; }\n";
-    // The include is on the **second** line, so the range the answer carries is not line 0 by accident.
-    const OTHER: &str = "// a second reader\n#include \"widget.h\"\nvoid other(void) { }\n";
+const HEADER: &str = "auto value = VALUE;\n";
+const A: &str = "#define VALUE 1\n#include \"items.h\"\n";
+const B: &str = "#define VALUE 2.0\n#include \"items.h\"\n";
 
+fn zero_range() -> Value {
+    json!({ "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 0 } })
+}
+
+/// A client that asked to be able to re-ask for every category a switch invalidates.
+fn client_capabilities() -> Value {
+    json!({
+        "workspace": {
+            "configuration": true,
+            "inlayHint": { "refreshSupport": true },
+            "semanticTokens": { "refreshSupport": true },
+            "diagnostics": { "refreshSupport": true },
+        },
+        // The two containers a client names clangd's extension in — see `wants_inactive_regions`.
+        "experimental": { "inactiveRegions": true },
+    })
+}
+
+#[test]
+fn switching_a_headers_context_answers_the_new_environment_and_asks_for_a_repaint() {
     let project = Project::new("switch-header-context");
-    project.write("widget.h", HEADER);
-    project.write("widget.cpp", SOURCE);
-    project.write("other.cpp", OTHER);
-    project.write("notes.txt", "nothing to compile\n");
+    project.write("items.h", HEADER);
+    project.write("a.c", A);
+    project.write("b.c", B);
 
     let mut server = Server::start(project.root());
-    let header_uri = uri_of(&project.root().join("widget.h"));
-    let source_uri = uri_of(&project.root().join("widget.cpp"));
-    let other_uri = uri_of(&project.root().join("other.cpp"));
-    let notes_uri = uri_of(&project.root().join("notes.txt"));
+    let header_uri = uri_of(&project.root().join("items.h"));
+    let a_uri = uri_of(&project.root().join("a.c"));
+    let b_uri = uri_of(&project.root().join("b.c"));
 
     server.request(
         1,
@@ -36,31 +62,31 @@ fn a_header_answers_its_context_and_a_source_answers_its_header() {
         json!({
             "processId": std::process::id(),
             "rootUri": uri_of(project.root()),
-            "capabilities": { "workspace": { "configuration": true } },
+            "capabilities": client_capabilities(),
         }),
     );
     server.notify("initialized", json!({}));
     for (uri, text) in [
         (header_uri.as_str(), HEADER),
-        (source_uri.as_str(), SOURCE),
-        (other_uri.as_str(), OTHER),
+        (a_uri.as_str(), A),
+        (b_uri.as_str(), B),
     ] {
         server.notify(
             "textDocument/didOpen",
             json!({
-                "textDocument": { "uri": uri, "languageId": "cpp", "version": 1, "text": text }
+                "textDocument": { "uri": uri, "languageId": "c", "version": 1, "text": text }
             }),
         );
     }
 
-    // **The header's own answer**: the sibling source is the context, and a second reader is offered after it. The
-    // second candidate appears only once the include graph has been read, which is what the loop waits for.
+    // **The header's sites**: the two units that include it, the project's resolution first — with the `#include`
+    // line that names it, not the top of the unit.
     let answer = server.ask_until_it(
         100,
         |id| {
             json!({
                 "id": id,
-                "method": "textDocument/switchHeaderContext",
+                "method": "textDocument/headerContext",
                 "params": { "textDocument": { "uri": header_uri } },
             })
         },
@@ -75,82 +101,93 @@ fn a_header_answers_its_context_and_a_source_answers_its_header() {
         .expect("a candidate list");
     assert_eq!(
         candidates[0]["uri"],
-        json!(source_uri),
-        "the source beside the header is the context: {answer}"
+        json!(a_uri),
+        "the shallowest unit is the project's resolution: {answer}"
     );
     assert_eq!(
         candidates[0]["range"]["start"]["line"],
-        json!(0),
-        "`widget.cpp` does not include the header, so there is no line to point at"
+        json!(1),
+        "and its site is the `#include` line, not the top of the unit"
+    );
+    assert_eq!(
+        answer["result"]["chosen"], candidates[0],
+        "the chosen environment is the first candidate"
     );
     assert_eq!(
         candidates[1]["uri"],
-        json!(other_uri),
-        "the second reader is offered: {answer}"
-    );
-    assert_eq!(
-        candidates[1]["range"]["start"]["line"],
-        json!(1),
-        "and its hop points at the `#include` line: {answer}"
-    );
-    assert_eq!(
-        answer["result"]["target"], candidates[0],
-        "the target is the first candidate: {answer}"
+        json!(b_uri),
+        "the other unit is offered: {answer}"
     );
 
-    // **The inverse**: the source answers the header it is the context of.
-    let back = server.ask_until_it(
+    // **Choose `b.c`.** The answer names it, and the client is told to ask again for every category the old reading
+    // answered — the hints are the one this waits on, because the same message covers the semantic tokens and the
+    // pull diagnostics.
+    let switched = server.request(
         200,
-        |id| {
-            json!({
-                "id": id,
-                "method": "textDocument/switchHeaderContext",
-                "params": { "textDocument": { "uri": source_uri } },
-            })
-        },
-        |answer| {
-            !answer["result"]["candidates"]
-                .as_array()
-                .is_none_or(|candidates| candidates.is_empty())
-        },
-    );
-    assert_eq!(
-        back["result"]["target"]["uri"],
-        json!(header_uri),
-        "`widget.cpp` is the context of `widget.h`: {back}"
-    );
-    assert_eq!(
-        back["result"]["candidates"].as_array().map(Vec::len),
-        Some(1),
-        "and it owns no other header: {back}"
-    );
-
-    // **A file outside the pair**: a real answer, not a guessed file.
-    let nothing = server.request(
-        300,
         "textDocument/switchHeaderContext",
-        json!({ "textDocument": { "uri": notes_uri } }),
+        json!({
+            "textDocument": { "uri": header_uri },
+            "context": { "uri": b_uri, "range": zero_range() },
+        }),
+    );
+    assert_eq!(
+        switched["result"]["chosen"]["uri"],
+        json!(b_uri),
+        "the answer says which environment is in force: {switched}"
+    );
+    assert_eq!(
+        switched["result"]["candidates"][0], switched["result"]["chosen"],
+        "the chosen environment leads the list: {switched}"
     );
     assert!(
-        nothing["result"]["target"].is_null() && nothing["result"]["candidates"] == json!([]),
-        "a text file is neither half of the pair: {nothing}"
+        server
+            .server_requests
+            .iter()
+            .any(|request| request["method"] == json!("workspace/inlayHint/refresh")),
+        "the server asked the client to ask again for the hints: {:?}",
+        server.server_requests
+    );
+
+    // **Back to the project's resolution** — `null` is that, not "no context" — and another refresh.
+    let cleared = server.request(
+        400,
+        "textDocument/switchHeaderContext",
+        json!({
+            "textDocument": { "uri": header_uri },
+            "context": null,
+        }),
+    );
+    assert_eq!(
+        cleared["result"]["chosen"]["uri"],
+        json!(a_uri),
+        "the automatic resolution is in force again: {cleared}"
+    );
+    let refreshes = server
+        .server_requests
+        .iter()
+        .filter(|request| request["method"] == json!("workspace/inlayHint/refresh"))
+        .count();
+    assert_eq!(
+        refreshes, 2,
+        "clearing is a change too, and asks for a repaint like the switch did: {:?}",
+        server.server_requests
     );
 
     server.request(999, "shutdown", Value::Null);
     server.notify("exit", Value::Null);
 }
 
-/// **A source that does not include its own header still owns it** — the sibling rule is the relation, and the
-/// `#include` is only where it is usually written. The header's hop points at the source; the source's hop points back.
+/// **A source is its own translation unit**: there is no environment to switch, so the answer has no sites and a
+/// switch changes nothing.
 #[test]
-fn a_sibling_pair_answers_without_an_include() {
-    let project = Project::new("switch-header-context-sibling");
-    project.write("api.h", "int api(void);\n");
-    project.write("api.cpp", "int api(void) { return 1; }\n");
+fn a_source_has_no_context_to_switch() {
+    let project = Project::new("switch-header-context-source");
+    project.write("a.c", "int f(void) { return 0; }\n");
+    project.write("b.c", "int g(void) { return 1; }\n");
 
     let mut server = Server::start(project.root());
-    let header_uri = uri_of(&project.root().join("api.h"));
-    let source_uri = uri_of(&project.root().join("api.cpp"));
+    let a_uri = uri_of(&project.root().join("a.c"));
+    let b_uri = uri_of(&project.root().join("b.c"));
 
     server.request(
         1,
@@ -162,38 +199,34 @@ fn a_sibling_pair_answers_without_an_include() {
         }),
     );
     server.notify("initialized", json!({}));
-    for (uri, text) in [
-        (header_uri.as_str(), "int api(void);\n"),
-        (source_uri.as_str(), "int api(void) { return 1; }\n"),
-    ] {
-        server.notify(
-            "textDocument/didOpen",
-            json!({
-                "textDocument": { "uri": uri, "languageId": "cpp", "version": 1, "text": text }
-            }),
-        );
-    }
-
-    let answer = server.ask_until_it(
-        100,
-        |id| {
-            json!({
-                "id": id,
-                "method": "textDocument/switchHeaderContext",
-                "params": { "textDocument": { "uri": header_uri } },
-            })
-        },
-        |answer| {
-            answer["result"]["candidates"]
-                .as_array()
-                .is_some_and(|candidates| candidates.len() == 1)
-        },
+    server.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": { "uri": a_uri, "languageId": "c", "version": 1, "text": "int f(void) { return 0; }\n" }
+        }),
     );
-    assert_eq!(answer["result"]["target"]["uri"], json!(source_uri));
-    assert_eq!(
-        answer["result"]["target"]["range"],
-        json!({ "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 0 } }),
-        "no include, so the file opens at its top: {answer}"
+
+    let answer = server.request(
+        100,
+        "textDocument/headerContext",
+        json!({ "textDocument": { "uri": a_uri } }),
+    );
+    assert!(
+        answer["result"]["chosen"].is_null() && answer["result"]["candidates"] == json!([]),
+        "a `.c` file compiles itself: {answer}"
+    );
+
+    let switched = server.request(
+        200,
+        "textDocument/switchHeaderContext",
+        json!({
+            "textDocument": { "uri": a_uri },
+            "context": { "uri": b_uri, "range": zero_range() },
+        }),
+    );
+    assert!(
+        switched["result"]["chosen"].is_null() && switched["result"]["candidates"] == json!([]),
+        "and the switch is refused rather than moving every answer to another program: {switched}"
     );
 
     server.request(999, "shutdown", Value::Null);

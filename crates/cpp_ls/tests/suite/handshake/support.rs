@@ -97,6 +97,10 @@ pub(crate) struct Server {
     /// **Configuration requests the test is holding**, read but not answered — see
     /// [`Server::read_holding_the_configuration`].
     pub(crate) held_configuration_requests: Vec<Value>,
+    /// **The requests the server sent that the harness answered for the test**, in arrival order — `workspace/*/refresh`
+    /// and the other server→client requests of that kind. A test asserts that the server asked, which is otherwise
+    /// invisible: [`Server::wait_for`] answers them so the server does not sit waiting, and used to drop them.
+    pub(crate) server_requests: Vec<Value>,
     /// **Answer `client/registerCapability` with an error**, the way a client that advertises the capability and then
     /// refuses the registration does.
     pub(crate) refuse_registrations: bool,
@@ -192,6 +196,7 @@ impl Server {
             configuration_requests: Vec::new(),
             configuration_answers: 0,
             held_configuration_requests: Vec::new(),
+            server_requests: Vec::new(),
             refuse_registrations: false,
         }
     }
@@ -404,6 +409,7 @@ impl Server {
             // A request *from* the server: `workspace/configuration`, `client/registerCapability`, a progress
             // token. Answering is part of being a client, and a test that did not would leave the server waiting.
             if message.get("method").is_some() && message.get("id").is_some() {
+                self.server_requests.push(message.clone());
                 self.answer(&message);
                 continue;
             }

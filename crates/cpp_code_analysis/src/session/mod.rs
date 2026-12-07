@@ -1200,6 +1200,9 @@ pub struct Session<F: FileProvider = DiskFiles> {
     /// **even when the reader opened it as C++**. The client's mode for the document in front of them is a
     /// statement about that document, and it outranks an inference from the program.
     client_language: std::sync::Mutex<HashMap<String, features::Family>>,
+    /// **The translation unit a reader chose for a header**, by normalized path — see
+    /// [`Session::set_header_context`]. An empty map is the ordinary state: the project's own resolution.
+    header_context_overrides: std::sync::Mutex<HashMap<String, PathBuf>>,
     /// **How many cooks the disk answered** --- a cook that rendered, parsed and indexed nothing, because the file's
     /// record was already on the disk with its rendering. The number the per-file cache is judged by.
     stored_cooks: std::sync::atomic::AtomicUsize,
@@ -2025,6 +2028,7 @@ pub use edits::ReconcileAnswer;
 pub mod folding;
 /// **The format string** --- which {...} and %... of a literal is what, for the hover that explains it.
 pub mod format;
+mod header_context;
 mod indexing;
 /// **The types a file does not write** --- inlay hints, from the reader the hover uses.
 pub mod inlay;
@@ -2040,8 +2044,8 @@ pub mod signature;
 mod units;
 mod views;
 
+pub use header_context::HeaderContextSite;
 pub use queries::{MacroInvocationSite, WrittenAttribute};
-pub use units::HeaderContextTarget;
 
 /// Which reading answered a file's diagnostics — see [`Session::diagnostics`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

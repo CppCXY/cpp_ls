@@ -689,53 +689,44 @@ impl<F: FileProvider + Clone> Session<F> {
     pub(crate) fn invalidate_dependents(&mut self, path: &Path) {
         let dependents = self.store.index().dependents_of(path);
         for dependent in dependents {
-            // **And the timeline it was read out of.** A cooked reading is not the only thing a dependent holds
-            // that was made out of this file: it also has a **translation unit**, and the in-memory one is checked
-            // against nothing at all. The disk entry is keyed on the content of its closure, so this edit refuses
-            // it on its own — which is why the defect hid here: the cache looked invalidation-proof, and the table
-            // in front of it was not.
-            //
-            // Measured: with the readings dropped and the timelines left behind, `ns.h`'s macro changed from
-            // `namespace one` to `namespace two`, the file was re-cooked **out of the timeline that still said
-            // `one`**, and `two::Widget` came back `NotDeclaredHere` — with every step of the invalidation
-            // working. The re-cook is what needs the new timeline, so this is where it has to go.
-            self.held_units().remove(&queue_key(&dependent));
+            self.forget_the_reading(&dependent);
+        }
+    }
 
-            // **And the summary itself, which is the part this loop did not used to own.** A dependent's summary is
-            // now a reading of *this* file's replacement lists — `Widget` is in `std` because `open.h` says
-            // `#define _STD_BEGIN namespace std {`, and the parser read that out of the rendering — so a directive
-            // that moved makes every dependent's summary a statement about a body that no longer exists.
-            //
-            // Dropping it is the *same* answer the cooked reading gets, for the same reason: between the edit and
-            // the next drain, "not found" is honest while `std::Widget` pointing at a body that now opens `studio`
-            // is not. Nothing is lost for ever — the file is queued, read, and the re-read pass renders it again
-            // from the new timeline, which is exactly the pipeline that built it.
-            //
-            // Measured: without this, `std::Widget` kept answering after `_STD_BEGIN` became `namespace studio {`,
-            // with every other step of the invalidation working — and the assertion that used to stand for this
-            // (`macro_readings` non-empty) was a note nothing read, so the capability had never been wired at all.
-            self.forget_refinement(&dependent);
-            let was_indexed = self.store.forget(&dependent);
-            if was_indexed {
-                self.queue.again(dependent.clone(), Priority::Rest, 0);
-            }
-            // **And the dependent is askable again**, for the reason [`Session::buffer_changed`] gives about the
-            // edited file: its reading was just invalidated, so the closure loop must be free to queue it — an
-            // asked-once set that outlived an invalidation would leave the file on the old macro for the session.
-            if let Ok(mut asked) = self.cooked_or_wanted.lock() {
-                asked.remove(&queue_key(&dependent));
-            }
-            if let Ok(mut asked) = self.renderings_asked.lock() {
-                asked.retain(|(known, _)| known != &dependent);
-            }
-
-            // **The named rendering too.** `renderings` is keyed by the *dependent's* own text, which did not
-            // change — so the entry left behind is a rendering of a world whose macros have moved, and the next
-            // ask would find it instead of rendering again.
-            let dependent_key = a_rendering_key(&dependent, 0).0;
-            if let Ok(mut known) = self.renderings.lock() {
-                known.retain(|(held, _)| a_rendering_key(held, 0).0 != dependent_key);
-            }
+    /// **Throw away everything computed about `file` in its current environment, and ask for it again.**
+    ///
+    /// The steps are the ones [`Session::invalidate_dependents`] takes for a file whose environment a dependency
+    /// changed, applied to one file:
+    ///
+    /// * its **timeline** — the in-memory unit is checked against nothing, so an old one would answer the re-cook;
+    /// * its **summary**, because a summary is a reading of the environment's replacement lists;
+    /// * its **refinement** and its **renderings**, which are the answers built out of that summary;
+    /// * the **asked** sets, so the queue is free to read it again rather than believing it already did;
+    /// * and its **configuration memo**, because a header's include paths and defines come from the unit that reads it.
+    ///
+    /// A reader's context switch is exactly that change — made by the reader instead of by a header — and the cost of
+    /// being wrong here is a file answered in an environment the reader did not choose.
+    pub(crate) fn forget_the_reading(&mut self, file: &Path) {
+        self.held_units().remove(&queue_key(file));
+        self.forget_refinement(file);
+        let was_indexed = self.store.forget(file);
+        if was_indexed {
+            self.queue.again(file.to_path_buf(), Priority::Rest, 0);
+        }
+        if let Ok(mut asked) = self.cooked_or_wanted.lock() {
+            asked.remove(&queue_key(file));
+        }
+        if let Ok(mut asked) = self.renderings_asked.lock() {
+            asked.retain(|(known, _)| known != file);
+        }
+        // **The named rendering too.** `renderings` is keyed by the file's own text, which a context switch does not
+        // change, so an entry left behind is a rendering of a world whose macros have moved.
+        let file_key = a_rendering_key(file, 0).0;
+        if let Ok(mut known) = self.renderings.lock() {
+            known.retain(|(held, _)| a_rendering_key(held, 0).0 != file_key);
+        }
+        if let Ok(mut known) = self.config_for_file.lock() {
+            known.remove(file);
         }
     }
 }

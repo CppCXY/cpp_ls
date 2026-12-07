@@ -253,8 +253,8 @@ pub use scopes::{NoMacroBodies, build_scopes, declared_module_names};
 pub use inlay::{ClosingBraceHint, ParameterHint, ParameterStyle, TypeHint, TypeHintKind};
 pub use session::{
     CUDA_SOURCE_EXTENSIONS, CookedReading, DiagnosticReading, ExpressionType, FileDiagnostic,
-    FileDiagnostics, HeaderContextTarget, ModuleImport, ModuleNote, ModuleUnitTarget,
-    OpenDocuments, Session, SessionFiles, UnitStats, WrittenAttribute, ascend_source_extensions,
+    FileDiagnostics, HeaderContextSite, ModuleImport, ModuleNote, ModuleUnitTarget, OpenDocuments,
+    Session, SessionFiles, UnitStats, WrittenAttribute, ascend_source_extensions,
     cuda_source_extensions, source_extensions,
 };
 // The *file* layer's two public faces: a view is one file parsed (what a cursor query is answered against), and a
