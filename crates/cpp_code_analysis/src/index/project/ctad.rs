@@ -181,11 +181,17 @@ pub(crate) fn the_class_template_arguments(
 
     // **C++20's aggregate deduction is the fallback**, not another candidate beside a guide or constructor: a class
     // with either is initialised by it, and pairing its fields would answer a different question.
-    if candidates.is_empty()
-        && initialization == Initialization::Braced
-        && let Some(deduced) = an_aggregate_deduces(index, &direct, arguments, &class, &known)
-    {
-        candidates.push(deduced);
+    if candidates.is_empty() && initialization == Initialization::Braced {
+        if let Some(deduced) = an_aggregate_deduces(index, &direct, arguments, &class, &known) {
+            candidates.push(deduced);
+        } else if let Some(deduced) = a_field_pattern_deduces(index, &direct, arguments, &class, &known) {
+            // **The implicit guide is not always in the index.** A standard-library class may have a base and
+            // constructors whose declarations this reading did not see; its data fields still pair with the braced
+            // elements by declaration order, and a field written as one class parameter is exactly the shape a
+            // deduction guide produces. This is the C++20 aggregate rule applied as the last candidate, after every
+            // explicit guide and constructor has failed — `std::pair`'s `_T1 first; _T2 second;` is the case.
+            candidates.push(deduced);
+        }
     }
 
     // **One answer means every candidate agreed.** An empty argument list is not an instantiation of a class
@@ -1038,6 +1044,48 @@ fn constructors_in<'a>(
 /// rather than as one field named after an implementation detail: the braced list initialises the array's elements,
 /// and a reader is never shown `_M_elems`. A class with a constructor, a base, or a non-public field is not an
 /// aggregate and answers nothing.
+/// **The last candidate: a class whose data fields are written as its own parameters.** Unlike
+/// [`an_aggregate_deduces`], this does not require the class to be an aggregate: it runs only after every explicit
+/// guide and constructor failed, and it demands that every class parameter be bound by a field. `std::pair`'s
+/// `_T1 first; _T2 second;` is the standard case, and a class whose constructors this reading cannot see is exactly
+/// where a field-shaped implicit guide is the only evidence left.
+fn a_field_pattern_deduces(
+    index: &ProjectIndex,
+    rows: &[FactRef],
+    arguments: &[ComputedType],
+    class: &ClassTemplate,
+    known: &BTreeSet<String>,
+) -> Option<Vec<ComputedType>> {
+    if arguments.is_empty() {
+        return None;
+    }
+    let mut fields: Vec<ComputedType> = Vec::new();
+    for row in rows {
+        let fact = index.fact(*row)?;
+        if fact.kind != DeclKind::Variable
+            || fact.modifiers.contains(DeclModifiers::STATIC)
+            || matches!(fact.access, Some(Access::Private) | Some(Access::Protected))
+        {
+            continue;
+        }
+        fields.push(fact.type_of.as_computed()?);
+    }
+    if fields.len() != arguments.len() {
+        return None;
+    }
+    let mut bindings = Bindings::default();
+    for (field, argument) in fields.iter().zip(arguments) {
+        let pattern = a_pattern(field, false, known);
+        if pattern == Pattern::Unknown || !a_pattern_matches(&pattern, argument, &mut bindings) {
+            return None;
+        }
+    }
+    let deduced = the_class_arguments_from_bindings(class, &bindings)?;
+    // A partial instantiation is not a deduction. This also keeps the fallback from answering a class whose fields
+    // are only partly written in its parameters.
+    (deduced.len() == class.parameters.len()).then_some(deduced)
+}
+
 fn an_aggregate_deduces(
     index: &ProjectIndex,
     rows: &[FactRef],
