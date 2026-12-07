@@ -122,7 +122,8 @@ pub(crate) fn the_class_template_arguments(
     arguments: &[ComputedType],
     initialization: Initialization,
 ) -> Option<ComputedType> {
-    let class = the_class_template(index, path, root, class_as_written)?;
+    let class = the_class_template(index, path, root, class_as_written);
+    let class = class?;
     let mut candidates: Vec<Vec<ComputedType>> = Vec::new();
     let known: BTreeSet<String> = class.parameters.iter().cloned().collect();
 
@@ -132,17 +133,23 @@ pub(crate) fn the_class_template_arguments(
     // translation unit.
     let in_the_declaring_file =
         normalize_path(&class.file, cfg!(windows)) == normalize_path(path, cfg!(windows));
-    if in_the_declaring_file {
-        for guide in deduction_guides_in(root, class.simple()) {
-            if let Some(deduced) = a_guide_deduces(&guide, arguments, initialization, &class) {
-                candidates.push(deduced);
-            }
-        }
-    } else if let Some(view) = declaring(&class.file) {
-        for guide in deduction_guides_in(&view.root, class.simple()) {
-            if let Some(deduced) = a_guide_deduces(&guide, arguments, initialization, &class) {
-                candidates.push(deduced);
-            }
+    // **The class's own file, when it is not the file being asked about.** `own_members_of` and the guide scan are
+    // questions about the class body, so they must read the class's scopes and tree — reading the caller's tree for a
+    // `std::pair` declared in `bits/stl_pair.h` found only the two constructors this file's rendering happened to
+    // mention. The view is opened once and used for guides, constructors and aggregate fields below.
+    let class_view = if in_the_declaring_file {
+        None
+    } else {
+        declaring(&class.file)
+    };
+    let (class_scopes, class_root, class_path) = match &class_view {
+        Some(view) => (view.scopes.as_ref(), &view.root, view.path.as_path()),
+        None => (scopes, root, path),
+    };
+    let guides = deduction_guides_in(class_root, class.simple());
+    for guide in guides {
+        if let Some(deduced) = a_guide_deduces(&guide, arguments, initialization, &class) {
+            candidates.push(deduced);
         }
     }
 
@@ -154,7 +161,7 @@ pub(crate) fn the_class_template_arguments(
     // **Both halves are candidates.** The explicit guides are the file's own statement and the constructors are the
     // implicit guides the standard adds; keeping both is what makes a guide and a constructor that disagree answer
     // `Unknown` instead of one of them being picked by the order they were read in.
-    let direct = match own_members_of(index, scopes, root, path, &class.spelling) {
+    let direct = match own_members_of(index, class_scopes, class_root, class_path, &class.spelling) {
         Known::Yes(members) => members,
         Known::Unknown(_) | Known::No => Vec::new(),
     };
@@ -204,21 +211,30 @@ fn the_class_template(
         return None;
     }
 
-    let mut declared = index.definitions(written, path).value().and_then(|found| {
-        found.found.into_iter().find(|candidate| {
-            index
-                .definition_fact(candidate)
-                .is_some_and(|fact| fact.kind == DeclKind::Type && !fact.parameters().is_empty())
-        })
+    // **The definition, not the first forward declaration.** `std::pair` is forward-declared in
+    // `bits/ranges_base.h` before `bits/stl_pair.h` defines it; taking the forward one gave a class with parameters
+    // but no body, no constructors and no guides, so every use of `std::pair` became Unknown. A definition row is the
+    // one whose body, constructors and deduction guides exist.
+    let declared = index.definitions(written, path).value().and_then(|found| {
+        let candidates: Vec<_> = found
+            .found
+            .into_iter()
+            .filter(|candidate| {
+                index
+                    .definition_fact(candidate)
+                    .is_some_and(|fact| fact.kind == DeclKind::Type && !fact.parameters().is_empty())
+            })
+            .collect();
+        candidates
+            .iter()
+            .find(|candidate| {
+                index
+                    .definition_fact(candidate)
+                    .is_some_and(|fact| fact.definition)
+            })
+            .or_else(|| candidates.first())
+            .cloned()
     });
-    if declared.is_none()
-        && let Some(found) = index.definition(written, path).value()
-        && index
-            .definition_fact(&found)
-            .is_some_and(|fact| fact.kind == DeclKind::Type && !fact.parameters().is_empty())
-    {
-        declared = Some(found);
-    }
 
     // **A class in the file's own rendering.** A standard header is often not a row in the project index — the
     // session may hold the rendering that inlines it without having filed its summary — while the class definition
