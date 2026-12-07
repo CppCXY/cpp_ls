@@ -3794,7 +3794,7 @@ pub(crate) fn declared_type(
             // guide, constructor or aggregate pairing covered it, the bare name is not the honest answer — it is a
             // template-id with a hole. `std::pair pair{}` and two guides that disagree both land here, and `Unknown`
             // is what says the language's own rule did not settle the instantiation.
-            if names_a_class_template(index, path, name) {
+            if names_a_class_template(index, path, root, name) {
                 return Known::Unknown(UnknownReason::UnknownType(Box::from(format!(
                     "{name}{{…}}"
                 ))));

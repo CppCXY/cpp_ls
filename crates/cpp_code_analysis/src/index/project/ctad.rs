@@ -59,8 +59,10 @@ use cpp_parser::CppAstNode;
 use cpp_parser::CppDeclSpecifierSeq;
 use cpp_parser::CppDeclaration;
 use cpp_parser::CppNameExpr;
+use cpp_parser::CppClassDef;
 use cpp_parser::CppSyntaxKind;
 use cpp_parser::CppSyntaxNode;
+use cpp_parser::CppTemplateDecl;
 use cpp_parser::CppTemplateArg;
 use cpp_parser::CppTemplateArgList;
 use cpp_parser::CppTokenKind;
@@ -120,7 +122,7 @@ pub(crate) fn the_class_template_arguments(
     arguments: &[ComputedType],
     initialization: Initialization,
 ) -> Option<ComputedType> {
-    let class = the_class_template(index, path, class_as_written)?;
+    let class = the_class_template(index, path, root, class_as_written)?;
     let mut candidates: Vec<Vec<ComputedType>> = Vec::new();
     let known: BTreeSet<String> = class.parameters.iter().cloned().collect();
 
@@ -192,7 +194,12 @@ pub(crate) fn the_class_template_arguments(
 
 /// The class template `written` names, from its declaration — `None` for a non-template, a spelling with arguments,
 /// or a name no declaration of which is a class.
-fn the_class_template(index: &ProjectIndex, path: &Path, written: &str) -> Option<ClassTemplate> {
+fn the_class_template(
+    index: &ProjectIndex,
+    path: &Path,
+    root: &CppSyntaxNode,
+    written: &str,
+) -> Option<ClassTemplate> {
     if written.contains('<') || written.trim().is_empty() {
         return None;
     }
@@ -211,6 +218,30 @@ fn the_class_template(index: &ProjectIndex, path: &Path, written: &str) -> Optio
             .is_some_and(|fact| fact.kind == DeclKind::Type && !fact.parameters().is_empty())
     {
         declared = Some(found);
+    }
+
+    // **A class in the file's own rendering.** A standard header is often not a row in the project index — the
+    // session may hold the rendering that inlines it without having filed its summary — while the class definition
+    // and its guides are in `root`. Reading the class node here is the same structural answer for `std::pair` and
+    // `std::tuple`, and it lets the guide scan below find the standard's own `pair(_T1,_T2) -> pair<_T1,_T2>`.
+    if declared.is_none() && let Some(class) = a_class_in_this_tree(root, written) {
+        let parameters = class
+            .syntax()
+            .ancestors()
+            .find_map(CppTemplateDecl::cast)
+            .and_then(|decl| decl.get_param_list())
+            .map(|list| sema::types::template_parameters_with_defaults(list.syntax()))
+            .unwrap_or_default();
+        if parameters.is_empty() {
+            return None;
+        }
+        return Some(ClassTemplate {
+            spelling: written.to_string(),
+            parameters: parameters.iter().map(|parameter| parameter.name.clone()).collect(),
+            defaults: parameters.iter().map(|parameter| parameter.default.is_some()).collect(),
+            has_bases: class.get_base_specifiers().next().is_some(),
+            file: path.to_path_buf(),
+        });
     }
 
     let declared = declared?;
@@ -235,8 +266,24 @@ fn the_class_template(index: &ProjectIndex, path: &Path, written: &str) -> Optio
 /// **Does `written` name a class template this project can see?** The question the type layer asks before it reports
 /// the bare spelling of a braced initialisation whose deduction failed: a class template with no arguments is not a
 /// type, so the honest answer there is `Unknown` rather than the name the file wrote.
-pub(crate) fn names_a_class_template(index: &ProjectIndex, path: &Path, written: &str) -> bool {
-    the_class_template(index, path, written).is_some()
+pub(crate) fn names_a_class_template(
+    index: &ProjectIndex,
+    path: &Path,
+    root: &CppSyntaxNode,
+    written: &str,
+) -> bool {
+    the_class_template(index, path, root, written).is_some()
+}
+
+/// The class definition a bare class-template spelling names **in this tree's rendering** — `std::pair` is the
+/// `pair` class body inlined from `<bits/stl_pair.h>`. The last segment is the name the class declares itself with.
+fn a_class_in_this_tree(root: &CppSyntaxNode, written: &str) -> Option<CppClassDef> {
+    let simple = written.rsplit("::").next().unwrap_or(written);
+    root.descendants().find_map(|node| {
+        let class = CppClassDef::cast(node)?;
+        (class.get_name_text().as_deref() == Some(simple) && class.get_body().is_some())
+            .then_some(class)
+    })
 }
 
 /// One parameter written in a guide's head, or in a constructor's parameter list.
