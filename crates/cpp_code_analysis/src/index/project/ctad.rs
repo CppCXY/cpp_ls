@@ -16,9 +16,10 @@
 //! * the **class declaration**, for its parameter names and their defaults (`index.definitions` and
 //!   `DeclFact::parameters`);
 //! * the **guide declarations**, from the tree of the file that declares the class — the one tree the request
-//!   already has, or the declaring file's tree through the session's resolver. A guide is a `Declaration` with a
-//!   `TrailingReturnType`; its head and tail are split from the declaration's **text**, which is a spelling the file
-//!   wrote rather than a type that has been through Display and back. No type is parsed from a type's rendering.
+//!   already has, or the declaring file's tree through the session's resolver. A guide is a `Declaration` whose own
+//!   declarator carries a `TrailingReturnType`; its head is a `ParamList` and its return is a `TypeId`, and both are
+//!   lowered from those nodes. Nothing in a guide is a spelling to be split, and no type is parsed from a type's
+//!   rendering.
 //! * the **constructors**, from the class's own direct member rows (`own_members_of`, never the base walk) and
 //!   their parameter facts. A parameter written as one class parameter, a pack, or `std::initializer_list<T>` is
 //!   the common case, and the one the standard library's own declarations use.
@@ -54,8 +55,17 @@ use crate::ScopeTree;
 use crate::index::types::{ArrayExtent, ComputedType};
 use crate::sema;
 use crate::summary::Access;
+use cpp_parser::CppAstNode;
+use cpp_parser::CppDeclSpecifierSeq;
+use cpp_parser::CppDeclaration;
+use cpp_parser::CppNameExpr;
 use cpp_parser::CppSyntaxKind;
 use cpp_parser::CppSyntaxNode;
+use cpp_parser::CppTemplateArg;
+use cpp_parser::CppTemplateArgList;
+use cpp_parser::CppTokenKind;
+use cpp_parser::CppTrailingReturnType;
+use cpp_parser::CppTypeId;
 use smol_str::SmolStr;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -250,15 +260,27 @@ enum Pattern {
     Unknown,
 }
 
-/// A guide declaration, read as its head parameters and its written return arguments.
+/// A guide declaration, read as its head parameters and its returned arguments.
 #[derive(Clone, Debug)]
 struct DeductionGuide {
     parameters: Vec<HeadParameter>,
-    /// The `…` inside `Class<…>`, still as the file wrote it — resolved against the bindings after the head matches.
-    return_arguments: Vec<String>,
+    /// The `…` inside `Class<…>`, structured — resolved against the bindings after the head matches.
+    return_arguments: Vec<ReturnArgument>,
     /// The guide's own template parameters, including packs — the names its head and tail share.
     template_parameters: BTreeSet<String>,
     packs: BTreeSet<String>,
+}
+
+/// **One argument the guide returns its class with.** The forms a guide actually writes, each a structure rather
+/// than a spelling: the deduction substitutes into a type, expands a pack, or counts one.
+#[derive(Clone, Debug)]
+enum ReturnArgument {
+    /// `T`, `Box<T>`, `std::string` — a type, with the guide's own parameters already marked.
+    Type(ComputedType),
+    /// `Ts...` — the whole binding of a pack, expanded into one argument per element.
+    Pack(String),
+    /// `sizeof...(P)`, `1 + sizeof...(P)` — the pack's length, as a value template argument.
+    PackCount { pack: String, extra: u64 },
 }
 
 /// What a guide's head says each of its own template parameters stands for.
@@ -309,61 +331,110 @@ impl Bindings {
     }
 }
 
-/// **Every guide written in this tree whose name is the class's.** A guide is a `Declaration` with a
-/// `TrailingReturnType` — the grammar's own shape for `M(I) -> M<I>;` — and the name filter keeps a function's
-/// ordinary trailing return type out.
+/// **Every guide written in this tree whose name is the class's.** A guide is a `Declaration` whose own declarator
+/// carries a `TrailingReturnType` — the grammar's own shape for `M(I) -> M<I>;` — and whose head names the class.
+/// The returned type is lowered from its `TypeId`; no part of the declaration is split as text.
 fn deduction_guides_in(root: &CppSyntaxNode, simple: &str) -> Vec<DeductionGuide> {
     let mut guides = Vec::new();
-    for declaration in root.descendants() {
-        if CppSyntaxKind::from(declaration.kind()) != CppSyntaxKind::Declaration
-            || !declaration
-                .descendants()
-                .any(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::TrailingReturnType)
-        {
+    for node in root.descendants() {
+        if CppSyntaxKind::from(node.kind()) != CppSyntaxKind::Declaration {
             continue;
         }
-        let text = declaration.text().to_string();
-        if !text.contains(simple) {
+        let Some(declaration) = CppDeclaration::cast(node) else {
             continue;
-        }
-        if let Some(guide) = a_guide_from(&text, simple) {
+        };
+        let Some(returned) = the_trailing_return_type_of(&declaration) else {
+            continue;
+        };
+        if let Some(guide) = a_guide_from(&declaration, &returned, simple) {
             guides.push(guide);
         }
     }
     guides
 }
 
-/// Read one guide's **text** — the head parameter list and the class it returns. A guide's text is a spelling the
-/// file wrote, so splitting it is the same kind of reading the declaration readers do; no type goes through
-/// `Display` and back.
-fn a_guide_from(text: &str, simple: &str) -> Option<DeductionGuide> {
-    let (head, tail) = text.split_once("->")?;
-    let head = head.trim();
-    let tail = tail.trim().trim_end_matches(';').trim();
+/// **The `TypeId` the declaration's own trailing return type writes** — `Box<T>` in `Box(T) -> Box<T>`.
+fn the_trailing_return_type_of(declaration: &CppDeclaration) -> Option<CppTypeId> {
+    let declarator = declaration.get_declarator()?;
+    let wrapper = declarator
+        .syntax()
+        .children()
+        .find(|child| CppSyntaxKind::from(child.kind()) == CppSyntaxKind::TrailingReturnType)?;
+    CppTrailingReturnType::cast(wrapper)?.get_type_id()
+}
 
-    let close = head.rfind(')')?;
-    let open = the_open_parenthesis_of(head, close)?;
-    let name = head[..open]
-        .rsplit(|character: char| character.is_whitespace() || character == '>')
-        .find(|word| !word.is_empty())?;
-    if name.rsplit("::").next().unwrap_or(name) != simple {
+/// **Does this declaration write a guide's head** — the class's name in front of the parameter list, and no name
+/// in the declarator? An ordinary function with a trailing return type names itself in its declarator
+/// (`auto f() -> T`), and is not a guide for `T` however its return type reads.
+fn names_the_class_in_its_head(declaration: &CppDeclaration, simple: &str) -> bool {
+    if declaration
+        .get_declarator()
+        .and_then(|declarator| declarator.get_name())
+        .is_some()
+    {
+        return false;
+    }
+    declaration
+        .get_decl_specifiers()
+        .and_then(|specifiers| the_name_of(&specifiers))
+        .and_then(|name| name.get_last_name_token())
+        .is_some_and(|name| name.get_name_text() == simple)
+}
+
+/// **One guide, read from its declaration's nodes** — its parameters from the `ParamList`, its returned arguments
+/// from the return type's own `TemplateArgumentList`, and its template head from the `TemplateDecl`.
+///
+/// `None` when the declaration is not a guide for this class, or when one of its written forms has no structured
+/// reading: a guide this reader cannot represent is skipped rather than re-read as text.
+fn a_guide_from(
+    declaration: &CppDeclaration,
+    returned: &CppTypeId,
+    simple: &str,
+) -> Option<DeductionGuide> {
+    if !names_the_class_in_its_head(declaration, simple) {
         return None;
     }
 
-    let template_parameters = the_names_in_a_template_head(head);
-    let packs = the_packs_in_a_template_head(head);
-    let parameter_text = head[open + 1..close].trim();
+    // **The returned type is lowered once**, and its class name is what tells a guide for this class from a
+    // function that merely mentions it: `M(I) -> N<I>` returns `N`, whatever the rest of the declaration says.
+    let returned_type = sema::types::type_of_a_type_id(returned.syntax())?;
+    if returned_type.class_name().and_then(|name| name.rsplit("::").next()) != Some(simple) {
+        return None;
+    }
+
+    let (template_parameters, packs) = the_template_head_of(declaration);
+    let names: Vec<&str> = template_parameters.iter().map(String::as_str).collect();
+
     let mut parameters = Vec::new();
-    for written in sema::builtins::split_arguments(parameter_text) {
-        let (written, has_default) = without_a_default(&written);
-        let written = the_type_of_a_written_parameter(&written, &template_parameters);
+    for parameter in declaration.get_param_list()?.get_params() {
+        // **A parameter whose type does not lower is not a candidate** — its spelling is never parsed as a
+        // fallback.
+        let type_of = sema::types::type_of_a_parameter(&parameter)?;
+        let type_of = sema::types::with_template_parameters(type_of, &names);
         parameters.push(HeadParameter {
-            pattern: a_pattern(&written, &template_parameters),
-            has_default,
+            pattern: a_pattern(
+                &type_of,
+                writes_an_ellipsis(parameter.syntax()),
+                &template_parameters,
+            ),
+            has_default: parameter.get_default_value().is_some(),
         });
     }
 
-    let return_arguments = the_returned_arguments(tail, simple)?;
+    let mut return_arguments = Vec::new();
+    if let Some(list) = the_returned_argument_list(returned) {
+        // **The lowered type's own arguments and the list's children are one argument list.** The class name and
+        // `Generic.arguments` — a `Value` for a value argument — come from the lowering; the children below say
+        // which argument is written as a pack, a count, or a type. A list of a different length is not this guide's
+        // return, and the form is skipped rather than guessed at.
+        if list.get_args().count() != returned_type.arguments().len() {
+            return None;
+        }
+        for argument in list.get_args() {
+            return_arguments.push(a_guide_return_argument(&argument, &names, &packs)?);
+        }
+    }
+
     Some(DeductionGuide {
         parameters,
         return_arguments,
@@ -372,173 +443,160 @@ fn a_guide_from(text: &str, simple: &str) -> Option<DeductionGuide> {
     })
 }
 
-/// **The `(` that opens the guide's parameter list**, matching the `)` at `close`. Parentheses inside the parameters
-/// (`void (*fn)(int)`) are balanced, so counting is the whole of the rule.
-fn the_open_parenthesis_of(head: &str, close: usize) -> Option<usize> {
-    let mut depth = 0usize;
-    for (at, character) in head[..=close].char_indices().rev() {
-        match character {
-            ')' => depth += 1,
-            '(' => {
-                depth = depth.checked_sub(1)?;
-                if depth == 0 {
-                    return Some(at);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
-/// The template head of a guide, cut into its parameter declarations. The head of a normal declaration has no
-/// `template`, and then this is empty — a non-template guide (`Box(int) -> Box<int>;`) has no names to recognise.
-fn the_template_head_of(head: &str) -> Option<&str> {
-    let at = head.find("template")?;
-    let rest = head[at + "template".len()..].trim_start();
-    let rest = rest.strip_prefix('<')?;
-    let mut depth = 1usize;
-    for (index, character) in rest.char_indices() {
-        match character {
-            '<' => depth += 1,
-            '>' => {
-                depth = depth.checked_sub(1)?;
-                if depth == 0 {
-                    return Some(&rest[..index]);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
-fn the_names_in_a_template_head(head: &str) -> BTreeSet<String> {
+/// **The guide's own template head** — the names its parameters and its return share, and which of them are packs.
+/// The names are the token reading `template_parameters_with_defaults` gives each `TemplateParam`; a pack is the
+/// `...` that same parameter node writes.
+fn the_template_head_of(declaration: &CppDeclaration) -> (BTreeSet<String>, BTreeSet<String>) {
     let mut names = BTreeSet::new();
-    let Some(inner) = the_template_head_of(head) else {
-        return names;
-    };
-    for parameter in sema::builtins::split_arguments(inner) {
-        let (parameter, _) = without_a_default(&parameter);
-        if let Some(name) = the_name_of_a_template_parameter(parameter.trim()) {
-            names.insert(name.to_string());
-        }
-    }
-    names
-}
-
-fn the_packs_in_a_template_head(head: &str) -> BTreeSet<String> {
     let mut packs = BTreeSet::new();
-    let Some(inner) = the_template_head_of(head) else {
-        return packs;
+    let Some(head) = declaration
+        .get_template_decl()
+        .and_then(|head| head.get_param_list())
+    else {
+        return (names, packs);
     };
-    for parameter in sema::builtins::split_arguments(inner) {
-        let (parameter, _) = without_a_default(&parameter);
-        if !parameter.contains("...") {
-            continue;
-        }
-        if let Some(name) = the_name_of_a_template_parameter(parameter.trim()) {
-            packs.insert(name.to_string());
+    for parameter in sema::types::template_parameters_with_defaults(head.syntax()) {
+        if !parameter.name.is_empty() {
+            names.insert(parameter.name);
         }
     }
-    packs
-}
-
-/// **The name a template-parameter declaration introduces**, or `None` for an unnamed one.
-///
-/// `typename T`, `class... Ts` and `auto N` each have a type word and then the name; a declaration that is just
-/// `int` or `typename` names nothing, and reading the keyword as a name would turn a concrete `int` parameter in a
-/// guide's head into a parameter that binds every element.
-fn the_name_of_a_template_parameter(parameter: &str) -> Option<&str> {
-    let mut words = parameter.split_whitespace();
-    words.next()?;
-    words.next()?;
-    the_last_identifier(parameter)
-}
-
-/// The last identifier in a template-parameter declaration: `typename T` → `T`, `class... Ts` → `Ts`, `int N` → `N`.
-fn the_last_identifier(written: &str) -> Option<&str> {
-    written
-        .split(|character: char| !(character.is_alphanumeric() || character == '_'))
-        .rfind(|word| !word.is_empty())
-}
-
-/// **The class the guide returns, and the arguments it returns it with** — `Box<T>` → `["T"]`, `Box` → `[]`. A return
-/// that is not this class is not a guide for it, however it is spelled.
-fn the_returned_arguments(tail: &str, simple: &str) -> Option<Vec<String>> {
-    let tail = tail.strip_prefix("typename ").unwrap_or(tail).trim();
-    let (name, arguments) = match tail.find('<') {
-        Some(open) if tail.ends_with('>') => {
-            let name = tail[..open].trim();
-            let inside = tail[open + 1..tail.len() - 1].trim();
-            (
-                name,
-                if inside.is_empty() {
-                    Vec::new()
-                } else {
-                    sema::builtins::split_arguments(inside)
-                },
-            )
+    for parameter in head.get_params() {
+        if writes_an_ellipsis(parameter.syntax())
+            && let Some(name) = parameter.get_name()
+        {
+            packs.insert(name.get_name_text().to_string());
         }
-        _ => (tail, Vec::new()),
-    };
-    if name.rsplit("::").next().unwrap_or(name) != simple {
+    }
+    (names, packs)
+}
+
+/// **The argument list the returned class is written with** — the `<…>` of `Box<T>`, read from the return type's
+/// own name.
+fn the_returned_argument_list(returned: &CppTypeId) -> Option<CppTemplateArgList> {
+    let specifiers = returned.get_decl_specifiers()?;
+    the_name_of(&specifiers)?.get_template_arg_lists().next()
+}
+
+/// **The name a specifier sequence writes** — `Box` in `Box<T>`, and through the `typename` wrapper for
+/// `typename enable_if<…>::type`, whose name is one level down.
+fn the_name_of(specifiers: &CppDeclSpecifierSeq) -> Option<CppNameExpr> {
+    if let Some(name) = specifiers.get_type_name() {
+        return Some(name);
+    }
+    specifiers
+        .syntax()
+        .children()
+        .find(|child| {
+            matches!(
+                CppSyntaxKind::from(child.kind()),
+                CppSyntaxKind::TypenameType | CppSyntaxKind::QualifiedType
+            )
+        })?
+        .children()
+        .find_map(CppNameExpr::cast)
+}
+
+/// **One returned argument, as a structure the deduction can substitute into.** A type-id lowers to a
+/// `ComputedType`, an `enable_if_t`/`enable_if<…>::type` is read as its payload, and an expression is only
+/// representable when it is a pack's length.
+fn a_guide_return_argument(
+    argument: &CppTemplateArg,
+    names: &[&str],
+    packs: &BTreeSet<String>,
+) -> Option<ReturnArgument> {
+    // **A value is never a type.** `sizeof...(P)` and `1 + sizeof...(P)` are the expression shapes a
+    // standard-library guide returns its extent with; any other expression is not a candidate rather than a name.
+    if let Some(expression) = argument.get_expr() {
+        let (pack, extra) = a_pack_count(expression.syntax())?;
+        return Some(ReturnArgument::PackCount { pack, extra });
+    }
+
+    let type_id = argument.get_type_id()?;
+    let lowered = sema::types::type_of_a_type_id(type_id.syntax())?;
+    let type_of = the_payload_of_enable_if(type_id.syntax()).unwrap_or(lowered);
+    let type_of = sema::types::with_template_parameters(type_of, names);
+
+    // **A pack expansion is the whole binding of a guide pack.** `Ts...` returns one argument per element the head
+    // bound; an expansion of any other type (`Box<Ts>...`) is a pack this layer would have to instantiate.
+    if expands_a_pack(argument) {
+        return match &type_of {
+            ComputedType::TemplateParameter(name) if packs.contains(name.as_str()) => {
+                Some(ReturnArgument::Pack(name.to_string()))
+            }
+            _ => None,
+        };
+    }
+    // The same answer for a payload that is already a lowered pack — `enable_if<cond, Rest...>::type`.
+    if let ComputedType::Pack(of) = &type_of
+        && let ComputedType::TemplateParameter(name) = &**of
+        && packs.contains(name.as_str())
+    {
+        return Some(ReturnArgument::Pack(name.to_string()));
+    }
+    Some(ReturnArgument::Type(type_of))
+}
+
+/// **`enable_if_t<cond, T>` and `typename enable_if<cond, T>::type`'s last type argument** — read from the
+/// argument list's own node, so the payload is a lowered type rather than a piece of text.
+///
+/// The two spellings are the standard library's two ways of writing the same alias: `enable_if_t` writes its
+/// arguments on itself, and `enable_if<…>::type` writes them one level in and then names `type`. A type with
+/// anything written around it is not the alias — `enable_if_t<…>&` is a reference — so the whole type-id has to be
+/// the specifier sequence.
+fn the_payload_of_enable_if(type_id: &CppSyntaxNode) -> Option<ComputedType> {
+    if !type_id
+        .children()
+        .all(|child| CppDeclSpecifierSeq::can_cast(child.kind().into()))
+    {
         return None;
     }
-    Some(arguments)
-}
-
-/// `T value` → `T`, `const T& value` → `const T&`, `T...` → `T...`. The rules are deliberately narrow: a guide's
-/// parameters are types, and a trailing word is a name only when what precedes it is one of the shapes a type ends
-/// with or is exactly a parameter of the guide's own head.
-fn the_type_of_a_written_parameter(written: &str, known: &BTreeSet<String>) -> String {
-    let written = written.trim();
-    let Some((last, before)) = written.rsplit_once(char::is_whitespace) else {
-        return written.to_string();
-    };
-    let before = before.trim_end();
-    let looks_like_a_name = last
-        .chars()
-        .all(|character| character.is_alphanumeric() || character == '_')
-        && !known.contains(last)
-        && (known.contains(before)
-            || before.ends_with('&')
-            || before.ends_with('*')
-            || before.ends_with('>')
-            || before.ends_with("...")
-            || before.ends_with(']'));
-    if looks_like_a_name {
-        before.to_string()
-    } else {
-        written.to_string()
+    let specifiers = type_id.children().find_map(CppDeclSpecifierSeq::cast)?;
+    let name = the_name_of(&specifiers)?;
+    let last = name.get_last_name_token()?;
+    let last = last.get_name_text();
+    let names_the_alias =
+        last == "enable_if_t" || (last == "type" && name.get_identifier_token("enable_if").is_some());
+    if !names_the_alias {
+        return None;
     }
-}
-
-/// Split `T = int` into `("T", true)`, at an `=` that is not inside brackets — `enable_if_t<(N >= 1), T>` has no
-/// default, and its `>` is inside a parenthesis that is already open.
-fn without_a_default(written: &str) -> (String, bool) {
-    let mut depth = 0usize;
-    for (at, character) in written.char_indices() {
-        match character {
-            '<' | '(' | '[' | '{' => depth += 1,
-            '>' | ')' | ']' | '}' => depth = depth.saturating_sub(1),
-            '=' if depth == 0 => {
-                let before = written[..at].trim();
-                return (before.to_string(), true);
-            }
-            _ => {}
-        }
+    let arguments =
+        sema::types::read_template_arguments(name.get_template_arg_lists().next()?.syntax());
+    if arguments.len() < 2 {
+        return None;
     }
-    (written.trim().to_string(), false)
+    // The payload is the last **type** argument: `enable_if_t<(N != 0), T>` writes its condition as a value.
+    arguments
+        .into_iter()
+        .rev()
+        .find(|argument| !matches!(argument, ComputedType::Value(_)))
 }
 
-/// **The pattern a written head parameter stands for.** The type is read with the crate's one spelling parser, then
-/// the wrappers that do not change what a template parameter stands for — `const`, `&`, `&&`, `...` — are stripped.
-fn a_pattern(written: &str, known: &BTreeSet<String>) -> Pattern {
-    a_pattern_of(&parse_type_spelling(written), false, known)
+/// **Does this node write a pack's `...`** — `Ts...`, `Args&&... args`? It is a token of the node itself (a
+/// `Parameter`'s or a `TemplateParameter`'s), which is what the index's own pack fact records.
+fn writes_an_ellipsis(node: &CppSyntaxNode) -> bool {
+    node.descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .any(|token| CppTokenKind::from(token.kind()) == CppTokenKind::Ellipsis)
 }
 
-fn a_pattern_of(type_of: &ComputedType, pack: bool, known: &BTreeSet<String>) -> Pattern {
+/// **Is this template argument a pack expansion** — `Ts...` — as opposed to a type that merely contains one? The
+/// ellipsis of an expansion is the argument's own token; a nested `array<T, Rest...>` writes the marker one level
+/// down, inside its own `TemplateArgument`.
+fn expands_a_pack(argument: &CppTemplateArg) -> bool {
+    writes_token(argument.syntax(), CppTokenKind::Ellipsis)
+}
+
+/// Does this node write this token itself?
+fn writes_token(node: &CppSyntaxNode, wanted: CppTokenKind) -> bool {
+    node.children_with_tokens()
+        .filter_map(|element| element.into_token())
+        .any(|token| CppTokenKind::from(token.kind()) == wanted)
+}
+
+/// **The pattern a head parameter stands for.** The type is already the structure the declaration lowered — a
+/// `CppParam`'s or a parameter fact's — and the wrappers that do not change what a template parameter stands for
+/// (`const`, `&`, `&&`, `...`) are stripped from it.
+fn a_pattern(type_of: &ComputedType, pack: bool, known: &BTreeSet<String>) -> Pattern {
     let mut pack = pack;
     let mut current = type_of;
     loop {
@@ -606,12 +664,12 @@ fn a_guide_deduces(
     }
 
     let mut deduced = Vec::new();
-    for written in &guide.return_arguments {
-        deduced.extend(a_return_argument(written, guide, &bindings)?);
+    for argument in &guide.return_arguments {
+        deduced.extend(a_resolved_return_argument(argument, &bindings)?);
     }
     // **A parameter left standing anywhere is not a deduction.** The class's names and the guide's own are one set
-    // here: `iterator_t<_Rng>` in a return type is as unresolved as a bare `_Rng`, and a nested spelling this layer
-    // could not take apart keeps the word rather than marking a `TemplateParameter`.
+    // here: a `TemplateParameter` anywhere is the same refusal, and a name the lowering could not mark — a class
+    // parameter written bare in the guide's own return — is compared as a whole word.
     let mut parameters = class.parameters.clone();
     parameters.extend(guide.template_parameters.iter().cloned());
     if leaves_a_parameter(&deduced, &parameters) {
@@ -634,7 +692,7 @@ fn a_constructor_deduces(
     for parameter in index.parameter_facts_of(constructor.file, constructor.fact) {
         let type_of = index.parameter_type(parameter)?;
         parameters.push(HeadParameter {
-            pattern: a_pattern_of(&type_of, parameter.pack, known),
+            pattern: a_pattern(&type_of, parameter.pack, known),
             has_default: parameter.default_value.is_some(),
         });
     }
@@ -760,8 +818,8 @@ fn covers_the_class(
 }
 
 /// Did a return argument leave a class or guide parameter standing? A `TemplateParameter` anywhere is the same
-/// refusal, and a **nested spelling** the reader could not take apart (`iterator_t<_Rng>`) keeps the word inside a
-/// `Named` — so the names are compared as whole words rather than only at the top of the type.
+/// refusal, and a name the lowering had to keep whole (`iterator_t<_Rng>` read as one `Named`) still spells the
+/// parameter — so the names are compared as whole words rather than only at the top of the type.
 fn leaves_a_parameter(deduced: &[ComputedType], parameters: &[String]) -> bool {
     deduced.iter().any(|argument| {
         argument.depends_on_a_parameter() || mentions_a_parameter(argument, parameters)
@@ -801,51 +859,33 @@ fn mentions_a_parameter(type_of: &ComputedType, parameters: &[String]) -> bool {
     }
 }
 
-/// **One resolved return argument** — a template parameter, a pack expansion, a pack's element count, an
-/// `enable_if_t<cond, T>`'s last argument, a literal number, or an ordinary type the file wrote.
-fn a_return_argument(
-    written: &str,
-    guide: &DeductionGuide,
+/// **One resolved return argument** — the types the guide's returned class is instantiated with, from the bindings
+/// its head matched.
+fn a_resolved_return_argument(
+    argument: &ReturnArgument,
     bindings: &Bindings,
 ) -> Option<Vec<ComputedType>> {
-    let written = written.trim();
-    if let Some(count) = a_pack_count(written, bindings) {
-        return Some(vec![a_number(&count)]);
-    }
-    if let Some(last) = the_last_argument_of_enable_if(written) {
-        return a_return_argument(&last, guide, bindings);
-    }
-    if let Some(base) = written.strip_suffix("...") {
-        let base = base.trim();
-        if let Some(values) = bindings.values(base) {
-            return Some(values.to_vec());
+    match argument {
+        ReturnArgument::Type(type_of) => {
+            // **A pack used without its `...` is not an argument.** `Box(Ts)` is not an instantiation of a class
+            // whose parameter is a pack, and a bare pack name left standing is refused rather than substituted with
+            // one element.
+            if let ComputedType::TemplateParameter(name) = type_of
+                && bindings.packs.contains(name.as_str())
+            {
+                return None;
+            }
+            let substituted = type_of.substituted_by_bindings(&bindings.pairs());
+            (!substituted.depends_on_a_parameter()).then_some(vec![substituted])
         }
-        return None;
-    }
-    if let Some(values) = bindings.values(written) {
-        if values.len() == 1 && !bindings.packs.contains(written) {
-            return Some(vec![values[0].clone()]);
+        // **A pack expands into one argument per element the head bound.**
+        ReturnArgument::Pack(name) => Some(bindings.values(name)?.to_vec()),
+        // **A pack's length is a value**, and a value template argument is never a type — see [`a_number`].
+        ReturnArgument::PackCount { pack, extra } => {
+            let count = u64::try_from(bindings.values(pack)?.len()).ok()? + extra;
+            Some(vec![a_number(&count.to_string())])
         }
-        return None;
     }
-    if written.chars().all(|character| character.is_ascii_digit()) && !written.is_empty() {
-        return Some(vec![a_number(written)]);
-    }
-
-    // An ordinary type: `bool`, `std::string`, `T*`. The guide's own names are marked as template parameters and
-    // substituted structurally, so `T*` is a pointer to what `T` bound and `Box<T>` keeps its arguments.
-    let parsed = parse_type_spelling(written);
-    let names: Vec<&str> = guide
-        .template_parameters
-        .iter()
-        .map(String::as_str)
-        .collect();
-    let parsed = sema::types::with_template_parameters(parsed, &names);
-    let substituted = parsed.substituted_by_bindings(&bindings.pairs());
-    if substituted.depends_on_a_parameter() {
-        return None;
-    }
-    Some(vec![substituted])
 }
 
 /// **A number as a template argument.** [`ComputedType::Value`] is the value node: it displays as the number, is
@@ -855,42 +895,51 @@ fn a_number(written: &str) -> ComputedType {
 }
 
 /// **`sizeof...(P)` and `1 + sizeof...(P)`**, the two forms a standard-library array-like guide returns its extent
-/// with. The pack's binding is what the count is read from.
-fn a_pack_count(written: &str, bindings: &Bindings) -> Option<String> {
-    let compact: String = written
-        .chars()
-        .filter(|character| !character.is_whitespace())
-        .collect();
-    let marker = "sizeof...(";
-    let at = compact.find(marker)?;
-    let prefix = &compact[..at];
-    let rest = &compact[at + marker.len()..];
-    let close = rest.find(')')?;
-    let name = &rest[..close];
-    let suffix = &rest[close + 1..];
-    let count = bindings.values(name)?.len();
-    let extra = match (prefix, suffix) {
-        ("", "") | ("", "+0") => 0,
-        ("1+", "") | ("", "+1") => 1,
-        _ => return None,
-    };
-    Some((count + extra).to_string())
+/// with — read from the expression's nodes, so the pack is a name and the `+` is an operator rather than text.
+fn a_pack_count(expression: &CppSyntaxNode) -> Option<(String, u64)> {
+    match CppSyntaxKind::from(expression.kind()) {
+        CppSyntaxKind::UnaryExpr => a_sizeof_pack(expression).map(|pack| (pack, 0)),
+        CppSyntaxKind::BinaryExpr => {
+            if !writes_token(expression, CppTokenKind::Plus) {
+                return None;
+            }
+            let mut operands = expression.children();
+            let (first, second) = (operands.next()?, operands.next()?);
+            if let Some(pack) = a_sizeof_pack(&first) {
+                return Some((pack, an_integer(&second)?));
+            }
+            let pack = a_sizeof_pack(&second)?;
+            Some((pack, an_integer(&first)?))
+        }
+        _ => None,
+    }
 }
 
-/// **The last type argument of `enable_if_t<cond, T>`** — the argument the standard's guides return `T` through. A
-/// type that is not that shape answers `None`, and the ordinary substitution below reads it.
-fn the_last_argument_of_enable_if(written: &str) -> Option<String> {
-    let written = written.strip_prefix("typename ").unwrap_or(written).trim();
-    if !written.ends_with('>') {
+/// **The pack `sizeof...(P)` counts** — the `P` of a `sizeof` that writes the ellipsis.
+fn a_sizeof_pack(expression: &CppSyntaxNode) -> Option<String> {
+    if !writes_token(expression, CppTokenKind::SizeofKeyword)
+        || !writes_token(expression, CppTokenKind::Ellipsis)
+    {
         return None;
     }
-    let open = written.find('<')?;
-    let name = written[..open].trim().rsplit("::").next()?;
-    if name != "enable_if_t" {
+    let type_id = expression.children().find_map(CppTypeId::cast)?;
+    sema::types::type_of_a_type_id(type_id.syntax())?
+        .name()
+        .map(str::to_string)
+}
+
+/// The number a literal operand writes — the `1` of `1 + sizeof...(P)`.
+fn an_integer(node: &CppSyntaxNode) -> Option<u64> {
+    if CppSyntaxKind::from(node.kind()) != CppSyntaxKind::LiteralExpr {
         return None;
     }
-    let inside = written[open + 1..written.len() - 1].trim();
-    sema::builtins::split_arguments(inside).pop()
+    let written: String = node
+        .children_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| CppTokenKind::from(token.kind()) == CppTokenKind::IntegerLiteral)
+        .map(|token| token.text().to_string())
+        .collect();
+    written.parse().ok()
 }
 
 /// A constructor row, kept alive for one deduction.
@@ -970,7 +1019,7 @@ fn an_aggregate_deduces(
 
     // **One array field is the whole list**: `T _M_elems[N]` with `{6, 7, 8}` is `T = int`, `N = 3`.
     if let [(_, ComputedType::Array { of, extent })] = fields.as_slice() {
-        let element = a_pattern_of(of, false, known);
+        let element = a_pattern(of, false, known);
         if element == Pattern::Unknown
             || arguments
                 .iter()
@@ -999,10 +1048,128 @@ fn an_aggregate_deduces(
         return None;
     }
     for ((_, field), argument) in fields.iter().zip(arguments) {
-        let pattern = a_pattern_of(field, false, known);
+        let pattern = a_pattern(field, false, known);
         if !a_pattern_matches(&pattern, argument, &mut bindings) {
             return None;
         }
     }
     the_class_arguments_from_bindings(class, &bindings)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::index::types::PrimaryType;
+    use cpp_parser::CppParser;
+    use cpp_parser::ParserConfig;
+
+    /// Every guide in one parsed source, read from its tree alone.
+    fn guides_in(source: &str, simple: &str) -> Vec<DeductionGuide> {
+        let tree = CppParser::parse(source, ParserConfig::default());
+        deduction_guides_in(&tree.get_red_root(), simple)
+    }
+
+    /// **A guide's returned `sizeof...` is a value, not a name.** `Counter<sizeof...(Ts)>` reads as
+    /// [`ReturnArgument::PackCount`], and the argument it produces is [`ComputedType::Value`] — the node a value
+    /// template argument is, never a `Named` spelling of the expression.
+    #[test]
+    fn a_pack_count_resolves_to_a_value_template_argument() {
+        let source = "\
+template <class... Ts>
+struct Counter { };
+template <class... Ts>
+Counter(Ts...) -> Counter<sizeof...(Ts)>;
+";
+        let guides = guides_in(source, "Counter");
+        assert_eq!(guides.len(), 1, "the guide declaration is read");
+        assert!(
+            matches!(
+                guides[0].return_arguments.as_slice(),
+                [ReturnArgument::PackCount { pack, extra: 0 }] if pack == "Ts"
+            ),
+            "`sizeof...(Ts)` is the pack's length: {:?}",
+            guides[0].return_arguments
+        );
+
+        let mut bindings = Bindings::default();
+        bindings.mark_pack("Ts");
+        bindings.bind_pack_element("Ts", &ComputedType::Primary(PrimaryType::Int));
+        bindings.bind_pack_element("Ts", &ComputedType::Named(SmolStr::new("std::string")));
+        let deduced = a_resolved_return_argument(&guides[0].return_arguments[0], &bindings)
+            .expect("the pack's length resolves");
+        assert!(
+            matches!(deduced.as_slice(), [ComputedType::Value(written)] if written.as_str() == "2"),
+            "a pack's length is a `Value`: {deduced:?}"
+        );
+        assert_eq!(deduced[0].class_name(), None, "a value is not a class");
+    }
+
+    /// **A template argument that writes an expression is not a type.** `sizeof...(Ts)` is a `CppTemplateArg` with
+    /// an expression and no type-id, and a guide returning it is a [`ReturnArgument::PackCount`] — never a
+    /// `Type(Named("sizeof...(Ts)"))` that some later reader would have to parse.
+    #[test]
+    fn an_expression_template_argument_is_not_a_named_type() {
+        let source = "\
+template <class... Ts>
+struct Counter { };
+template <class... Ts>
+Counter(Ts...) -> Counter<sizeof...(Ts)>;
+";
+        let tree = CppParser::parse(source, ParserConfig::default());
+        let argument = tree
+            .get_red_root()
+            .descendants()
+            .filter_map(CppTemplateArg::cast)
+            .next()
+            .expect("a template argument");
+        assert!(
+            argument.get_type_id().is_none(),
+            "an expression argument writes no type-id"
+        );
+        assert!(
+            argument.get_expr().is_some(),
+            "`sizeof...(Ts)` is an expression"
+        );
+
+        let guides = guides_in(source, "Counter");
+        assert!(
+            guides[0].return_arguments.iter().any(|argument| matches!(
+                argument,
+                ReturnArgument::PackCount { pack, extra: 0 } if pack == "Ts"
+            )),
+            "the expression is a structured pack count: {:?}",
+            guides[0].return_arguments
+        );
+        assert!(
+            !guides[0].return_arguments.iter().any(|argument| matches!(
+                argument,
+                ReturnArgument::Type(ComputedType::Named(name)) if name.contains("sizeof")
+            )),
+            "an expression argument never becomes a `Named` type: {:?}",
+            guides[0].return_arguments
+        );
+    }
+
+    /// **`enable_if_t<cond, T>` and a pack expansion are structures.** The first contributes its last type argument
+    /// — the condition is a value — and `Rest...` contributes the pack, not the word `Rest...`.
+    #[test]
+    fn an_enable_if_return_and_a_pack_expansion_are_structural() {
+        let source = "\
+template <class T, class... Rest>
+struct array { };
+template <class T, class... Rest>
+array(T, Rest...) -> array<enable_if_t<(sizeof...(Rest) != 0), T>, Rest...>;
+";
+        let guides = guides_in(source, "array");
+        assert_eq!(guides.len(), 1, "the guide declaration is read");
+        assert!(
+            matches!(
+                guides[0].return_arguments.as_slice(),
+                [ReturnArgument::Type(ComputedType::TemplateParameter(first)), ReturnArgument::Pack(pack)]
+                    if first.as_str() == "T" && pack == "Rest"
+            ),
+            "`enable_if_t`'s payload is `T` and the expansion is the pack: {:?}",
+            guides[0].return_arguments
+        );
+    }
 }

@@ -202,8 +202,8 @@ void f() {
 }
 
 /// **The two return-argument forms a standard-library guide writes** — `enable_if_t<cond, T>`'s last type argument,
-/// and a pack's element count. The count has no value variant in the type model, so it is carried as `Named("3")`,
-/// which displays as the number.
+/// and a pack's element count. The count is a value template argument and displays as the number; the model has a
+/// `ComputedType::Value` node for it, so it is never a `Named` spelling.
 #[test]
 fn a_guide_return_reads_enable_if_and_a_pack_count() {
     let source = "\
