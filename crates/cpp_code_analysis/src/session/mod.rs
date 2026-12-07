@@ -2041,6 +2041,7 @@ mod units;
 mod views;
 
 pub use queries::{MacroInvocationSite, WrittenAttribute};
+pub use units::HeaderContextTarget;
 
 /// Which reading answered a file's diagnostics — see [`Session::diagnostics`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

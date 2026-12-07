@@ -43,6 +43,32 @@ pub fn a_newer_change_cancels(method: &str) -> bool {
     )
 }
 
+/// **The document an extension method names**, in either shape a client sends.
+///
+/// LSP's [`TextDocumentIdentifier`](lsp_types::TextDocumentIdentifier) is `{ "uri": … }`, and that is what clangd's
+/// `textDocument/switchSourceHeader` documents. A VS Code client sends the LSP-shaped `{ "textDocument": { "uri": … } }`
+/// — the shape every other text-document request uses — and the first version of the source/header handler answered
+/// `missing field 'uri'`, measured in the extension's log. A method that is an extension has no schema to appeal to, so
+/// both are accepted: the field name is not worth telling a client it is too old.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocumentOrUri {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    text_document: Option<lsp_types::TextDocumentIdentifier>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    uri: Option<lsp_types::Uri>,
+}
+
+impl DocumentOrUri {
+    /// The document the request names, whichever field carried it.
+    pub fn the_uri(&self) -> Option<&lsp_types::Uri> {
+        self.text_document
+            .as_ref()
+            .map(|document| &document.uri)
+            .or(self.uri.as_ref())
+    }
+}
+
 pub mod call_hierarchy;
 mod code_action;
 mod code_lens;
@@ -73,6 +99,7 @@ mod response_handler;
 mod selection_range;
 mod semantic_token;
 mod signature_help;
+mod switch_header_context;
 mod switch_source_header;
 mod text_document;
 mod type_definition;
@@ -226,6 +253,7 @@ capabilities!(modules: {
     selection_range => SelectionRangeCapabilities,
 signature_help => SignatureHelpCapabilities,
 semantic_token => SemanticTokenCapabilities,
+    switch_header_context => SwitchHeaderContextCapabilities,
     switch_source_header => SwitchSourceHeaderCapabilities,
     workspace_symbol => WorkspaceSymbolCapabilities,
     diagnostic => DiagnosticCapabilities,

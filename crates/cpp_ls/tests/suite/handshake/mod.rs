@@ -35,6 +35,7 @@
 //! ```text
 //! diagnostics  pull/push reports, edits, and findings about deleted text
 //! completion   completion lists, resolve, member access and the edits they carry
+//! header_context  textDocument/switchHeaderContext, both directions
 //! hover        types, members, documentation, macros and format strings
 //! navigation   definitions, references, rename, symbols, hierarchies, selection
 //! features     semantic tokens, inlay hints, signatures, folding, outlines, code lenses, formatting,
@@ -51,6 +52,7 @@ mod completion;
 mod diagnostics;
 mod features;
 mod fixtures;
+mod header_context;
 mod hover;
 mod inactive;
 mod inlay;

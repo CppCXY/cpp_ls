@@ -35,6 +35,47 @@ pub enum ProgramReadPriority {
     Background,
 }
 
+/// **Where a header and the translation unit that interprets it meet** — one hop of the context relation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeaderContextTarget {
+    /// The file to open.
+    pub file: PathBuf,
+    /// **Where in `file` the relation is written** — the `#include` that names the other file. `None` for a hop whose
+    /// other half does not include it: a context `[header_context]` forced, or a source-to-header hop (whose include
+    /// line is in the file the reader is already looking at).
+    pub at: Option<SourceRange>,
+}
+
+/// Which half of the header/source pair a path is, when it is one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PairKind {
+    Header,
+    Source,
+}
+
+/// The header extensions this pair is written with — the same set `textDocument/switchSourceHeader` pairs.
+pub(crate) const HEADER_FILE_EXTENSIONS: &[&str] =
+    &["h", "hpp", "hh", "hxx", "h++", "inl", "ipp", "tpp", "tcc"];
+
+/// The source extensions this pair is written with.
+pub(crate) const SOURCE_FILE_EXTENSIONS: &[&str] = &["cpp", "cc", "cxx", "c++", "c", "m", "mm"];
+
+/// **Which half of the pair a path is**, by extension — `None` for anything else (a module interface states its own
+/// family and is not part of this relation; see `Session::header_context_candidates`).
+pub(crate) fn a_pair_extension(path: &Path) -> Option<PairKind> {
+    let extension = path
+        .extension()
+        .and_then(|extension| extension.to_str())?
+        .to_ascii_lowercase();
+    if HEADER_FILE_EXTENSIONS.contains(&extension.as_str()) {
+        Some(PairKind::Header)
+    } else if SOURCE_FILE_EXTENSIONS.contains(&extension.as_str()) {
+        Some(PairKind::Source)
+    } else {
+        None
+    }
+}
+
 impl<F: FileProvider + Clone> Session<F> {
     /// **The query entry point for one file** — a [`crate::sema::model::SemanticModel`] over `view`, with the
     /// session as its resolver.
@@ -677,6 +718,145 @@ impl<F: FileProvider + Clone> Session<F> {
         candidates
     }
 
+    /// **The files this one is joined to by header context**, the target first.
+    ///
+    /// A **header** is interpreted by a translation unit that includes it, and the project chooses which one:
+    /// `[header_context]`, then the source beside it, then the include graph — [`Session::header_context_candidates`]
+    /// is that list, and [`Session::the_unit_that_reads`] is the one a query actually uses. Each target carries the
+    /// `#include` line in the context, so a client can open the file **where the relation is written** rather than at
+    /// its top; a context forced by configuration, which need not include the header, carries no line.
+    ///
+    /// A **source** is the context of the headers it includes whose own context resolves back to it, plus the header
+    /// beside it by name (a source does not have to include its own header for the pair to exist). There is no
+    /// position on this side: the include line is in the file the reader is already looking at, and the header opens at
+    /// its top.
+    ///
+    /// Empty when the file is neither a header nor a source, or when nothing in the project reads it.
+    pub fn header_context_targets(&self, path: &Path) -> Vec<HeaderContextTarget> {
+        match a_pair_extension(path) {
+            Some(PairKind::Header) => self.the_contexts_of_a_header(path),
+            Some(PairKind::Source) => self.the_headers_a_source_is_the_context_of(path),
+            None => Vec::new(),
+        }
+    }
+
+    /// **Who interprets this header** — the resolved unit first, then the rest of the candidates it could have.
+    fn the_contexts_of_a_header(&self, header: &Path) -> Vec<HeaderContextTarget> {
+        let mut candidates = self.header_context_candidates(header);
+        // **The unit a query would use leads.** `header_context_candidates` lists configuration, then the sibling,
+        // then the includers in path order; the *answer* to "what interprets this header" is `the_unit_that_reads`,
+        // which prefers the include graph's shallowest root — so it is moved to the front rather than left wherever
+        // its spelling sorts.
+        if let Some(resolved) = self.the_unit_that_reads(header) {
+            match candidates
+                .iter()
+                .position(|candidate| queue_key(candidate) == queue_key(&resolved))
+            {
+                Some(index) => {
+                    let resolved = candidates.remove(index);
+                    candidates.insert(0, resolved);
+                }
+                None => candidates.insert(0, resolved),
+            }
+        }
+        candidates
+            .into_iter()
+            .map(|candidate| HeaderContextTarget {
+                at: self.the_include_of(&candidate, header),
+                file: self.the_project_spelling(&candidate),
+            })
+            .collect()
+    }
+
+    /// **Which headers this source gives a context to** — the inverse of [`Session::the_unit_that_reads`].
+    ///
+    /// A header is this source's when its resolved context **is** this file: the sibling by name, or one this source
+    /// includes whose own resolution comes back here. The sibling is considered first and starts the list, because a
+    /// project that follows the convention expects that pair before an incidental include.
+    fn the_headers_a_source_is_the_context_of(&self, source: &Path) -> Vec<HeaderContextTarget> {
+        let mut considered: Vec<PathBuf> = Vec::new();
+        if let Some(beside) = self.the_header_beside_a_source(source) {
+            considered.push(beside);
+        }
+        if let Some(summary) = self.directive_summary(source) {
+            considered.extend(
+                summary
+                    .includes
+                    .iter()
+                    .filter_map(|include| include.resolved.clone()),
+            );
+        }
+
+        let mut headers: Vec<PathBuf> = Vec::new();
+        for header in considered {
+            if a_pair_extension(&header) != Some(PairKind::Header)
+                || queue_key(&header) == queue_key(source)
+                || headers
+                    .iter()
+                    .any(|known| queue_key(known) == queue_key(&header))
+            {
+                continue;
+            }
+            let context = self.the_unit_that_reads(&header);
+            if context.is_some_and(|context| queue_key(&context) == queue_key(source)) {
+                headers.push(header);
+            }
+        }
+        headers
+            .into_iter()
+            .map(|file| HeaderContextTarget {
+                file: self.the_project_spelling(&file),
+                at: None,
+            })
+            .collect()
+    }
+
+    /// **`foo.h` beside `foo.cpp`** — the inverse of [`Session::the_source_beside_a_header`], in header-extension order.
+    pub(crate) fn the_header_beside_a_source(&self, path: &Path) -> Option<PathBuf> {
+        if a_pair_extension(path) != Some(PairKind::Source) {
+            return None;
+        }
+        let stem = path.file_stem()?;
+        for extension in HEADER_FILE_EXTENSIONS {
+            let candidate =
+                path.with_file_name(format!("{}.{}", stem.to_string_lossy(), extension));
+            if self.files.exists(&candidate) {
+                return Some(candidate);
+            }
+        }
+        None
+    }
+
+    /// **The spelling this project uses for a path.**
+    ///
+    /// The include graph stores a path the way the resolver compares it — lowercased on Windows — and an answer that
+    /// carries that spelling opens the right file but does not *match* the URI the client opened (`file:///C:/…` vs
+    /// `file:///c:/…`). The project's own file list has the spelling the user's workspace does, so an answer names the
+    /// file the way every other answer does. A path the project does not list keeps its own spelling.
+    fn the_project_spelling(&self, path: &Path) -> PathBuf {
+        let wanted = queue_key(path);
+        self.project
+            .iter()
+            .find(|listed| queue_key(listed) == wanted)
+            .cloned()
+            .unwrap_or_else(|| path.to_path_buf())
+    }
+
+    /// **The `#include` line of `included` inside `includer`**, when there is one.
+    fn the_include_of(&self, includer: &Path, included: &Path) -> Option<SourceRange> {
+        let summary = self.directive_summary(includer)?;
+        summary
+            .includes
+            .iter()
+            .find(|include| {
+                include
+                    .resolved
+                    .as_deref()
+                    .is_some_and(|resolved| queue_key(resolved) == queue_key(included))
+            })
+            .map(|include| include.range)
+    }
+
     /// **`foo.cpp` beside `foo.h`** — the conventional header/source pair. A header whose extension states its own
     /// family (`.hpp`, `.hh`) is still a header; a source is not a candidate for itself.
     pub(crate) fn the_source_beside_a_header(&self, path: &Path) -> Option<PathBuf> {
@@ -688,11 +868,8 @@ impl<F: FileProvider + Clone> Session<F> {
         }
         let stem = path.file_stem()?;
         for extension in ["cpp", "cc", "cxx", "c++", "c"] {
-            let candidate = path.with_file_name(format!(
-                "{}.{}",
-                stem.to_string_lossy(),
-                extension
-            ));
+            let candidate =
+                path.with_file_name(format!("{}.{}", stem.to_string_lossy(), extension));
             if self.files.exists(&candidate) {
                 return Some(candidate);
             }

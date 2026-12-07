@@ -2081,11 +2081,19 @@ parameter_name = false
         );
         assert!(report.problems.is_empty(), "{:?}", report.problems);
         assert_eq!(
-            report.config.header_context.get("include/items.h").map(String::as_str),
+            report
+                .config
+                .header_context
+                .get("include/items.h")
+                .map(String::as_str),
             Some("src/items.cpp")
         );
         assert_eq!(
-            report.config.header_context.get("include/api.h").map(String::as_str),
+            report
+                .config
+                .header_context
+                .get("include/api.h")
+                .map(String::as_str),
             Some("src/api.cpp")
         );
     }

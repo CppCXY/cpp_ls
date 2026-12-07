@@ -43,9 +43,10 @@
 use cpp_code_analysis::FileProvider;
 use cpp_code_analysis::Session;
 use cpp_parser::features;
-use lsp_types::{ClientCapabilities, ServerCapabilities, TextDocumentIdentifier, Uri};
+use lsp_types::{ClientCapabilities, ServerCapabilities, Uri};
 use tokio_util::sync::CancellationToken;
 
+use super::DocumentOrUri;
 use super::RegisterCapabilities;
 use crate::context::{RequestOutcome, ServerContextSnapshot, snapshot_query};
 use crate::util::{path_to_uri, uri_to_file_path};
@@ -56,40 +57,15 @@ use crate::util::{path_to_uri, uri_to_file_path};
 /// takes it like any other row. `Option<Url>` is what clangd answers — one URI, or `null` when there is no counterpart.
 pub enum SwitchSourceHeader {}
 
-/// **The params, in either shape a client sends.**
-///
-/// LSP's [`TextDocumentIdentifier`] is `{ "uri": … }`, and that is what clangd's own method takes. The VS Code client
-/// sends the LSP-shaped `{ "textDocument": { "uri": … } }` — the shape every other text-document request uses — and the first
-/// version of this handler answered `missing field 'uri'`, measured in the extension's log. A method that is an extension
-/// has no schema to appeal to, so both are accepted: the field name is not worth telling a client it is too old.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SwitchSourceHeaderParams {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    text_document: Option<TextDocumentIdentifier>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    uri: Option<Uri>,
-}
-
-impl SwitchSourceHeaderParams {
-    /// The document the request names, whichever field carried it.
-    pub fn the_uri(&self) -> Option<&Uri> {
-        self.text_document
-            .as_ref()
-            .map(|document| &document.uri)
-            .or(self.uri.as_ref())
-    }
-}
-
 impl lsp_types::request::Request for SwitchSourceHeader {
-    type Params = SwitchSourceHeaderParams;
+    type Params = DocumentOrUri;
     type Result = Option<Uri>;
     const METHOD: &'static str = "textDocument/switchSourceHeader";
 }
 
 pub async fn on_switch_source_header(
     context: ServerContextSnapshot,
-    params: SwitchSourceHeaderParams,
+    params: DocumentOrUri,
     cancel_token: CancellationToken,
 ) -> RequestOutcome<Option<Uri>> {
     let Some(uri) = params.the_uri().cloned() else {
@@ -456,19 +432,19 @@ mod tests {
 
 #[cfg(test)]
 mod params_tests {
-    use super::SwitchSourceHeaderParams;
+    use crate::handlers::DocumentOrUri;
 
     /// **Both shapes on the wire**, because the extension sends the second and clangd's method documents the first.
     #[test]
     fn both_param_shapes_name_the_document() {
-        let bare: SwitchSourceHeaderParams = serde_json::from_str(r#"{"uri":"file:///p/foo.cpp"}"#)
+        let bare: DocumentOrUri = serde_json::from_str(r#"{"uri":"file:///p/foo.cpp"}"#)
             .expect("a bare `uri` is a `TextDocumentIdentifier`");
         assert_eq!(
             bare.the_uri().map(|uri| uri.as_str()),
             Some("file:///p/foo.cpp")
         );
 
-        let nested: SwitchSourceHeaderParams =
+        let nested: DocumentOrUri =
             serde_json::from_str(r#"{"textDocument":{"uri":"file:///p/foo.h"}}"#)
                 .expect("the LSP-shaped `textDocument` is what a VS Code client sends");
         assert_eq!(
@@ -477,7 +453,7 @@ mod params_tests {
         );
 
         // And neither answers nothing rather than failing.
-        let empty: SwitchSourceHeaderParams = serde_json::from_str("{}").expect("an empty object");
+        let empty: DocumentOrUri = serde_json::from_str("{}").expect("an empty object");
         assert_eq!(empty.the_uri(), None);
     }
 }
