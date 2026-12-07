@@ -712,6 +712,45 @@ struct Holder {
     assert_eq!(layout.fields[1].offset, 8);
 }
 
+/// **An anonymous union injects its members at one offset, and a following anonymous struct keeps advancing.**
+/// `struct Anonymous { int tag; union { int integer; double real; }; struct { int nested; }; };` is 24 bytes:
+/// `tag` at 0, `integer`/`real` both at 8, `nested` at 16. The member facts are flattened, so the placement is
+/// recovered from the class's own syntax.
+#[test]
+fn an_injected_anonymous_union_shares_one_offset() {
+    let layout = layout(
+        "\
+struct Anonymous {
+    int tag;
+    union {
+        int integer;
+        double real;
+    };
+    struct {
+        int nested;
+    };
+};
+",
+        "Anonymous",
+    );
+    assert_eq!(layout.size, 24);
+    assert_eq!(layout.alignment, 8);
+    let placed: Vec<(&str, usize, usize)> = layout
+        .fields
+        .iter()
+        .map(|field| (field.name.as_str(), field.offset, field.size))
+        .collect();
+    assert_eq!(
+        placed,
+        [
+            ("tag", 0, 4),
+            ("integer", 8, 4),
+            ("real", 8, 8),
+            ("nested", 16, 4),
+        ]
+    );
+}
+
 /// **A typedef of a builtin is the builtin's size**, not the empty class's one byte. `Integer` is
 /// `typedef int64_t Integer` in neovim's API definitions, and its card said `size 1 byte(s)` because an alias has no
 /// members and the empty-class rule answered.

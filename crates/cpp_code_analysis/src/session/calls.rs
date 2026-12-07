@@ -748,13 +748,6 @@ impl<F: FileProvider + Clone> Session<F> {
         if depth > 6 {
             return Known::No;
         }
-        // **An anonymous union's members overlap, and the member facts do not record the union.** C++ injects the
-        // union's fields into the enclosing class; a layout that walks the facts as ordinary data members placed
-        // `integer` at 4 and `real` at 8 instead of both at the union's offset. Until the union group is carried
-        // through the facts, answer "not known" rather than a wrong set of offsets.
-        if a_class_has_an_anonymous_union(view, written_type) {
-            return Known::No;
-        }
         let (head, arguments) = match index::project::split_template_arguments(written_type) {
             Some((head, written)) if arguments.is_empty() => (head, written),
             _ => (written_type.to_string(), arguments.to_vec()),
@@ -976,9 +969,15 @@ impl<F: FileProvider + Clone> Session<F> {
                 }
             }
         }
-        Known::Yes(sema::layout::ClassLayout::of_members(
-            &sized, union, unknown,
-        ))
+        let mut layout = sema::layout::ClassLayout::of_members(&sized, union, unknown);
+        // **An anonymous union's injected members overlap at one offset.** The member facts are flattened, so the
+        // first pass placed them sequentially (`integer` at 4, `real` at 8). The class's own syntax still says which
+        // members belong to the union; place that group at one aligned offset and shift what follows by the
+        // difference. A named union member (`union { … } value;`) is a field of its own and is not in a group.
+        for group in anonymous_union_groups(view, written_type) {
+            place_anonymous_union(&mut layout, &sized, &group);
+        }
+        Known::Yes(layout)
     }
 
     /// **The value of an array dimension** — a literal, a macro whose body is one, or an enumerator.
@@ -1872,10 +1871,10 @@ fn mentions_a_parameter(spelling: &str, parameters: &[String]) -> bool {
         .any(|word| parameters.iter().any(|parameter| parameter == word))
 }
 
-/// Does this class body contain an anonymous union? Used only to withhold a layout the member facts cannot place
-/// correctly; see [`Session::the_layout_of_a_class_with`].
-fn a_class_has_an_anonymous_union(view: &FileView, written_type: &str) -> bool {
-    use cpp_parser::{CppAstNode, CppClassDef};
+/// The injected field groups of the anonymous unions in one class body, by name. `union { int i; double d; };`
+/// contributes `[["i", "d"]]`; a named member (`} value;`) contributes nothing.
+fn anonymous_union_groups(view: &FileView, written_type: &str) -> Vec<Vec<String>> {
+    use cpp_parser::{CppAstNode, CppClassDef, CppDeclaration};
     let simple = written_type
         .rsplit("::")
         .next()
@@ -1883,34 +1882,111 @@ fn a_class_has_an_anonymous_union(view: &FileView, written_type: &str) -> bool {
         .split('<')
         .next()
         .unwrap_or(written_type);
-    view.root.descendants().any(|node| {
+    let mut groups = Vec::new();
+    for node in view.root.descendants() {
         let Some(class) = CppClassDef::cast(node) else {
-            return false;
+            continue;
         };
         if class.get_name_text().as_deref() != Some(simple) {
-            return false;
+            continue;
         }
         let Some(body) = class.get_body() else {
-            return false;
+            continue;
         };
-        body.syntax().descendants().any(|child| {
-            CppClassDef::cast(child).is_some_and(|union| {
-                if !union.is_union() || union.get_name().is_some() {
-                    return false;
-                }
-                // **A named union member is a field, not an injected anonymous union.** `union { … } value;`
-                // parses the union body the same way, but its declaration introduces `value`; only a declaration
-                // with no declarator injects the members into the enclosing class.
-                union
-                    .syntax()
-                    .ancestors()
-                    .find_map(CppDeclaration::cast)
-                    .and_then(|declaration| declaration.get_name())
-                    .is_none()
-            })
-        })
-    })
+        for child in body.syntax().descendants() {
+            let Some(union) = CppClassDef::cast(child) else {
+                continue;
+            };
+            if !union.is_union() || union.get_name().is_some() {
+                continue;
+            }
+            let injected = union
+                .syntax()
+                .ancestors()
+                .find_map(CppDeclaration::cast)
+                .and_then(|declaration| declaration.get_name())
+                .is_none();
+            if !injected {
+                continue;
+            }
+            let Some(union_body) = union.get_body() else {
+                continue;
+            };
+            let names: Vec<String> = union_body
+                .syntax()
+                .descendants()
+                .filter_map(CppDeclaration::cast)
+                .filter_map(|declaration| declaration.get_name())
+                .map(|name| name.get_name_text().to_string())
+                .collect();
+            if !names.is_empty() {
+                groups.push(names);
+            }
+        }
+    }
+    groups
 }
+
+/// **Move an anonymous union's members to one offset.** `layout` was built as if the fields were an ordinary
+/// sequence; the group's offset is the first aligned position after the field before it, its size is its largest
+/// member, and every later field moves by the difference between the sequential and the union extent.
+fn place_anonymous_union(
+    layout: &mut sema::layout::ClassLayout,
+    sized: &[(String, usize, usize, Option<usize>)],
+    group: &[String],
+) {
+    let members: Vec<usize> = layout
+        .fields
+        .iter()
+        .enumerate()
+        .filter(|(_, field)| group.iter().any(|name| name == &field.name))
+        .map(|(at, _)| at)
+        .collect();
+    let (Some(first), Some(last)) = (members.first().copied(), members.last().copied()) else {
+        return;
+    };
+    if members.len() < 2 || layout.fields[first..=last].iter().any(|field| field.bit_width.is_some()) {
+        return;
+    }
+    let alignment = sized
+        .iter()
+        .filter(|(name, _, _, _)| group.iter().any(|member| member == name))
+        .map(|(_, _, alignment, _)| *alignment)
+        .max()
+        .unwrap_or(1);
+    let before_end = layout.fields[..first]
+        .iter()
+        .map(|field| field.offset + field.size)
+        .max()
+        .unwrap_or(0);
+    let union_offset = before_end.div_ceil(alignment) * alignment;
+    let union_size = layout.fields[first..=last]
+        .iter()
+        .map(|field| field.size)
+        .max()
+        .unwrap_or(0);
+    let old_end = layout.fields[first..=last]
+        .iter()
+        .map(|field| field.offset + field.size)
+        .max()
+        .unwrap_or(union_offset);
+    let new_end = union_offset + union_size;
+    for at in first..=last {
+        layout.fields[at].offset = union_offset;
+    }
+    let shift = new_end as isize - old_end as isize;
+    for field in &mut layout.fields[last + 1..] {
+        field.offset = field.offset.saturating_add_signed(shift);
+    }
+    let end = layout
+        .fields
+        .iter()
+        .map(|field| field.offset + field.size)
+        .max()
+        .unwrap_or(0);
+    layout.size = end.div_ceil(layout.alignment) * layout.alignment;
+}
+
 
 #[cfg(test)]
 mod tests {
