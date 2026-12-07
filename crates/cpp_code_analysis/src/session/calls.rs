@@ -1227,6 +1227,7 @@ impl<F: FileProvider + Clone> Session<F> {
             // **The array first**, because the dimension is the one thing a spelling loses and the reason this
             // entry exists. An `Unspecified` bound is a flexible array: zero elements, so the member occupies no
             // storage of its own.
+            ComputedType::Value(_) => None,
             ComputedType::Array { of, extent } => {
                 let count = match extent {
                     index::types::ArrayExtent::Unspecified => 0,

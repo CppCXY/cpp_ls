@@ -266,7 +266,7 @@ pub fn with_template_parameters<N: AsRef<str>>(
         ComputedType::Named(name) if !name.is_empty() && names_a_parameter(&name) => {
             ComputedType::TemplateParameter(name)
         }
-        ComputedType::Named(_) | ComputedType::Primary(_) => written,
+        ComputedType::Named(_) | ComputedType::Primary(_) | ComputedType::Value(_) => written,
         ComputedType::Generic(generic) => {
             ComputedType::Generic(Arc::new(index::types::GenericType {
                 name: generic.name.clone(),

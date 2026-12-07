@@ -33,13 +33,12 @@
 //! **The aggregate pairing is the fallback, not a peer**: a class with a guide or a constructor is initialised by it,
 //! so its fields are only paired when neither declared a viable candidate.
 //!
-//! # A value argument has no shape of its own
+//! # A value argument is not a type
 //!
-//! `std::array<int, 3>` has a **value** template argument, and [`ComputedType`] models values with `Named` and `Generic`
-//! only — there is no `Value` variant. The count is therefore represented as `ComputedType::Named("3")`: it displays
-//! as `3`, it takes part in equality as the spelling does, and no query mistakes it for a class because the class
-//! questions are asked with `class_name`, which a bare number answers but nothing declares. That is a deliberate
-//! use of the existing model rather than a second one; see [`a_number`].
+//! `std::array<int, 3>` has a **value** template argument. It is represented by [`ComputedType::Value`], which carries
+//! the written value but is not a class or a type: `class_name` answers `None`, conversion questions ignore it, and
+//! only a template argument list may hold it. The count `3` is a value node, not a `Named("3")` masquerading as a
+//! type. See [`a_number`].
 //!
 //! # What it deliberately does not do
 //!
@@ -798,7 +797,7 @@ fn mentions_a_parameter(type_of: &ComputedType, parameters: &[String]) -> bool {
                     .iter()
                     .any(|parameter| mentions_a_parameter(parameter, parameters))
         }
-        ComputedType::Primary(_) => false,
+        ComputedType::Primary(_) | ComputedType::Value(_) => false,
     }
 }
 
@@ -849,11 +848,10 @@ fn a_return_argument(
     Some(vec![substituted])
 }
 
-/// **A number as the type model can carry it.** There is no value variant in [`ComputedType`]; a value template
-/// argument is represented by a [`ComputedType::Named`] holding its spelling, which displays as the number and is
-/// never mistaken for a class by a name lookup. This is the one place that representation is minted.
+/// **A number as a template argument.** [`ComputedType::Value`] is the value node: it displays as the number, is
+/// never a class name, and is only valid inside a template argument list.
 fn a_number(written: &str) -> ComputedType {
-    ComputedType::named(written.trim(), Vec::new())
+    ComputedType::Value(Box::new(written.trim().into()))
 }
 
 /// **`sizeof...(P)` and `1 + sizeof...(P)`**, the two forms a standard-library array-like guide returns its extent

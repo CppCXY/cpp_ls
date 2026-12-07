@@ -184,6 +184,7 @@ fn a_tagged_record_in(type_of: &ComputedType) -> Option<(RecordTag, &str)> {
         | ComputedType::Pack(to)
         | ComputedType::Array { of: to, .. } => a_tagged_record_in(to),
         ComputedType::Qualified(qualified) => a_tagged_record_in(&qualified.of),
+        ComputedType::Value(_) => None,
         ComputedType::Function(function) => a_tagged_record_in(&function.returns)
             .or_else(|| function.parameters.iter().find_map(a_tagged_record_in)),
         ComputedType::Generic(generic) => generic.arguments.iter().find_map(a_tagged_record_in),

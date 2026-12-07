@@ -1633,6 +1633,7 @@ pub fn a_spelling_of(type_of: &ComputedType) -> Option<String> {
         ComputedType::Named(name) => name.to_string(),
         ComputedType::Generic(_)
         | ComputedType::TemplateParameter(_)
+        | ComputedType::Value(_)
         | ComputedType::Pack(_)
         | ComputedType::Function(_) => return None,
         // **C's tag is part of the spelling a message quotes** — and the inner type has to be one this can write
@@ -1872,6 +1873,7 @@ fn could_take_an_arithmetic_value(type_of: &ComputedType) -> Option<bool> {
 
     Some(match type_of {
         ComputedType::Primary(primary) => return a_primary(*primary),
+        ComputedType::Value(_) => return None,
         // **A name with no arguments is a class by value** — `MyString(Widget)` cannot take a number — unless it is
         // one of the standard arithmetic spellings (`size_t`, `int64_t`), which are names rather than builtins.
         ComputedType::Named(name) => {

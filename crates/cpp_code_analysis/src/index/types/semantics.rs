@@ -167,9 +167,10 @@ fn has_an_elaborated_record(type_of: &ComputedType) -> bool {
             has_an_elaborated_record(&function.returns)
                 || function.parameters.iter().any(has_an_elaborated_record)
         }
-        ComputedType::Primary(_) | ComputedType::Named(_) | ComputedType::TemplateParameter(_) => {
-            false
-        }
+        ComputedType::Primary(_)
+        | ComputedType::Named(_)
+        | ComputedType::TemplateParameter(_)
+        | ComputedType::Value(_) => false,
     }
 }
 
@@ -183,6 +184,7 @@ fn has_an_elaborated_record(type_of: &ComputedType) -> bool {
 fn without_elaborated_records(type_of: &ComputedType) -> ComputedType {
     match type_of {
         ComputedType::ElaboratedRecord { of, .. } => without_elaborated_records(of),
+        ComputedType::Value(_) => type_of.clone(),
         ComputedType::Generic(generic) => ComputedType::Generic(Arc::new(GenericType {
             name: generic.name.clone(),
             arguments: generic
@@ -478,6 +480,7 @@ impl ComputedType {
     pub fn depends_on_a_parameter(&self) -> bool {
         match self {
             ComputedType::TemplateParameter(_) => true,
+            ComputedType::Value(_) => false,
             ComputedType::Generic(generic) => generic
                 .arguments
                 .iter()
@@ -526,6 +529,7 @@ impl ComputedType {
                 .get(name)
                 .cloned()
                 .unwrap_or_else(|| self.clone()),
+            ComputedType::Value(_) => self.clone(),
             ComputedType::Generic(generic) => ComputedType::Generic(Arc::new(GenericType {
                 name: generic.name.clone(),
                 arguments: generic

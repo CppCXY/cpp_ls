@@ -288,6 +288,10 @@ pub enum ComputedType {
     Generic(Arc<GenericType>),
     /// `T` / `_Ty` — a declaration's own template parameter, which a substitution replaces.
     TemplateParameter(SmolStr),
+    /// **A non-type template argument** — the `3` in `std::array<int, 3>`, or a value template parameter's argument.
+    /// It is not a type; it appears only inside a [`GenericType`]'s argument list. Boxed to keep the enum's 32-byte
+    /// budget (the same reason [`ArrayExtent::Written`] boxes its text).
+    Value(Box<SmolStr>),
     /// **A C record written with its tag** — `struct point`, `union value`. The tag is display and C-conversion
     /// evidence; the shape is the type underneath, so every structural question looks through it.
     ElaboratedRecord {
@@ -369,6 +373,7 @@ impl ComputedType {
                 Some(name.as_str())
             }
             ComputedType::Generic(generic) => Some(generic.name.as_str()),
+            ComputedType::Value(_) => None,
             ComputedType::Pointer(to) | ComputedType::Pack(to) => to.bare_name(),
             ComputedType::Reference { to, .. } => to.bare_name(),
             ComputedType::Array { of, .. } => of.bare_name(),
@@ -447,6 +452,7 @@ impl ComputedType {
         size_of::<ComputedType>()
             + match self {
                 ComputedType::Primary(_) => 0,
+                ComputedType::Value(written) => size_of::<SmolStr>() + written.len(),
                 ComputedType::Named(name) | ComputedType::TemplateParameter(name) => text(name),
                 ComputedType::Generic(generic) => {
                     size_of::<GenericType>()
@@ -486,7 +492,7 @@ impl ComputedType {
     pub fn replacing(&self, name: &str, with: &ComputedType) -> ComputedType {
         match self {
             ComputedType::Named(found) if found == name => with.clone(),
-            ComputedType::Named(_) => self.clone(),
+            ComputedType::Named(_) | ComputedType::Value(_) => self.clone(),
             ComputedType::Generic(generic) => ComputedType::Generic(Arc::new(GenericType {
                 name: generic.name.clone(),
                 arguments: generic
@@ -537,7 +543,7 @@ impl ComputedType {
                 .iter()
                 .find(|(parameter, _)| parameter == name)
                 .map_or_else(|| self.clone(), |(_, concrete)| concrete.clone()),
-            ComputedType::Primary(_) | ComputedType::Named(_) => self.clone(),
+            ComputedType::Primary(_) | ComputedType::Named(_) | ComputedType::Value(_) => self.clone(),
             ComputedType::Generic(generic) => ComputedType::Generic(Arc::new(GenericType {
                 name: generic.name.clone(),
                 arguments: generic
@@ -598,6 +604,7 @@ impl fmt::Display for ComputedType {
             ComputedType::Named(name) | ComputedType::TemplateParameter(name) => {
                 write!(out, "{name}")
             }
+            ComputedType::Value(written) => write!(out, "{written}"),
             ComputedType::Generic(generic) => {
                 write!(out, "{}<", generic.name)?;
                 for (at, argument) in generic.arguments.iter().enumerate() {

@@ -1706,6 +1706,7 @@ pub(crate) fn the_character_width(type_of: &ComputedType) -> Option<bool> {
             ComputedType::Named(name) => {
                 width_of_a_name(name, &mut wide, &mut narrow);
             }
+            ComputedType::Value(_) => {}
             ComputedType::Generic(generic) => {
                 width_of_a_name(&generic.name, &mut wide, &mut narrow);
                 pending.extend(generic.arguments.iter());
@@ -2104,7 +2105,7 @@ fn a_type_through_the_members(
         return type_of.clone();
     }
     match type_of {
-        ComputedType::Primary(_) | ComputedType::TemplateParameter(_) => type_of.clone(),
+        ComputedType::Primary(_) | ComputedType::TemplateParameter(_) | ComputedType::Value(_) => type_of.clone(),
         ComputedType::Named(name) => match a_name_through_the_members(
             index,
             scopes,
@@ -2536,6 +2537,7 @@ fn names_a_value_type(type_of: &ComputedType) -> bool {
         ComputedType::Named(name) | ComputedType::TemplateParameter(name) => {
             a_name_ends_in_value_type(name)
         }
+        ComputedType::Value(_) => false,
         ComputedType::Generic(generic) => {
             a_name_ends_in_value_type(&generic.name)
                 || generic.arguments.iter().any(names_a_value_type)
@@ -2562,6 +2564,7 @@ fn replace_bare_core(
 ) -> ComputedType {
     match type_of {
         ComputedType::Named(name) if matches(name) => with.clone(),
+        ComputedType::Value(_) => type_of.clone(),
         ComputedType::Generic(generic) if matches(&generic.name) => with.clone(),
         ComputedType::Generic(generic) => {
             ComputedType::Generic(Arc::new(index::types::GenericType {

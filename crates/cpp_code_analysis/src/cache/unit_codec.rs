@@ -79,7 +79,7 @@ const MAGIC: [u8; 4] = *b"UNIT";
 /// [`crate::summary_codec::CODEC_VERSION`] 50 added. A record written before it writes the type grammar tag where
 /// the decoder expects the argument tag, and a value argument of that record is a type named `42`, so it is refused
 /// rather than decoded into that wrong answer.
-pub const UNIT_CODEC_VERSION: u32 = 12;
+pub const UNIT_CODEC_VERSION: u32 = 13;
 
 #[derive(Debug)]
 pub enum DecodeError {
