@@ -1260,10 +1260,15 @@ pub fn braced_parameter_hints(
                     // that member (libstdc++'s `_M_elems`) in front of `6` would claim the reader wrote
                     // `. _M_elems = 6`, which is not what the list means. The same holds for any aggregate with an
                     // array member, so this is a structural refusal rather than a standard-library name.
-                    if fields
-                        .iter()
-                        .any(|(_, written)| written.trim_end().ends_with(']'))
-                    {
+                    if fields.iter().any(|(_, written)| {
+                        let written = written.trim();
+                        // An array field, or a dependent alias standing for one: libstdc++ writes
+                        // `std::array`'s storage as `typename __array_traits<_Tp, _Nm>::_Type`, which is not
+                        // textually an array but is the same storage. Naming it `. _M_elems =` would claim the
+                        // reader wrote an implementation detail. A **direct** field type (`int`, `Widget`) is
+                        // still named.
+                        written.ends_with(']') || written.starts_with("typename ")
+                    }) {
                         continue;
                     }
                     let shapes = fields

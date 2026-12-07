@@ -1228,9 +1228,12 @@ fn member_markdown(
     let members: &[ProjectMember] = raw
         .as_ref()
         .filter(|raw| {
-            raw.members
-                .iter()
-                .any(|member| session.index().member_name(member) == access.member)
+            // A **function** is documentation as the header writes it; a **data member** is a value whose
+            // instantiated type is the answer — `std::pair<int,int>::second` is `int`, not `_T2`.
+            raw.members.iter().any(|member| {
+                session.index().member_name(member) == access.member
+                    && session.index().member_kind(member) == Some(DeclKind::Function)
+            })
         })
         .map_or(&list.members, |raw| &raw.members);
     let candidates: Vec<&ProjectMember> = members
