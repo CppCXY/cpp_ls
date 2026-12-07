@@ -49,6 +49,29 @@ pub(crate) fn an_ascend_family_scans_cce_and_asc_sources() {
     );
 }
 
+/// **A header's context is the source the project names**, not the alphabetically first command in its directory.
+/// The two differ when one header is read by several programs; this is the choice `[header_context]` records.
+#[test]
+pub(crate) fn a_header_context_is_read_from_the_configuration() {
+    let project = Project::new("header-context");
+    project.write("include/items.h", "#define ITEM(name) name\n");
+    project.write("src/items.cpp", "#include \"items.h\"\nint item = 1;\n");
+    project.write("src/other.cpp", "#include \"items.h\"\nint other = 2;\n");
+    project.write(
+        ".cppls.toml",
+        "[header_context]\n\"include/items.h\" = \"src/items.cpp\"\n",
+    );
+
+    let providers = SessionFiles::new(OpenDocuments::new(), DiskFiles);
+    let session = Session::open(&project.root, providers, WatchFilter::new(&project.root));
+
+    assert_eq!(
+        session.the_unit_that_reads(&project.root.join("include/items.h")),
+        Some(project.root.join("src/items.cpp")),
+        "the configured source wins over every includer"
+    );
+}
+
 #[test]
 pub(crate) fn a_project_configuration_narrows_the_scan_and_widens_the_source_list() {
     // The two things `[workspace]` is for: a tree the analysis should not read, and an extension the engine

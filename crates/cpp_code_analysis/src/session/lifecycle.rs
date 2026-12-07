@@ -331,7 +331,17 @@ impl<F: FileProvider + Clone> Session<F> {
         {
             return Arc::clone(held);
         }
-        let config = Arc::new(self.config().for_file(file));
+        // **A header is configured through the unit that reads it.** Its own `for_file` can only borrow a command
+        // from the same directory; the project's answer — an explicit `[header_context]`, a source beside it, or an
+        // includer — carries the right include paths, defines and language. The memo is keyed by the header, so two
+        // headers of one source share the result but a context change invalidates only its own entry.
+        let header_context = (!CompilerConfig::states_its_own_family(file)
+            && !self.config().is_in_the_database(file))
+        .then(|| self.the_unit_that_reads(file))
+        .flatten()
+        .filter(|root| root != file);
+        let configured_for = header_context.as_deref().unwrap_or(file);
+        let config = Arc::new(self.config().for_file(configured_for));
         // **The client's language mode, when the project states none.** A header is the case this is for: its
         // family is deliberately nobody's guess (`for_file`), and "not told is not C" then lets C++-only rules fire
         // in a C project's `.h` files — 73 `cstyle-cast` findings on redis 8.x, all of them in headers
@@ -348,7 +358,9 @@ impl<F: FileProvider + Clone> Session<F> {
         // `.hpp`) is asked: those are facts about the file rather than about the program it belongs to. A mixed
         // project — `a.c` and `b.cpp` in one directory — is exactly the case this exists for, and the directory's
         // alphabetically first source is not an answer to it.
-        if !config.is_in_the_database(file)
+        if let Some(root) = header_context.as_deref() {
+            language = config.language_for(root);
+        } else if !config.is_in_the_database(file)
             && !CompilerConfig::states_its_own_family(file)
             && let Some(root) = self.the_unit_that_reads(file)
             && root != *file

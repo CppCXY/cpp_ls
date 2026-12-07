@@ -141,6 +141,12 @@ pub const PROJECT_CONFIG_FILE: &str = ".cppls.toml";
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ProjectConfig {
     pub workspace: WorkspaceSection,
+    /// **Which translation unit interprets a header** — `[header_context]`, relative path to root-relative source.
+    ///
+    /// A header has no compile command of its own. The default is the source with the same stem, then the unit that
+    /// includes it (see `Session::the_unit_that_reads`); this section is the explicit choice for a header that
+    /// belongs to several programs.
+    pub header_context: BTreeMap<String, String>,
     pub compile: CompileSection,
     pub index: IndexSection,
     pub diagnostics: DiagnosticsSection,
@@ -1178,6 +1184,28 @@ pub fn parse_config(text: &str, path: &Path) -> ConfigReport {
         let section = section.clone();
 
         match name.as_str() {
+            // **[header_context]** — explicit header -> translation-unit pairs. Read by hand because the
+            // section is a map rather than a struct; a value that is not a string is a configuration problem.
+            "header_context" => match section.as_table() {
+                Some(table) => {
+                    for (header, source) in table {
+                        match source.as_str() {
+                            Some(source) => {
+                                report
+                                    .config
+                                    .header_context
+                                    .insert(header.clone(), source.to_string());
+                            }
+                            None => report.problems.push(ConfigProblem::error(format!(
+                                "`[header_context] {header}` must name a source file as a string"
+                            ))),
+                        }
+                    }
+                }
+                None => report.problems.push(ConfigProblem::error(
+                    "`[header_context]` must be a table of header = source pairs",
+                )),
+            },
             "workspace" => match decode::<WorkspaceSection>(section, name) {
                 Ok(decoded) => report.config.workspace = decoded,
                 Err(problem) => report.problems.push(problem),
@@ -2040,6 +2068,26 @@ parameter_name = false
             "an unknown key does not turn the lens off"
         );
         assert_eq!(misspelled.problems.len(), 1, "{:?}", problems(&misspelled));
+    }
+
+    #[test]
+    fn header_context_is_a_map_of_header_to_source() {
+        let report = parse(
+            "\
+[header_context]
+\"include/items.h\" = \"src/items.cpp\"
+\"include/api.h\" = \"src/api.cpp\"
+",
+        );
+        assert!(report.problems.is_empty(), "{:?}", report.problems);
+        assert_eq!(
+            report.config.header_context.get("include/items.h").map(String::as_str),
+            Some("src/items.cpp")
+        );
+        assert_eq!(
+            report.config.header_context.get("include/api.h").map(String::as_str),
+            Some("src/api.cpp")
+        );
     }
 
     #[test]

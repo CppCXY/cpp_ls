@@ -180,6 +180,19 @@ impl<F: FileProvider + Clone> Session<F> {
     /// [`Session::cooking_materials`], because a rendering is filed and never revisited, where a timeline is
     /// re-walked the moment the queue drains.
     pub(crate) fn unit_and_state_of(&self, path: &Path) -> Option<(Arc<TranslationUnit>, bool)> {
+        // **A header is read through the unit that includes it.** Its own walk is a program that starts at the
+        // header and therefore misses everything the including file defined before the `#include` — the `ITEM` an
+        // X-macro header expands with, or `WINAPI` in `wincon.h`. The chosen root's timeline already has an
+        // environment for the header; serving that timeline is the whole of the context feature.
+        if !CompilerConfig::states_its_own_family(path)
+            && let Some(root) = self.the_unit_that_reads(path)
+            && root != path
+            && let Some((unit, provisional)) = self.unit_and_state_of(&root)
+            && unit.environment_of(path).is_some()
+        {
+            self.note_a_unit(Which::FromMemory);
+            return Some((unit, provisional));
+        }
         let key = queue_key(path);
 
         // **The guard is bound and dropped before the body**, not held across it: `held_units()` is a `Mutex`, and
@@ -600,6 +613,93 @@ impl<F: FileProvider + Clone> Session<F> {
         (context, identity)
     }
 
+    /// **The header -> source choice written in `.cppls.toml`.** Keys are relative to the workspace root (an
+    /// absolute spelling is accepted too), and the value is resolved the same way. `None` means the project did not
+    /// choose, and the default rules apply.
+    pub(crate) fn configured_header_context(&self, path: &Path) -> Option<PathBuf> {
+        let relative = path
+            .strip_prefix(&self.root)
+            .ok()
+            .map(|inside| inside.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|| path.to_string_lossy().replace('\\', "/"));
+        let written = self
+            .project_config()
+            .config
+            .header_context
+            .iter()
+            .find(|(header, _)| {
+                let header = header.replace('\\', "/");
+                header == relative
+                    || path == Path::new(header.as_str())
+                    || header == path.to_string_lossy().replace('\\', "/")
+            })
+            .map(|(_, source)| source.clone())?;
+        let chosen = PathBuf::from(written.replace('\\', "/"));
+        let chosen = if chosen.is_absolute() {
+            chosen
+        } else {
+            self.root.join(chosen)
+        };
+        // A choice for a file this project cannot read is stale, not a context: fall through to the defaults rather
+        // than making every query fail.
+        self.files.exists(&chosen).then_some(chosen)
+    }
+
+    /// **The translation units that could interpret a header**, for a UI that lets the reader choose. The explicit
+    /// configuration, the source beside it, and every file that includes it; duplicates removed and paths sorted so
+    /// two calls answer the same list.
+    pub fn header_context_candidates(&self, path: &Path) -> Vec<PathBuf> {
+        if CompilerConfig::states_its_own_family(path) {
+            return Vec::new();
+        }
+        let mut candidates: Vec<PathBuf> = Vec::new();
+        if let Some(chosen) = self.configured_header_context(path) {
+            candidates.push(chosen);
+        }
+        if let Some(sibling) = self.the_source_beside_a_header(path)
+            && !candidates.contains(&sibling)
+        {
+            candidates.push(sibling);
+        }
+        let mut includers = self.store.index().includers_of(path);
+        includers.sort();
+        for includer in includers {
+            if includer != path && !candidates.contains(&includer) {
+                candidates.push(includer);
+            }
+        }
+        if candidates.is_empty()
+            && let Some(root) = self.the_unit_that_reads(path)
+            && root != path
+        {
+            candidates.push(root);
+        }
+        candidates
+    }
+
+    /// **`foo.cpp` beside `foo.h`** — the conventional header/source pair. A header whose extension states its own
+    /// family (`.hpp`, `.hh`) is still a header; a source is not a candidate for itself.
+    pub(crate) fn the_source_beside_a_header(&self, path: &Path) -> Option<PathBuf> {
+        if !matches!(
+            path.extension().and_then(|extension| extension.to_str()),
+            Some("h" | "hh" | "hpp" | "hxx" | "h++")
+        ) {
+            return None;
+        }
+        let stem = path.file_stem()?;
+        for extension in ["cpp", "cc", "cxx", "c++", "c"] {
+            let candidate = path.with_file_name(format!(
+                "{}.{}",
+                stem.to_string_lossy(),
+                extension
+            ));
+            if self.files.exists(&candidate) {
+                return Some(candidate);
+            }
+        }
+        None
+    }
+
     /// The units table, with the lock taken — the one place the poison rule is written down.
     /// **Which translation unit the index says reads this file** — the root a header's environment belongs to.
     ///
@@ -618,6 +718,14 @@ impl<F: FileProvider + Clone> Session<F> {
     /// Not cached: the walk is over the include graph's reverse edges, a handful of steps per header, and a cache
     /// would have to be invalidated by every index insertion — the thing this method exists to stop depending on.
     pub(crate) fn the_unit_that_reads(&self, path: &Path) -> Option<PathBuf> {
+        // **The user's explicit context wins**, then the source beside the header, then the include graph. A
+        // header has no command of its own; these are the three answers the project can give for it.
+        if let Some(chosen) = self.configured_header_context(path) {
+            return Some(chosen);
+        }
+        if let Some(sibling) = self.the_source_beside_a_header(path) {
+            return Some(sibling);
+        }
         let project: HashSet<String> = self.project.iter().map(|root| queue_key(root)).collect();
         let a_root = |candidate: &Path| {
             if !project.contains(&queue_key(candidate)) {
