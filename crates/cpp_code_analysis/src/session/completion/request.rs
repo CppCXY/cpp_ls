@@ -914,7 +914,11 @@ impl<F: FileProvider + Clone> Session<F> {
             |call| self.template_arguments_of_a_call(view, call),
             |argument| match self.type_at(
                 view,
-                ReadingOffset::new(usize::from(argument.text_range().start())),
+                // **The end of the expression, not its start.** `type_at` answers the innermost expression at a
+                // byte; the start of `value > 0 || value < -1` is the name `value` (an `int`), and the start of
+                // `true ? 1 : 0` is `true` (a `bool`). Both are subexpressions, and the conversion question is
+                // about the whole value. The last byte is the whole expression's own.
+                ReadingOffset::new(usize::from(argument.text_range().end()).saturating_sub(1)),
             ) {
                 Known::Yes(found) => Some(found.type_of),
                 _ => None,
@@ -957,10 +961,7 @@ impl<F: FileProvider + Clone> Session<F> {
         let mut hints = inlay::conversion_hints(
             view,
             range,
-            |argument| match self.type_at(
-                view,
-                ReadingOffset::new(usize::from(argument.text_range().start())),
-            ) {
+            |argument| match self.type_of_the_expression(view, argument) {
                 Known::Yes(found) => found.type_value,
                 _ => None,
             },
@@ -982,10 +983,7 @@ impl<F: FileProvider + Clone> Session<F> {
         hints.extend(inlay::declaration_conversion_hints(
             view,
             range,
-            |expression| match self.type_at(
-                view,
-                ReadingOffset::new(usize::from(expression.text_range().start())),
-            ) {
+            |expression| match self.type_of_the_expression(view, expression) {
                 Known::Yes(found) => found.type_value,
                 _ => None,
             },

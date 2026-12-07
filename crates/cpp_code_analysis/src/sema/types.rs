@@ -1828,13 +1828,20 @@ fn trailing_template_id(written: &str) -> Option<usize> {
     // popped when the depth falls to zero *and the bracket is the last character* is the answer.
     let mut depth = 0usize;
     let mut openings: Vec<usize> = Vec::new();
+    // **A `>` inside parentheses is an operator, not a template close.** The standard's `array` guide returns
+    // `array<enable_if_t<(sizeof...(Rest) > 0), T>, Rest...>`; the old scan closed the outer `<` at the `>` of
+    // `> 0`, so the whole return lowered as one opaque name and the guide was skipped. Brackets and braces are
+    // grouped the same way: only angle brackets at the current grouping level delimit the template-id.
+    let mut grouping = 0usize;
     for (at, byte) in bytes.iter().enumerate() {
         match byte {
-            b'<' => {
+            b'(' | b'[' | b'{' => grouping += 1,
+            b')' | b']' | b'}' => grouping = grouping.saturating_sub(1),
+            b'<' if grouping == 0 => {
                 depth += 1;
                 openings.push(at);
             }
-            b'>' => {
+            b'>' if grouping == 0 => {
                 if depth == 0 {
                     // Unbalanced: not a template-id, and the name keeps its spelling.
                     return None;

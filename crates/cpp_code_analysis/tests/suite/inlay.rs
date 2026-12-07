@@ -885,6 +885,29 @@ void f() {
     );
 }
 
+/// **A whole expression already of the declared type is not a conversion.** `type_at` answers the innermost
+/// expression at a byte, so asking at the *start* of `true ? 1 : 0` answered `true` (a `bool`) and at the start of
+/// `value > 0 || value < -1` answered `value` (an `int`). Both drew a false `→ int`/`→ bool`. The end of the
+/// expression is where the whole value is.
+#[test]
+fn a_whole_expression_of_the_declared_type_is_not_a_conversion() {
+    let source = "\
+void f() {
+    int value = true ? 1 : 0;
+    bool either = value > 0 || value < -1;
+    (void)value; (void)either;
+}
+";
+    let session = session_with(&[("/p/a.cpp", source)]);
+    let view = session.view("/p/a.cpp").expect("the file is held");
+    let whole = SourceRange::new(0, view.source.len());
+    let hints = session.conversion_hints(&view, whole);
+    assert!(
+        hints.is_empty(),
+        "the ternary is an int and the disjunction a bool; neither converts"
+    );
+}
+
 /// **A `return` whose value converts is hinted too** — `int f() { return 1.5; }` draws `→ int` after the value.
 #[test]
 fn a_return_conversion_is_hinted() {
