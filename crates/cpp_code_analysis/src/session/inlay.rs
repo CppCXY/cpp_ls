@@ -1091,9 +1091,17 @@ where
         let Some(enumeration) = CppEnumDef::cast(node) else {
             continue;
         };
-        if enumeration.get_body().is_none()
-            || !contains(range, enumeration.syntax().text_range().start().into())
-        {
+        let Some(body) = enumeration.get_body() else {
+            continue;
+        };
+        if !contains(range, enumeration.syntax().text_range().start().into()) {
+            continue;
+        }
+        // **An enumeration whose body includes a file is not folded here.** Its enumerators come from that include
+        // (the X-macro pattern), and the file's own tree has no names to fold; answering `ColourCount = 1` after
+        // `ColourFirst` is a wrong number, not a missing one. The rendering path is the one that can see the
+        // included enumerators, and until it does this enumeration gets no value hints.
+        if body.text().to_string().contains("#include") {
             continue;
         }
         for enumerator in enumeration.get_enumerators() {

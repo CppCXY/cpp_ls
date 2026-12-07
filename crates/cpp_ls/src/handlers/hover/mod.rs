@@ -2720,19 +2720,11 @@ fn declaration_markdown_with(
             },
         )
     {
+        // **A partial layout is not shown.** The numbers beside it would be a guess, and listing every member the
+        // walk could not size buried the useful part of the card under implementation names (`std::string`'s
+        // `_M_dataplus`, `find`, `rfind`, …). Silence is the honest card when the answer is unknown.
         if layout.unknown.is_empty() {
             out.push_str(&format!("\n\n{}", layout.describe(&qualified)));
-        } else {
-            let named: Vec<String> = layout
-                .unknown
-                .iter()
-                .map(|name| format!("`{name}`"))
-                .collect();
-            out.push_str(&format!(
-                "\n\n**Layout** — not computed: {} cannot be sized here (a bitfield, a dependent type such as \
-                 `_Rebind_alloc_t<_Alloc, _Ty>`, or one the index does not hold).\n",
-                named.join(", ")
-            ));
         }
     }
 
