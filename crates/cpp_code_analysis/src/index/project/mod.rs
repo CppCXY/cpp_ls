@@ -864,6 +864,10 @@ mod type_of;
 
 pub(crate) use type_of::*;
 
+mod ctad;
+
+pub(crate) use ctad::*;
+
 mod deductions;
 
 pub(crate) use deductions::*;

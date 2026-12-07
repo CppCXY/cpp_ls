@@ -3790,6 +3790,15 @@ pub(crate) fn declared_type(
             ) {
                 return Known::Yes(with_arguments);
             }
+            // **A class template with no arguments is not a type.** When the declaration is a class template and no
+            // guide, constructor or aggregate pairing covered it, the bare name is not the honest answer — it is a
+            // template-id with a hole. `std::pair pair{}` and two guides that disagree both land here, and `Unknown`
+            // is what says the language's own rule did not settle the instantiation.
+            if names_a_class_template(index, path, name) {
+                return Known::Unknown(UnknownReason::UnknownType(Box::from(format!(
+                    "{name}{{…}}"
+                ))));
+            }
         }
         if let Known::Yes((from_the_initializer, _)) =
             initializer_type(memo, index, declaring, scopes, root, path, named, depth + 1)
@@ -3803,7 +3812,7 @@ pub(crate) fn declared_type(
                 &from_the_initializer,
             )
         {
-            return Known::Yes(parse_type_spelling(&with_arguments));
+            return Known::Yes(with_arguments);
         }
     }
 

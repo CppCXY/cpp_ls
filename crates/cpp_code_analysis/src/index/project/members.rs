@@ -355,74 +355,13 @@ pub(crate) fn a_namespace_aliass_target(
     }
 }
 
-/// **What a class-template use with no written arguments stands for, from the standard's own guides.**
-///
-/// `std::tuple{1, 2.5, s}` is `std::tuple<int, double, S>` and `std::pair pair{4, 5}` is `std::pair<int, int>` — the
-/// standard fixes both, and neither is readable from libstdc++'s constructors (a constrained variadic template for `tuple`,
-/// and a `pair` whose declaring class the walk does not reach). A table is the honest form for a closed set: the names are
-/// the standard's, and a class a project calls `pair` is not `std::pair` (the spelling must be `std`-qualified, or the fact
-/// must say its scope is `std`).
-///
-/// The number of elements has to line up with the rule, which is what keeps `std::pair one{1}` from answering a
-/// `pair<int>` the language would reject.
-pub(crate) fn the_deduction_the_standard_fixes(
-    name: &str,
-    class_as_written: &str,
-    element_types: &[ComputedType],
-) -> Option<Vec<ComputedType>> {
-    let plain = class_as_written
-        .rsplit("::")
-        .next()
-        .unwrap_or(class_as_written);
-    let in_the_library = class_as_written.contains("std::") || name.starts_with("std::");
-    if !in_the_library {
-        return None;
-    }
-
-    // **Every element, one per parameter** — `pair` takes exactly two, `tuple` as many as are written.
-    match plain {
-        "pair" if element_types.len() == 2 => {
-            return Some(element_types.to_vec());
-        }
-        "tuple" if !element_types.is_empty() => {
-            return Some(element_types.to_vec());
-        }
-        _ => {}
-    }
-
-    // **One argument, from the first element** — the containers whose braced form is
-    // `Container(std::initializer_list<T>)`.
-    let from_the_first = matches!(
-        plain,
-        "optional"
-            | "vector"
-            | "list"
-            | "deque"
-            | "set"
-            | "multiset"
-            | "unordered_set"
-            | "unordered_multiset"
-            | "basic_string"
-            | "valarray"
-            | "initializer_list"
-            | "stack"
-            | "queue"
-            | "priority_queue"
-            | "span"
-    );
-    if from_the_first && element_types.len() == 1 {
-        return Some(element_types.to_vec());
-    }
-    None
-}
-
 /// **The class arguments a braced initialisation deduces** — `std::pair pair{1, 2}` is a `pair<int, int>`.
 ///
-/// C++17's deduction for a class template with no written arguments: the initialiser's elements are the constructor's
-/// arguments, and the constructor's parameters say what each template parameter stands for. `deduce_the_parameters` is
-/// the pairing (a parameter written as one template parameter, reference qualifiers stripped); this walks the class's
-/// constructors, keeps the ones that deduce **every** parameter, and answers only when they agree — the same falsifiable
-/// rule the overload arm uses.
+/// C++17's deduction for a class template with no written arguments: the initialiser's elements are the arguments, and
+/// the class's **deduction guides** — explicit ones in the declaring file, the implicit ones its constructors stand
+/// for, and C++20's aggregate pairing — say what each parameter stands for. That whole engine is
+/// [`super::the_class_template_arguments`]; this function is its braced-initialisation edge, and the only thing it adds
+/// is the element types.
 ///
 /// `None` when the spelling already names a type (`pair<int, int>`), when it is not a class template, when an element's
 /// type is unknown (a lambda's type is unnamed, and guessing one would print an instantiation nobody wrote), or when the
@@ -443,11 +382,6 @@ pub(crate) fn the_arguments_a_braced_initialisation_deduces(
     if spelled.contains('<') {
         return None;
     }
-    let class = parse_type_spelling(spelled);
-    let ComputedType::Named(name) = &class else {
-        return None;
-    };
-
     let element_types: Vec<ComputedType> = elements
         .iter()
         .filter_map(|element| {
@@ -473,106 +407,16 @@ pub(crate) fn the_arguments_a_braced_initialisation_deduces(
         return None;
     }
 
-    // **The class's template parameters, from the declaration or from its own members.**
-    //
-    // The index's name query is the direct answer, and it declines a spelling written in an expression in a session that
-    // has not indexed the project (`std::pair{1, 2}` — the class is declared in the same file). The member list is the
-    // query the deduction walks anyway, and every member of a class template carries the class's parameters
-    // (`DeclFact::parameters` is what pairs them with a use's arguments), so the fallback is not a second guess: it is the
-    // same field, read from a fact that is in hand.
-    //
-    // **Two lookups, and no walk, before the standard's own guides are consulted** — see below for why the order is the
-    // whole of this change.
-    let declared = index
-        .definitions(name, path)
-        .value()
-        .and_then(|found| {
-            found.found.into_iter().find(|declaration| {
-                index
-                    .definition_fact(declaration)
-                    .is_some_and(|fact| !fact.parameters().is_empty())
-            })
-        })
-        .or_else(|| index.definition(name, path).value());
-    let class_as_written = match &declared {
-        Some(declaration) => index
-            .definition_fact(declaration)
-            .map_or_else(|| name.to_string(), |fact| fact.qualified_name()),
-        None => name.to_string(),
-    };
-
-    // **The standard's own guides, before the walk that reads a class's members.** The library's constructors are
-    // constrained templates (`tuple(_UElements&&...) requires …`), which no pairing of the class's parameters can read;
-    // the guide is a fact about the standard rather than about the text, so it needs neither the declaration's
-    // parameters nor the member list.
-    //
-    // **It used to sit below `members_of`, and that is the defect this fixes.** `members_of` is the one call here that
-    // costs more than a query: measured on `std::tuple tuple{1, 2.5, std::string{"three"}}` in a nine-line file, listing
-    // the members of a class template whose base is written in the pack (`tuple` inherits `_Tuple_impl<0, _Elements...>`,
-    // which inherits `_Tuple_impl<1, …>`) took the server **16–20 seconds and 1–2 GB** for one inlay hint, and the
-    // request never came back inside the client's deadline. The answer the table holds was available before the walk
-    // started: a table that exists so that a walk is unnecessary cannot be read after it.
-    if let Some(deduced) = the_deduction_the_standard_fixes(name, &class_as_written, &element_types)
-    {
-        return Some(ComputedType::named(class_as_written, deduced));
-    }
-    let constructor_name = class_as_written
-        .rsplit("::")
-        .next()
-        .unwrap_or(&class_as_written);
-
-    let Known::Yes(listed) = members_of(index, scopes, root, path, &class_as_written) else {
-        return None;
-    };
-    let parameters = match declared {
-        Some(declaration)
-            if index
-                .definition_fact(&declaration)
-                .is_some_and(|fact| !fact.parameters().is_empty()) =>
-        {
-            index
-                .definition_fact(&declaration)
-                .map(|fact| fact.parameters().to_vec())
-                .unwrap_or_default()
-        }
-        _ => listed.members.iter().find_map(|member| {
-            let parameters = index.member_fact(member)?.parameters();
-            (!parameters.is_empty()).then(|| parameters.to_vec())
-        })?,
-    };
-
-    if parameters.is_empty() {
-        return None;
-    }
-
-    let mut agreed: Option<Vec<ComputedType>> = None;
-    for constructor in listed
-        .members
-        .iter()
-        .filter(|member| index.member_kind(member) == Some(DeclKind::Function))
-        .filter(|member| index.member_name(member) == constructor_name)
-    {
-        let deduced = deduce_the_parameters(
-            &parameters,
-            index.member_parameter_list(constructor).as_deref(),
-            &element_types,
-        );
-        // Every parameter must have been replaced: one left standing is not a deduction.
-        let every = deduced.iter().all(|argument| {
-            !matches!(argument, ComputedType::Named(found)
-                if parameters.iter().any(|parameter| parameter == found))
-        });
-        if !every {
-            continue;
-        }
-        match &agreed {
-            Some(previous) if *previous != deduced => return None,
-            Some(_) => {}
-            None => agreed = Some(deduced),
-        }
-    }
-
-    agreed.map(|arguments| ComputedType::named(name.clone(), arguments))
+    the_class_template_arguments(
+        index,
+        declaring,
+        scopes,
+        root,
+        path,
+        spelled,
+        &element_types,
+        Initialization::Braced,
+    )
 }
 
 /// **What a pointer-like class's arrow reaches** — its `element_type`, with the class's parameters substituted.

@@ -516,13 +516,13 @@ fn a_type_whose_last_segment_is_the_declared_name_is_not_dropped() {
 /// auto [increment, copy] = instance.make_incrementer();   // and it returns `std::pair{…}`
 /// ```
 ///
-/// C++17 deduces a class template's arguments from the constructor at a braced initialisation. The engine answered the
+/// C++17 deduces a class template's arguments from the guides its class and file declare. The engine answered the
 /// class's **bare name** — a type with an argument missing — so nothing downstream substituted and every member stayed
 /// `_T1`/`_T2`.
 ///
-/// The deduction walks the class's constructors and pairs their written parameters with the initialiser's element
-/// types (`deduce_the_parameters`, which already handles a parameter written as one template parameter with reference
-/// qualifiers). It answers only when **every** parameter is deduced and every candidate agrees.
+/// The deduction reads the class's own declarations: its explicit guides, the implicit ones its constructors stand
+/// for, and C++20's aggregate pairing (`the_class_template_arguments`). It answers only when **every** parameter is
+/// deduced and every candidate agrees.
 #[test]
 fn a_braced_initialisation_of_a_class_template_deduces_its_arguments() {
     let session = session_with(&[(

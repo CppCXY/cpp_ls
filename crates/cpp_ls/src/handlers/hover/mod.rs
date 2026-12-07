@@ -2144,6 +2144,33 @@ fn is_a_structured_binding_type(written: &str) -> bool {
     written.contains("auto") && written.contains('[')
 }
 
+/// **Is this a class template written without its arguments?** `std::pair pair{1, 2}` records the written spelling
+/// `std::pair`, which is a template-id with a hole rather than a type. The declaration the index holds is what says
+/// so; the question is asked only for a *variable's* card, and the deduced answer is used only when it is the
+/// instantiation of that same spelling (see the caller).
+fn names_a_class_template_without_arguments(
+    session: &Session<DiskFiles>,
+    at: &std::path::Path,
+    written: &str,
+) -> bool {
+    let written = written.trim();
+    if written.is_empty() || written.contains('<') {
+        return false;
+    }
+    let written = written
+        .trim_start_matches("const ")
+        .trim_start_matches("volatile ")
+        .trim();
+    if written.is_empty() {
+        return false;
+    }
+    session
+        .index()
+        .files_declaring(written, at)
+        .iter()
+        .any(|found| found.fact.kind == DeclKind::Type && !found.fact.parameters().is_empty())
+}
+
 fn declaration_markdown(
     session: &Session<DiskFiles>,
     view: &FileView,
@@ -2302,10 +2329,19 @@ fn declaration_markdown_with(
     // The spelling replaces the written one **whole**: the deduced type already carries the `&` (or `&&`) that the
     // declarator writes, so nothing is appended beside it and nothing of `auto` is kept.
     let written_type = shown_type_of(session.index(), &corrected);
-    if matches!(corrected.kind, DeclKind::Variable)
+    let a_placeholder = matches!(corrected.kind, DeclKind::Variable)
         && written_type.as_deref().is_none_or(|written| {
             sema::types::is_a_deduced_type(written) || is_a_structured_binding_type(written)
-        })
+        });
+    // **A class template with no written arguments is not a type either.** `std::pair pair{1, 2}` records
+    // `std::pair`, and the braces are the only place its arguments are written; the card shows what the same
+    // declaration's `type_at` answers. A class template whose deduction failed answers `Unknown`, so nothing is
+    // replaced and the card keeps the written spelling — the same refusal the sentence above makes for `auto`.
+    let a_class_template = matches!(corrected.kind, DeclKind::Variable)
+        && written_type.as_deref().is_some_and(|written| {
+            names_a_class_template_without_arguments(session, &view.path, written)
+        });
+    if (a_placeholder || a_class_template)
         && is_the_viewed_file(view, &found_file)
         && let Known::Yes(deduced) = session.type_at(
             view,
@@ -2316,15 +2352,44 @@ fn declaration_markdown_with(
         // way this layer can turn "nothing was written" into the *type* `void`.
         && !deduced.type_of.trim().is_empty()
     {
-        // **The reference belongs to the binding, not to the element type.** `type_at` decomposes the pattern to the
-        // element (`const std::string`); the `&` in `const auto& [key, value]` is still what the name denotes.
-        let reference = structured_binding_reference(written_type.as_deref().unwrap_or_default());
-        let deduced = if reference.is_empty() || deduced.type_of.ends_with('&') {
-            deduced.type_of
-        } else {
-            format!("{}{reference}", deduced.type_of)
-        };
-        set_the_written_type(&mut corrected, deduced);
+        // The reference belongs to the binding, not to the element type — and for a class template the deduced answer
+        // must be the **instantiation of the written name**, not some other type the expression path happened to
+        // reach. `std::pair` → `std::pair<int, int>` qualifies; `int` for a written `std::pair` does not.
+        let more_specific = a_placeholder
+            || written_type.as_deref().is_some_and(|written| {
+                let written = written
+                    .trim()
+                    .trim_start_matches("const ")
+                    .trim_start_matches("volatile ")
+                    .trim();
+                if written.contains('<') {
+                    return false;
+                }
+                // The written spelling may be unqualified where the index's declaration is not (`pair` vs
+                // `std::pair`), so the **last segment** is what says the deduced instantiation is this class.
+                let written_last = written.rsplit("::").next().unwrap_or(written);
+                let deduced_last = deduced
+                    .type_of
+                    .split('<')
+                    .next()
+                    .unwrap_or(&deduced.type_of)
+                    .rsplit("::")
+                    .next()
+                    .unwrap_or(&deduced.type_of);
+                written_last == deduced_last && deduced.type_of.contains('<')
+            });
+        if more_specific {
+            // **The reference belongs to the binding, not to the element type.** `type_at` decomposes the pattern to the
+            // element (`const std::string`); the `&` in `const auto& [key, value]` is still what the name denotes.
+            let reference =
+                structured_binding_reference(written_type.as_deref().unwrap_or_default());
+            let deduced = if reference.is_empty() || deduced.type_of.ends_with('&') {
+                deduced.type_of
+            } else {
+                format!("{}{reference}", deduced.type_of)
+            };
+            set_the_written_type(&mut corrected, deduced);
+        }
     }
     if let Some(returns) = shown_returns_of(session.index(), &corrected)
         && let Some(better) = the_type_the_macros_leave(session, &found_file, &corrected, &returns)

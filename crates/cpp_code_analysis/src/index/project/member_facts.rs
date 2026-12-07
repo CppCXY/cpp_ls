@@ -263,36 +263,14 @@ pub(crate) fn member_bindings(
     TypeBindings::new(names, arguments.to_vec())
 }
 
-/// **The arguments a class template deduces from an initializer** — C++17's implicit guide, for the one shape this can be
-/// sure of.
+/// **The arguments a class template deduces from a parenthesised initializer** — `Box box(7)` is a `Box<int>`.
 ///
-/// `Box box(7);` where `Box` is `template <typename T> class Box { Box(T); … };` is a `Box<int>`: the standard says
-/// the implicit guides are built from the constructors, and a constructor taking exactly the template parameter is the
-/// common case. `None` — meaning *answer the name as written* — for two parameters, for a constructor whose parameter
-/// names something else, and for a class with no constructor of that shape, because a guessed argument would print an
-/// instantiation nobody asked for.
-/// **The arguments a class template deduces from an initializer** — C++17's implicit guide, for the one shape this can be
-/// sure of.
+/// The rule is the same one a braced initialisation uses, and it lives in one place —
+/// [`super::the_class_template_arguments`]. This is the parenthesised edge: the initializer is one argument, not a list
+/// of elements, which is the only difference between the two spellings.
 ///
-/// ``Box box(7);`` where ``Box`` is ``template <typename T> class Box { Box(T); … };`` is a ``Box<int>``: the standard
-/// says the implicit guides are built from the constructors, and a constructor taking exactly the template parameter is
-/// the common case. ``None`` — meaning *answer the name as written* — for two parameters, for a constructor whose
-/// parameter names something else, and for a class with no constructor of that shape, because a guessed argument would
-/// print an instantiation nobody asked for.
-///
-/// # Where the constructor is read, and why from two places
-///
-/// A constructor is **not a binding** of its class's scope: a scope is keyed by name and `Box::Box` is not a name any
-/// lookup asks for. So it is read from the class's own body —
-///
-/// ```text
-/// the tree    the class is declared in the file being edited        `class Box { explicit Box(T); }`
-/// the index   it is declared in a header this file includes         the header's facts, scope `ns::Box`, name `Box`
-/// ```
-///
-/// — and the second case is not a refinement: measured on a `.cpp` that includes a header holding the template, the
-/// rendering inlined the *facts* (members answered 2 of 2) and not the *body*, so the tree held no `ClassDef` at all and
-/// the deduction answered the bare template name.
+/// `None` when no guide or constructor covers every class parameter, or when the candidates disagree; a guessed
+/// instantiation is worse than the written template name.
 pub(crate) fn deduced_class_template_arguments(
     index: &ProjectIndex,
     scopes: &ScopeTree,
@@ -301,164 +279,17 @@ pub(crate) fn deduced_class_template_arguments(
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     class: &str,
     initializer: &ComputedType,
-) -> Option<String> {
-    let parameters = class_template_parameters(
-        &sema::declarations::ShapeTable::new(),
+) -> Option<ComputedType> {
+    the_class_template_arguments(
         index,
+        declaring,
         scopes,
         root,
         path,
         class,
-    );
-    let [only] = parameters.as_slice() else {
-        return None;
-    };
-    let simple = class.rsplit("::").next().unwrap_or(class);
-
-    // **A hand-written deduction guide** — the language's own spelling of the rule, and the only source for a class
-    // whose constructor does not take the parameter: `template <typename T> Wrap(T) -> Wrap<T>;`. Asked first, because
-    // a guide that exists *is* the rule the language applies.
-    if let Some(deduced) = the_deduction_guide_deduces(root, class, simple, only, initializer) {
-        return Some(deduced);
-    }
-    if the_constructor_takes(root, class, simple, only) {
-        return Some(format!("{class}<{initializer}>"));
-    }
-    // **The header that declares it.** A `.cpp` whose rendering did not inline the template's *body* has no `ClassDef`
-    // to read, and the index keeps no fact for a constructor — so the file that declares the class is parsed and the same
-    // scan runs over its tree. `declaring` is the request layer's file provider, the one the type queries already use.
-    for declared in index.files_declaring(simple, path) {
-        if declared.file == path {
-            continue;
-        }
-        let Some(view) = declaring(&declared.file) else {
-            continue;
-        };
-        if let Some(deduced) =
-            the_deduction_guide_deduces(&view.root, class, simple, only, initializer)
-        {
-            return Some(deduced);
-        }
-        if the_constructor_takes(&view.root, class, simple, only) {
-            return Some(format!("{class}<{initializer}>"));
-        }
-    }
-    None
-}
-
-/// Does `class` declare a constructor whose first parameter **is** the template parameter `only`?
-///
-/// The two sources are tried in the order the answer is cheapest: the tree this file's reading already holds, then the
-/// index's facts for the header that declares it.
-pub(crate) fn the_constructor_takes(
-    root: &CppSyntaxNode,
-    _class: &str,
-    simple: &str,
-    only: &str,
-) -> bool {
-    // **In this file's own tree.** The class is found by its own name rather than through a scope: a class scope holds
-    // its members, and the class itself is bound in the scope that encloses it, so a walk from the scope is the long way
-    // round.
-    let in_the_tree = root.descendants().find(|node| {
-        matches!(
-            CppSyntaxKind::from(node.kind()),
-            CppSyntaxKind::ClassDef | CppSyntaxKind::StructDef | CppSyntaxKind::UnionDef
-        ) && node.children().any(|child| {
-            CppSyntaxKind::from(child.kind()) == CppSyntaxKind::NameExpr
-                && child.text().to_string().trim() == simple
-        })
-    });
-    if let Some(node) = in_the_tree {
-        for declaration in node.descendants() {
-            if CppSyntaxKind::from(declaration.kind()) != CppSyntaxKind::Declaration {
-                continue;
-            }
-            // **A constructor, by its own text.** `explicit Box(T value) : value_(value) {}` is a declaration whose
-            // specifier sequence may hold `explicit` alone with the name in the declarator, so reading only the
-            // specifiers found the constructor in a class without a member-initializer list and not in one with it.
-            // The shape matched is `[explicit] Name (`, which nothing else in a class body is: a member function starts
-            // with its return type.
-            let text = declaration.text().to_string();
-            let head = text
-                .trim_start()
-                .trim_start_matches("explicit")
-                .trim_start();
-            if !(head.starts_with(simple) && head[simple.len()..].trim_start().starts_with('(')) {
-                continue;
-            }
-            let Some(parameters) = declaration
-                .descendants()
-                .find(|child| CppSyntaxKind::from(child.kind()) == CppSyntaxKind::ParameterList)
-            else {
-                continue;
-            };
-            if the_first_parameter_is(&parameters.text().to_string(), only) {
-                return true;
-            }
-        }
-        return false;
-    }
-    false
-}
-
-/// **What a hand-written deduction guide says**, for the identity form: `Name(T) -> Name<T>`.
-///
-/// ```cpp
-/// template <typename T>
-/// Wrap(T) -> Wrap<T>;      //  Wrap wrapped(7);   is a Wrap<int>
-/// ```
-///
-/// The guide is a declaration whose text holds `->`: the head is `[template <…>] Name(params)` and the tail is the type
-/// it deduces to. Only the identity form is read — the return type is exactly `Name<T>` for the class's single template
-/// parameter — because anything else (`Name<T*>`, two parameters, a pack) is a pattern match this layer does not do, and a
-/// wrong argument would print an instantiation nobody asked for.
-pub(crate) fn the_deduction_guide_deduces(
-    root: &CppSyntaxNode,
-    class: &str,
-    simple: &str,
-    only: &str,
-    initializer: &ComputedType,
-) -> Option<String> {
-    let deduces_to = format!("{simple}<{only}>");
-    for declaration in root.descendants() {
-        if CppSyntaxKind::from(declaration.kind()) != CppSyntaxKind::Declaration {
-            continue;
-        }
-        let text = declaration.text().to_string();
-        let Some((head, tail)) = text.split_once("->") else {
-            continue;
-        };
-        let returns = tail.trim().trim_end_matches(';').trim();
-        if returns != deduces_to {
-            continue;
-        }
-        let head = head.trim();
-        let Some(open) = head.rfind('(') else {
-            continue;
-        };
-        // **The guide's name**, which is the last token before its parameter list: `template <typename T>` then `Wrap`.
-        let name = head[..open]
-            .rsplit(|character: char| character.is_whitespace() || character == '>')
-            .find(|word| !word.is_empty())
-            .unwrap_or_default();
-        if name != simple {
-            continue;
-        }
-        if the_first_parameter_is(&head[open..], only) {
-            return Some(format!("{class}<{initializer}>"));
-        }
-    }
-    None
-}
-
-/// Is the first parameter of `list` — `(T value)`, `(const T& value)` — spelled with the template parameter?
-pub(crate) fn the_first_parameter_is(list: &str, only: &str) -> bool {
-    list.trim_start_matches('(')
-        .split(',')
-        .next()
-        .unwrap_or_default()
-        .split(|character: char| !character.is_alphanumeric() && character != '_')
-        .any(|word| word == only)
+        std::slice::from_ref(initializer),
+        Initialization::Parenthesised,
+    )
 }
 
 pub(crate) fn class_template_parameters(

@@ -37,6 +37,8 @@ mod constrained_completion;
 mod contracts;
 #[path = "suite/cooked.rs"]
 mod cooked;
+#[path = "suite/ctad.rs"]
+mod ctad;
 #[path = "suite/definition.rs"]
 mod definition;
 #[path = "suite/diagnostics.rs"]

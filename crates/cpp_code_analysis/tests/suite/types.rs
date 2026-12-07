@@ -4596,10 +4596,10 @@ auto result = f();
 ///
 /// `std::tuple tuple{1, 2.5}` is `std::tuple<int, double>` — a fact the standard fixes, not one the constructors say
 /// (`tuple`'s constructors are constrained variadic templates) and not one a member list can say either. This asserts
-/// the answer; the *cost* of getting it is the other half and is written where the code is: the table that holds the
-/// fact used to be consulted **after** `members_of`, and on a class template whose base is written in its pack that
-/// walk does not terminate (`_Tuple_impl<0, _Elements...>` → `_Tuple_impl<0 + 1, _Tail...>` → … — a different spelling
-/// every level, and the walk stops only on a repeated spelling).
+/// the answer; the *cost* of getting it is the other half and is written where the code is: the guide used to be
+/// consulted **after** `members_of`, and on a class template whose base is written in its pack that walk does not
+/// terminate (`_Tuple_impl<0, _Elements...>` → `_Tuple_impl<0 + 1, _Tail...>` → … — a different spelling every level,
+/// and the walk stops only on a repeated spelling).
 ///
 /// Measured before both changes: `textDocument/inlayHint` on a nine-line file containing `std::tuple tuple{1, 2.5, s}`
 /// never returned (120 s — the client's own deadline) and the server reached **2 GB**; after, the request took **8 ms**
@@ -4621,6 +4621,9 @@ template <int N> struct impl<N> {};
 template <typename... Elements> struct tuple : impl<0, Elements...> {
     int own;
 };
+
+template <typename... Elements>
+tuple(Elements...) -> tuple<Elements...>;
 
 }  // namespace std
 

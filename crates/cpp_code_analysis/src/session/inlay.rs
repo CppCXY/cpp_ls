@@ -1255,6 +1255,17 @@ pub fn braced_parameter_hints(
                     else {
                         continue;
                     };
+                    // **A data member written as an array is storage, not a field one element initialises.**
+                    // `std::array array{6, 7, 8}` initialises the elements of the class's array member, and naming
+                    // that member (libstdc++'s `_M_elems`) in front of `6` would claim the reader wrote
+                    // `. _M_elems = 6`, which is not what the list means. The same holds for any aggregate with an
+                    // array member, so this is a structural refusal rather than a standard-library name.
+                    if fields
+                        .iter()
+                        .any(|(_, written)| written.trim_end().ends_with(']'))
+                    {
+                        continue;
+                    }
                     let shapes = fields
                         .into_iter()
                         .map(|(name, written)| Some((name, Some(written))))
