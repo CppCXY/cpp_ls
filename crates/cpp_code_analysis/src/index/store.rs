@@ -422,10 +422,17 @@ impl<F: FileProvider> DetachedRead<F> {
             outcome: PreparedOutcome::Built {
                 summary,
                 stored: false,
+                unstored_because: Some(UnstoredBecause::Rendering),
                 cooked,
             },
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UnstoredBecause {
+    Rendering,
+    UnresolvedIncludes,
 }
 
 enum PreparedOutcome {
@@ -437,6 +444,8 @@ enum PreparedOutcome {
     Built {
         summary: FileSummary,
         stored: bool,
+        /// Why a built summary was not written, for the two split counters.
+        unstored_because: Option<UnstoredBecause>,
         /// **The rendering's own reading**, when the summary came from one — a file read through its timeline has both
         /// layers, and the cooked one is what a query prefers (see `ProjectIndex::the_reading_for`).
         cooked: Option<CookedFile>,
@@ -462,6 +471,12 @@ pub struct StoreStats {
     /// Summaries built and deliberately **not** written, because they say something about the filesystem that a
     /// key computed from the text cannot check. See the module documentation.
     pub unstored: usize,
+    /// Of [`Self::unstored`], the ones read through a rendering/timeline. A rendering depends on the environment at
+    /// the include site, so the text-only key cannot describe it.
+    pub unstored_rendering: usize,
+    /// Of [`Self::unstored`], the ones with an unconditional `#include` whose target did not resolve. Whether the
+    /// target exists is a filesystem fact the key cannot check.
+    pub unstored_unresolved: usize,
     /// **Refined readings the disk served** — files whose refinement this session did not rebuild. The number a warm
     /// start is judged by: see `docs/refinement.md` §3.2.
     pub stored_refinements_served: usize,
@@ -488,6 +503,12 @@ impl StoreStats {
             reused: self.reused.saturating_sub(earlier.reused),
             rebuilt: self.rebuilt.saturating_sub(earlier.rebuilt),
             unstored: self.unstored.saturating_sub(earlier.unstored),
+            unstored_rendering: self
+                .unstored_rendering
+                .saturating_sub(earlier.unstored_rendering),
+            unstored_unresolved: self
+                .unstored_unresolved
+                .saturating_sub(earlier.unstored_unresolved),
             stored_refinements_served: self
                 .stored_refinements_served
                 .saturating_sub(earlier.stored_refinements_served),
@@ -1245,6 +1266,11 @@ impl<F: FileProvider> SummaryStore<F> {
             outcome: PreparedOutcome::Built {
                 summary,
                 stored,
+                unstored_because: (!stored).then_some(if from_a_rendering {
+                    UnstoredBecause::Rendering
+                } else {
+                    UnstoredBecause::UnresolvedIncludes
+                }),
                 cooked,
             },
             with_environment: from_a_rendering,
@@ -1323,11 +1349,19 @@ impl<F: FileProvider> SummaryStore<F> {
             PreparedOutcome::Built {
                 summary,
                 stored,
+                unstored_because,
                 cooked,
             } => {
                 self.stats.rebuilt += 1;
                 if !stored {
                     self.stats.unstored += 1;
+                    match unstored_because {
+                        Some(UnstoredBecause::Rendering) => self.stats.unstored_rendering += 1,
+                        Some(UnstoredBecause::UnresolvedIncludes) => {
+                            self.stats.unstored_unresolved += 1;
+                        }
+                        None => {}
+                    }
                 }
 
                 self.index.insert(summary);

@@ -728,13 +728,15 @@ pub fn the_stats(opened: &Opened) -> String {
     let (walks_built, walks_hit, walks_met) = opened.session.index().walk_counts();
     let (pull_hits, pull_runs) = opened.session.pull_counts();
     format!(
-        "stats: {} file(s) in the project, summaries reused {} built {} not stored {}\n  units from memory {} \
+        "stats: {} file(s) in the project, summaries reused {} built {} not stored {} (rendering {}, unresolved {})\n  units from memory {} \
          walked {}\n  closure walks built {walks_built} hit {walks_hit} met {walks_met}\n  pulls hit {pull_hits} \
          run {pull_runs}",
         opened.session.project_files().len(),
         stats.reused,
         stats.rebuilt,
         stats.unstored,
+        stats.unstored_rendering,
+        stats.unstored_unresolved,
         units.from_memory,
         units.walked,
     )
