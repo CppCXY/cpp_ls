@@ -1979,6 +1979,14 @@ fn read_argument(node: &CppSyntaxNode) -> ComputedType {
             CppSyntaxKind::BuiltinType => {
                 return ComputedType::builtin(inner.text().to_string().trim());
             }
+            // **A value template argument is not a type.** `std::array<int, 3>` writes `3` as a
+            // `TemplateArgument > LiteralExpr`; the old fallback called it a `Named("3")`, which a class question
+            // then had to special-case. The value node is the honest shape.
+            _ if cpp_parser::CppExpr::can_cast(inner.kind().into()) => {
+                return ComputedType::Value(Box::new(
+                    inner.text().to_string().trim().into(),
+                ));
+            }
             _ => {}
         }
     }
