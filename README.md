@@ -7,7 +7,7 @@
 [![docs.rs](https://img.shields.io/docsrs/cpp_ls.svg)](https://docs.rs/cpp_ls)
 [![license](https://img.shields.io/crates/l/cpp_ls.svg)](#license)
 
-**A C, C++ and CUDA language server built from scratch in Rust.** The parser, preprocessor, index, semantic
+**A C, C++ and Cuda/Ascend language server built from scratch in Rust.** The parser, preprocessor, index, semantic
 engine and LSP server are all in this repository. There is no clangd, no libclang and no compiler daemon underneath;
 there is also no build system to configure before the first answer. A compilation database is used when a project has
 one, because it makes the flags exact, but it is an optimization rather than a prerequisite.
@@ -105,8 +105,7 @@ The comparison is about design boundaries, not a benchmark.
 
 ### What cpp_ls does not claim
 
-- It is **not Clang**. Its parser and type engine cover the language and the common library shapes, but compiler-exact
-  overload resolution and heavy template metaprogramming are outside its scope.
+- It is **not Clang**. Its parser and type engine cover the language and common library shapes; compiler-exact overload resolution and heavy template metaprogramming are not yet fully supported, but they are directions we are actively working toward.
 - CUDA device-side semantics are not modelled. cpp_ls reads `.cu` files and the toolkit's headers; `nvcc` remains the
   compiler.
 - The Ascend checks are editor checks for Ascend C kernels, not a replacement for the CANN compiler.
@@ -263,7 +262,7 @@ the analysis's checks (`publish = false`).
 ## Working on it
 
 ```bash
-cargo test --workspace --release          # 3,400+ tests; latency tests only measure in --release
+cargo test --workspace --release
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo fmt --all
 ```
@@ -285,7 +284,6 @@ inspect facts    --fixture "a.cpp=struct S { int x; };" --file a.cpp
 - [`docs/configuration.md`](docs/configuration.md) — `.cppls.toml`, the compilation database, include paths and
   standards
 - [`docs/cpp-check.md`](docs/cpp-check.md) — project-wide checks outside an editor
-- [`docs/architecture-review.md`](docs/architecture-review.md) — the raw/cooked reading contract, its known
   failure modes, and the implementation plan
 
 ## AI assistance

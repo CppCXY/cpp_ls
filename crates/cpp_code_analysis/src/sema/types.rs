@@ -73,7 +73,6 @@ use crate::index;
 use crate::index::types::{ArrayExtent, ComputedType, FunctionType, PrimaryType, QualifiedType};
 use crate::sema;
 use crate::summary::{ConstraintArgument, ConstraintFact};
-use cpp_parser::CppArrayType;
 use cpp_parser::CppAstNode;
 use cpp_parser::CppDeclSpecifierSeq;
 use cpp_parser::CppDeclaration;
@@ -91,6 +90,7 @@ use cpp_parser::is_trivia;
 use cpp_parser::source_range;
 use cpp_parser::subtree_text_spaced;
 use cpp_parser::typed_descendants;
+use cpp_parser::{CppArrayType, CppExpr};
 use smol_str::SmolStr;
 use std::sync::Arc;
 
@@ -1989,10 +1989,8 @@ fn read_argument(node: &CppSyntaxNode) -> ComputedType {
             // **A value template argument is not a type.** `std::array<int, 3>` writes `3` as a
             // `TemplateArgument > LiteralExpr`; the old fallback called it a `Named("3")`, which a class question
             // then had to special-case. The value node is the honest shape.
-            _ if cpp_parser::CppExpr::can_cast(inner.kind().into()) => {
-                return ComputedType::Value(Box::new(
-                    inner.text().to_string().trim().into(),
-                ));
+            _ if CppExpr::can_cast(inner.kind().into()) => {
+                return ComputedType::Value(Box::new(inner.text().to_string().trim().into()));
             }
             _ => {}
         }

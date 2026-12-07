@@ -1945,7 +1945,11 @@ fn place_anonymous_union(
     let (Some(first), Some(last)) = (members.first().copied(), members.last().copied()) else {
         return;
     };
-    if members.len() < 2 || layout.fields[first..=last].iter().any(|field| field.bit_width.is_some()) {
+    if members.len() < 2
+        || layout.fields[first..=last]
+            .iter()
+            .any(|field| field.bit_width.is_some())
+    {
         return;
     }
     let alignment = sized
@@ -1971,8 +1975,8 @@ fn place_anonymous_union(
         .max()
         .unwrap_or(union_offset);
     let new_end = union_offset + union_size;
-    for at in first..=last {
-        layout.fields[at].offset = union_offset;
+    for item in layout.fields.iter_mut().take(last + 1).skip(first) {
+        item.offset = union_offset;
     }
     let shift = new_end as isize - old_end as isize;
     for field in &mut layout.fields[last + 1..] {
@@ -1986,7 +1990,6 @@ fn place_anonymous_union(
         .unwrap_or(0);
     layout.size = end.div_ceil(layout.alignment) * layout.alignment;
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -2009,6 +2012,3 @@ mod tests {
         }
     }
 }
-
-
-

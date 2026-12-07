@@ -3,6 +3,13 @@
 All notable changes to `cpp_ls` are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/),
 and the project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.6.0]
+
+- **Refactor Type System**
+
+- **Enhance Inlayhint Support**
+
+
 ## [0.5.0]
 
 ### Removed

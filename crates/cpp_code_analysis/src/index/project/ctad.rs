@@ -56,15 +56,15 @@ use crate::index::types::{ArrayExtent, ComputedType};
 use crate::sema;
 use crate::summary::Access;
 use cpp_parser::CppAstNode;
+use cpp_parser::CppClassDef;
 use cpp_parser::CppDeclSpecifierSeq;
 use cpp_parser::CppDeclaration;
 use cpp_parser::CppNameExpr;
-use cpp_parser::CppClassDef;
 use cpp_parser::CppSyntaxKind;
 use cpp_parser::CppSyntaxNode;
-use cpp_parser::CppTemplateDecl;
 use cpp_parser::CppTemplateArg;
 use cpp_parser::CppTemplateArgList;
+use cpp_parser::CppTemplateDecl;
 use cpp_parser::CppTokenKind;
 use cpp_parser::CppTrailingReturnType;
 use cpp_parser::CppTypeId;
@@ -161,7 +161,8 @@ pub(crate) fn the_class_template_arguments(
     // **Both halves are candidates.** The explicit guides are the file's own statement and the constructors are the
     // implicit guides the standard adds; keeping both is what makes a guide and a constructor that disagree answer
     // `Unknown` instead of one of them being picked by the order they were read in.
-    let direct = match own_members_of(index, class_scopes, class_root, class_path, &class.spelling) {
+    let direct = match own_members_of(index, class_scopes, class_root, class_path, &class.spelling)
+    {
         Known::Yes(members) => members,
         Known::Unknown(_) | Known::No => Vec::new(),
     };
@@ -184,7 +185,9 @@ pub(crate) fn the_class_template_arguments(
     if candidates.is_empty() && initialization == Initialization::Braced {
         if let Some(deduced) = an_aggregate_deduces(index, &direct, arguments, &class, &known) {
             candidates.push(deduced);
-        } else if let Some(deduced) = a_field_pattern_deduces(index, &direct, arguments, &class, &known) {
+        } else if let Some(deduced) =
+            a_field_pattern_deduces(index, &direct, arguments, &class, &known)
+        {
             // **The implicit guide is not always in the index.** A standard-library class may have a base and
             // constructors whose declarations this reading did not see; its data fields still pair with the braced
             // elements by declaration order, and a field written as one class parameter is exactly the shape a
@@ -226,9 +229,9 @@ fn the_class_template(
             .found
             .into_iter()
             .filter(|candidate| {
-                index
-                    .definition_fact(candidate)
-                    .is_some_and(|fact| fact.kind == DeclKind::Type && !fact.parameters().is_empty())
+                index.definition_fact(candidate).is_some_and(|fact| {
+                    fact.kind == DeclKind::Type && !fact.parameters().is_empty()
+                })
             })
             .collect();
         candidates
@@ -246,7 +249,9 @@ fn the_class_template(
     // session may hold the rendering that inlines it without having filed its summary — while the class definition
     // and its guides are in `root`. Reading the class node here is the same structural answer for `std::pair` and
     // `std::tuple`, and it lets the guide scan below find the standard's own `pair(_T1,_T2) -> pair<_T1,_T2>`.
-    if declared.is_none() && let Some(class) = a_class_in_this_tree(root, written) {
+    if declared.is_none()
+        && let Some(class) = a_class_in_this_tree(root, written)
+    {
         let parameters = class
             .syntax()
             .ancestors()
@@ -259,8 +264,14 @@ fn the_class_template(
         }
         return Some(ClassTemplate {
             spelling: written.to_string(),
-            parameters: parameters.iter().map(|parameter| parameter.name.clone()).collect(),
-            defaults: parameters.iter().map(|parameter| parameter.default.is_some()).collect(),
+            parameters: parameters
+                .iter()
+                .map(|parameter| parameter.name.clone())
+                .collect(),
+            defaults: parameters
+                .iter()
+                .map(|parameter| parameter.default.is_some())
+                .collect(),
             has_bases: class.get_base_specifiers().next().is_some(),
             file: path.to_path_buf(),
         });
@@ -467,7 +478,11 @@ fn a_guide_from(
     // **The returned type is lowered once**, and its class name is what tells a guide for this class from a
     // function that merely mentions it: `M(I) -> N<I>` returns `N`, whatever the rest of the declaration says.
     let returned_type = sema::types::type_of_a_type_id(returned.syntax())?;
-    if returned_type.class_name().and_then(|name| name.rsplit("::").next()) != Some(simple) {
+    if returned_type
+        .class_name()
+        .and_then(|name| name.rsplit("::").next())
+        != Some(simple)
+    {
         return None;
     }
 
@@ -623,8 +638,8 @@ fn the_payload_of_enable_if(type_id: &CppSyntaxNode) -> Option<ComputedType> {
     let name = the_name_of(&specifiers)?;
     let last = name.get_last_name_token()?;
     let last = last.get_name_text();
-    let names_the_alias =
-        last == "enable_if_t" || (last == "type" && name.get_identifier_token("enable_if").is_some());
+    let names_the_alias = last == "enable_if_t"
+        || (last == "type" && name.get_identifier_token("enable_if").is_some());
     if !names_the_alias {
         return None;
     }

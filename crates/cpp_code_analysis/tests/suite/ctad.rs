@@ -6,8 +6,11 @@
 
 use cpp_code_analysis::FileView;
 use cpp_code_analysis::Known;
+use cpp_code_analysis::ParameterHint;
+use cpp_code_analysis::TypeHint;
 use cpp_code_analysis::TypeHintKind;
 use cpp_code_analysis::file;
+use cpp_code_analysis::sema;
 use cpp_code_analysis::{
     CompilerConfig, MemoryFiles, OpenDocuments, Session, SessionFiles, WatchFilter,
 };
@@ -54,13 +57,13 @@ fn type_of_use(session: &Session<MemoryFiles>, view: &FileView, needle: &str) ->
     }
 }
 
-fn hints_for(source: &str) -> Vec<cpp_code_analysis::TypeHint> {
+fn hints_for(source: &str) -> Vec<TypeHint> {
     let session = session_with(&[("/p/a.cpp", source)]);
     let view = session.view("/p/a.cpp").expect("the file is held");
     session.type_hints(&view, SourceRange::new(0, view.source.len()))
 }
 
-fn inlay_hints_for(source: &str) -> Vec<cpp_code_analysis::ParameterHint> {
+fn inlay_hints_for(source: &str) -> Vec<ParameterHint> {
     let session = session_with(&[("/p/a.cpp", source)]);
     let view = session.view("/p/a.cpp").expect("the file is held");
     session.inlay_hints(&view, SourceRange::new(0, view.source.len()))
@@ -71,9 +74,8 @@ fn inlay_hints_for(source: &str) -> Vec<cpp_code_analysis::ParameterHint> {
 /// the outer close lowered the whole return type as one opaque name and skipped the guide.
 #[test]
 fn a_greater_than_inside_parentheses_does_not_end_the_template_id() {
-    let parsed = cpp_code_analysis::sema::types::parse_type_spelling(
-        "array<enable_if_t<(sizeof...(Rest) > 0), T>, Rest...>",
-    );
+    let parsed =
+        sema::types::parse_type_spelling("array<enable_if_t<(sizeof...(Rest) > 0), T>, Rest...>");
     assert_eq!(
         parsed.class_name(),
         Some("array"),

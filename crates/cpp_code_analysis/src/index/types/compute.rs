@@ -543,7 +543,9 @@ impl ComputedType {
                 .iter()
                 .find(|(parameter, _)| parameter == name)
                 .map_or_else(|| self.clone(), |(_, concrete)| concrete.clone()),
-            ComputedType::Primary(_) | ComputedType::Named(_) | ComputedType::Value(_) => self.clone(),
+            ComputedType::Primary(_) | ComputedType::Named(_) | ComputedType::Value(_) => {
+                self.clone()
+            }
             ComputedType::Generic(generic) => ComputedType::Generic(Arc::new(GenericType {
                 name: generic.name.clone(),
                 arguments: generic

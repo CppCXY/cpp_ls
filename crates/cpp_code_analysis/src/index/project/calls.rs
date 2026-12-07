@@ -2105,7 +2105,9 @@ fn a_type_through_the_members(
         return type_of.clone();
     }
     match type_of {
-        ComputedType::Primary(_) | ComputedType::TemplateParameter(_) | ComputedType::Value(_) => type_of.clone(),
+        ComputedType::Primary(_) | ComputedType::TemplateParameter(_) | ComputedType::Value(_) => {
+            type_of.clone()
+        }
         ComputedType::Named(name) => match a_name_through_the_members(
             index,
             scopes,
