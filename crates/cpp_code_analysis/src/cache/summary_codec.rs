@@ -370,7 +370,7 @@ const MAGIC: &[u8; 8] = b"CPPLSSUM";
 /// which is a wrong answer rather than a missing one, so the whole record is refused on the number. A cooked
 /// reading and a unit's filed facts carry the same declaration record, so their numbers move with it
 /// ([`COOKED_VERSION`] 14, [`crate::cache::unit_codec::UNIT_CODEC_VERSION`] 12).
-pub const CODEC_VERSION: u32 = 52;
+pub const CODEC_VERSION: u32 = 53;
 
 /// **The version of the `ComputedType` grammar written inside a fact or parameter record.**
 ///
@@ -2487,7 +2487,7 @@ const COOKED_MAGIC: &[u8; 8] = b"CPPLSCKR";
 /// (`CODEC_VERSION` 50): a tag and the type, or the value's text. A record written before it writes the type grammar
 /// tag where this decoder expects the argument tag, and a value argument of that record is a type named `42`, so it
 /// is refused rather than decoded into that wrong answer.
-const COOKED_VERSION: u32 = 16;
+const COOKED_VERSION: u32 = 17;
 
 /// **The record has its rendering with it** — see [`COOKED_VERSION`].
 const COOKED_HAS_A_RENDERING: u8 = 1;

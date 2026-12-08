@@ -1147,7 +1147,16 @@ pub(crate) fn deduction_inputs(
             node.children()
                 .find(|child| CppSyntaxKind::from(child.kind()) == CppSyntaxKind::DeclSpecifierSeq)
         })
-        .map(|node| node.text().to_string())
+        // **The children are the syntax tree's own spelling.** `node.text()` includes the line comments written
+        // between the constraint (`std::ranges::view`) and `auto`; joining the child nodes keeps the type words and
+        // drops trivia, which is the layer's job rather than the parser's.
+        .map(|node| {
+            node.children()
+                .filter(|child| CppSyntaxKind::from(child.kind()) != CppSyntaxKind::DocComment)
+                .map(|child| child.text().to_string())
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
         .unwrap_or_default();
 
     // The name's own text, taken from the file: the declarator's text minus the name is what was written *around*
@@ -1170,12 +1179,14 @@ pub(crate) fn deduction_inputs(
         .split_whitespace()
         .collect();
 
-    Some((
-        format!("{} {}", specifiers.trim(), operators)
-            .trim()
-            .to_string(),
-        expression,
-    ))
+    // **A constrained `auto` is an `auto`.** `std::ranges::view auto` has a *constraint* before the placeholder; the
+    // constraint is not part of the deduced type and `auto_substituted` must not prepend it. Keep the qualifiers
+    // written immediately before `auto` (`const auto&`), drop the constraint.
+    let specifiers = the_auto_part(&specifiers);
+    let as_written = format!("{} {}", specifiers.trim(), operators)
+        .trim()
+        .to_string();
+    Some((as_written, expression))
 }
 
 /// The node whose span is exactly `range`, found along the path to `offset`.
@@ -1924,4 +1935,23 @@ pub(crate) fn end_of_the_written_name(expression: &CppSyntaxNode) -> usize {
     }
 
     last.unwrap_or_else(|| usize::from(expression.text_range().start()))
+}
+
+
+/// The `auto` placeholder of a specifier sequence, with the `const`/`volatile` written immediately before it. A
+/// constrained `auto` (`std::ranges::view auto`) keeps its constraint outside this spelling: the constraint is not
+/// part of the deduced type.
+fn the_auto_part(specifiers: &str) -> String {
+    if specifiers.contains("decltype(auto)") {
+        return specifiers.to_string();
+    }
+    let words: Vec<&str> = specifiers.split_whitespace().collect();
+    let Some(at) = words.iter().position(|word| *word == "auto") else {
+        return specifiers.to_string();
+    };
+    let mut start = at;
+    while start > 0 && matches!(words[start - 1], "const" | "volatile") {
+        start -= 1;
+    }
+    words[start..].join(" ")
 }

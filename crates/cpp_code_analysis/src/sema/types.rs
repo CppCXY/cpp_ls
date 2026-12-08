@@ -99,7 +99,23 @@ use cpp_parser::{CppSyntaxKind, CppSyntaxNode};
 /// **The node's text, trimmed, in one allocation.** `text().to_string().trim().to_string()` copied the node twice for
 /// every declaration that reads a written spelling, and the second copy is only needed when there is something to trim.
 fn written_trimmed(node: &CppSyntaxNode) -> String {
-    let text = node.text().to_string();
+    // **Comments are trivia, not part of the spelling.** A specifier sequence can span the line comments written
+    // between a constrained `auto` and its declarator; `node.text()` kept them, and the prose became a `Named` type
+    // (`std::ranges::view // A pipe chain…`). The tokens are the syntax tree's own answer: whitespace is preserved,
+    // both comment kinds are dropped.
+    let mut text = String::new();
+    for element in node.descendants_with_tokens() {
+        let Some(token) = element.into_token() else {
+            continue;
+        };
+        if matches!(
+            CppTokenKind::from(token.kind()),
+            CppTokenKind::LineComment | CppTokenKind::BlockComment
+        ) {
+            continue;
+        }
+        text.push_str(token.text());
+    }
     let trimmed = text.trim();
     if trimmed.len() == text.len() {
         text
@@ -1575,6 +1591,10 @@ pub(crate) fn read_specifiers_named(
         };
 
         match CppSyntaxKind::from(node.kind()) {
+            // **A documentation comment is not a specifier.** The parser attaches a `DocComment` node between a
+            // constrained `auto` and its constraint; walking it as a type child made the comment part of the type
+            // spelling (`std::ranges::view // … auto`). It is documentation, and it is skipped here.
+            CppSyntaxKind::DocComment => continue,
             // The words of a builtin, in order — see the note above about `unsigned long long`.
             CppSyntaxKind::BuiltinType => {
                 let word = written_trimmed(&node);
@@ -3362,3 +3382,5 @@ fn without_a_calling_convention(written: &str) -> Option<String> {
         .collect();
     (!kept.is_empty()).then(|| kept.join(" "))
 }
+
+
