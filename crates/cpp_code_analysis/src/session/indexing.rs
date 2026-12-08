@@ -134,7 +134,6 @@ impl<F: FileProvider + Clone> Session<F> {
     /// Kept as a named function rather than folded into the caller because that is where the parallel version lived
     /// and where the next attempt will go. **Do not parallelise it again without measuring the thing it is for**:
     /// see the comment at the call site for what the last attempt cost and why its shape regressed.
-    #[allow(dead_code)]
     pub(crate) fn walk_the_timelines(
         &self,
         roots: Vec<PathBuf>,

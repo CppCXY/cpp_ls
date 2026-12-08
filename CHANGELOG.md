@@ -9,6 +9,13 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 - **Enhance Inlayhint Support**
 
+- **Switch Header Context** (`cppls.switchHeaderContext`, also on the editor's right-click menu). A header has no
+  compilation of its own: the server resolves which translation unit interprets it (`[header_context]`, the source
+  beside it, or the include graph), and this command lets the reader choose among those units. The file is then
+  analysed in the chosen unit's environment — its macros, include paths and language — so diagnostics, inlay hints,
+  semantic tokens and inactive regions all follow, and `Auto` returns to the project's own resolution. The requests are
+  the extension methods `textDocument/headerContext` and `textDocument/switchHeaderContext`; a server too old for them
+  is reported as a warning, not a failed command.
 
 ## [0.5.0]
 
