@@ -2248,4 +2248,15 @@ impl CppTemplateArg {
             .descendants()
             .find_map(CppPackExpansionExpr::cast)
     }
+
+    /// **Does this argument write a pack expansion** — `Args...`? The ellipsis is a token in a type argument, not
+    /// always a `PackExpansionExpr`, so both shapes are asked.
+    pub fn has_pack_expansion(&self) -> bool {
+        self.get_pack_expansion().is_some()
+            || self.syntax().descendants_with_tokens().any(|element| {
+                element
+                    .into_token()
+                    .is_some_and(|token| token.kind() == CppTokenKind::Ellipsis.into())
+            })
+    }
 }
