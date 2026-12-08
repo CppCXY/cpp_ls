@@ -2252,17 +2252,17 @@ impl CppTemplateArg {
     /// **Does this argument write a pack expansion** — `Args...`? The ellipsis is a token in a type argument, not
     /// always a `PackExpansionExpr`, so both shapes are asked.
     pub fn has_pack_expansion(&self) -> bool {
-        let writes_an_ellipsis = |node: &CppSyntaxNode| {
+        // **Only the argument's own type expansion counts.** `enable_if_t<(sizeof...(Rest) != 0), T>` mentions a
+        // pack inside `sizeof...`, but the argument is `T`, not an expansion; a subtree scan answered `true` for it
+        // and the guide was skipped. The parser writes the expansion's ellipsis directly beside the type (`E...`),
+        // so direct children are the whole question.
+        let an_ellipsis = |node: &CppSyntaxNode| {
             node.children_with_tokens()
                 .filter_map(|element| element.into_token())
                 .any(|token| token.kind() == CppTokenKind::Ellipsis.into())
         };
-        self.get_pack_expansion().is_some()
-            || writes_an_ellipsis(self.syntax())
-            || self.syntax().descendants_with_tokens().any(|element| {
-                element
-                    .into_token()
-                    .is_some_and(|token| token.kind() == CppTokenKind::Ellipsis.into())
-            })
+        self.syntax().children().any(|child| {
+            CppPackExpansionExpr::can_cast(child.kind().into()) || an_ellipsis(&child)
+        }) || an_ellipsis(self.syntax())
     }
 }
