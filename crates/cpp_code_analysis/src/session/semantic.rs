@@ -95,6 +95,7 @@ use crate::index;
 use crate::index::types::ComputedType;
 use crate::preprocess;
 use crate::sema;
+use cpp_parser::CppDeclSpecifierSeq;
 use cpp_parser::CppNameExpr;
 use cpp_parser::CppSyntaxKind;
 use cpp_parser::CppSyntaxNode;
@@ -779,23 +780,27 @@ fn modifiers_of(
         return Vec::new();
     };
 
-    let written = specifiers.text().to_string();
-    let words: Vec<&str> = written
-        .split(|character: char| !character.is_alphanumeric() && character != '_')
-        .filter(|word| !word.is_empty())
-        .collect();
-
+    // **Keyword kinds, not words cut from the span.** `inline constexpr __for_each_fn for_each` is readonly
+    // because its specifier sequence writes `constexpr`; a text split sees only what the span happens to include.
+    let Some(specifiers) = CppDeclSpecifierSeq::cast(specifiers) else {
+        return Vec::new();
+    };
     let mut out = Vec::new();
-    if words
-        .iter()
-        .any(|word| matches!(*word, "const" | "constexpr" | "consteval"))
+    if specifiers.has_keyword(CppTokenKind::ConstKeyword)
+        || specifiers.has_keyword(CppTokenKind::ConstexprKeyword)
+        || specifiers.has_keyword(CppTokenKind::ConstevalKeyword)
     {
         out.push(NameModifier::ReadOnly);
     }
-    if words.contains(&"static") {
+    if specifiers.has_keyword(CppTokenKind::StaticKeyword) {
         out.push(NameModifier::Static);
     }
-    if written.contains("deprecated") {
+    if specifiers
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .any(|token| token.text() == "deprecated")
+    {
         out.push(NameModifier::Deprecated);
     }
     out
