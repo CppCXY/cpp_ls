@@ -15,6 +15,7 @@
 //! program that read it. What these tests pin is that a query made **from** that translation unit finds it: the
 //! name lookup has to ask for the reading of the asking program, not for the header's own.
 
+use cpp_code_analysis::file::coordinates::FileOffset;
 use cpp_code_analysis::include;
 use cpp_code_analysis::{
     CompilerConfig, HeaderContextSite, Known, MemoryFiles, OpenDocuments, Session, SessionFiles,
@@ -262,10 +263,7 @@ fn a_header_macro_is_read_in_the_context_that_defines_it() {
     let source = std::path::Path::new("/p/src/items.cpp");
     session.set_header_context(header, Some(source));
     let view = session.view(header).expect("the header is held");
-    let found = session.macro_at_a_file_offset(
-        &view,
-        cpp_code_analysis::file::coordinates::FileOffset::new(0),
-    );
+    let found = session.macro_at_a_file_offset(&view, FileOffset::new(0));
     assert!(
         matches!(found, Known::Yes(ref found) if found.fact.name == "ITEM"),
         "the context's definition answers: {found:?}"

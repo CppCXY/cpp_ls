@@ -47,6 +47,8 @@ use cpp_parser::CppDeclaration;
 use cpp_parser::CppDeclarator;
 use cpp_parser::CppExpr;
 use cpp_parser::CppIfStat;
+use cpp_parser::CppBaseSpecifier;
+use cpp_parser::CppInitListExpr;
 use cpp_parser::CppInitializer;
 use cpp_parser::CppNameExpr;
 use cpp_parser::CppNamespaceDecl;
@@ -2757,7 +2759,7 @@ fn type_a_return_states(expression: &CppExpr, declaration: &CppSyntaxNode) -> Op
                 let arguments: Option<Vec<String>> = list
                     .syntax()
                     .children()
-                    .find_map(cpp_parser::CppInitListExpr::cast)
+                    .find_map(CppInitListExpr::cast)
                     .map(|braces| {
                         braces
                             .get_elements()
@@ -3884,7 +3886,7 @@ pub(crate) fn declared_bases_of_with(shapes: &DeclarationShapes, binding: &Bindi
         // spacing — `get_qualified_name` drops the spaces after commas, which is a *name* spelling rather than a clause's.
         .map(|base| {
             let text = subtree_text_spaced(base);
-            if cpp_parser::CppBaseSpecifier::can_cast(base.kind().into()) {
+            if CppBaseSpecifier::can_cast(base.kind().into()) {
                 strip_base_access(&text).to_string()
             } else {
                 text

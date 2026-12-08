@@ -2024,6 +2024,7 @@ pub mod doc;
 mod edits;
 use cpp_toolchain::project;
 pub use edits::ReconcileAnswer;
+mod file_context;
 /// **The regions a file can hide** --- folds, read from the tree and the directives.
 pub mod folding;
 /// **The format string** --- which {...} and %... of a literal is what, for the hover that explains it.
@@ -2044,6 +2045,10 @@ pub mod signature;
 mod units;
 mod views;
 
+pub use file_context::{
+    FileContext, FileContextCompiler, FileContextHeader, FileContextIncludePath,
+    HeaderContextOrigin,
+};
 pub use header_context::HeaderContextSite;
 pub use queries::{MacroInvocationSite, WrittenAttribute};
 

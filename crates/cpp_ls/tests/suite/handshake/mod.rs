@@ -51,6 +51,7 @@
 mod completion;
 mod diagnostics;
 mod features;
+mod file_context;
 mod fixtures;
 mod header_context;
 mod hover;

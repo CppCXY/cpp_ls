@@ -79,6 +79,7 @@ pub mod diagnostic;
 mod document_highlight;
 mod document_link;
 mod document_symbol;
+mod file_context;
 mod folding_range;
 mod format;
 /// **Public because the choice of formatter is worth testing from outside**: which program a configuration names,
@@ -240,6 +241,7 @@ capabilities!(modules: {
     code_lens => CodeLensCapabilities,
     completion => CompletionCapabilities,
     document_highlight => DocumentHighlightCapabilities,
+    file_context => FileContextCapabilities,
     document_link => DocumentLinkCapabilities,
     document_symbol => DocumentSymbolCapabilities,
     formatting => FormattingCapabilities,
