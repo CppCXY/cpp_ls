@@ -13,10 +13,13 @@
 //! its refinement. [`Session::set_header_context`] throws them away and queues the file again, so the next query — a
 //! diagnostics pull, an inlay hint, an inactive region — is answered in the environment the reader asked for.
 //!
-//! It is a **session** state, not a file on disk: `[header_context]` is the persistent form, and this is what a reader
-//! changes while reading. Restarting the server goes back to the project's resolution.
+//! A reader's choice is written to `.cppls/header_context.json` and read back at the next `Session::open`, so it
+//! survives a restart. `[header_context]` remains the project's hand-written default; the JSON file is the reader's
+//! state and is deliberately separate from the project's configuration.
 
 use std::path::{Path, PathBuf};
+
+use crate::CACHE_DIRECTORY;
 
 use super::*;
 
@@ -112,6 +115,7 @@ impl<F: FileProvider + Clone> Session<F> {
                 .unwrap_or(false);
             if removed {
                 self.forget_the_reading(file);
+                self.persist_header_context_overrides();
             }
             return removed;
         };
@@ -129,8 +133,40 @@ impl<F: FileProvider + Clone> Session<F> {
             .unwrap_or(false);
         if changed {
             self.forget_the_reading(file);
+            self.persist_header_context_overrides();
         }
         changed
+    }
+
+    /// **The JSON file a reader's context choices live in** — `.cppls/header_context.json`.
+    pub(crate) fn header_context_file(&self) -> PathBuf {
+        self.root.join(CACHE_DIRECTORY).join("header_context.json")
+    }
+
+    /// **Write the current choices**, root-relative so a checkout can move. A failed write is silent: the choice is
+    /// already in memory and the next session falls back to the project's resolution.
+    pub(crate) fn persist_header_context_overrides(&self) {
+        let Ok(known) = self.header_context_overrides.lock() else {
+            return;
+        };
+        let mut table = serde_json::Map::new();
+        for (header, source) in known.iter() {
+            table.insert(
+                relative_or_absolute(&self.root, Path::new(header)),
+                serde_json::Value::String(relative_or_absolute(&self.root, source)),
+            );
+        }
+        let file = self.header_context_file();
+        if let Some(parent) = file.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let Ok(text) = serde_json::to_string_pretty(&serde_json::Value::Object(table)) else {
+            return;
+        };
+        let temporary = file.with_extension("json.tmp");
+        if std::fs::write(&temporary, text).is_ok() {
+            let _ = std::fs::rename(&temporary, &file);
+        }
     }
 
     /// **The spelling this project uses for a path.**
@@ -162,4 +198,45 @@ impl<F: FileProvider + Clone> Session<F> {
             })
             .map(|include| include.range)
     }
+}
+
+
+/// A path in the form the JSON file stores: relative to the workspace root when it is inside it, absolute otherwise.
+fn relative_or_absolute(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
+/// **Read the choices written by an earlier session.** Keys and values are relative to the root; an absolute spelling
+/// is accepted, because that is what a project file written by hand may contain.
+pub(crate) fn load_header_context_overrides(root: &Path) -> HashMap<String, PathBuf> {
+    let file = root.join(CACHE_DIRECTORY).join("header_context.json");
+    let Ok(text) = std::fs::read_to_string(&file) else {
+        return HashMap::new();
+    };
+    let Ok(serde_json::Value::Object(table)) = serde_json::from_str(&text) else {
+        return HashMap::new();
+    };
+    let mut known = HashMap::new();
+    for (header, source) in table {
+        let Some(source) = source.as_str() else {
+            continue;
+        };
+        let header = PathBuf::from(header.replace('/', std::path::MAIN_SEPARATOR_STR));
+        let header = if header.is_absolute() {
+            header
+        } else {
+            root.join(header)
+        };
+        let source = PathBuf::from(source.replace('/', std::path::MAIN_SEPARATOR_STR));
+        let source = if source.is_absolute() {
+            source
+        } else {
+            root.join(source)
+        };
+        known.insert(queue_key(&header), source);
+    }
+    known
 }

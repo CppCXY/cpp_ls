@@ -238,7 +238,9 @@ impl<F: FileProvider + Clone> Session<F> {
             renderings_asked: std::sync::Mutex::new(HashSet::new()),
             focused_document: std::sync::Mutex::new(None),
             client_language: std::sync::Mutex::new(HashMap::new()),
-            header_context_overrides: std::sync::Mutex::new(HashMap::new()),
+            header_context_overrides: std::sync::Mutex::new(
+                header_context::load_header_context_overrides(&root),
+            ),
             stored_cooks: std::sync::atomic::AtomicUsize::new(0),
             unit_from_memory: std::sync::atomic::AtomicUsize::new(0),
             unit_from_disk: std::sync::atomic::AtomicUsize::new(0),

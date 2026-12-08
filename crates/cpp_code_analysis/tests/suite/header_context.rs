@@ -241,6 +241,34 @@ fn a_reader_can_choose_which_unit_reads_a_header() {
     );
 }
 
+/// **A macro the including unit defines is a macro in the header too.** `ITEM` is written in the header and defined
+/// by the `.cpp` before its `#include`; a hover on it must find that definition, not answer that the header has none.
+#[test]
+fn a_header_macro_is_read_in_the_context_that_defines_it() {
+    let mut session = session_of(
+        &[
+            (
+                "/p/src/items.cpp",
+                "#define ITEM(name, value) k##name = value,\n#include \"../include/items.h\"\n",
+            ),
+            ("/p/include/items.h", "ITEM(red, 0)\n"),
+        ],
+        &["-I/p"],
+    );
+    let header = std::path::Path::new("/p/include/items.h");
+    let source = std::path::Path::new("/p/src/items.cpp");
+    session.set_header_context(header, Some(source));
+    let view = session.view(header).expect("the header is held");
+    let found = session.macro_at_a_file_offset(
+        &view,
+        cpp_code_analysis::file::coordinates::FileOffset::new(0),
+    );
+    assert!(
+        matches!(found, Known::Yes(ref found) if found.fact.name == "ITEM"),
+        "the context's definition answers: {found:?}"
+    );
+}
+
 /// **A source is its own translation unit**: there is no environment to choose, no site to list, and the setter
 /// refuses rather than moving every answer about the file to another program.
 #[test]

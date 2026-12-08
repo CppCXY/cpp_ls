@@ -620,6 +620,20 @@ impl<F: FileProvider + Clone> Session<F> {
         let Some((name, at)) = macro_name_at_a_file_offset(&written, offset) else {
             return Known::Unknown(UnknownReason::UnparsableName);
         };
+        // **A header's macro is the context's macro.** `macro_definition` reads the file's own environment, where
+        // `ITEM` in an X-macro list has no definition; the unit that includes the header defines it before the
+        // `#include`, so the question is asked at that line in the context instead.
+        if !CompilerConfig::states_its_own_family(&view.path)
+            && let Some(root) = self.the_unit_that_reads(&view.path)
+            && root != view.path
+        {
+            let at = self
+                .the_include_of(&root, &view.path)
+                .map(|include| include.start_offset)
+                .or_else(|| self.text(&root).map(|text| text.len()))
+                .unwrap_or(at);
+            return self.store.index().macro_definition(&name, &root, at);
+        }
         self.store.index().macro_definition(&name, &view.path, at)
     }
 
@@ -669,8 +683,24 @@ impl<F: FileProvider + Clone> Session<F> {
     ) -> Option<ProjectMacro> {
         let written = view.the_written_text()?;
         let (name, at) = macro_name_at_a_file_offset(&written, offset)?;
-        let environment = self.store.index().macro_environment(&name, &view.path);
-        let candidate = environment.conditional_definition(at)?;
+        let mut environment_path = view.path.clone();
+        let mut environment_at = at;
+        if !CompilerConfig::states_its_own_family(&view.path)
+            && let Some(root) = self.the_unit_that_reads(&view.path)
+            && root != view.path
+        {
+            environment_at = self
+                .the_include_of(&root, &view.path)
+                .map(|include| include.start_offset)
+                .or_else(|| self.text(&root).map(|text| text.len()))
+                .unwrap_or(at);
+            environment_path = root;
+        }
+        let environment = self
+            .store
+            .index()
+            .macro_environment(&name, &environment_path);
+        let candidate = environment.conditional_definition(environment_at)?;
         Some(ProjectMacro {
             file: candidate.file().to_path_buf(),
             fact: candidate.fact().clone(),
@@ -850,9 +880,28 @@ impl<F: FileProvider + Clone> Session<F> {
     }
 
     pub fn macro_body_at(&self, path: &Path, offset: usize, name: &str) -> Option<String> {
-        let environment = self.store.index().macro_environment(name, path);
+        // **A header asks the unit that reads it.** `ITEM` is not defined in `preprocessor_items.h`; it is defined by
+        // `preprocessor.cpp` before its `#include`, so the header's own macro environment has no answer. The context's
+        // environment at the include line is the one the compiler used.
+        let mut environment_path = path.to_path_buf();
+        let mut environment_offset = offset;
+        if !CompilerConfig::states_its_own_family(path)
+            && let Some(root) = self.the_unit_that_reads(path)
+            && root != path
+        {
+            environment_offset = self
+                .the_include_of(&root, path)
+                .map(|include| include.start_offset)
+                .or_else(|| self.text(&root).map(|text| text.len()))
+                .unwrap_or(offset);
+            environment_path = root;
+        }
+        let environment = self
+            .store
+            .index()
+            .macro_environment(name, &environment_path);
         // **The strict answer first**, which is the preprocessor's: the `#define` in force.
-        if let Known::Yes(found) = environment.at(offset) {
+        if let Known::Yes(found) = environment.at(environment_offset) {
             return self.the_macro_body(found);
         }
         // **Then what every definition in force agrees on.** `at` refuses a name whose region cannot be decided, and
@@ -862,7 +911,7 @@ impl<F: FileProvider + Clone> Session<F> {
         // value, because `UCHAR_MAX`'s definition sits inside a conditional in the toolchain's `limits.h` and `at`
         // answered `Unknown(ConditionalCompilation)`.
         let mut agreed: Option<String> = None;
-        for candidate in environment.definitions_in_force(offset) {
+        for candidate in environment.definitions_in_force(environment_offset) {
             let Some(body) = self.the_macro_body(candidate) else {
                 // A definition this layer cannot read makes agreement unprovable: two bodies may be the same, and a
                 // third unreadable one may not be.

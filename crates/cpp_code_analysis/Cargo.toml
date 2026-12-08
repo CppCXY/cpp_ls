@@ -23,6 +23,7 @@ redb.workspace = true
 zstd.workspace = true
 rustc-hash.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 # **A summary's text is an identifier, not a document.** `SmolStr` keeps up to 22 bytes inline, so a declaration's name
 # costs no allocation at all — and a `FileSummary` is made of them: 486 783 declarations over 1 761 files on
 # `EmmyLuaCodeStyle`, 517 bytes each (measured by a probe that has since been removed with the other probes). The
