@@ -153,6 +153,16 @@ pub(crate) fn the_class_template_arguments(
         }
     }
 
+    // **A guide whose header is indexed but not held as a view.** When the class is in a system header, the CST
+    // scan above has no tree; the summary still has the guide fact, its parameter facts and its structured return.
+    if class_view.is_none() && candidates.is_empty() {
+        for guide in guides_from_facts(index, &class.file, class.simple()) {
+            if let Some(deduced) = a_guide_deduces(&guide, arguments, initialization, &class) {
+                candidates.push(deduced);
+            }
+        }
+    }
+
     // **The constructors and the aggregate fields come from the class's own direct rows.** `members_of` is the
     // reader's question and walks the base chain; this one is a question about the class declaration, so the direct
     // rows are both the right answer and the bounded one. The walk is the size of the class's own body — never the
@@ -409,6 +419,77 @@ impl Bindings {
             .map(|(name, values)| (SmolStr::new(name), values[0].clone()))
             .collect()
     }
+}
+
+/// **Guides read from the summary when the declaring file has no `FileView`.** The fact carries the template head's
+/// names, each parameter's structured type and pack bit, and the return as a `ComputedType`; no spelling is parsed.
+fn guides_from_facts(index: &ProjectIndex, file: &Path, simple: &str) -> Vec<DeductionGuide> {
+    let Some(summary) = index.summary(file) else {
+        return Vec::new();
+    };
+    let mut guides = Vec::new();
+    for fact in &summary.declarations {
+        if fact.kind != DeclKind::Function || fact.name != simple {
+            continue;
+        }
+        let Some(returned) = fact.returns.as_computed() else {
+            continue;
+        };
+        let ComputedType::Generic(generic) = &returned else {
+            continue;
+        };
+        if generic.name.rsplit("::").next() != Some(simple) {
+            continue;
+        }
+        let template_parameters: BTreeSet<String> =
+            fact.parameters().iter().map(|name| name.to_string()).collect();
+        let parameters: Vec<HeadParameter> = index
+            .parameter_facts_of(file, fact)
+            .iter()
+            .filter_map(|parameter| {
+                let type_of = index.parameter_type(parameter)?;
+                Some(HeadParameter {
+                    pattern: a_pattern(&type_of, parameter.pack, &template_parameters),
+                    has_default: parameter.default_value.is_some(),
+                })
+            })
+            .collect();
+        if parameters.is_empty() {
+            continue;
+        }
+        let mut packs = BTreeSet::new();
+        for parameter in index.parameter_facts_of(file, fact) {
+            if let Some(ComputedType::Pack(inner)) = index.parameter_type(parameter)
+                && let ComputedType::TemplateParameter(name) = &*inner
+            {
+                packs.insert(name.to_string());
+            }
+        }
+        let mut return_arguments = Vec::new();
+        for argument in generic.arguments.iter() {
+            match argument {
+                ComputedType::Pack(inner) => {
+                    if let ComputedType::TemplateParameter(name) = &**inner {
+                        packs.insert(name.to_string());
+                        return_arguments.push(ReturnArgument::Pack(name.to_string()));
+                    } else {
+                        return_arguments.push(ReturnArgument::Type(argument.clone()));
+                    }
+                }
+                _ => return_arguments.push(ReturnArgument::Type(argument.clone())),
+            }
+        }
+        if return_arguments.is_empty() {
+            continue;
+        }
+        guides.push(DeductionGuide {
+            parameters,
+            return_arguments,
+            template_parameters,
+            packs,
+        });
+    }
+    guides
 }
 
 /// **Every guide written in this tree whose name is the class's.** A guide is a `Declaration` whose own declarator
