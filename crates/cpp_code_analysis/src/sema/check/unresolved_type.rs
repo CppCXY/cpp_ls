@@ -154,6 +154,11 @@ impl Check for UnresolvedType {
                 for name in names {
                     if !reported.insert(name.clone())
                         || a_keyword_name(&name)
+                        // **A compiler's builtin type is resolved, not unknown.** `__int128` and `_Float16` have
+                        // no declaration to look up; `PrimaryType::from_spelling` is the type model's own table for
+                        // them, and consulting it keeps the extension types out of this rule without a name list
+                        // that can drift from the language.
+                        || crate::index::types::PrimaryType::from_spelling(&name).is_some()
                         || name.starts_with(|character: char| character.is_ascii_digit())
                         || bound.contains(name.as_str())
                         || template_parameters.contains(name.as_str())
@@ -310,3 +315,4 @@ fn the_names_range(context: &CheckContext<'_>, fact: &DeclFact, name: &str) -> S
         None => fact.range,
     }
 }
+

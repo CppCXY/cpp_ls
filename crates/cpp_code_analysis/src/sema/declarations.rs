@@ -1309,8 +1309,8 @@ impl ShapeChildren {
 
 fn children_a_question_reads(node: &CppSyntaxNode) -> ShapeChildren {
     use cpp_parser::{
-        CppAstNode, CppBaseSpecifier, CppDeclSpecifierSeq, CppDeclarator, CppTrailingReturnType,
-        CppTypeId,
+        CppAstNode, CppBaseSpecifier, CppClassDef, CppDeclSpecifierSeq, CppDeclarator,
+        CppTrailingReturnType, CppTypeId,
     };
     // **Five questions, five typed children.** The first of each kind is the one the shape keeps, and a base's *name* rather
     // than the specifier's text is what a fact's `bases` carries (`public B` is `B`).
@@ -1327,10 +1327,49 @@ fn children_a_question_reads(node: &CppSyntaxNode) -> ShapeChildren {
         type_id: typed_children::<CppTypeId>(node)
             .next()
             .map(|child| child.syntax().clone()),
-        bases: typed_children::<CppBaseSpecifier>(node)
-            .filter_map(|base| base.get_name())
-            .map(|name| name.syntax().clone())
-            .collect(),
+        // **The base clause is a child of the class's `DeclSpecifierSeq`, not of the class node itself.** A direct
+        // `typed_children` scan of `ClassDef` therefore saw no bases at all: `_Fixedbuf_sink : public _Sink<_CharT>`
+        // was a class with no base and every `override` a false finding. Descendants are filtered to the class's own
+        // clause so a nested class's bases do not leak into the outer class.
+        bases: {
+            let class_owner = CppClassDef::cast(node.clone())
+                .or_else(|| node.parent().and_then(CppClassDef::cast));
+            node.descendants()
+                .filter(|base| {
+                    class_owner.as_ref().is_some_and(|owner| {
+                        base.ancestors()
+                            .find_map(CppClassDef::cast)
+                            .is_some_and(|found| found.syntax() == owner.syntax())
+                    })
+                })
+            .filter_map(|base| {
+                let base = CppBaseSpecifier::cast(base)?;
+                // **A dependent base has no plain name node the typed API can answer.** `_Sink<_CharT>` and
+                // `_Buf_sink<typename _Seq::value_type>` are the bases libstdc++ writes; `get_name` answered `None`
+                // for them, dropped the base, and every `override` in the class became a false "no base class".
+                // The specifier's own text is the fallback, with the access/virtual words removed.
+                if let Some(name) = base.get_name() {
+                    return Some(name.syntax().clone());
+                }
+                let text = base.syntax().text().to_string();
+                let mut rest = text.trim();
+                loop {
+                    let trimmed = rest
+                        .strip_prefix("public")
+                        .or_else(|| rest.strip_prefix("private"))
+                        .or_else(|| rest.strip_prefix("protected"))
+                        .or_else(|| rest.strip_prefix("virtual"))
+                        .unwrap_or(rest)
+                        .trim_start();
+                    if trimmed == rest {
+                        break;
+                    }
+                    rest = trimmed;
+                }
+                (!rest.is_empty()).then(|| base.syntax().clone())
+            })
+            .collect()
+        },
     }
 }
 
@@ -3777,6 +3816,25 @@ fn declared_constraints_with(shapes: &DeclarationShapes, binding: &Binding) -> D
 /// specifier's text instead would read the access keyword as part of the base's name.
 ///
 /// Empty for anything that is not a class, and for a class with no bases.
+/// Remove the access/virtual words a whole `BaseSpecifier` node carries, for the fallback spelling of a dependent
+/// base whose typed name node does not exist.
+fn strip_base_access(text: &str) -> &str {
+    let mut rest = text.trim();
+    loop {
+        let trimmed = rest
+            .strip_prefix("public")
+            .or_else(|| rest.strip_prefix("private"))
+            .or_else(|| rest.strip_prefix("protected"))
+            .or_else(|| rest.strip_prefix("virtual"))
+            .unwrap_or(rest)
+            .trim_start();
+        if trimmed == rest {
+            return rest;
+        }
+        rest = trimmed;
+    }
+}
+
 pub fn declared_bases_of(root: &CppSyntaxNode, binding: &Binding) -> Vec<String> {
     declared_bases_of_with(&DeclarationShapes::of(root), binding)
 }
@@ -3808,7 +3866,14 @@ pub(crate) fn declared_bases_of_with(shapes: &DeclarationShapes, binding: &Bindi
         .iter()
         // **As written**: a base clause is a spelling a reader sees, and `conditional_t<true, Other<_Alloc>, Base>` keeps its
         // spacing — `get_qualified_name` drops the spaces after commas, which is a *name* spelling rather than a clause's.
-        .map(subtree_text_spaced)
+        .map(|base| {
+            let text = subtree_text_spaced(base);
+            if cpp_parser::CppBaseSpecifier::can_cast(base.kind().into()) {
+                strip_base_access(&text).to_string()
+            } else {
+                text
+            }
+        })
         .filter(|name| !name.is_empty())
         .collect()
 }

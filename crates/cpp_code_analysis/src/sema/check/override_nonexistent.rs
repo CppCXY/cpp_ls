@@ -98,6 +98,12 @@ impl Check for OverrideNonexistent {
             };
 
             if bases.is_empty() {
+                // **A base clause the fact did not carry is a reading gap, not a baseless class.** A dependent base
+                // (`_Buf_sink<typename _Seq::value_type>`) has no plain name in the typed API; reporting `override`
+                // against that would be a wrong finding about libstdc++.
+                if a_written_base_exists(context, class) {
+                    continue;
+                }
                 context.add_in_the_file(
                     DiagnosticCode::OverrideNonexistent,
                     *name_range,
@@ -108,6 +114,17 @@ impl Check for OverrideNonexistent {
                         class = class
                     ),
                 );
+                continue;
+            }
+
+            // **A dependent base is not a resolution this layer can make.** A name missing from its pattern is not
+            // evidence that no member exists.
+            if bases.iter().any(|base| {
+                base.contains('<')
+                    || base.contains("typename")
+                    || base.contains("...")
+                    || base.contains("decltype")
+            }) {
                 continue;
             }
 
@@ -148,4 +165,28 @@ impl Check for OverrideNonexistent {
             );
         }
     }
+}
+
+
+/// Does the class's written head contain a base clause? The fact's `bases` can be empty for a dependent base, and
+/// the head (`class D : public B<...>`) is the evidence that the class is not baseless.
+fn a_written_base_exists(context: &CheckContext<'_>, class: &str) -> bool {
+    use cpp_parser::{CppAstNode, CppClassDef};
+    let simple = class.rsplit("::").next().unwrap_or(class);
+    context.view.root.descendants().any(|node| {
+        let Some(found) = CppClassDef::cast(node) else {
+            return false;
+        };
+        if found.get_name_text().as_deref() != Some(simple) {
+            return false;
+        }
+        found
+            .syntax()
+            .text()
+            .to_string()
+            .split('{')
+            .next()
+            .unwrap_or_default()
+            .contains(':')
+    })
 }

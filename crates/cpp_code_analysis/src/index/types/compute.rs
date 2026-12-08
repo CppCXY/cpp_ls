@@ -56,6 +56,20 @@ pub enum PrimaryType {
     Float,
     Double,
     LongDouble,
+    /// GCC's `__int128` — a builtin integer with no standard spelling.
+    Int128,
+    /// `unsigned __int128`.
+    UnsignedInt128,
+    /// GCC's `_Float16`.
+    Float16,
+    /// GCC's `_Float32`.
+    Float32,
+    /// GCC's `_Float64`.
+    Float64,
+    /// GCC's `_Float128` / `__float128`.
+    Float128,
+    /// GCC's `__bf16`.
+    BFloat16,
     WChar,
     Char8,
     Char16,
@@ -84,6 +98,13 @@ impl PrimaryType {
             PrimaryType::Float => "float",
             PrimaryType::Double => "double",
             PrimaryType::LongDouble => "long double",
+            PrimaryType::Int128 => "__int128",
+            PrimaryType::UnsignedInt128 => "unsigned __int128",
+            PrimaryType::Float16 => "_Float16",
+            PrimaryType::Float32 => "_Float32",
+            PrimaryType::Float64 => "_Float64",
+            PrimaryType::Float128 => "_Float128",
+            PrimaryType::BFloat16 => "__bf16",
             PrimaryType::WChar => "wchar_t",
             PrimaryType::Char8 => "char8_t",
             PrimaryType::Char16 => "char16_t",
@@ -121,6 +142,13 @@ impl PrimaryType {
             "float" => PrimaryType::Float,
             "double" => PrimaryType::Double,
             "long double" => PrimaryType::LongDouble,
+            "__int128" | "__int128_t" => PrimaryType::Int128,
+            "unsigned __int128" | "__uint128_t" => PrimaryType::UnsignedInt128,
+            "_Float16" | "__fp16" => PrimaryType::Float16,
+            "_Float32" => PrimaryType::Float32,
+            "_Float64" => PrimaryType::Float64,
+            "_Float128" | "__float128" => PrimaryType::Float128,
+            "__bf16" => PrimaryType::BFloat16,
             "wchar_t" => PrimaryType::WChar,
             "char8_t" => PrimaryType::Char8,
             "char16_t" => PrimaryType::Char16,
@@ -148,6 +176,8 @@ impl PrimaryType {
                 | PrimaryType::UnsignedLong
                 | PrimaryType::LongLong
                 | PrimaryType::UnsignedLongLong
+                | PrimaryType::Int128
+                | PrimaryType::UnsignedInt128
                 | PrimaryType::WChar
                 | PrimaryType::Char8
                 | PrimaryType::Char16
@@ -159,7 +189,14 @@ impl PrimaryType {
     pub const fn is_floating_point(self) -> bool {
         matches!(
             self,
-            PrimaryType::Float | PrimaryType::Double | PrimaryType::LongDouble
+            PrimaryType::Float
+                | PrimaryType::Double
+                | PrimaryType::LongDouble
+                | PrimaryType::Float16
+                | PrimaryType::Float32
+                | PrimaryType::Float64
+                | PrimaryType::Float128
+                | PrimaryType::BFloat16
         )
     }
 
@@ -180,6 +217,7 @@ impl PrimaryType {
                 | PrimaryType::UnsignedInt
                 | PrimaryType::UnsignedLong
                 | PrimaryType::UnsignedLongLong
+                | PrimaryType::UnsignedInt128
                 | PrimaryType::Bool
         )
     }
@@ -967,8 +1005,16 @@ mod tests {
         );
 
         let extension = ComputedType::builtin("__int128");
-        assert_eq!(extension, ComputedType::Named(SmolStr::new("__int128")));
+        assert_eq!(extension, ComputedType::Primary(PrimaryType::Int128));
         assert_eq!(extension.to_string(), "__int128", "the spelling survives");
+        assert_eq!(
+            ComputedType::builtin("_Float16"),
+            ComputedType::Primary(PrimaryType::Float16)
+        );
+        assert_eq!(
+            ComputedType::builtin("unsigned __int128"),
+            ComputedType::Primary(PrimaryType::UnsignedInt128)
+        );
         assert_eq!(
             ComputedType::builtin(""),
             ComputedType::Named(SmolStr::new(""))

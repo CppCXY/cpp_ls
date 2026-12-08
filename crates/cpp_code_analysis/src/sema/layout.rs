@@ -274,8 +274,17 @@ pub fn a_builtin_in_memory(spelling: &str) -> Option<(usize, usize)> {
     if has("char16_t") {
         return Some((2, 2));
     }
-    if has("char32_t") || has("float") {
+    if has("char32_t") || has("float") || has("_Float32") {
         return Some((4, 4));
+    }
+    if has("_Float16") || has("__fp16") || has("__bf16") {
+        return Some((2, 2));
+    }
+    if has("_Float64") {
+        return Some((8, 8));
+    }
+    if has("_Float128") || has("__float128") {
+        return Some((16, 16));
     }
     if has("short") || has("wchar_t") {
         return Some((2, 2));
