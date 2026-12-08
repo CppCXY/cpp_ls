@@ -434,19 +434,11 @@ impl ProjectIndex {
                 })
                 .map_or(&[], |candidate| summary.parameter_facts(candidate));
         }
-        let Some(summary) = summary else {
-            return &[];
-        };
-        if summary
-            .declarations
-            .iter()
-            .any(|candidate| std::ptr::eq(candidate, fact))
-        {
-            return summary.parameter_facts(fact);
-        }
         // **A cooked fact carries a handle into the rendering's own table.** That table is the reading's, so it is
-        // asked first; a reading built by hand (or one read back from a record before the table travelled with it)
-        // leaves the handle unresolved, and the summary's entry for the same declaration is the fallback.
+        // asked first and whether or not the file has a summary: a header a program read is often reached before any
+        // per-file summary exists, and requiring one here answered "no parameters" for a fact whose reading holds
+        // them. A reading built by hand (or one read back from a record before the table travelled with it) leaves
+        // the handle unresolved, and the summary's entry for the same declaration is the fallback.
         if let Some(readings) = self.cooked.get(&key) {
             for (_, reading) in readings.every() {
                 if reading
@@ -458,6 +450,16 @@ impl ProjectIndex {
                     return parameters;
                 }
             }
+        }
+        let Some(summary) = summary else {
+            return &[];
+        };
+        if summary
+            .declarations
+            .iter()
+            .any(|candidate| std::ptr::eq(candidate, fact))
+        {
+            return summary.parameter_facts(fact);
         }
         summary
             .declarations
@@ -1572,8 +1574,10 @@ impl ProjectIndex {
         reading: CookedFile,
     ) {
         let path = normalize(path);
-        // **Its type handles are local to the reading until here.** Import the table into the index's one store and
-        // rewrite the facts' IDs, exactly as a summary's handles are bound on insertion.
+        // **The reading keeps its own parameter table.** A `ParamsId` is local to the store that issued it, and the
+        // reading travels with that store, so the facts resolve for as long as the reading is filed — the same
+        // contract a summary has, and why `parameter_facts_of` asks the reading before the summary. A parse shared
+        // by several files is split per file on the way in: see `index::split_the_parameter_tables`.
 
         // **An empty reading never displaces one with declarations.** A render that declines — a provisional unit, a
         // program whose closure is not in hand — produces a `CookedFile` with nothing in it, and filing it under the

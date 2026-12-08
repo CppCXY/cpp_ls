@@ -21,6 +21,7 @@
 
 use cpp_code_analysis::FileMacros;
 use cpp_code_analysis::ParsedDefinitions;
+use cpp_code_analysis::ProjectIndex;
 use cpp_code_analysis::WalkCache;
 use cpp_code_analysis::configuration_from_environment_and;
 use cpp_code_analysis::cook_with;
@@ -1556,6 +1557,64 @@ fn a_header_the_stream_holds_twice_declares_its_member_once() {
     assert_eq!(named("EndLine"), 1, "one member, however many inclusions");
     assert_eq!(named("EndCol"), 1, "and its neighbours are not lost either");
     assert_eq!(cooked.declarations.len(), 3, "{:?}", cooked.declarations);
+}
+
+/// **A function a program read files carries its parameters.**
+///
+/// A unit is **one** parse: every `DeclFact::parameters` handle is issued against one store, and the facts are then
+/// split by the file each was written in. When the split dropped that store, every function a program read filed
+/// answered **zero** parameters — measured as `test_cpp/containers.cpp` calling
+/// `std::lexicographical_compare(first, last, first2, last2, pred)` (five parameters) and the `argument-count` check
+/// reporting *"takes 0 argument(s) and this call passes more"* about MSVC's `xutility`. This pins the table at the
+/// two layers a consumer asks: the reading's own store, and the index that files it.
+#[test]
+fn a_function_filed_by_a_program_read_carries_its_parameters() {
+    let files = [
+        (
+            "/p/api.h",
+            "int compare(const char *first, const char *last, int scale);\n",
+        ),
+        (
+            "/p/main.cpp",
+            "#include \"api.h\"\nint use(void) { return compare(nullptr, nullptr, 1); }\n",
+        ),
+    ];
+    let unit = Unit::new(&files);
+    let mut definitions = MacroDefinitions::default();
+    let timeline = unit.timeline_of("/p/main.cpp", &mut definitions);
+    let shared = timeline.definitions();
+    let stitched = timeline.cook_the_unit(&unit.sources, &shared, None, true, None);
+    let configuration = CompilerConfig::default();
+    let indexer = FileIndexer::new(&unit.files, &configuration);
+    let indexed =
+        indexer.index_unit_rendering(Path::new("/p/main.cpp"), &stitched, SummaryKey::new(0, 0));
+    let (path, cooked) = indexed
+        .files
+        .iter()
+        .find(|(path, _)| path.ends_with("api.h"))
+        .expect("the header is one entry of the reading");
+    let fact = cooked
+        .declarations
+        .iter()
+        .find(|fact| fact.name == "compare")
+        .expect("the function is one of its declarations");
+    assert_eq!(
+        cooked.parameters.get(fact.parameters).map(<[_]>::len),
+        Some(3),
+        "the reading's own table resolves the fact it filed"
+    );
+
+    // **And the index answers the same through the reading it filed** — the defect was invisible at the reading's
+    // own store only because that store was empty, so the second half is the one the check actually asked.
+    let mut index = ProjectIndex::new();
+    index.insert_cooked_in_a_program(path, 1, cooked.clone());
+    let inserted = index
+        .cooked_declarations(path)
+        .and_then(|declarations| declarations.iter().find(|fact| fact.name == "compare"))
+        .expect("the reading is in the index");
+    let parameters = index.parameter_facts_of(path, inserted);
+    assert_eq!(parameters.len(), 3, "the index resolves all three");
+    assert_eq!(parameters[0].name.as_deref(), Some("first"));
 }
 
 /// **The environment fingerprint of one file in one unit** — the number the rendering cache is keyed by.

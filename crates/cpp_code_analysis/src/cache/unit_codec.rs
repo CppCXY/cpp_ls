@@ -79,7 +79,13 @@ const MAGIC: [u8; 4] = *b"UNIT";
 /// [`crate::summary_codec::CODEC_VERSION`] 50 added. A record written before it writes the type grammar tag where
 /// the decoder expects the argument tag, and a value argument of that record is a type named `42`, so it is refused
 /// rather than decoded into that wrong answer.
-pub const UNIT_CODEC_VERSION: u32 = 13;
+///
+/// 13 became 14 with **the per-file parameter tables of a program read**. A record written by 13 carries each file's
+/// declarations with handles into a table the record does not hold — the split in `index_unit_rendering` was filing them empty — so
+/// decoding it answers zero parameters for every function a program read. The bytes are the same shape, which is
+/// exactly why the version has to move: a decoder cannot tell an empty table from a lost one, and the records must be
+/// rebuilt rather than believed.
+pub const UNIT_CODEC_VERSION: u32 = 14;
 
 #[derive(Debug)]
 pub enum DecodeError {

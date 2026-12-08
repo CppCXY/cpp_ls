@@ -17,6 +17,15 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
   the extension methods `textDocument/headerContext` and `textDocument/switchHeaderContext`; a server too old for them
   is reported as a warning, not a failed command.
 
+### Fixed
+
+- **`argument-count` no longer reports a standard-library function as taking zero parameters.** A program read is one
+  parse, and its facts were split by file without the parameter table they were issued against — so every function a
+  unit filed from a header answered an empty list, and `std::lexicographical_compare(first, last, first2, last2, pred)`
+  was underlined as *"takes 0 argument(s) and this call passes more"*. The split now rebuilds each file's table from
+  the parameter lists its declarations use, the lookup asks a cooked reading before requiring a summary, and the unit
+  record's version moved so a cache written before the fix is rebuilt rather than believed.
+
 ## [0.5.0]
 
 ### Removed

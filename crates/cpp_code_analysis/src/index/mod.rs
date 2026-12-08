@@ -44,7 +44,7 @@ use crate::ModuleUnit;
 use crate::RenderedUnit;
 use crate::directive;
 use crate::guards;
-use crate::index::params::ParamsStore;
+use crate::index::params::{ParamsId, ParamsStore};
 use crate::preprocess;
 use crate::sema;
 use crate::summary;
@@ -679,7 +679,7 @@ impl<'a, F: FileProvider> FileIndexer<'a, F> {
         // **The errors this parse reported, and which file each one is in** — written only when a dump directory is
         // named. A rendering has no file markers in it, so a bare offset says nothing about which header is wrong.
 
-        let summary = { self.index_tree(root, &stream.text, &tree, key, false) };
+        let mut summary = { self.index_tree(root, &stream.text, &tree, key, false) };
 
         let mut files: Vec<(PathBuf, CookedFile)> = stream
             .files
@@ -689,6 +689,9 @@ impl<'a, F: FileProvider> FileIndexer<'a, F> {
         let mut unplaced = 0usize;
         let errors = tree.get_errors().len();
 
+        // **The one table this parse issued every handle against**, kept until the facts have been split by file:
+        // each file's reading gets its own table below, and the unit's store is not a thing the index keeps.
+        let unit_parameters = std::mem::take(&mut summary.parameters);
         file_what_was_found(
             summary.declarations,
             &tree,
@@ -764,7 +767,8 @@ impl<'a, F: FileProvider> FileIndexer<'a, F> {
                 }
             }
         }
-        let files = merged;
+        let mut files = merged;
+        split_the_parameter_tables(&unit_parameters, &mut files);
 
         IndexedUnit {
             files,
@@ -1693,6 +1697,48 @@ fn file_what_was_found(
     // say "this program did not parse" has it. What is *not* published is a place for it, because the place the
     // stream gives does not name one.
     let _ = tree;
+}
+
+/// **Give each file's reading the parameter table its handles name.**
+///
+/// A program is **one** parse — [`FileIndexer::index_tree`] issues every `DeclFact::parameters` handle against one
+/// store — and the facts are then split by the file each was written in. A reading has to resolve its own facts, so
+/// each split table is rebuilt from the lists that file actually uses and the handles are rebased onto it, the same
+/// rebase [`ParamsStore::import`] makes for a whole store, restricted to one file's declarations.
+///
+/// # The measurement that made this exist
+///
+/// Without it, every function fact in a header filed by a program read carried a handle into a store nobody kept, and
+/// [`crate::ProjectIndex::parameter_facts_of`] answered **zero** parameters for it. The visible defect:
+/// `test_cpp/containers.cpp` calls `std::lexicographical_compare(first, last, first2, last2, pred)` and the check
+/// reported *"`lexicographical_compare` takes 0 argument(s) and this call passes more"* about a declaration that
+/// writes five parameters — because the declaration is in a standard header this program read.
+fn split_the_parameter_tables(unit: &ParamsStore, files: &mut [(PathBuf, CookedFile)]) {
+    for (_, cooked) in files.iter_mut() {
+        if cooked.declarations.is_empty() {
+            continue;
+        }
+        let mut store = ParamsStore::new();
+        let mut rebased: std::collections::HashMap<ParamsId, ParamsId> =
+            std::collections::HashMap::new();
+        for fact in cooked.declarations.iter_mut() {
+            if fact.parameters.is_none() {
+                continue;
+            }
+            // **A handle the unit's store does not hold cannot be resolved by anyone.** `NONE` says "no list
+            // recorded", which is what the fact has; keeping the dangling id would answer "an empty list" instead,
+            // and that answer is what the check above reported.
+            let Some(parameters) = unit.get(fact.parameters) else {
+                fact.parameters = ParamsId::NONE;
+                continue;
+            };
+            let rebased_id = *rebased
+                .entry(fact.parameters)
+                .or_insert_with(|| store.intern(parameters.to_vec()));
+            fact.parameters = rebased_id;
+        }
+        cooked.parameters = store;
+    }
 }
 
 /// Give `#include "local.h"` the token the parser gives it: a header name — **the shared implementation lives in
