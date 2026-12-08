@@ -823,8 +823,14 @@ pub(crate) fn aggregate_fields_of(
             continue;
         };
         if fact.kind == DeclKind::Function {
-            // A constructor named after the class: `S s{1}` is that constructor's call, not a field list.
-            if fact.name == class {
+            // **Any constructor makes this not an aggregate**, not only one named after the spelling the reader
+            // wrote. `std::string_view` is an alias of `basic_string_view`, whose constructor is named after the
+            // underlying class; comparing with `class` missed it and `std::string_view text{"6789"}` was answered
+            // with the storage fields `_M_len`/`_M_str`. The scope's last segment is the declaring class.
+            let declares = fact.scope.as_deref().is_some_and(|scope| {
+                scope.rsplit("::").next().map(str::trim) == Some(fact.name.as_str())
+            });
+            if fact.name == class || declares {
                 return None;
             }
             continue;

@@ -353,6 +353,35 @@ Widget make() { return Widget{3, 4}; }
     );
 }
 
+/// **A typedef of a class with a constructor is not an aggregate either.** `std::string_view` is an alias of
+/// `basic_string_view`, whose constructor is named after the underlying class; a check that only compared the
+/// spelling (`string_view`) treated the storage fields as designated initializers and printed `._M_len =`.
+#[test]
+fn a_typedef_of_a_class_with_a_constructor_does_not_name_storage_fields() {
+    let source = "\
+struct View {
+    View(const char* text);
+    int _M_len;
+    const char* _M_str;
+};
+using Text = View;
+void f() { Text text{\"6789\"}; }
+";
+    let session = session_with(&[("/p/a.cpp", source)]);
+    let view = session.view("/p/a.cpp").expect("the file is held");
+    let hints = session.inlay_hints(&view, SourceRange::new(0, view.source.len()));
+    assert!(
+        hints
+            .iter()
+            .all(|hint| hint.name != "_M_len" && hint.name != "_M_str"),
+        "a constructor is not a field list: {hints:?}"
+    );
+    assert!(
+        hints.iter().all(|hint| hint.style != ParameterStyle::Field),
+        "no aggregate field style for a class with a constructor: {hints:?}"
+    );
+}
+
 /// **The two styles are told apart**: a call's argument is `Named`, an aggregate's element is `Field`.
 #[test]
 fn an_aggregate_element_is_a_field_style_hint() {
