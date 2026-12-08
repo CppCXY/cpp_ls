@@ -1606,6 +1606,27 @@ impl CppParam {
             .any(|token| token.kind() == CppKind::Token(CppTokenKind::Ellipsis))
     }
 
+    /// **The type name of a pack parameter** — `E` for `E...`, `Args` for `Args&&... args`. A typed getter for a
+    /// shape whose specifier sequence can also be a bare token.
+    pub fn get_pack_type_name(&self) -> Option<String> {
+        if !self.is_pack() {
+            return None;
+        }
+        if let Some(name) = self.get_decl_specifiers().and_then(|specifiers| specifiers.get_type_name()) {
+            return Some(name.get_qualified_name_without_arguments());
+        }
+        self.get_decl_specifiers()
+            .and_then(|specifiers| {
+                specifiers
+                    .syntax()
+                    .descendants_with_tokens()
+                    .filter_map(|element| element.into_token())
+                    .filter_map(CppNameToken::cast)
+                    .next()
+            })
+            .map(|token| token.get_name_text().to_string())
+    }
+
     /// **Is this parameter written `auto`** — the placeholder of a generic lambda (`[](auto v) { … }`)?
     ///
     /// Asked by **token kind**, and of the tokens written **before the declarator**, because that is where a type goes: the
@@ -2195,6 +2216,49 @@ impl CppTemplateParam {
     }
 }
 
+/// **A template-id written as a type** — `std::vector<int>`, `Box<T>`.
+///
+/// The wrapper exists so the type layer does not have to find "the list that belongs to this name" by scanning
+/// descendants: the name and its trailing argument list are direct children of this node.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct CppTemplateType {
+    syntax: CppSyntaxNode,
+}
+
+impl CppAstNode for CppTemplateType {
+    fn syntax(&self) -> &CppSyntaxNode {
+        &self.syntax
+    }
+
+    fn can_cast(kind: CppSyntaxKind) -> bool {
+        kind == CppSyntaxKind::TemplateType
+    }
+
+    fn cast(syntax: CppSyntaxNode) -> Option<Self> {
+        Self::can_cast(syntax.kind().into()).then_some(Self { syntax })
+    }
+}
+
+impl CppTemplateType {
+    pub fn get_name(&self) -> Option<CppNameExpr> {
+        self.child()
+    }
+
+    pub fn get_template_arguments(&self) -> Option<CppTemplateArgList> {
+        self.child()
+            .or_else(|| self.get_name().and_then(|name| name.get_template_arguments()))
+    }
+
+    /// The name token when the parser wrote a bare identifier (`E` in `E...`) rather than a `NameExpr`.
+    pub fn get_name_token(&self) -> Option<CppNameToken> {
+        self.syntax()
+            .children_with_tokens()
+            .filter_map(|element| element.into_token())
+            .filter_map(CppNameToken::cast)
+            .last()
+    }
+}
+
 /// A template argument list, including its angle brackets.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CppTemplateArgList {
@@ -2260,6 +2324,25 @@ impl CppTemplateArg {
 
     /// **Does this argument write a pack expansion** — `Args...`? The ellipsis is a token in a type argument, not
     /// always a `PackExpansionExpr`, so both shapes are asked.
+    /// **The name of the pack this argument expands** — `E` for `E...`. A typed getter, so the analysis layer
+    /// does not scan descendants for a `CppNameExpr`.
+    pub fn get_pack_name(&self) -> Option<String> {
+        if !self.has_pack_expansion() {
+            return None;
+        }
+        let type_id = self.get_type_id()?;
+        let specifiers = type_id.get_decl_specifiers()?;
+        if let Some(name) = specifiers.get_type_name() {
+            return Some(name.get_qualified_name_without_arguments());
+        }
+        specifiers
+            .syntax()
+            .children()
+            .find_map(CppTemplateType::cast)
+            .and_then(|template| template.get_name_token())
+            .map(|token| token.get_name_text().to_string())
+    }
+
     pub fn has_pack_expansion(&self) -> bool {
         // **Only the argument's own type expansion counts.** `enable_if_t<(sizeof...(Rest) != 0), T>` mentions a
         // pack inside `sizeof...`, but the argument is `T`, not an expansion; a subtree scan answered `true` for it

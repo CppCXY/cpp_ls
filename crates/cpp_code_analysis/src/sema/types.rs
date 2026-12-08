@@ -74,6 +74,8 @@ use crate::index::types::{ArrayExtent, ComputedType, FunctionType, PrimaryType, 
 use crate::sema;
 use crate::summary::{ConstraintArgument, ConstraintFact};
 use cpp_parser::CppAstNode;
+use cpp_parser::CppTemplateType;
+use cpp_parser::CppBuiltinType;
 use cpp_parser::CppDeclSpecifierSeq;
 use cpp_parser::CppDeclaration;
 use cpp_parser::CppDeclarator;
@@ -95,34 +97,6 @@ use smol_str::SmolStr;
 use std::sync::Arc;
 
 use cpp_parser::{CppSyntaxKind, CppSyntaxNode};
-
-/// **The node's text, trimmed, in one allocation.** `text().to_string().trim().to_string()` copied the node twice for
-/// every declaration that reads a written spelling, and the second copy is only needed when there is something to trim.
-fn written_trimmed(node: &CppSyntaxNode) -> String {
-    // **Comments are trivia, not part of the spelling.** A specifier sequence can span the line comments written
-    // between a constrained `auto` and its declarator; `node.text()` kept them, and the prose became a `Named` type
-    // (`std::ranges::view // A pipe chain…`). The tokens are the syntax tree's own answer: whitespace is preserved,
-    // both comment kinds are dropped.
-    let mut text = String::new();
-    for element in node.descendants_with_tokens() {
-        let Some(token) = element.into_token() else {
-            continue;
-        };
-        if matches!(
-            CppTokenKind::from(token.kind()),
-            CppTokenKind::LineComment | CppTokenKind::BlockComment
-        ) {
-            continue;
-        }
-        text.push_str(token.text());
-    }
-    let trimmed = text.trim();
-    if trimmed.len() == text.len() {
-        text
-    } else {
-        trimmed.to_owned()
-    }
-}
 
 /// **The qualifiers written on a type**, re-exported from the computed type module that now owns the type
 /// model: `sema::types` keeps the parser, and [`ComputedType`] answers the semantic questions.
@@ -1385,7 +1359,15 @@ pub fn type_of_a_parameter(parameter: &CppParam) -> Option<ComputedType> {
         source_range(parameter.get_range()),
         true,
     );
-    (!written.to_string().trim().is_empty()).then_some(written)
+    if written.to_string().trim().is_empty() {
+        return None;
+    }
+    Some(if parameter.is_pack() {
+        let base = if written.to_string() == "void" {
+            parameter.get_pack_type_name().map(|name| ComputedType::named(name, Vec::new())).unwrap_or(written)
+        } else { written };
+        ComputedType::Pack(Arc::new(base))
+    } else { written })
 }
 
 /// **The structured type a type-id writes** — `T`, `char`, `int*`, `const std::string&`, `int[4]`, `int(int)`.
@@ -1574,7 +1556,6 @@ pub(crate) fn read_specifiers_named(
     let mut builtin: Vec<String> = Vec::new();
     // The **last** name in the sequence, and the last unmodelled node — see the two notes below.
     let mut named: Option<ComputedType> = None;
-    let mut spelling = None;
     // Was a class-like **body** written here without a name in front of it? See the answer below.
     let mut an_unnamed_body = false;
     // Was an **elaborated keyword** (`struct`, `class`, `union`, `enum`) written here? See the `BuiltinType` arm.
@@ -1597,7 +1578,7 @@ pub(crate) fn read_specifiers_named(
             CppSyntaxKind::DocComment => continue,
             // The words of a builtin, in order — see the note above about `unsigned long long`.
             CppSyntaxKind::BuiltinType => {
-                let word = written_trimmed(&node);
+                let word = CppBuiltinType::cast(node.clone()).map(|builtin| builtin.get_type_text()).unwrap_or_default();
                 if word.is_empty() {
                     continue;
                 }
@@ -1674,7 +1655,7 @@ pub(crate) fn read_specifiers_named(
             // `decltype(x)` is an expression this layer would have to type to know. Keeping the spelling is what
             // lets the caller recognise them.
             CppSyntaxKind::AutoType | CppSyntaxKind::DecltypeType => {
-                let written = written_trimmed(&node);
+                let written = CppBuiltinType::cast(node.clone()).map(|builtin| builtin.get_type_text()).unwrap_or_default();
                 if !written.is_empty() && named.is_none() {
                     // **`auto` and `decltype(auto)` become their primaries**, so the placeholder question is
                     // structural wherever the value travels; a `decltype(x)` spelling is a name this layer cannot
@@ -1739,7 +1720,7 @@ pub(crate) fn read_specifiers_named(
                 let tag = node
                     .children()
                     .filter(|child| CppNameExpr::can_cast(child.kind().into()))
-                    .map(|child| written_trimmed(&child))
+                    .filter_map(CppNameExpr::cast).map(|name| name.get_name_text().unwrap_or_default())
                     .find(|written| !written.is_empty());
                 match tag {
                     // Assigned rather than only filled when empty: a tag is a name of the declaration's own, and
@@ -1765,12 +1746,7 @@ pub(crate) fn read_specifiers_named(
             // iter_difference_t` for a friend declaration — a spelling that is not a type and cannot resolve. So a
             // node with no rule is kept only as a **last resort**, for the file that writes something this layer
             // does not model and would otherwise answer `void` for.
-            _ => {
-                let written = written_trimmed(&node);
-                if !written.is_empty() && spelling.is_none() {
-                    spelling = Some(ComputedType::named(written, Vec::new()));
-                }
-            }
+            _ => {}
         }
     }
 
@@ -1804,7 +1780,7 @@ pub(crate) fn read_specifiers_named(
             },
             None => named,
         }
-    } else if (an_unnamed_body || elaborated) && spelling.is_none() {
+    } else if an_unnamed_body || elaborated {
         // **A class body nothing named is a type, and it has no spelling here.** `void` is not "no answer": it is a
         // *different type*, and recording it made `static const struct { … } priority[];` answer `void[]` — measured
         // on the `LuaLexer.cpp` fixture this was written for, and the hover then printed the wrong signature instead
@@ -1816,7 +1792,7 @@ pub(crate) fn read_specifiers_named(
         // would claim a type the file never wrote.
         return ComputedType::builtin("");
     } else {
-        spelling.unwrap_or_else(|| ComputedType::builtin("void"))
+        ComputedType::builtin("void")
     };
     if qualifiers_written.is_none() {
         answer
@@ -1827,56 +1803,6 @@ pub(crate) fn read_specifiers_named(
             is_volatile: qualifiers_written.is_volatile(),
         }))
     }
-}
-
-/// **Where the argument list that ends this spelling starts**, if one does.
-///
-/// `std::vector<int>` → the `std::vector` cut; `A<B<int>>` → the `A` cut (the brackets nest, so the first `<` is the
-/// one whose partner is the last character); `Base<T>::reference` → `None`, because the list is not at the end and
-/// what follows it is part of the name; `Foo<int>::Bar<int>` → the `Bar` cut, which is the group that ends the
-/// spelling.
-///
-/// A byte scan with a depth counter, which is enough: the text is a type spelling, and a `<` inside a *string* is not
-/// a shape a type has.
-fn trailing_template_id(written: &str) -> Option<usize> {
-    let bytes = written.as_bytes();
-    if bytes.last() != Some(&b'>') {
-        return None;
-    }
-
-    // **The group that closes at the last byte**, not the first group written: the openings are stacked, so the one
-    // popped when the depth falls to zero *and the bracket is the last character* is the answer.
-    let mut depth = 0usize;
-    let mut openings: Vec<usize> = Vec::new();
-    // **A `>` inside parentheses is an operator, not a template close.** The standard's `array` guide returns
-    // `array<enable_if_t<(sizeof...(Rest) > 0), T>, Rest...>`; the old scan closed the outer `<` at the `>` of
-    // `> 0`, so the whole return lowered as one opaque name and the guide was skipped. Brackets and braces are
-    // grouped the same way: only angle brackets at the current grouping level delimit the template-id.
-    let mut grouping = 0usize;
-    for (at, byte) in bytes.iter().enumerate() {
-        match byte {
-            b'(' | b'[' | b'{' => grouping += 1,
-            b')' | b']' | b'}' => grouping = grouping.saturating_sub(1),
-            b'<' if grouping == 0 => {
-                depth += 1;
-                openings.push(at);
-            }
-            b'>' if grouping == 0 => {
-                if depth == 0 {
-                    // Unbalanced: not a template-id, and the name keeps its spelling.
-                    return None;
-                }
-                depth -= 1;
-                let opening = openings.pop()?;
-                if depth == 0 && at + 1 == bytes.len() {
-                    return Some(opening);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    None
 }
 
 /// A name **without** its arguments, and the arguments beside it: `std::vector<int>` is the class `std::vector`
@@ -1900,41 +1826,35 @@ fn trailing_template_id(written: &str) -> Option<usize> {
 /// The arguments are read from their own child rather than by parsing the text, because an argument's text can
 /// contain commas and parentheses that a splitter would get wrong.
 fn read_named(node: &CppSyntaxNode) -> Option<ComputedType> {
-    let written = written_trimmed(node);
-    if written.is_empty() {
-        return None;
+    // **The wrapper owns the name and its arguments.** `CppTemplateType` is the typed node for `Type<int>`, so the
+    // list is a direct child rather than "the last TemplateArgumentList somewhere below".
+    // **A qualified dependent name is its segments.** `Base<T>::reference` has the `T` in a qualifier, so the
+    // trailing-argument rule does not apply; the typed name nodes are joined with the scope separator.
+    if matches!(
+        CppSyntaxKind::from(node.kind()),
+        CppSyntaxKind::QualifiedType | CppSyntaxKind::TypenameType
+    ) && let Some(name) = node.descendants().find_map(CppNameExpr::cast)
+        && !name.get_qualified_name().is_empty()
+    {
+        return Some(ComputedType::named(name.get_qualified_name(), Vec::new()));
     }
-
-    // **The argument list has to be the *end* of the spelling.** Cutting at the first `<` took `Base<T>::reference`
-    // as the class `Base<T>` — the `::reference` vanished, so a `typedef typename _Base::reference reference;`
-    // recorded a type that names a class rather than the alias it is, and a hover on the variable deduced from it
-    // printed the class. A template-id is a spelling that **ends** in its argument list; a qualified name with one in
-    // the middle is not one, and this layer's model has no place to keep it, so the whole spelling stays the name.
-    let trailing = trailing_template_id(&written);
-    let (name, arguments) = match trailing {
-        Some(at) => {
-            let wanted = written[at..].trim().to_string();
-            let list = node
-                .descendants()
-                .filter(|child| {
-                    CppSyntaxKind::from(child.kind()) == CppSyntaxKind::TemplateArgumentList
-                })
-                // **The last list whose text is the group that ends the spelling** — `Foo<int>::Bar<int>` has two
-                // identical-looking lists and only the second one is the type's own.
-                .filter(|list| list.text().to_string().trim() == wanted)
-                .last()
-                .map(|list| read_template_arguments(&list))
-                .unwrap_or_default();
-            (written[..at].trim_end().to_string(), list)
-        }
-        None => (written, Vec::new()),
+    let (name, list) = if let Some(typed) = CppTemplateType::cast(node.clone()) {
+        (typed.get_name()?, typed.get_template_arguments())
+    } else {
+        (node.descendants().find_map(CppNameExpr::cast)?, None)
     };
-
-    if name.is_empty() {
-        return None;
-    }
-
-    Some(ComputedType::named(name, arguments))
+    // **A trailing list is the type's arguments; a list in the middle is part of the name.** The second shape is
+    // `Base<T>::reference`: its `T` cannot be a `Generic` argument of `reference`, so the whole qualified spelling is
+    // the name, exactly as the old reading kept it.
+    let trailing = list.filter(|list| list.syntax().text_range().end() == node.text_range().end());
+    let written = if trailing.is_some() {
+        name.get_qualified_name_without_arguments()
+    } else {
+        name.get_qualified_name()
+    };
+    if written.is_empty() { return None; }
+    let arguments = trailing.map(|list| list.get_args().map(|argument| read_argument(argument.syntax())).collect()).unwrap_or_default();
+    Some(ComputedType::named(written, arguments))
 }
 
 /// The types written in a template argument list, in order.
@@ -1979,6 +1899,12 @@ pub(crate) fn read_template_arguments(list: &CppSyntaxNode) -> Vec<ComputedType>
 
 /// One template argument: its type if it writes one, and its own spelling otherwise.
 fn read_argument(node: &CppSyntaxNode) -> ComputedType {
+    if let Some(argument) = CppTemplateArg::cast(node.clone())
+        && argument.has_pack_expansion()
+        && let Some(inner) = argument.get_pack_name()
+    {
+        return ComputedType::Pack(Arc::new(ComputedType::named(inner, Vec::new())));
+    }
     // `typename T::type` is a dependent name: the parser wraps it, and the `typename` keyword is a claim that what
     // follows is a type. The name is what this layer can carry.
     for child in node.children_with_tokens() {

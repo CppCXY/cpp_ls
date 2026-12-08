@@ -598,6 +598,14 @@ fn a_guide_return_argument(
         return Some(ReturnArgument::PackCount { pack, extra });
     }
 
+    // **A pack return is its name, not a type lowered from the type-id.** `Elements...`'s type-id carries the
+    // ellipsis beside a `TemplateType` whose name is the pack; lowering it as a type gives a void fallback.
+    if let Some(inner) = argument.get_pack_name() {
+        return packs
+            .contains(inner.as_str())
+            .then_some(ReturnArgument::Pack(inner));
+    }
+
     let type_id = argument.get_type_id()?;
     let lowered = sema::types::type_of_a_type_id(type_id.syntax())?;
     let type_of = the_payload_of_enable_if(type_id.syntax()).unwrap_or(lowered);
