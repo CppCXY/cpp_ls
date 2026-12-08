@@ -23,6 +23,9 @@ use cpp_code_analysis::{
 
 /// A session whose project is `files`, with `args` as the project's compile flags.
 fn session_of(files: &[(&str, &str)], args: &[&str]) -> Session<MemoryFiles> {
+    // A context choice is persisted under the workspace root. These fixtures all share `/p`, so a choice made by
+    // one test would otherwise be read by the next; the persistence itself has its own temp-project test.
+    let _ = std::fs::remove_file("/p/.cppls/header_context.json");
     let mut memory = MemoryFiles::new();
     let mut paths = Vec::new();
     for (path, text) in files {

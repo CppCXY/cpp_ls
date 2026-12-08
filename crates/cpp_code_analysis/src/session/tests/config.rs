@@ -49,8 +49,6 @@ pub(crate) fn an_ascend_family_scans_cce_and_asc_sources() {
     );
 }
 
-/// **A header's context is the source the project names**, not the alphabetically first command in its directory.
-/// The two differ when one header is read by several programs; this is the choice `[header_context]` records.
 /// **A reader's context choice survives a restart.** The choice is written under `.cppls`, not into the project's
 /// configuration: it is a reading preference, and the next session must not resolve the header from the old unit.
 #[test]
@@ -64,13 +62,14 @@ pub(crate) fn a_header_context_choice_is_persisted_and_reloaded() {
     let mut session = Session::open(&project.root, providers, WatchFilter::new(&project.root));
     let header = project.root.join("include/items.h");
     let b = project.root.join("src/b.cpp");
+    session.index_everything();
     assert!(session.set_header_context(&header, Some(&b)));
 
     let providers = SessionFiles::new(OpenDocuments::new(), DiskFiles);
     let reopened = Session::open(&project.root, providers, WatchFilter::new(&project.root));
     assert_eq!(
         reopened.chosen_header_context(&header),
-        Some(b),
+        Some(b.clone()),
         "the choice is read back from .cppls/header_context.json"
     );
 }
