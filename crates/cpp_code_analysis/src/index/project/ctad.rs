@@ -670,7 +670,10 @@ fn writes_an_ellipsis(node: &CppSyntaxNode) -> bool {
 /// ellipsis of an expansion is the argument's own token; a nested `array<T, Rest...>` writes the marker one level
 /// down, inside its own `TemplateArgument`.
 fn expands_a_pack(argument: &CppTemplateArg) -> bool {
-    writes_token(argument.syntax(), CppTokenKind::Ellipsis)
+    // **Typed, and through the whole argument.** The ellipsis of `E...` is a token under the argument's `TypeId`,
+    // not a direct child of the `TemplateArgument`; a direct-child token read answered `false` and the guide's
+    // pack return was lowered as `Pack(E)` instead of expanded to the bound elements.
+    argument.has_pack_expansion()
 }
 
 /// Does this node write this token itself?
