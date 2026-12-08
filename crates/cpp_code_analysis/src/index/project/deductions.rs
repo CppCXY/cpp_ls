@@ -1937,7 +1937,6 @@ pub(crate) fn end_of_the_written_name(expression: &CppSyntaxNode) -> usize {
     last.unwrap_or_else(|| usize::from(expression.text_range().start()))
 }
 
-
 /// The `auto` placeholder of a specifier sequence, with the `const`/`volatile` written immediately before it. A
 /// constrained `auto` (`std::ranges::view auto`) keeps its constraint outside this spelling: the constraint is not
 /// part of the deduced type.

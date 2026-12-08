@@ -39,6 +39,7 @@ use crate::sema::types::TypeSubstitutions;
 use crate::summary;
 use crate::token;
 use cpp_parser::CppAstToken;
+use cpp_parser::CppBaseSpecifier;
 use cpp_parser::CppBinaryExpr;
 use cpp_parser::CppClassBody;
 use cpp_parser::CppClassDef;
@@ -47,7 +48,6 @@ use cpp_parser::CppDeclaration;
 use cpp_parser::CppDeclarator;
 use cpp_parser::CppExpr;
 use cpp_parser::CppIfStat;
-use cpp_parser::CppBaseSpecifier;
 use cpp_parser::CppInitListExpr;
 use cpp_parser::CppInitializer;
 use cpp_parser::CppNameExpr;
@@ -1344,33 +1344,33 @@ fn children_a_question_reads(node: &CppSyntaxNode) -> ShapeChildren {
                             .is_some_and(|found| found.syntax() == owner.syntax())
                     })
                 })
-            .filter_map(|base| {
-                let base = CppBaseSpecifier::cast(base)?;
-                // **A dependent base has no plain name node the typed API can answer.** `_Sink<_CharT>` and
-                // `_Buf_sink<typename _Seq::value_type>` are the bases libstdc++ writes; `get_name` answered `None`
-                // for them, dropped the base, and every `override` in the class became a false "no base class".
-                // The specifier's own text is the fallback, with the access/virtual words removed.
-                if let Some(name) = base.get_name() {
-                    return Some(name.syntax().clone());
-                }
-                let text = base.syntax().text().to_string();
-                let mut rest = text.trim();
-                loop {
-                    let trimmed = rest
-                        .strip_prefix("public")
-                        .or_else(|| rest.strip_prefix("private"))
-                        .or_else(|| rest.strip_prefix("protected"))
-                        .or_else(|| rest.strip_prefix("virtual"))
-                        .unwrap_or(rest)
-                        .trim_start();
-                    if trimmed == rest {
-                        break;
+                .filter_map(|base| {
+                    let base = CppBaseSpecifier::cast(base)?;
+                    // **A dependent base has no plain name node the typed API can answer.** `_Sink<_CharT>` and
+                    // `_Buf_sink<typename _Seq::value_type>` are the bases libstdc++ writes; `get_name` answered `None`
+                    // for them, dropped the base, and every `override` in the class became a false "no base class".
+                    // The specifier's own text is the fallback, with the access/virtual words removed.
+                    if let Some(name) = base.get_name() {
+                        return Some(name.syntax().clone());
                     }
-                    rest = trimmed;
-                }
-                (!rest.is_empty()).then(|| base.syntax().clone())
-            })
-            .collect()
+                    let text = base.syntax().text().to_string();
+                    let mut rest = text.trim();
+                    loop {
+                        let trimmed = rest
+                            .strip_prefix("public")
+                            .or_else(|| rest.strip_prefix("private"))
+                            .or_else(|| rest.strip_prefix("protected"))
+                            .or_else(|| rest.strip_prefix("virtual"))
+                            .unwrap_or(rest)
+                            .trim_start();
+                        if trimmed == rest {
+                            break;
+                        }
+                        rest = trimmed;
+                    }
+                    (!rest.is_empty()).then(|| base.syntax().clone())
+                })
+                .collect()
         },
     }
 }
@@ -2767,7 +2767,9 @@ fn type_a_return_states(expression: &CppExpr, declaration: &CppSyntaxNode) -> Op
                             .collect()
                     })
                     .unwrap_or_default();
-                if let Some(arguments) = arguments && !arguments.is_empty() {
+                if let Some(arguments) = arguments
+                    && !arguments.is_empty()
+                {
                     return Some(format!("{written}<{}>", arguments.join(", ")));
                 }
             }

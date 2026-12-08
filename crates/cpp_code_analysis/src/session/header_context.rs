@@ -200,7 +200,6 @@ impl<F: FileProvider + Clone> Session<F> {
     }
 }
 
-
 /// A path in the form the JSON file stores: relative to the workspace root when it is inside it, absolute otherwise.
 fn relative_or_absolute(root: &Path, path: &Path) -> String {
     path.strip_prefix(root)

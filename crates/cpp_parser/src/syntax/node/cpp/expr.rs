@@ -472,7 +472,10 @@ impl CppNameExpr {
 
     /// **The trailing template argument list of this name**, when it writes one.
     pub fn get_template_arguments(&self) -> Option<CppTemplateArgList> {
-        self.syntax().children().filter_map(CppTemplateArgList::cast).last()
+        self.syntax()
+            .children()
+            .filter_map(CppTemplateArgList::cast)
+            .last()
     }
 
     /// **The last identifier token whose text is `spelling`**, when the name writes one.

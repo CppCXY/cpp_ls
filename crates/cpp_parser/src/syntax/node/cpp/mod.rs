@@ -1612,7 +1612,10 @@ impl CppParam {
         if !self.is_pack() {
             return None;
         }
-        if let Some(name) = self.get_decl_specifiers().and_then(|specifiers| specifiers.get_type_name()) {
+        if let Some(name) = self
+            .get_decl_specifiers()
+            .and_then(|specifiers| specifiers.get_type_name())
+        {
             return Some(name.get_qualified_name_without_arguments());
         }
         self.get_decl_specifiers()
@@ -2245,8 +2248,10 @@ impl CppTemplateType {
     }
 
     pub fn get_template_arguments(&self) -> Option<CppTemplateArgList> {
-        self.child()
-            .or_else(|| self.get_name().and_then(|name| name.get_template_arguments()))
+        self.child().or_else(|| {
+            self.get_name()
+                .and_then(|name| name.get_template_arguments())
+        })
     }
 
     /// The name token when the parser wrote a bare identifier (`E` in `E...`) rather than a `NameExpr`.
@@ -2353,8 +2358,9 @@ impl CppTemplateArg {
                 .filter_map(|element| element.into_token())
                 .any(|token| token.kind() == CppTokenKind::Ellipsis.into())
         };
-        self.syntax().children().any(|child| {
-            CppPackExpansionExpr::can_cast(child.kind().into()) || an_ellipsis(&child)
-        }) || an_ellipsis(self.syntax())
+        self.syntax()
+            .children()
+            .any(|child| CppPackExpansionExpr::can_cast(child.kind().into()) || an_ellipsis(&child))
+            || an_ellipsis(self.syntax())
     }
 }

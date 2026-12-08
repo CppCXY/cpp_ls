@@ -167,7 +167,6 @@ impl Check for OverrideNonexistent {
     }
 }
 
-
 /// Does the class's written head contain a base clause? The fact's `bases` can be empty for a dependent base, and
 /// the head (`class D : public B<...>`) is the evidence that the class is not baseless.
 fn a_written_base_exists(context: &CheckContext<'_>, class: &str) -> bool {

@@ -441,8 +441,11 @@ fn guides_from_facts(index: &ProjectIndex, file: &Path, simple: &str) -> Vec<Ded
         if generic.name.rsplit("::").next() != Some(simple) {
             continue;
         }
-        let template_parameters: BTreeSet<String> =
-            fact.parameters().iter().map(|name| name.to_string()).collect();
+        let template_parameters: BTreeSet<String> = fact
+            .parameters()
+            .iter()
+            .map(|name| name.to_string())
+            .collect();
         let parameters: Vec<HeadParameter> = index
             .parameter_facts_of(file, fact)
             .iter()

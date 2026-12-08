@@ -74,7 +74,6 @@ use crate::index::types::{ArrayExtent, ComputedType, FunctionType, PrimaryType, 
 use crate::sema;
 use crate::summary::{ConstraintArgument, ConstraintFact};
 use cpp_parser::CppAstNode;
-use cpp_parser::CppTemplateType;
 use cpp_parser::CppBuiltinType;
 use cpp_parser::CppDeclSpecifierSeq;
 use cpp_parser::CppDeclaration;
@@ -85,6 +84,7 @@ use cpp_parser::CppParam;
 use cpp_parser::CppParamList;
 use cpp_parser::CppTemplateArg;
 use cpp_parser::CppTemplateParam;
+use cpp_parser::CppTemplateType;
 use cpp_parser::CppTokenKind;
 use cpp_parser::CppTypeId;
 use cpp_parser::SourceRange;
@@ -1364,10 +1364,17 @@ pub fn type_of_a_parameter(parameter: &CppParam) -> Option<ComputedType> {
     }
     Some(if parameter.is_pack() {
         let base = if written.to_string() == "void" {
-            parameter.get_pack_type_name().map(|name| ComputedType::named(name, Vec::new())).unwrap_or(written)
-        } else { written };
+            parameter
+                .get_pack_type_name()
+                .map(|name| ComputedType::named(name, Vec::new()))
+                .unwrap_or(written)
+        } else {
+            written
+        };
         ComputedType::Pack(Arc::new(base))
-    } else { written })
+    } else {
+        written
+    })
 }
 
 /// **The structured type a type-id writes** — `T`, `char`, `int*`, `const std::string&`, `int[4]`, `int(int)`.
@@ -1578,7 +1585,9 @@ pub(crate) fn read_specifiers_named(
             CppSyntaxKind::DocComment => continue,
             // The words of a builtin, in order — see the note above about `unsigned long long`.
             CppSyntaxKind::BuiltinType => {
-                let word = CppBuiltinType::cast(node.clone()).map(|builtin| builtin.get_type_text()).unwrap_or_default();
+                let word = CppBuiltinType::cast(node.clone())
+                    .map(|builtin| builtin.get_type_text())
+                    .unwrap_or_default();
                 if word.is_empty() {
                     continue;
                 }
@@ -1655,7 +1664,9 @@ pub(crate) fn read_specifiers_named(
             // `decltype(x)` is an expression this layer would have to type to know. Keeping the spelling is what
             // lets the caller recognise them.
             CppSyntaxKind::AutoType | CppSyntaxKind::DecltypeType => {
-                let written = CppBuiltinType::cast(node.clone()).map(|builtin| builtin.get_type_text()).unwrap_or_default();
+                let written = CppBuiltinType::cast(node.clone())
+                    .map(|builtin| builtin.get_type_text())
+                    .unwrap_or_default();
                 if !written.is_empty() && named.is_none() {
                     // **`auto` and `decltype(auto)` become their primaries**, so the placeholder question is
                     // structural wherever the value travels; a `decltype(x)` spelling is a name this layer cannot
@@ -1720,7 +1731,8 @@ pub(crate) fn read_specifiers_named(
                 let tag = node
                     .children()
                     .filter(|child| CppNameExpr::can_cast(child.kind().into()))
-                    .filter_map(CppNameExpr::cast).map(|name| name.get_name_text().unwrap_or_default())
+                    .filter_map(CppNameExpr::cast)
+                    .map(|name| name.get_name_text().unwrap_or_default())
                     .find(|written| !written.is_empty());
                 match tag {
                     // Assigned rather than only filled when empty: a tag is a name of the declaration's own, and
@@ -1852,8 +1864,16 @@ fn read_named(node: &CppSyntaxNode) -> Option<ComputedType> {
     } else {
         name.get_qualified_name()
     };
-    if written.is_empty() { return None; }
-    let arguments = trailing.map(|list| list.get_args().map(|argument| read_argument(argument.syntax())).collect()).unwrap_or_default();
+    if written.is_empty() {
+        return None;
+    }
+    let arguments = trailing
+        .map(|list| {
+            list.get_args()
+                .map(|argument| read_argument(argument.syntax()))
+                .collect()
+        })
+        .unwrap_or_default();
     Some(ComputedType::named(written, arguments))
 }
 
@@ -3308,5 +3328,3 @@ fn without_a_calling_convention(written: &str) -> Option<String> {
         .collect();
     (!kept.is_empty()).then(|| kept.join(" "))
 }
-
-

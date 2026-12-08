@@ -55,8 +55,14 @@ pub(crate) fn an_ascend_family_scans_cce_and_asc_sources() {
 pub(crate) fn a_header_context_choice_is_persisted_and_reloaded() {
     let project = Project::new("header-context-persist");
     project.write("include/items.h", "int items(void);\n");
-    project.write("src/a.cpp", "#include \"items.h\"\nint a(void) { return 0; }\n");
-    project.write("src/b.cpp", "#include \"items.h\"\nint b(void) { return 1; }\n");
+    project.write(
+        "src/a.cpp",
+        "#include \"items.h\"\nint a(void) { return 0; }\n",
+    );
+    project.write(
+        "src/b.cpp",
+        "#include \"items.h\"\nint b(void) { return 1; }\n",
+    );
 
     let providers = SessionFiles::new(OpenDocuments::new(), DiskFiles);
     let mut session = Session::open(&project.root, providers, WatchFilter::new(&project.root));
