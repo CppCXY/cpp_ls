@@ -2252,7 +2252,13 @@ impl CppTemplateArg {
     /// **Does this argument write a pack expansion** — `Args...`? The ellipsis is a token in a type argument, not
     /// always a `PackExpansionExpr`, so both shapes are asked.
     pub fn has_pack_expansion(&self) -> bool {
+        let writes_an_ellipsis = |node: &CppSyntaxNode| {
+            node.children_with_tokens()
+                .filter_map(|element| element.into_token())
+                .any(|token| token.kind() == CppTokenKind::Ellipsis.into())
+        };
         self.get_pack_expansion().is_some()
+            || writes_an_ellipsis(self.syntax())
             || self.syntax().descendants_with_tokens().any(|element| {
                 element
                     .into_token()
