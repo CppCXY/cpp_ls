@@ -1268,14 +1268,24 @@ pub fn braced_parameter_hints(
                     // that member (libstdc++'s `_M_elems`) in front of `6` would claim the reader wrote
                     // `. _M_elems = 6`, which is not what the list means. The same holds for any aggregate with an
                     // array member, so this is a structural refusal rather than a standard-library name.
+                    // **A brace list is not always one element per field.** C++17 brace elision lets
+                    // `Outer{1, 2, 3}` fill `inner.a`, `inner.b`, `tail`, and a nested aggregate's braced form
+                    // writes its own braces. A positional hint for the outer field would then be a designated
+                    // initializer the language does not accept (`.inner = 1`). When a field is itself an array or
+                    // an aggregate, the mapping from elements to fields is not positional, so this list gets no
+                    // field hints at all — silence is better than a wrong `.field =`.
                     if fields.iter().any(|(_, written)| {
                         let written = written.trim();
-                        // An array field, or a dependent alias standing for one: libstdc++ writes
-                        // `std::array`'s storage as `typename __array_traits<_Tp, _Nm>::_Type`, which is not
-                        // textually an array but is the same storage. Naming it `. _M_elems =` would claim the
-                        // reader wrote an implementation detail. A **direct** field type (`int`, `Widget`) is
-                        // still named.
-                        written.ends_with(']') || written.starts_with("typename ")
+                        written.ends_with(']')
+                            || written.starts_with("typename ")
+                            || aggregate_fields_of(
+                                index,
+                                &view.scopes,
+                                &view.root,
+                                &view.path,
+                                written,
+                            )
+                            .is_some()
                     }) {
                         continue;
                     }

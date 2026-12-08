@@ -382,6 +382,22 @@ void f() { Text text{\"6789\"}; }
     );
 }
 
+/// **Brace elision is not positional.** `Outer{1, 2, 3}` fills `inner.a`, `inner.b`, `tail`; labelling `1` with
+/// `.inner` would be a designated initializer the language does not accept for an `int`. A nested aggregate field
+/// suppresses field hints for the whole list rather than guessing a mapping.
+#[test]
+fn brace_elision_into_a_nested_aggregate_draws_no_field_hints() {
+    let source = "\
+struct Inner { int a; int b; };
+struct Outer { Inner inner; int tail; };
+Outer make() { return Outer{1, 2, 3}; }
+";
+    assert!(
+        hints_of(source).is_empty(),
+        "the elements do not map one-to-one to Outer's fields"
+    );
+}
+
 /// **The two styles are told apart**: a call's argument is `Named`, an aggregate's element is `Field`.
 #[test]
 fn an_aggregate_element_is_a_field_style_hint() {
