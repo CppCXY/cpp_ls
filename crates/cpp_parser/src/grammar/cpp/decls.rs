@@ -1188,6 +1188,27 @@ fn parse_declaration_here(p: &mut CppParser) -> ParseResult {
         break;
     }
 
+    // **A deduction guide** — `template <class T> Box(T) -> Box<T>;`. Its name is written where a return type
+    // would be, so the specifier sequence reads `Box` as the *type* and leaves an empty declarator; the guide's
+    // parameter list and `-> T` are then rubble. Recognise the shape before the general rule: an identifier, a
+    // parameter list, and an arrow after the matching `)`.
+    if seen_a_template_head
+        && p.current_token() == CppTokenKind::Identifier
+        && p.peek_next_token() == CppTokenKind::LeftParen
+        && a_deduction_guide_arrow_follows(p)
+    {
+        let declarator_from = p.current_event_count();
+        p.set_last_declarator_is_function(true);
+        let init = p.mark(CppSyntaxKind::InitDeclarator);
+        if let Err(err) = parse_declarator_with(p, true) {
+            init.undo(p);
+            p.close_marks_above(0);
+            return Err(err);
+        }
+        init.complete(p);
+        return finish_init_declarator(p, m, declarator_from);
+    }
+
     // The head may be followed by a declaration that *is* its own rule, and those rules begin with a
     // keyword the specifier sequence cannot read: `template <typename U> using rebind = Rebind<U>;` is an
     // alias template, and `using` is not a type specifier — the sequence refused it and the declaration
@@ -5584,6 +5605,32 @@ fn starts_a_constructor_with_a_specifier(p: &CppParser) -> bool {
     p.peek_token_kind_at(at..at + 1).first().copied() == Some(CppTokenKind::Identifier)
         && p.peek_token_text_at(at) == class
         && p.peek_token_kind_at(at + 1..at + 2).first().copied() == Some(CppTokenKind::LeftParen)
+}
+
+/// Does a deduction guide's `->` follow the parameter list at the cursor? The name is at offset 0, `(` at 1;
+/// the scan counts parentheses and asks for the arrow immediately after the matching `)`.
+fn a_deduction_guide_arrow_follows(p: &CppParser) -> bool {
+    let mut depth = 0isize;
+    for offset in 1..64 {
+        let Some(kind) = p.peek_token_kind_at(offset..offset + 1).first().copied() else {
+            return false;
+        };
+        match kind {
+            CppTokenKind::LeftParen => depth += 1,
+            CppTokenKind::RightParen => {
+                depth -= 1;
+                if depth == 0 {
+                    return p.peek_token_kind_at(offset + 1..offset + 2).first()
+                        == Some(&CppTokenKind::Arrow);
+                }
+            }
+            CppTokenKind::Semicolon | CppTokenKind::LeftBrace | CppTokenKind::RightBrace => {
+                return false;
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 fn parse_constructor_declaration(p: &mut CppParser) -> ParseResult {

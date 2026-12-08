@@ -447,12 +447,15 @@ fn the_trailing_return_type_of(declaration: &CppDeclaration) -> Option<CppTypeId
 /// in the declarator? An ordinary function with a trailing return type names itself in its declarator
 /// (`auto f() -> T`), and is not a guide for `T` however its return type reads.
 fn names_the_class_in_its_head(declaration: &CppDeclaration, simple: &str) -> bool {
-    if declaration
+    // **The guide's name is the declarator's own.** `tuple(E...) -> tuple<E...>` is a function declarator named
+    // `tuple`; an older reading of the same line put the name in the specifier sequence and left the declarator
+    // nameless. Both shapes name the class, so accept the declarator's name when it is the class and only fall back
+    // to the specifier head for the nameless shape.
+    if let Some(name) = declaration
         .get_declarator()
         .and_then(|declarator| declarator.get_name())
-        .is_some()
     {
-        return false;
+        return name.get_name_text() == simple;
     }
     declaration
         .get_decl_specifiers()
