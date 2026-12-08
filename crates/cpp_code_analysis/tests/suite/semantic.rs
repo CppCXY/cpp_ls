@@ -1666,6 +1666,30 @@ fn a_modifier_is_read_from_the_declarations_own_specifiers() {
     );
 }
 
+/// **An `inline constexpr` object is readonly.** The source is the shape `<ranges>` writes for its adaptors:
+/// `inline constexpr __for_each_fn for_each{};`. The modifier reader asks the specifier sequence's keyword kinds,
+/// not a word split of its text.
+#[test]
+fn an_inline_constexpr_object_is_readonly() {
+    use cpp_code_analysis::semantic::NameModifier;
+    let source = "\
+struct Fn { };
+inline constexpr Fn for_each{};
+";
+    let session = session_with(&[("/p/a.cpp", source)]);
+    let view = session.view("/p/a.cpp").expect("the file is held");
+    let names = session.classified_names(&view);
+    let for_each = names
+        .iter()
+        .find(|name| &source[name.range.start_offset..name.range.end_offset()] == "for_each")
+        .expect("the variable is classified");
+    assert!(
+        for_each.modifiers.contains(&NameModifier::ReadOnly),
+        "`inline constexpr` is readonly: {:?}",
+        for_each.modifiers
+    );
+}
+
 /// **A definition written with a qualified name is a definition**, and today it is not a fact at all.
 ///
 /// `void LuaSource::From(int)` declares `LuaSource::From` outside its class — the shape every `.cpp` uses for every member

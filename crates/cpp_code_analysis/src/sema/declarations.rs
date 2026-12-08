@@ -2753,6 +2753,22 @@ fn type_a_return_states(expression: &CppExpr, declaration: &CppSyntaxNode) -> Op
         CppExpr::InitListExpr(list) => {
             let head = list.get_constructed_type()?;
             let written = subtree_text_spaced(head.syntax());
+            if !written.is_empty() && !written.contains('<') && written.contains("::") {
+                let arguments: Option<Vec<String>> = list
+                    .syntax()
+                    .children()
+                    .find_map(cpp_parser::CppInitListExpr::cast)
+                    .map(|braces| {
+                        braces
+                            .get_elements()
+                            .map(|element| type_a_return_states(&element, declaration))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if let Some(arguments) = arguments && !arguments.is_empty() {
+                    return Some(format!("{written}<{}>", arguments.join(", ")));
+                }
+            }
             (!written.is_empty()).then_some(written)
         }
         // **A parenthesised construction is deliberately not here.** The tree cannot tell a constructor from a function call —
