@@ -1597,6 +1597,15 @@ impl CppParam {
         self.get_name().map(|name| name.get_name_text().to_string())
     }
 
+    /// **Is this parameter a pack** — `T... rest`, `Args&&... args`? The ellipsis is the parameter's own token; a
+    /// C-style variadic list puts a different one on the `ParameterList` (see [`CppParamList::is_variadic`]).
+    pub fn is_pack(&self) -> bool {
+        self.syntax()
+            .children_with_tokens()
+            .filter_map(|element| element.into_token())
+            .any(|token| token.kind() == CppKind::Token(CppTokenKind::Ellipsis))
+    }
+
     /// **Is this parameter written `auto`** — the placeholder of a generic lambda (`[](auto v) { … }`)?
     ///
     /// Asked by **token kind**, and of the tokens written **before the declarator**, because that is where a type goes: the
