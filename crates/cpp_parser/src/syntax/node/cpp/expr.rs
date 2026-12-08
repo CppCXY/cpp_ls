@@ -450,6 +450,31 @@ impl CppNameExpr {
             .collect()
     }
 
+    /// **The qualified name without its trailing template argument list** — `std::vector<int>` is `std::vector`.
+    ///
+    /// The typed answer the type layer asks for: the argument list is a child node of this name, so it is skipped
+    /// structurally instead of cutting the text at a `<` that may belong to a nested name.
+    pub fn get_qualified_name_without_arguments(&self) -> String {
+        let mut out = String::new();
+        for element in self.syntax().children_with_tokens() {
+            match element {
+                rowan::NodeOrToken::Node(node) => {
+                    if CppSyntaxKind::from(node.kind()) == CppSyntaxKind::TemplateArgumentList {
+                        continue;
+                    }
+                    out.push_str(&node.text().to_string());
+                }
+                rowan::NodeOrToken::Token(token) => out.push_str(token.text()),
+            }
+        }
+        out.chars().filter(|it| !it.is_whitespace()).collect()
+    }
+
+    /// **The trailing template argument list of this name**, when it writes one.
+    pub fn get_template_arguments(&self) -> Option<CppTemplateArgList> {
+        self.syntax().children().filter_map(CppTemplateArgList::cast).last()
+    }
+
     /// **The last identifier token whose text is `spelling`**, when the name writes one.
     ///
     /// A destructor's `~C` and an operator's `operator+` have no identifier equal to their spelling, and a caller that wants a

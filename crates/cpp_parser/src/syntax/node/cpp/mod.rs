@@ -2240,4 +2240,12 @@ impl CppTemplateArg {
     pub fn get_expr(&self) -> Option<CppExpr> {
         self.child()
     }
+
+    /// **Is this argument a pack expansion** — `Args...`? A typed question, so consumers do not test a spelling for
+    /// a trailing `...`.
+    pub fn get_pack_expansion(&self) -> Option<CppPackExpansionExpr> {
+        self.syntax()
+            .descendants()
+            .find_map(CppPackExpansionExpr::cast)
+    }
 }
