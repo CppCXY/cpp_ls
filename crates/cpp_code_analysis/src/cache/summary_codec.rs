@@ -2487,7 +2487,11 @@ const COOKED_MAGIC: &[u8; 8] = b"CPPLSCKR";
 /// (`CODEC_VERSION` 50): a tag and the type, or the value's text. A record written before it writes the type grammar
 /// tag where this decoder expects the argument tag, and a value argument of that record is a type named `42`, so it
 /// is refused rather than decoded into that wrong answer.
-const COOKED_VERSION: u32 = 17;
+///
+/// 15: a header's record is cooked with the **including unit's** compilation, not the session's default one. A record
+/// written before it carries the rendering a standalone header produced — the guarded declarations missing or greyed —
+/// and its key is the same environment, so it would otherwise be served again on the next start.
+const COOKED_VERSION: u32 = 18;
 
 /// **The record has its rendering with it** — see [`COOKED_VERSION`].
 const COOKED_HAS_A_RENDERING: u8 = 1;
