@@ -2447,7 +2447,7 @@ mod database_search_path_tests {
     /// **A command's own `-D` and `-U` are this file's**, because the cook seeds that file's environment from this
     /// configuration. Keeping them project-wide left a header's guards answered without the includer's macros.
     #[test]
-    fn a_database_entrys_defines_belong_to_that_file() {
+    fn a_database_entries_defines_belong_to_that_file() {
         let root = PathBuf::from("/p");
         let file = root.join("src/main.cpp");
         let database = CompileCommands {
