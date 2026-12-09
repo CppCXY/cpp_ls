@@ -2603,7 +2603,15 @@ fn declaration_markdown_with(
             *line = format!("{} {}", fresh.join(" "), line);
         }
     }
-    out.push_str(&code_block(&declaration.join("\n")));
+    // **A signature is wrapped at its generic boundaries, not clipped.** A pipeline's type is one declaration with
+    // six nested argument lists; drawn as one line it scrolls out of the popup exactly where the reader needs the
+    // nesting. The wrapper keeps every argument and indents each level — see `util::wrapped_declaration`.
+    let declaration_text = declaration
+        .iter()
+        .map(|line| util::wrapped_declaration(line, 72))
+        .collect::<Vec<_>>()
+        .join("\n");
+    out.push_str(&code_block(&declaration_text));
     // **The instantiation the reader wrote**, when it is not what the declaration says. A class template's fact
     // describes the declaration; the cursor may be on `std::map<std::string, LuaTokenKind>` and the signature that
     // matters is the class's. Parsed by the type writer like everything else.
@@ -3183,6 +3191,17 @@ fn an_integer(text: &str) -> Option<i64> {
     i64::from_str_radix(digits, radix).ok()
 }
 
+/// **A type as prose can carry it.** The code block above the sentence has the full, wrapped type; the sentence is
+/// one inline line, so the same nesting is abbreviated there rather than allowed to run off the popup.
+fn a_prose_type(written: &str) -> String {
+    let shown = sema::render::a_type(written);
+    if shown.chars().count() > 72 {
+        util::abbreviated_type(&shown)
+    } else {
+        shown
+    }
+}
+
 fn kind_words(
     fact: &DeclFact,
     written_type: Option<&str>,
@@ -3241,11 +3260,11 @@ fn kind_words(
         // **A typedef of a class records its own name as its type**, so "a type of type `T`" said nothing that the
         // code block does not say better. The alias's target is only prose when it is a different spelling.
         (Some(written), _) if written.trim() != fact.name.as_str() => {
-            words.push_str(&format!(" of type `{}`", sema::render::a_type(written)))
+            words.push_str(&format!(" of type `{}`", a_prose_type(written)))
         }
         (Some(_), _) => {}
         (None, Some(written)) => {
-            words.push_str(&format!(" returning `{}`", sema::render::a_type(written)))
+            words.push_str(&format!(" returning `{}`", a_prose_type(written)))
         }
         (None, None) => {}
     }

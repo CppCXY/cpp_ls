@@ -15,6 +15,7 @@ mod catch_unwind;
 mod kind;
 mod position;
 mod time_cancel_token;
+mod type_text;
 mod uri;
 
 mod messages;
@@ -30,6 +31,7 @@ pub use position::{
 // built from, and what a handler with its own text and line index uses — a declaration in a header this session
 // never read, which is why it is public.
 pub use time_cancel_token::time_cancel_token;
+pub use type_text::{abbreviated as abbreviated_type, wrapped as wrapped_declaration};
 pub use uri::{path_to_uri, uri_to_file_path};
 
 /// Is `path` inside `root`, compared the way this server compares paths elsewhere?

@@ -64,7 +64,9 @@ use tokio_util::sync::CancellationToken;
 
 use super::RegisterCapabilities;
 use crate::context::{RequestOutcome, ServerContextSnapshot, snapshot_query};
-use crate::util::{offset_at_position, position_in_file, uri_to_file_path};
+use crate::util::{
+    abbreviated_type, offset_at_position, position_in_file, uri_to_file_path,
+};
 
 pub async fn on_inlay_hint(
     context: ServerContextSnapshot,
@@ -267,7 +269,15 @@ pub fn inlay_hint_of(file: &VfsFile, hint: &ParameterHint, max_length: usize) ->
 /// its own space — and the editor's font makes them look like the code.
 pub fn type_hint_of(file: &VfsFile, hint: &TypeHint, max_length: usize) -> Option<InlayHint> {
     let position = position_in_file(file, hint.offset)?;
-    let label = match hint.kind {
+    // **A long type is shortened by its own structure, not by cutting characters.** A character clip gives
+    // `std::ranges::take_view<std::ranges::drop…`, which names nothing; the outer type with `…` for its arguments is
+    // the same answer rust-analyzer's inline hints give. The full spelling stays in the resolve tooltip below.
+    let shown = if max_length > 0 && hint.label.chars().count() > max_length {
+        abbreviated_type(&hint.label)
+    } else {
+        hint.label.clone()
+    };
+    let full = match hint.kind {
         TypeHintKind::Auto | TypeHintKind::StructuredBinding | TypeHintKind::LambdaParameter => {
             format!(": {}", hint.label)
         }
@@ -276,6 +286,15 @@ pub fn type_hint_of(file: &VfsFile, hint: &TypeHint, max_length: usize) -> Optio
         // The label already carries `= 0`; one space is what separates it from the enumerator's name.
         TypeHintKind::EnumValue => format!(" {}", hint.label),
         TypeHintKind::Conversion => format!(" → {}", hint.label),
+    };
+    let label = match hint.kind {
+        TypeHintKind::Auto | TypeHintKind::StructuredBinding | TypeHintKind::LambdaParameter => {
+            format!(": {shown}")
+        }
+        TypeHintKind::DeducedReturn => format!(" -> {shown}"),
+        TypeHintKind::TemplateArgument => format!("<{shown}>"),
+        TypeHintKind::EnumValue => format!(" {shown}"),
+        TypeHintKind::Conversion => format!(" → {shown}"),
     };
     let kind = match hint.kind {
         TypeHintKind::Auto => "auto",
@@ -294,7 +313,8 @@ pub fn type_hint_of(file: &VfsFile, hint: &TypeHint, max_length: usize) -> Optio
         tooltip: None,
         padding_left: None,
         padding_right: Some(true),
-        data: data_of(kind, label),
+        // The tooltip is the one place the unshortened label survives.
+        data: data_of(kind, full),
     })
 }
 
@@ -525,6 +545,34 @@ mod tests {
         assert_eq!(data_of(&conversion).kind, "conversion");
     }
 
+    /// **A long pipeline type is shown by its outer adapter**, not cut in the middle of a namespace. The tooltip
+    /// keeps the full spelling so the nesting is still one hover away.
+    #[test]
+    fn a_long_ranges_type_keeps_its_outer_adapter() {
+        let text = "auto n = 1;\n";
+        let (session, path) = a_held_file(text);
+        let file = session.files().held(&path).expect("the file is held");
+        let hint = type_hint_of(
+            file,
+            &TypeHint {
+                offset: text.find('n').expect("the fixture") + 1,
+                label: "std::ranges::take_view<std::ranges::drop_view<std::ranges::reverse_view<std::vector<int>>>>"
+                    .to_string(),
+                kind: TypeHintKind::Auto,
+            },
+            25,
+        )
+        .expect("the offset is in the file");
+        match &hint.label {
+            lsp_types::InlayHintLabel::String(label) => assert_eq!(label, ": take_view<…>"),
+            other => panic!("a plain label was expected, not label parts: {other:?}"),
+        }
+        assert!(
+            data_of(&hint).detail.contains("reverse_view"),
+            "the tooltip keeps the full type"
+        );
+    }
+
     /// **A label longer than the project's limit is shortened at a character boundary, and the payload keeps the
     /// full text** — which is what the tooltip is for.
     #[test]
@@ -540,13 +588,12 @@ mod tests {
                 label: "const std::vector<std::string>&".to_string(),
                 kind: TypeHintKind::Auto,
             },
-            12,
+            25,
         )
         .expect("the offset is in the file");
         match &hint.label {
             lsp_types::InlayHintLabel::String(label) => {
-                assert_eq!(label, ": const std…");
-                assert_eq!(label.chars().count(), 12);
+                assert_eq!(label, ": const vector<…>&");
             }
             other => panic!("a plain label was expected, not label parts: {other:?}"),
         }
