@@ -269,9 +269,7 @@ impl<F: FileProvider + Clone> Session<F> {
             known.remove(path);
         }
         self.documents.close(path);
-        if unedited
-            && let Some(text) = disk
-        {
+        if unedited && let Some(text) = disk {
             // Keep the file at its disk text, closed, so the summary and every reading of it stay valid without a
             // queue round: the next query sees the same bytes the index already describes.
             self.vfs.insert(path, &text, false);
@@ -560,10 +558,7 @@ impl<F: FileProvider + Clone> Session<F> {
         // are the disk's, the summary is current, and dropping them makes the request that caused the jump race a
         // re-read. Marking the document open is all this event says.
         if self.store.index().summary(path).is_some()
-            && self
-                .vfs
-                .held(path)
-                .is_some_and(|held| &*held.text == text)
+            && self.vfs.held(path).is_some_and(|held| &*held.text == text)
         {
             if let Ok(mut focused) = self.focused_document.lock() {
                 *focused = Some(path.to_path_buf());

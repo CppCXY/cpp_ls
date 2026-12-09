@@ -939,8 +939,8 @@ fn a_base_clauses_pack_argument_has_a_hover() {
 /// it came from instead of answering nothing.
 #[test]
 fn a_command_line_macro_has_a_card() {
-    use cpp_code_analysis::CompilerConfig;
     use cpp_code_analysis::CommandLineMacro;
+    use cpp_code_analysis::CompilerConfig;
 
     let root: PathBuf = std::env::temp_dir().join("cppls-hover-command-macro");
     let _ = std::fs::remove_dir_all(&root);

@@ -3145,7 +3145,8 @@ impl<F: FileProvider> SummaryStore<F> {
         // is decided by the compile command, not by any file this walk reads — and an unseeded table answers
         // `Unknown` for every such region. `self.index.macros()` is the same seed the renderer's own table starts
         // from (`Session::rendering_of`), so the two cannot disagree about what the compilation defines.
-        let mut table = macros::MacroTable::from_marked(seed.unwrap_or_else(|| self.index.macros()));
+        let mut table =
+            macros::MacroTable::from_marked(seed.unwrap_or_else(|| self.index.macros()));
         let mut parsed = cooked::ParsedDefinitions::new();
 
         // **One decision per `(offset, name)`** — the definition a file leaves behind, or `None` for a name it takes

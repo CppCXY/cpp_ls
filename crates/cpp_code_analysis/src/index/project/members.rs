@@ -1153,11 +1153,12 @@ impl ProjectIndex {
             return false;
         };
         let wanted = normalize(file);
-        let Some(include) = includer
-            .includes
-            .iter()
-            .find(|include| include.resolved.as_deref().is_some_and(|resolved| normalize(resolved) == wanted))
-        else {
+        let Some(include) = includer.includes.iter().find(|include| {
+            include
+                .resolved
+                .as_deref()
+                .is_some_and(|resolved| normalize(resolved) == wanted)
+        }) else {
             return false;
         };
         let seed = self.macros_at(visible_from, include.range.start_offset);

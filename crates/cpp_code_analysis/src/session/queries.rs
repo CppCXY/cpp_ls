@@ -525,11 +525,7 @@ impl<F: FileProvider + Clone> Session<F> {
     /// answered `Ambiguous` through the single-answer form, and every one of them had a usable list behind it.
     /// **A macro the compilation command defines** — `-DFEATURE`. It has no `#define` to jump to; a hover can still
     /// say where it came from. Later `-U` wins.
-    pub fn command_line_macro(
-        &self,
-        path: &Path,
-        name: &str,
-    ) -> Option<(String, Option<String>)> {
+    pub fn command_line_macro(&self, path: &Path, name: &str) -> Option<(String, Option<String>)> {
         let config = self.config_for_file(path);
         if config
             .config

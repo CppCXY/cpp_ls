@@ -412,9 +412,7 @@ impl<F: FileProvider + Clone> Session<F> {
             family: config.language(),
             config,
         });
-        if cacheable
-            && let Ok(mut known) = self.config_for_file.lock()
-        {
+        if cacheable && let Ok(mut known) = self.config_for_file.lock() {
             if known.len() >= CONFIG_FOR_FILE_ENTRIES {
                 known.clear();
             }

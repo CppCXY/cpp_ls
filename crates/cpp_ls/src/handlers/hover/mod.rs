@@ -3403,13 +3403,11 @@ fn hover_of_a_compiler_macro(
         })?;
     // **A header's own configuration may not have resolved yet; the unit that reads it may already know.** Both are
     // asked because the card is about the compilation, not about which of the two lookups answered.
-    let found = session
-        .command_line_macro(&view.path, &named)
-        .or_else(|| {
-            session
-                .header_context_of(&view.path)
-                .and_then(|unit| session.command_line_macro(&unit, &named))
-        })?;
+    let found = session.command_line_macro(&view.path, &named).or_else(|| {
+        session
+            .header_context_of(&view.path)
+            .and_then(|unit| session.command_line_macro(&unit, &named))
+    })?;
     let (name, value) = found;
     let said = match value {
         Some(value) => format!("-D{name}={value}"),
