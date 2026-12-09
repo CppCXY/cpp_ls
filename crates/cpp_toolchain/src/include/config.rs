@@ -937,6 +937,12 @@ pub fn config_from_arguments(
             }
         } else if let Some(rest) = argument.strip_prefix("-std=") {
             config.standard = Some(rest.into());
+        } else if let Some(directory) = an_external_include_argument(argument, &mut index, arguments)
+        {
+            // **MSVC's system include path, which CMake emits for every `SYSTEM` include.** `/external:I` is a
+            // search path like `/I`, not a different kind of question: refusing it lost `absl`, `fmt` and the rest
+            // of a CMake project's third-party headers, and every include from them was reported missing.
+            config.include_paths.push(IncludePath::system(directory));
         } else if let Some(directory) = an_msvc_path_argument(argument, "/I", &mut index, arguments)
         {
             config.include_paths.push(IncludePath::user(directory));
@@ -1012,6 +1018,29 @@ pub fn project_config_from_flags(
     config_from_arguments(&arguments, working_directory)
 }
 
+/// **MSVC's external/system include directory** — `/external:Ipath`, `-external:Ipath`, or the separated form.
+///
+/// CMake writes one for every `target_include_directories(… SYSTEM …)`, which is how a project's third-party SDK
+/// headers are marked. It is still an include directory; it is only excluded from the project's own warnings. The
+/// reader refused it as "a different search path", so a CMake project lost exactly those headers.
+fn an_external_include_argument<'a>(
+    argument: &'a str,
+    index: &mut usize,
+    arguments: &'a [String],
+) -> Option<&'a str> {
+    let rest = argument
+        .strip_prefix("/external:I")
+        .or_else(|| argument.strip_prefix("-external:I"))?;
+    let rest = if rest.is_empty() {
+        let value = arguments.get(*index).map(String::as_str)?;
+        *index += 1;
+        value
+    } else {
+        rest
+    };
+    (!rest.is_empty()).then_some(rest)
+}
+
 /// Read `-DFOO` or `-DFOO=bar`.
 ///
 /// `-DFOO` defines `FOO` as `1` — the standard says so, and `#if FOO` depends on it. An empty value
@@ -1031,7 +1060,7 @@ pub fn project_config_from_flags(
 /// /UNAME  /U NAME        an undefinition                 supported
 /// /I-                    "ignore all include paths"      refused: not a directory
 /// /DEBUG /D1 /D2 /doc    ordinary flags that begin /D    refused by name
-/// /external:Ipath        a *system* include directory    refused: a different search path, not this one
+/// /external:Ipath        a *system* include directory    supported, as a system path
 /// ```
 ///
 /// The refusals are what keep this from inventing a definition called `EBUG` out of `/DEBUG`, which would then change
@@ -2061,6 +2090,42 @@ mod tests {
                 "{standard} says nothing about `__cplusplus`"
             );
         }
+    }
+
+    /// **CMake's `/external:I` is a system include directory.** Every `SYSTEM` include becomes one of these in a
+    /// `cl.exe` database; treating it as "a different search path" lost the third-party SDK headers and reported
+    /// every `#include <absl/...>` as missing.
+    #[test]
+    fn msvc_external_include_directories_are_read_as_system_paths() {
+        let arguments: Vec<String> = [
+            "cl.exe",
+            "/c",
+            "/external:Iabsl",
+            "-external:I",
+            "fmt",
+            "/Iproject",
+            "src\\a.cpp",
+        ]
+        .iter()
+        .map(|it| it.to_string())
+        .collect();
+
+        let config = config_from_arguments(&arguments, None);
+        let directories: Vec<(&str, bool)> = config
+            .include_paths
+            .iter()
+            .map(|path| {
+                (
+                    path.directory.to_string_lossy().into_owned().leak() as &str,
+                    path.is_system,
+                )
+            })
+            .collect();
+        assert_eq!(
+            directories,
+            [("absl", true), ("fmt", true), ("project", false)],
+            "joined and separated external paths are system; `/I` stays a user path"
+        );
     }
 
     /// **MSVC writes the standard with a slash and a colon**, and a compile database on Windows holds nothing else.
