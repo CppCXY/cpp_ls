@@ -1480,9 +1480,13 @@ mod tests {
                     .map(|found| found.errors.len())
             })
             .flatten();
+        // **The buffer says exactly what the index already read**, so the open is not an edit and the summary
+        // stays. This is what keeps a definition jump's peek-open from making the next definition wait for a
+        // re-read; a *changed* buffer still drops the summary on the same path.
         assert_eq!(
-            after_the_edit, None,
-            "an edit drops the file's summary, so a pass that only reads has no answer — which is the defect"
+            after_the_edit,
+            Some(1),
+            "an unchanged open keeps the reading the index already made"
         );
 
         // **The pull path's own two steps**, which is what a `textDocument/diagnostic` request is made of.

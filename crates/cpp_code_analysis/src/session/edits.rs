@@ -243,6 +243,16 @@ impl<F: FileProvider + Clone> Session<F> {
     pub fn did_close(&mut self, path: impl AsRef<Path>) {
         self.changed_input();
         let path = path.as_ref();
+        // **An unchanged buffer closing is not an edit.** A peek def/open-close — what a go-to-definition does with
+        // the destination — used to drop the summary and the cooked reading of a header that had not changed at
+        // all, and a definition request racing that window waited for a re-read of the whole unit. The disk text is
+        // the text the summary already describes, so the reading stays.
+        let disk = self.files.fallback.read(path);
+        let unedited = self.store.index().summary(path).is_some()
+            && self
+                .vfs
+                .held(path)
+                .is_some_and(|held| disk.as_deref() == Some(&held.text));
         // **The focused document goes with it**, so the next program read is not for a file nobody is looking at.
         if let Ok(mut focused) = self.focused_document.lock()
             && focused.as_deref() == Some(path)
@@ -259,6 +269,14 @@ impl<F: FileProvider + Clone> Session<F> {
             known.remove(path);
         }
         self.documents.close(path);
+        if unedited
+            && let Some(text) = disk
+        {
+            // Keep the file at its disk text, closed, so the summary and every reading of it stay valid without a
+            // queue round: the next query sees the same bytes the index already describes.
+            self.vfs.insert(path, &text, false);
+            return;
+        }
         // The text the analysis was holding was the *buffer's*, and the disk may never have seen it. Dropping the
         // entry is what makes the next question read the file again — a closed buffer is not a text this session
         // knows any more, and a view built on it would answer about an edit nobody saved.
@@ -538,6 +556,22 @@ impl<F: FileProvider + Clone> Session<F> {
     /// anything can ask a question about the file — and the summary is dropped with it, because the old one
     /// describes text that no longer exists.
     pub(crate) fn buffer_changed(&mut self, path: &Path, text: &str) {
+        // **The same text is not a change.** `didOpen` arrives for a header a definition jump opened; the bytes
+        // are the disk's, the summary is current, and dropping them makes the request that caused the jump race a
+        // re-read. Marking the document open is all this event says.
+        if self.store.index().summary(path).is_some()
+            && self
+                .vfs
+                .held(path)
+                .is_some_and(|held| &*held.text == text)
+        {
+            if let Ok(mut focused) = self.focused_document.lock() {
+                *focused = Some(path.to_path_buf());
+            }
+            self.documents.open(path, text);
+            self.vfs.insert(path, text, true);
+            return;
+        }
         // **The file the reader is looking at**, which is the only document a whole-program read is worth doing for:
         // every `did_open`/`did_change`/`did_save` names it, and a background tab names nothing.
         if let Ok(mut focused) = self.focused_document.lock() {
