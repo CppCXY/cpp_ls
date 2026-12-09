@@ -60,3 +60,58 @@ fn fifty_thousand_unclosed_parentheses_terminate() {
     assert!(tokens > 0, "the token stream is still read");
     assert!(errors > 0, "the depth is reported");
 }
+
+/// **A failed statement does not become the parent of the next one.**
+///
+/// The recovery for an expression that never started, and for one whose `;` is missing, used to *detach* the statement's
+/// node: no `NodeEnd`, so the tree builder balanced it at the end of the stream and every statement written after it
+/// became a **child**. One failure per line therefore added one level of depth per line — measured on
+/// `libcxxabi/test/DemangleTestCases.inc`, 30 177 lines of `{"…", "…"},` (an array initialiser fragment somebody parses
+/// as a file), whose tree was **29 928 deep** and whose scope walk overflowed a 16 MiB stack.
+///
+/// The depth is computed here without recursion, because recursion over the tree is exactly what was under test.
+#[test]
+fn a_failed_statement_does_not_nest_the_next_one() {
+    let source: String = (0..500)
+        .map(|index| format!("{{\"a{index}\", \"b{index}\"}},\n"))
+        .collect();
+    let tree = CppParser::parse(&source, ParserConfig::default());
+
+    let mut deepest = 0usize;
+    let mut pending = vec![(tree.get_red_root(), 0usize)];
+    while let Some((node, depth)) = pending.pop() {
+        deepest = deepest.max(depth);
+        for child in node.children() {
+            pending.push((child, depth + 1));
+        }
+    }
+    assert!(
+        deepest < 32,
+        "500 failed statements must not make a 500-deep tree: deepest={deepest}"
+    );
+    assert!(
+        !tree.get_errors().is_empty(),
+        "the statements still fail — a flat tree is not a silent acceptance"
+    );
+}
+
+/// **The same shape for a declaration missing its `;`** — the recovery path is a different one, and a file being typed
+/// meets it on every line.
+#[test]
+fn consecutive_declarations_missing_their_semicolon_do_not_nest() {
+    let source: String = (0..500).map(|index| format!("int a{index}\n")).collect();
+    let tree = CppParser::parse(&source, ParserConfig::default());
+
+    let mut deepest = 0usize;
+    let mut pending = vec![(tree.get_red_root(), 0usize)];
+    while let Some((node, depth)) = pending.pop() {
+        deepest = deepest.max(depth);
+        for child in node.children() {
+            pending.push((child, depth + 1));
+        }
+    }
+    assert!(
+        deepest < 32,
+        "500 declarations missing their `;` must not make a 500-deep tree: deepest={deepest}"
+    );
+}

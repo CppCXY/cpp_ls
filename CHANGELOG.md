@@ -19,6 +19,14 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **A broken file no longer turns into a 30 000-deep tree.** The recovery for a failed expression statement — and for
+  any statement rule that gave up part-way — *detached* its node instead of ending it, and the tree builder balances a
+  detached node at the end of the stream, so every statement written after it became a **child**: one level of depth
+  per failure. A file of 30 177 failed lines (`libcxxabi/test/DemangleTestCases.inc`, an array-initialiser fragment
+  parsed as a translation unit) came out **29 928 deep**, deep enough that the scope walk overflowed its 16 MiB stack
+  and took the whole-tree index down with it. The node now ends at the cursor, which is what the missing-`;` path
+  already did. Measured after the fix: the whole LLVM tree (51 041 files) indexes in 15.7 min instead of crashing.
+
 - **`argument-count` no longer reports a standard-library function as taking zero parameters.** A program read is one
   parse, and its facts were split by file without the parameter table they were issued against — so every function a
   unit filed from a header answered an empty list, and `std::lexicographical_compare(first, last, first2, last2, pred)`

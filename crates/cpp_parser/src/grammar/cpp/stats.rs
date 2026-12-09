@@ -530,7 +530,13 @@ pub fn parse_stat(p: &mut CppParser) -> ParseResult {
     };
 
     if result.is_err() {
-        p.close_marks_above(base);
+        // **The nodes stay in the tree, ended at the cursor.** `close_marks_above` *detaches* them — no `NodeEnd` —
+        // and a detached node is balanced at the end of the stream by the tree builder, so a statement rule that gave
+        // up part way through would swallow every statement written after it. That is not a local error: it is how a
+        // failed statement becomes the **parent** of the next one, one level per failure (see
+        // `tests/suite/nesting.rs`). `recover_to_level` emits the end event for each node the rule left open, which is
+        // the rule the missing-`;` path in `parse_expression_statement` already states.
+        p.recover_to_level(base);
     }
 
     result
@@ -1275,7 +1281,18 @@ fn parse_expression_statement(p: &mut CppParser) -> ParseResult {
     let m = p.mark(CppSyntaxKind::ExpressionStat);
 
     if let Err(err) = parse_expr(p) {
-        p.close_marks_above(base);
+        // **The statement's node ends where the expression gave up.**
+        //
+        // `close_marks_above` *detaches* the open nodes — no `NodeEnd` — and the tree builder balances a detached
+        // node at the end of the stream. So a failed expression statement swallows every token written after it,
+        // and the next statement becomes its **child**. One failure is a lost tail; one failure per line is a tree
+        // that grows a level per line: `libcxxabi/test/DemangleTestCases.inc` — 30 177 lines of `{"…", "…"},`, an
+        // array-initialiser fragment somebody parses as a file — came out **29 928 deep**, and the scope walk
+        // (`sema::scopes::build_scopes_with`, recursive by tree depth) overflowed its 16 MB stack on it.
+        //
+        // `end_marks_to` emits the `NodeEnd` at the cursor, which is the same rule the missing-`;` path below
+        // already states: the tokens stay, so the node gets its end event.
+        p.end_marks_to(base);
         return Err(err);
     }
 
@@ -1740,7 +1757,18 @@ fn parse_declaration_or_expression_statement_without_semicolon(p: &mut CppParser
 
     let m = p.mark(CppSyntaxKind::ExpressionStat);
     if let Err(err) = parse_expr(p) {
-        p.close_marks_above(base);
+        // **The statement's node ends where the expression gave up.**
+        //
+        // `close_marks_above` *detaches* the open nodes — no `NodeEnd` — and the tree builder balances a detached
+        // node at the end of the stream. So a failed expression statement swallows every token written after it,
+        // and the next statement becomes its **child**. One failure is a lost tail; one failure per line is a tree
+        // that grows a level per line: `libcxxabi/test/DemangleTestCases.inc` — 30 177 lines of `{"…", "…"},`, an
+        // array-initialiser fragment somebody parses as a file — came out **29 928 deep**, and the scope walk
+        // (`sema::scopes::build_scopes_with`, recursive by tree depth) overflowed its 16 MB stack on it.
+        //
+        // `end_marks_to` emits the `NodeEnd` at the cursor, which is the same rule the missing-`;` path below
+        // already states: the tokens stay, so the node gets its end event.
+        p.end_marks_to(base);
         return Err(err);
     }
 
