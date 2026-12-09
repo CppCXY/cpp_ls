@@ -33,6 +33,7 @@
 
 use crate::handlers;
 use crate::util;
+use cpp_code_analysis::BindingKind;
 use cpp_code_analysis::DeclModifiers;
 use cpp_code_analysis::FileProvider;
 use cpp_code_analysis::HeaderTarget;
@@ -388,6 +389,16 @@ pub fn hover(
             return Some(rendered);
         }
         return Some(found);
+    }
+
+    // **A template parameter has a binding but no fact.** The project query has nothing to compose a card from,
+    // and the expression fallback has no type to name, so `impl<0, Elements...>` answered no hover at all. The
+    // file's scope tree knows exactly what it is and where it is declared.
+    if let Some(card) = timed!(
+        "template parameter",
+        hover_of_a_template_parameter(session, view, offset)
+    ) {
+        return Some(markdown(card));
     }
 
     // **The rendering, when the file's own text has nothing to say.** A declaration a *macro* wrote is not in the
@@ -3368,6 +3379,30 @@ fn definition_line(
 }
 
 /// `file.h:12` — where something is, as a client can follow.
+/// **A template parameter's card, from the binding the file's scopes hold.** The summary files declarations; a
+/// template parameter is not one, so every fact query below answers nothing. The binding still says what it is and
+/// which declaration introduced it — which is exactly what a reader hovering `Elements` in `impl<0, Elements...>`
+/// is asking.
+fn hover_of_a_template_parameter(
+    session: &Session<DiskFiles>,
+    view: &FileView,
+    offset: file::coordinates::ReadingOffset,
+) -> Option<String> {
+    let Known::Yes(binding) =
+        sema::resolve::definition_at(&view.scopes, &view.root, offset.get())
+    else {
+        return None;
+    };
+    if binding.kind != BindingKind::TemplateParameter {
+        return None;
+    }
+    let name = binding.name.identifier_text()?;
+    Some(format!(
+        "`{name}` — a template parameter\n\nDeclared in {}",
+        where_clause(session, Some(view), &view.path, binding.name_range.start_offset)
+    ))
+}
+
 fn where_clause(
     session: &Session<DiskFiles>,
     view: Option<&FileView>,

@@ -101,7 +101,14 @@ pub fn name_node_at(root: &CppSyntaxNode, offset: usize) -> Option<CppSyntaxNode
 fn is_a_name_node(node: &CppSyntaxNode) -> bool {
     matches!(
         CppSyntaxKind::from(node.kind()),
-        CppSyntaxKind::NameExpr | CppSyntaxKind::IdentifierExpr | CppSyntaxKind::IndexExpr
+        CppSyntaxKind::NameExpr
+            | CppSyntaxKind::IdentifierExpr
+            | CppSyntaxKind::IndexExpr
+            // **A template argument's type can be a bare identifier.** `impl<0, Elements...>` writes
+            // `TemplateType > Token(Identifier)` with no `NameExpr`/`IdentifierExpr` around it, so a cursor on
+            // `Elements` answered `UnparsableName`: no semantic token, no definition, no hover. The node is a name
+            // position like the other two; its direct identifier token is the spelling.
+            | CppSyntaxKind::TemplateType
     )
 }
 

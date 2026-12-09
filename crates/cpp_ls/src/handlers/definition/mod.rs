@@ -44,6 +44,7 @@
 //! decides which question applies, and there is no position at which both can be true.
 
 use crate::handlers;
+use cpp_code_analysis::BindingKind;
 use cpp_code_analysis::DeclFact;
 use cpp_code_analysis::FileProvider;
 use cpp_code_analysis::FileView;
@@ -63,7 +64,8 @@ use tokio_util::sync::CancellationToken;
 use super::RegisterCapabilities;
 use crate::context::{RequestOutcome, ServerContextSnapshot, snapshot_query};
 use crate::util::{
-    file_offset_at_position, offset_at_position, path_to_uri, position_in_file, uri_to_file_path,
+    file_offset_at_position, offset_at_position, path_to_uri, position_in, position_in_file,
+    uri_to_file_path,
 };
 
 pub async fn on_goto_definition_handler(
@@ -156,7 +158,11 @@ pub async fn on_goto_definition_handler(
         }
 
         let Known::Yes(found) = session.definitions(&view, offset) else {
-            return None;
+            // **A template parameter has no fact to jump to.** It is a binding in the file's scope tree — the
+            // summary does not file template parameters as declarations — so the project query answers
+            // `NotDeclaredHere` even though the file resolves the name. The declaration is still a place the
+            // reader can be sent: the binding carries its range. `impl<0, Elements...>` is the reported case.
+            return template_parameter_location(&view, offset);
         };
         // **One class's member, not every class's.** `definitions` answers by *name*, and three classes in a real
         // project declare `_diagnosticStyle` — so a cursor inside one of them was offered all three. The cursor's own
@@ -206,6 +212,29 @@ pub async fn on_goto_definition_handler(
         }
     })
     .await
+}
+
+/// **A template parameter's declaration, from the file's own scope tree.** The index files declarations, and a
+/// template parameter is not one; the binding is still a range the reader can be placed at. Only a
+/// `TemplateParameter` takes this path, so an ordinary unresolved name still answers `None`.
+fn template_parameter_location(
+    view: &FileView,
+    offset: file::coordinates::ReadingOffset,
+) -> Option<GotoDefinitionResponse> {
+    let Known::Yes(binding) =
+        sema::resolve::definition_at(&view.scopes, &view.root, offset.get())
+    else {
+        return None;
+    };
+    if binding.kind != BindingKind::TemplateParameter {
+        return None;
+    }
+    let start = position_in(&view.source, &view.line_index, binding.name_range.start_offset)?;
+    let end = position_in(&view.source, &view.line_index, binding.name_range.end_offset())?;
+    Some(GotoDefinitionResponse::Scalar(Location {
+        uri: path_to_uri(&view.path)?,
+        range: Range::new(start, end),
+    }))
 }
 
 /// **A jump to a file rather than to a name in it** — what `#include <vector>` points at.
@@ -607,5 +636,43 @@ class Promised;
             1,
             "a declaration with nothing to prefer stays"
         );
+    }
+
+    /// **A template parameter has no fact, and still has a place to jump to.** `impl<0, Elements...>` names the
+    /// pack in a base clause; the file's scopes bind it, the summary files no declaration for it, and the project
+    /// query therefore answers `NotDeclaredHere`. The binding's range is the declaration.
+    #[test]
+    fn a_template_parameter_is_a_place_to_jump_to() {
+        let source = "template <typename... Elements>\n\
+                      struct tuple : impl<0, Elements...> {\n\
+                          int own;\n\
+                      };\n";
+        let memory = MemoryFiles::new().with_file("/p/a.cpp", source);
+        let providers = SessionFiles::new(OpenDocuments::new(), memory);
+        let mut session = Session::with_config(
+            "/p",
+            providers,
+            WatchFilter::new("/p"),
+            CompilerConfig::default(),
+        );
+        session.add_project_files([std::path::PathBuf::from("/p/a.cpp")]);
+        session.index_everything();
+        session.load("/p/a.cpp");
+
+        let view = session
+            .view_of_the_file(std::path::Path::new("/p/a.cpp"))
+            .expect("the written text");
+        let at = source.rfind("Elements").expect("the base argument");
+        let found = template_parameter_location(
+            &view,
+            file::coordinates::ReadingOffset::new(at),
+        )
+        .expect("the parameter has a declaration");
+
+        let GotoDefinitionResponse::Scalar(location) = found else {
+            panic!("one declaration");
+        };
+        assert_eq!(location.range.start.line, 0);
+        assert_eq!(location.range.start.character, 22);
     }
 }

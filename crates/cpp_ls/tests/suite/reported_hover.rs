@@ -892,3 +892,45 @@ fn the_specifiers_of_a_card_are_expanded_in_the_unit_that_includes_the_header() 
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// **A pack argument in a base clause is a name, and a template parameter has a card.** The tree writes
+/// `impl<0, Elements...>` with `TemplateType > Token(Identifier)` and no `NameExpr`, so the name reader answered
+/// `UnparsableName`; and even once it reads the spelling, the summary files no fact for a template parameter, so the
+/// project query answers nothing. The card comes from the binding the file's own scopes hold.
+#[test]
+fn a_base_clauses_pack_argument_has_a_hover() {
+    let root: PathBuf = std::env::temp_dir().join("cppls-hover-base-pack");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("a project directory");
+    let file = root.join("a.cpp");
+    let source = "template <typename... Elements>\n\
+                  struct tuple : impl<0, Elements...> {\n\
+                      int own;\n\
+                  };\n";
+    std::fs::write(&file, source).expect("the fixture writes");
+
+    let mut session = Session::open(
+        &root,
+        SessionFiles::new(OpenDocuments::new(), DiskFiles),
+        WatchFilter::new(&root),
+    );
+    session.add_project_files([file.clone()]);
+    session.did_open(&file, source);
+    session.catch_up(&file);
+    let _ = session.cook(&file);
+    let _ = session.index_everything();
+
+    let view = session.view_of_the_file(&file).expect("the written text");
+    let at = source.rfind("Elements").expect("the base argument");
+    let hover =
+        handlers::hover::hover(&session, &view, ReadingOffset::new(at), FileOffset::new(at))
+            .expect("a template parameter has a card");
+    let text = match hover.contents {
+        lsp_types::HoverContents::Markup(markup) => markup.value,
+        other => format!("{other:?}"),
+    };
+    assert!(text.contains("template parameter"), "{text}");
+    assert!(text.contains("Declared in"), "{text}");
+
+    let _ = std::fs::remove_dir_all(&root);
+}

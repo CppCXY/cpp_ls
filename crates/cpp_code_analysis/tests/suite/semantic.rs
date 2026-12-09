@@ -2899,3 +2899,45 @@ fn the_wide_character_builtins_are_types() {
         );
     }
 }
+
+
+/// **A template argument written in a base clause is a name.** `impl<0, Elements...>` has no `NameExpr` around
+/// its pack argument: the tree is `TemplateType > Token(Identifier)`, so the name reader answered
+/// `UnparsableName` and the token had no semantic colour, no definition and no hover. It is also outside the
+/// class body, so this pins the base clause separately from a member's type.
+#[test]
+fn a_base_template_argument_is_a_template_parameter() {
+    let source = "\
+template <typename... Elements> struct tuple : impl<0, Elements...> {
+    int own;
+};
+";
+    let session = session_with(&[("/p/a.cpp", source)]);
+    let view = session.view("/p/a.cpp").expect("the file is held");
+    let at = source.rfind("Elements").expect("the base argument");
+
+    let classified = session
+        .classified_names(&view)
+        .into_iter()
+        .find(|name| name.range.start_offset == at)
+        .expect("the argument is classified");
+    assert_eq!(
+        classified.kind,
+        NameKind::TypeParameter,
+        "the pack argument names the template parameter"
+    );
+
+    let Known::Yes(binding) = sema::resolve::definition_at(&view.scopes, &view.root, at) else {
+        panic!("the argument has a definition");
+    };
+    assert_eq!(
+        binding.name.identifier_text(),
+        Some("Elements"),
+        "the definition is the template parameter"
+    );
+    assert_eq!(
+        binding.name_range.start_offset,
+        source.find("Elements").expect("the template parameter"),
+        "go-to-definition lands on the declaration in the template head"
+    );
+}
