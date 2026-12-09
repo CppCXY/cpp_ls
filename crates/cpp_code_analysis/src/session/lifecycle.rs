@@ -71,6 +71,16 @@ impl<F: FileProvider + Clone> Session<F> {
         // cooked with the standard present was **1.8 MB and 22 345 declarations**. A project whose entries disagree
         // answers `None` (see `CompileCommands::a_unanimous_standard`), and the configuration file still wins.
         let mut config = config;
+        // **The database belongs to the session's configuration.** Per-file answers are read through
+        // `CompilerConfig::for_file`, so a session that kept the database only in `discovery` answered every file
+        // with the project-wide defaults: a header's context named the right unit, `file_context` printed that
+        // unit's command line from `discovery`, and the macros actually used to cook it came from the default table.
+        // The two views disagreed, and the guarded declarations were the visible half.
+        if config.database.is_none()
+            && let Some(found) = discovery.database.as_ref()
+        {
+            config.database = Some(Arc::new(found.commands.clone()));
+        }
         if config.standard.is_none()
             && let Some(standard) = database.and_then(|commands| commands.a_unanimous_standard())
         {

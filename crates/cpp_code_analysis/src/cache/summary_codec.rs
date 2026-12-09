@@ -2491,7 +2491,10 @@ const COOKED_MAGIC: &[u8; 8] = b"CPPLSCKR";
 /// 15: a header's record is cooked with the **including unit's** compilation, not the session's default one. A record
 /// written before it carries the rendering a standalone header produced — the guarded declarations missing or greyed —
 /// and its key is the same environment, so it would otherwise be served again on the next start.
-const COOKED_VERSION: u32 = 18;
+///
+/// 16: the session's configuration carries the compile database, so a file's own `-D` and `-U` reach
+/// `CompilerConfig::for_file` and the cook seed. A record written before it was cooked with the project-wide macros.
+const COOKED_VERSION: u32 = 19;
 
 /// **The record has its rendering with it** — see [`COOKED_VERSION`].
 const COOKED_HAS_A_RENDERING: u8 = 1;

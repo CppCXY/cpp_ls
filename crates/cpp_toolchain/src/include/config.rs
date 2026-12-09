@@ -446,11 +446,11 @@ impl CompilerConfig {
             // cost of not doing it.
             let arguments = expand_response_files(&arguments, command.directory.as_deref(), read);
 
-            // **The include paths, and only those.** They are what decides which header a name resolves to, so they
-            // are the ones that must be this file's; the defines stay project-wide because the **cook** seeds every
-            // file's macro environment from the project-wide configuration, and a resolver that disagreed with the
-            // cooker about `-DFEATURE_ONLY` would answer about a program nobody compiled. Making the defines per
-            // file means making the seed per file, which is the next step rather than half of this one.
+            // **The include paths and the command-line macros both belong to this file.** The cook now seeds a
+            // file's macro environment from this configuration, so keeping the project-wide defines here made the
+            // two views disagree: a source's `-DFEATURE` was in its command and not in the macros used to cook its
+            // headers, so the guarded declarations rendered as absent. A **borrowed** header command is another
+            // source's statement rather than this file's, and its defines are not copied for that reason.
             //
             // **But the file's command replaces the *project's* directories, never the compiler's.** A compile
             // command does not spell out its own search path: `g++ -std=c++23 -c x.cpp` names no `-I` for `<string>`,
@@ -461,6 +461,13 @@ impl CompilerConfig {
             // std::string>` had no type. The system entries are the one part of the search path the entry knows
             // nothing about, so they survive it — after its own directories, which is the order a compiler searches.
             let own = config_from_arguments(&arguments, command.directory.clone());
+            if !borrowed {
+                config.defines = own.defines.clone();
+                config.undefines = own.undefines.clone();
+                if own.standard.is_some() {
+                    config.standard = own.standard.clone();
+                }
+            }
             if borrowed {
                 // **Added in front rather than instead.** A command of its own is a statement about this file; one
                 // borrowed from the source beside it is a guess about whose flags apply, so the project's own
@@ -2434,6 +2441,57 @@ mod database_search_path_tests {
                 PathBuf::from("/project/generated"),
                 PathBuf::from("/gcc/include")
             ]
+        );
+    }
+
+    /// **A command's own `-D` and `-U` are this file's**, because the cook seeds that file's environment from this
+    /// configuration. Keeping them project-wide left a header's guards answered without the includer's macros.
+    #[test]
+    fn a_database_entrys_defines_belong_to_that_file() {
+        let root = PathBuf::from("/p");
+        let file = root.join("src/main.cpp");
+        let database = CompileCommands {
+            commands: vec![CompileCommand {
+                file: file.clone(),
+                file_as_written: file.to_string_lossy().into_owned(),
+                directory: Some(root.clone()),
+                arguments: vec![
+                    "c++".to_string(),
+                    "-DFEATURE=1".to_string(),
+                    "-DOLD".to_string(),
+                    "-UOLD".to_string(),
+                    "-c".to_string(),
+                    file.to_string_lossy().into_owned(),
+                ],
+            }],
+            malformed: 0,
+        };
+
+        let config = CompilerConfig {
+            root: Some(root),
+            database: Some(std::sync::Arc::new(database)),
+            defines: vec![CommandLineMacro::defined("PROJECT_WIDE")],
+            ..CompilerConfig::default()
+        };
+
+        let per_file = config.for_file(&file);
+        let defines: Vec<&str> = per_file
+            .defines
+            .iter()
+            .map(|define| define.name.as_ref())
+            .collect();
+        assert_eq!(
+            defines.first().copied(),
+            Some("FEATURE"),
+            "the command's define is in the file's configuration: {defines:?}"
+        );
+        assert!(
+            !defines.contains(&"PROJECT_WIDE"),
+            "the project-wide define was replaced by the command: {defines:?}"
+        );
+        assert_eq!(
+            per_file.undefines.iter().map(AsRef::as_ref).collect::<Vec<&str>>(),
+            ["OLD"]
         );
     }
 }
