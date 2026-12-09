@@ -2490,7 +2490,11 @@ mod database_search_path_tests {
             "the project-wide define was replaced by the command: {defines:?}"
         );
         assert_eq!(
-            per_file.undefines.iter().map(AsRef::as_ref).collect::<Vec<&str>>(),
+            per_file
+                .undefines
+                .iter()
+                .map(AsRef::as_ref)
+                .collect::<Vec<&str>>(),
             ["OLD"]
         );
     }
