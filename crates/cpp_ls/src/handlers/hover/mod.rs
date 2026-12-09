@@ -3274,9 +3274,7 @@ fn kind_words(
             words.push_str(&format!(" of type `{}`", a_prose_type(written)))
         }
         (Some(_), _) => {}
-        (None, Some(written)) => {
-            words.push_str(&format!(" returning `{}`", a_prose_type(written)))
-        }
+        (None, Some(written)) => words.push_str(&format!(" returning `{}`", a_prose_type(written))),
         (None, None) => {}
     }
 
@@ -3388,8 +3386,7 @@ fn hover_of_a_template_parameter(
     view: &FileView,
     offset: file::coordinates::ReadingOffset,
 ) -> Option<String> {
-    let Known::Yes(binding) =
-        sema::resolve::definition_at(&view.scopes, &view.root, offset.get())
+    let Known::Yes(binding) = sema::resolve::definition_at(&view.scopes, &view.root, offset.get())
     else {
         return None;
     };
@@ -3399,7 +3396,12 @@ fn hover_of_a_template_parameter(
     let name = binding.name.identifier_text()?;
     Some(format!(
         "`{name}` — a template parameter\n\nDeclared in {}",
-        where_clause(session, Some(view), &view.path, binding.name_range.start_offset)
+        where_clause(
+            session,
+            Some(view),
+            &view.path,
+            binding.name_range.start_offset
+        )
     ))
 }
 

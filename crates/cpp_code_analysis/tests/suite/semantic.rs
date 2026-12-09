@@ -2900,7 +2900,6 @@ fn the_wide_character_builtins_are_types() {
     }
 }
 
-
 /// **A template argument written in a base clause is a name.** `impl<0, Elements...>` has no `NameExpr` around
 /// its pack argument: the tree is `TemplateType > Token(Identifier)`, so the name reader answered
 /// `UnparsableName` and the token had no semantic colour, no definition and no hover. It is also outside the

@@ -937,7 +937,8 @@ pub fn config_from_arguments(
             }
         } else if let Some(rest) = argument.strip_prefix("-std=") {
             config.standard = Some(rest.into());
-        } else if let Some(directory) = an_external_include_argument(argument, &mut index, arguments)
+        } else if let Some(directory) =
+            an_external_include_argument(argument, &mut index, arguments)
         {
             // **MSVC's system include path, which CMake emits for every `SYSTEM` include.** `/external:I` is a
             // search path like `/I`, not a different kind of question: refusing it lost `absl`, `fmt` and the rest

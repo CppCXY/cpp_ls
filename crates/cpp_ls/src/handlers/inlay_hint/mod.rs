@@ -64,9 +64,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::RegisterCapabilities;
 use crate::context::{RequestOutcome, ServerContextSnapshot, snapshot_query};
-use crate::util::{
-    abbreviated_type, offset_at_position, position_in_file, uri_to_file_path,
-};
+use crate::util::{abbreviated_type, offset_at_position, position_in_file, uri_to_file_path};
 
 pub async fn on_inlay_hint(
     context: ServerContextSnapshot,

@@ -221,16 +221,23 @@ fn template_parameter_location(
     view: &FileView,
     offset: file::coordinates::ReadingOffset,
 ) -> Option<GotoDefinitionResponse> {
-    let Known::Yes(binding) =
-        sema::resolve::definition_at(&view.scopes, &view.root, offset.get())
+    let Known::Yes(binding) = sema::resolve::definition_at(&view.scopes, &view.root, offset.get())
     else {
         return None;
     };
     if binding.kind != BindingKind::TemplateParameter {
         return None;
     }
-    let start = position_in(&view.source, &view.line_index, binding.name_range.start_offset)?;
-    let end = position_in(&view.source, &view.line_index, binding.name_range.end_offset())?;
+    let start = position_in(
+        &view.source,
+        &view.line_index,
+        binding.name_range.start_offset,
+    )?;
+    let end = position_in(
+        &view.source,
+        &view.line_index,
+        binding.name_range.end_offset(),
+    )?;
     Some(GotoDefinitionResponse::Scalar(Location {
         uri: path_to_uri(&view.path)?,
         range: Range::new(start, end),
@@ -663,11 +670,8 @@ class Promised;
             .view_of_the_file(std::path::Path::new("/p/a.cpp"))
             .expect("the written text");
         let at = source.rfind("Elements").expect("the base argument");
-        let found = template_parameter_location(
-            &view,
-            file::coordinates::ReadingOffset::new(at),
-        )
-        .expect("the parameter has a declaration");
+        let found = template_parameter_location(&view, file::coordinates::ReadingOffset::new(at))
+            .expect("the parameter has a declaration");
 
         let GotoDefinitionResponse::Scalar(location) = found else {
             panic!("one declaration");

@@ -163,13 +163,19 @@ mod tests {
         let wrapped = wrapped(line, 48);
         assert!(wrapped.lines().count() > 1, "{wrapped}");
         assert!(wrapped.contains("take_view<"), "{wrapped}");
-        assert!(wrapped.lines().all(|line| line.chars().count() <= 48), "{wrapped}");
+        assert!(
+            wrapped.lines().all(|line| line.chars().count() <= 48),
+            "{wrapped}"
+        );
         assert!(wrapped.trim_end().ends_with("view"), "{wrapped}");
     }
 
     #[test]
     fn a_type_that_fits_is_not_touched() {
-        assert_eq!(wrapped("std::vector<int> view", 80), "std::vector<int> view");
+        assert_eq!(
+            wrapped("std::vector<int> view", 80),
+            "std::vector<int> view"
+        );
     }
 
     /// The pipeline from the report: six adapters around a `ref_view<vector<int>>`.

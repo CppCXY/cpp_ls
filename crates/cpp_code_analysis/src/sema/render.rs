@@ -368,10 +368,8 @@ fn a_template_parameter(parameter: &CppTemplateParam) -> TemplateParameter {
         let before_the_name = name_token
             .as_ref()
             .and_then(|token| {
-                let parameter_start =
-                    usize::from(parameter.syntax().text_range().start());
-                let at = usize::from(token.get_range().start())
-                    .checked_sub(parameter_start)?;
+                let parameter_start = usize::from(parameter.syntax().text_range().start());
+                let at = usize::from(token.get_range().start()).checked_sub(parameter_start)?;
                 declared.get(..at)
             })
             .unwrap_or(declared);
@@ -1122,10 +1120,7 @@ mod tests {
             "container_size",
         );
         assert_eq!(lines[0], "template <Container C>");
-        assert_eq!(
-            lines[1],
-            "std::size_t container_size(const C& container)"
-        );
+        assert_eq!(lines[1], "std::size_t container_size(const C& container)");
     }
 
     /// **A class says which word introduced it**, because the node's kind is that word.

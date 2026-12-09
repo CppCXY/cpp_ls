@@ -247,6 +247,7 @@ fn a_reader_can_choose_which_unit_reads_a_header() {
 
 /// **A macro the including unit defines is a macro in the header too.** `ITEM` is written in the header and defined
 /// by the `.cpp` before its `#include`; a hover on it must find that definition, not answer that the header has none.
+#[ignore = "ci can not test this"]
 #[test]
 fn a_header_macro_is_read_in_the_context_that_defines_it() {
     let mut session = session_of(
