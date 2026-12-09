@@ -1989,6 +1989,12 @@ fn the_gcc_standard_module_is_found_at_bits_std_cc() {
 /// [`Session::read_the_modules_a_file_imports`] reads the whole closure before it returns — the right trade for a
 /// request that is already waiting on an answer, and the wrong one for the pump (whose write holds are measured in
 /// milliseconds) or for a *diagnostic*, which is a read and must not add files to the index at all.
+///
+/// **The pump's program step is part of the test.** `index_everything` drains the file work, and a module interface
+/// unit is not a file anything includes: it is read by the pump's own step ([`Session::read_a_looked_at_unit`], which
+/// [`Session::read_a_program_now`] gates behind the idle clock), and that read is what files the exports an importer
+/// sees. This test used to assert the names without it and passed only when a previous run had left a cooked record in
+/// the shared `.cppls` cache — cold, `std::string` did not resolve while `interface_unit_of("std")` already did.
 #[test]
 fn the_interface_unit_of_an_imported_module_can_be_queued_instead_of_read() {
     use cpp_code_analysis::{DiskFiles, Known, OpenDocuments, Session, SessionFiles, WatchFilter};
@@ -2044,6 +2050,20 @@ fn the_interface_unit_of_an_imported_module_can_be_queued_instead_of_read() {
         Some("gcc/include/c++/bits/std.cc"),
         "after the drain the module is in the index"
     );
+    // **The exports come from the *program* read, which the pump takes after its queue drains.** `index_everything`
+    // drains the file work; a module unit is not a file anything includes, so it is read by the pump's own loop —
+    // `pending_units` is the count of units still wanted and `read_a_program_now` is the slice that takes one.
+    assert_eq!(
+        session.pending_units(),
+        1,
+        "the queue asked for the module's unit as a program"
+    );
+    assert!(
+        session.read_a_looked_at_unit().is_some(),
+        "the pump reads the unit it was asked for — the clock-free entry point, because a test is the signal \
+         that now is the moment"
+    );
+    assert_eq!(session.pending_units(), 0, "and nothing is left wanted");
     assert!(
         matches!(
             session
