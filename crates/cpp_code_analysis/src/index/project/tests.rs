@@ -1083,6 +1083,29 @@ fn a_guarded_include_makes_the_answer_unknown() {
     );
 }
 
+/// **A header declaration is in force when its includer has defined the guard**, even though the header's own
+/// reading does not. `#define ENABLE` in the source, then `#include` a header whose declaration is under
+/// `#ifdef ENABLE`: the guard filter used to read only the header's environment and answered "inactive".
+#[test]
+fn a_headers_guard_is_evaluated_in_the_context_of_its_includer() {
+    let index = index(&[
+        (
+            "/p/open.h",
+            "#ifdef ENABLE\nint open(int handle);\n#endif\n",
+        ),
+        (
+            "/p/main.cpp",
+            "#define ENABLE 1\n#include \"open.h\"\nvoid f() { open(1); }\n",
+        ),
+    ]);
+
+    let found = index.definition("open", Path::new("/p/main.cpp"));
+    let Known::Yes(definition) = found else {
+        panic!("the includer defined the guard, so the declaration is in scope: {found:?}");
+    };
+    assert_eq!(the_file(&index, &definition), Path::new("/p/open.h"));
+}
+
 #[test]
 fn an_unconditional_include_beats_a_guarded_one() {
     // The same name reachable two ways: the unguarded path is always there, so it is the answer.

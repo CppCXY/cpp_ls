@@ -391,6 +391,12 @@ pub fn hover(
         return Some(found);
     }
 
+    // **A macro the build defined with `-D`.** It has no `#define` to jump to and no fact, so every query above
+    // answered nothing; the compilation that reads this file is where it comes from.
+    if let Some(card) = hover_of_a_compiler_macro(session, view, offset) {
+        return Some(markdown(card));
+    }
+
     // **A template parameter has a binding but no fact.** The project query has nothing to compose a card from,
     // and the expression fallback has no type to name, so `impl<0, Elements...>` answered no hover at all. The
     // file's scope tree knows exactly what it is and where it is declared.
@@ -3381,6 +3387,39 @@ fn definition_line(
 /// template parameter is not one, so every fact query below answers nothing. The binding still says what it is and
 /// which declaration introduced it — which is exactly what a reader hovering `Elements` in `impl<0, Elements...>`
 /// is asking.
+/// **A macro the compile command defines** — `-DFEATURE`. The card names the command-line definition because there
+/// is no line in the project to point at.
+fn hover_of_a_compiler_macro(
+    session: &Session<DiskFiles>,
+    view: &FileView,
+    offset: file::coordinates::ReadingOffset,
+) -> Option<String> {
+    let named = sema::resolve::name_at(&view.root, offset.get())
+        .map(|(name, _)| name)
+        .or_else(|| {
+            token_at(&view.root, offset.get())
+                .filter(|token| token.kind() == CppTokenKind::Identifier.into())
+                .map(|token| token.text().to_string())
+        })?;
+    // **A header's own configuration may not have resolved yet; the unit that reads it may already know.** Both are
+    // asked because the card is about the compilation, not about which of the two lookups answered.
+    let found = session
+        .command_line_macro(&view.path, &named)
+        .or_else(|| {
+            session
+                .header_context_of(&view.path)
+                .and_then(|unit| session.command_line_macro(&unit, &named))
+        })?;
+    let (name, value) = found;
+    let said = match value {
+        Some(value) => format!("-D{name}={value}"),
+        None => format!("-D{name}"),
+    };
+    Some(format!(
+        "`{name}` — defined by the compilation command (`{said}`), not by a `#define` in a file"
+    ))
+}
+
 fn hover_of_a_template_parameter(
     session: &Session<DiskFiles>,
     view: &FileView,

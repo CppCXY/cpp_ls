@@ -66,6 +66,13 @@ impl Check for UnresolvedType {
     const CODES: &'static [DiagnosticCode] = &[DiagnosticCode::UnresolvedType];
 
     fn check(context: &mut CheckContext<'_>) {
+        // **A header checked in a unit is not a standalone program.** Its prefix — the headers the including `.cpp`
+        // read before it — can declare or `#define` any name this rule would call missing, and that prefix is not
+        // part of the header's own closure. The rule's premise
+        // ("nothing this file can see") is therefore not established for it; silence is the honest answer.
+        if context.visible_from != context.path {
+            return;
+        }
         // **A file whose reading is not complete says nothing** — see the module documentation.
         if context
             .summary
@@ -204,15 +211,21 @@ fn a_name_nothing_can_see(
     else {
         return false;
     };
+    // **A header is not a program.** It is checked as part of a unit, whose earlier headers may declare a type the
+    // header's own closure cannot reach. A declaration the index holds **outside this project**
+    // is evidence that such a prefix may be the answer; reporting the name as unresolved would be a claim the
+    // standalone reading cannot support.
+    let a_header_in_a_unit = context.visible_from != context.path;
     for (declaring, _) in context.index().every_fact_named(name) {
         // **The same identity the index uses** — `missing-include` compares the closure with
         // `file::paths::normalize_path`, and comparing the `PathBuf` as written is how a reached declaration reads as
         // an unreached one (measured: `std::index_sequence` from `<utility>`, which the file includes).
         if reached.contains(&file::paths::normalize_path(&declaring, cfg!(windows)))
             || is_ours(context, &declaring)
+            || (a_header_in_a_unit && !is_ours(context, &declaring))
         {
-            // It is in a header this file reaches, or it is a project header — `missing-include`'s question, whose
-            // message can name the file to include.
+            // It is in a header this file reaches, in a project header — `missing-include`'s question, whose message
+            // can name the file to include — or outside the project and reachable through the surrounding unit.
             return false;
         }
     }

@@ -99,8 +99,8 @@ impl<F: FileProvider + Clone> Session<F> {
 
     /// **Read `file` in `includer`'s translation unit**, or go back to the project's resolution with `None`.
     ///
-    /// Returns whether the state changed. A file whose extension states its own family is its own translation unit and
-    /// is refused — there is no environment to swap. Everything cached about the file is thrown away
+    /// Returns whether the file's reading was thrown away and queued again. A file whose extension states its own
+    /// family is its own translation unit and is refused — there is no environment to swap. Everything cached about the file is thrown away
     /// ([`Session::forget_the_reading`]) and the file is queued again, so the next answer is computed in the new
     /// environment rather than out of a rendering made in the old one.
     pub fn set_header_context(&mut self, file: &Path, includer: Option<&Path>) -> bool {
@@ -131,11 +131,15 @@ impl<F: FileProvider + Clone> Session<F> {
                 previous.as_deref() != Some(includer)
             })
             .unwrap_or(false);
+        // **Re-reading is the point of the command, even when the choice is already the persisted one.** The
+        // header's first cook can happen before its includer is indexed, and that reading is cached under a
+        // configuration without the unit's `-D`s; asking for the same context has to throw it away or the switch
+        // appears to do nothing. A header with an invalid context still returns `false`, above.
+        self.forget_the_reading(file);
         if changed {
-            self.forget_the_reading(file);
             self.persist_header_context_overrides();
         }
-        changed
+        true
     }
 
     /// **The JSON file a reader's context choices live in** — `.cppls/header_context.json`.

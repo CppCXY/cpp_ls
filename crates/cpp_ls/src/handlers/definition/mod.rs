@@ -62,7 +62,9 @@ use lsp_types::{
 use tokio_util::sync::CancellationToken;
 
 use super::RegisterCapabilities;
-use crate::context::{RequestOutcome, ServerContextSnapshot, snapshot_query};
+use crate::context::{
+    ReadPurpose, Readiness, RequestOutcome, ServerContextSnapshot, snapshot_query,
+};
 use crate::util::{
     file_offset_at_position, offset_at_position, path_to_uri, position_in, position_in_file,
     uri_to_file_path,
@@ -75,6 +77,28 @@ pub async fn on_goto_definition_handler(
 ) -> RequestOutcome<GotoDefinitionResponse> {
     let uri = params.text_document_position_params.text_document.uri;
     let position = params.text_document_position_params.position;
+
+    // **A jump asked for while the file's closure is still being read waits for it.** Clicking a name just after a
+    // window opens used to answer `null` from a half-built index, and the reader saw the name as unresolved; the
+    // wait is bounded and read-only, exactly like hover's, and a warm index settles on the first check.
+    const DEFINITION_CLOSURE_BUDGET: std::time::Duration = std::time::Duration::from_millis(2000);
+    if let Some(path) = uri_to_file_path(&uri) {
+        let readiness = context
+            .analysis()
+            .wait_for_a_readable(
+                &path,
+                ReadPurpose::Definition,
+                DEFINITION_CLOSURE_BUDGET,
+                &cancel_token,
+            )
+            .await;
+        if readiness != Readiness::Ready {
+            log::debug!(
+                "definition answers provisionally: {readiness:?} for {}",
+                path.display()
+            );
+        }
+    }
 
     // The file is read in first, under the write lock, so that the query below can be a read: a file the client has
     // open is already held by `didOpen`, and this covers the request that arrives about one that is not.

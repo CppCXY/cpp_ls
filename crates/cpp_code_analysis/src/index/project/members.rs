@@ -1136,6 +1136,37 @@ impl ProjectIndex {
         visibility != Visibility::Inactive
     }
 
+    pub(crate) fn a_guard_is_taken_in_the_includer(
+        &self,
+        file: &Path,
+        guard: FactGuard,
+        offset: usize,
+        visible_from: &Path,
+    ) -> bool {
+        let FactGuard::Region(_) = guard else {
+            return true;
+        };
+        let Some(header) = self.summary(file) else {
+            return false;
+        };
+        let Some(includer) = self.summary(visible_from) else {
+            return false;
+        };
+        let wanted = normalize(file);
+        let Some(include) = includer
+            .includes
+            .iter()
+            .find(|include| include.resolved.as_deref().is_some_and(|resolved| normalize(resolved) == wanted))
+        else {
+            return false;
+        };
+        let seed = self.macros_at(visible_from, include.range.start_offset);
+        let visibility = header.guards.visibility_of(guard, offset, |condition_at| {
+            index::environment::MacrosHere::from_summary(seed.clone(), header, condition_at)
+        });
+        visibility != Visibility::Inactive
+    }
+
     /// **Drop every memoized guard verdict about `path`** — called wherever the index changes for it.
     pub(crate) fn forget_guard_answers(&self, path: &Path) {
         let wanted = normalize(path);

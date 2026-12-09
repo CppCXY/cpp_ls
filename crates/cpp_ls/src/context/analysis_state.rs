@@ -226,6 +226,9 @@ fn identifier_before(text: &str, offset: usize) -> String {
 pub enum ReadPurpose {
     /// A card about a name: a short, read-only wait for the closure and the edited file's cooked reading.
     Hover,
+    /// Where a name is declared: the same short wait as hover, because a jump to a declaration the closure has not
+    /// read yet is worse than a jump that waits for it.
+    Definition,
     /// A list the client may ask for again: never wait; an incomplete list is a provisional answer.
     Completion,
     /// A whole-file classification: never wait; answer `null` while the closure is not ready.
@@ -933,7 +936,7 @@ impl AnalysisState {
     ///
     /// No branch takes the write lock, catches a file up, cooks a file or asks the pump for work. The writer owns
     /// those; a request that arrived before the writer finished is allowed to give a provisional answer, never a
-    /// wrong final one. `at_most` is used only by [`ReadPurpose::Hover`].
+    /// wrong final one. `at_most` is used by [`ReadPurpose::Hover`] and [`ReadPurpose::Definition`].
     pub async fn wait_for_a_readable(
         &self,
         path: &std::path::Path,
@@ -942,7 +945,7 @@ impl AnalysisState {
         cancel: &tokio_util::sync::CancellationToken,
     ) -> Readiness {
         match purpose {
-            ReadPurpose::Hover => {
+            ReadPurpose::Hover | ReadPurpose::Definition => {
                 if !self.wait_for_the_closure(path, at_most, cancel).await {
                     return Readiness::Provisional;
                 }

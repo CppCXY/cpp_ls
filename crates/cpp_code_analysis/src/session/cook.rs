@@ -176,7 +176,11 @@ impl<F: FileProvider + Clone> Session<F> {
     /// function of that environment and the seed, and the fingerprint names the environment exactly. Measured on
     /// neovim's `main.c`: **21–29 ms** per keystroke to rebuild a table nothing had changed.
     fn a_configuration_for(&self, path: &Path) -> Option<Arc<preprocess::cooked::Configuration>> {
-        let (fingerprint, environment) = self.store.the_environment(path)?;
+        // **The file's own compilation, not the session's default.** A header inherits `/external:I` and `-D` from
+        // the unit that includes it (or from the reader's chosen context); the global table is only the fallback for
+        // a file no command names.
+        let macros = self.compilation_macros_for(path);
+        let (fingerprint, environment) = self.store.the_environment_from(path, &macros)?;
         let key = (queue_key(path), self.store.context_hash(path));
         let asked = std::time::Instant::now();
         if let Ok(cache) = self.configurations.lock()

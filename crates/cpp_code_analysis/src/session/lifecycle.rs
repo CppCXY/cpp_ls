@@ -338,11 +338,17 @@ impl<F: FileProvider + Clone> Session<F> {
         // from the same directory; the project's answer — an explicit `[header_context]`, a source beside it, or an
         // includer — carries the right include paths, defines and language. The memo is keyed by the header, so two
         // headers of one source share the result but a context change invalidates only its own entry.
-        let header_context = (!CompilerConfig::states_its_own_family(file)
-            && !self.config().is_in_the_database(file))
-        .then(|| self.the_unit_that_reads(file))
-        .flatten()
-        .filter(|root| root != file);
+        let owns_its_family = CompilerConfig::states_its_own_family(file);
+        let in_the_database = self.config().is_in_the_database(file);
+        let header_context = (!owns_its_family && !in_the_database)
+            .then(|| self.the_unit_that_reads(file))
+            .flatten()
+            .filter(|root| root != file);
+        // **A header whose unit is not known yet must not have its guess memoized.** The first cook after a window
+        // opens can run before the include graph is read; `the_unit_that_reads` answers `None`, the header is
+        // configured on its own, and the memo kept that answer after the graph arrived — so `switchHeaderContext`
+        // looked like a no-op and the header stayed grey. Recomputed until a unit names it.
+        let cacheable = owns_its_family || in_the_database || header_context.is_some();
         let configured_for = header_context.as_deref().unwrap_or(file);
         let config = Arc::new(self.config().for_file(configured_for));
         // **The client's language mode, when the project states none.** A header is the case this is for: its
@@ -406,13 +412,26 @@ impl<F: FileProvider + Clone> Session<F> {
             family: config.language(),
             config,
         });
-        if let Ok(mut known) = self.config_for_file.lock() {
+        if cacheable
+            && let Ok(mut known) = self.config_for_file.lock()
+        {
             if known.len() >= CONFIG_FOR_FILE_ENTRIES {
                 known.clear();
             }
             known.insert(file.to_path_buf(), Arc::clone(&worked_out));
         }
         worked_out
+    }
+
+    /// **The macros this file's own compilation starts with** — the command line the build or the chosen header
+    /// context gives it. `config_for_file` is the one place that knows which command that is (a header uses its
+    /// includer), so the seed is built from the same answer rather than from the session's default.
+    pub(crate) fn compilation_macros_for(&self, path: &Path) -> Marked {
+        index::environment::compilation_environment(
+            &self.config_for_file(path).config,
+            self.toolchain(),
+            true,
+        )
     }
 
     pub fn config(&self) -> &CompilerConfig {

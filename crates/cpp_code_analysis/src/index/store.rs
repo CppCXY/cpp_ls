@@ -162,7 +162,10 @@ pub struct SummaryStore<F: FileProvider = DiskFiles> {
     /// Keyed by the index's spelling and the file's context hash; bounded, because an environment is tens of
     /// thousands of entries and this is a cache of the files somebody is actually looking at.
     environments: std::sync::Mutex<
-        std::collections::HashMap<(String, u64), (u64, u64, std::sync::Arc<MacroEnvironment>, u64)>,
+        std::collections::HashMap<
+            (String, u64, u64),
+            (u64, u64, std::sync::Arc<MacroEnvironment>, u64),
+        >,
     >,
     /// **When each entry above was last used** — the clock that makes the cache an LRU rather than a lottery.
     ///
@@ -1857,7 +1860,11 @@ impl<F: FileProvider> SummaryStore<F> {
         &self,
         path: &Path,
     ) -> Option<(u64, std::sync::Arc<MacroEnvironment>)> {
-        let key = (normalize_path(path, cfg!(windows)), self.context_hash(path));
+        let key = (
+            normalize_path(path, cfg!(windows)),
+            self.context_hash(path),
+            0,
+        );
         let witness = self.the_closure_fingerprint_of(path, false, false)?;
         let tick = self
             .environment_clock
@@ -1897,6 +1904,49 @@ impl<F: FileProvider> SummaryStore<F> {
     ) -> Option<std::sync::Arc<MacroEnvironment>> {
         self.the_environment(path)
             .map(|(_, environment)| environment)
+    }
+
+    /// **The environment for one file's own compilation**, not the session's default one. The seed is used
+    /// directly rather than through the memo, because the memo is keyed by path and context and two compilations of
+    /// one header are two different environments.
+    pub(crate) fn the_environment_from(
+        &self,
+        path: &Path,
+        seed: &Marked,
+    ) -> Option<(u64, std::sync::Arc<MacroEnvironment>)> {
+        // **The seed is part of the key.** One header has a different environment per unit that includes it, and
+        // the memo keyed by path alone would answer the first unit's macros to the second.
+        let key = (
+            normalize_path(path, cfg!(windows)),
+            self.context_hash(path),
+            seed.fingerprint(),
+        );
+        let witness = self.the_closure_fingerprint_of(path, false, false)?;
+        let tick = self
+            .environment_clock
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if let Ok(mut cache) = self.environments.lock()
+            && let Some(entry) = cache.get_mut(&key)
+            && entry.0 == witness
+        {
+            entry.3 = tick;
+            return Some((entry.1, entry.2.clone()));
+        }
+        let environment = std::sync::Arc::new(self.the_indexed_environment_from(path, Some(seed))?);
+        let fingerprint = environment.fingerprint();
+        if let Ok(mut cache) = self.environments.lock() {
+            if cache.len() >= 8
+                && !cache.contains_key(&key)
+                && let Some(oldest) = cache
+                    .iter()
+                    .min_by_key(|(_, entry)| entry.3)
+                    .map(|(key, _)| key.clone())
+            {
+                cache.remove(&oldest);
+            }
+            cache.insert(key, (witness, fingerprint, environment.clone(), tick));
+        }
+        Some((fingerprint, environment))
     }
 
     /// **The environment half of a cooked record's key**: the macros in force for this file, hashed.
@@ -2990,6 +3040,17 @@ impl<F: FileProvider> SummaryStore<F> {
     /// What it costs: a walk over summaries, one file read per defining file, a slice per body, and one condition
     /// evaluation per branch of the conditionals the facts are written in.
     pub(crate) fn the_indexed_environment(&self, path: &Path) -> Option<MacroEnvironment> {
+        self.the_indexed_environment_from(path, None)
+    }
+
+    /// **The same walk, seeded with a particular compilation** — what a header needs. The global table is the
+    /// session's default configuration; a header included by a source that defines a feature macro must be read with
+    /// *that* command's macro, or every declaration under the guard disappears from its rendering.
+    pub(crate) fn the_indexed_environment_from(
+        &self,
+        path: &Path,
+        seed: Option<&Marked>,
+    ) -> Option<MacroEnvironment> {
         // **The closure in reading order, and where each file's contribution lands.** Two things are computed
         // together:
         //
@@ -3084,7 +3145,7 @@ impl<F: FileProvider> SummaryStore<F> {
         // is decided by the compile command, not by any file this walk reads — and an unseeded table answers
         // `Unknown` for every such region. `self.index.macros()` is the same seed the renderer's own table starts
         // from (`Session::rendering_of`), so the two cannot disagree about what the compilation defines.
-        let mut table = macros::MacroTable::from_marked(self.index.macros());
+        let mut table = macros::MacroTable::from_marked(seed.unwrap_or_else(|| self.index.macros()));
         let mut parsed = cooked::ParsedDefinitions::new();
 
         // **One decision per `(offset, name)`** — the definition a file leaves behind, or `None` for a name it takes

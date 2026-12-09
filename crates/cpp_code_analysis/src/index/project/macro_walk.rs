@@ -4376,6 +4376,11 @@ impl ProjectIndex {
                 found.fact.guard,
                 found.fact.range.start_offset,
                 answered.as_deref(),
+            ) || self.a_guard_is_taken_in_the_includer(
+                &found.file,
+                found.fact.guard,
+                found.fact.range.start_offset,
+                visible_from,
             )
         });
         // scope depends on macros this layer does not have, and a jump to a declaration that may not be there is a

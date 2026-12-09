@@ -480,6 +480,12 @@ impl<F: FileProvider + Clone> Session<F> {
             .unwrap_or_default();
         let cooked = self.store.index().cooked_declarations(key);
         let model = self.semantic_model(view);
+        // **A header is checked in the program that includes it**, for the same reason it is cooked in it: a type
+        // written before the header's first line is part of what the header's declarations mean, and the header's
+        // own include closure cannot see it.
+        let visible_from = self
+            .the_unit_that_reads(key)
+            .unwrap_or_else(|| key.to_path_buf());
         let findings = sema::check::run(sema::check::CheckContext::new(
             key,
             summary,
@@ -515,6 +521,7 @@ impl<F: FileProvider + Clone> Session<F> {
             // a test, a remote client — has paths that do not start with its root, and the rule must work there too.)
             // Once `[library]` exists its paths are added here as well. See `CheckContext::inside`.
             &inside,
+            &visible_from,
         ));
         // Stored, then answered: the next pull of this state is a lookup.
         if let Ok(mut memo) = self.checks_memo.lock() {

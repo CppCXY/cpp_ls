@@ -329,6 +329,10 @@ pub struct CheckContext<'a> {
     pub unreal: bool,
     /// **Is this file in the Ascend C family?** — the switch the AI Core restriction rules turn on.
     pub ascend_c: bool,
+    /// **The file whose includes decide visibility.** It is the checked file for a source; for a header with a chosen
+    /// compilation it is **the unit that includes it**, because a name may come from the includer's earlier headers
+    /// and is not in the header's own include closure.
+    pub visible_from: &'a Path,
     /// **The directories whose files this project may add an `#include` for** — the workspace root, and (once libraries
     /// exist) each library's own path.
     ///
@@ -383,6 +387,7 @@ impl<'a> CheckContext<'a> {
         unreal: bool,
         ascend_c: bool,
         inside: &'a [std::path::PathBuf],
+        visible_from: &'a Path,
     ) -> Self {
         CheckContext {
             path,
@@ -399,6 +404,7 @@ impl<'a> CheckContext<'a> {
             unreal,
             ascend_c,
             inside,
+            visible_from,
             findings: std::cell::RefCell::new(Vec::new()),
             nodes: std::cell::OnceCell::new(),
             functions: std::cell::OnceCell::new(),

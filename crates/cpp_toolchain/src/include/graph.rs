@@ -1286,6 +1286,29 @@ impl Marked {
     /// Public because the command line is not the only source of definitions a compilation starts with: a
     /// compiler **predefines** about five hundred names (`_WIN32`, `__x86_64__`, `__cplusplus`) that no file
     /// and no `-D` wrote, and they arrive in the same shape. See `Toolchain::macros`.
+    /// **A hash of the state**, for a cache key that must tell two compilations of one path apart. The names are
+    /// hashed in order because shadowing and `#undef` make order part of the state.
+    pub fn fingerprint(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        for (name, defined) in &self.bindings {
+            name.hash(&mut hasher);
+            defined.hash(&mut hasher);
+        }
+        for definition in &self.command_line {
+            definition.name.hash(&mut hasher);
+            definition.params.is_some().hash(&mut hasher);
+            for token in &definition.body.tokens {
+                token.text.hash(&mut hasher);
+            }
+        }
+        self.incomplete.hash(&mut hasher);
+        for name in &self.uncertain {
+            name.hash(&mut hasher);
+        }
+        hasher.finish()
+    }
+
     pub fn define_on_the_command_line(&mut self, name: &str, value: Option<&str>) {
         let source = match value {
             Some(value) => format!("#define {name} {value}\n"),

@@ -236,12 +236,13 @@ fn a_reader_can_choose_which_unit_reads_a_header() {
     assert_eq!(session.chosen_header_context(header), None);
     assert_eq!(session.header_context_of(header), Some(a.to_path_buf()));
 
-    // **Choosing the same unit again is not a change**, which is what keeps a picker's second click from throwing
-    // every cached answer about the file away.
+    // **Choosing the same unit again re-reads the header.** The first cook may have run before its includer was
+    // indexed, and that reading was made without the unit's macros; the picker's second click must throw it away or
+    // the header stays grey.
     assert!(session.set_header_context(header, Some(b)));
     assert!(
-        !session.set_header_context(header, Some(b)),
-        "the choice did not move"
+        session.set_header_context(header, Some(b)),
+        "the reading is queued again even when the choice did not move"
     );
 }
 

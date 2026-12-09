@@ -934,3 +934,49 @@ fn a_base_clauses_pack_argument_has_a_hover() {
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// **A `-D` macro has a card.** `FEATURE_ENABLED` is written by the build, not by a `#define`; the hover says where
+/// it came from instead of answering nothing.
+#[test]
+fn a_command_line_macro_has_a_card() {
+    use cpp_code_analysis::CompilerConfig;
+    use cpp_code_analysis::CommandLineMacro;
+
+    let root: PathBuf = std::env::temp_dir().join("cppls-hover-command-macro");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("a project directory");
+    let file = root.join("a.cpp");
+    let source = "#ifdef FEATURE_ENABLED\nint known;\n#endif\n";
+    std::fs::write(&file, source).expect("the fixture writes");
+
+    let config = CompilerConfig {
+        root: Some(root.clone()),
+        defines: vec![CommandLineMacro::defined("FEATURE_ENABLED")],
+        ..CompilerConfig::default()
+    };
+    let mut session = Session::with_config(
+        &root,
+        SessionFiles::new(OpenDocuments::new(), DiskFiles),
+        WatchFilter::new(&root),
+        config,
+    );
+    session.add_project_files([file.clone()]);
+    session.did_open(&file, source);
+    session.load(&file);
+
+    let view = session.view_of_the_file(&file).expect("the written text");
+    let at = source.find("FEATURE_ENABLED").expect("the macro");
+    let hover =
+        handlers::hover::hover(&session, &view, ReadingOffset::new(at), FileOffset::new(at))
+            .expect("the macro has a card");
+    let text = match hover.contents {
+        lsp_types::HoverContents::Markup(markup) => markup.value,
+        other => format!("{other:?}"),
+    };
+    assert!(
+        text.contains("compilation command") && text.contains("FEATURE_ENABLED"),
+        "{text}"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}

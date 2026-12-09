@@ -523,6 +523,36 @@ impl<F: FileProvider + Clone> Session<F> {
     /// See [`crate::ProjectIndex::definitions`] for what the list means and why one namespace collapses to one
     /// entry. This is the query behind `textDocument/definition`: measured on one real file, **46** identifiers
     /// answered `Ambiguous` through the single-answer form, and every one of them had a usable list behind it.
+    /// **A macro the compilation command defines** — `-DFEATURE`. It has no `#define` to jump to; a hover can still
+    /// say where it came from. Later `-U` wins.
+    pub fn command_line_macro(
+        &self,
+        path: &Path,
+        name: &str,
+    ) -> Option<(String, Option<String>)> {
+        let config = self.config_for_file(path);
+        if config
+            .config
+            .undefines
+            .iter()
+            .any(|undefined| undefined.as_ref() == name)
+        {
+            return None;
+        }
+        config
+            .config
+            .defines
+            .iter()
+            .rev()
+            .find(|definition| definition.name.as_ref() == name)
+            .map(|definition| {
+                (
+                    definition.name.to_string(),
+                    definition.value.as_ref().map(|value| value.to_string()),
+                )
+            })
+    }
+
     pub fn definitions(&self, view: &FileView, offset: ReadingOffset) -> Known<ProjectDefinitions> {
         let to_file = |at: usize| {
             view.file_offset_of(ReadingOffset::new(at))
