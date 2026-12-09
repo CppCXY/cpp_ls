@@ -34,6 +34,7 @@
 //! written, because that is the model's honest answer and not a copy of the line.
 
 use cpp_parser::CppAstNode;
+use cpp_parser::CppAstToken;
 use cpp_parser::CppDeclSpecifierSeq;
 use cpp_parser::CppTemplateParam;
 use cpp_parser::{CppDeclaration, CppSyntaxNode, CppTemplateDecl};
@@ -337,8 +338,9 @@ fn a_template_parameter_said(parameter: &TemplateParameter) -> String {
 /// One template parameter, read from the syntax — the only place its **kind** is written.
 fn a_template_parameter(parameter: &CppTemplateParam) -> TemplateParameter {
     let written = parameter.syntax().text().to_string();
-    let name = parameter
-        .get_name()
+    let name_token = parameter.get_name();
+    let name = name_token
+        .as_ref()
         .map(|name| name.get_name_text().to_string())
         .unwrap_or_default();
     // **The default, at a top-level `=`.** `class A = std::array<int, 3>` has a bracket pair and a comma in its
@@ -360,10 +362,19 @@ fn a_template_parameter(parameter: &CppTemplateParam) -> TemplateParameter {
         }
     } else {
         // A non-type parameter: what stands before the name is its type, rendered canonically.
-        let before_the_name = match declared.find(&name) {
-            Some(at) if !name.is_empty() => &declared[..at],
-            _ => declared,
-        };
+        // **The declaration's name is a token range, not a word search.** `Container C` names the parameter `C`,
+        // and a string search found the `C` in `Container`: the head rendered as `template < C>` with the concept
+        // gone. The name token's offset inside this parameter is the cut.
+        let before_the_name = name_token
+            .as_ref()
+            .and_then(|token| {
+                let parameter_start =
+                    usize::from(parameter.syntax().text_range().start());
+                let at = usize::from(token.get_range().start())
+                    .checked_sub(parameter_start)?;
+                declared.get(..at)
+            })
+            .unwrap_or(declared);
         // **The pack's dots are the head's, not the type's.** `char... Digits` writes `...` before the name, and
         // `pack` puts them back once — keeping them in the keyword rendered `char......`.
         a_type(before_the_name.trim_end().trim_end_matches('.').trim_end())
@@ -1100,6 +1111,21 @@ mod tests {
         );
         assert_eq!(lines[0], "template <int N, char... Digits>");
         assert_eq!(lines[1], "constexpr int count()");
+    }
+
+    /// **A constrained type parameter keeps its concept.** `Container C` is a type parameter whose first letter is
+    /// also the first letter of the concept; the head must read `template <Container C>`, not `template < C>`.
+    #[test]
+    fn a_constrained_type_parameter_keeps_its_concept() {
+        let lines = rendered(
+            "template <Container C>\nstd::size_t container_size(C const& container);\n",
+            "container_size",
+        );
+        assert_eq!(lines[0], "template <Container C>");
+        assert_eq!(
+            lines[1],
+            "std::size_t container_size(const C& container)"
+        );
     }
 
     /// **A class says which word introduced it**, because the node's kind is that word.
