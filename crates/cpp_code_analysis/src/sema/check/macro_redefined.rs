@@ -90,9 +90,10 @@ impl Check for MacroRedefined {
                 DiagnosticCode::MacroRedefined,
                 fact.range,
                 fact.name.to_string(),
-                format!(
-                    "`{}` is redefined here with a different body; the definition that was in force is at offset {}",
-                    fact.name, first.range.start_offset
+                t!(
+                    "`%{name}` is redefined here with a different body; the definition that was in force is at offset %{offset}",
+                    name = fact.name,
+                    offset = first.range.start_offset
                 ),
             );
         }

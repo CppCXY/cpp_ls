@@ -125,16 +125,13 @@ impl Check for DanglingReturn {
 
             let message = if is_reference {
                 match borrowed.kind {
-                    Origin::Local => Some(format!(
-                        "`{name}` is a local, and this function returns a reference to it — it is destroyed when \
-                         the function returns",
+                    Origin::Local => Some(t!(
+                        "`%{name}` is a local, and this function returns a reference to it — it is destroyed when the function returns",
                         name = borrowed.description
                     )),
-                    Origin::Temporary => Some(
-                        "this returns a reference to a temporary, which is destroyed at the end of the statement \
-                         the return is in"
-                            .to_string(),
-                    ),
+                    Origin::Temporary => Some(t!(
+                        "this returns a reference to a temporary, which is destroyed at the end of the statement the return is in"
+                    )),
                     _ => None,
                 }
             } else if let Some(view) = view.as_deref() {
@@ -145,14 +142,14 @@ impl Check for DanglingReturn {
                     // `EmmyLuaCodeStyle`'s `LuaSource::Slice`: `std::string_view source = GetSource(); return
                     // source.substr(…)` was underlined as "a local that is destroyed".
                     Origin::Local if borrowed.owner_owns_nothing => None,
-                    Origin::Local => Some(format!(
-                        "the returned `{view}` refers to `{name}`, a local that is destroyed when the function \
-                         returns",
+                    Origin::Local => Some(t!(
+                        "the returned `%{view}` refers to `%{name}`, a local that is destroyed when the function returns",
+                        view = view,
                         name = borrowed.description
                     )),
-                    Origin::Temporary => Some(format!(
-                        "the returned `{view}` refers to a temporary, which is destroyed at the end of the \
-                         statement the return is in"
+                    Origin::Temporary => Some(t!(
+                        "the returned `%{view}` refers to a temporary, which is destroyed at the end of the statement the return is in",
+                        view = view
                     )),
                     _ => None,
                 }
@@ -160,13 +157,13 @@ impl Check for DanglingReturn {
                 // A pointer: certain only when the referent is this function's own local and the value is either the local's
                 // address or a pointer the local handed out.
                 match borrowed.kind {
-                    Origin::Local if borrowed.through.is_some() => Some(format!(
-                        "`{through}()` returns a pointer into `{name}`, which is destroyed when the function returns",
+                    Origin::Local if borrowed.through.is_some() => Some(t!(
+                        "`%{through}()` returns a pointer into `%{name}`, which is destroyed when the function returns",
                         through = borrowed.through.unwrap_or_default(),
                         name = borrowed.description
                     )),
-                    Origin::Local if borrowed.address_of => Some(format!(
-                        "this returns the address of `{name}`, a local that is destroyed when the function returns",
+                    Origin::Local if borrowed.address_of => Some(t!(
+                        "this returns the address of `%{name}`, a local that is destroyed when the function returns",
                         name = borrowed.description
                     )),
                     _ => None,

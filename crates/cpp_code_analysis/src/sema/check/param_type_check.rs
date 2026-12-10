@@ -420,20 +420,23 @@ fn check_the_arguments(
             continue;
         }
 
+        let passed = context
+            .source
+            .get(
+                argument.syntax().text_range().start().into()
+                    ..argument.syntax().text_range().end().into(),
+            )
+            .unwrap_or_default()
+            .trim();
         context.add(
             DiagnosticCode::ParamTypeCheck,
             source_range(argument.syntax().text_range()),
             name.to_string(),
-            format!(
-                "this passes `{}` where `{parameter}` is declared for `{name}`",
-                context
-                    .source
-                    .get(
-                        argument.syntax().text_range().start().into()
-                            ..argument.syntax().text_range().end().into()
-                    )
-                    .unwrap_or_default()
-                    .trim()
+            t!(
+                "this passes `%{passed}` where `%{parameter}` is declared for `%{name}`",
+                passed = passed,
+                parameter = parameter,
+                name = name
             ),
         );
     }

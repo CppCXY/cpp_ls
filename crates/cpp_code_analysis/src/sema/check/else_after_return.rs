@@ -104,7 +104,7 @@ impl Check for ElseAfterReturn {
                 DiagnosticCode::ElseAfterReturn,
                 source_range(else_branch.syntax().text_range()),
                 "else".to_string(),
-                "this branch returns, so the `else` nests what does not need nesting — drop it and unindent".to_string(),
+                t!("this branch returns, so the `else` nests what does not need nesting — drop it and unindent"),
             );
         }
     }

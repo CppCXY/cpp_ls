@@ -185,7 +185,10 @@ fn check_uses(statement: &CppSyntaxNode, freed: &Freed, context: &mut CheckConte
             DiagnosticCode::UseAfterFree,
             range,
             name.clone(),
-            format!("`{name}` is used after the memory it refers to was freed"),
+            t!(
+                "`%{name}` is used after the memory it refers to was freed",
+                name = name
+            ),
         );
     }
 }

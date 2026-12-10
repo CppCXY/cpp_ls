@@ -156,8 +156,10 @@ impl Check for MissingInclude {
                     let Some(header) = the_candidate(context, &name, &path, &reached) else {
                         continue;
                     };
-                    let message = format!(
-                        "`{name}` is declared in {header}, which this file does not include"
+                    let message = t!(
+                        "`%{name}` is declared in %{header}, which this file does not include",
+                        name = name,
+                        header = header
                     );
                     context.add_in_the_file(
                         DiagnosticCode::MissingInclude,

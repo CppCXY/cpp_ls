@@ -120,11 +120,12 @@ impl<F: FileProvider + Clone> Session<F> {
                 notes.push(ModuleNote {
                     message: match &self.toolchain {
                         Some(toolchain) => toolchain.partition_note(module, partition),
-                        None => format!(
-                            "no file this project contains declares partition `:{partition}` of module `{module}` \
-                             — a partition is not a module, and until its file is read the names it exports are \
-                             unknown rather than absent"
-                        ),
+                        None => t!(
+                            "no file this project contains declares partition `:%{partition}` of module `%{module}` — a partition is not a module, and until its file is read the names it exports are unknown rather than absent",
+                            partition = partition,
+                            module = module
+                        )
+                        .to_string(),
                     },
                     start: range.0,
                     end: range.1,

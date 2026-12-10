@@ -83,14 +83,15 @@ impl Check for IncludeNotFound {
                 continue;
             }
             let message = match include.form {
-                IncludeForm::Angle => {
-                    format!("`<{}>` was not found on the include path", include.spelling)
-                }
+                IncludeForm::Angle => t!(
+                    "`<%{spelling}>` was not found on the include path",
+                    spelling = include.spelling
+                ),
                 // A quoted include is looked for beside the file first and then on the include path, so the
                 // message says both rather than naming the one the resolver happened to try last.
-                IncludeForm::Quote => format!(
-                    "`\"{}\"` was not found beside this file or on the include path",
-                    include.spelling
+                IncludeForm::Quote => t!(
+                    "`\"%{spelling}\"` was not found beside this file or on the include path",
+                    spelling = include.spelling
                 ),
                 // Refused above; written out rather than unreachable so that adding a fourth form is a compile
                 // error here instead of a silently wrong message.

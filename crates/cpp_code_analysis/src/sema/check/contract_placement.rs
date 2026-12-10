@@ -125,7 +125,7 @@ impl Check for ContractPlacement {
                     DiagnosticCode::ContractOnVirtualFunction,
                     *name_range,
                     name.clone(),
-                    "a virtual function cannot have a contract specifier (C++26)",
+                    t!("a virtual function cannot have a contract specifier (C++26)"),
                 );
                 continue;
             }
@@ -149,7 +149,7 @@ impl Check for ContractPlacement {
                     DiagnosticCode::ContractOnDefaultedFunction,
                     *name_range,
                     name.clone(),
-                    "a function defaulted on its first declaration cannot have a contract specifier (C++26)",
+                    t!("a function defaulted on its first declaration cannot have a contract specifier (C++26)"),
                 );
             }
         }

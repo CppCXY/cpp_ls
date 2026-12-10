@@ -181,9 +181,10 @@ impl Check for UnresolvedType {
                         DiagnosticCode::UnresolvedType,
                         the_names_range(context, fact, &name),
                         name.clone(),
-                        format!(
-                            "`{spelling}` is a type this file does not have: nothing here, in its includes, or in \
-                             the index declares `{name}`"
+                        t!(
+                            "`%{spelling}` is a type this file does not have: nothing here, in its includes, or in the index declares `%{name}`",
+                            spelling = spelling,
+                            name = name
                         ),
                     );
                     break;

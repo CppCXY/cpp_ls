@@ -56,8 +56,9 @@ impl Check for AscendKernel {
                             DiagnosticCode::AscendDynamicAllocation,
                             range,
                             text.to_string(),
-                            "Ascend C kernel code cannot allocate or free heap memory; use a `TPipe` buffer or a \
-                             tensor allocated from on-chip memory.",
+                            t!(
+                                "Ascend C kernel code cannot allocate or free heap memory; use a `TPipe` buffer or a tensor allocated from on-chip memory."
+                            ),
                         );
                     }
                     CppSyntaxKind::TryStat
@@ -73,8 +74,9 @@ impl Check for AscendKernel {
                             DiagnosticCode::AscendException,
                             range,
                             text.to_string(),
-                            "C++ exceptions are not available on the Ascend AI Core; return an error code or handle \
-                             the condition explicitly.",
+                            t!(
+                                "C++ exceptions are not available on the Ascend AI Core; return an error code or handle the condition explicitly."
+                            ),
                         );
                     }
                     CppSyntaxKind::DeclSpecifierSeq => {
@@ -117,9 +119,9 @@ fn report_a_std_type(context: &mut CheckContext<'_>, specifiers: &CppSyntaxNode)
             DiagnosticCode::AscendStdType,
             SourceRange::new(start, end.saturating_sub(start)),
             format!("std::{name}"),
-            format!(
-                "`std::{name}` is a host-side standard-library type; Ascend C kernels use `GlobalTensor`/`LocalTensor` \
-                 and the AICore intrinsics instead."
+            t!(
+                "`std::%{name}` is a host-side standard-library type; Ascend C kernels use `GlobalTensor`/`LocalTensor` and the AICore intrinsics instead.",
+                name = name
             ),
         );
     }

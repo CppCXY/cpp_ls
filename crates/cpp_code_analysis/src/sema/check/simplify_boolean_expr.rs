@@ -61,7 +61,11 @@ impl Check for SimplifyBooleanExpr {
                 DiagnosticCode::SimplifyBooleanExpr,
                 source_range(ternary.syntax().text_range()),
                 collapsed.clone(),
-                format!("`{collapsed}` picks a literal from a condition — write `{simplified}`"),
+                t!(
+                    "`%{collapsed}` picks a literal from a condition — write `%{simplified}`",
+                    collapsed = collapsed,
+                    simplified = simplified
+                ),
             );
         }
 
@@ -88,14 +92,18 @@ impl Check for SimplifyBooleanExpr {
                 DiagnosticCode::SimplifyBooleanExpr,
                 source_range(condition.syntax().text_range()),
                 collapsed.clone(),
-                format!(
-                    "`{collapsed}` compares against a literal that is already the value — write the expression, or its negation: `if ({})` or `if (!({}))`",
-                    collapsed
+                {
+                    let expression = collapsed
                         .replace("== true", "")
                         .replace("== false", "")
-                        .trim(),
-                    collapsed.replace("== true", "").replace("== false", "").trim()
-                ),
+                        .trim()
+                        .to_string();
+                    t!(
+                        "`%{collapsed}` compares against a literal that is already the value — write the expression, or its negation: `if (%{expression})` or `if (!(%{expression}))`",
+                        collapsed = collapsed,
+                        expression = expression
+                    )
+                }
             );
         }
     }

@@ -64,9 +64,9 @@ impl Check for KeywordMacro {
                 DiagnosticCode::KeywordMacro,
                 fact.range,
                 fact.name.to_string(),
-                format!(
-                    "`{}` is a keyword: a macro with this name is ill-formed, and a C++ unit never expands it",
-                    fact.name
+                t!(
+                    "`%{name}` is a keyword: a macro with this name is ill-formed, and a C++ unit never expands it",
+                    name = fact.name
                 ),
             );
         }

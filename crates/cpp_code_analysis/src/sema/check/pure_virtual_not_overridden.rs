@@ -112,7 +112,7 @@ impl Check for PureVirtualNotOverridden {
                 .collect::<Vec<_>>()
                 .join(", ");
             let more = if missing.len() > 3 {
-                format!(" and {} more", missing.len() - 3)
+                t!(" and %{count} more", count = missing.len() - 3).to_string()
             } else {
                 String::new()
             };

@@ -259,16 +259,24 @@ fn the_message(
         {
             None
         }
-        (_, Origin::ByValueParameter) => Some(format!(
-            "`{member}` is a `{described}` {verb} `{name}`, a parameter that is destroyed when the constructor returns",
+        (_, Origin::ByValueParameter) => Some(t!(
+            "`%{member}` is a `%{described}` %{verb} `%{name}`, a parameter that is destroyed when the constructor returns",
+            member = member,
+            described = described,
+            verb = verb,
             name = borrowed.description
-        )),
-        (Borrowing::Pointer, Origin::Temporary) => Some(format!(
-            "`{member}` is a pointer {verb} a temporary, which is destroyed at the end of the statement",
-        )),
-        (_, Origin::Temporary) => Some(format!(
-            "`{member}` is a `{described}` {verb} a temporary, which is destroyed at the end of the statement",
-        )),
+        ).to_string()),
+        (Borrowing::Pointer, Origin::Temporary) => Some(t!(
+            "`%{member}` is a pointer %{verb} a temporary, which is destroyed at the end of the statement",
+            member = member,
+            verb = verb
+        ).to_string()),
+        (_, Origin::Temporary) => Some(t!(
+            "`%{member}` is a `%{described}` %{verb} a temporary, which is destroyed at the end of the statement",
+            member = member,
+            described = described,
+            verb = verb
+        ).to_string()),
         _ => None,
     }
 }

@@ -219,10 +219,10 @@ impl Check for AccessInvisible {
                 DiagnosticCode::AccessInvisible,
                 access.member_range,
                 access.member.clone(),
-                format!(
-                    "`{}` is {} in the class that declares it, and this is not that class's own code",
-                    access.member,
-                    visibility.keyword()
+                t!(
+                    "`%{member}` is %{visibility} in the class that declares it, and this is not that class's own code",
+                    member = access.member,
+                    visibility = visibility.keyword()
                 ),
             );
         }
