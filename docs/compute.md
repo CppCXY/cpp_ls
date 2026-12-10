@@ -9,7 +9,8 @@ The short version:
 **Implementation status (2026-12-11).** The module, the `Session` handle, the switch of the index wave and of the
 server's updates/queries/program reads/records onto it, the removal of rayon, and the allocator sweep are in. The
 first shape of helping was a deadlock — a waiter would run another caller's job while holding the session read lock —
-found as hangs in the handshake suite and fixed by giving every scope its own queue (see §3.2). The working-set trim,
+found as hangs in the handshake suite and fixed by giving every scope its own queue (see §3.2); the second was a tool's
+main thread overflowing its small stack because it helped with a file's parse, fixed by helping only on a pool worker. The working-set trim,
 the byte-budgeted wave and the load's live/RSS/peak logging are the next step; §5 and §8 are written for both.
 
 - **One CPU executor, the `compute` module of `cpp_code_analysis`, owned by the process that runs the analysis** (the
@@ -145,15 +146,18 @@ pub enum Priority { Interactive, Background }
 - One mutex, two `VecDeque`s and a `Condvar`. A worker pops from `Interactive` until it is empty, then `Background`;
   when both are empty it waits. There is no per-worker queue and no work stealing between workers: the work here is a
   flat map over independent files, and a single queue is what makes priority and the byte budget exact.
-- **Helping.** A thread that waits for a scope runs **that scope's own queued jobs** — nothing else. This is the one
-  scheduling rule beyond priority, and it is what makes `prepare_a_wave`-inside-`update_session` safe: the wave holds
-  the session's read lock while its scope is open, and the files it helps with are the scope's, which take no session
-  lock. Running *any* queued job there would be the deadlock this design had: the waiter, holding the read lock,
-  would run a commit (a write) or a query (a second read) and wait for a lock its own thread holds. A scope's jobs
-  therefore live in the scope's queue, not in the pool's global queues; a worker takes them only when both global
-  queues are empty, and a caller waiting in `Scope::wait` takes them from its own queue first. The handshake suite
+- **Helping.** A **worker** that waits for a scope runs *that scope's own queued jobs* — nothing else. This is the
+  one scheduling rule beyond priority, and it is what makes `prepare_a_wave`-inside-`update_session` safe: the wave
+  holds the session's read lock while its scope is open, and the files it helps with are the scope's, which take no
+  session lock. Running *any* queued job there would be the deadlock this design had: the waiter, holding the read
+  lock, would run a commit (a write) or a query (a second read) and wait for a lock its own thread holds. A scope's
+  jobs therefore live in the scope's queue, not in the pool's global queues; a worker takes them only when both global
+  queues are empty, and a worker waiting in `Scope::wait` takes them from its own queue first. The handshake suite
   found the first version of this (a waiter lent a worker to another caller's job) as a hang; the regression test in
   §7 is that shape.
+  A caller that is **not** a pool worker does not help at all: a tool's main thread has a small stack, and the parse
+  of one file is the recursion the pool's 16 MiB stack exists for. `cpp_check --index` on the LLVM tree died with a
+  main-thread stack overflow while the waiting tool thread helped; §7's plain-thread test is that shape.
 - **Panic.** A job runs under `catch_unwind`; the payload is stored and the worker survives. A scope resumes the
   panic on the thread that called `scope` after its jobs have finished; an awaited `Job` resumes it in the poll.
 - **Cancellation** is cooperative inside the job, as it is today: the server's request closure already holds a
@@ -273,9 +277,10 @@ The module's own suite:
   interactive one runs first.
 - **scope**: a scope's jobs borrow a local; the scope does not return before they finish; a job spawned from inside a
   job through the same scope is waited for.
-- **helping**: a pool with one worker, a job that opens a scope and spawns into it, completes; and the regression
-  test where a second caller's job wants the lock the first one holds — the waiter must run its own scope's jobs and
-  nothing else (the deadlock the handshake suite found).
+- **helping**: a pool with one worker, a job that opens a scope and spawns into it, completes; the regression test
+  where a second caller's job wants the lock the first one holds — the waiter must run its own scope's jobs and
+  nothing else (the deadlock the handshake suite found); and a plain (non-worker) caller, whose scope jobs must all
+  run on pool threads (the tool's stack overflow).
 - **panic**: a panicking job does not kill the worker; the scope/`await` resumes the panic; the pool still answers.
 - **inline**: `Compute::inline()` runs jobs in order on the caller, `for_each_worker` runs once, and the answers equal
   the pool's.
@@ -297,6 +302,34 @@ Integration:
 - **The serial commit**: batch inserts and pre-reserved tables, measured against `worst_write_hold`.
 - **A `[compute]` configuration section**: `workers`, `stack_mb`, `wave_budget_mb`, `load_cache_mb`, with the defaults
   above; documented in `docs/configuration.md`.
+
+## 8.1 Measured on 2026-12-11
+
+16 logical cores, Windows, `cargo build --release`. Baseline from `44675dc4`: the whole LLVM tree (51 041 files,
+53 066 summaries) in 15.7 min with the tool pump.
+
+| Run | Set | Wall | Peak RSS | Terminal RSS | Live tables |
+| --- | --- | --- | --- | --- | --- |
+| Server, the build's own compile database | 3 650 TUs → 8 459 summaries | 117.8 s | 3 266 MB | 1 565 MB | 851 MB |
+| Tool pump, whole-tree scan (`cpp_check --index`) | 50 483 files | 729.4 s (12.2 min) | 5 237 MB* | — (the process exits) | — |
+| Server, the same scan as a configured database | 50 483 files / 51 881 summaries | 1 514.4 s (25.2 min) | 6 349 MB | 4 351 MB | 2 383 MB |
+
+\* `cpp_check` does not install mimalloc, so its numbers are the system allocator's and are not comparable with the
+server's.
+
+The tool pump is the shape the 15.7 min baseline measured: **12.2 min for 50 483 files, −23 %** (14.4 ms per file
+against 18.5 ms), with peak RSS 5.2 GB in the tool's allocator. Terminal memory is the server's: after its scan load
+the process holds **4 351 MB resident** (unchanged 5 s and 20 s after the load, so it is a steady state) while the
+session's live tables are **2 383 MB** — the index itself (vfs 755 MB, summaries 1 356 MB, index tables 152 MB,
+declarations 4.17 M). The remaining ~2 GB is not a live cache the trim can drop; where it goes is the next
+measurement, not an assumption. The compile-database load (the shape a real client causes) sits at 1 565 MB terminal
+against 851 MB live.
+
+The server's scan run is slower than the tool's on the same set because the two run different loops: the server commits
+48-file waves under the write lock and persists each summary, and its longest write hold was 2 064 ms against the tool
+pump's single pass. That wave cycle — not the executor — is the subject of the next measurement. The first version of
+this code also **stack-overflowed the tool's main thread** when a non-worker caller helped with its scope's parses; the
+rule is now "a worker helps with its own scope, a plain thread waits", and §7 has the regression test.
 
 ## 9. Acceptance
 

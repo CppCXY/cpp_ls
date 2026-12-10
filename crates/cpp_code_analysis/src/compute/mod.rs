@@ -179,6 +179,15 @@ pub struct Compute {
 }
 
 impl Compute {
+    /// Is the calling thread one of this pool's workers? A scope's caller consults this before helping — see
+    /// [`Scope::wait`].
+    fn is_a_worker_thread(&self) -> bool {
+        match &*self.inner {
+            Inner::Inline => false,
+            Inner::Pool(pool) => pool.is_a_worker_thread(),
+        }
+    }
+
     /// **One pool, `workers` threads, each with `stack_bytes` of stack.**
     ///
     /// # Panics
@@ -737,12 +746,15 @@ impl Scope<'_> {
     /// **Wait for every job spawned into the scope**, running this scope's own queued jobs on this thread (helping),
     /// and answer the first panic a job raised.
     ///
-    /// Helping is what lets one thread open a scope and wait for it: the jobs it runs are this scope's, so a caller
-    /// that already holds a lock can still make its scope progress. It is also why a scope's jobs live in the scope's
-    /// queue rather than the pool's.
+    /// Helping is what lets **a worker** open a scope and wait for it: the jobs it runs are this scope's, so a caller
+    /// that already holds a lock can still make its scope progress, and a one-worker pool cannot deadlock against
+    /// itself. A caller that is *not* a pool worker does not help: it has whatever stack its own thread has (a tool's
+    /// main thread, 8 MB at most), and the parse of one file is exactly the recursion the pool's 16 MB stack exists
+    /// for. It waits, and the pool's workers do the work — which is also why a scope's jobs live in the scope's queue
+    /// rather than in the pool's.
     fn wait(&self) -> Option<Panic> {
         loop {
-            if self.state.helping {
+            if self.state.helping && self.compute.is_a_worker_thread() {
                 let job = self
                     .state
                     .queue
@@ -898,6 +910,31 @@ mod tests {
             })
             .wait();
         assert_eq!(total, 6);
+        compute.shutdown(Duration::from_secs(2));
+    }
+
+    /// **A scope's waiter that is not a pool worker waits; it does not run the jobs itself.** A tool's main thread
+    /// has a small stack, and a file's parse is the recursion the pool's stack exists for: `cpp_check --index` on the
+    /// LLVM tree died with a main-thread stack overflow when the waiter helped.
+    #[test]
+    fn a_scope_called_from_a_plain_thread_runs_its_jobs_on_the_pool() {
+        let compute = pool(2);
+        let caller = thread::current().id();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        compute.scope(|scope| {
+            for _ in 0..4 {
+                let seen = seen.clone();
+                scope.spawn(move || {
+                    seen.lock().unwrap().push(thread::current().id());
+                });
+            }
+        });
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 4);
+        assert!(
+            seen.iter().all(|id| *id != caller),
+            "a job ran on the waiting thread: {seen:?}"
+        );
         compute.shutdown(Duration::from_secs(2));
     }
 
