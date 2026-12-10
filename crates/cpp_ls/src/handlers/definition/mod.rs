@@ -182,6 +182,12 @@ pub async fn on_goto_definition_handler(
         }
 
         let Known::Yes(found) = session.definitions(&view, offset) else {
+            // **A header's prefix names are in its unit.** `BOOL`, `LPCSTR` and a prefix macro are declared by headers
+            // the including source read before it; the header's own scope cannot answer and the cursor is still on a
+            // name with a place behind it. The unit query is the same context the hover uses.
+            if let Some(found) = a_definition_in_the_headers_unit(session, &view, offset) {
+                return Some(found);
+            }
             // **A template parameter has no fact to jump to.** It is a binding in the file's scope tree — the
             // summary does not file template parameters as declarations — so the project query answers
             // `NotDeclaredHere` even though the file resolves the name. The declaration is still a place the
@@ -236,6 +242,56 @@ pub async fn on_goto_definition_handler(
         }
     })
     .await
+}
+
+/// **A header name whose declaration lives in the unit that includes it.** The same two questions the hover asks:
+/// a declaration in the unit's index, preferring the global one, or the macro that was defined before the include.
+fn a_definition_in_the_headers_unit(
+    session: &Session<DiskFiles>,
+    view: &FileView,
+    offset: file::coordinates::ReadingOffset,
+) -> Option<GotoDefinitionResponse> {
+    let unit = session.header_context_of(&view.path)?;
+    let (name, _) = sema::resolve::name_at(&view.root, offset.get())?;
+
+    if let Known::Yes(found) = session.index().definitions(&name, &unit)
+        && let Some(declaration) = found
+            .found
+            .iter()
+            .find(|definition| {
+                session
+                    .definition_fact(definition)
+                    .is_some_and(|fact| fact.scope.is_none())
+            })
+            .or_else(|| found.found.first())
+        && let Some((file, fact)) = session.definition_parts(declaration)
+        && let Some(uri) = path_to_uri(&file)
+    {
+        return Some(GotoDefinitionResponse::Scalar(Location {
+            uri,
+            range: name_range(session, &file, fact).unwrap_or_default(),
+        }));
+    }
+
+    let site = session
+        .header_context_sites(&view.path)
+        .into_iter()
+        .find(|site| site.includer == unit)?;
+    let at = site.at?;
+    let unit_view = session.view_of_the_file(&unit)?;
+    let Known::Yes(found) =
+        session.macro_at_a_file_offset(&unit_view, file::coordinates::FileOffset::new(at.start_offset))
+    else {
+        return None;
+    };
+    let declaring = session.files().held(&found.file)?;
+    Some(GotoDefinitionResponse::Scalar(Location {
+        uri: path_to_uri(&found.file)?,
+        range: Range::new(
+            position_in_file(declaring, found.fact.range.start_offset)?,
+            position_in_file(declaring, found.fact.range.end_offset())?,
+        ),
+    }))
 }
 
 /// **A template parameter's declaration, from the file's own scope tree.** The index files declarations, and a
