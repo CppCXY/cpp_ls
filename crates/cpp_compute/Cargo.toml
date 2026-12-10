@@ -1,0 +1,23 @@
+[package]
+name = "cpp_compute"
+version = "0.6.1"
+edition = "2024"
+description = "The CPU executor of cpp_ls: one pool, one stack size, and a priority order between a request and the index."
+license = "MIT"
+authors = ["CppCXY"]
+repository = "https://github.com/CppCXY/cpp_ls"
+readme = "README.md"
+keywords = ["cpp", "language-server"]
+categories = ["development-tools"]
+
+# **The crate exists for one reason**: the server must run every CPU-bound analysis job — a request's query, an
+# index wave, a program read, a cook — on threads it owns, with one stack size, and with a priority order that lets a
+# request overtake the index. The analysis library takes a `Compute` handle and creates no threads itself, so a tool
+# that wants one thread, or a test that wants determinism, says so.
+#
+# It has no dependencies on purpose: no tokio, no rayon, no logging. The pool is a mutex, two queues, a condition
+# variable and the standard library's threads. `docs/compute.md` is the design and the trade-offs.
+[dependencies]
+
+[lints]
+workspace = true
