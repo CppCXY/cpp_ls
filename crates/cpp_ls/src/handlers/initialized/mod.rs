@@ -30,7 +30,9 @@ use cpp_code_analysis::DEFAULT_FORMATTER;
 use cpp_code_analysis::DiskFiles;
 use cpp_code_analysis::Session;
 use cpp_code_analysis::StepOutcome;
-use cpp_code_analysis::index::store::{all_index_workers, default_index_workers};
+use cpp_code_analysis::index::store::{
+    all_index_workers, default_index_workers, visit_index_workers,
+};
 use cpp_code_analysis::session;
 use cpp_code_analysis::summary_codec;
 mod client_config;
@@ -1405,7 +1407,7 @@ async fn finish_the_load(context: &ServerContextSnapshot, load: &LoadIndicator) 
         // **Every thread that parsed during the load**, not just this one: mimalloc's arenas are thread-local, and
         // the worker that built a closure's rendering is the one holding its freed segments.
         let _ = tokio::task::spawn_blocking(|| {
-            cpp_code_analysis::index::store::visit_index_workers(|| unsafe {
+            visit_index_workers(|| unsafe {
                 libmimalloc_sys2::mi_collect(true);
             });
             unsafe { libmimalloc_sys2::mi_collect(true) };
