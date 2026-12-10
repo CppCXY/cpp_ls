@@ -857,8 +857,7 @@ fn hover_of_the_program(
             if let Some(fact) = session.definition_fact(&found)
                 && fact.kind == DeclKind::Type
                 && fact.has_type_of()
-                && let Some((member, alias)) =
-                    a_member_of_a_template_alias(session, view, offset)
+                && let Some((member, alias)) = a_member_of_a_template_alias(session, view, offset)
             {
                 card.push_str(&format!(
                     "\n\n`{member}` is a member of the template alias `{alias}<>`. Resolving it requires the \
@@ -3443,9 +3442,10 @@ fn hover_of_the_headers_unit(
         .find(|site| site.includer == unit)?;
     let at = site.at?;
     let unit_view = session.view_of_the_file(&unit)?;
-    if let Known::Yes(found) =
-        session.macro_at_a_file_offset(&unit_view, file::coordinates::FileOffset::new(at.start_offset))
-    {
+    if let Known::Yes(found) = session.macro_at_a_file_offset(
+        &unit_view,
+        file::coordinates::FileOffset::new(at.start_offset),
+    ) {
         return Some(macro_markdown(
             session,
             &unit_view,
@@ -3462,11 +3462,13 @@ fn hover_of_the_headers_unit(
         if !closure.contains(&normalized) {
             continue;
         }
-        let Some(fact) = session
-            .index()
-            .summary(&file)
-            .and_then(|summary| summary.macros.iter().find(|macro_fact| macro_fact.name == name).cloned())
-        else {
+        let Some(fact) = session.index().summary(&file).and_then(|summary| {
+            summary
+                .macros
+                .iter()
+                .find(|macro_fact| macro_fact.name == name)
+                .cloned()
+        }) else {
             continue;
         };
         return Some(macro_markdown(

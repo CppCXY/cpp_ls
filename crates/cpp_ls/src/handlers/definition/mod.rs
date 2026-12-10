@@ -280,9 +280,10 @@ fn a_definition_in_the_headers_unit(
         .find(|site| site.includer == unit)?;
     let at = site.at?;
     let unit_view = session.view_of_the_file(&unit)?;
-    let Known::Yes(found) =
-        session.macro_at_a_file_offset(&unit_view, file::coordinates::FileOffset::new(at.start_offset))
-    else {
+    let Known::Yes(found) = session.macro_at_a_file_offset(
+        &unit_view,
+        file::coordinates::FileOffset::new(at.start_offset),
+    ) else {
         return None;
     };
     let declaring = session.files().held(&found.file)?;
