@@ -63,10 +63,9 @@ impl Check for UeGeneratedHeader {
             DiagnosticCode::UeGeneratedHeader,
             last.range,
             spelling.clone(),
-            format!(
-                "`{spelling}` is the last `#include`, and the generated header has to be — Unreal's build tool writes \
-                 the reflection code into `*.generated.h` and the macros it defines are used by the declarations below, \
-                 so the build fails when another header follows it"
+            t!(
+                "`%{spelling}` is the last `#include`, and the generated header has to be — Unreal's build tool writes the reflection code into `*.generated.h` and the macros it defines are used by the declarations below, so the build fails when another header follows it",
+                spelling = spelling
             ),
         );
     }
@@ -80,10 +79,10 @@ fn report_missing(context: &mut CheckContext<'_>, first: &unreal::Annotated) {
         DiagnosticCode::UeGeneratedHeader,
         first.name_in_the_file,
         name.clone(),
-        format!(
-            "`{name}` is declared with `{}` and this file includes no `*.generated.h` — the build tool writes its \
-             reflection code into that header, and the class does not build without it",
-            first.macro_name
+        t!(
+            "`%{name}` is declared with `%{macro_name}` and this file includes no `*.generated.h` — the build tool writes its reflection code into that header, and the class does not build without it",
+            name = name,
+            macro_name = first.macro_name
         ),
     );
 }

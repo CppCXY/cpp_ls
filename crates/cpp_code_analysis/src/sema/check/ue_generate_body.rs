@@ -62,10 +62,10 @@ impl Check for UeGenerateBody {
                 DiagnosticCode::UeGenerateBody,
                 annotated.name_in_the_file,
                 name.clone(),
-                format!(
-                    "`{name}` writes `{}` and no `GENERATED_BODY()` — the macro is what the engine's build replaces \
-                     with the reflection data, so the class does not compile without it",
-                    annotated.macro_name
+                t!(
+                    "`%{name}` writes `%{macro_name}` and no `GENERATED_BODY()` — the macro is what the engine's build replaces with the reflection data, so the class does not compile without it",
+                    name = name,
+                    macro_name = annotated.macro_name
                 ),
             );
         }

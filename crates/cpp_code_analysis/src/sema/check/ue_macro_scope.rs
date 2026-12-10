@@ -115,10 +115,10 @@ fn check_declaration(context: &mut CheckContext<'_>, declaration: &CppSyntaxNode
             DiagnosticCode::UeMacroScope,
             name_in_the_file,
             spelled.clone(),
-            format!(
-                "`{spelled}` is annotated `{annotation}` and is not a class member — the build tool reflects members \
-                 of a `UCLASS`/`USTRUCT`, so this annotation is never read: the property does not appear in the editor, \
-                 the function is not callable from Blueprint"
+            t!(
+                "`%{spelled}` is annotated `%{annotation}` and is not a class member — the build tool reflects members of a `UCLASS`/`USTRUCT`, so this annotation is never read: the property does not appear in the editor, the function is not callable from Blueprint",
+                spelled = spelled,
+                annotation = annotation
             ),
         );
     }

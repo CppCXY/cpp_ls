@@ -66,11 +66,13 @@ impl Check for UeNaming {
                     DiagnosticCode::UeNaming,
                     annotated.name_in_the_file,
                     spelling.clone(),
-                    format!(
-                        "`{spelling}` is {what} under `{annotating}`, and Unreal's prefix for one is `{}` — `{}{spelling}` \
-                         is the engine's own convention",
-                        prefixes.join("` or `"),
-                        prefixes[0]
+                    t!(
+                        "`%{spelling}` is %{what} under `%{annotating}`, and Unreal's prefix for one is `%{prefixes}` — `%{prefix}%{spelling}` is the engine's own convention",
+                        spelling = spelling,
+                        what = what,
+                        annotating = annotating,
+                        prefixes = prefixes.join("` or `"),
+                        prefix = prefixes[0]
                     ),
                 );
             }
@@ -108,9 +110,10 @@ impl Check for UeNaming {
                     DiagnosticCode::UeNaming,
                     in_the_file,
                     spelled.clone(),
-                    format!(
-                        "`{spelled}` is a boolean member, and Unreal spells one `b` followed by a capital — \
-                         `{suggested}`"
+                    t!(
+                        "`%{spelled}` is a boolean member, and Unreal spells one `b` followed by a capital — `%{suggested}`",
+                        spelled = spelled,
+                        suggested = suggested
                     ),
                 );
             }

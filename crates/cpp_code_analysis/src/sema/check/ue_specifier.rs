@@ -58,11 +58,12 @@ impl Check for UeSpecifier {
                 findings.push((
                     fact.range,
                     name.to_string(),
-                    format!(
-                        "`{name}` is not a `{}` specifier — the build tool ignores specifiers it does not know, so the \
-                         declaration silently loses what this one asked for",
-                        reflection.macro_name
-                    ),
+                    t!(
+                        "`%{name}` is not a `%{macro_name}` specifier — the build tool ignores specifiers it does not know, so the declaration silently loses what this one asked for",
+                        name = name,
+                        macro_name = reflection.macro_name
+                    )
+                    .to_string(),
                 ));
             }
         }
