@@ -857,7 +857,8 @@ fn hover_of_the_program(
             if let Some(fact) = session.definition_fact(&found)
                 && fact.kind == DeclKind::Type
                 && fact.has_type_of()
-                && let Some((member, alias)) = a_member_of_a_template_alias(view, offset)
+                && let Some((member, alias)) =
+                    a_member_of_a_template_alias(session, view, offset)
             {
                 card.push_str(&format!(
                     "\n\n`{member}` is a member of the template alias `{alias}<>`. Resolving it requires the \
@@ -1006,6 +1007,7 @@ fn the_class_an_alias_target_names(
 /// This is the source-level half of [`dependent_alias_member_markdown`]; it deliberately does no lookup, so a caller
 /// that already has the alias declaration can still explain a member that the index cannot declare.
 fn a_member_of_a_template_alias(
+    session: &Session<DiskFiles>,
     view: &FileView,
     offset: file::coordinates::ReadingOffset,
 ) -> Option<(String, String)> {
@@ -1018,7 +1020,18 @@ fn a_member_of_a_template_alias(
         .strip_suffix("::")?
         .trim_end();
     let alias = the_template_name_before(before)?;
-    Some((member, alias.to_string()))
+    // **The name before `::` is not a template just because it is qualified.** An ordinary namespace
+    // (`ns::member`) reaches this function too, and appending `<>` to it invents a template that is not there.
+    // The index is the evidence: only a type whose declaration has parameters is a template alias.
+    let Known::Yes(definitions) = session.index().definitions(alias, &view.path) else {
+        return None;
+    };
+    let is_a_template = definitions.found.iter().any(|definition| {
+        session
+            .definition_fact(definition)
+            .is_some_and(|fact| fact.kind == DeclKind::Type && !fact.parameters().is_empty())
+    });
+    is_a_template.then(|| (member, alias.to_string()))
 }
 
 /// **A member of a template-id alias, when the member itself cannot be declared yet.**
