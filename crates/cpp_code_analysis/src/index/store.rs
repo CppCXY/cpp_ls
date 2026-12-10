@@ -289,6 +289,20 @@ pub fn default_index_workers() -> usize {
         .clamp(1, PARALLEL_WORKERS)
 }
 
+/// **Run `work` once on every index worker thread** — what a thread-local allocator needs to give its own arenas back.
+pub fn visit_index_workers(work: impl Fn() + Sync) {
+    let pool = index_pool();
+    pool.install(|| {
+        rayon::scope(|scope| {
+            for _ in 1..pool.current_num_threads() {
+                scope.spawn(|_| work());
+            }
+            // The calling thread is one of the pool's workers, and the one that finishes if no thread could start.
+            work();
+        });
+    });
+}
+
 /// **How many parsers run while nothing is waiting**: every core the machine has.
 pub fn all_index_workers() -> usize {
     std::thread::available_parallelism()

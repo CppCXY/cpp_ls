@@ -297,6 +297,7 @@ dependencies = [
  "cpp_parser",
  "emmy_lsp_types",
  "fern",
+ "libmimalloc-sys2",
  "log",
  "lsp-server",
  "mimalloc-safe",
@@ -365,6 +366,12 @@ name = "crossbeam-utils"
 version = "0.8.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d0a5c400df2834b80a4c3327b3aad3a4c4cd4de0629063962b03235697506a28"
+
+[[package]]
+name = "cty"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b365fabc795046672053e29c954733ec3b05e4be654ab130fe8f1f94d7051f35"
 
 [[package]]
 name = "displaydoc"
@@ -786,6 +793,7 @@ checksum = "a5f8772c54b32a4cdea52a5a1ceb389452909a2f8b3fc25a9639dc111a5f8750"
 dependencies = [
  "cc",
  "cmake",
+ "cty",
  "libc",
 ]
 

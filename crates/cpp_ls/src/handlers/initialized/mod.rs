@@ -923,6 +923,19 @@ async fn index_in_background(context: ServerContextSnapshot, version: i64, load:
                     built.len()
                 );
             }
+            // **The bar's second stage.** The index queue is empty, but the open file's closure is still being
+            // cooked — the reader has no count for it and, without this line, no way to tell work from a hang.
+            if settling_the_load && (!built.is_empty() || cooked > 0) {
+                context.status_bar().update_progress_task(
+                    ProgressTask::LoadWorkspace,
+                    None,
+                    Some(format!(
+                        "cooking {} file(s) for the compiler's view — {}s elapsed",
+                        built.len(),
+                        load_started.elapsed().as_secs()
+                    )),
+                );
+            }
             if re_read > 0 || cooked > 0 {
                 log::debug!(
                     "index slice tail: re-read {re_read}, cooked {cooked}, write lock held {held} ms \
@@ -1383,11 +1396,40 @@ async fn finish_the_load(context: &ServerContextSnapshot, load: &LoadIndicator) 
     // another program; a later *directive* edit clears `units_read` for the edited root, so the pump reads that
     // program once more when the reader pauses. Keeping the schedule armed is what gives the new closure the
     // compiler's reading instead of only the depth-bounded fast path.
+    //
+    // **Give back what the load's peak borrowed.** The program read builds every closure rendering at once, and the
+    // parse of 700k tokens leaves mimalloc holding the segments that peak touched. The live session tables are only
+    // ~150 MB, while the process was measured at ~1.2 GB after the same load; this returns the difference.
+    #[cfg(feature = "cli")]
+    {
+        // **Every thread that parsed during the load**, not just this one: mimalloc's arenas are thread-local, and
+        // the worker that built a closure's rendering is the one holding its freed segments.
+        let _ = tokio::task::spawn_blocking(|| {
+            cpp_code_analysis::index::store::visit_index_workers(|| unsafe {
+                libmimalloc_sys2::mi_collect(true);
+            });
+            unsafe { libmimalloc_sys2::mi_collect(true) };
+        })
+        .await;
+    }
     load.retire();
     log::info!(
         "the workspace is indexed — the longest an update held the analysis was {} ms",
         context.analysis().worst_write_hold()
     );
+    // **What the analysis is actually holding**, apart from what the allocator has not returned: the two numbers
+    // differ by an order of magnitude after a program read, and a memory report that prints only one is a guess.
+    if let Some(report) = context
+        .analysis()
+        .with_snapshot(|session| Some(session.memory_report()))
+        .flatten()
+    {
+        log::info!(
+            "analysis holds {} MB of tables after the load: {}",
+            report.total() / (1024 * 1024),
+            report
+        );
+    }
 }
 
 /// The folders the client opened.
