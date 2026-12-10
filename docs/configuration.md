@@ -347,7 +347,7 @@ local `logf` that is something else is not read as the wrapper.
 
 ### Why `[completion] max_items` is a payload bound, and why the list is still exact
 
-`std` holds **12 867** declarations once `import std;` is read, and sending all of them is megabytes of JSON per
+`std` holds **12000+** declarations once `import std;` is read, and sending all of them is megabytes of JSON per
 keystroke. So a completion carries at most `max_items` — and says so: a cut list answers `isIncomplete: true`, the client
 then asks again on the next keystroke, and the prefix filter runs **in the index, before anything is cloned**. Measured
 on a project that imports the standard module:
@@ -472,10 +472,8 @@ module, and the same code with one violation of each rule.
 | clang-format's line breaking, in the built-in formatter | `cpp_formatter` reads a common subset of `.clang-format` and computes spacing and indentation; the line breaks are the source's. `[format] formatter = "clang-format"` is the default for exactly that reason |
 | C++26 `#embed` | not implemented (C23's `#embed` neither). The C++26 *language* features — static reflection and contracts — **are** read, without a feature bit: no earlier standard gives their tokens a meaning, so they are parsed whatever `-std=` says. See [`cpp-support.md` §2](cpp-support.md#2-standards-and-language-features) |
 | C23 `#embed` | not implemented |
-| `references` / `rename` of ordinary names | answering them means parsing every candidate file; the server refuses rather than editing half a name's uses (macros are answered exactly) |
 | Module linking | modules are parsed, indexed and resolved by name; nothing is linked or built |
 | Dataflow analysis | the checks are local to the file's facts plus the index |
-| Macro-expanded source mapping | hover and completion are answered from the macro environment, not from expanded text |
 
 ## 5. C and C++ in one project
 
