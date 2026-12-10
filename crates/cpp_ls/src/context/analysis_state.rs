@@ -712,14 +712,64 @@ impl AnalysisState {
         &self,
         cooks: Vec<session::DetachedCook<DiskFiles>>,
     ) -> Vec<session::RenderedCook> {
-        if cooks.is_empty() {
-            return Vec::new();
+        // **One render per file.** A cooking slice can claim a dozen headers and each render is 20–350 ms of CPU; the
+        // first version ran them one after another in a single job, so a slice of twelve used one worker for its whole
+        // length while fourteen idled. The pool decides how many run at once, and a request that arrives meanwhile is
+        // Interactive and is picked before the next render.
+        self.map_on_the_pool(Priority::Interactive, cooks, |cook| cook.render())
+            .await
+            .into_iter()
+            .flatten()
+            .collect()
+    }
+
+    /// **Apply `f` to every item on the pool, and answer in the items' order.**
+    ///
+    /// The batch shape the cooking path needs: independent per-item CPU work (rendering a cook, decoding a stored
+    /// record) with the answers consumed in the order the slice built them. The scope runs **inside** a job, so the
+    /// async caller awaits a [`Job`](cpp_code_analysis::compute::Job) instead of opening a scope on a runtime thread;
+    /// the worker that runs the job helps with its own items, and the others take them from the scope's queue.
+    ///
+    /// A single item — or an inline compute — is done on the caller, where opening a scope would cost more than it
+    /// saves.
+    pub(crate) async fn map_on_the_pool<T, R>(
+        &self,
+        priority: Priority,
+        items: Vec<T>,
+        f: impl Fn(T) -> R + Send + Sync + 'static,
+    ) -> Vec<R>
+    where
+        T: Send + 'static,
+        R: Send + 'static,
+    {
+        if items.len() <= 1 || self.compute.workers() <= 1 {
+            return items.into_iter().map(f).collect();
         }
-        // **Rendering is CPU work, so it is a compute job**: the pool's worker count is the bound, and a request
-        // that arrives while a diagnostic is rendering is picked between two renders.
-        self.compute
-            .run(Priority::Interactive, move || {
-                cooks.into_iter().filter_map(|cook| cook.render()).collect()
+        let compute = self.compute.clone();
+        let pool = compute.clone();
+        compute
+            .run(priority, move || {
+                let slots: std::sync::Mutex<Vec<Option<R>>> =
+                    std::sync::Mutex::new((0..items.len()).map(|_| None).collect());
+                pool.scope(|scope| {
+                    for (index, item) in items.into_iter().enumerate() {
+                        let slots = &slots;
+                        let f = &f;
+                        scope.spawn(move || {
+                            let made = f(item);
+                            slots
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner())[index] =
+                                Some(made);
+                        });
+                    }
+                });
+                slots
+                    .into_inner()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .into_iter()
+                    .map(|made| made.expect("the scope ran every item"))
+                    .collect()
             })
             .await
     }
@@ -1905,4 +1955,42 @@ async fn readiness_policies_are_the_ones_the_handlers_describe() {
         Readiness::Provisional,
         "inlay hints are refreshed rather than awaited"
     );
+}
+
+/// **A batch of independent items runs on the pool, and answers in the order it was given.** Rendering a slice's
+/// cooks and decoding its stored records are that shape, and running them one after another was the last serial step
+/// on the cooking path.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_batch_maps_on_the_pool_in_order() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let state = AnalysisState::pooled();
+    assert!(state.compute().workers() > 1, "the probe needs a pool");
+    let seen = Arc::new(AtomicUsize::new(0));
+    let counter = seen.clone();
+    let answers = state
+        .map_on_the_pool(
+            Priority::Interactive,
+            (0..32usize).collect::<Vec<_>>(),
+            move |item| {
+                counter.fetch_add(1, Ordering::Relaxed);
+                std::thread::sleep(Duration::from_millis(1));
+                item * 2
+            },
+        )
+        .await;
+    assert_eq!(
+        answers,
+        (0..32usize).map(|item| item * 2).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        seen.load(Ordering::Relaxed),
+        32,
+        "every item ran exactly once"
+    );
+
+    // One item is done on the caller: opening a scope for it would cost more than it saves.
+    let single = state
+        .map_on_the_pool(Priority::Interactive, vec![7usize], |item| item + 1)
+        .await;
+    assert_eq!(single, vec![8]);
 }

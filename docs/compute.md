@@ -331,6 +331,27 @@ pump's single pass. That wave cycle — not the executor — is the subject of t
 this code also **stack-overflowed the tool's main thread** when a non-worker caller helped with its scope's parses; the
 rule is now "a worker helps with its own scope, a plain thread waits", and §7 has the regression test.
 
+### Where the parallelism actually goes (2026-12-11, second measurement)
+
+The executor is not the limiter. A synthetic project (1 280 files, 300 declarations each, eight includes per unit)
+indexed in **7.01 s on one worker and 0.61 s on fifteen — 11.5×** over an in-memory provider, and 8.27 s → 0.79 s —
+10.5× — over the disk. The engine scales; the full LLVM load uses **4.6–5.6 cores**, and the reason is the server's
+pump:
+
+- the pump alternates one prepare with a **20 ms write-lock commit** (`COMMIT_MS`), and its wave size is steered by
+  that commit's hold, which sits *at* the 30 ms target on a real project: 151 waves, 67 of them under 40 files, where
+  fifteen workers cannot be filled (30 files/s against 85 for a 240-file wave);
+- it prepared **13 179 entries for 8 459 files** — the read-ahead trim drops the newest prepared includes (32 MB) and
+  a later wave prepares them again;
+- setting the wave to a fixed 240 was **worse** (1 014 waves, 166 s): the commit consumed the prefetched front at
+  ~8 files per 20 ms, then the queue reached files the prepare had not covered and paid a parse under the write lock.
+  The coupling is a pipeline problem, not a constant, and it is the next work: overlap the prepare of the next slice
+  with the commit of this one, and size the prepare by the pool instead of by the commit's hold.
+
+What was serial on the cooking path is now one job per file: **rendering a slice's cooks** and **decoding its stored
+cooked records** each ran a whole batch in one job (100–350 ms per record), and both now go through
+`map_on_the_pool`, which is one scope item per file with the answers in the slice's order.
+
 ## 9. Acceptance
 
 - `cargo tree -i rayon` prints nothing; the `compute` module is the only executor; no analysis code runs on a

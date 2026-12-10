@@ -30,6 +30,7 @@ use cpp_code_analysis::DEFAULT_FORMATTER;
 use cpp_code_analysis::DiskFiles;
 use cpp_code_analysis::Session;
 use cpp_code_analysis::StepOutcome;
+use cpp_code_analysis::compute::Priority;
 use cpp_code_analysis::session;
 use cpp_code_analysis::summary_codec;
 mod client_config;
@@ -802,18 +803,19 @@ async fn index_in_background(context: ServerContextSnapshot, version: i64, load:
                 // **The decode, off the lock.** A record is the file's whole rendering and decoding one is
                 // 100–350 ms for a header's closure; doing it under the read guard put every request — and the
                 // writer's twenty-millisecond cook — behind it (measured: **1549 ms** for one slice).
-                let stored = tokio::task::block_in_place(|| {
-                    records
-                        .into_iter()
-                        .filter_map(|(path, bytes)| {
-                            match summary_codec::decode_the_cooked_record(&bytes) {
-                                Ok((cooked, Some(rendered))) => Some((path, cooked, rendered)),
-                                _ => None,
-                            }
-                        })
-                        .collect::<Vec<_>>()
-                });
-                stored_cooks.extend(stored);
+                // **The decode, one record per job.** A record is a whole closure's text and decoding one is 100–350 ms
+                // of CPU; the batch used to run one after another on a blocking thread. They are independent, and the
+                // answers come back in the slice's order.
+                let decoded = context
+                    .analysis()
+                    .map_on_the_pool(Priority::Interactive, records, |(path, bytes)| {
+                        match summary_codec::decode_the_cooked_record(&bytes) {
+                            Ok((cooked, Some(rendered))) => Some((path, cooked, rendered)),
+                            _ => None,
+                        }
+                    })
+                    .await;
+                stored_cooks.extend(decoded.into_iter().flatten());
                 cooks.extend(gathered);
             }
             let prepared = context
