@@ -370,7 +370,10 @@ const MAGIC: &[u8; 8] = b"CPPLSSUM";
 /// which is a wrong answer rather than a missing one, so the whole record is refused on the number. A cooked
 /// reading and a unit's filed facts carry the same declaration record, so their numbers move with it
 /// ([`COOKED_VERSION`] 14, [`crate::cache::unit_codec::UNIT_CODEC_VERSION`] 12).
-pub const CODEC_VERSION: u32 = 53;
+/// 54: a qualified declarator whose first segment is a template-id (`A<T>::f`) was read as another word of the
+/// declaration's type, so its summary filed a function named after the return type. A summary written before this has
+/// the wrong name and return type and is refused rather than served.
+pub const CODEC_VERSION: u32 = 54;
 
 /// **The version of the `ComputedType` grammar written inside a fact or parameter record.**
 ///

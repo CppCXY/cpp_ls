@@ -129,3 +129,30 @@ fn a_definition_whose_head_is_globally_qualified_keeps_its_parameter_list() {
         "the parameter list belongs to the declaration: {declarations:?}"
     );
 }
+
+/// **A template-id as the first segment of an out-of-class name.** The `::` comes after `<…>`, not after the
+/// identifier, so a lookahead that stopped at `<` never saw the qualifier and left the whole name in the type.
+#[test]
+fn a_template_id_qualified_definition_keeps_its_declarator() {
+    use cpp_parser::CppAstNode;
+
+    let text = "template <typename T>\nstd::size_t Widget<T>::compute(const T* p) { return 0; }\n";
+    let tree = CppParser::parse(text, ParserConfig::default());
+    assert!(
+        tree.get_errors().is_empty(),
+        "the definition parses: {:?}",
+        tree.get_errors()
+    );
+    let declarations: Vec<String> = tree
+        .get_red_root()
+        .descendants()
+        .filter_map(CppDeclaration::cast)
+        .map(|declaration| declaration.syntax().text().to_string())
+        .collect();
+    assert!(
+        declarations
+            .iter()
+            .any(|text| text.contains("Widget<T>::compute(const T* p)")),
+        "the declarator keeps the qualified name and its parameter list: {declarations:?}"
+    );
+}

@@ -5538,6 +5538,28 @@ fn parse_conversion_operator_declaration(p: &mut CppParser) -> ParseResult {
 /// `S::~S(` all match; `A::B x(1)` and `std::vector<int> v(3)` do not, because what follows the name is another name
 /// rather than a parameter list. A destructor's `~` is allowed only in the **last** segment, where the language puts
 /// it.
+/// Skip a balanced `<…>` argument list starting at `at`, answering the index just past it. `None` when the text
+/// ends first, which is not a qualified name this lookahead can vouch for.
+fn skip_balanced_angles_at(p: &CppParser, mut at: usize) -> Option<usize> {
+    if p.peek_token_kind_at(at..at + 1).first() != Some(&CppTokenKind::Less) {
+        return Some(at);
+    }
+    let mut depth = 0i32;
+    loop {
+        match p.peek_token_kind_at(at..at + 1).first() {
+            Some(&CppTokenKind::Less) => depth += 1,
+            Some(&CppTokenKind::Greater) => depth -= 1,
+            Some(&CppTokenKind::RightShift) => depth -= 2,
+            None => return None,
+            _ => {}
+        }
+        at += 1;
+        if depth <= 0 {
+            return Some(at);
+        }
+    }
+}
+
 pub(crate) fn starts_an_out_of_class_member(p: &CppParser) -> bool {
     // **A leading `::` is the same shape, one token earlier.** `bool ::Platform::Guid::Equals(…)` is a definition of
     // a qualified name written with the global scope operator — MSVC's `vccorlib.h` writes every `Guid` member that
@@ -5548,7 +5570,13 @@ pub(crate) fn starts_an_out_of_class_member(p: &CppParser) -> bool {
     let mut at = 1usize;
     let mut scopes = 0usize;
     match p.current_token() {
-        CppTokenKind::Identifier => {}
+        CppTokenKind::Identifier => {
+            // The first segment can itself be a template-id, so its `::` is after the arguments.
+            match skip_balanced_angles_at(p, at) {
+                Some(next) => at = next,
+                None => return false,
+            }
+        }
         CppTokenKind::Scope
             if p.peek_token_kind_at(1..2).first() == Some(&CppTokenKind::Identifier) =>
         {
@@ -5568,7 +5596,17 @@ pub(crate) fn starts_an_out_of_class_member(p: &CppParser) -> bool {
             at += 1;
         }
         match p.peek_token_kind_at(at..at + 1).first() {
-            Some(&CppTokenKind::Identifier) => at += 1,
+            Some(&CppTokenKind::Identifier) => {
+                at += 1;
+                // **A template-id is one segment.** `char_traits<_CharT>::length` has its `::` after the
+                // arguments, not after the name, so a walk that stopped at `<` never saw the qualifier and read
+                // the whole qualified name as another type specifier. Skipping the balanced argument list is the
+                // same thing the declarator does with `T::f`.
+                match skip_balanced_angles_at(p, at) {
+                    Some(next) => at = next,
+                    None => return false,
+                }
+            }
             // **An operator name ends a qualified path too** — `bool ::Platform::Guid::operator==(…)`, which
             // `vccorlib.h` writes for every operator of `Guid`. A type can never continue with `operator`, so the
             // qualified name is the declarator; the operator's own tokens are left to the declarator rule.
