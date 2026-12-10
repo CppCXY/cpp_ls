@@ -5540,34 +5540,14 @@ fn parse_conversion_operator_declaration(p: &mut CppParser) -> ParseResult {
 /// it.
 /// Skip a balanced `<…>` argument list starting at `at`, answering the index just past it. `None` when the text
 /// ends first, which is not a qualified name this lookahead can vouch for.
-fn skip_balanced_angles_at(p: &CppParser, mut at: usize) -> Option<usize> {
+fn skip_balanced_angles_at(p: &CppParser, at: usize) -> Option<usize> {
     if p.peek_token_kind_at(at..at + 1).first() != Some(&CppTokenKind::Less) {
         return Some(at);
     }
-    // **A bounded lookahead.** This question is asked for every identifier in a declaration head, and a `<` that
-    // opens an ordinary less-than comparison has no matching `>` at all: scanning to the end of a 1.8 MB standard
-    // header once is slow, and once per identifier is a parse that never returns. A qualifier's argument list is
-    // short in every real spelling; a longer one is left to the declarator, which is where it was read before this
-    // lookahead existed.
-    const LONGEST_LOOKAHEAD: usize = 128;
-    let end = at.saturating_add(LONGEST_LOOKAHEAD);
-    let mut depth = 0i32;
-    loop {
-        if at >= end {
-            return None;
-        }
-        match p.peek_token_kind_at(at..at + 1).first() {
-            Some(&CppTokenKind::Less) => depth += 1,
-            Some(&CppTokenKind::Greater) => depth -= 1,
-            Some(&CppTokenKind::RightShift) => depth -= 2,
-            None => return None,
-            _ => {}
-        }
-        at += 1;
-        if depth <= 0 {
-            return Some(at);
-        }
-    }
+    // **The matching `>` was found once, with the token stream.** Walking forward here made the lookahead
+    // O(rest of file) per identifier: a standard header writes far more comparisons than template-ids, and each
+    // `<` with no `>` behind it scanned to the end. See `CppParser::angle_closes`.
+    p.the_close_of_the_angle_at(at)
 }
 
 pub(crate) fn starts_an_out_of_class_member(p: &CppParser) -> bool {

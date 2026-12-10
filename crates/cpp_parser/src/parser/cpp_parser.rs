@@ -231,6 +231,13 @@ pub struct CppParser<'a> {
     /// plain `Vec`'s job and paying a move per cursor step for it, so it is a plain `Vec` again — which is also the
     /// shape the tree and every consumer of `get`/`len`/`last` already expected.
     tokens: Vec<CppTokenData>,
+    /// **Where each `<` closes**, as one linear pass over the tokens — `u32::MAX` for an opener that never closes.
+    ///
+    /// The grammar asks "does this name continue after its template arguments" while deciding whether a
+    /// declaration's head is a type or a qualified declarator. Answering that by walking tokens is O(rest of file)
+    /// per question, and a standard header writes thousands of `<` that are comparisons, not templates. One pass
+    /// here makes every such question a load; the map is four bytes per token and built once with the token stream.
+    angle_closes: Vec<u32>,
     /// The cursor, as an absolute index into [`CppParser::tokens`].
     token_index: usize,
     current_token: CppTokenKind,
@@ -663,10 +670,12 @@ impl<'a> CppParser<'a> {
         config: ParserConfig<'a>,
         errors: &'a mut Vec<CppParseError>,
     ) -> CppParser<'a> {
+        let angle_closes = matching_angles(&tokens);
         CppParser {
             text,
             events: Vec::new(),
             tokens,
+            angle_closes,
             token_index: 0,
             current_token: CppTokenKind::None,
             open_marks: Vec::new(),
@@ -693,6 +702,31 @@ impl<'a> CppParser<'a> {
             open_conditionals: 0,
             parse_config: config,
             errors,
+        }
+    }
+
+    /// **The index of the next token that is not trivia**, at or after `index`.
+    pub(crate) fn next_significant_index(&self, mut index: usize) -> usize {
+        while self
+            .tokens
+            .get(index)
+            .is_some_and(|token| is_trivia_kind(token.kind))
+        {
+            index += 1;
+        }
+        index
+    }
+
+    /// **The token after the `<` at `index` closes**, from [`CppParser::angle_closes`] — `None` when `index` is not a
+    /// `<` or the opener has no closing `>` anywhere in this stream.
+    pub(crate) fn the_close_of_the_angle_at(&self, index: usize) -> Option<usize> {
+        let index = self.next_significant_index(index);
+        if self.tokens.get(index).map(|token| token.kind) != Some(CppTokenKind::Less) {
+            return None;
+        }
+        match self.angle_closes.get(index).copied() {
+            Some(close) if close != u32::MAX => Some(close as usize),
+            _ => None,
         }
     }
 
@@ -2429,6 +2463,33 @@ impl<'a> CppParser<'a> {
             unclosed,
         }
     }
+}
+
+/// **Match every `<` with the `>` that closes it**, in one pass. `RightShift` closes two openers, which is the
+/// same arithmetic the grammar uses elsewhere. A `<` with no closing `>` stays `u32::MAX`; an unmatched `>` is ignored.
+fn matching_angles(tokens: &[CppTokenData]) -> Vec<u32> {
+    const NEVER: u32 = u32::MAX;
+    let mut closes = vec![NEVER; tokens.len()];
+    let mut open: Vec<usize> = Vec::new();
+    for (index, token) in tokens.iter().enumerate() {
+        match token.kind {
+            CppTokenKind::Less => open.push(index),
+            CppTokenKind::Greater => {
+                if let Some(start) = open.pop() {
+                    closes[start] = (index + 1) as u32;
+                }
+            }
+            CppTokenKind::RightShift => {
+                for _ in 0..2 {
+                    if let Some(start) = open.pop() {
+                        closes[start] = (index + 1) as u32;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    closes
 }
 
 /// Is this token invisible to the grammar?
