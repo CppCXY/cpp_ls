@@ -40,10 +40,18 @@ pub fn keyword_hover(token: &CppSyntaxToken) -> Option<String> {
 /// them. So the kind-based table above cannot answer for them, and a reader hovering `_Static_assert(...)` was told
 /// nothing at all — the one place in C where the *construct* is the thing being read.
 pub fn construct_hover(token: &CppSyntaxToken) -> Option<String> {
-    let word = token.text().to_ascii_lowercase();
-    // An exact spelling, not a prefix: `typeof_unqual` is its own key, and a name that merely starts with
-    // `_Static` is somebody's identifier.
-    known(&format!("keyword.{word}"))
+    // **An exact spelling, and only the constructs.** Lowercasing every identifier made `VOID` ask for
+    // `keyword.void` and print the `void` keyword's card: C and C++ keywords are case-sensitive, so an identifier
+    // that differs from one is a different name. The set is the C constructs whose spelling the lexer does not call
+    // a keyword; a name outside it is somebody's identifier, not a construct.
+    let key = match token.text() {
+        "_Static_assert" => "keyword._static_assert",
+        "_Generic" => "keyword._generic",
+        "typeof" | "__typeof__" => "keyword.typeof",
+        "typeof_unqual" => "keyword.typeof_unqual",
+        _ => return None,
+    };
+    known(key)
 }
 pub fn command_hover(name: &str) -> Option<String> {
     known(&format!("command.{}", name.to_ascii_lowercase()))

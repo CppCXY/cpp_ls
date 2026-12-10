@@ -407,6 +407,13 @@ pub fn hover(
         return Some(markdown(card));
     }
 
+    // **A name a header takes from its unit's prefix.** `BOOL`, `LPCSTR` and `VOID` are declared or defined by
+    // headers the including source read before it, so neither the header's own scopes nor its include closure has
+    // them. The unit is the context the reader chose, and its index is the answer.
+    if let Some(card) = hover_of_the_headers_unit(session, view, offset) {
+        return Some(markdown(card));
+    }
+
     // **The rendering, when the file's own text has nothing to say.** A declaration a *macro* wrote is not in the
     // file's text at all: `kvec_t(SignItem) signs = …` is `struct { … } signs = …` to a compiler, and the plain
     // reading files `signs` with no type — so hovering the declarator, or a member of it, answered nothing
@@ -3387,6 +3394,75 @@ fn definition_line(
 /// template parameter is not one, so every fact query below answers nothing. The binding still says what it is and
 /// which declaration introduced it — which is exactly what a reader hovering `Elements` in `impl<0, Elements...>`
 /// is asking.
+/// **A name declared in the unit a header is read in.** The unit's prefix — every header the including source read
+/// before the include — can declare the types the header uses without including them. This asks the chosen unit, not
+/// the header: `definitions` from the unit answers `BOOL`, and a `-D`/header macro is answered at the include line.
+fn hover_of_the_headers_unit(
+    session: &Session<DiskFiles>,
+    view: &FileView,
+    offset: file::coordinates::ReadingOffset,
+) -> Option<String> {
+    let unit = session.header_context_of(&view.path)?;
+    let (name, _) = sema::resolve::name_at(&view.root, offset.get())?;
+
+    // A type or value the unit's index declares. The menu is the unit's, not the header's.
+    if let Known::Yes(found) = session.index().definitions(&name, &unit)
+        && let Some(first) = found
+            .found
+            .iter()
+            .find(|definition| {
+                session
+                    .definition_fact(definition)
+                    .is_some_and(|fact| fact.scope.is_none())
+            })
+            .or_else(|| found.found.first())
+    {
+        return Some(declaration_markdown(session, view, first, None));
+    }
+
+    // A macro defined before the include line in that unit. `macro_markdown` shows its body and documentation.
+    let site = session
+        .header_context_sites(&view.path)
+        .into_iter()
+        .find(|site| site.includer == unit)?;
+    let at = site.at?;
+    let unit_view = session.view_of_the_file(&unit)?;
+    if let Known::Yes(found) =
+        session.macro_at_a_file_offset(&unit_view, file::coordinates::FileOffset::new(at.start_offset))
+    {
+        return Some(macro_markdown(
+            session,
+            &unit_view,
+            &found,
+            Some(file::coordinates::FileOffset::new(at.start_offset)),
+        ));
+    }
+
+    // **A macro from a prefix header the index has not reached through the unit.** The name is still a macro in
+    // that compilation; look for a definition in a file the unit's closure reaches.
+    let closure = session.index().include_closure(&unit);
+    for file in session.index().files_defining_macro(&name) {
+        let normalized = normalize_path(&file, cfg!(windows));
+        if !closure.contains(&normalized) {
+            continue;
+        }
+        let Some(fact) = session
+            .index()
+            .summary(&file)
+            .and_then(|summary| summary.macros.iter().find(|macro_fact| macro_fact.name == name).cloned())
+        else {
+            continue;
+        };
+        return Some(macro_markdown(
+            session,
+            view,
+            &ProjectMacro { file, fact },
+            None,
+        ));
+    }
+    None
+}
+
 /// **A macro the compile command defines** — `-DFEATURE`. The card names the command-line definition because there
 /// is no line in the project to point at.
 fn hover_of_a_compiler_macro(
