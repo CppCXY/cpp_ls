@@ -264,6 +264,38 @@ const PARALLEL_WORKERS: usize = 8;
 /// worker must not be the place a deeply nested header first overflows.
 const WORKER_STACK: usize = 16 * 1024 * 1024;
 
+/// **The threads index work runs on, created once.** A cold start prepares ~57 waves; spawning five threads per wave
+/// paid the thread creation and stack reservation 285 times for work that is otherwise pure parsing. `rayon::scope`
+/// borrows the store for the duration of one wave, so the workers outlive the wave while the borrow does not — that
+/// combination is why this is a scoped pool rather than a queue of `'static` jobs.
+fn index_pool() -> &'static rayon::ThreadPool {
+    static POOL: std::sync::OnceLock<rayon::ThreadPool> = std::sync::OnceLock::new();
+    POOL.get_or_init(|| {
+        let cores = std::thread::available_parallelism().map_or(4, |count| count.get());
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(cores)
+            .stack_size(WORKER_STACK)
+            .thread_name(|index| format!("cppls-index-{index}"))
+            .build()
+            .expect("an index worker pool")
+    })
+}
+
+/// **How many parsers run when a request may be waiting**: one core is left for the editor.
+pub fn default_index_workers() -> usize {
+    std::thread::available_parallelism()
+        .map_or(1, |cores| cores.get())
+        .saturating_sub(1)
+        .clamp(1, PARALLEL_WORKERS)
+}
+
+/// **How many parsers run while nothing is waiting**: every core the machine has.
+pub fn all_index_workers() -> usize {
+    std::thread::available_parallelism()
+        .map_or(1, |cores| cores.get())
+        .clamp(1, PARALLEL_WORKERS)
+}
+
 /// `work` applied to every item, on as many threads as the machine has cores — the answers **in the order of the
 /// items**, so a caller that applies them in that order gets exactly what a loop would have.
 ///
@@ -1411,6 +1443,7 @@ impl<F: FileProvider> SummaryStore<F> {
         roots: &[PathBuf],
         wanted: impl Fn(&Path) -> bool + Sync,
         budget: usize,
+        workers: usize,
     ) -> Vec<(PathBuf, Prepared)> {
         use std::sync::{Condvar, Mutex};
 
@@ -1504,23 +1537,18 @@ impl<F: FileProvider> SummaryStore<F> {
             }
         };
 
-        let workers = std::thread::available_parallelism()
-            .map_or(1, |cores| cores.get())
-            .saturating_sub(1)
-            .clamp(1, PARALLEL_WORKERS);
-
+        let workers = workers.clamp(1, index_pool().current_num_threads());
         if workers <= 1 {
             work();
         } else {
-            std::thread::scope(|scope| {
-                for _ in 1..workers {
-                    let _ = std::thread::Builder::new()
-                        .name("cppls-index".to_string())
-                        .stack_size(WORKER_STACK)
-                        .spawn_scoped(scope, work);
-                }
-                // The calling thread is a worker too — and the one that finishes the job if no thread could start.
-                work();
+            index_pool().install(|| {
+                rayon::scope(|scope| {
+                    for _ in 1..workers {
+                        scope.spawn(|_| work());
+                    }
+                    // The calling thread is a worker too — and the one that finishes the job if no thread could start.
+                    work();
+                });
             });
         }
 

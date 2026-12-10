@@ -17,6 +17,7 @@ cpp_formatter.workspace = true
 
 
 log.workspace = true
+rayon.workspace = true
 glob.workspace = true
 rust-i18n.workspace = true
 redb.workspace = true

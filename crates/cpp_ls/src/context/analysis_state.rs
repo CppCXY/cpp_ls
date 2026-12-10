@@ -136,6 +136,9 @@ pub struct AnalysisState {
     worst_write_hold: Arc<std::sync::atomic::AtomicU64>,
     /// "The queue has work in it" — how an edit reaches the task that reads.
     work: Arc<Notify>,
+    /// **Has any request arrived yet?** The start-up index uses every core while the answer is "no" and leaves one
+    /// for the editor after the first request, which is the one thing the index cannot know from inside a session.
+    requests_started: std::sync::atomic::AtomicBool,
     /// **The rendered answer of the previous keystroke, while the only change is a longer word.**
     ///
     /// Measured on neovim's `channel.c`: reading the rendered view's list costs **66–68 ms on every keystroke**, and
@@ -257,6 +260,7 @@ impl AnalysisState {
             files,
             gate: Arc::new(tokio::sync::RwLock::new(())),
             blocking_permits: Arc::new(Semaphore::new(Self::analysis_parallelism())),
+            requests_started: std::sync::atomic::AtomicBool::new(false),
             file_read_gate: Arc::new(Mutex::new(())),
             worst_write_hold: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             work: Arc::new(Notify::new()),
@@ -1033,6 +1037,19 @@ impl AnalysisState {
             session.as_ref().map(f)
         })?;
         Some(session)
+    }
+
+    /// **A request has arrived.** Called once per LSP request at dispatch; the index pump reads it to decide how
+    /// many parsers may run.
+    pub fn note_a_request(&self) {
+        self.requests_started
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Whether any request has arrived — see [`AnalysisState::note_a_request`].
+    pub fn has_requests(&self) -> bool {
+        self.requests_started
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Logical parallelism used by the analysis blocking pool.

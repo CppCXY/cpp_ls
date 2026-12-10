@@ -192,7 +192,7 @@ fn preparing_a_closure_reaches_every_file_it_includes_within_its_limits() {
     let (store, root) = store("prepare-closure", &files);
     let main = std::path::PathBuf::from("/p/main.cpp");
 
-    let everything = store.prepare_closure(std::slice::from_ref(&main), |_| true, 1000);
+    let everything = store.prepare_closure(std::slice::from_ref(&main), |_| true, 1000, 1);
     let mut reached: Vec<String> = everything
         .iter()
         .map(|(path, _)| path.to_string_lossy().into_owned())
@@ -207,7 +207,7 @@ fn preparing_a_closure_reaches_every_file_it_includes_within_its_limits() {
     );
     assert_eq!(everything.len(), 31, "and no file was prepared twice");
 
-    let limited = store.prepare_closure(std::slice::from_ref(&main), |_| true, 10);
+    let limited = store.prepare_closure(std::slice::from_ref(&main), |_| true, 10, 1);
     assert!(
         limited.len() <= 10,
         "the budget bounds the call: {}",
@@ -222,6 +222,7 @@ fn preparing_a_closure_reaches_every_file_it_includes_within_its_limits() {
         std::slice::from_ref(&main),
         |path| !path.ends_with("h1.h"),
         1000,
+        1,
     );
     assert!(
         refusing

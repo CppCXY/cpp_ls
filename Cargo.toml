@@ -43,6 +43,7 @@ fern = "0.7.1"
 chrono = "0.4.45"
 redb = "4.4.0"
 zstd = "0.13"
+rayon = "1.10"
 clap = { version = "4.6.9", features = ["derive", "wrap_help"] }
 rust-i18n = "3"
 unicode-ident = "1.0.27"

@@ -30,6 +30,7 @@ use cpp_code_analysis::DEFAULT_FORMATTER;
 use cpp_code_analysis::DiskFiles;
 use cpp_code_analysis::Session;
 use cpp_code_analysis::StepOutcome;
+use cpp_code_analysis::index::store::{all_index_workers, default_index_workers};
 use cpp_code_analysis::session;
 use cpp_code_analysis::summary_codec;
 mod client_config;
@@ -594,11 +595,18 @@ async fn index_in_background(context: ServerContextSnapshot, version: i64, load:
             // takes the executor away from every request in flight for the length of the wave. Measured with the
             // latency fixture: one completion in about twelve lost **1.7 s** with no session lock held at all — the
             // lock was free and the thread was busy. That is the difference `spawn_blocking` makes.
+            // **Every core while nobody is waiting.** The first request marks the analysis, and from then on one
+            // core is left for the editor — the rule this whole load is ultimately serving.
+            let workers = if context.analysis().has_requests() {
+                default_index_workers()
+            } else {
+                all_index_workers()
+            };
             let preparing = std::time::Instant::now();
             let prepared = context
                 .analysis()
                 .run_blocking("prepare a wave", move |session| {
-                    Some(session.prepare_background_wave(wave))
+                    Some(session.prepare_background_wave_with(wave, workers))
                 })
                 .await
                 .unwrap_or_default();
@@ -740,11 +748,19 @@ async fn index_in_background(context: ServerContextSnapshot, version: i64, load:
             // **Over the target halves at once**, not at twice it: measured, a rule that only halved above 80 ms let the
             // wave creep back to 32 while small headers were fast, and one heavy wave then held the writer for **1720
             // ms**. Under half the target grows by a file, so the search settles where the machine's files actually are.
+            // **A cold start may prepare twice the usual wave.** It is the one period where the writer has no
+            // request behind it: the insert measured 5–28 ms at 24 files, so 48 stays inside the same budget, and
+            // half as many waves means half as many frontiers and thread hand-offs.
+            let wave_cap = if first_pass && !context.analysis().has_requests() {
+                INDEX_SLICE * 2
+            } else {
+                INDEX_SLICE
+            };
             wave = match held {
                 over if over > u128::from(INDEX_SLICE_MS) => (wave / 2).max(1),
                 // **Doubling, not one file at a time.** The commit spends a budget of its own since 4.3, so the wave no
                 // longer sets how long the writer is held — it sets how much is prepared (the read half) per slice.
-                under if under < u128::from(INDEX_SLICE_MS) => (wave * 2).min(INDEX_SLICE),
+                under if under < u128::from(INDEX_SLICE_MS) => (wave * 2).min(wave_cap),
                 _ => wave,
             };
 

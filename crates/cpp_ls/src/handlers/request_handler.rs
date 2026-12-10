@@ -208,6 +208,8 @@ pub async fn on_request_handler(
     // busy with an earlier message) or never leaves it. One line at each end says which — the stall this was written
     // for turned out to be neither, but the two lines are what proved it.
     log::debug!("dispatch: {} entering", req.method);
+    // **The first request is the signal to leave a core for the editor.** The index pump uses every core until then.
+    server_context.snapshot().analysis().note_a_request();
     dispatch_request!(req, server_context, {
     // The first four are the ones the C++ analysis answers today: a location, a type, the names that can be
     // written at a cursor, and a file's diagnostics. The rest of the table is a one-line row each
