@@ -284,6 +284,8 @@ inspect facts    --fixture "a.cpp=struct S { int x; };" --file a.cpp
 - [`docs/configuration.md`](docs/configuration.md) — `.cppls.toml`, the compilation database, include paths and
   standards
 - [`docs/cpp-check.md`](docs/cpp-check.md) — project-wide checks outside an editor
+- [`docs/compute.md`](docs/compute.md) — the CPU executor: one pool, one stack size, priorities, and the memory
+  lifecycle of a load (the design that replaces the rayon index pool)
   failure modes, and the implementation plan
 
 ## AI assistance
