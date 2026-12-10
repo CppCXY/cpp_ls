@@ -252,7 +252,8 @@ fn a_definition_in_the_headers_unit(
     offset: file::coordinates::ReadingOffset,
 ) -> Option<GotoDefinitionResponse> {
     let unit = session.header_context_of(&view.path)?;
-    let (name, _) = sema::resolve::name_at(&view.root, offset.get())?;
+    // **The whole qualified spelling, not just the member.** A qualifier is part of the question.
+    let (name, _) = sema::resolve::qualified_name_at(&view.root, offset.get())?;
 
     if let Known::Yes(found) = session.index().definitions(&name, &unit)
         && let Some(declaration) = found

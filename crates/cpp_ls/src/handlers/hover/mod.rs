@@ -3416,7 +3416,10 @@ fn hover_of_the_headers_unit(
     offset: file::coordinates::ReadingOffset,
 ) -> Option<String> {
     let unit = session.header_context_of(&view.path)?;
-    let (name, _) = sema::resolve::name_at(&view.root, offset.get())?;
+    // **The whole qualified spelling, not just the member.** `ns::member` is a question about `member` *in* `ns`;
+    // asking for the bare member answers some other same-spelled declaration in scope, which is a wrong card. The
+    // qualified lookup is also what lets a genuinely unknown namespace answer nothing instead of a stranger.
+    let (name, _) = sema::resolve::qualified_name_at(&view.root, offset.get())?;
 
     // A type or value the unit's index declares. The menu is the unit's, not the header's.
     if let Known::Yes(found) = session.index().definitions(&name, &unit)
