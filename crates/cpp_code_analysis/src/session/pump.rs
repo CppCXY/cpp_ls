@@ -730,6 +730,16 @@ impl<F: FileProvider + Clone> Session<F> {
             };
         }
 
+        // **What this wave is about, before the parse.** A progress count cannot say what is slow, and a wave that
+        // never returns leaves no other place to look.
+        if !wave.is_empty() {
+            let first: Vec<String> = wave
+                .iter()
+                .take(8)
+                .map(|path| path.display().to_string())
+                .collect();
+            log::info!("prepare wave: {} root(s), first {:?}", wave.len(), first);
+        }
         let room = (steps * 4)
             .saturating_sub(self.prefetched.len())
             .max(wave.len());

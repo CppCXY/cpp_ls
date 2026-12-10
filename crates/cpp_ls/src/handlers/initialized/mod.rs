@@ -528,6 +528,9 @@ async fn index_in_background(context: ServerContextSnapshot, version: i64, load:
         // **The bar's rate** — see the report below, which is per slice.
         const PROGRESS_REPORT_EVERY: std::time::Duration = std::time::Duration::from_millis(250);
         let mut last_report = std::time::Instant::now();
+        // **A count without a clock reads as "stuck".** The numbers move slowly on a cold project because every
+        // header reached adds work, so the elapsed time is the part that tells a reader it is still going.
+        let load_started = std::time::Instant::now();
         let mut last_applied = context.inbox().applied();
         loop {
             // **Do not index while the reader is typing.**
@@ -1039,13 +1042,18 @@ async fn index_in_background(context: ServerContextSnapshot, version: i64, load:
                     context::RequestOutcome::Ready(counts) => counts,
                     _ => (pending, 0, 0, 0),
                 };
+                let elapsed = load_started.elapsed().as_secs();
                 let message = if to_read_as_a_program > 0 {
-                    format!("{to_read} files to read, {to_read_as_a_program} program(s) to read")
+                    format!(
+                        "{to_read} files to read, {to_read_as_a_program} program(s) to read — {elapsed}s elapsed"
+                    )
                 } else if to_read > 0 {
-                    format!("{to_read} files to read, {to_cook} to cook, {to_reread} to re-read")
+                    format!(
+                        "{to_read} files to read, {to_cook} to cook, {to_reread} to re-read — {elapsed}s elapsed"
+                    )
                 } else {
                     format!(
-                        "re-reading {to_reread} file(s), cooking {to_cook} file(s) for the compiler's view"
+                        "re-reading {to_reread} file(s), cooking {to_cook} file(s) for the compiler's view — {elapsed}s elapsed"
                     )
                 };
 
