@@ -122,10 +122,12 @@ pub async fn on_switch_header_context(
         .as_ref()
         .and_then(|location| uri_to_file_path(&location.uri));
 
+    let context_path = path.clone();
+    let context_chosen = chosen.clone();
     let changed = context
         .analysis()
-        .update_session("switch a header's context", |session| {
-            session.set_header_context(&path, chosen.as_deref())
+        .update_session("switch a header's context", move |session| {
+            session.set_header_context(&context_path, context_chosen.as_deref())
         })
         .await;
     let Some(changed) = changed else {

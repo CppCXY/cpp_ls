@@ -80,6 +80,7 @@ use crate::RenderedUnit;
 use crate::ScopeKind;
 use crate::SharedHeaders;
 use crate::TranslationUnit;
+use crate::compute::Compute;
 use crate::effect;
 use crate::file;
 use crate::include;
@@ -742,6 +743,9 @@ pub struct Session<F: FileProvider = DiskFiles> {
     /// file are the same question to both.
     vfs: Vfs<SessionFiles<F>>,
     store: SummaryStore<SessionFiles<F>>,
+    /// **The threads this session's CPU work runs on** — see [`crate::compute`]. `inline` unless the caller (the
+    /// server, a tool) replaces it; the analysis creates no threads of its own.
+    compute: Compute,
     /// Which paths the client's events and the project scan are about. Kept because both questions — "is this
     /// event interesting" and "is this file part of the project" — have one answer, and the cache directory is the
     /// case that makes that concrete: it is not project source and it is not an event anybody wants.

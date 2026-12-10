@@ -115,8 +115,9 @@ use std::path::PathBuf;
 use std::sync::{Arc, RwLock, RwLockReadGuard};
 use std::time::{Duration, Instant};
 
+use cpp_code_analysis::compute::{Compute, DEFAULT_STACK_BYTES, Priority, default_workers};
 use cpp_code_analysis::{DiskFiles, OpenDocuments, Session, SessionFiles, WatchFilter};
-use tokio::sync::{Mutex, Notify, Semaphore};
+use tokio::sync::{Mutex, Notify};
 
 use crate::context::RequestOutcome;
 
@@ -125,8 +126,10 @@ pub struct AnalysisState {
     inner: Arc<RwLock<Option<Session<DiskFiles>>>>,
     /// The provider chain a session is opened over, and the handle this state keeps after it is.
     files: SessionFiles<DiskFiles>,
-    /// How many queries may read at once.
-    blocking_permits: Arc<Semaphore>,
+    /// **The threads every analysis job runs on** — the pool the server owns. A new session is opened with the
+    /// same handle, so the session's index waves and the requests share one executor and one stack size. See
+    /// [`cpp_code_analysis::compute`].
+    compute: Compute,
     file_read_gate: Arc<Mutex<()>>,
     /// Held for reading by a query and for writing by an update, so that an update waits for the queries already
     /// running rather than interleaving with them. That is the whole reason it is separate from `inner`'s own lock:
@@ -259,13 +262,43 @@ impl AnalysisState {
             inner: Arc::new(RwLock::new(None)),
             files,
             gate: Arc::new(tokio::sync::RwLock::new(())),
-            blocking_permits: Arc::new(Semaphore::new(Self::analysis_parallelism())),
+            compute: Compute::inline(),
             requests_started: std::sync::atomic::AtomicBool::new(false),
             file_read_gate: Arc::new(Mutex::new(())),
             worst_write_hold: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             work: Arc::new(Notify::new()),
             last_rendered: Arc::new(std::sync::Mutex::new(None)),
         }
+    }
+
+    /// **The state a server runs on**: one pool for the session and for every query, with the stack every tree walk
+    /// needs. A test or a single-question tool keeps [`AnalysisState::new`]'s inline executor.
+    pub fn pooled() -> Self {
+        let mut state = Self::new();
+        state.compute = Compute::pool(default_workers(), DEFAULT_STACK_BYTES);
+        state
+    }
+
+    /// **The executor every analysis job of this state runs on** — the same handle a new session is opened with.
+    pub fn compute(&self) -> &Compute {
+        &self.compute
+    }
+
+    /// **Give the allocator's pages back, on every thread that allocated them.**
+    ///
+    /// `mi_collect` collects the **calling thread's** default heap only, so the sweep has to run on every worker of
+    /// the compute pool. A background job runs it, so the async side never blocks on the pool's barrier.
+    #[cfg(feature = "cli")]
+    pub async fn release_allocator_pages(&self) {
+        let compute = self.compute.clone();
+        let pool = compute.clone();
+        compute
+            .run(Priority::Background, move || {
+                pool.for_each_worker(|| unsafe {
+                    libmimalloc_sys2::mi_collect(true);
+                });
+            })
+            .await;
     }
 
     /// **Persist a few quiet cooked readings**, without taking the analysis write lock. Called by a delayed
@@ -682,26 +715,13 @@ impl AnalysisState {
         if cooks.is_empty() {
             return Vec::new();
         }
-        let permit = match self.blocking_permits.clone().acquire_owned().await {
-            Ok(permit) => permit,
-            Err(error) => {
-                log::error!("cannot schedule rendering: {error}");
-                return Vec::new();
-            }
-        };
-        match tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            cooks.into_iter().filter_map(|cook| cook.render()).collect()
-        })
-        .await
-        {
-            Ok(rendered) => rendered,
-            Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
-            Err(error) => {
-                log::error!("rendering failed: {error}");
-                Vec::new()
-            }
-        }
+        // **Rendering is CPU work, so it is a compute job**: the pool's worker count is the bound, and a request
+        // that arrives while a diagnostic is rendering is picked between two renders.
+        self.compute
+            .run(Priority::Interactive, move || {
+                cooks.into_iter().filter_map(|cook| cook.render()).collect()
+            })
+            .await
     }
 
     /// Tell the indexing pump that the queue has work in it.
@@ -770,18 +790,14 @@ impl AnalysisState {
             })
             .await;
 
-        // **The expensive half with no lock at all.** `spawn_blocking` rather than the analysis pool: this work is
-        // the background's, and it must not be one of the permits a request waits for.
+        // **The expensive half with no lock at all, on the compute's background queue.** It is the largest
+        // unprompted piece of work the server does, and the priority order is what lets a request overtake it between
+        // two files instead of waiting for the whole program.
         let prepared = match materials {
             Some(materials) => {
-                match tokio::task::spawn_blocking(move || materials.read_the_program()).await {
-                    Ok(prepared) => prepared,
-                    Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
-                    Err(error) => {
-                        log::error!("the background program read failed: {error}");
-                        return None;
-                    }
-                }
+                self.compute
+                    .run(Priority::Background, move || materials.read_the_program())
+                    .await
             }
             None => None,
         };
@@ -848,17 +864,18 @@ impl AnalysisState {
         // **`spawn_blocking`, not `run_blocking`**: the latter takes one of the permits a request waits for, and this
         // is the background's work on the same terms as the program read it belongs to.
         let inner = self.inner.clone();
-        let prepared = tokio::task::spawn_blocking(move || {
-            let session = inner
-                .read()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            session
-                .as_ref()
-                .map(|session| session.prepare_the_unit_records_of(program, from, most))
-                .unwrap_or_default()
-        })
-        .await
-        .unwrap_or_default();
+        let prepared = self
+            .compute
+            .run(Priority::Background, move || {
+                let session = inner
+                    .read()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                session
+                    .as_ref()
+                    .map(|session| session.prepare_the_unit_records_of(program, from, most))
+                    .unwrap_or_default()
+            })
+            .await;
         if prepared.is_empty() {
             return 0;
         }
@@ -1032,11 +1049,11 @@ impl AnalysisState {
     /// async server must not do with a lock it does not own. `blocking` is `block_in_place` on the multi-threaded
     /// runtime (the server's, see `cpp_ls.rs`) and a plain call in a test's current-thread one.
     pub fn with_snapshot<T>(&self, f: impl FnOnce(&Session<DiskFiles>) -> T) -> Option<T> {
-        let session = blocking(move || {
-            let session = self.read();
-            session.as_ref().map(f)
-        })?;
-        Some(session)
+        // **On the caller's thread.** The read guard is held only for the closure, and every caller is a short read
+        // (`memory_report`, a revision, the program to read next); a job here would need the guard's lifetime to
+        // travel to the pool for a lock the caller is already allowed to take.
+        let session = self.read();
+        session.as_ref().map(f)
     }
 
     /// **A request has arrived.** Called once per LSP request at dispatch; the index pump reads it to decide how
@@ -1050,13 +1067,6 @@ impl AnalysisState {
     pub fn has_requests(&self) -> bool {
         self.requests_started
             .load(std::sync::atomic::Ordering::Relaxed)
-    }
-
-    /// Logical parallelism used by the analysis blocking pool.
-    pub fn analysis_parallelism() -> usize {
-        std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(4)
     }
 
     /// The provider chain a session is opened over — the same files the live session reads.
@@ -1078,9 +1088,11 @@ impl AnalysisState {
         config_file: Option<PathBuf>,
     ) -> Option<Session<DiskFiles>> {
         let files = self.files.clone();
+        let compute = self.compute.clone();
         match tokio::task::spawn_blocking(move || {
             let session =
-                Session::open_with_config_file(root, files, filter, config_file.as_deref());
+                Session::open_with_config_file(root, files, filter, config_file.as_deref())
+                    .with_compute(compute);
             let restored = session.load_the_sharing();
             if restored > 0 {
                 log::info!("restored {restored} shared contribution(s) from the last run");
@@ -1130,14 +1142,11 @@ impl AnalysisState {
         F: FnOnce(&Session<DiskFiles>) -> Option<R> + Send + 'static,
     {
         let started = Instant::now();
-        let permit = self.blocking_permits.clone().acquire_owned().await.ok()?;
-        let waited_for_a_permit = started.elapsed().as_millis() as u64;
         let inner = self.inner.clone();
         let gate = self.gate.clone().read_owned().await;
         let waited_for_the_gate = started.elapsed().as_millis() as u64;
 
-        let result = tokio::task::spawn_blocking(move || {
-            let _permit = permit;
+        let job = self.compute.run(Priority::Interactive, move || {
             let locked = Instant::now();
             let session = inner
                 .read()
@@ -1151,37 +1160,24 @@ impl AnalysisState {
             // `?` cannot be used here — the closure answers with the timings as well — so `None` is threaded by hand:
             // "no session has been opened" is the one thing the caller distinguishes, and it is the same answer
             // whether the session was missing or the query declined.
-
             let answer = session.as_ref().and_then(f);
-
             (
                 waited_for_the_session,
                 ran.elapsed().as_millis() as u64,
                 answer,
             )
-        })
-        .await;
+        });
+        let (waited_for_the_session, ran, answer) = job.await;
 
-        match result {
-            Ok((waited_for_the_session, ran, answer)) => {
-                let took = started.elapsed().as_millis() as u64;
-                if took > QUERY_BUDGET.as_millis() as u64 {
-                    log::debug!(
-                        "a query took {took} ms — permit {waited_for_a_permit} ms, gate {gate} ms, session \
-                         {session} ms, ran {ran} ms",
-                        gate = waited_for_the_gate - waited_for_a_permit,
-                        session = waited_for_the_session,
-                    );
-                }
-                answer
-            }
-            Err(err) => {
-                if err.is_panic() {
-                    std::panic::resume_unwind(err.into_panic());
-                }
-                None
-            }
+        let took = started.elapsed().as_millis() as u64;
+        if took > QUERY_BUDGET.as_millis() as u64 {
+            log::debug!(
+                "a query took {took} ms — gate {gate} ms, session {session} ms, ran {ran} ms",
+                gate = waited_for_the_gate,
+                session = waited_for_the_session,
+            );
         }
+        answer
     }
 
     pub async fn query_blocking<R, F>(&self, f: F) -> RequestOutcome<R>
@@ -1347,10 +1343,10 @@ impl AnalysisState {
     /// The notification worker's entry point: `didOpen`, `didChange`, `didSave`, `didClose` and the client's file
     /// events all reach the session through here, and all of them need it to exist.
     /// `label` names the caller for [`AnalysisState::update`]'s budget warning — see the note there.
-    pub async fn update_session<R>(
+    pub async fn update_session<R: Send + 'static>(
         &self,
         label: &'static str,
-        f: impl FnOnce(&mut Session<DiskFiles>) -> R,
+        f: impl FnOnce(&mut Session<DiskFiles>) -> R + Send + 'static,
     ) -> Option<R> {
         self.update(label, |slot| slot.as_mut().map(f)).await
     }
@@ -1367,10 +1363,10 @@ impl AnalysisState {
     /// did exactly that and reported `analysis_state.rs:308` for every slow update, which is this function rather
     /// than the caller. A label is something a caller has to remember to pass, and that is its whole cost; what it
     /// buys is a name in the warning that says which of a dozen call sites did the work.
-    pub async fn update<R>(
+    pub async fn update<R: Send + 'static>(
         &self,
         label: &'static str,
-        f: impl FnOnce(&mut Option<Session<DiskFiles>>) -> R,
+        f: impl FnOnce(&mut Option<Session<DiskFiles>>) -> R + Send + 'static,
     ) -> R {
         let inner = self.inner.clone();
         let gate = self.gate.clone().write_owned().await;
@@ -1403,7 +1399,7 @@ impl AnalysisState {
             }
             answer
         };
-        blocking(run)
+        self.compute.run(Priority::Interactive, run).await
     }
 
     /// **The longest any update has held the analysis**, in milliseconds, since this state was created.
@@ -1424,17 +1420,12 @@ impl AnalysisState {
     }
 }
 
-/// Run `f` where blocking is allowed: on the server's multi-threaded runtime the thread hands its other tasks on
-/// (`block_in_place`), and anywhere else — a test's current-thread runtime — it is called directly, because
-/// `block_in_place` panics there.
-fn blocking<R>(f: impl FnOnce() -> R) -> R {
-    if tokio::runtime::Handle::try_current()
-        .map(|handle| handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread)
-        .unwrap_or(false)
-    {
-        tokio::task::block_in_place(f)
-    } else {
-        f()
+impl Drop for AnalysisState {
+    fn drop(&mut self) {
+        // **The pool is the server's, and it is joined here.** An inline compute (a test, a tool) makes this a
+        // no-op; a server's pool gets a bounded grace, the same trade `shutdown_timeout` makes for the runtime. A
+        // job that outlives it is left to the process, which is exiting.
+        self.compute.shutdown(Duration::from_millis(250));
     }
 }
 
@@ -1805,7 +1796,9 @@ mod tests {
         use super::super::{CancelSource, snapshot_query};
         use tokio_util::sync::CancellationToken;
 
-        let state = Arc::new(AnalysisState::new());
+        // **A pool, because the contract is about the waiting side**: the query has to be on another thread for the
+        // cancellation to be observed before it finishes. The inline executor would block this task on the query.
+        let state = Arc::new(AnalysisState::pooled());
         let root = std::env::temp_dir().join("cppls-analysis-state-tests");
         opened(&state, &root).await;
 
@@ -1849,7 +1842,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn catching_up_can_be_cancelled_while_waiting_for_the_session_lock() {
-        let state = AnalysisState::new();
+        let state = AnalysisState::pooled();
         let root = std::env::temp_dir().join("cppls-analysis-state-tests");
         opened(&state, &root).await;
 

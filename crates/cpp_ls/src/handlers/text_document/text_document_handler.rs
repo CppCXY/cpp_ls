@@ -200,7 +200,7 @@ pub async fn process_did_close_document(
     // to the *back* of the queue, because the user has stopped looking at it (`Session::did_close`).
     context
         .analysis()
-        .update_session("didClose", |session| session.did_close(&path))
+        .update_session("didClose", move |session| session.did_close(&path))
         .await;
     context.analysis().wake();
     context

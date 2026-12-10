@@ -21,6 +21,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use cpp_code_analysis::compute::{Compute, DEFAULT_STACK_BYTES, default_workers};
 use cpp_code_analysis::file::coordinates::ReadingOffset;
 use cpp_code_analysis::{DiskFiles, OpenDocuments, Session, SessionFiles, WatchFilter};
 
@@ -44,7 +45,8 @@ pub fn check_files(
         root,
         SessionFiles::new(OpenDocuments::new(), DiskFiles),
         WatchFilter::new(root),
-    );
+    )
+    .with_compute(Compute::pool(default_workers(), DEFAULT_STACK_BYTES));
     session.add_project_files(project_files.to_vec());
     // **`--index`: the whole project read before the first file** — see the flag`s note. The loop is the one
     // `Session::index_everything` runs, and it stops on its own progress test rather than on a count.

@@ -6,8 +6,14 @@ library: which threads run analysis, with which stack, in which order, and who c
 
 The short version:
 
-- **One CPU executor, `cpp_compute`, owned by the process that runs the analysis** (the server, or a tool). It is the
-  only place analysis runs; tokio keeps I/O, timers and orchestration.
+**Implementation status (2026-12-11).** The module, the `Session` handle, the switch of the index wave and of the
+server's updates/queries/program reads/records onto it, the removal of rayon, and the allocator sweep are in. The
+first shape of helping was a deadlock — a waiter would run another caller's job while holding the session read lock —
+found as hangs in the handshake suite and fixed by giving every scope its own queue (see §3.2). The working-set trim,
+the byte-budgeted wave and the load's live/RSS/peak logging are the next step; §5 and §8 are written for both.
+
+- **One CPU executor, the `compute` module of `cpp_code_analysis`, owned by the process that runs the analysis** (the
+  server, or a tool). It is the only place analysis runs; tokio keeps I/O, timers and orchestration.
 - **One stack size.** 16 MiB for every job, because tree walks are recursion over trees whose depth the grammar does
   not bound. 2 MiB async threads run no analysis.
 - **Priorities, not thread counts.** Interactive work (a request, a commit that a request is waiting behind) outranks
@@ -83,16 +89,17 @@ session reports a small fraction of that in live tables.
   changes what the parser accepts; it is not part of moving the executor.
 - Changing tokio for I/O, the watcher, the client loop, or the request protocol.
 
-## 3. The design: `cpp_compute`
+## 3. The design: the `compute` module
 
-### 3.1 A crate of its own
+### 3.1 A module of the analysis crate
 
-`crates/cpp_compute`, a workspace member with no dependencies. `cpp_code_analysis` depends on it for the `Compute`
-type (it is what a session is given), `cpp_ls` depends on it for the pool it owns, and the tools (`cpp_inspect`,
-`cpp_check`) depend on it to choose their own worker count. A crate rather than a module in the analysis library
-because the library must not own a process-wide scheduler: a tool that wants one thread, or a test that wants
-determinism, has no way to say so when the pool is a `OnceLock` inside the analysis (which is exactly today's rayon
-pool).
+`crates/cpp_code_analysis/src/compute`, with no dependencies of its own. The executor is the analysis's: `Session`
+takes a `Compute` handle, every caller that depends on the analysis can reach the type, and the tools (`cpp_inspect`,
+`cpp_check`) choose their own worker count through the same handle. A module rather than a crate because the only
+consumer of the type is the analysis and its callers — and because a library must not own a **process-wide** scheduler
+with no way to opt out: a tool that wants one thread, or a test that wants determinism, says so with
+`Compute::inline`, which is what `Session` starts with (the rayon pool it replaces was a `OnceLock` inside the
+library, created by whichever crate first indexed anything).
 
 ```rust
 pub struct Compute(Arc<Pool>);            // Clone + Send + Sync
@@ -101,7 +108,7 @@ impl Compute {
     pub fn inline() -> Compute;           // no threads; jobs run on the caller
     pub fn workers(&self) -> usize;
     pub fn run<R: Send + 'static>(&self, priority: Priority, job: impl FnOnce() -> R + Send + 'static) -> Job<R>;
-    pub fn scope<'s, R>(&self, priority: Priority, body: impl FnOnce(&Scope<'s>) -> R + 's) -> R;
+    pub fn scope<'s, R>(&self, body: impl FnOnce(&Scope<'s>) -> R + 's) -> R;
     pub fn for_each_worker(&self, f: impl Fn() + Sync + Send);
     pub fn shutdown(self, grace: std::time::Duration);
 }
@@ -138,10 +145,15 @@ pub enum Priority { Interactive, Background }
 - One mutex, two `VecDeque`s and a `Condvar`. A worker pops from `Interactive` until it is empty, then `Background`;
   when both are empty it waits. There is no per-worker queue and no work stealing between workers: the work here is a
   flat map over independent files, and a single queue is what makes priority and the byte budget exact.
-- **Helping.** A job that calls `scope` (or `for_each_worker`) must not deadlock against its own scope's jobs, so the
-  worker that is waiting for a scope first runs queued jobs itself: interactive first, then the scope's own pending
-  jobs, then anything else. This is the one scheduling rule beyond priority, and it is what makes
-  `prepare_a_wave`-inside-`update_session` safe.
+- **Helping.** A thread that waits for a scope runs **that scope's own queued jobs** — nothing else. This is the one
+  scheduling rule beyond priority, and it is what makes `prepare_a_wave`-inside-`update_session` safe: the wave holds
+  the session's read lock while its scope is open, and the files it helps with are the scope's, which take no session
+  lock. Running *any* queued job there would be the deadlock this design had: the waiter, holding the read lock,
+  would run a commit (a write) or a query (a second read) and wait for a lock its own thread holds. A scope's jobs
+  therefore live in the scope's queue, not in the pool's global queues; a worker takes them only when both global
+  queues are empty, and a caller waiting in `Scope::wait` takes them from its own queue first. The handshake suite
+  found the first version of this (a waiter lent a worker to another caller's job) as a hang; the regression test in
+  §7 is that shape.
 - **Panic.** A job runs under `catch_unwind`; the payload is stored and the worker survives. A scope resumes the
   panic on the thread that called `scope` after its jobs have finished; an awaited `Job` resumes it in the poll.
 - **Cancellation** is cooperative inside the job, as it is today: the server's request closure already holds a
@@ -181,7 +193,7 @@ CPU path becomes a job:
 | `run_blocking` / `query_blocking` → `spawn_blocking` + permit | `compute.run(Interactive, move ‖ { let session = inner.read(); f(&session) })` and await; the permit semaphore is deleted (the pool is the bound) |
 | `read_a_program`: `spawn_blocking(read_the_program)` | `compute.run(Background, move ‖ materials.read_the_program())`; gather and commit are `Interactive` jobs |
 | `persist_the_unit_records`: `spawn_blocking` | `compute.run(Background, …)` |
-| pump: `run_blocking("prepare a wave")` → rayon inside the library | `compute.run(Background, ‖ session.prepare_background_wave(...))`; inside, `prepare_a_slice` uses the session's compute with `scope(Background, …)` and the waiting worker helps |
+| pump: `run_blocking("prepare a wave")` → rayon inside the library | an interactive `compute.run` whose closure calls `session.prepare_background_wave`; inside, `prepare_closure` submits one job per file to the session's compute with `scope(…)`, and the waiting worker helps with them |
 | pump: `update_session("index slice")` | `compute.run(Interactive, …)` |
 | `finish_the_load`: `spawn_blocking(visit_index_workers(mi_collect))` | `compute.for_each_worker(‖ mi_collect(true))` + the same on the main thread |
 
@@ -251,17 +263,19 @@ Moving CPU onto one pool is what makes the allocator sweep correct; it is also w
 - `AnalysisState::blocking` (the `block_in_place` helper), every CPU `spawn_blocking` call in `analysis_state.rs`, and
   the `blocking_permits` semaphore.
 - `Session::prepare_wave_with`'s `workers` parameter and its call sites.
-- The 16 MiB/2 MiB split: `COMPUTE_STACK` is one constant in `cpp_compute`, and tokio's threads never run analysis.
+- The 16 MiB/2 MiB split: `DEFAULT_STACK_BYTES` is one constant in `compute`, and tokio's threads never run analysis.
 
 ## 7. Tests
 
-`cpp_compute`'s own suite:
+The module's own suite:
 
 - **priority**: with one worker and a blocker holding it, queue a background job and an interactive one; the
   interactive one runs first.
 - **scope**: a scope's jobs borrow a local; the scope does not return before they finish; a job spawned from inside a
   job through the same scope is waited for.
-- **helping**: a pool with one worker, a job that opens a scope and spawns into it, completes (the deadlock test).
+- **helping**: a pool with one worker, a job that opens a scope and spawns into it, completes; and the regression
+  test where a second caller's job wants the lock the first one holds — the waiter must run its own scope's jobs and
+  nothing else (the deadlock the handshake suite found).
 - **panic**: a panicking job does not kill the worker; the scope/`await` resumes the panic; the pool still answers.
 - **inline**: `Compute::inline()` runs jobs in order on the caller, `for_each_worker` runs once, and the answers equal
   the pool's.
@@ -286,7 +300,8 @@ Integration:
 
 ## 9. Acceptance
 
-- `cargo tree -i rayon` prints nothing; `cpp_compute` is the only executor; no analysis code runs on a tokio thread.
+- `cargo tree -i rayon` prints nothing; the `compute` module is the only executor; no analysis code runs on a
+  tokio thread.
 - The whole-tree LLVM load (51 041 files) is **no slower** than 15.7 min cold; `llvm/lib` stays near 4.5 min and
   `clang/lib` near 6.3 min.
 - Query p95 during a background load is lower than the chunk-granularity baseline (measured with the existing

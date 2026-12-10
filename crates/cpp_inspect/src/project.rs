@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use clap::Args;
+use cpp_code_analysis::compute::{Compute, DEFAULT_STACK_BYTES, default_workers};
 use cpp_code_analysis::{DiskFiles, FileView, OpenDocuments, Session, SessionFiles, WatchFilter};
 
 /// Where the question's project and file are.
@@ -186,6 +187,13 @@ pub fn open(args: &ProjectArgs) -> Result<Opened, String> {
         // API that one caller uses.
         let name: &'static str = Box::leak(args.db.clone().into_boxed_str());
         name
+    })
+    // **A breadth question indexes on the pool** — one job per file; a single question keeps the inline executor,
+    // because spawning a pool for one parse is the cost the pool exists to avoid.
+    .with_compute(if args.index || args.all_files {
+        Compute::pool(default_workers(), DEFAULT_STACK_BYTES)
+    } else {
+        Compute::inline()
     });
     let opened = opened_at.elapsed();
     let files: Vec<PathBuf> = match args.all_files || args.index {

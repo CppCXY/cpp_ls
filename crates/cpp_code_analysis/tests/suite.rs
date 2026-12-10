@@ -25,6 +25,8 @@ mod completion;
 mod completion_config;
 #[path = "suite/completion_doc.rs"]
 mod completion_doc;
+#[path = "suite/compute.rs"]
+mod compute;
 #[path = "suite/conditional_definitions.rs"]
 mod conditional_definitions;
 #[path = "suite/conditional_environment.rs"]

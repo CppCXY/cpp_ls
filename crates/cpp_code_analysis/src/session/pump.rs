@@ -9,7 +9,6 @@ use crate::FileSummary;
 use crate::TranslationUnit;
 use crate::cache;
 use crate::index;
-use crate::index::store::default_index_workers;
 
 impl<F: FileProvider + Clone> Session<F> {
     /// Mark **the files a reader is looking at** for cooking, skipping the ones that already have a reading.
@@ -503,12 +502,12 @@ impl<F: FileProvider + Clone> Session<F> {
                     let queue = &self.queue;
                     let prefetched = &self.prefetched;
                     self.store.prepare_closure(
+                        self.compute(),
                         &wave,
                         |target| {
                             !queue.is_worked(target) && !prefetched.contains_key(&queue_key(target))
                         },
                         room.min(steps * 2).max(wave.len()),
-                        default_index_workers(),
                     )
                 };
 
@@ -620,25 +619,10 @@ impl<F: FileProvider + Clone> Session<F> {
     }
 
     pub fn prepare_background_wave(&self, steps: usize) -> PreparedWave {
-        self.prepare_background_wave_with(steps, default_index_workers())
-    }
-
-    /// **A wave prepared on `workers` parsers.** The index pump passes every core while nobody is waiting and the
-    /// request-reserving count afterwards; tests and callers with no policy keep [`default_index_workers`].
-    pub fn prepare_background_wave_with(&self, steps: usize, workers: usize) -> PreparedWave {
-        self.prepare_wave_with(steps, true, workers)
+        self.prepare_wave(steps, true)
     }
 
     pub(crate) fn prepare_wave(&self, steps: usize, defer_open_files: bool) -> PreparedWave {
-        self.prepare_wave_with(steps, defer_open_files, default_index_workers())
-    }
-
-    pub(crate) fn prepare_wave_with(
-        &self,
-        steps: usize,
-        defer_open_files: bool,
-        workers: usize,
-    ) -> PreparedWave {
         let revision = Some(self.revision());
         // **The files [`Session::commit_a_wave`] is about to pop**, which is what `peek` answers — the queue as it
         // stands now, without taking anything. A file a step discovers later can outrank these and is prepared on a
@@ -763,6 +747,7 @@ impl<F: FileProvider + Clone> Session<F> {
         let queue = &self.queue;
         let prefetched = &self.prefetched;
         prepared.extend(self.store.prepare_closure(
+            self.compute(),
             &wave,
             |target| {
                 !queue.is_worked(target)
@@ -771,7 +756,6 @@ impl<F: FileProvider + Clone> Session<F> {
                         || wave.iter().any(|root| queue_key(root) == queue_key(target)))
             },
             room,
-            workers,
         ));
         PreparedWave {
             prepared,

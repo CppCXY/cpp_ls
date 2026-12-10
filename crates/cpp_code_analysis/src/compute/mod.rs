@@ -1,8 +1,11 @@
 //! # The compute executor
 //!
 //! **Every CPU-bound analysis job runs here** — a request's query, a commit that a request is waiting behind, an
-//! index wave, a program read, a cook — on threads this crate owns, with one stack size and one priority order.
+//! index wave, a program read, a cook — on threads this module owns, with one stack size and one priority order.
 //! `docs/compute.md` is the decision; this is its implementation.
+//!
+//! It is a module rather than a crate because it is the analysis's executor: `Session` takes a [`Compute`] handle,
+//! and every caller that already depends on the analysis can reach it without a dependency of its own.
 //!
 //! # Why one pool
 //!
@@ -27,9 +30,10 @@
 //! `rayon::scope`. Two rules keep that from deadlocking:
 //!
 //! 1. A job may `scope` and spawn into it; it must **not** block on a [`Job`] it submitted with [`Compute::run`]. A
-//!    worker that waits for a scope first runs queued jobs itself (helping), which is what makes
-//!    `prepare_a_wave`-inside-`update_session` safe; there is no equivalent service for a `run`-and-wait inside a job,
-//!    and the codebase does not need one.
+//!    thread that waits for a scope runs that scope's **own** queued jobs (helping) — never another caller's job —
+//!    which is what makes `prepare_a_wave`-inside-`update_session` safe: the work it helps with is the wave's files,
+//!    which take no session lock, so it cannot re-enter a lock its caller already holds. There is no equivalent
+//!    service for a `run`-and-wait inside a job, and the codebase does not need one.
 //! 2. Only the async side awaits [`Job`]s; a synchronous caller uses [`Job::wait`].
 //!
 //! # Inline
@@ -40,13 +44,13 @@
 //! # Example
 //!
 //! ```
-//! use cpp_compute::{Compute, Priority};
+//! use cpp_code_analysis::compute::{Compute, Priority};
 //! use std::sync::atomic::{AtomicUsize, Ordering};
 //! use std::sync::Arc;
 //!
-//! let compute = Compute::pool(2, cpp_compute::DEFAULT_STACK_BYTES);
+//! let compute = Compute::pool(2, cpp_code_analysis::compute::DEFAULT_STACK_BYTES);
 //! let sum = Arc::new(AtomicUsize::new(0));
-//! compute.scope(Priority::Background, |scope| {
+//! compute.scope(|scope| {
 //!     for value in 0..8usize {
 //!         let sum = sum.clone();
 //!         scope.spawn(move || {
@@ -59,7 +63,7 @@
 //! ```
 
 use std::any::Any;
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::future::Future;
 use std::marker::PhantomData;
 use std::mem::transmute;
@@ -67,7 +71,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::pin::Pin;
 use std::sync::{Arc, Barrier, Condvar, Mutex, MutexGuard};
 use std::task::{Context, Poll, Waker};
-use std::thread::{self, JoinHandle};
+use std::thread::{self, JoinHandle, ThreadId};
 use std::time::{Duration, Instant};
 
 /// **The stack every compute thread is created with.**
@@ -148,6 +152,13 @@ struct State {
 struct Pool {
     state: Mutex<State>,
     work: Condvar,
+    /// **The scopes with jobs still to run.** A scope's jobs are not in the global queues — see [`ScopeState`] —
+    /// so an idle worker looks here after the global queues are empty.
+    scopes: Mutex<Vec<std::sync::Weak<ScopeState>>>,
+    /// **The pool's own threads, by identity.** What a caller consults to know whether it is already one of them: a
+    /// job that runs `for_each_worker` must not count itself twice, and a test must be able to say "these threads and
+    /// no others". A registry rather than a thread-local, which is a rule this crate checks.
+    worker_ids: Mutex<HashSet<ThreadId>>,
     /// How many threads are still alive, and the condition a shutdown waits on.
     remaining: Mutex<usize>,
     finished: Condvar,
@@ -183,6 +194,8 @@ impl Compute {
                 stopping: false,
             }),
             work: Condvar::new(),
+            scopes: Mutex::new(Vec::new()),
+            worker_ids: Mutex::new(HashSet::new()),
             remaining: Mutex::new(workers),
             finished: Condvar::new(),
             threads: Mutex::new(None),
@@ -260,12 +273,25 @@ impl Compute {
     ///
     /// The spawned closures are erased to `'static`, which is sound for the reason the scope exists: nothing that
     /// borrows `'scope` can outlive the scope, and the scope does not return while a job is pending.
-    pub fn scope<'scope, R>(
+    pub fn scope<'scope, R>(&self, body: impl FnOnce(&Scope<'scope>) -> R + 'scope) -> R {
+        self.scope_with(true, body)
+    }
+
+    /// [`Compute::scope`], with the choice of whether the waiting caller may run its own scope's jobs.
+    ///
+    /// `for_each_worker` passes `false`: its jobs wait on a barrier, so a caller that ran one would arrive twice and
+    /// leave the last worker with a job nobody picks up.
+    fn scope_with<'scope, R>(
         &self,
-        priority: Priority,
+        helping: bool,
         body: impl FnOnce(&Scope<'scope>) -> R + 'scope,
     ) -> R {
-        let state = Arc::new(ScopeState::new(priority));
+        let state = Arc::new(ScopeState::new(helping));
+        if let Inner::Pool(pool) = &*self.inner
+            && let Ok(mut scopes) = pool.scopes.lock()
+        {
+            scopes.push(Arc::downgrade(&state));
+        }
         let scope = Scope {
             compute: self.clone(),
             state: state.clone(),
@@ -298,22 +324,33 @@ impl Compute {
             f();
             return;
         };
-        let workers = pool.workers;
-        let barrier = Arc::new(Barrier::new(workers));
+        // **One visit per worker, with the caller counting as one when it is a worker itself.** The caller runs `f`
+        // on its own thread at the end; the jobs cover the other workers. A job that blocks on the barrier occupies
+        // its worker, so `jobs` distinct workers is what the barrier proves; the waiter does not help here, or it
+        // would be both a job and the caller.
+        let here = pool.is_a_worker_thread();
+        let jobs = if here {
+            pool.workers.saturating_sub(1)
+        } else {
+            pool.workers
+        };
         let f = Arc::new(f);
-        self.scope(Priority::Background, |scope| {
-            for _ in 0..workers {
-                let barrier = barrier.clone();
-                let f = f.clone();
-                scope.spawn(move || {
-                    let outcome = catch_unwind(AssertUnwindSafe(|| f()));
-                    barrier.wait();
-                    if let Err(panic) = outcome {
-                        resume_unwind(panic);
-                    }
-                });
-            }
-        });
+        if jobs > 0 {
+            let barrier = Arc::new(Barrier::new(jobs));
+            self.scope_with(false, |scope| {
+                for _ in 0..jobs {
+                    let barrier = barrier.clone();
+                    let f = f.clone();
+                    scope.spawn(move || {
+                        let outcome = catch_unwind(AssertUnwindSafe(|| f()));
+                        barrier.wait();
+                        if let Err(panic) = outcome {
+                            resume_unwind(panic);
+                        }
+                    });
+                }
+            });
+        }
         f();
     }
 
@@ -332,6 +369,18 @@ impl Compute {
             state.stopping = true;
             state.interactive.clear();
             state.background.clear();
+        }
+        // **A scope's queued jobs are cancelled the same way**, so a caller waiting for its scope is released rather
+        // than left waiting for work that will never run. The `Queued` drop calls the cancel callback, which is what
+        // decrements the scope's pending count.
+        if let Ok(mut scopes) = pool.scopes.lock() {
+            for weak in scopes.drain(..) {
+                if let Some(scope) = weak.upgrade()
+                    && let Ok(mut queue) = scope.queue.lock()
+                {
+                    queue.clear();
+                }
+            }
         }
         pool.work.notify_all();
 
@@ -375,16 +424,29 @@ impl Compute {
         }
     }
 
-    /// One queued job, for a worker that is waiting on a scope and helps — see [`Scope::wait`].
-    fn take(&self) -> Option<Queued> {
+    /// **Wake the pool after a scope has published a job** — taken under the state mutex so that a worker that has
+    /// just found the queues empty and is about to wait cannot lose the wakeup.
+    fn wake_workers(&self) {
         let Inner::Pool(pool) = &*self.inner else {
-            return None;
+            return;
         };
-        pool.take()
+        if let Ok(state) = pool.state.lock() {
+            // Under the mutex, for the reason `Pool::submit` states: the worker checks and waits under it.
+            pool.work.notify_all();
+            drop(state);
+        }
     }
 }
 
 impl Pool {
+    /// Is the calling thread one of this pool's workers?
+    fn is_a_worker_thread(&self) -> bool {
+        self.worker_ids
+            .lock()
+            .map(|ids| ids.contains(&thread::current().id()))
+            .unwrap_or(false)
+    }
+
     fn submit(&self, priority: Priority, job: Queued) {
         {
             let Ok(mut state) = self.state.lock() else {
@@ -401,24 +463,18 @@ impl Pool {
                 Priority::Interactive => state.interactive.push_back(job),
                 Priority::Background => state.background.push_back(job),
             }
+            // **Under the mutex.** A worker checks the queues and waits while holding this mutex; notifying after
+            // releasing it would let the worker wait between the push and the wake and sleep on a full queue.
+            self.work.notify_one();
         }
-        self.work.notify_one();
-    }
-
-    fn take(&self) -> Option<Queued> {
-        let Ok(mut state) = self.state.lock() else {
-            return None;
-        };
-        state
-            .interactive
-            .pop_front()
-            .or_else(|| state.background.pop_front())
     }
 }
 
-/// A worker: take an interactive job, else a background one, else wait.
+/// A worker: an interactive job first, then a background one, then a scope's queued work, else wait.
 fn pool_worker(pool: &Arc<Pool>) {
-    WORKER.with(|worker| worker.set(true));
+    if let Ok(mut ids) = pool.worker_ids.lock() {
+        ids.insert(thread::current().id());
+    }
     loop {
         let job = {
             let Ok(mut state) = pool.state.lock() else {
@@ -437,6 +493,13 @@ fn pool_worker(pool: &Arc<Pool>) {
                 {
                     break job;
                 }
+                // **A scope's jobs are the wave's files**, and they come after the global queues: an interactive
+                // request still overtakes the next file. The lookup is made under the state mutex, which is the
+                // mutex a publisher takes after queueing a job, so the wake cannot be lost between this check and
+                // the wait below.
+                if let Some(job) = take_a_scoped_job(pool) {
+                    break job;
+                }
                 state = pool
                     .work
                     .wait(state)
@@ -447,6 +510,30 @@ fn pool_worker(pool: &Arc<Pool>) {
     }
 }
 
+/// Take one job from any live scope, while the pool's state mutex is held.
+///
+/// Scope jobs are not in the global queues (see [`ScopeState`]): a scope's caller must be able to run *its own* jobs
+/// while it waits without ever running another caller's — see [`Scope::wait`]. The registry is cleaned of scopes whose
+/// last handle is gone.
+fn take_a_scoped_job(pool: &Pool) -> Option<Queued> {
+    let Ok(mut scopes) = pool.scopes.lock() else {
+        return None;
+    };
+    let mut found = None;
+    scopes.retain(|weak| {
+        let Some(scope) = weak.upgrade() else {
+            return false;
+        };
+        if found.is_none()
+            && let Ok(mut queue) = scope.queue.lock()
+        {
+            found = queue.pop_front();
+        }
+        true
+    });
+    found
+}
+
 fn worker_exit(pool: &Pool) {
     if let Ok(mut remaining) = pool.remaining.lock() {
         *remaining = remaining.saturating_sub(1);
@@ -454,15 +541,6 @@ fn worker_exit(pool: &Pool) {
             pool.finished.notify_all();
         }
     }
-}
-
-// Is the calling thread one of the pool's workers? A waiting worker helps; anything else waits for the workers.
-thread_local! {
-    static WORKER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-fn on_a_worker() -> bool {
-    WORKER.with(std::cell::Cell::get)
 }
 
 /// The state of one job: its outcome when it is done, and the waker to tell the waiter about it.
@@ -565,21 +643,29 @@ fn finished<R>(outcome: Result<R, Panic>) -> R {
     }
 }
 
-/// The shared state of one scope: how many jobs are outstanding, and the first panic among them.
+/// The shared state of one scope: the jobs it has spawned and nobody has taken yet, how many are outstanding, and
+/// the first panic among them.
 struct ScopeState {
+    /// **This scope's jobs, waiting for a thread.** They are queued here rather than in the pool's global queues so
+    /// that the caller waiting in [`Scope::wait`] runs *its own* jobs and nothing else: helping is how a
+    /// `prepare_a_wave`-inside-`update_session` makes progress on one thread, and running another caller's job there
+    /// would mean re-entering a lock the caller already holds.
+    queue: Mutex<VecDeque<Queued>>,
+    /// Whether the waiting caller may run the queue itself — see [`Compute::for_each_worker`].
+    helping: bool,
     pending: Mutex<usize>,
-    ready: Condvar,
+    finished: Condvar,
     panic: Mutex<Option<Panic>>,
-    priority: Priority,
 }
 
 impl ScopeState {
-    fn new(priority: Priority) -> ScopeState {
+    fn new(helping: bool) -> ScopeState {
         ScopeState {
+            queue: Mutex::new(VecDeque::new()),
+            helping,
             pending: Mutex::new(0),
-            ready: Condvar::new(),
+            finished: Condvar::new(),
             panic: Mutex::new(None),
-            priority,
         }
     }
 
@@ -589,11 +675,19 @@ impl ScopeState {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    /// **Publish one job.** The waiter and the pool both get a wakeup: either may be the thread that runs it.
+    fn push(&self, job: Queued) {
+        if let Ok(mut queue) = self.queue.lock() {
+            queue.push_back(job);
+        }
+        self.finished.notify_all();
+    }
+
     fn finish_one(&self) {
         let mut pending = self.pending();
         *pending = pending.saturating_sub(1);
         if *pending == 0 {
-            self.ready.notify_all();
+            self.finished.notify_all();
         }
     }
 }
@@ -606,7 +700,8 @@ pub struct Scope<'scope> {
 }
 
 impl<'scope> Scope<'scope> {
-    /// Spawn one job into the scope. It runs at the scope's priority and may borrow `'scope`.
+    /// Spawn one job into the scope. It may borrow `'scope`, and it runs after the pool's own queues (a scope is
+    /// background work: an interactive job still overtakes the next file of a wave).
     pub fn spawn(&self, job: impl FnOnce() + Send + 'scope) {
         if self.compute.is_inline() {
             job();
@@ -631,34 +726,48 @@ impl<'scope> Scope<'scope> {
         });
         let cancelled = self.state.clone();
         let cancel: Cancel = Box::new(move || cancelled.finish_one());
-        self.compute
-            .submit(self.state.priority, Queued::new(body, cancel));
+        self.state.push(Queued::new(body, cancel));
+        self.compute.wake_workers();
     }
 }
 
 type BodyErased<'scope> = Box<dyn FnOnce() + Send + 'scope>;
 
 impl Scope<'_> {
-    /// Wait for every job spawned into the scope, running queued jobs on this thread when it is a worker (helping),
+    /// **Wait for every job spawned into the scope**, running this scope's own queued jobs on this thread (helping),
     /// and answer the first panic a job raised.
+    ///
+    /// Helping is what lets one thread open a scope and wait for it: the jobs it runs are this scope's, so a caller
+    /// that already holds a lock can still make its scope progress. It is also why a scope's jobs live in the scope's
+    /// queue rather than the pool's.
     fn wait(&self) -> Option<Panic> {
-        let mut pending = self.state.pending();
-        while *pending > 0 {
-            if on_a_worker()
-                && let Some(job) = self.compute.take()
-            {
-                drop(pending);
-                job.run();
-                pending = self.state.pending();
-                continue;
+        loop {
+            if self.state.helping {
+                let job = self
+                    .state
+                    .queue
+                    .lock()
+                    .ok()
+                    .and_then(|mut queue| queue.pop_front());
+                if let Some(job) = job {
+                    job.run();
+                    continue;
+                }
             }
-            pending = self
+            let Ok(pending) = self.state.pending.lock() else {
+                break;
+            };
+            if *pending == 0 {
+                break;
+            }
+            // **A bounded wait rather than a prediction about who publishes next.** A job can be queued between the
+            // check above and this wait; the publisher notifies, but that notify can arrive before the wait begins.
+            // Two milliseconds is far below a parse and keeps the loop honest without a deadlock.
+            let _ = self
                 .state
-                .ready
-                .wait(pending)
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                .finished
+                .wait_timeout(pending, Duration::from_millis(2));
         }
-        drop(pending);
         self.state
             .panic
             .lock()
@@ -755,7 +864,7 @@ mod tests {
         let compute = pool(3);
         let data: Vec<usize> = (0..9).collect();
         let written = Arc::new(Mutex::new(vec![0usize; data.len()]));
-        compute.scope(Priority::Background, |scope| {
+        compute.scope(|scope| {
             for (index, value) in data.iter().enumerate() {
                 let written = written.clone();
                 let value = *value;
@@ -777,7 +886,7 @@ mod tests {
         let inner = compute.clone();
         let total = compute
             .run(Priority::Interactive, move || {
-                inner.scope(Priority::Background, |scope| {
+                inner.scope(|scope| {
                     for value in 0..4usize {
                         let sum = sum.clone();
                         scope.spawn(move || {
@@ -789,6 +898,43 @@ mod tests {
             })
             .wait();
         assert_eq!(total, 6);
+        compute.shutdown(Duration::from_secs(2));
+    }
+
+    /// **A scope's waiter runs only its own scope's jobs.** With one worker, a job that holds a lock opens a scope;
+    /// another job queued behind it wants the same lock. If the waiter helped with *any* queued job, it would run the
+    /// second job while holding the lock and deadlock — the shape `prepare_a_wave` (read lock held, scope open) and a
+    /// commit (write lock) had.
+    #[test]
+    fn a_scope_waiter_does_not_run_another_callers_job() {
+        let compute = pool(1);
+        let held = Arc::new(Mutex::new(()));
+        let (finished_tx, finished_rx) = mpsc::channel();
+
+        let scope_holder = held.clone();
+        let inner = compute.clone();
+        let outer = compute.run(Priority::Interactive, move || {
+            let _held = scope_holder.lock().unwrap();
+            inner.scope(|scope| {
+                for _ in 0..4 {
+                    scope.spawn(thread::yield_now);
+                }
+            });
+            finished_tx.send(()).unwrap();
+        });
+
+        let waiter = held.clone();
+        let other = compute.run(Priority::Interactive, move || {
+            let _held = waiter.lock().unwrap();
+            7
+        });
+
+        assert!(
+            finished_rx.recv_timeout(Duration::from_secs(5)).is_ok(),
+            "a scope's waiter ran another caller's job and deadlocked"
+        );
+        outer.wait();
+        assert_eq!(other.wait(), 7);
         compute.shutdown(Duration::from_secs(2));
     }
 
@@ -811,7 +957,7 @@ mod tests {
     fn a_panicking_scope_job_is_resumed_after_the_scope() {
         let compute = pool(2);
         let outcome = catch_unwind(AssertUnwindSafe(|| {
-            compute.scope(Priority::Background, |scope| {
+            compute.scope(|scope| {
                 scope.spawn(|| panic!("a scoped panic"));
             });
         }));

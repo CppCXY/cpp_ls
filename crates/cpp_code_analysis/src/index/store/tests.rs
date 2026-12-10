@@ -8,6 +8,7 @@ use crate::FileSummary;
 use crate::Known;
 use crate::MAX_INCLUDE_DEPTH;
 use crate::cache;
+use crate::compute::Compute;
 use crate::file;
 use crate::file::paths::MemoryFiles;
 use crate::include::config::CompilerConfig;
@@ -94,7 +95,10 @@ fn preparing_files_together_gives_the_index_reading_them_one_by_one_gives() {
     }
 
     let (mut together, root_together) = store("prepared-together", &files);
-    for (path, prepared) in paths.iter().zip(together.prepare_many(&paths)) {
+    for (path, prepared) in paths
+        .iter()
+        .zip(together.prepare_many(&Compute::inline(), &paths))
+    {
         let _ = together.commit(path, prepared);
     }
 
@@ -192,7 +196,12 @@ fn preparing_a_closure_reaches_every_file_it_includes_within_its_limits() {
     let (store, root) = store("prepare-closure", &files);
     let main = std::path::PathBuf::from("/p/main.cpp");
 
-    let everything = store.prepare_closure(std::slice::from_ref(&main), |_| true, 1000, 1);
+    let everything = store.prepare_closure(
+        &Compute::inline(),
+        std::slice::from_ref(&main),
+        |_| true,
+        1000,
+    );
     let mut reached: Vec<String> = everything
         .iter()
         .map(|(path, _)| path.to_string_lossy().into_owned())
@@ -207,7 +216,12 @@ fn preparing_a_closure_reaches_every_file_it_includes_within_its_limits() {
     );
     assert_eq!(everything.len(), 31, "and no file was prepared twice");
 
-    let limited = store.prepare_closure(std::slice::from_ref(&main), |_| true, 10, 1);
+    let limited = store.prepare_closure(
+        &Compute::inline(),
+        std::slice::from_ref(&main),
+        |_| true,
+        10,
+    );
     assert!(
         limited.len() <= 10,
         "the budget bounds the call: {}",
@@ -219,10 +233,10 @@ fn preparing_a_closure_reaches_every_file_it_includes_within_its_limits() {
     );
 
     let refusing = store.prepare_closure(
+        &Compute::inline(),
         std::slice::from_ref(&main),
         |path| !path.ends_with("h1.h"),
         1000,
-        1,
     );
     assert!(
         refusing

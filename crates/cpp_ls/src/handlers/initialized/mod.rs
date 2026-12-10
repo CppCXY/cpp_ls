@@ -30,9 +30,6 @@ use cpp_code_analysis::DEFAULT_FORMATTER;
 use cpp_code_analysis::DiskFiles;
 use cpp_code_analysis::Session;
 use cpp_code_analysis::StepOutcome;
-use cpp_code_analysis::index::store::{
-    all_index_workers, default_index_workers, visit_index_workers,
-};
 use cpp_code_analysis::session;
 use cpp_code_analysis::summary_codec;
 mod client_config;
@@ -597,18 +594,14 @@ async fn index_in_background(context: ServerContextSnapshot, version: i64, load:
             // takes the executor away from every request in flight for the length of the wave. Measured with the
             // latency fixture: one completion in about twelve lost **1.7 s** with no session lock held at all — the
             // lock was free and the thread was busy. That is the difference `spawn_blocking` makes.
-            // **Every core while nobody is waiting.** The first request marks the analysis, and from then on one
-            // core is left for the editor — the rule this whole load is ultimately serving.
-            let workers = if context.analysis().has_requests() {
-                default_index_workers()
-            } else {
-                all_index_workers()
-            };
+            // **The wave prepares on the compute's background queue.** The pool's priority order is what leaves the
+            // editor a worker: an interactive job is picked before the next file of the wave, so the old
+            // "one core while a request is in flight" heuristic is not needed.
             let preparing = std::time::Instant::now();
             let prepared = context
                 .analysis()
                 .run_blocking("prepare a wave", move |session| {
-                    Some(session.prepare_background_wave_with(wave, workers))
+                    Some(session.prepare_background_wave(wave))
                 })
                 .await
                 .unwrap_or_default();
@@ -618,7 +611,7 @@ async fn index_in_background(context: ServerContextSnapshot, version: i64, load:
 
             let Some((pending, drain, claimed, held, committed)) = context
                 .analysis()
-                .update_session("index slice", |session| {
+                .update_session("index slice", move |session| {
                     // **Timed, and split, because the count is only a proxy for the one number a caller can feel:**
                     // how long the write lock is held. The parse is no longer in this window — it was paid for under
                     // the read lock above — and neither is the drain that follows the inserts, which comes back as a
@@ -1405,14 +1398,9 @@ async fn finish_the_load(context: &ServerContextSnapshot, load: &LoadIndicator) 
     #[cfg(feature = "cli")]
     {
         // **Every thread that parsed during the load**, not just this one: mimalloc's arenas are thread-local, and
-        // the worker that built a closure's rendering is the one holding its freed segments.
-        let _ = tokio::task::spawn_blocking(|| {
-            visit_index_workers(|| unsafe {
-                libmimalloc_sys2::mi_collect(true);
-            });
-            unsafe { libmimalloc_sys2::mi_collect(true) };
-        })
-        .await;
+        // the worker that built a closure's rendering is the one holding its freed segments. All of those threads
+        // are the compute pool's now, which is what makes one sweep enough.
+        context.analysis().release_allocator_pages().await;
     }
     load.retire();
     log::info!(

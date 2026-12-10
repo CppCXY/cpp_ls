@@ -49,7 +49,9 @@ impl ServerContext {
     ) -> Self {
         let client = Arc::new(ClientProxy::new(conn));
 
-        let analysis = Arc::new(AnalysisState::new());
+        // **The server's one CPU executor.** The session and every query share it, so one stack size, one
+        // priority order and one set of threads to sweep for the allocator.
+        let analysis = Arc::new(AnalysisState::pooled());
         let lsp_features = Arc::new(LspFeatures::new(
             client_capabilities,
             client_id,

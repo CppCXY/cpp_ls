@@ -7,6 +7,7 @@ use crate::FileSummary;
 use crate::MacroDefinitions;
 use crate::ParsedDefinitions;
 use crate::completion;
+use crate::compute::Compute;
 use crate::effect;
 use crate::index;
 use crate::project;
@@ -189,6 +190,7 @@ impl<F: FileProvider + Clone> Session<F> {
             files,
             documents,
             store,
+            compute: Compute::inline(),
             filter,
             share_contributions: false,
             project_paths: project
@@ -444,6 +446,20 @@ impl<F: FileProvider + Clone> Session<F> {
 
     pub fn config(&self) -> &CompilerConfig {
         &self.config
+    }
+
+    /// **The executor this session's CPU work runs on** — see [`crate::compute`].
+    ///
+    /// The session never creates a thread: a test or a single-question tool keeps the inline executor it was born
+    /// with, and the server replaces it with the pool it owns before anything is indexed.
+    pub fn compute(&self) -> &Compute {
+        &self.compute
+    }
+
+    /// **Run this session's CPU work on `compute`** — the builder form for a server or a tool.
+    pub fn with_compute(mut self, compute: Compute) -> Self {
+        self.compute = compute;
+        self
     }
 
     /// What the project's own configuration file said, and everything wrong with it.

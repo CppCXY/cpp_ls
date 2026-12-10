@@ -66,6 +66,7 @@ use crate::RenderedUnit;
 use crate::TranslationUnit;
 use crate::UnitDefinitions;
 use crate::Visibility;
+use crate::compute::{Compute, Scope};
 use crate::cooked;
 use crate::expansion_bindings;
 use crate::file;
@@ -257,118 +258,53 @@ impl ReRead {
     }
 }
 
-/// More threads than this stop paying: the parse is memory-bound long before it is core-bound.
-const PARALLEL_WORKERS: usize = 8;
-
-/// The stack of an indexing worker. Larger than the default because the parser recurses on nesting depth and a
-/// worker must not be the place a deeply nested header first overflows.
-const WORKER_STACK: usize = 16 * 1024 * 1024;
-
-/// **The threads index work runs on, created once.** A cold start prepares ~57 waves; spawning five threads per wave
-/// paid the thread creation and stack reservation 285 times for work that is otherwise pure parsing. `rayon::scope`
-/// borrows the store for the duration of one wave, so the workers outlive the wave while the borrow does not — that
-/// combination is why this is a scoped pool rather than a queue of `'static` jobs.
-fn index_pool() -> &'static rayon::ThreadPool {
-    static POOL: std::sync::OnceLock<rayon::ThreadPool> = std::sync::OnceLock::new();
-    POOL.get_or_init(|| {
-        let cores = std::thread::available_parallelism().map_or(4, |count| count.get());
-        rayon::ThreadPoolBuilder::new()
-            .num_threads(cores)
-            .stack_size(WORKER_STACK)
-            .thread_name(|index| format!("cppls-index-{index}"))
-            .build()
-            .expect("an index worker pool")
-    })
+/// **The worklist of one closure walk**: what has been seen (so a diamond is read once) and what has been prepared.
+struct ClosureFrontier {
+    seen: HashSet<String>,
+    done: Vec<(PathBuf, Prepared)>,
 }
 
-/// **How many parsers run when a request may be waiting**: one core is left for the editor.
-pub fn default_index_workers() -> usize {
-    std::thread::available_parallelism()
-        .map_or(1, |cores| cores.get())
-        .saturating_sub(1)
-        .clamp(1, PARALLEL_WORKERS)
-}
-
-/// **Run `work` once on every index worker thread** — what a thread-local allocator needs to give its own arenas back.
-pub fn visit_index_workers(work: impl Fn() + Sync) {
-    let pool = index_pool();
-    pool.install(|| {
-        rayon::scope(|scope| {
-            for _ in 1..pool.current_num_threads() {
-                scope.spawn(|_| work());
-            }
-            // The calling thread is one of the pool's workers, and the one that finishes if no thread could start.
-            work();
-        });
-    });
-}
-
-/// **How many parsers run while nothing is waiting**: every core the machine has.
-pub fn all_index_workers() -> usize {
-    std::thread::available_parallelism()
-        .map_or(1, |cores| cores.get())
-        .clamp(1, PARALLEL_WORKERS)
-}
-
-/// `work` applied to every item, on as many threads as the machine has cores — the answers **in the order of the
-/// items**, so a caller that applies them in that order gets exactly what a loop would have.
+/// **One file of a closure walk, and the jobs for the files it includes.**
 ///
-/// A single item (or a single core) runs on the calling thread: a thread is not worth starting for one parse. The
-/// workers take the next unfinished item from a shared counter rather than a fixed share each, because the items are
-/// wildly unequal (a 3 KB header beside a 400 KB one) and a fixed split leaves cores idle behind the biggest. Their
-/// stacks are larger than the default, because the parser recurses on nesting depth and a worker must not be the
-/// place a deeply nested header first overflows.
-fn parallel_map<T, R>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R>
-where
-    T: Sync,
-    R: Send,
+/// The child jobs are spawned *before* the parse finishes, so the scope's pending count is the worklist's size and
+/// the scope stays open exactly as long as the closure is being read. The references are all shorter-lived than the
+/// scope, and [`crate::compute::Scope::spawn`] is what makes that sound.
+fn prepare_one<'scope, F, W>(
+    store: &'scope SummaryStore<F>,
+    scope: &'scope Scope<'scope>,
+    frontier: &'scope std::sync::Mutex<ClosureFrontier>,
+    wanted: &'scope W,
+    budget: usize,
+    path: PathBuf,
+) where
+    F: FileProvider,
+    W: Fn(&Path) -> bool + Sync,
 {
-    let workers = std::thread::available_parallelism()
-        .map_or(1, |cores| cores.get())
-        .min(PARALLEL_WORKERS)
-        .min(items.len());
-
-    if workers <= 1 {
-        return items.iter().map(work).collect();
-    }
-
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let slots: Vec<std::sync::Mutex<Option<R>>> =
-        items.iter().map(|_| std::sync::Mutex::new(None)).collect();
-
-    std::thread::scope(|scope| {
-        for _ in 0..workers {
-            let worker = || {
-                loop {
-                    let at = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    let Some(item) = items.get(at) else {
-                        break;
-                    };
-                    let made = work(item);
-                    *slots[at]
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(made);
+    let prepared = store.prepare_telling(&path, &mut |targets| {
+        let mut queued = Vec::new();
+        {
+            let mut frontier = frontier
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            for target in targets {
+                if frontier.seen.len() >= budget {
+                    break;
                 }
-            };
-
-            // A thread that cannot be started leaves its share to the others: the counter is shared, so the work
-            // still gets done — by the calling thread below, if by nobody else.
-            let _ = std::thread::Builder::new()
-                .name("cppls-index".to_string())
-                .stack_size(WORKER_STACK)
-                .spawn_scoped(scope, worker);
+                if !wanted(target) || !frontier.seen.insert(normalize_path(target, cfg!(windows))) {
+                    continue;
+                }
+                queued.push(target.clone());
+            }
+        }
+        for target in queued {
+            scope.spawn(move || prepare_one(store, scope, frontier, wanted, budget, target));
         }
     });
-
-    slots
-        .into_iter()
-        .zip(items)
-        .map(|(slot, item)| {
-            slot.into_inner()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .unwrap_or_else(|| work(item))
-        })
-        .collect()
+    frontier
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .done
+        .push((path, prepared));
 }
 
 /// A file read, looked up and — when the disk had nothing — parsed, waiting to be put in the index.
@@ -1426,7 +1362,7 @@ impl<F: FileProvider> SummaryStore<F> {
         }
     }
 
-    /// **Prepare `roots` and — while they are being prepared — the files they include, and theirs**, on every core.
+    /// **Prepare `roots` and the files they include**, one job per file on the session's compute.
     ///
     /// # What this buys
     ///
@@ -1435,10 +1371,11 @@ impl<F: FileProvider> SummaryStore<F> {
     /// headers, and the headers are not on any list until the file naming them has been parsed. So a cold start reads
     /// the closure a level at a time, and a level is often three files wide.
     ///
-    /// This does not wait for the parse. A worker that takes a file **scans its `#include` lines first** and puts the
-    /// targets on the shared frontier, *then* parses — so the moment the first file has been lexed the whole graph
-    /// below it is being walked by every other worker, breadth first, and the width of the work is the width of the
-    /// include graph rather than of the level.
+    /// This does not wait for the parse. A job that takes a file **scans its `#include` lines first** and puts the
+    /// targets on the scope as jobs of their own, *then* parses — so the moment the first file has been lexed the
+    /// whole graph below it is being walked, breadth first, and the width of the work is the width of the include
+    /// graph rather than of the level. Each job is a **file**, not a worker's batch: an interactive job that arrives
+    /// during a 51 000-file wave is picked between two files rather than after a worker's whole share.
     ///
     /// # What it will not do
     ///
@@ -1449,146 +1386,80 @@ impl<F: FileProvider> SummaryStore<F> {
     ///   cost a parse and left a cache entry, which is where it would have been anyway.
     /// * It names no order. The caller commits in the order *it* wants the index to see files in.
     ///
-    /// A panic in a worker is carried out of the call and raised on the calling thread, after every worker has
-    /// stopped: a worker that died holding "one file in flight" would otherwise leave the others waiting for a
-    /// result that is never coming.
-    pub fn prepare_closure(
+    /// A panic in a job is resumed on the calling thread after every job has stopped: the scope does not return
+    /// while a file is in flight, so the panicking file cannot leave another one waiting for an answer that is never
+    /// coming.
+    pub fn prepare_closure<W>(
         &self,
+        compute: &Compute,
         roots: &[PathBuf],
-        wanted: impl Fn(&Path) -> bool + Sync,
+        wanted: W,
         budget: usize,
-        workers: usize,
-    ) -> Vec<(PathBuf, Prepared)> {
-        use std::sync::{Condvar, Mutex};
-
-        struct Frontier {
-            waiting: std::collections::VecDeque<PathBuf>,
-            seen: HashSet<String>,
-            in_flight: usize,
-            done: Vec<(PathBuf, Prepared)>,
-            panic: Option<Box<dyn std::any::Any + Send>>,
-        }
-
-        let mut frontier = Frontier {
-            waiting: std::collections::VecDeque::new(),
+    ) -> Vec<(PathBuf, Prepared)>
+    where
+        W: Fn(&Path) -> bool + Sync,
+    {
+        let frontier = std::sync::Mutex::new(ClosureFrontier {
             seen: HashSet::new(),
-            in_flight: 0,
             done: Vec::new(),
-            panic: None,
-        };
-        for root in roots {
-            if frontier.seen.insert(normalize_path(root, cfg!(windows))) {
-                frontier.waiting.push_back(root.clone());
-            }
-        }
-        let budget = budget.max(frontier.waiting.len());
-
-        let shared = (Mutex::new(frontier), Condvar::new());
-        let lock = || {
-            shared
-                .0
+        });
+        let mut seeds = Vec::new();
+        {
+            let mut frontier = frontier
                 .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-        };
-
-        let work = || {
-            loop {
-                let path = {
-                    let mut frontier = lock();
-                    loop {
-                        if frontier.panic.is_some() {
-                            break None;
-                        }
-                        if let Some(path) = frontier.waiting.pop_front() {
-                            frontier.in_flight += 1;
-                            break Some(path);
-                        }
-                        if frontier.in_flight == 0 {
-                            break None;
-                        }
-                        frontier = shared
-                            .1
-                            .wait(frontier)
-                            .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    }
-                };
-                let Some(path) = path else {
-                    shared.1.notify_all();
-                    return;
-                };
-
-                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    self.prepare_telling(&path, &mut |targets| {
-                        let mut frontier = lock();
-                        let mut added = false;
-                        for target in targets {
-                            if frontier.seen.len() >= budget {
-                                break;
-                            }
-                            if !wanted(target)
-                                || !frontier.seen.insert(normalize_path(target, cfg!(windows)))
-                            {
-                                continue;
-                            }
-                            frontier.waiting.push_back(target.clone());
-                            added = true;
-                        }
-                        drop(frontier);
-                        if added {
-                            shared.1.notify_all();
-                        }
-                    })
-                }));
-
-                let mut frontier = lock();
-                frontier.in_flight -= 1;
-                match outcome {
-                    Ok(prepared) => frontier.done.push((path, prepared)),
-                    Err(payload) => frontier.panic = Some(payload),
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            for root in roots {
+                if frontier.seen.insert(normalize_path(root, cfg!(windows))) {
+                    seeds.push(root.clone());
                 }
-                drop(frontier);
-                shared.1.notify_all();
             }
-        };
+        }
+        let budget = budget.max(seeds.len());
 
-        let workers = workers.clamp(1, index_pool().current_num_threads());
-        if workers <= 1 {
-            work();
-        } else {
-            index_pool().install(|| {
-                rayon::scope(|scope| {
-                    for _ in 1..workers {
-                        scope.spawn(|_| work());
-                    }
-                    // The calling thread is a worker too — and the one that finishes the job if no thread could start.
-                    work();
+        let frontier_ref = &frontier;
+        let wanted_ref = &wanted;
+        compute.scope(|scope| {
+            for seed in seeds {
+                scope.spawn(move || {
+                    prepare_one(self, scope, frontier_ref, wanted_ref, budget, seed);
                 });
-            });
-        }
+            }
+        });
 
-        let mut frontier = shared
-            .0
+        frontier
             .into_inner()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(payload) = frontier.panic.take() {
-            std::panic::resume_unwind(payload);
-        }
-
-        frontier.done
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .done
     }
 
-    /// [`SummaryStore::prepare`] for many files at once, on as many threads as the machine has cores.
+    /// [`SummaryStore::prepare`] for many files at once, on the session's compute.
     ///
     /// The answers are in the order of `paths`, so a caller that commits them in that order gets exactly the index
-    /// it would have got one file at a time. A single file (or a single core) is prepared on the calling thread:
+    /// it would have got one file at a time. A single file (or an inline compute) is prepared on the calling thread:
     /// a thread is not worth starting for one parse.
-    ///
-    /// The workers take the next unprepared file from a shared counter rather than a fixed share each, because the
-    /// files are wildly unequal (a 3 KB header beside a 400 KB one) and a fixed split leaves cores idle behind the
-    /// biggest. Their stacks are larger than the default, because the parser recurses on nesting depth and a
-    /// worker must not be the place a deeply nested header first overflows.
-    pub fn prepare_many(&self, paths: &[PathBuf]) -> Vec<Prepared> {
-        parallel_map(paths, |path| self.prepare(path))
+    pub fn prepare_many(&self, compute: &Compute, paths: &[PathBuf]) -> Vec<Prepared> {
+        if paths.len() <= 1 || compute.workers() <= 1 {
+            return paths.iter().map(|path| self.prepare(path)).collect();
+        }
+        let slots: Vec<std::sync::Mutex<Option<Prepared>>> =
+            paths.iter().map(|_| std::sync::Mutex::new(None)).collect();
+        compute.scope(|scope| {
+            for (index, path) in paths.iter().enumerate() {
+                let slot = &slots[index];
+                scope.spawn(move || {
+                    let prepared = self.prepare(path);
+                    *slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(prepared);
+                });
+            }
+        });
+        slots
+            .into_iter()
+            .map(|slot| {
+                slot.into_inner()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .expect("every path was prepared by the scope")
+            })
+            .collect()
     }
 
     /// Index `entry` **and everything it includes**, so that the declarations the file can see are in the index.
@@ -2851,7 +2722,7 @@ impl<F: FileProvider> SummaryStore<F> {
         // is read here as the program reads it: `MacroView` is a *position* in the walk the pass already paid
         // for, and it answers the parser's questions — `kind_of`, `body_text_of`, the in-force bodies — out of
         // that walk rather than out of a map materialised for this file alone.
-        let rebuilt_through_a_timeline = parallel_map(&through_a_timeline, |(path, source)| {
+        let rebuilt_through_a_timeline = through_a_timeline.iter().map(|(path, source)| {
             // **The file's own position in a timeline**, and both halves of what rendering it needs: the `MacroView`
             // answers the parser's questions out of that walk, and the walk's definitions are the `Arc` bodies the
             // view's indices point into. `FileMacros` is the one type that has both — see [`crate::FileMacros`].
