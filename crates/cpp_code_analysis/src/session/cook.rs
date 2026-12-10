@@ -215,6 +215,18 @@ impl<F: FileProvider + Clone> Session<F> {
         Some(configuration)
     }
 
+    /// **The macro table a file's rendering starts from** — its own compilation's command-line macros, not the
+    /// session's default table. `the_seed_for` is otherwise the same function.
+    fn a_seed_for(&self, path: &Path) -> MacroTable {
+        let config = self.config_for_file(path);
+        let macros = crate::index::environment::compilation_environment(
+            &config.config,
+            self.toolchain(),
+            true,
+        );
+        the_seed_for(&config.config, &macros, path)
+    }
+
     pub fn cooking_materials(&self, path: &Path) -> Option<CookingMaterials> {
         let path = self.store.index().summary(path)?.path.clone();
         let key = SummaryKey::new(0, self.store.context_hash(&path));
@@ -367,7 +379,7 @@ impl<F: FileProvider + Clone> Session<F> {
 
         let text = self.files.read(&path)?;
         let text_hash = cache::content_hash(&text);
-        let seed = the_seed_for(&self.config, self.store.index().macros(), &path);
+        let seed = self.a_seed_for(&path);
 
         let features = self.feature_probe(&path);
 
@@ -861,7 +873,7 @@ impl<F: FileProvider + Clone> Session<F> {
         let path = self.store.index().summary(path.as_ref())?.path.clone();
         let unit = self.translation_unit_of(&path)?;
         let text = self.files.read(&path)?;
-        let seed = the_seed_for(&self.config, self.store.index().macros(), &path);
+        let seed = self.a_seed_for(&path);
         let (tokens, _) = lex(&text, &LexerConfig::default());
         let unit_definitions = unit.definitions();
         let view = unit.environment_of(&path)?;

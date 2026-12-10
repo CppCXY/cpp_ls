@@ -2494,7 +2494,10 @@ const COOKED_MAGIC: &[u8; 8] = b"CPPLSCKR";
 ///
 /// 16: the session's configuration carries the compile database, so a file's own `-D` and `-U` reach
 /// `CompilerConfig::for_file` and the cook seed. A record written before it was cooked with the project-wide macros.
-const COOKED_VERSION: u32 = 19;
+///
+/// 17: the cook seed itself is the file's own compilation, not the session's default table. A record written before
+/// it was rendered with the default macros even though the configuration named the right unit.
+const COOKED_VERSION: u32 = 20;
 
 /// **The record has its rendering with it** — see [`COOKED_VERSION`].
 const COOKED_HAS_A_RENDERING: u8 = 1;
