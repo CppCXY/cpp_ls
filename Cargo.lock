@@ -242,7 +242,7 @@ checksum = "7704b5fdd17b18ae31c4c1da5a2e0305a2bf17b5249300a9ee9ed7b72114c636"
 
 [[package]]
 name = "cpp_check"
-version = "0.7.0"
+version = "0.6.1"
 dependencies = [
  "clap",
  "cpp_code_analysis",
@@ -251,7 +251,7 @@ dependencies = [
 
 [[package]]
 name = "cpp_code_analysis"
-version = "0.7.0"
+version = "0.6.1"
 dependencies = [
  "cpp_formatter",
  "cpp_parser",
@@ -269,14 +269,14 @@ dependencies = [
 
 [[package]]
 name = "cpp_formatter"
-version = "0.7.0"
+version = "0.6.1"
 dependencies = [
  "cpp_parser",
 ]
 
 [[package]]
 name = "cpp_inspect"
-version = "0.7.0"
+version = "0.6.1"
 dependencies = [
  "clap",
  "cpp_code_analysis",
@@ -287,7 +287,7 @@ dependencies = [
 
 [[package]]
 name = "cpp_ls"
-version = "0.7.0"
+version = "0.6.1"
 dependencies = [
  "chrono",
  "clap",
@@ -310,7 +310,7 @@ dependencies = [
 
 [[package]]
 name = "cpp_parser"
-version = "0.7.0"
+version = "0.6.1"
 dependencies = [
  "rowan",
  "rust-i18n",
@@ -320,7 +320,7 @@ dependencies = [
 
 [[package]]
 name = "cpp_toolchain"
-version = "0.7.0"
+version = "0.6.1"
 dependencies = [
  "cpp_parser",
  "glob",

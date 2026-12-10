@@ -1,6 +1,6 @@
 [package]
 name = "cpp_check"
-version = "0.7.0"
+version = "0.6.1"
 edition = "2024"
 description = "Run the analysis's checks over a whole workspace, from the command line."
 

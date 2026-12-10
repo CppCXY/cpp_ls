@@ -1,6 +1,6 @@
 [package]
 name = "cpp_inspect"
-version = "0.7.0"
+version = "0.6.1"
 edition = "2024"
 description = "Ask the C++ analysis one question, as JSON, for a program rather than a person."
 
