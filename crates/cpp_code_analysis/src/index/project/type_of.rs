@@ -1013,46 +1013,54 @@ pub(crate) fn type_of_expression_inner(
         return match operand_type {
             // **A `*` is the type model's own operation.** `Widget**` gives `Widget*`, an array gives its
             // element, and a class with an `operator*` gives nothing — that one needs the class's members and
-            Known::Yes((type_of, file)) => match type_of.pointee() {
-                // **Only a pointer's or an array's `*` is the model's own operation.** A class goes to the arms
-                // below even though `pointee()` answers for it too: what `*` means for a class is what the class
-                // declared, and a class that declared nothing is the iterator model's case.
-                Some(pointee)
-                    if !matches!(
-                        type_of,
-                        ComputedType::Named(_)
+            Known::Yes((type_of, file)) => {
+                // **An iterator alias dereferences to its container's element.** The type a `begin()` call names is
+                // `std::vector<int>::iterator`, not `int`; the element is still what `*it` means, and the alias
+                // spelling is what makes the hover/inlay tell the truth about `auto it`.
+                if let Some(element) = element_of_an_iterator_type(&type_of) {
+                    return Known::Yes((element, file));
+                }
+                match type_of.pointee() {
+                    // **Only a pointer's or an array's `*` is the model's own operation.** A class goes to the arms
+                    // below even though `pointee()` answers for it too: what `*` means for a class is what the class
+                    // declared, and a class that declared nothing is the iterator model's case.
+                    Some(pointee)
+                        if !matches!(
+                            type_of,
+                            ComputedType::Named(_)
+                                | ComputedType::Generic(_)
+                                | ComputedType::TemplateParameter(_)
+                        ) =>
+                    {
+                        Known::Yes(((*pointee).clone(), file))
+                    }
+                    // **A class's own `operator*`** — `*it` on a user iterator, whose return type is the element the
+                    // operator promises. Tried first: a class that defines it has said what `*` means for itself.
+                    Some(_) | None => {
+                        if let Some(returns) = operator_returns_of(
+                            index,
+                            declaring,
+                            scopes,
+                            root,
+                            path,
+                            &type_of,
+                            "operator*",
+                        ) {
+                            return Known::Yes((returns, file));
+                        }
+                        // **The iterator model**, for a class with no `operator*` that came from `begin()`: it is a
+                        // view of its container's element, so `*it` is the element the type already is.
+                        match &type_of {
+                            ComputedType::Named(_)
                             | ComputedType::Generic(_)
-                            | ComputedType::TemplateParameter(_)
-                    ) =>
-                {
-                    Known::Yes(((*pointee).clone(), file))
-                }
-                // **A class's own `operator*`** — `*it` on a user iterator, whose return type is the element the
-                // operator promises. Tried first: a class that defines it has said what `*` means for itself.
-                Some(_) | None => {
-                    if let Some(returns) = operator_returns_of(
-                        index,
-                        declaring,
-                        scopes,
-                        root,
-                        path,
-                        &type_of,
-                        "operator*",
-                    ) {
-                        return Known::Yes((returns, file));
-                    }
-                    // **The iterator model**, for a class with no `operator*` that came from `begin()`: it is a
-                    // view of its container's element, so `*it` is the element the type already is.
-                    match &type_of {
-                        ComputedType::Named(_)
-                        | ComputedType::Generic(_)
-                        | ComputedType::TemplateParameter(_) => Known::Yes((type_of, file)),
-                        // An operand whose type has no `*` on it: the program is ill-formed, and a type invented
-                        // here would be a wrong answer rather than a missing one.
-                        _ => Known::Unknown(UnknownReason::UnknownType(Box::from(written))),
+                            | ComputedType::TemplateParameter(_) => Known::Yes((type_of, file)),
+                            // An operand whose type has no `*` on it: the program is ill-formed, and a type invented
+                            // here would be a wrong answer rather than a missing one.
+                            _ => Known::Unknown(UnknownReason::UnknownType(Box::from(written))),
+                        }
                     }
                 }
-            },
+            }
             Known::Unknown(reason) => Known::Unknown(reason),
             Known::No => Known::Unknown(UnknownReason::UnknownType(Box::from(written))),
         };
@@ -1331,6 +1339,15 @@ pub(crate) fn type_of_expression_inner(
                     inner.object.text().to_string().trim(),
                 )));
             }
+        };
+
+        // **An iterator's arrow reaches its element.** `auto it = map.find(k); it->second` is the everyday shape:
+        // the type above is `std::map<…>::iterator`, and the member is declared on the pair, not on the alias this
+        // layer cannot instantiate. The element is recovered from the alias spelling by the same rule `*it` uses.
+        let inner_type = if inner.arrow {
+            element_of_an_iterator_type(&inner_type).unwrap_or(inner_type)
+        } else {
+            inner_type
         };
 
         // **An arrow is followed as far as the type answers.** `p->` on a `Widget*` reaches `Widget`, on a

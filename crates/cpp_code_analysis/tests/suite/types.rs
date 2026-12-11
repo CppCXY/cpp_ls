@@ -1916,10 +1916,10 @@ int f() {
     );
 }
 
-/// **`auto it = v.begin();` 的 `it` 是元素的视图** —— 迭代器类型是这一层无法实例化的类模板,
-/// 而读者接下来写的是 `it->first`、`it.second`、`*it`,这三件都是关于**元素**的问题。
+/// **`auto it = v.begin();` 的 `it` 是迭代器别名** —— 例如 `std::map<int, std::string>::iterator`;
+/// 迭代器类本身仍是这一层无法实例化的模板，而 `it->first`、`*it` 通过别名恢复元素。
 #[test]
-fn an_iterator_call_has_the_element_type() {
+fn an_iterator_call_has_the_iterator_type() {
     let source = "\
 #include <map>
 #include <string>
@@ -1956,17 +1956,16 @@ int f() {
     match session.type_at(&view, reading) {
         Known::Yes(found) => {
             println!("it: {}", found.type_of);
-            assert!(
-                found.type_of.contains("pair<const int, std::string>"),
-                "`begin()` yields the map's element: {}",
-                found.type_of
+            assert_eq!(
+                found.type_of, "std::map<int, std::string>::iterator",
+                "`auto it = myMap.begin()` declares the map's iterator alias"
             );
         }
         other => panic!("`it` has a type: {other:?}"),
     }
 }
 
-/// **`*it` 就是元素本身** —— 迭代器被当作元素的视图(`begin()` 的类型就是元素),所以 `*it` 问的正是那个东西。
+/// **`*it` 就是元素本身** —— 迭代器类型是别名，`*it` 从别名恢复出的容器元素才是那个东西。
 #[test]
 fn dereferencing_an_iterator_yields_the_element() {
     let source = "\

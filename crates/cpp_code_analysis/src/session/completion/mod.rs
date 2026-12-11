@@ -792,7 +792,13 @@ pub(crate) fn the_type_after_the_operator(
 ) -> Option<(ComputedType, bool)> {
     // **Whether a pointer was followed to find the class**, which is what says a `.` should have been a `->`.
     let mut followed_a_pointer = false;
-    let mut current = written.clone();
+    // **An iterator alias reaches its container's element through `->`.** The alias names a class this layer does
+    // not instantiate; the member list the reader wants is the element's, exactly as it is after `*it`.
+    let mut current = if arrow {
+        index::project::element_of_an_iterator_type(written).unwrap_or_else(|| written.clone())
+    } else {
+        written.clone()
+    };
     for _ in 0..4 {
         if let Some(bare) = current.class_name().map(str::to_string) {
             // **The spelling the use wrote is not always the one the index keys the class on.** `auto unique =

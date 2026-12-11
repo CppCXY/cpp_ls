@@ -14,17 +14,17 @@
 //! `_Tree_const_iterator<_Scary_val>` — the standard library's member alias read through one level of substitution,
 //! with a template parameter left standing — and `it->second` answered *"has no member `second`"*.
 //!
-//! # Why the element and not the iterator
+//! # Why the iterator alias, and then its element
 //!
 //! [`cpp_code_analysis`]'s call layer answers an iterator-producing member (`begin`, `find`, `lower_bound`, …) with
-//! the **element** the iterator ranges over — its own note explains why: iterator types are class templates this
-//! layer cannot instantiate, while the three things a reader writes next (`it->first`, `it->second`, `*it`) are all
-//! questions about the element.
+//! the **container's iterator alias** (`std::map<…>::const_iterator`): that is what `auto it = …` really declares,
+//! and showing the element there was a wrong type. The iterator class is still not instantiated; the two things a
+//! reader writes next (`*it`, `it->second`) recover the element from the alias spelling, where the element is the
+//! actual member-bearing type.
 //!
-//! That path was answering nothing for this shape, and the reason was one `const&`: `range_element_of` matched
-//! `Type::Named` alone, while a by-reference parameter's type is `Qualified`/`Reference` around it. So the element
-//! answer was skipped, the call fell back to the member's declared return type, and the half-substituted iterator
-//! type is what a reader saw.
+//! The old path was answering nothing for this shape, and the reason was one `const&`: `range_element_of` matched
+//! `Type::Named` alone, while a by-reference parameter's type is `Qualified`/`Reference` around it. That part of the
+//! rule remains — the alias is built from the transparent container spelling.
 //!
 //! The fixture keeps the names the standard library uses because the element rule keys on the container's *name*
 //! (`map`, `vector`, …) — the rule is the standard's, and a type this analysis cannot see into must be recognised by
@@ -79,6 +79,15 @@ struct map : _Tree<_Tmap_traits<Key, Value>> {
     using _Mybase = _Tree<_Tmap_traits<Key, Value>>;
     using const_iterator = typename _Mybase::const_iterator;
 };
+
+template <class T>
+struct vector {
+    struct iterator {
+        T &operator*() const;
+    };
+    iterator begin();
+    iterator end();
+};
 }  // namespace std
 
 std::string GetOption(const std::map<std::string, std::string, int> &configMap) {
@@ -102,8 +111,62 @@ fn the_node(view: &FileView, text: &str) -> CppSyntaxNode {
         .unwrap_or_else(|| panic!("`{text}` is in the tree"))
 }
 
+const SOURCE_WITH_VECTOR: &str = "\
+namespace std {
+template <class T> struct vector {
+    struct iterator { T &operator*() const; };
+    iterator begin();
+    iterator end();
+};
+}
+void f() {
+    std::vector<int> values;
+    auto it = values.begin();
+    int value = *it;
+    (void)value;
+}
+";
+
+/// **`auto it = values.begin()` is the iterator alias, and `*it` is the element** — the two answers the editor asked
+/// for separately. The alias is what the declaration really is; the element is the only thing a dereference means,
+/// and recovering it from the alias keeps both true.
 #[test]
-fn a_find_on_a_const_container_is_the_element_it_ranges_over() {
+fn an_auto_from_begin_is_the_iterator_alias_and_its_deref_is_the_element() {
+    let memory = MemoryFiles::new().with_file("/p/a.cpp", SOURCE_WITH_VECTOR);
+    let providers = SessionFiles::new(OpenDocuments::new(), memory);
+    let mut session = Session::with_config(
+        "/p",
+        providers,
+        WatchFilter::new("/p"),
+        CompilerConfig::default(),
+    );
+    session.add_project_files([std::path::PathBuf::from("/p/a.cpp")]);
+    session.index_everything();
+    let view = session
+        .view_of_the_file("/p/a.cpp")
+        .expect("the file is readable");
+
+    let Known::Yes(iterator) =
+        session.type_of_the_expression(&view, &the_node(&view, "values.begin()"))
+    else {
+        panic!("`values.begin()` answers the vector's iterator alias");
+    };
+    assert_eq!(
+        iterator.type_of, "std::vector<int>::iterator",
+        "`auto it = values.begin()` declares an iterator, not its element"
+    );
+
+    let Known::Yes(element) = session.type_of_the_expression(&view, &the_node(&view, "*it")) else {
+        panic!("`*it` answers the element the iterator ranges over");
+    };
+    assert_eq!(
+        element.type_of, "int",
+        "the alias is still dereferenced to the element"
+    );
+}
+
+#[test]
+fn a_find_on_a_const_container_is_the_iterator_alias_it_returns() {
     let memory = MemoryFiles::new().with_file("/p/a.cpp", SOURCE);
     let providers = SessionFiles::new(OpenDocuments::new(), memory);
     let mut session = Session::with_config(
@@ -118,16 +181,16 @@ fn a_find_on_a_const_container_is_the_element_it_ranges_over() {
         .view_of_the_file("/p/a.cpp")
         .expect("the file is readable");
 
-    // **The call is the element**, not the iterator the standard library's `find` declares: `map`'s element is
-    // `pair<const Key, Value>`, and `range_element_of` is where that rule lives.
+    // **The call is the iterator alias**, not its element: `auto it = configMap.find(0)` declares a
+    // `std::map<…>::const_iterator`, and the element is recovered only where the reader dereferences it.
     let Known::Yes(the_type) =
         session.type_of_the_expression(&view, &the_node(&view, "configMap.find(0)"))
     else {
-        panic!("`configMap.find(0)` answers the element `find` ranges over");
+        panic!("`configMap.find(0)` answers the iterator alias `find` returns");
     };
     assert_eq!(
-        the_type.type_of, "std::pair<const std::string, std::string>",
-        "a `const std::map<…>&`'s element is `pair<const Key, Value>`, and a reference is transparent to that question"
+        the_type.type_of, "std::map<std::string, std::string, int>::const_iterator",
+        "a `const std::map<…>&`'s `find` returns its `const_iterator` alias"
     );
 
     // **And the use the report was about.** `it->second` is a `std::string`; before the fix the whole chain stopped

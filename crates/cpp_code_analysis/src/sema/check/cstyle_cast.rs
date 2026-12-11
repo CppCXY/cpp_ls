@@ -30,6 +30,9 @@ use cpp_parser::source_range;
 use cpp_parser::subtree_text_spaced;
 
 use super::{Check, CheckContext, DiagnosticCode, Fix, FixData, FixEdit};
+use crate::Known;
+use crate::index::types::ComputedType;
+use crate::sema::types::parse_type_spelling;
 
 /// **`cstyle-cast`** — see the module documentation.
 pub struct CStyleCast;
@@ -65,12 +68,27 @@ impl Check for CStyleCast {
                 continue;
             }
             let range = context.file_range(source_range(cast.syntax().text_range()));
-            let message = t!(
-                "this is a C-style cast to `%{written}` — the four named casts say which conversion is meant, and \
-                 `static_cast<%{written}>(…)` is almost always the one",
-                written = written
+            let fix = the_cast_data(context, range, written, cast.get_operand());
+            let removes_const = matches!(
+                fix,
+                Some(FixData::CStyleCast {
+                    const_cast: true,
+                    ..
+                })
             );
-            let fix = the_static_cast_data(context, range, written);
+            let message = if removes_const {
+                t!(
+                    "this C-style cast removes `const` from `%{written}`; `static_cast<%{written}>(…)` cannot do \
+                     that — write `const_cast<%{written}>(…)`",
+                    written = written
+                )
+            } else {
+                t!(
+                    "this is a C-style cast to `%{written}` — the four named casts say which conversion is meant, and \
+                     `static_cast<%{written}>(…)` is almost always the one",
+                    written = written
+                )
+            };
             if let Some(fix) = fix {
                 context.add_with_fix(
                     DiagnosticCode::CStyleCast,
@@ -98,6 +116,7 @@ impl Check for CStyleCast {
             type_end,
             operand_start,
             operand_end,
+            const_cast,
         } = data
         else {
             return None;
@@ -107,29 +126,49 @@ impl Check for CStyleCast {
         if type_text.is_empty() || operand.is_empty() {
             return None;
         }
+        let named = if *const_cast {
+            format!("const_cast<{type_text}>")
+        } else {
+            format!("static_cast<{type_text}>")
+        };
         Some(Fix::quick(
-            format!("Use `static_cast<{type_text}>`"),
+            format!("Use `{named}`"),
             vec![FixEdit::new(
                 SourceRange::new(*start, end - start),
-                format!("static_cast<{type_text}>({operand})"),
+                format!("{named}({operand})"),
             )],
         ))
     }
 }
 
-/// **The `static_cast` repair, only where the named cast cannot change which conversion is meant.**
+/// **The named-cast repair, only where the spelling cannot change which conversion is meant.**
 ///
 /// A C-style cast also spells `const_cast`, `reinterpret_cast` and `dynamic_cast`; rewriting `(int*)p` as
-/// `static_cast<int*>(p)` is ill-formed when the cast was removing `const`. The first release therefore offers the
-/// fix only for a **simple numeric type** (`(int)n`, `(double)x`), where `static_cast` is the same conversion and the
-/// operand's own spelling can be kept. Everything else keeps the diagnostic and gets no action rather than a wrong
-/// edit.
-fn the_static_cast_data(
+/// `static_cast<int*>(p)` is ill-formed when the cast removes `const`. This therefore offers two safe shapes:
+///
+/// * a direct top-level `const` removal (`const int* -> int*`, `const int& -> int&`) becomes `const_cast`;
+/// * a **simple numeric type** (`(int)n`, `(double)x`) becomes `static_cast`.
+///
+/// Everything else keeps the diagnostic and gets no action rather than a wrong edit. A pointer cast that does not
+/// remove `const` could still be a `reinterpret_cast`, so it is not guessed at here.
+fn the_cast_data(
     context: &CheckContext<'_>,
     file: SourceRange,
     written: &str,
+    expression: Option<cpp_parser::CppExpr>,
 ) -> Option<FixData> {
-    if !is_a_simple_numeric_type(written) {
+    let simple = is_a_simple_numeric_type(written);
+    let const_cast = !simple
+        && expression
+            .as_ref()
+            .and_then(|expression| {
+                let Known::Yes((source, _)) = context.type_of(expression.syntax()) else {
+                    return None;
+                };
+                removes_const(&parse_type_spelling(written), &source).then_some(())
+            })
+            .is_some();
+    if !const_cast && !simple {
         return None;
     }
     let original = context.written.get(file.start_offset..file.end_offset())?;
@@ -148,7 +187,38 @@ fn the_static_cast_data(
         type_end: file.start_offset + close,
         operand_start,
         operand_end: file.end_offset(),
+        const_cast,
     })
+}
+
+/// **Does the target remove a direct `const` from the source?** — the one C-style cast whose named spelling is
+/// `const_cast` rather than `static_cast`.
+///
+/// Only one level is considered: `const int* -> int*` and `const int& -> int&` are the shapes a reader writes and
+/// `const_cast` is exactly the cast for them. A nested `const int** -> int**` is not offered at all: `const_cast` is
+/// not the safe spelling there, and this rule would rather say nothing than be wrong about a pointer depth.
+fn removes_const(target: &ComputedType, source: &ComputedType) -> bool {
+    let (target, source) = match (target, source) {
+        (ComputedType::Pointer(target), ComputedType::Pointer(source)) => (target, source),
+        (
+            ComputedType::Reference { to: target, .. },
+            ComputedType::Reference { to: source, .. },
+        ) => (target, source),
+        _ => return false,
+    };
+    let ComputedType::Qualified(qualified) = source.as_ref() else {
+        return false;
+    };
+    qualified.is_const
+        && !target.is_const()
+        && without_const(target) == without_const(&qualified.of)
+}
+
+fn without_const(type_of: &ComputedType) -> ComputedType {
+    match type_of {
+        ComputedType::Qualified(qualified) => without_const(&qualified.of),
+        other => other.clone(),
+    }
 }
 
 /// The arithmetic types a `static_cast` reproduces exactly. Deliberately a whitelist: a class, a pointer, an

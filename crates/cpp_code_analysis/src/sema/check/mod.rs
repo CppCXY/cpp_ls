@@ -266,6 +266,8 @@ pub enum FixData {
         type_end: usize,
         operand_start: usize,
         operand_end: usize,
+        /// **The cast removes `const`**, so the named cast is `const_cast`, not `static_cast`.
+        const_cast: bool,
     },
     ImplicitBool {
         start: usize,

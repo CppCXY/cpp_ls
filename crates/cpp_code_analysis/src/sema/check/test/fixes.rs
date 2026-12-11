@@ -170,7 +170,11 @@ fn a_c_style_cast_becomes_static_cast_when_it_is_safe() {
 
     let removes_const =
         "void f(const int* source) {\n    int* copy = (int*)source;\n    (void)copy;\n}\n";
-    assert!(no_fix(removes_const, DiagnosticCode::CStyleCast));
+    let fix = fix_of(removes_const, DiagnosticCode::CStyleCast).expect("a fix");
+    assert_eq!(fix.title, "Use `const_cast<int*>`", "{fix:?}");
+    let fixed = apply(removes_const, DiagnosticCode::CStyleCast).expect("a fix");
+    assert!(fixed.contains("const_cast<int*>(source)"), "{fixed}");
+    assert!(!fixed.contains("static_cast"), "{fixed}");
 }
 
 #[test]

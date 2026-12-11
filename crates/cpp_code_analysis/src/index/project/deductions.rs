@@ -924,6 +924,27 @@ pub(crate) fn as_a_range(type_of: &ComputedType) -> &ComputedType {
     }
 }
 
+/// **The element an iterator type yields, when the type is a container's own iterator alias.**
+///
+/// [`crate::index::project::calls::iterator_type`] names `std::vector<int>::iterator` rather than its element, because
+/// that is what `auto it = values.begin()` really is. The element is still the answer to `*it` and `it->x`, and this
+/// recovers it by stripping the alias suffix and asking the same range rule that named the iterator in the first place.
+///
+/// `None` for a name that is not one of the suffixes this layer writes — a user iterator stays a class, and the
+/// ordinary member/operator path answers for it.
+pub(crate) fn element_of_an_iterator_type(iterator: &ComputedType) -> Option<ComputedType> {
+    let name = iterator.class_name()?;
+    let container = [
+        "::const_reverse_iterator",
+        "::reverse_iterator",
+        "::const_iterator",
+        "::iterator",
+    ]
+    .into_iter()
+    .find_map(|suffix| name.strip_suffix(suffix))?;
+    range_element_of(&parse_type_spelling(container))
+}
+
 /// **The element a range yields** — the whole element, where [`element_of`] answers one *component* of it.
 ///
 /// The difference is what the two spellings ask: `for (auto x : map)` binds the `pair` itself, while

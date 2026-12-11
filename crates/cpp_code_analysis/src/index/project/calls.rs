@@ -256,16 +256,15 @@ pub(crate) fn type_of_a_call(
     // name with the declaration's parameters. Read from the **syntax** rather than from the text, for the reason
     // `read_template_arguments` gives — an argument's text can contain commas a splitter would get wrong.
 
-    // **An iterator-producing member call is a view of its container's element** — `v.begin()`, `m.find(k)`.
+    // **An iterator-producing member call names the container's iterator alias** — `v.begin()`, `m.find(k)`.
     //
-    // The standard library's iterator types are class templates this layer cannot instantiate, so their own
-    // members are not readable; what a reader writes next is `it->first`, `it->second` and `*it`, and all three are
-    // questions about the **element**. Answering the element type is what makes them work — and the declared
-    // `iterator` type, whose members are `operator*` and four typedefs, is both harder to compute and less useful.
-    if let Some(element) =
-        iterator_element_type(memo, index, declaring, scopes, root, path, &callee)
-    {
-        return element;
+    // The standard library's iterator types are class templates this layer cannot instantiate, so their own members
+    // are not readable. The type a reader sees is still the alias the library declares (`vector<int>::iterator`), not
+    // its element: `auto it = v.begin()` is an iterator, and showing `int` there is a wrong type even though it made
+    // `*it` convenient. Dereference and arrow recover the element from this spelling — see
+    // [`deductions::element_of_an_iterator_type`].
+    if let Some(iterator) = iterator_type(memo, index, declaring, scopes, root, path, &callee) {
+        return iterator;
     }
 
     // **The template arguments the call wrote, from the *call* and not only from the callee.** A member call's `‹…›`
@@ -897,10 +896,18 @@ pub(crate) fn read_the_way_auto_does(written: &str) -> String {
 /// An empty list is what both "no argument list" and "an argument list this could not read" give, and the caller's
 /// only use for it is a positional substitution — substituting nothing is what it already does when there is nothing
 /// to substitute, so the two need not be told apart.
-/// **The element type an iterator-producing member call yields** — `v.begin()`, `m.find(k)`, `m.lower_bound(k)`.
+/// **The iterator type an iterator-producing member call yields** — `v.begin()`, `m.find(k)`,
+/// `m.lower_bound(k)`.
 ///
-/// `None` for every other call, which is the ordinary case and stays cheap: one member lookup and a name test.
-pub(crate) fn iterator_element_type(
+/// The spelling is the container's own `iterator` alias (`std::vector<int>::iterator`), built from the object's
+/// written spelling and its constness: `begin`/`find` on a const object name `const_iterator`, `cbegin` always does,
+/// and the reverse members name `reverse_iterator`/`const_reverse_iterator`. The type is left as one name because the
+/// standard library's iterator classes are not something this layer instantiates; what consumes it — `*it`, `it->x`,
+/// the inlay hint — recovers the element with [`deductions::element_of_an_iterator_type`].
+///
+/// `None` for every other call, and for a range whose element this layer cannot name: a custom `begin()` still falls
+/// through to its declaration's return type, which is the honest answer when no alias is known.
+pub(crate) fn iterator_type(
     memo: &TypeMemo,
     index: &ProjectIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
@@ -915,9 +922,11 @@ pub(crate) fn iterator_element_type(
         "begin"
             | "cbegin"
             | "rbegin"
+            | "crbegin"
             | "end"
             | "cend"
             | "rend"
+            | "crend"
             | "find"
             | "lower_bound"
             | "upper_bound"
@@ -939,8 +948,54 @@ pub(crate) fn iterator_element_type(
         return None;
     };
 
-    let element = range_element_of(&object)?;
-    Some(Known::Yes((element, file)))
+    // A shape whose element this layer knows is one whose iterator alias it can name. This also keeps the rule out
+    // of `std::initializer_list` (whose `begin()` is a raw `const T*`).
+    range_element_of(&object)?;
+    let plain = object.class_name()?.rsplit("::").next().unwrap_or_default();
+    if plain == "initializer_list" {
+        return None;
+    }
+
+    let base = container_spelling(&object)?;
+    let suffix = match member.member.as_str() {
+        "cbegin" | "cend" => "const_iterator",
+        "crbegin" | "crend" => "const_reverse_iterator",
+        "rbegin" | "rend" => {
+            if object.is_const() {
+                "const_reverse_iterator"
+            } else {
+                "reverse_iterator"
+            }
+        }
+        _ => {
+            if object.is_const() {
+                "const_iterator"
+            } else {
+                "iterator"
+            }
+        }
+    };
+    Some(Known::Yes((
+        ComputedType::named(format!("{base}::{suffix}"), Vec::new()),
+        file,
+    )))
+}
+
+/// **The container spelling an iterator alias hangs off** — `std::vector<int>` from `std::vector<int>`.
+fn container_spelling(object: &ComputedType) -> Option<String> {
+    let name = object.class_name()?;
+    let arguments = object.arguments();
+    if arguments.is_empty() {
+        return Some(name.to_string());
+    }
+    Some(format!(
+        "{name}<{}>",
+        arguments
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(", ")
+    ))
 }
 
 pub(crate) fn written_template_arguments(callee: &CppSyntaxNode) -> Vec<ComputedType> {
