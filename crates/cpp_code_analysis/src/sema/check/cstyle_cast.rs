@@ -25,10 +25,11 @@
 
 use cpp_parser::CppAstNode;
 use cpp_parser::CppCastExpr;
+use cpp_parser::SourceRange;
 use cpp_parser::source_range;
 use cpp_parser::subtree_text_spaced;
 
-use super::{Check, CheckContext, DiagnosticCode};
+use super::{Check, CheckContext, DiagnosticCode, Fix, FixEdit};
 
 /// **`cstyle-cast`** — see the module documentation.
 pub struct CStyleCast;
@@ -63,16 +64,81 @@ impl Check for CStyleCast {
             if written.is_empty() {
                 continue;
             }
-            context.add(
+            let range = source_range(cast.syntax().text_range());
+            let fix = the_static_cast(context, range, written);
+            context.add_with_fixes(
                 DiagnosticCode::CStyleCast,
-                source_range(cast.syntax().text_range()),
+                range,
                 t!("(%{written})", written = written),
                 t!(
                     "this is a C-style cast to `%{written}` — the four named casts say which conversion is meant, and \
                      `static_cast<%{written}>(…)` is almost always the one",
                     written = written
                 ),
+                fix.into_iter().collect(),
             );
         }
     }
+}
+
+/// **The `static_cast` repair, only where the named cast cannot change which conversion is meant.**
+///
+/// A C-style cast also spells `const_cast`, `reinterpret_cast` and `dynamic_cast`; rewriting `(int*)p` as
+/// `static_cast<int*>(p)` is ill-formed when the cast was removing `const`. The first release therefore offers the
+/// fix only for a **simple numeric type** (`(int)n`, `(double)x`), where `static_cast` is the same conversion and the
+/// operand's own spelling can be kept. Everything else keeps the diagnostic and gets no action rather than a wrong
+/// edit.
+fn the_static_cast(context: &CheckContext<'_>, range: SourceRange, written: &str) -> Option<Fix> {
+    if !is_a_simple_numeric_type(written) {
+        return None;
+    }
+    let file = context.file_range(range);
+    let original = context.written.get(file.start_offset..file.end_offset())?;
+    // `(T)expr`: the first `)` closes the type. A simple numeric type has no nested parentheses, and this function
+    // only runs for one.
+    let close = original.find(')')?;
+    let operand = original[close + 1..].trim();
+    if operand.is_empty() {
+        return None;
+    }
+    Some(Fix::quick(
+        format!("Use `static_cast<{written}>`"),
+        vec![FixEdit::new(
+            file,
+            format!("static_cast<{written}>({operand})"),
+        )],
+    ))
+}
+
+/// The arithmetic types a `static_cast` reproduces exactly. Deliberately a whitelist: a class, a pointer, an
+/// elaborated type or a typedef each has a cast that may not be `static_cast`, and the rule says nothing then.
+fn is_a_simple_numeric_type(written: &str) -> bool {
+    let written = written.trim();
+    matches!(
+        written,
+        "bool"
+            | "char"
+            | "signed char"
+            | "unsigned char"
+            | "short"
+            | "short int"
+            | "unsigned short"
+            | "unsigned short int"
+            | "int"
+            | "signed"
+            | "signed int"
+            | "unsigned"
+            | "unsigned int"
+            | "long"
+            | "long int"
+            | "unsigned long"
+            | "unsigned long int"
+            | "long long"
+            | "long long int"
+            | "unsigned long long"
+            | "unsigned long long int"
+            | "float"
+            | "double"
+            | "long double"
+    )
 }

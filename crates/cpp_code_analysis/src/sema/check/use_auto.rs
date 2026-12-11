@@ -15,7 +15,7 @@
 //! container defines, and the only ones this rule claims. The general `modernize-use-auto` (any declaration whose type is
 //! written twice) needs the type to be *known*, which the summary does not carry; this narrowed rule needs only the text.
 
-use super::{Check, CheckContext, DiagnosticCode};
+use super::{Check, CheckContext, DiagnosticCode, Fix, FixEdit};
 use cpp_parser::CppDeclSpecifierSeq;
 use cpp_parser::CppDeclaration;
 use cpp_parser::CppDeclarator;
@@ -66,10 +66,28 @@ impl Check for UseAuto {
                     break;
                 }
             }
-            let Some((name, range)) = named else {
+            let Some((name, _range)) = named else {
                 continue;
             };
-            context.add(
+            // **`auto` needs an initialiser.** The rule reports the spelling either way — it is still the
+            // maintenance problem — but a fix that turned `Iterator it;` into `auto it;` would be ill-formed, so the
+            // action is offered only for the declaration that already has the initialiser `auto` deduces from.
+            let fix = declaration
+                .get_initializer()
+                // One declarator: `Iterator a = begin(), b = end();` cannot become one `auto` declaration
+                // without changing what each name is deduced from.
+                .filter(|_| declaration.children::<CppInitDeclarator>().count() == 1)
+                .and_then(|_| specifiers.get_type_name())
+                .map(|type_name| {
+                    let range = context.file_range(source_range(type_name.syntax().text_range()));
+                    Fix::quick(
+                        format!("Use `auto {name}`"),
+                        vec![FixEdit::new(range, "auto")],
+                    )
+                })
+                .into_iter()
+                .collect();
+            context.add_with_fixes(
                 DiagnosticCode::UseAuto,
                 source_range(specifiers.syntax().text_range()),
                 t!("%{spelling} %{name}", spelling = spelling, name = name),
@@ -78,8 +96,8 @@ impl Check for UseAuto {
                      cannot disagree with the initialiser",
                     name = name
                 ),
+                fix,
             );
-            let _ = range;
         }
     }
 }

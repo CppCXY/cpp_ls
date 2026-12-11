@@ -18,7 +18,7 @@ use cpp_parser::CppAstNode;
 use cpp_parser::CppIfStat;
 use cpp_parser::source_range;
 
-use super::{Check, CheckContext, DiagnosticCode};
+use super::{Check, CheckContext, DiagnosticCode, Fix, FixEdit};
 
 pub struct BracesAroundStatements;
 
@@ -38,13 +38,24 @@ impl Check for BracesAroundStatements {
             if written.starts_with('{') {
                 continue;
             }
-            context.add(
+            let range = source_range(then_branch.syntax().text_range());
+            let file = context.file_range(range);
+            let body = context
+                .written
+                .get(file.start_offset..file.end_offset())
+                .unwrap_or(written);
+            let fix = Fix::quick(
+                "Wrap the body in braces",
+                vec![FixEdit::new(file, format!("{{ {body} }}"))],
+            );
+            context.add_with_fixes(
                 DiagnosticCode::BracesAroundStatements,
-                source_range(then_branch.syntax().text_range()),
+                range,
                 written.to_string(),
                 t!(
                     "a body that is one statement should be a block — `if (…) { … }` — because `if (a) if (b) f(); else g();`  binds the `else` to the inner `if`"
                 ),
+                vec![fix],
             );
         }
     }

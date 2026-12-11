@@ -22,12 +22,14 @@ use crate::util;
 use cpp_code_analysis::DeclKind;
 use cpp_code_analysis::file;
 use cpp_code_analysis::include;
-use cpp_code_analysis::{FileProvider, FileView, Known, Session};
+use cpp_code_analysis::{FileProvider, FileView, Known, Session, VfsFile};
 use lsp_types::{
     ClientCapabilities, CodeAction, CodeActionKind, CodeActionOrCommand, CodeActionParams,
-    CodeActionProviderCapability, Position, Range, ServerCapabilities, TextEdit, Uri,
+    CodeActionProviderCapability, Diagnostic, Position, Range, ServerCapabilities, TextEdit, Uri,
     WorkspaceEdit,
 };
+use serde::Deserialize;
+use std::collections::HashSet;
 use tokio_util::sync::CancellationToken;
 
 use super::RegisterCapabilities;
@@ -50,17 +52,22 @@ pub async fn on_code_action(
         .iter()
         .filter_map(named_by_a_diagnostic)
         .collect();
-    // **Where the milliseconds go**, when asked.
+    // The diagnostics are also the source of the **mechanical** fixes the checks attached to their findings. They
+    // carry byte edits in the file's coordinates; this layer turns them into positions and one workspace edit.
+    let diagnostics = params.context.diagnostics;
+    let only = params.context.only;
 
     snapshot_query(context.analysis(), cancel_token, move |session| {
         let path = uri_to_file_path(&uri)?;
         let written = session.view_of_the_file(&path)?;
+        let held = session.files().held(&path)?;
         let in_the_file = util::file_offset_at_position(&written, position)?;
         let view = session.view(&path)?;
         let offset =
             view.reading_offset_of(file::coordinates::FileOffset::new(in_the_file.get()))?;
 
-        let fixes = fixes_of_named(session, &view, offset, &wanted);
+        let mut fixes = fixes_from_diagnostics(&diagnostics, held, &uri, only.as_deref());
+        fixes.extend(fixes_of_named(session, &view, offset, &wanted));
 
         Some(
             fixes
@@ -70,6 +77,188 @@ pub async fn on_code_action(
         )
     })
     .await
+}
+
+/// **The repairs a check attached to a finding**, as the diagnostics channel serialised them.
+///
+/// Kept as a private wire shape rather than a shared type: the analysis owns the meaning (a byte range and the text
+/// that replaces it), and the server owns the protocol (a line/column edit). A client that does not understand
+/// `data` simply loses the quick fix, never the diagnostic.
+#[derive(Debug, Deserialize)]
+struct DiagnosticFixes {
+    fixes: Vec<DiagnosticFix>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DiagnosticFix {
+    title: String,
+    #[serde(default)]
+    preferred: bool,
+    edits: Vec<DiagnosticEdit>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DiagnosticEdit {
+    start: usize,
+    end: usize,
+    #[serde(rename = "newText")]
+    new_text: String,
+    #[serde(default, rename = "oldText")]
+    old_text: Option<String>,
+}
+
+/// **The quick fixes carried by the diagnostics the client sent**, plus one `source.fixAll` when there is more than
+/// one of them.
+fn fixes_from_diagnostics(
+    diagnostics: &[Diagnostic],
+    held: &VfsFile,
+    uri: &Uri,
+    only: Option<&[CodeActionKind]>,
+) -> Vec<CodeAction> {
+    let wants_quick_fix = only.is_none_or(|kinds| {
+        kinds.is_empty()
+            || kinds
+                .iter()
+                .any(|kind| kind.as_str().is_empty() || kind.as_str().starts_with("quickfix"))
+    });
+    let wants_fix_all = only.is_none_or(|kinds| {
+        kinds.is_empty()
+            || kinds
+                .iter()
+                .any(|kind| kind.as_str().is_empty() || kind.as_str().starts_with("source.fixAll"))
+    });
+
+    let mut actions = Vec::new();
+    let mut all_edits: Vec<TextEdit> = Vec::new();
+    let mut seen_actions: HashSet<String> = HashSet::new();
+    let mut seen_edits: HashSet<String> = HashSet::new();
+    let mut fix_count = 0usize;
+
+    for diagnostic in diagnostics {
+        let Some(data) = &diagnostic.data else {
+            continue;
+        };
+        let Ok(fixes) = serde_json::from_value::<DiagnosticFixes>(data.clone()) else {
+            continue;
+        };
+        for fix in fixes.fixes {
+            let Some(edits) = text_edits(held, &fix.edits) else {
+                continue;
+            };
+            let key = format!(
+                "{}\u{1f}{:?}",
+                fix.title,
+                edits
+                    .iter()
+                    .map(|edit| (edit.range.start, edit.range.end, &edit.new_text))
+                    .collect::<Vec<_>>()
+            );
+            if seen_actions.insert(key) {
+                fix_count += 1;
+                if wants_quick_fix {
+                    actions.push(CodeAction {
+                        title: fix.title.clone(),
+                        kind: Some(CodeActionKind::QUICKFIX),
+                        diagnostics: Some(vec![diagnostic.clone()]),
+                        edit: Some(workspace_edit(uri, edits.clone())),
+                        command: None,
+                        is_preferred: Some(fix.preferred),
+                        disabled: None,
+                        data: None,
+                    });
+                }
+            }
+            for edit in edits {
+                let key = format!(
+                    "{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}",
+                    edit.range.start.line,
+                    edit.range.start.character,
+                    edit.range.end.line,
+                    edit.range.end.character,
+                    edit.new_text
+                );
+                if seen_edits.insert(key) {
+                    all_edits.push(edit);
+                }
+            }
+        }
+    }
+
+    // **A batch edit is only valid when its edits do not overlap.** Two findings on nested ranges — `braces` on an
+    // outer `if` and again on its inner branch — each have a correct single fix, but applying both as one edit list
+    // would apply the inner replacement to text the outer one already replaced. In that case the individual actions
+    // stay and `source.fixAll` is not offered.
+    let can_fix_all = fix_count > 1 && !edits_overlap(&all_edits);
+    if wants_fix_all && can_fix_all {
+        actions.push(CodeAction {
+            title: format!("Fix all: apply {fix_count} quick fixes"),
+            kind: Some(CodeActionKind::SOURCE_FIX_ALL),
+            diagnostics: None,
+            edit: Some(workspace_edit(uri, all_edits)),
+            command: None,
+            is_preferred: None,
+            disabled: None,
+            data: None,
+        });
+    }
+
+    actions
+}
+
+/// **Do any two edits touch the same text?** — the condition under which one `source.fixAll` cannot be built.
+fn edits_overlap(edits: &[TextEdit]) -> bool {
+    let mut sorted: Vec<&TextEdit> = edits.iter().collect();
+    sorted.sort_by_key(|edit| (edit.range.start.line, edit.range.start.character));
+    sorted.windows(2).any(|pair| {
+        let previous_end = (pair[0].range.end.line, pair[0].range.end.character);
+        let next_start = (pair[1].range.start.line, pair[1].range.start.character);
+        next_start < previous_end
+    })
+}
+
+/// The protocol's edits for a fix's byte ranges, or `None` if the client's file cannot place one.
+fn text_edits(held: &VfsFile, edits: &[DiagnosticEdit]) -> Option<Vec<TextEdit>> {
+    let mut converted = Vec::with_capacity(edits.len());
+    for edit in edits {
+        if edit.start > edit.end
+            || edit.end > held.text.len()
+            || !held.text.is_char_boundary(edit.start)
+            || !held.text.is_char_boundary(edit.end)
+        {
+            return None;
+        }
+        if let Some(old_text) = &edit.old_text
+            && held.text.get(edit.start..edit.end) != Some(old_text.as_str())
+        {
+            // The client's diagnostic is about a version of the file that no longer exists.
+            return None;
+        }
+        converted.push(TextEdit {
+            range: Range::new(
+                util::position_in_file(held, edit.start)?,
+                util::position_in_file(held, edit.end)?,
+            ),
+            new_text: edit.new_text.clone(),
+        });
+    }
+    Some(converted)
+}
+
+/// One document's edit, in the shape the rest of this module uses.
+fn workspace_edit(uri: &Uri, edits: Vec<TextEdit>) -> WorkspaceEdit {
+    WorkspaceEdit {
+        changes: None,
+        document_changes: Some(lsp_types::DocumentChanges::Edits(vec![
+            lsp_types::TextDocumentEdit {
+                text_document: lsp_types::OptionalVersionedTextDocumentIdentifier {
+                    uri: uri.clone(),
+                    version: None,
+                },
+                edits: edits.into_iter().map(lsp_types::OneOf3::Left).collect(),
+            },
+        ])),
+        change_annotations: None,
+    }
 }
 
 /// What a fix provider is given: the cursor, and the few questions every provider asks about it.
@@ -429,7 +618,7 @@ fn the_class_at_the_cursor<F: FileProvider + Clone>(
 ///
 /// One rule owns this shape at the moment — `missing-include`, whose finding underlines a whole declaration and names
 /// one type inside it. A diagnostic with no data, or data that is not `{"name": …}`, contributes nothing.
-fn named_by_a_diagnostic(diagnostic: &lsp_types::Diagnostic) -> Option<String> {
+fn named_by_a_diagnostic(diagnostic: &Diagnostic) -> Option<String> {
     let data = diagnostic.data.as_ref()?;
     data.get("name")
         .and_then(|name| name.as_str())
@@ -1069,6 +1258,164 @@ mod tests {
             panic!("one text edit");
         };
         assert_eq!(edits[0].text_document.uri.as_str(), "file:///p/shape.h");
+    }
+
+    fn diagnostic_with_edits(edits: serde_json::Value) -> Diagnostic {
+        Diagnostic {
+            range: Range::new(Position::new(0, 0), Position::new(0, 1)),
+            data: Some(serde_json::json!({
+                "fixes": [{
+                    "title": "A mechanical fix",
+                    "preferred": true,
+                    "edits": edits,
+                }]
+            })),
+            ..Diagnostic::default()
+        }
+    }
+
+    /// **A diagnostic's `data` becomes a protocol edit** — the bridge between the check's byte ranges and the
+    /// client's positions.
+    #[test]
+    fn a_findings_data_becomes_a_quick_fix() {
+        let session = a_session(
+            MemoryFiles::new().with_file("/p/a.cpp", "abc\n"),
+            ["/p/a.cpp"],
+        );
+        let path = PathBuf::from("/p/a.cpp");
+        let held = session.files().held(&path).expect("the file is held");
+        let uri = util::path_to_uri(&path).expect("a URI");
+        let diagnostic = diagnostic_with_edits(serde_json::json!([
+            { "start": 0, "end": 1, "newText": "z" }
+        ]));
+        let actions = fixes_from_diagnostics(&[diagnostic], held, &uri, None);
+        assert_eq!(actions.len(), 1, "{actions:?}");
+        assert_eq!(
+            actions[0].kind.as_ref().map(CodeActionKind::as_str),
+            Some("quickfix")
+        );
+        let edit = actions[0]
+            .edit
+            .as_ref()
+            .and_then(|edit| edit.document_changes.as_ref())
+            .expect("an edit");
+        let lsp_types::DocumentChanges::Edits(edits) = edit else {
+            panic!("one text edit");
+        };
+        let lsp_types::OneOf3::Left(edit) = &edits[0].edits[0] else {
+            panic!("a text edit");
+        };
+        assert_eq!(edit.new_text, "z");
+        assert_eq!(edit.range.start, Position::new(0, 0));
+        assert_eq!(edit.range.end, Position::new(0, 1));
+    }
+
+    /// **More than one repair also offers `source.fixAll`**, with the edits deduplicated.
+    #[test]
+    fn more_than_one_fix_offers_source_fix_all() {
+        let session = a_session(
+            MemoryFiles::new().with_file("/p/a.cpp", "abc\n"),
+            ["/p/a.cpp"],
+        );
+        let path = PathBuf::from("/p/a.cpp");
+        let held = session.files().held(&path).expect("the file is held");
+        let uri = util::path_to_uri(&path).expect("a URI");
+        let first = diagnostic_with_edits(serde_json::json!([
+            { "start": 0, "end": 1, "newText": "z" }
+        ]));
+        let second = diagnostic_with_edits(serde_json::json!([
+            { "start": 2, "end": 3, "newText": "y" }
+        ]));
+        let actions = fixes_from_diagnostics(&[first, second], held, &uri, None);
+        let all = actions
+            .iter()
+            .find(|action| {
+                action
+                    .kind
+                    .as_ref()
+                    .is_some_and(|kind| kind.as_str() == "source.fixAll")
+            })
+            .expect("a fix-all action");
+        assert_eq!(actions.len(), 3, "{actions:?}");
+        let edit = all
+            .edit
+            .as_ref()
+            .and_then(|edit| edit.document_changes.as_ref())
+            .expect("an edit");
+        let lsp_types::DocumentChanges::Edits(edits) = edit else {
+            panic!("one text edit");
+        };
+        assert_eq!(edits[0].edits.len(), 2);
+
+        // A client that asks only for `source.fixAll` still gets it, even though no quick-fix action is built.
+        let only_all = fixes_from_diagnostics(
+            &[
+                diagnostic_with_edits(serde_json::json!([
+                    { "start": 0, "end": 1, "newText": "z" }
+                ])),
+                diagnostic_with_edits(serde_json::json!([
+                    { "start": 2, "end": 3, "newText": "y" }
+                ])),
+            ],
+            held,
+            &uri,
+            Some(&[CodeActionKind::SOURCE_FIX_ALL]),
+        );
+        assert_eq!(only_all.len(), 1, "{only_all:?}");
+    }
+
+    /// **A fix whose range no longer holds what the finding saw is refused**, not applied to whatever is there now.
+    #[test]
+    fn a_stale_fix_is_not_offered() {
+        let session = a_session(
+            MemoryFiles::new().with_file("/p/a.cpp", "abc\n"),
+            ["/p/a.cpp"],
+        );
+        let path = PathBuf::from("/p/a.cpp");
+        let held = session.files().held(&path).expect("the file is held");
+        let uri = util::path_to_uri(&path).expect("a URI");
+        let diagnostic = Diagnostic {
+            range: Range::new(Position::new(0, 0), Position::new(0, 1)),
+            data: Some(serde_json::json!({
+                "fixes": [{
+                    "title": "A mechanical fix",
+                    "preferred": true,
+                    "edits": [{
+                        "start": 0,
+                        "end": 1,
+                        "newText": "z",
+                        "oldText": "x",
+                    }]
+                }]
+            })),
+            ..Diagnostic::default()
+        };
+        assert!(fixes_from_diagnostics(&[diagnostic], held, &uri, None).is_empty());
+    }
+
+    #[test]
+    fn overlapping_fixes_do_not_get_a_fix_all() {
+        let session = a_session(
+            MemoryFiles::new().with_file("/p/a.cpp", "abc\n"),
+            ["/p/a.cpp"],
+        );
+        let path = PathBuf::from("/p/a.cpp");
+        let held = session.files().held(&path).expect("the file is held");
+        let uri = util::path_to_uri(&path).expect("a URI");
+        let first = diagnostic_with_edits(serde_json::json!([
+            { "start": 0, "end": 2, "newText": "x" }
+        ]));
+        let second = diagnostic_with_edits(serde_json::json!([
+            { "start": 1, "end": 3, "newText": "y" }
+        ]));
+        let actions = fixes_from_diagnostics(&[first, second], held, &uri, None);
+        assert_eq!(actions.len(), 2, "{actions:?}");
+        assert!(actions.iter().all(|action| {
+            action
+                .kind
+                .as_ref()
+                .is_some_and(|kind| kind.as_str() != "source.fixAll")
+        }));
     }
 
     /// A session over a set of in-memory files, indexed.

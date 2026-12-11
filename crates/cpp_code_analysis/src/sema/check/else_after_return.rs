@@ -33,11 +33,91 @@
 use cpp_parser::CppAstNode;
 use cpp_parser::CppIfStat;
 use cpp_parser::CppStat;
+use cpp_parser::CppTokenKind;
+use cpp_parser::SourceRange;
 use cpp_parser::source_range;
 
-use super::{Check, CheckContext, DiagnosticCode};
+use super::{Check, CheckContext, DiagnosticCode, Fix, FixEdit};
 
 pub struct ElseAfterReturn;
+
+/// **Remove the `else` and put its branch on a line at the `if`'s indentation.**
+///
+/// The edit is deliberately smaller than "unindent the block": it deletes the keyword and the whitespace before the
+/// branch, leaving the branch's own braces and body alone. That preserves the scope the `else` introduced and is
+/// valid for both a block and a single statement. A comment between `else` and the branch is not touched — the
+/// action is not offered rather than risking a comment being deleted.
+fn the_else_removal(
+    context: &CheckContext<'_>,
+    statement: &CppIfStat,
+    branch: SourceRange,
+) -> Option<Fix> {
+    // The keyword is a **token of the statement**, not a word to search the file for. The parser's else-branch node
+    // sometimes begins at `else` and sometimes at the branch itself; the token is in the statement's stream either
+    // way, and the first one after the then-branch is this `if`'s.
+    let then_end = usize::from(statement.get_then_branch()?.syntax().text_range().end());
+    let branch_end = branch.end_offset();
+    let else_token = statement
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .find(|token| {
+            CppTokenKind::from(token.kind()) == CppTokenKind::ElseKeyword
+                && usize::from(token.text_range().start()) >= then_end
+                && usize::from(token.text_range().start()) <= branch_end
+        })?;
+    let at = context
+        .file_range(source_range(else_token.text_range()))
+        .start_offset;
+    let branch = context.file_range(branch);
+    let block_start = if branch.start_offset > at + "else".len() {
+        branch.start_offset
+    } else {
+        let after = context
+            .written
+            .get(at + "else".len()..branch.end_offset())?;
+        at + "else".len() + whitespace_len(after)
+    };
+    let between = context.written.get(at + "else".len()..block_start)?;
+    if !between.trim().is_empty() {
+        return None;
+    }
+    // Take the horizontal space before `else` with it: `} else {` becomes `}\n    {`, not `} \n    {`.
+    let mut remove_from = at;
+    while remove_from > 0 {
+        let previous = context.written[..remove_from].chars().next_back()?;
+        if !matches!(previous, ' ' | '\t') {
+            break;
+        }
+        remove_from -= previous.len_utf8();
+    }
+    let if_start = context
+        .file_range(source_range(statement.syntax().text_range()))
+        .start_offset;
+    let line_start = context
+        .written
+        .get(..if_start)?
+        .rfind('\n')
+        .map_or(0, |at| at + 1);
+    let indent = context
+        .written
+        .get(line_start..if_start)
+        .unwrap_or_default();
+    if !indent.trim().is_empty() {
+        return None;
+    }
+    Some(Fix::quick(
+        "Remove the `else`",
+        vec![FixEdit::new(
+            SourceRange::new(remove_from, block_start.saturating_sub(remove_from)),
+            format!("\n{indent}"),
+        )],
+    ))
+}
+
+fn whitespace_len(text: &str) -> usize {
+    text.len() - text.trim_start().len()
+}
 
 /// **Does every path through this statement leave the function?**
 ///
@@ -100,11 +180,14 @@ impl Check for ElseAfterReturn {
             if statement.is_constexpr() || statement.is_consteval() {
                 continue;
             }
-            context.add(
+            let range = source_range(else_branch.syntax().text_range());
+            let fix = the_else_removal(context, &statement, range);
+            context.add_with_fixes(
                 DiagnosticCode::ElseAfterReturn,
-                source_range(else_branch.syntax().text_range()),
+                range,
                 "else".to_string(),
                 t!("this branch returns, so the `else` nests what does not need nesting — drop it and unindent"),
+                fix.into_iter().collect(),
             );
         }
     }

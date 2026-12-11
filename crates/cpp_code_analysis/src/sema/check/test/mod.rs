@@ -176,6 +176,7 @@ mod deref_type_check;
 mod else_after_return;
 mod final_hierarchy;
 mod final_misplaced;
+mod fixes;
 mod implicit_bool_conversion;
 mod include_not_found;
 mod keyword_macro;

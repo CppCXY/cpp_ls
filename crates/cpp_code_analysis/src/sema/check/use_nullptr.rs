@@ -22,7 +22,7 @@
 //! What is skipped: **a directive**, because `#define NULL 0`, `#ifndef NULL` and `#undef NULL` are the macro's own
 //! spelling rather than a place a reader used it.
 
-use super::{Check, CheckContext, DiagnosticCode};
+use super::{Check, CheckContext, DiagnosticCode, Fix, FixEdit};
 use cpp_parser::SourceRange;
 
 pub struct UseNullptr;
@@ -55,13 +55,18 @@ impl Check for UseNullptr {
             if in_a_directive(text, start) {
                 continue;
             }
-            context.add_in_the_file(
+            let range = SourceRange::new(start, NULL.len());
+            context.add_in_the_file_with_fixes(
                 DiagnosticCode::UseNullptr,
-                SourceRange::new(start, NULL.len()),
+                range,
                 NULL.to_string(),
                 t!(
                     "`NULL` is `0` in every standard header, so this picks an `int` overload where one exists — write `nullptr`, which has the pointer type."
                 ),
+                vec![Fix::quick(
+                    "Replace `NULL` with `nullptr`",
+                    vec![FixEdit::new(range, "nullptr")],
+                )],
             );
         }
     }

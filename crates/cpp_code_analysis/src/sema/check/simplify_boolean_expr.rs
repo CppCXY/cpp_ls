@@ -21,7 +21,7 @@ use cpp_parser::CppIfStat;
 use cpp_parser::CppTernaryExpr;
 use cpp_parser::source_range;
 
-use super::{Check, CheckContext, DiagnosticCode};
+use super::{Check, CheckContext, DiagnosticCode, Fix, FixEdit};
 
 pub struct SimplifyBooleanExpr;
 
@@ -57,15 +57,21 @@ impl Check for SimplifyBooleanExpr {
             let Some(simplified) = simplified else {
                 continue;
             };
-            context.add(
+            let range = source_range(ternary.syntax().text_range());
+            let file = context.file_range(range);
+            context.add_with_fixes(
                 DiagnosticCode::SimplifyBooleanExpr,
-                source_range(ternary.syntax().text_range()),
+                range,
                 collapsed.clone(),
                 t!(
                     "`%{collapsed}` picks a literal from a condition — write `%{simplified}`",
                     collapsed = collapsed,
                     simplified = simplified
                 ),
+                vec![Fix::quick(
+                    format!("Write `{simplified}`"),
+                    vec![FixEdit::new(file, simplified.clone())],
+                )],
             );
         }
 
@@ -88,9 +94,25 @@ impl Check for SimplifyBooleanExpr {
             if !against_a_literal {
                 continue;
             }
-            context.add(
+            let range = source_range(condition.syntax().text_range());
+            let fix = simplified_against_a_literal(&collapsed).map(|simplified| {
+                // The condition node carries its own parentheses (`if (ready == true)`), and the edit replaces the
+                // whole node. Keeping the wrapper is what makes the result `if (ready)` rather than `if ready`.
+                let replacement =
+                    if collapsed.trim().starts_with('(') && collapsed.trim().ends_with(')') {
+                        format!("({simplified})")
+                    } else {
+                        simplified
+                    };
+                let file = context.file_range(range);
+                Fix::quick(
+                    format!("Write `{replacement}`"),
+                    vec![FixEdit::new(file, replacement)],
+                )
+            });
+            context.add_with_fixes(
                 DiagnosticCode::SimplifyBooleanExpr,
-                source_range(condition.syntax().text_range()),
+                range,
                 collapsed.clone(),
                 {
                     let expression = collapsed
@@ -103,8 +125,72 @@ impl Check for SimplifyBooleanExpr {
                         collapsed = collapsed,
                         expression = expression
                     )
-                }
+                },
+                fix.into_iter().collect(),
             );
         }
+    }
+}
+
+/// **The condition the comparison is really asking**, or `None` when the spelling is not one simple operand against a
+/// literal.
+///
+/// The rule's message already names the shape; the fix is stricter on purpose. `ready == true` is exactly `ready`, but
+/// `a && b == true` is not `a && b` (the comparison binds tighter), and rewriting it by deleting the suffix would
+/// change the program. Only one whitespace-free operand on the other side is repaired.
+fn simplified_against_a_literal(collapsed: &str) -> Option<String> {
+    let collapsed = without_the_outer_parentheses(collapsed.trim());
+    let (left, right) = collapsed.split_once(" == ")?;
+    let (operand, negate) = match (left.trim(), right.trim()) {
+        ("true", expression) => (expression, false),
+        ("false", expression) => (expression, true),
+        (expression, "true") => (expression, false),
+        (expression, "false") => (expression, true),
+        _ => return None,
+    };
+    if operand.is_empty()
+        || operand.chars().any(char::is_whitespace)
+        || operand
+            .chars()
+            .any(|character| matches!(character, '&' | '|' | '?' | ';' | ','))
+    {
+        return None;
+    }
+    Some(if negate {
+        format!("!({operand})")
+    } else {
+        operand.to_string()
+    })
+}
+
+/// **Strip parentheses that wrap the whole expression**, and only those.
+///
+/// `(ready == true)` is the same condition as `ready == true`, but `(a) && (b == true)` is not `a) && (b == true`.
+/// The depth walk stops at the first close that would leave characters after it, which is exactly the difference.
+fn without_the_outer_parentheses(mut text: &str) -> &str {
+    loop {
+        let bytes = text.as_bytes();
+        if bytes.first() != Some(&b'(') || bytes.last() != Some(&b')') {
+            return text;
+        }
+        let mut depth = 0usize;
+        let mut wraps = true;
+        for (at, character) in text.char_indices() {
+            match character {
+                '(' => depth += 1,
+                ')' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 && at + 1 != text.len() {
+                        wraps = false;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !wraps || depth != 0 {
+            return text;
+        }
+        text = text[1..text.len() - 1].trim();
     }
 }

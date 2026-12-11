@@ -53,7 +53,7 @@ use cpp_parser::source_range;
 use cpp_parser::subtree_text_spaced;
 use cpp_parser::{CppAstNode, CppStat};
 
-use super::{Check, CheckContext, DiagnosticCode};
+use super::{Check, CheckContext, DiagnosticCode, Fix, FixEdit};
 
 /// **The range of the name a definition declares**, or `None` when it cannot be located.
 ///
@@ -268,7 +268,8 @@ impl Check for MissingReturn {
             // The sentence names the type as the reader wrote it, which is the one place a spelling is wanted.
             let declared = return_type_written_by(&function).unwrap_or_default();
 
-            context.add(
+            let fix = the_missing_return(context, &body, &declared);
+            context.add_with_fixes(
                 DiagnosticCode::MissingReturn,
                 at,
                 name,
@@ -276,9 +277,81 @@ impl Check for MissingReturn {
                     "this function is declared to return `%{declared}` and its body has no `return`",
                     declared = declared
                 ),
+                fix.into_iter().collect(),
             );
         }
     }
+}
+
+/// **A `return` the declared type can accept**, or `None` when this rule cannot know one.
+///
+/// The fix is deliberately narrow. `0` is a value of every arithmetic type and converts to `bool` and to an
+/// enumeration's underlying type; `nullptr` is a value of every pointer; a class, a reference and a typedef are not
+/// known to be default-constructible from this layer, so those keep the finding and get no edit. That is what makes
+/// the edge case in the corpus (`Widget make(...)`) refuse rather than insert `return 0;`.
+fn the_missing_return(
+    context: &CheckContext<'_>,
+    body: &CppCompoundStat,
+    declared: &str,
+) -> Option<Fix> {
+    let declared = declared.trim();
+    let value = if declared.ends_with('*') {
+        "nullptr"
+    } else if declared == "bool" {
+        "false"
+    } else if is_a_builtin_arithmetic(declared) {
+        "0"
+    } else {
+        return None;
+    };
+    let file = context.file_range(source_range(body.syntax().text_range()));
+    let text = context.written.get(file.start_offset..file.end_offset())?;
+    let close_in_body = text.rfind('}')?;
+    let close = file.start_offset + close_in_body;
+    let line_start = context
+        .written
+        .get(..close)?
+        .rfind('\n')
+        .map_or(0, |at| at + 1);
+    let prefix = context.written.get(line_start..close).unwrap_or_default();
+    let edit = if prefix.trim().is_empty() {
+        FixEdit::insert(line_start, format!("{prefix}    return {value};\n"))
+    } else {
+        FixEdit::insert(close, format!("return {value}; "))
+    };
+    Some(Fix::quick(format!("Add `return {value}`"), vec![edit]))
+}
+
+/// The arithmetic spellings for which `return 0;` is a value of the type. Kept as a whitelist: a typedef, an
+/// enumeration and a class are all "a value" to the rule, and none of them is known to accept `0` here.
+fn is_a_builtin_arithmetic(declared: &str) -> bool {
+    let declared = declared.trim();
+    matches!(
+        declared,
+        "char"
+            | "signed char"
+            | "unsigned char"
+            | "short"
+            | "short int"
+            | "unsigned short"
+            | "unsigned short int"
+            | "int"
+            | "signed"
+            | "signed int"
+            | "unsigned"
+            | "unsigned int"
+            | "long"
+            | "long int"
+            | "unsigned long"
+            | "unsigned long int"
+            | "long long"
+            | "long long int"
+            | "unsigned long long"
+            | "unsigned long long int"
+            | "float"
+            | "double"
+            | "long double"
+    )
 }
 
 /// **What one statement says about the two things the rule asks of it**, read in a **single traversal**.

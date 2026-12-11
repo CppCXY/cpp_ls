@@ -208,6 +208,62 @@ pub struct Finding {
     pub code: DiagnosticCode,
     /// The sentence shown to the user. Written by the check, because the check is what knows.
     pub message: String,
+    /// **The edits that repair this finding**, when the rule knows a safe one.
+    ///
+    /// The check is the only layer that has both the finding's evidence and the syntax around it, so it is the
+    /// only layer that can say "this is the edit" without re-deriving the question. An empty list is the ordinary
+    /// answer for a rule with no mechanical fix, and is what keeps a code action from guessing.
+    pub fixes: Vec<Fix>,
+}
+
+/// **One replacement in the file's own coordinates** — the unit a code action is made of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FixEdit {
+    /// The span to replace, in the file's coordinates (not the rendering's).
+    pub range: SourceRange,
+    /// The text to put there.
+    pub new_text: String,
+}
+
+impl FixEdit {
+    pub fn new(range: SourceRange, new_text: impl Into<String>) -> Self {
+        FixEdit {
+            range,
+            new_text: new_text.into(),
+        }
+    }
+
+    /// An insertion at one point, as a zero-length replacement.
+    pub fn insert(at: usize, new_text: impl Into<String>) -> Self {
+        FixEdit::new(SourceRange::new(at, 0), new_text)
+    }
+}
+
+/// **A repair a finding offers** — a title a client shows and the edits it applies.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fix {
+    pub title: String,
+    pub edits: Vec<FixEdit>,
+    /// May the client apply this without asking? A rule sets it only when it is sure the edit preserves meaning.
+    pub preferred: bool,
+}
+
+impl Fix {
+    pub fn quick(title: impl Into<String>, edits: Vec<FixEdit>) -> Self {
+        Fix {
+            title: title.into(),
+            edits,
+            preferred: true,
+        }
+    }
+
+    pub fn cautious(title: impl Into<String>, edits: Vec<FixEdit>) -> Self {
+        Fix {
+            title: title.into(),
+            edits,
+            preferred: false,
+        }
+    }
 }
 
 /// **A check**: one rule, and the codes it may report.
@@ -450,9 +506,24 @@ impl<'a> CheckContext<'a> {
         name: impl Into<String>,
         message: impl Into<String>,
     ) {
+        self.add_with_fixes(code, range, name, message, Vec::new());
+    }
+
+    /// [`CheckContext::add`], with the repairs the rule can make.
+    ///
+    /// The finding's range is in the **rendering**; the fix edits are expected to be in the **file**, because that
+    /// is what a client applies. A rule that has only the tree uses [`CheckContext::file_range`] to cross once.
+    pub fn add_with_fixes(
+        &self,
+        code: DiagnosticCode,
+        range: SourceRange,
+        name: impl Into<String>,
+        message: impl Into<String>,
+        fixes: Vec<Fix>,
+    ) {
         let in_the_reading = range;
         let range = self.in_the_file(range);
-        self.push(code, range, Some(in_the_reading), name, message);
+        self.push(code, range, Some(in_the_reading), name, message, fixes);
     }
 
     /// **Report a finding whose range is already in the file** — for the checks that read the *summary*, whose
@@ -467,7 +538,24 @@ impl<'a> CheckContext<'a> {
         name: impl Into<String>,
         message: impl Into<String>,
     ) {
-        self.push(code, range, None, name, message);
+        self.add_in_the_file_with_fixes(code, range, name, message, Vec::new());
+    }
+
+    /// [`CheckContext::add_in_the_file`], with repairs.
+    pub fn add_in_the_file_with_fixes(
+        &self,
+        code: DiagnosticCode,
+        range: SourceRange,
+        name: impl Into<String>,
+        message: impl Into<String>,
+        fixes: Vec<Fix>,
+    ) {
+        self.push(code, range, None, name, message, fixes);
+    }
+
+    /// **A range read from the tree, said in the file's coordinates** — the crossing a fix edit needs.
+    pub fn file_range(&self, range: SourceRange) -> SourceRange {
+        self.in_the_file(range)
     }
 
     /// **A node's text, as a slice of the rendering** — no `SyntaxText`, no `String`, no `trim`.
@@ -625,6 +713,7 @@ impl<'a> CheckContext<'a> {
         in_the_reading: Option<SourceRange>,
         name: impl Into<String>,
         message: impl Into<String>,
+        fixes: Vec<Fix>,
     ) {
         if !self.config.is_enabled(code) {
             return;
@@ -679,6 +768,7 @@ impl<'a> CheckContext<'a> {
             name: name.into(),
             code,
             message: message.into(),
+            fixes,
         });
     }
 

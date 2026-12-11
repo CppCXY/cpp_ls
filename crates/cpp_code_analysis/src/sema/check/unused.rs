@@ -33,9 +33,9 @@ use crate::ScopeKind;
 use crate::file;
 use std::collections::HashMap;
 
-use cpp_parser::CppTokenKind;
+use cpp_parser::{CppTokenKind, SourceRange};
 
-use super::{Check, CheckContext, DeclarationSource, DiagnosticCode};
+use super::{Check, CheckContext, DeclarationSource, DiagnosticCode, Fix, FixEdit};
 
 /// The headers whose "unused" says nothing: a file included by others is used by *them*.
 ///
@@ -242,7 +242,8 @@ impl Check for Unused {
             //
             // The name is also the part that stays right when the declaration is reached through a macro: a span a
             // macro produced reports the invocation, so the name's own range is the one a reader can act on.
-            context.add_in_the_file(
+            let fix = the_unused_removal(context, fact);
+            context.add_in_the_file_with_fixes(
                 DiagnosticCode::Unused,
                 fact.name_range,
                 fact.name.as_str(),
@@ -252,7 +253,96 @@ impl Check for Unused {
                     "`%{name}` is declared here and never used",
                     name = fact.name
                 ),
+                fix.into_iter().collect(),
             );
         }
     }
+}
+
+/// **The declaration's removal, when its initializer has no side effect to preserve.**
+///
+/// `int unused = compute();` is unused *as a value*, but the call is the statement's whole purpose. Deleting the
+/// declaration would delete the call, so this rule refuses the action rather than offering a wrong edit. A literal,
+/// `true`/`false`/`nullptr`, a string/character literal and an empty `{}` are the initializers this layer can prove
+/// side-effect free; everything else keeps the finding only.
+fn the_unused_removal(context: &CheckContext<'_>, fact: &DeclFact) -> Option<Fix> {
+    let text = context.written;
+    let line_start = text
+        .get(..fact.range.start_offset)?
+        .rfind('\n')
+        .map_or(0, |at| at + 1);
+    let line_end = text
+        .get(fact.range.end_offset()..)?
+        .find('\n')
+        .map_or(text.len(), |at| fact.range.end_offset() + at);
+    let line = text.get(line_start..line_end)?;
+    // **Only a declaration alone on its line.** The fact's range for a local is its declarator
+    // (`never_used = 1`), not the `int` before it and not the `;` after it; removing that range would leave
+    // `int ;`. The whole line is the declaration only when nothing else shares it: exactly one `;`, at the end,
+    // and nothing but whitespace between the initializer and that `;`.
+    let trimmed = line.trim();
+    if !trimmed.ends_with(';') || trimmed.matches(';').count() != 1 {
+        return None;
+    }
+    if text.get(fact.range.end_offset()..line_end)?.trim() != ";" {
+        return None;
+    }
+    // The declaration must own the line, not be a declaration-statement under `if`/`for`/`while` or one of two
+    // statements on the same line. Removing the whole line would remove the control statement too.
+    let prefix = text.get(line_start..fact.range.start_offset)?;
+    if prefix
+        .chars()
+        .any(|character| matches!(character, '(' | ')' | '{' | '}' | ';'))
+    {
+        return None;
+    }
+    if line.contains(',') {
+        // `int a = 1, b = 2;` is one fact for two names; removing the line would remove the other declarator.
+        return None;
+    }
+    if let Some(equals) = line.find('=') {
+        if line[equals..].starts_with("==") {
+            return None;
+        }
+        let initializer = line[equals + 1..].trim().trim_end_matches(';').trim();
+        if !is_a_trivial_initializer(initializer) {
+            return None;
+        }
+    }
+    let end = (line_end + 1).min(text.len());
+    Some(Fix::quick(
+        "Remove the unused declaration",
+        vec![FixEdit::new(
+            SourceRange::new(line_start, end.saturating_sub(line_start)),
+            "",
+        )],
+    ))
+}
+
+/// **Is this initializer a value with no observable effect?**
+fn is_a_trivial_initializer(initializer: &str) -> bool {
+    let initializer = initializer.trim();
+    if initializer.is_empty() {
+        return true;
+    }
+    if matches!(initializer, "true" | "false" | "nullptr" | "{}") {
+        return true;
+    }
+    if initializer.len() >= 2 {
+        let first = initializer.as_bytes()[0];
+        let last = initializer.as_bytes()[initializer.len() - 1];
+        if (first == b'"' && last == b'"') || (first == b'\'' && last == b'\'') {
+            return true;
+        }
+    }
+    let mut characters = initializer.chars();
+    let Some(first) = characters.next() else {
+        return false;
+    };
+    if !(first.is_ascii_digit() || matches!(first, '-' | '+')) {
+        return false;
+    }
+    characters.all(|character| {
+        character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '\'' | '+')
+    })
 }

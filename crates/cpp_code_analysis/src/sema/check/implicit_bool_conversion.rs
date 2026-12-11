@@ -36,7 +36,7 @@ use cpp_parser::CppUnaryExpr;
 use cpp_parser::CppWhileStat;
 use cpp_parser::SourceRange;
 
-use super::{Check, CheckContext, DiagnosticCode};
+use super::{Check, CheckContext, DiagnosticCode, Fix, FixEdit};
 
 pub struct ImplicitBoolConversion;
 
@@ -94,13 +94,19 @@ impl Check for ImplicitBoolConversion {
                 .unwrap_or_default()
                 .trim()
                 .to_string();
-            context.add(
+            let range = SourceRange::new(offset, length);
+            let file_range = context.file_range(range);
+            context.add_with_fixes(
                 DiagnosticCode::ImplicitBoolConversion,
-                SourceRange::new(offset, length),
+                range,
                 written.clone(),
                 t!(
                     "`%{written}` is converted to `bool` here — write the comparison the reader is being asked to make: `%{written} != 0`", written = written
                 ),
+                vec![Fix::quick(
+                    format!("Compare `{written}` with zero"),
+                    vec![FixEdit::new(file_range, format!("({written}) != 0"))],
+                )],
             );
         }
     }

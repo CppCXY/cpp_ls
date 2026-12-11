@@ -17,7 +17,7 @@
 //! file's own text.
 
 use super::qualified_class_and_bases;
-use super::{Check, CheckContext, DiagnosticCode};
+use super::{Check, CheckContext, DiagnosticCode, Fix, FixEdit};
 use crate::DeclKind;
 use crate::DeclModifiers;
 use crate::Known;
@@ -44,6 +44,8 @@ impl Check for UseOverride {
         // number this addresses.
         let mut base_members: std::collections::BTreeMap<String, Vec<String>> =
             std::collections::BTreeMap::new();
+        // One lex for every member of the file, and none when no member is an override candidate.
+        let protected = std::cell::OnceCell::new();
 
         for (class, bases) in declarations {
             // **What the declaration writes, read from the fact.** `override` and `final` are contextual identifiers, so
@@ -114,7 +116,10 @@ impl Check for UseOverride {
                 // **A range in the file's coordinates, published as one**: `add_in_the_file` is the crossing for a
                 // range that came from the summary, and asking `add` to cross it again put the finding at an offset
                 // that was the rendering's idea of the file's number.
-                context.add_in_the_file(
+                let protected = protected.get_or_init(|| context.comments_and_literals());
+                let fix = where_override_goes(context, name_range, protected)
+                    .map(|at| Fix::quick("Add `override`", vec![FixEdit::insert(at, " override")]));
+                context.add_in_the_file_with_fixes(
                     DiagnosticCode::UseOverride,
                     name_range,
                     name.clone(),
@@ -122,8 +127,61 @@ impl Check for UseOverride {
                         "`%{name}` overrides a base's virtual and does not say so — write `override`, which turns a silent non-override into a compile error",
                         name = name
                     ),
+                    fix.into_iter().collect(),
                 );
             }
         }
     }
+}
+
+/// **Where `override` goes**: immediately before the `;`, `{` or `=` that ends the function declarator.
+///
+/// The search starts after the name and skips the parameter list's parentheses, so a `= 0` or `= default` inside a
+/// default argument is not mistaken for the end. Qualifiers (`const`, `noexcept(…)`, `&`) have no terminator of their
+/// own, so the first top-level one is the answer. A declaration this cannot find a separator for gets no action.
+fn where_override_goes(
+    context: &CheckContext<'_>,
+    name_range: SourceRange,
+    protected: &[SourceRange],
+) -> Option<usize> {
+    let text = context.written;
+    let mut at = name_range.end_offset();
+    if at > text.len() {
+        return None;
+    }
+    let mut parentheses = 0usize;
+    while at < text.len() {
+        let character = text[at..].chars().next()?;
+        if parentheses == 0
+            && (matches!(character, ';' | '{' | '=')
+                || text[at..].starts_with("->")
+                || (text[at..].starts_with("requires")
+                    && text[at + "requires".len()..]
+                        .chars()
+                        .next()
+                        .is_none_or(|next| !next.is_alphanumeric() && next != '_')))
+        {
+            let mut insert = at;
+            while insert > name_range.end_offset() {
+                let previous = text[..insert].chars().next_back()?;
+                if !previous.is_whitespace() {
+                    break;
+                }
+                insert -= previous.len_utf8();
+            }
+            // A separator the scan found inside a comment is not the declarator's end. The next `;` may be after
+            // the comment; refusing is safer than inserting `override` into prose.
+            if context.in_a_comment_or_literal(insert, protected) {
+                return None;
+            }
+            return Some(insert);
+        }
+        match character {
+            '(' | '[' => parentheses += 1,
+            ')' | ']' => parentheses = parentheses.saturating_sub(1),
+            _ => {}
+        }
+        at += character.len_utf8();
+    }
+    None
 }
