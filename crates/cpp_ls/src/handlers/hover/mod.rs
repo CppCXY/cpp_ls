@@ -1027,9 +1027,13 @@ fn a_member_of_a_template_alias(
         return None;
     };
     let is_a_template = definitions.found.iter().any(|definition| {
-        session
-            .definition_fact(definition)
-            .is_some_and(|fact| fact.kind == DeclKind::Type && !fact.parameters().is_empty())
+        session.definition_fact(definition).is_some_and(|fact| {
+            // **The alias's own declaration**, not a class the lookup reached through it. `json` is
+            // `using json = basic_json<>;` — an alias with no template head — while `basic_json` is a class
+            // template. Asking whether *anything named json* has parameters answered yes through the target and
+            // then explained `json::parse` as a dependent member of `json<>`.
+            fact.name == alias && fact.kind == DeclKind::Type && !fact.parameters().is_empty()
+        })
     });
     is_a_template.then(|| (member, alias.to_string()))
 }
@@ -1062,9 +1066,15 @@ fn dependent_alias_member_markdown(
         return None;
     };
     let alias = definitions.found.iter().find(|definition| {
-        session
-            .definition_fact(definition)
-            .is_some_and(|fact| fact.kind == DeclKind::Type && fact.has_type_of())
+        session.definition_fact(definition).is_some_and(|fact| {
+            // **A template alias, not a class its target names.** `json` is `using json = basic_json<>;` — an
+            // alias with no template head; `basic_json` is the class template behind it. The note below says
+            // `json<>`, and that `parse` is a dependent member, which is false for an ordinary alias.
+            fact.name == alias_name
+                && fact.kind == DeclKind::Type
+                && fact.has_type_of()
+                && !fact.parameters().is_empty()
+        })
     })?;
     let alias_fact = session.definition_fact(alias)?;
 
@@ -2232,7 +2242,7 @@ fn declaration_markdown_with(
     substituted: Option<&DeclFact>,
     written: Option<&str>,
 ) -> String {
-    let Some(found_fact) = substituted
+    let Some(mut found_fact) = substituted
         .cloned()
         .or_else(|| session.definition_fact(found).cloned())
     else {
@@ -2241,6 +2251,20 @@ fn declaration_markdown_with(
     let Some(found_file) = session.definition_path(found) else {
         return code_block("the answer names a file the index does not hold");
     };
+
+    // **A using-declaration of a type is a type name, not a variable-like declaration.** `using nlohmann::json;`
+    // and `using json = basic_json;` both introduce a name a reader uses as a type; the fact builder has no field
+    // for that target, so the card reads the declaration's own text and presents it as an alias. A function
+    // using-declaration (`using std::swap;`) is left alone: its target is not a type, and the ordinary member card
+    // is the right one.
+    if found_fact.kind == DeclKind::Other
+        && let Some(target) = a_using_declarations_type(session, view, &found_file, &found_fact)
+    {
+        found_fact.kind = DeclKind::Type;
+        found_fact.local = false;
+        found_fact.type_of =
+            DeclaredType::from_computed(Some(sema::types::parse_type_spelling(&target)));
+    }
     let found_fact = &found_fact;
     // **A return type read as a macro's name is corrected here.** `wincon.h` writes
     //
@@ -3341,6 +3365,38 @@ fn the_text_a_facts_offsets_are_in<'a>(
         Some(view) if is_the_viewed_file(view, file) => Some(&view.source),
         _ => session.files().held(file).map(|held| &*held.text),
     }
+}
+
+/// **The type a `using` declaration introduces**, when the declaration is `using ns::Type;`.
+///
+/// `using nlohmann::json;` is a using-declaration, not an alias with `=`; the fact builder files it as `Other`, and
+/// the card then said "a declaration, declared in a function body" about a name every reader uses as a type. The
+/// declaration's own text is the only place the target is written down. A function/variable using-declaration is
+/// rejected because its target is not a type.
+fn a_using_declarations_type(
+    session: &Session<DiskFiles>,
+    view: &FileView,
+    file: &std::path::Path,
+    fact: &DeclFact,
+) -> Option<String> {
+    let text = the_text_a_facts_offsets_are_in(session, Some(view), file)?;
+    let declaration = text.get(fact.range.start_offset..fact.range.end_offset())?;
+    let rest = declaration.trim().strip_prefix("using ")?;
+    if rest.starts_with("namespace ") || rest.contains('=') {
+        return None;
+    }
+    let target = rest.trim().trim_end_matches(';').trim();
+    if target.is_empty() || target.contains('(') {
+        return None;
+    }
+    let Known::Yes(found) = session.index().definition(target, &view.path) else {
+        return None;
+    };
+    session
+        .index()
+        .definition_fact(&found)
+        .is_some_and(|fact| fact.kind == DeclKind::Type)
+        .then(|| target.to_string())
 }
 
 /// Is this the file the view is of?
