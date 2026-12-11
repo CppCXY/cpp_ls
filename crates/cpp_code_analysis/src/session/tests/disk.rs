@@ -877,3 +877,74 @@ pub(crate) fn a_wave_prepared_against_one_text_is_not_committed_against_another(
         "and not the one the wave prepared: {names:?}"
     );
 }
+
+/// **A module interface outside the project root, named by the compile database, is part of the project.**
+///
+/// The external dependency's `.cppm` is not under the root and not in an include path; the only thing that names
+/// it is the compile database. It must be added to the project list (so it gets a summary), and its `export module`
+/// must fill `ProjectIndex::module_interfaces` so an importer sees what it exports.
+#[test]
+pub(crate) fn a_compile_database_names_an_external_module_interface() {
+    let project = Project::new("external-module");
+    let main = project.write(
+        "main.cpp",
+        "import answer;\nint main() { return answer(); }\n",
+    );
+
+    let external = project
+        .root
+        .parent()
+        .expect("the fixture has a parent")
+        .join(format!(
+            "{}-external",
+            project
+                .root
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("module")
+        ));
+    std::fs::create_dir_all(&external).expect("the external module directory");
+    let interface = external.join("answer.cppm");
+    std::fs::write(&interface, "export module answer;\nexport int answer();\n")
+        .expect("the external interface writes");
+
+    let quote = |path: &std::path::Path| path.to_string_lossy().replace('\\', "\\\\");
+    project.write(
+        "compile_commands.json",
+        &format!(
+            r#"[
+  {{"directory": "{}", "command": "c++ -std=c++23 -c main.cpp", "file": "main.cpp"}},
+  {{"directory": "{}", "command": "c++ -std=c++23 -c answer.cppm", "file": "answer.cppm"}}
+]"#,
+            quote(&project.root),
+            quote(&external)
+        ),
+    );
+
+    let providers = SessionFiles::new(OpenDocuments::new(), DiskFiles);
+    let mut session = Session::open(&project.root, providers, WatchFilter::new(&project.root));
+    session.index_everything();
+
+    assert!(
+        session
+            .project_files()
+            .iter()
+            .any(|path| path == &interface),
+        "the external interface is a project file: {:?}",
+        session.project_files()
+    );
+    let declared = session
+        .index()
+        .interface_unit_of("answer")
+        .expect("the module graph points at the external interface");
+    assert!(
+        std::path::Path::new(declared).ends_with("answer.cppm"),
+        "the module graph points at the external interface: {declared}"
+    );
+    assert!(
+        matches!(session.index().definition("answer", &main), Known::Yes(_)),
+        "so the importer can resolve the exported name"
+    );
+
+    let _ = std::fs::remove_dir_all(&external);
+}
