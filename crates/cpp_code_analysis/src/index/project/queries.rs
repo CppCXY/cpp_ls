@@ -421,6 +421,63 @@ fn the_scope_of_the_answer(
         .filter(|scope| !scope.is_empty())
 }
 
+/// **A static member the class's own member list lost** — `json::parse`, where the qualifier is an alias and the
+/// declaration's fact was filed with no `scope` because a macro sits in its specifier sequence.
+///
+/// The class the alias resolves to is known, and so is its file. A fact named `parse` in that file, with no scope or
+/// with the class's scope, is a member of it for this question. The fallback is deliberately narrow: it only looks
+/// at the resolved class's file and only answers a name that matches, so a `parse` in another header is not a jump.
+fn a_static_member_fact(
+    index: &ProjectIndex,
+    scopes: &ScopeTree,
+    root: &CppSyntaxNode,
+    path: &Path,
+    written: &str,
+) -> Option<ProjectDefinitions> {
+    let (qualifier, member) = written.rsplit_once("::")?;
+    if qualifier.is_empty() || member.is_empty() {
+        return None;
+    }
+    let shapes = sema::declarations::ShapeTable::new();
+    let class = resolve_aliases(&shapes, index, scopes, root, path, qualifier);
+    let Known::Yes(found) = index.definition(&class, path) else {
+        return None;
+    };
+    let class_file = index.definition_path(&found)?.to_path_buf();
+    let bare = class
+        .split('<')
+        .next()
+        .unwrap_or(&class)
+        .rsplit("::")
+        .next()
+        .unwrap_or(&class);
+    let summary = index.summary(&class_file)?;
+    let mut found = Vec::new();
+    for fact in &summary.declarations {
+        if fact.name != member {
+            continue;
+        }
+        if let Some(scope) = fact.scope.as_deref()
+            && !scope.is_empty()
+            && scope != class
+            && scope != bare
+        {
+            continue;
+        }
+        let Some(reference) = index.fact_ref_matching(&class_file, fact) else {
+            continue;
+        };
+        found.push(ProjectDefinition {
+            file: reference.file,
+            fact: reference,
+        });
+    }
+    (!found.is_empty()).then_some(ProjectDefinitions {
+        found,
+        conditional: 0,
+    })
+}
+
 pub fn definitions_across_files(
     index: &ProjectIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
@@ -522,6 +579,37 @@ pub fn definitions_across_files(
             // of that name), while the member walk [`members_of`] goes through the bases. A reader writing the derived
             // class's name is asking for its base's member: measured on `test_cpp/src/classes.cpp:141`,
             // `Derived::instances()` had no hover while `Base::instances()` and `derived.name()` both did.
+            // **A static member through a type alias** — `json::parse`, where `json` is
+            // `using json = basic_json;`. The qualifier is not a class name the index files, so the branch below
+            // (which asks `scope_names_a_class`) declines it; `members_of` resolves the alias first and does name
+            // the member.
+            if let Some((qualifier, last)) = name.rsplit_once("::")
+                && !qualifier.is_empty()
+                && !last.is_empty()
+                && let Known::Yes(list) = members_of(index, scopes, root, path, qualifier)
+            {
+                let found: Vec<ProjectDefinition> = list
+                    .members
+                    .into_iter()
+                    .filter(|member| index.member_name(member) == last)
+                    .map(|member| ProjectDefinition {
+                        file: member.fact.file,
+                        fact: member.fact,
+                    })
+                    .collect();
+                if !found.is_empty() {
+                    return Known::Yes(ProjectDefinitions {
+                        found,
+                        conditional: 0,
+                    });
+                }
+            }
+            // **A member fact whose class scope the reading did not recover.** Some library declarations place a
+            // macro before `static` (`JSON_HEDLEY_WARN_UNUSED_RESULT`), and those facts are filed without a scope —
+            // so `members_of` cannot see them. The class file is still known, and the fact is there; ask it directly.
+            if let Some(found) = a_static_member_fact(index, scopes, root, path, &name) {
+                return Known::Yes(found);
+            }
             if let Some((qualifier, last)) = name.rsplit_once("::")
                 && !qualifier.is_empty()
                 && !last.is_empty()
@@ -598,6 +686,35 @@ pub fn definitions_across_files(
                 }
                 other => other,
             };
+        }
+        // **A static member through a type alias** — `json::parse`, where `json` is `using json = basic_json;`.
+        // The scope tree cannot bind a qualified name that names a type rather than a namespace, so this arm never
+        // reached the class's member list. The qualifier is a type, and `members_of` resolves an alias to the class
+        // it names; the name after `::` is then one of those members.
+        Known::Unknown(UnknownReason::UnparsableName) => {
+            if let Some((written, _)) = sema::resolve::qualified_name_at(root, offset)
+                && let Some((qualifier, last)) = written.rsplit_once("::")
+                && !qualifier.is_empty()
+                && !last.is_empty()
+                && let Known::Yes(list) = members_of(index, scopes, root, path, qualifier)
+            {
+                let found: Vec<ProjectDefinition> = list
+                    .members
+                    .into_iter()
+                    .filter(|member| index.member_name(member) == last)
+                    .map(|member| ProjectDefinition {
+                        file: member.fact.file,
+                        fact: member.fact,
+                    })
+                    .collect();
+                if !found.is_empty() {
+                    return Known::Yes(ProjectDefinitions {
+                        found,
+                        conditional: 0,
+                    });
+                }
+            }
+            return Known::Unknown(UnknownReason::UnparsableName);
         }
         Known::Unknown(reason) => return Known::Unknown(reason),
         Known::No => {}

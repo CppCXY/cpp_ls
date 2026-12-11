@@ -2987,6 +2987,61 @@ fn at_the_end_of(source: &str, needle: &str) -> usize {
     source.find(needle).expect("the fixture writes it") + needle.len()
 }
 
+/// **A type alias is a scope for static members** — `json::` where `using json = basic_json<int>;` lists the
+/// class's static `parse`.
+#[test]
+fn a_qualified_name_after_a_type_alias_lists_the_classs_static_members() {
+    let source = "\
+namespace std {
+template <class T> struct basic_json { static int parse(); };
+}
+using json = std::basic_json<int>;
+void f() {
+    json::
+}
+";
+    let (session, view) = one_file_session(source);
+    let offered = session.completions(
+        &view,
+        file::coordinates::FileOffset::new(at_the_end_of(source, "json::")),
+    );
+    let labels: Vec<&str> = offered
+        .items
+        .iter()
+        .map(|item| item.label.as_str())
+        .collect();
+    assert!(labels.contains(&"parse"), "{labels:?}");
+}
+
+/// **A static member after a type alias has a definition** — the same alias scope, through the definition query.
+#[test]
+fn a_static_member_after_a_type_alias_has_a_definition() {
+    let source = "\
+namespace std {
+template <class T> struct basic_json { static int parse(); };
+}
+using json = std::basic_json<int>;
+void f() {
+    int value = json::parse();
+    (void)value;
+}
+";
+    let (session, view) = one_file_session(source);
+    let at = source.find("json::parse").expect("the fixture writes it") + "json::".len();
+    match session.definition(&view, file::coordinates::ReadingOffset::new(at)) {
+        Known::Yes(found) => assert_eq!(
+            session
+                .index()
+                .definition_fact(&found)
+                .expect("the answer resolves")
+                .name
+                .as_str(),
+            "parse"
+        ),
+        other => panic!("`json::parse` has a definition: {other:?}"),
+    }
+}
+
 /// **A pointee that is not a class has no members, and that answer is final.**
 ///
 /// `int* p; p->` walks the pointer, finds `int`, and `int` names no class — so the list is empty *and complete*. The

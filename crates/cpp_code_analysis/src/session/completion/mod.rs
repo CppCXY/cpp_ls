@@ -1607,6 +1607,17 @@ fn names(
             path,
             &position.scope,
         );
+        // **A type alias is a scope too**: `json` is `using json = basic_json;`, and `json::` asks for the
+        // members of the class the alias names. Without this step the alias is looked up as a class called
+        // `json`, which has none.
+        let resolved = index::project::resolve_aliases(
+            &sema::declarations::ShapeTable::new(),
+            index,
+            scopes,
+            root,
+            path,
+            &resolved,
+        );
         Known::Yes(index::project::NameCompletions {
             scope: resolved.clone(),
             prefix: position.written.clone(),
