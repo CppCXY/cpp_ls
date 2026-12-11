@@ -208,12 +208,107 @@ pub struct Finding {
     pub code: DiagnosticCode,
     /// The sentence shown to the user. Written by the check, because the check is what knows.
     pub message: String,
-    /// **The edits that repair this finding**, when the rule knows a safe one.
-    ///
-    /// The check is the only layer that has both the finding's evidence and the syntax around it, so it is the
-    /// only layer that can say "this is the edit" without re-deriving the question. An empty list is the ordinary
-    /// answer for a rule with no mechanical fix, and is what keeps a code action from guessing.
-    pub fixes: Vec<Fix>,
+    /// **The compact recipe a code action turns into an edit**, when the rule knows a safe one.
+    pub fix: Option<FixData>,
+}
+
+/// **The compact recipe a finding carries for its repair** — no context, no tree, just what the fix needs.
+///
+/// A check builds this while it already has the evidence (the name range, the type range, the function body). A code
+/// action turns the recipe into text from the current file, so it neither rebuilds the check context nor walks the
+/// tree per finding. The payload is deliberately the *smallest* fact each rule needs, not a serialised edit.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "fix", rename_all = "kebab-case")]
+pub enum FixData {
+    UseNullptr {
+        start: usize,
+        end: usize,
+    },
+    UseOverride {
+        at: usize,
+    },
+    UseAuto {
+        start: usize,
+        end: usize,
+    },
+    Braces {
+        start: usize,
+        end: usize,
+    },
+    SimplifyIf {
+        start: usize,
+        end: usize,
+    },
+    SimplifyTernary {
+        start: usize,
+        end: usize,
+    },
+    ElseAfterReturn {
+        remove_start: usize,
+        block_start: usize,
+        indent: String,
+    },
+    Unused {
+        start: usize,
+        end: usize,
+    },
+    MissingReturn {
+        at: usize,
+        indent: String,
+        value: ReturnValue,
+        inline: bool,
+    },
+    CStyleCast {
+        start: usize,
+        end: usize,
+        type_start: usize,
+        type_end: usize,
+        operand_start: usize,
+        operand_end: usize,
+    },
+    ImplicitBool {
+        start: usize,
+        end: usize,
+    },
+}
+
+/// **The value `missing-return` inserts**, limited to types whose default is known to be valid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ReturnValue {
+    Zero,
+    False,
+    Nullptr,
+}
+
+impl ReturnValue {
+    pub fn text(self) -> &'static str {
+        match self {
+            ReturnValue::Zero => "0",
+            ReturnValue::False => "false",
+            ReturnValue::Nullptr => "nullptr",
+        }
+    }
+}
+
+impl FixData {
+    /// Which rule owns this recipe.
+    pub fn code(&self) -> DiagnosticCode {
+        match self {
+            FixData::UseNullptr { .. } => DiagnosticCode::UseNullptr,
+            FixData::UseOverride { .. } => DiagnosticCode::UseOverride,
+            FixData::UseAuto { .. } => DiagnosticCode::UseAuto,
+            FixData::Braces { .. } => DiagnosticCode::BracesAroundStatements,
+            FixData::SimplifyIf { .. } | FixData::SimplifyTernary { .. } => {
+                DiagnosticCode::SimplifyBooleanExpr
+            }
+            FixData::ElseAfterReturn { .. } => DiagnosticCode::ElseAfterReturn,
+            FixData::Unused { .. } => DiagnosticCode::Unused,
+            FixData::MissingReturn { .. } => DiagnosticCode::MissingReturn,
+            FixData::CStyleCast { .. } => DiagnosticCode::CStyleCast,
+            FixData::ImplicitBool { .. } => DiagnosticCode::ImplicitBoolConversion,
+        }
+    }
 }
 
 /// **One replacement in the file's own coordinates** — the unit a code action is made of.
@@ -276,6 +371,14 @@ pub trait Check {
 
     /// **The rule.** Report through [`CheckContext::add`], which is also where a disabled code is dropped.
     fn check(context: &mut CheckContext<'_>);
+
+    /// **Turn this rule's recipe into an edit**, using the file text a code action already holds.
+    ///
+    /// No context, no tree, no diagnostics: the recipe was built while the rule had the evidence, and this only
+    /// slices the current text. `None` covers a stale recipe (the text no longer has the expected shape).
+    fn fix(_written: &str, _data: &FixData) -> Option<Fix> {
+        None
+    }
 }
 
 /// **Run one check, unless every code it reports is turned off.**
@@ -304,6 +407,31 @@ pub fn run_check<T: Check>(context: &mut CheckContext<'_>) {
         // **Which rule costs what**, at `CPPLS_TRACE_DIAGNOSTICS=1`. A pull on the reader'"'"'s project takes seconds to
         // answer zero findings, and the table is the only way to say which rule spends them rather than guess.
         T::check(context);
+    }
+}
+
+/// **Turn a finding's recipe into an edit** — the code-action half of a check.
+///
+/// No context and no tree: the recipe already has the ranges the rule needed, and every implementation slices the
+/// text it is given. A stale recipe returns `None`; see [`Check::fix`].
+pub fn fix(written: &str, data: &FixData) -> Option<Fix> {
+    match data {
+        FixData::UseNullptr { .. } => use_nullptr::UseNullptr::fix(written, data),
+        FixData::UseOverride { .. } => use_override::UseOverride::fix(written, data),
+        FixData::UseAuto { .. } => use_auto::UseAuto::fix(written, data),
+        FixData::Braces { .. } => {
+            braces_around_statements::BracesAroundStatements::fix(written, data)
+        }
+        FixData::SimplifyIf { .. } | FixData::SimplifyTernary { .. } => {
+            simplify_boolean_expr::SimplifyBooleanExpr::fix(written, data)
+        }
+        FixData::ElseAfterReturn { .. } => else_after_return::ElseAfterReturn::fix(written, data),
+        FixData::Unused { .. } => unused::Unused::fix(written, data),
+        FixData::MissingReturn { .. } => missing_return::MissingReturn::fix(written, data),
+        FixData::CStyleCast { .. } => cstyle_cast::CStyleCast::fix(written, data),
+        FixData::ImplicitBool { .. } => {
+            implicit_bool_conversion::ImplicitBoolConversion::fix(written, data)
+        }
     }
 }
 
@@ -506,24 +634,32 @@ impl<'a> CheckContext<'a> {
         name: impl Into<String>,
         message: impl Into<String>,
     ) {
-        self.add_with_fixes(code, range, name, message, Vec::new());
+        self.add_with_fix_data(code, range, name, message, None);
     }
 
-    /// [`CheckContext::add`], with the repairs the rule can make.
-    ///
-    /// The finding's range is in the **rendering**; the fix edits are expected to be in the **file**, because that
-    /// is what a client applies. A rule that has only the tree uses [`CheckContext::file_range`] to cross once.
-    pub fn add_with_fixes(
+    /// [`CheckContext::add`], with the compact recipe a code action turns into an edit.
+    pub fn add_with_fix(
         &self,
         code: DiagnosticCode,
         range: SourceRange,
         name: impl Into<String>,
         message: impl Into<String>,
-        fixes: Vec<Fix>,
+        fix: FixData,
+    ) {
+        self.add_with_fix_data(code, range, name, message, Some(fix));
+    }
+
+    fn add_with_fix_data(
+        &self,
+        code: DiagnosticCode,
+        range: SourceRange,
+        name: impl Into<String>,
+        message: impl Into<String>,
+        fix: Option<FixData>,
     ) {
         let in_the_reading = range;
         let range = self.in_the_file(range);
-        self.push(code, range, Some(in_the_reading), name, message, fixes);
+        self.push(code, range, Some(in_the_reading), name, message, fix);
     }
 
     /// **Report a finding whose range is already in the file** — for the checks that read the *summary*, whose
@@ -538,22 +674,33 @@ impl<'a> CheckContext<'a> {
         name: impl Into<String>,
         message: impl Into<String>,
     ) {
-        self.add_in_the_file_with_fixes(code, range, name, message, Vec::new());
+        self.add_in_the_file_with_fix_data(code, range, name, message, None);
     }
 
-    /// [`CheckContext::add_in_the_file`], with repairs.
-    pub fn add_in_the_file_with_fixes(
+    /// [`CheckContext::add_in_the_file`], with a repair recipe.
+    pub fn add_in_the_file_with_fix(
         &self,
         code: DiagnosticCode,
         range: SourceRange,
         name: impl Into<String>,
         message: impl Into<String>,
-        fixes: Vec<Fix>,
+        fix: FixData,
     ) {
-        self.push(code, range, None, name, message, fixes);
+        self.add_in_the_file_with_fix_data(code, range, name, message, Some(fix));
     }
 
-    /// **A range read from the tree, said in the file's coordinates** — the crossing a fix edit needs.
+    fn add_in_the_file_with_fix_data(
+        &self,
+        code: DiagnosticCode,
+        range: SourceRange,
+        name: impl Into<String>,
+        message: impl Into<String>,
+        fix: Option<FixData>,
+    ) {
+        self.push(code, range, None, name, message, fix);
+    }
+
+    /// **A range read from the tree, said in the file's coordinates** — the crossing a fix method needs.
     pub fn file_range(&self, range: SourceRange) -> SourceRange {
         self.in_the_file(range)
     }
@@ -713,7 +860,7 @@ impl<'a> CheckContext<'a> {
         in_the_reading: Option<SourceRange>,
         name: impl Into<String>,
         message: impl Into<String>,
-        fixes: Vec<Fix>,
+        fix: Option<FixData>,
     ) {
         if !self.config.is_enabled(code) {
             return;
@@ -768,7 +915,7 @@ impl<'a> CheckContext<'a> {
             name: name.into(),
             code,
             message: message.into(),
-            fixes,
+            fix,
         });
     }
 

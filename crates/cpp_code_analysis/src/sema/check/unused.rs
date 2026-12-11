@@ -35,7 +35,7 @@ use std::collections::HashMap;
 
 use cpp_parser::{CppTokenKind, SourceRange};
 
-use super::{Check, CheckContext, DeclarationSource, DiagnosticCode, Fix, FixEdit};
+use super::{Check, CheckContext, DeclarationSource, DiagnosticCode, Fix, FixData, FixEdit};
 
 /// The headers whose "unused" says nothing: a file included by others is used by *them*.
 ///
@@ -242,20 +242,45 @@ impl Check for Unused {
             //
             // The name is also the part that stays right when the declaration is reached through a macro: a span a
             // macro produced reports the invocation, so the name's own range is the one a reader can act on.
-            let fix = the_unused_removal(context, fact);
-            context.add_in_the_file_with_fixes(
-                DiagnosticCode::Unused,
-                fact.name_range,
-                fact.name.as_str(),
-                // **A translated message**: the key is the English template, `%{…}` is rust-i18n's placeholder, and
-                // a language that has not translated it answers with the key — which *is* the English sentence.
-                t!(
-                    "`%{name}` is declared here and never used",
-                    name = fact.name
-                ),
-                fix.into_iter().collect(),
+            let message = t!(
+                "`%{name}` is declared here and never used",
+                name = fact.name
             );
+            let fix = the_unused_removal_data(context, fact);
+            if let Some(fix) = fix {
+                context.add_in_the_file_with_fix(
+                    DiagnosticCode::Unused,
+                    fact.name_range,
+                    fact.name.as_str(),
+                    message,
+                    fix,
+                );
+            } else {
+                context.add_in_the_file(
+                    DiagnosticCode::Unused,
+                    fact.name_range,
+                    fact.name.as_str(),
+                    message,
+                );
+            }
         }
+    }
+
+    fn fix(written: &str, data: &FixData) -> Option<Fix> {
+        let FixData::Unused { start, end } = data else {
+            return None;
+        };
+        if start > end
+            || *end > written.len()
+            || !written.is_char_boundary(*start)
+            || !written.is_char_boundary(*end)
+        {
+            return None;
+        }
+        Some(Fix::quick(
+            "Remove the unused declaration",
+            vec![FixEdit::new(SourceRange::new(*start, end - start), "")],
+        ))
     }
 }
 
@@ -265,7 +290,7 @@ impl Check for Unused {
 /// declaration would delete the call, so this rule refuses the action rather than offering a wrong edit. A literal,
 /// `true`/`false`/`nullptr`, a string/character literal and an empty `{}` are the initializers this layer can prove
 /// side-effect free; everything else keeps the finding only.
-fn the_unused_removal(context: &CheckContext<'_>, fact: &DeclFact) -> Option<Fix> {
+fn the_unused_removal_data(context: &CheckContext<'_>, fact: &DeclFact) -> Option<FixData> {
     let text = context.written;
     let line_start = text
         .get(..fact.range.start_offset)?
@@ -310,13 +335,10 @@ fn the_unused_removal(context: &CheckContext<'_>, fact: &DeclFact) -> Option<Fix
         }
     }
     let end = (line_end + 1).min(text.len());
-    Some(Fix::quick(
-        "Remove the unused declaration",
-        vec![FixEdit::new(
-            SourceRange::new(line_start, end.saturating_sub(line_start)),
-            "",
-        )],
-    ))
+    Some(FixData::Unused {
+        start: line_start,
+        end,
+    })
 }
 
 /// **Is this initializer a value with no observable effect?**

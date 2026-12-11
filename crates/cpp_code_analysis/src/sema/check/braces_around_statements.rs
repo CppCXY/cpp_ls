@@ -16,9 +16,10 @@
 
 use cpp_parser::CppAstNode;
 use cpp_parser::CppIfStat;
+use cpp_parser::SourceRange;
 use cpp_parser::source_range;
 
-use super::{Check, CheckContext, DiagnosticCode, Fix, FixEdit};
+use super::{Check, CheckContext, DiagnosticCode, Fix, FixData, FixEdit};
 
 pub struct BracesAroundStatements;
 
@@ -38,25 +39,36 @@ impl Check for BracesAroundStatements {
             if written.starts_with('{') {
                 continue;
             }
-            let range = source_range(then_branch.syntax().text_range());
-            let file = context.file_range(range);
-            let body = context
-                .written
-                .get(file.start_offset..file.end_offset())
-                .unwrap_or(written);
-            let fix = Fix::quick(
-                "Wrap the body in braces",
-                vec![FixEdit::new(file, format!("{{ {body} }}"))],
-            );
-            context.add_with_fixes(
+            let range = context.file_range(source_range(then_branch.syntax().text_range()));
+            context.add_with_fix(
                 DiagnosticCode::BracesAroundStatements,
-                range,
+                source_range(then_branch.syntax().text_range()),
                 written.to_string(),
                 t!(
                     "a body that is one statement should be a block — `if (…) { … }` — because `if (a) if (b) f(); else g();`  binds the `else` to the inner `if`"
                 ),
-                vec![fix],
+                FixData::Braces {
+                    start: range.start_offset,
+                    end: range.end_offset(),
+                },
             );
         }
+    }
+
+    fn fix(written: &str, data: &FixData) -> Option<Fix> {
+        let FixData::Braces { start, end } = data else {
+            return None;
+        };
+        let body = written.get(*start..*end)?;
+        if body.trim_start().starts_with('{') {
+            return None;
+        }
+        Some(Fix::quick(
+            "Wrap the body in braces",
+            vec![FixEdit::new(
+                SourceRange::new(*start, end - start),
+                format!("{{ {body} }}"),
+            )],
+        ))
     }
 }

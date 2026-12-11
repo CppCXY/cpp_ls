@@ -186,53 +186,21 @@ fn check_findings<'a>(
                 finding.code.name().to_string(),
             )),
             message: finding.message.clone(),
-            data: fixes_data(finding, held),
+            data: fix_data(finding),
             ..Diagnostic::default()
         })
     })
 }
 
-/// **The repairs a finding carries, in the shape a code action reads back.**
+/// **The compact recipe the check attached to this finding**, as the code action will read it.
 ///
-/// Byte offsets, not positions: the finding and its edits are produced against the file the analysis has, and a
-/// client's line/column arithmetic is the code action's job (it has the same VFS line index every request uses).
-/// `None` when the rule has no mechanical fix, which is the difference between "no action" and "an action that
-/// changes nothing".
-fn fixes_data(finding: &Finding, held: &VfsFile) -> Option<serde_json::Value> {
-    if finding.fixes.is_empty() {
-        return None;
-    }
-    let fixes: Vec<serde_json::Value> = finding
-        .fixes
-        .iter()
-        .map(|fix| {
-            let edits: Vec<serde_json::Value> = fix
-                .edits
-                .iter()
-                .map(|edit| {
-                    // **What the range held when the finding was made.** A code action can arrive after the client
-                    // has edited the file; the old text is what lets it refuse an offset that now means something
-                    // else rather than replacing the wrong three characters.
-                    let old_text = held
-                        .text
-                        .get(edit.range.start_offset..edit.range.end_offset())
-                        .unwrap_or_default();
-                    serde_json::json!({
-                        "start": edit.range.start_offset,
-                        "end": edit.range.end_offset(),
-                        "newText": edit.new_text,
-                        "oldText": old_text,
-                    })
-                })
-                .collect();
-            serde_json::json!({
-                "title": fix.title,
-                "preferred": fix.preferred,
-                "edits": edits,
-            })
-        })
-        .collect();
-    Some(serde_json::json!({ "fixes": fixes }))
+/// It is already the smallest fact the repair needs; this layer only serialises it. `None` is a finding no rule can
+/// repair, or one whose shape the rule deliberately refused.
+fn fix_data(finding: &Finding) -> Option<serde_json::Value> {
+    finding
+        .fix
+        .as_ref()
+        .and_then(|fix| serde_json::to_value(fix).ok())
 }
 
 /// The protocol's severity for one of this analysis's codes.

@@ -19,9 +19,10 @@
 use cpp_parser::CppAstNode;
 use cpp_parser::CppIfStat;
 use cpp_parser::CppTernaryExpr;
+use cpp_parser::SourceRange;
 use cpp_parser::source_range;
 
-use super::{Check, CheckContext, DiagnosticCode, Fix, FixEdit};
+use super::{Check, CheckContext, DiagnosticCode, Fix, FixData, FixEdit};
 
 pub struct SimplifyBooleanExpr;
 
@@ -37,41 +38,23 @@ impl Check for SimplifyBooleanExpr {
             let written = context
                 .node_written_text(ternary.syntax())
                 .unwrap_or_else(|| context.node_text(ternary.syntax()));
-            let collapsed = written.split_whitespace().collect::<Vec<_>>().join(" ");
-            let Some(question) = collapsed.find('?') else {
+            let Some((collapsed, simplified)) = ternary_simplification(written) else {
                 continue;
             };
-            let (condition, branches) = (
-                collapsed[..question].trim(),
-                collapsed[question + 1..].trim(),
-            );
-            let Some(colon) = branches.find(':') else {
-                continue;
-            };
-            let (then, otherwise) = (branches[..colon].trim(), branches[colon + 1..].trim());
-            let simplified = match (then, otherwise) {
-                ("true", "false") => Some(condition.to_string()),
-                ("false", "true") => Some(format!("!({condition})")),
-                _ => None,
-            };
-            let Some(simplified) = simplified else {
-                continue;
-            };
-            let range = source_range(ternary.syntax().text_range());
-            let file = context.file_range(range);
-            context.add_with_fixes(
+            let range = context.file_range(source_range(ternary.syntax().text_range()));
+            context.add_with_fix(
                 DiagnosticCode::SimplifyBooleanExpr,
-                range,
+                source_range(ternary.syntax().text_range()),
                 collapsed.clone(),
                 t!(
                     "`%{collapsed}` picks a literal from a condition — write `%{simplified}`",
                     collapsed = collapsed,
                     simplified = simplified
                 ),
-                vec![Fix::quick(
-                    format!("Write `{simplified}`"),
-                    vec![FixEdit::new(file, simplified.clone())],
-                )],
+                FixData::SimplifyTernary {
+                    start: range.start_offset,
+                    end: range.end_offset(),
+                },
             );
         }
 
@@ -94,25 +77,10 @@ impl Check for SimplifyBooleanExpr {
             if !against_a_literal {
                 continue;
             }
-            let range = source_range(condition.syntax().text_range());
-            let fix = simplified_against_a_literal(&collapsed).map(|simplified| {
-                // The condition node carries its own parentheses (`if (ready == true)`), and the edit replaces the
-                // whole node. Keeping the wrapper is what makes the result `if (ready)` rather than `if ready`.
-                let replacement =
-                    if collapsed.trim().starts_with('(') && collapsed.trim().ends_with(')') {
-                        format!("({simplified})")
-                    } else {
-                        simplified
-                    };
-                let file = context.file_range(range);
-                Fix::quick(
-                    format!("Write `{replacement}`"),
-                    vec![FixEdit::new(file, replacement)],
-                )
-            });
-            context.add_with_fixes(
+            let range = context.file_range(source_range(condition.syntax().text_range()));
+            context.add_with_fix(
                 DiagnosticCode::SimplifyBooleanExpr,
-                range,
+                source_range(condition.syntax().text_range()),
                 collapsed.clone(),
                 {
                     let expression = collapsed
@@ -126,10 +94,66 @@ impl Check for SimplifyBooleanExpr {
                         expression = expression
                     )
                 },
-                fix.into_iter().collect(),
+                FixData::SimplifyIf {
+                    start: range.start_offset,
+                    end: range.end_offset(),
+                },
             );
         }
     }
+
+    fn fix(written: &str, data: &FixData) -> Option<Fix> {
+        match data {
+            FixData::SimplifyTernary { start, end } => {
+                let text = written.get(*start..*end)?;
+                let (_, simplified) = ternary_simplification(text)?;
+                Some(Fix::quick(
+                    format!("Write `{simplified}`"),
+                    vec![FixEdit::new(
+                        SourceRange::new(*start, end - start),
+                        simplified,
+                    )],
+                ))
+            }
+            FixData::SimplifyIf { start, end } => {
+                let text = written.get(*start..*end)?;
+                let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                let simplified = simplified_against_a_literal(&collapsed)?;
+                let replacement =
+                    if collapsed.trim().starts_with('(') && collapsed.trim().ends_with(')') {
+                        format!("({simplified})")
+                    } else {
+                        simplified
+                    };
+                Some(Fix::quick(
+                    format!("Write `{replacement}`"),
+                    vec![FixEdit::new(
+                        SourceRange::new(*start, end - start),
+                        replacement,
+                    )],
+                ))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// **The simplified spelling of `condition ? true : false`**, with the collapsed original for the message.
+fn ternary_simplification(written: &str) -> Option<(String, String)> {
+    let collapsed = written.split_whitespace().collect::<Vec<_>>().join(" ");
+    let question = collapsed.find('?')?;
+    let (condition, branches) = (
+        collapsed[..question].trim(),
+        collapsed[question + 1..].trim(),
+    );
+    let colon = branches.find(':')?;
+    let (then, otherwise) = (branches[..colon].trim(), branches[colon + 1..].trim());
+    let simplified = match (then, otherwise) {
+        ("true", "false") => condition.to_string(),
+        ("false", "true") => format!("!({condition})"),
+        _ => return None,
+    };
+    Some((collapsed, simplified))
 }
 
 /// **The condition the comparison is really asking**, or `None` when the spelling is not one simple operand against a

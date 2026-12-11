@@ -440,14 +440,27 @@ impl<F: FileProvider + Clone> Session<F> {
         self.pull_runs
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
-        // **The config, and the run.** The rules come from `.cppls.toml`'s `[diagnostics]` section when a project
-        // writes one, and every rule is on otherwise — see `CheckConfig::default`. The filtering lives in
-        // `CheckContext::add`, so that no check has to know a rule was switched off.
-        //
-        // `enable` is "only these" and `disable` is "not these", with `disable` winning: the pair a project wants —
-        // `enable` for one that starts from nothing, `disable` for the single rule that is noise. Unknown names are
-        // logged rather than ignored: a rule a user believes is on and that never runs is the failure this
-        // mechanism exists to prevent.
+        let Some(findings) = self.with_check_context(key, view, sema::check::run) else {
+            return Vec::new();
+        };
+        // Stored, then answered: the next pull of this state is a lookup.
+        if let Ok(mut memo) = self.checks_memo.lock() {
+            *memo = Some((state, findings.clone()));
+        }
+        findings
+    }
+
+    /// **Build the check context once**, for a diagnostics pull.
+    ///
+    /// Kept as one place so the two callers cannot disagree about the file's configuration, its cooked declarations,
+    /// the language it is compiled as, or which unit reads a header.
+    fn with_check_context<T>(
+        &self,
+        key: &Path,
+        view: &FileView,
+        run: impl FnOnce(sema::check::CheckContext<'_>) -> T,
+    ) -> Option<T> {
+        let summary = self.store.index().summary(key)?;
         let config = sema::check::CheckConfig::from_names(
             &self.project_config().config.diagnostics.enable,
             &self.project_config().config.diagnostics.disable,
@@ -487,7 +500,7 @@ impl<F: FileProvider + Clone> Session<F> {
         let visible_from = self
             .the_unit_that_reads(key)
             .unwrap_or_else(|| key.to_path_buf());
-        let findings = sema::check::run(sema::check::CheckContext::new(
+        let context = sema::check::CheckContext::new(
             key,
             summary,
             cooked,
@@ -523,12 +536,8 @@ impl<F: FileProvider + Clone> Session<F> {
             // Once `[library]` exists its paths are added here as well. See `CheckContext::inside`.
             &inside,
             &visible_from,
-        ));
-        // Stored, then answered: the next pull of this state is a lookup.
-        if let Ok(mut memo) = self.checks_memo.lock() {
-            *memo = Some((state, findings.clone()));
-        }
-        findings
+        );
+        Some(run(context))
     }
 
     /// **Everything a pull's findings are a function of**, as one number.

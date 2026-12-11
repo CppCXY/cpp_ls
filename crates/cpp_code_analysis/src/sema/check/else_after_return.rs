@@ -37,21 +37,21 @@ use cpp_parser::CppTokenKind;
 use cpp_parser::SourceRange;
 use cpp_parser::source_range;
 
-use super::{Check, CheckContext, DiagnosticCode, Fix, FixEdit};
+use super::{Check, CheckContext, DiagnosticCode, Fix, FixData, FixEdit};
 
 pub struct ElseAfterReturn;
 
-/// **Remove the `else` and put its branch on a line at the `if`'s indentation.**
+/// **The recipe for removing the `else` and putting its branch on a line at the `if`'s indentation.**
 ///
 /// The edit is deliberately smaller than "unindent the block": it deletes the keyword and the whitespace before the
 /// branch, leaving the branch's own braces and body alone. That preserves the scope the `else` introduced and is
 /// valid for both a block and a single statement. A comment between `else` and the branch is not touched — the
 /// action is not offered rather than risking a comment being deleted.
-fn the_else_removal(
+fn the_else_removal_data(
     context: &CheckContext<'_>,
     statement: &CppIfStat,
     branch: SourceRange,
-) -> Option<Fix> {
+) -> Option<FixData> {
     // The keyword is a **token of the statement**, not a word to search the file for. The parser's else-branch node
     // sometimes begins at `else` and sometimes at the branch itself; the token is in the statement's stream either
     // way, and the first one after the then-branch is this `if`'s.
@@ -106,13 +106,11 @@ fn the_else_removal(
     if !indent.trim().is_empty() {
         return None;
     }
-    Some(Fix::quick(
-        "Remove the `else`",
-        vec![FixEdit::new(
-            SourceRange::new(remove_from, block_start.saturating_sub(remove_from)),
-            format!("\n{indent}"),
-        )],
-    ))
+    Some(FixData::ElseAfterReturn {
+        remove_start: remove_from,
+        block_start,
+        indent: indent.to_string(),
+    })
 }
 
 fn whitespace_len(text: &str) -> usize {
@@ -181,14 +179,51 @@ impl Check for ElseAfterReturn {
                 continue;
             }
             let range = source_range(else_branch.syntax().text_range());
-            let fix = the_else_removal(context, &statement, range);
-            context.add_with_fixes(
-                DiagnosticCode::ElseAfterReturn,
-                range,
-                "else".to_string(),
-                t!("this branch returns, so the `else` nests what does not need nesting — drop it and unindent"),
-                fix.into_iter().collect(),
+            let message = t!(
+                "this branch returns, so the `else` nests what does not need nesting — drop it and unindent"
             );
+            let fix = the_else_removal_data(context, &statement, range);
+            if let Some(fix) = fix {
+                context.add_with_fix(
+                    DiagnosticCode::ElseAfterReturn,
+                    range,
+                    "else".to_string(),
+                    message,
+                    fix,
+                );
+            } else {
+                context.add(
+                    DiagnosticCode::ElseAfterReturn,
+                    range,
+                    "else".to_string(),
+                    message,
+                );
+            }
         }
+    }
+
+    fn fix(written: &str, data: &FixData) -> Option<Fix> {
+        let FixData::ElseAfterReturn {
+            remove_start,
+            block_start,
+            indent,
+        } = data
+        else {
+            return None;
+        };
+        if remove_start > block_start
+            || *block_start > written.len()
+            || !written.is_char_boundary(*remove_start)
+            || !written.is_char_boundary(*block_start)
+        {
+            return None;
+        }
+        Some(Fix::quick(
+            "Remove the `else`",
+            vec![FixEdit::new(
+                SourceRange::new(*remove_start, block_start - remove_start),
+                format!("\n{indent}"),
+            )],
+        ))
     }
 }

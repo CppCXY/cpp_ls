@@ -53,7 +53,7 @@ use cpp_parser::source_range;
 use cpp_parser::subtree_text_spaced;
 use cpp_parser::{CppAstNode, CppStat};
 
-use super::{Check, CheckContext, DiagnosticCode, Fix, FixEdit};
+use super::{Check, CheckContext, DiagnosticCode, Fix, FixData, FixEdit, ReturnValue};
 
 /// **The range of the name a definition declares**, or `None` when it cannot be located.
 ///
@@ -268,18 +268,41 @@ impl Check for MissingReturn {
             // The sentence names the type as the reader wrote it, which is the one place a spelling is wanted.
             let declared = return_type_written_by(&function).unwrap_or_default();
 
-            let fix = the_missing_return(context, &body, &declared);
-            context.add_with_fixes(
-                DiagnosticCode::MissingReturn,
-                at,
-                name,
-                t!(
-                    "this function is declared to return `%{declared}` and its body has no `return`",
-                    declared = declared
-                ),
-                fix.into_iter().collect(),
+            let message = t!(
+                "this function is declared to return `%{declared}` and its body has no `return`",
+                declared = declared
             );
+            let fix = the_missing_return_data(context, &body, &declared);
+            if let Some(fix) = fix {
+                context.add_with_fix(DiagnosticCode::MissingReturn, at, name, message, fix);
+            } else {
+                context.add(DiagnosticCode::MissingReturn, at, name, message);
+            }
         }
+    }
+
+    fn fix(written: &str, data: &FixData) -> Option<Fix> {
+        let FixData::MissingReturn {
+            at,
+            indent,
+            value,
+            inline,
+        } = data
+        else {
+            return None;
+        };
+        if *at > written.len() || !written.is_char_boundary(*at) {
+            return None;
+        }
+        let text = if *inline {
+            format!("return {}; ", value.text())
+        } else {
+            format!("{indent}return {};\n", value.text())
+        };
+        Some(Fix::quick(
+            format!("Add `return {}`", value.text()),
+            vec![FixEdit::insert(*at, text)],
+        ))
     }
 }
 
@@ -289,18 +312,18 @@ impl Check for MissingReturn {
 /// enumeration's underlying type; `nullptr` is a value of every pointer; a class, a reference and a typedef are not
 /// known to be default-constructible from this layer, so those keep the finding and get no edit. That is what makes
 /// the edge case in the corpus (`Widget make(...)`) refuse rather than insert `return 0;`.
-fn the_missing_return(
+fn the_missing_return_data(
     context: &CheckContext<'_>,
     body: &CppCompoundStat,
     declared: &str,
-) -> Option<Fix> {
+) -> Option<FixData> {
     let declared = declared.trim();
     let value = if declared.ends_with('*') {
-        "nullptr"
+        ReturnValue::Nullptr
     } else if declared == "bool" {
-        "false"
+        ReturnValue::False
     } else if is_a_builtin_arithmetic(declared) {
-        "0"
+        ReturnValue::Zero
     } else {
         return None;
     };
@@ -314,12 +337,21 @@ fn the_missing_return(
         .rfind('\n')
         .map_or(0, |at| at + 1);
     let prefix = context.written.get(line_start..close).unwrap_or_default();
-    let edit = if prefix.trim().is_empty() {
-        FixEdit::insert(line_start, format!("{prefix}    return {value};\n"))
+    if prefix.trim().is_empty() {
+        Some(FixData::MissingReturn {
+            at: line_start,
+            indent: format!("{prefix}    "),
+            value,
+            inline: false,
+        })
     } else {
-        FixEdit::insert(close, format!("return {value}; "))
-    };
-    Some(Fix::quick(format!("Add `return {value}`"), vec![edit]))
+        Some(FixData::MissingReturn {
+            at: close,
+            indent: String::new(),
+            value,
+            inline: true,
+        })
+    }
 }
 
 /// The arithmetic spellings for which `return 0;` is a value of the type. Kept as a whitelist: a typedef, an

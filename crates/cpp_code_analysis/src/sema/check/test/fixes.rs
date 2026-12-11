@@ -1,25 +1,29 @@
-//! **The edits the P0 rules attach to their findings** — and the shapes where they deliberately attach none.
+//! **The edits the P0 rules rebuild for a finding** — and the shapes where they deliberately rebuild none.
 //!
 //! A code is not a repair: `unused` on a declaration whose initializer calls a function must not delete the call,
 //! `missing-return` on a class-returning function must not insert `return 0;`, and `cstyle-cast` on a cast that removes
-//! `const` must not become `static_cast`. These tests read the `fixes` the check attached, apply them to the fixture,
-//! and assert the result — the same edit a client would apply, without a client.
+//! `const` must not become `static_cast`. These tests take the recipe the finding carries, turn it into text the way
+//! a code action does, apply the result to the fixture, and assert the edit — without a client and without a
+//! diagnostics-time edit.
 
 use super::session_with;
-use crate::{DiagnosticCode, Finding};
+use crate::DiagnosticCode;
 
-fn findings(source: &str) -> Vec<Finding> {
-    session_with(&[("/p/a.cpp", source)], "/p/a.cpp")
+/// **Turn the recipe on a finding into an edit**, the way a code action does.
+fn fix_of(source: &str, code: DiagnosticCode) -> Option<crate::check::Fix> {
+    let session = session_with(&[("/p/a.cpp", source)], "/p/a.cpp");
+    let findings = session
         .diagnostics(std::path::Path::new("/p/a.cpp"))
         .map(|found| found.checks)
-        .unwrap_or_default()
+        .unwrap_or_default();
+    let finding = findings.iter().find(|finding| finding.code == code)?;
+    let data = finding.fix.as_ref()?;
+    crate::check::fix(source, data)
 }
 
 /// **Apply the first fix of `code` to `source`**, or `None` when the finding (or its fix) is absent.
 fn apply(source: &str, code: DiagnosticCode) -> Option<String> {
-    let findings = findings(source);
-    let finding = findings.iter().find(|finding| finding.code == code)?;
-    let fix = finding.fixes.first()?;
+    let fix = fix_of(source, code)?;
     let mut edits = fix.edits.clone();
     edits.sort_by_key(|edit| edit.range.start_offset);
     let mut fixed = source.to_string();
@@ -40,10 +44,7 @@ fn apply(source: &str, code: DiagnosticCode) -> Option<String> {
 }
 
 fn no_fix(source: &str, code: DiagnosticCode) -> bool {
-    findings(source)
-        .iter()
-        .find(|finding| finding.code == code)
-        .is_some_and(|finding| finding.fixes.is_empty())
+    fix_of(source, code).is_none()
 }
 
 #[test]
@@ -177,4 +178,8 @@ fn an_arithmetic_condition_is_compared_with_zero() {
     let source = "void f(int count) {\n    if (count) {\n        return;\n    }\n}\n";
     let fixed = apply(source, DiagnosticCode::ImplicitBoolConversion).expect("a fix");
     assert!(fixed.contains("if ((count) != 0)"), "{fixed}");
+
+    let looping = "void f(int count) {\n    while (count) {\n        --count;\n    }\n}\n";
+    let fixed = apply(looping, DiagnosticCode::ImplicitBoolConversion).expect("a fix");
+    assert!(fixed.contains("while ((count) != 0)"), "{fixed}");
 }

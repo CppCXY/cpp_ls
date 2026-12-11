@@ -29,7 +29,7 @@ use cpp_parser::SourceRange;
 use cpp_parser::source_range;
 use cpp_parser::subtree_text_spaced;
 
-use super::{Check, CheckContext, DiagnosticCode, Fix, FixEdit};
+use super::{Check, CheckContext, DiagnosticCode, Fix, FixData, FixEdit};
 
 /// **`cstyle-cast`** — see the module documentation.
 pub struct CStyleCast;
@@ -64,20 +64,56 @@ impl Check for CStyleCast {
             if written.is_empty() {
                 continue;
             }
-            let range = source_range(cast.syntax().text_range());
-            let fix = the_static_cast(context, range, written);
-            context.add_with_fixes(
-                DiagnosticCode::CStyleCast,
-                range,
-                t!("(%{written})", written = written),
-                t!(
-                    "this is a C-style cast to `%{written}` — the four named casts say which conversion is meant, and \
-                     `static_cast<%{written}>(…)` is almost always the one",
-                    written = written
-                ),
-                fix.into_iter().collect(),
+            let range = context.file_range(source_range(cast.syntax().text_range()));
+            let message = t!(
+                "this is a C-style cast to `%{written}` — the four named casts say which conversion is meant, and \
+                 `static_cast<%{written}>(…)` is almost always the one",
+                written = written
             );
+            let fix = the_static_cast_data(context, range, written);
+            if let Some(fix) = fix {
+                context.add_with_fix(
+                    DiagnosticCode::CStyleCast,
+                    source_range(cast.syntax().text_range()),
+                    t!("(%{written})", written = written),
+                    message,
+                    fix,
+                );
+            } else {
+                context.add(
+                    DiagnosticCode::CStyleCast,
+                    source_range(cast.syntax().text_range()),
+                    t!("(%{written})", written = written),
+                    message,
+                );
+            }
         }
+    }
+
+    fn fix(written: &str, data: &FixData) -> Option<Fix> {
+        let FixData::CStyleCast {
+            start,
+            end,
+            type_start,
+            type_end,
+            operand_start,
+            operand_end,
+        } = data
+        else {
+            return None;
+        };
+        let type_text = written.get(*type_start..*type_end)?.trim();
+        let operand = written.get(*operand_start..*operand_end)?.trim();
+        if type_text.is_empty() || operand.is_empty() {
+            return None;
+        }
+        Some(Fix::quick(
+            format!("Use `static_cast<{type_text}>`"),
+            vec![FixEdit::new(
+                SourceRange::new(*start, end - start),
+                format!("static_cast<{type_text}>({operand})"),
+            )],
+        ))
     }
 }
 
@@ -88,26 +124,31 @@ impl Check for CStyleCast {
 /// fix only for a **simple numeric type** (`(int)n`, `(double)x`), where `static_cast` is the same conversion and the
 /// operand's own spelling can be kept. Everything else keeps the diagnostic and gets no action rather than a wrong
 /// edit.
-fn the_static_cast(context: &CheckContext<'_>, range: SourceRange, written: &str) -> Option<Fix> {
+fn the_static_cast_data(
+    context: &CheckContext<'_>,
+    file: SourceRange,
+    written: &str,
+) -> Option<FixData> {
     if !is_a_simple_numeric_type(written) {
         return None;
     }
-    let file = context.file_range(range);
     let original = context.written.get(file.start_offset..file.end_offset())?;
     // `(T)expr`: the first `)` closes the type. A simple numeric type has no nested parentheses, and this function
     // only runs for one.
     let close = original.find(')')?;
-    let operand = original[close + 1..].trim();
-    if operand.is_empty() {
+    let after = original.get(close + 1..)?;
+    let operand_start = file.start_offset + close + 1 + (after.len() - after.trim_start().len());
+    if after.trim().is_empty() {
         return None;
     }
-    Some(Fix::quick(
-        format!("Use `static_cast<{written}>`"),
-        vec![FixEdit::new(
-            file,
-            format!("static_cast<{written}>({operand})"),
-        )],
-    ))
+    Some(FixData::CStyleCast {
+        start: file.start_offset,
+        end: file.end_offset(),
+        type_start: file.start_offset + 1,
+        type_end: file.start_offset + close,
+        operand_start,
+        operand_end: file.end_offset(),
+    })
 }
 
 /// The arithmetic types a `static_cast` reproduces exactly. Deliberately a whitelist: a class, a pointer, an

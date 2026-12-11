@@ -15,7 +15,7 @@
 //! container defines, and the only ones this rule claims. The general `modernize-use-auto` (any declaration whose type is
 //! written twice) needs the type to be *known*, which the summary does not carry; this narrowed rule needs only the text.
 
-use super::{Check, CheckContext, DiagnosticCode, Fix, FixEdit};
+use super::{Check, CheckContext, DiagnosticCode, Fix, FixData, FixEdit};
 use cpp_parser::CppDeclSpecifierSeq;
 use cpp_parser::CppDeclaration;
 use cpp_parser::CppDeclarator;
@@ -69,35 +69,51 @@ impl Check for UseAuto {
             let Some((name, _range)) = named else {
                 continue;
             };
-            // **`auto` needs an initialiser.** The rule reports the spelling either way — it is still the
-            // maintenance problem — but a fix that turned `Iterator it;` into `auto it;` would be ill-formed, so the
-            // action is offered only for the declaration that already has the initialiser `auto` deduces from.
             let fix = declaration
                 .get_initializer()
-                // One declarator: `Iterator a = begin(), b = end();` cannot become one `auto` declaration
-                // without changing what each name is deduced from.
+                // **`auto` needs an initialiser**, and one declarator: `Iterator a = begin(), b = end();` cannot
+                // become one `auto` declaration without changing what each name is deduced from.
                 .filter(|_| declaration.children::<CppInitDeclarator>().count() == 1)
                 .and_then(|_| specifiers.get_type_name())
                 .map(|type_name| {
                     let range = context.file_range(source_range(type_name.syntax().text_range()));
-                    Fix::quick(
-                        format!("Use `auto {name}`"),
-                        vec![FixEdit::new(range, "auto")],
-                    )
-                })
-                .into_iter()
-                .collect();
-            context.add_with_fixes(
-                DiagnosticCode::UseAuto,
-                source_range(specifiers.syntax().text_range()),
-                t!("%{spelling} %{name}", spelling = spelling, name = name),
-                t!(
-                    "`%{name}` is declared by its full iterator spelling — write `auto %{name}`, which is the same type and \
-                     cannot disagree with the initialiser",
-                    name = name
-                ),
-                fix,
+                    FixData::UseAuto {
+                        start: range.start_offset,
+                        end: range.end_offset(),
+                    }
+                });
+            let message = t!(
+                "`%{name}` is declared by its full iterator spelling — write `auto %{name}`, which is the same type and \
+                 cannot disagree with the initialiser",
+                name = name
             );
+            if let Some(fix) = fix {
+                context.add_with_fix(
+                    DiagnosticCode::UseAuto,
+                    source_range(specifiers.syntax().text_range()),
+                    t!("%{spelling} %{name}", spelling = spelling, name = name),
+                    message,
+                    fix,
+                );
+            } else {
+                context.add(
+                    DiagnosticCode::UseAuto,
+                    source_range(specifiers.syntax().text_range()),
+                    t!("%{spelling} %{name}", spelling = spelling, name = name),
+                    message,
+                );
+            }
         }
+    }
+
+    fn fix(written: &str, data: &FixData) -> Option<Fix> {
+        let FixData::UseAuto { start, end } = data else {
+            return None;
+        };
+        written.get(*start..*end)?;
+        Some(Fix::quick(
+            "Use `auto`",
+            vec![FixEdit::new(SourceRange::new(*start, end - start), "auto")],
+        ))
     }
 }

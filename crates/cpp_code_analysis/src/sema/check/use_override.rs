@@ -17,7 +17,7 @@
 //! file's own text.
 
 use super::qualified_class_and_bases;
-use super::{Check, CheckContext, DiagnosticCode, Fix, FixEdit};
+use super::{Check, CheckContext, DiagnosticCode, Fix, FixData, FixEdit};
 use crate::DeclKind;
 use crate::DeclModifiers;
 use crate::Known;
@@ -116,21 +116,44 @@ impl Check for UseOverride {
                 // **A range in the file's coordinates, published as one**: `add_in_the_file` is the crossing for a
                 // range that came from the summary, and asking `add` to cross it again put the finding at an offset
                 // that was the rendering's idea of the file's number.
+                let message = t!(
+                    "`%{name}` overrides a base's virtual and does not say so — write `override`, which turns a silent non-override into a compile error",
+                    name = name
+                );
                 let protected = protected.get_or_init(|| context.comments_and_literals());
                 let fix = where_override_goes(context, name_range, protected)
-                    .map(|at| Fix::quick("Add `override`", vec![FixEdit::insert(at, " override")]));
-                context.add_in_the_file_with_fixes(
-                    DiagnosticCode::UseOverride,
-                    name_range,
-                    name.clone(),
-                    t!(
-                        "`%{name}` overrides a base's virtual and does not say so — write `override`, which turns a silent non-override into a compile error",
-                        name = name
-                    ),
-                    fix.into_iter().collect(),
-                );
+                    .map(|at| FixData::UseOverride { at });
+                if let Some(fix) = fix {
+                    context.add_in_the_file_with_fix(
+                        DiagnosticCode::UseOverride,
+                        name_range,
+                        name.clone(),
+                        message,
+                        fix,
+                    );
+                } else {
+                    context.add_in_the_file(
+                        DiagnosticCode::UseOverride,
+                        name_range,
+                        name.clone(),
+                        message,
+                    );
+                }
             }
         }
+    }
+
+    fn fix(written: &str, data: &FixData) -> Option<Fix> {
+        let FixData::UseOverride { at } = data else {
+            return None;
+        };
+        if *at > written.len() || !written.is_char_boundary(*at) {
+            return None;
+        }
+        Some(Fix::quick(
+            "Add `override`",
+            vec![FixEdit::insert(*at, " override")],
+        ))
     }
 }
 
