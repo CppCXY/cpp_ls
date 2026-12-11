@@ -8,10 +8,12 @@ use super::*;
 use crate::cache;
 use crate::preprocess;
 use crate::summary;
+#[cfg(test)]
 use cpp_parser::LexerConfig;
 use cpp_parser::MacroEnvironment;
 use cpp_parser::MacroFacts;
 use cpp_parser::SourceRange;
+#[cfg(test)]
 use cpp_parser::lex;
 
 /// **The regions of a file this configuration does not compile**, with the one fact a caller that paints them must
@@ -58,6 +60,11 @@ impl<F: FileProvider + Clone> Session<F> {
     /// text. A caller that needs meaning calls [`Session::view`] and **defers** when it answers `None`.
     ///
     /// `None` only when the file is neither open nor readable.
+    ///
+    /// **Test-only**: no production handler asks a question about the text without first having a rendering, and
+    /// keeping this public made a type that only tests exercised look like a supported entry point. The lexical
+    /// properties worth pinning are still checked by the tests that use it.
+    #[cfg(test)]
     pub fn tokens_of(&self, path: impl AsRef<Path>) -> Option<TokensOf> {
         let file = self.vfs.held(path)?;
         Some(TokensOf {

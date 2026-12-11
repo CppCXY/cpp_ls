@@ -103,7 +103,9 @@ use crate::cache::SummaryKey;
 use crate::file::coordinates::{FileOffset, ReadingOffset};
 use crate::file::paths::{DiskFiles, FileProvider, OverlayFiles, normalize_path};
 use crate::file::vfs::{Vfs, VfsFile};
-use crate::file::view::{FileView, ParsedView, TokensOf};
+#[cfg(test)]
+use crate::file::view::TokensOf;
+use crate::file::view::{FileView, ParsedView};
 use crate::include::config::{CompileCommands, CompilerConfig, project_config_from_flags};
 use crate::include::toolchain::{self, Environment, Toolchain};
 use crate::index::project::{

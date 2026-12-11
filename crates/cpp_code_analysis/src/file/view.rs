@@ -37,6 +37,7 @@ use crate::Origin;
 use crate::preprocess;
 use crate::sema;
 use cpp_parser::CppParser;
+#[cfg(test)]
 use cpp_parser::CppTokenData;
 use cpp_parser::CppTokenKind;
 use cpp_parser::Dialect;
@@ -79,6 +80,7 @@ use crate::symbol::ScopeTree;
 ///
 /// The lexer is the parser's own ([`cpp_parser::lex`]), so a token here begins and ends exactly where the parser's
 /// does; there is one token stream in this crate and this is not a second one.
+#[cfg(test)]
 #[derive(Debug, Clone)]
 pub struct TokensOf {
     /// The file this is about.
@@ -94,6 +96,7 @@ pub struct TokensOf {
     pub tokens: Vec<CppTokenData>,
 }
 
+#[cfg(test)]
 impl TokensOf {
     /// The token containing an offset, if one does. Whitespace and newlines are tokens too, so this answers for any
     /// offset inside the file.
