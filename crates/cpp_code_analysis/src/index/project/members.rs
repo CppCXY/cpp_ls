@@ -1239,6 +1239,40 @@ impl ProjectIndex {
     }
 }
 
+/// **`std::pair`'s two members as a member list** — the one standard shape whose members are fixed by its arguments
+/// rather than by a declaration this index holds.
+fn pair_members(index: &ProjectIndex, path: &Path, class: &str) -> Option<MemberList> {
+    // A real declaration wins. The synthetic list is the fallback for the standard library, which this index does
+    // not hold; a project's own `pair` has facts and must be read from them, including any extra members.
+    if !index.files_declaring("pair", path).is_empty() {
+        return None;
+    }
+    let parsed = parse_type_spelling(class);
+    if !is_std_pair(parsed.class_name()?) {
+        return None;
+    }
+    let arguments = parsed.arguments();
+    if arguments.len() < 2 {
+        return None;
+    }
+    let mut members = Vec::with_capacity(2);
+    for (at, name) in ["first", "second"].into_iter().enumerate() {
+        let fact = a_pair_member_fact(class, name, arguments[at].clone());
+        let reference = index.intern_a_view_fact(path, fact, Box::new([]));
+        members.push(ProjectMember {
+            fact: reference,
+            substitution: None,
+            declared_in: class.to_string(),
+            depth: 0,
+            ambiguous: false,
+        });
+    }
+    Some(MemberList {
+        members,
+        unlisted: Vec::new(),
+    })
+}
+
 pub(crate) fn members_of_inner(
     shapes: &sema::declarations::ShapeTable,
     index: &ProjectIndex,
@@ -1247,6 +1281,13 @@ pub(crate) fn members_of_inner(
     path: &Path,
     class: &str,
 ) -> Known<MemberList> {
+    // **`std::pair` is a shape, not a class the standard library index has to hold.** The pair's two public fields
+    // are exactly its arguments; without this, `it->second` on a map iterator had a type but no member list, and a
+    // completion after `it->` was empty even though the type was known.
+    if let Some(pair) = pair_members(index, path, class) {
+        return Known::Yes(pair);
+    }
+
     // The spelling as the caller wrote it, kept for the one question the resolved one cannot answer: whether this
     // answer came through an alias at all — see the end of this function.
     let original = base_type_name(class).to_string();

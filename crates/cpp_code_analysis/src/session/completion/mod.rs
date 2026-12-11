@@ -1148,7 +1148,15 @@ fn members_of_a_type(
     // `using`-declarations of its own, while `Combined<First, Second, Third>` has what every expanded base
     // contributes. Measured on the corpus fixture: `combined.` offered one `id` and no `First::id`, and the member
     // list for the instantiation answered 14 members against the bare template's 4.
-    let class = match (written.class_name(), written.arguments()) {
+    // An iterator's arrow has already been reduced to its element by `the_class_after_the_operator`; the arguments
+    // must come from that element too, or `std::pair` loses `const K, V` and the synthetic member list cannot name
+    // the two fields. For every other type this is `written` unchanged.
+    let effective = if arrow {
+        index::project::element_of_an_iterator_type(written).unwrap_or_else(|| written.clone())
+    } else {
+        written.clone()
+    };
+    let class = match (effective.class_name(), effective.arguments()) {
         // **The last segment decides whether the type is the class asked about.** `the_class_after_the_operator`
         // answers a **qualified** spelling (`corpus::variadic_inheritance::Combined`) while the type was written bare
         // (`Combined<First, Second, Third>`), and comparing the two whole names dropped the arguments: measured on

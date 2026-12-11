@@ -233,6 +233,23 @@ impl TypeMemo {
     }
 }
 
+/// **The type of `std::pair`'s two members**, from the arguments a use wrote.
+///
+/// The standard library's own `pair` declaration is not in the project's index, so a member lookup cannot answer
+/// `it->second` after a map iterator. The shape fixes it: `pair<A, B>` has `A first; B second;`, and the arguments
+/// are already substituted by [`range_element_of`] (`pair<const K, V>` for a map). Only `first` and `second` are
+/// answered; any other member name falls through to the ordinary lookup.
+fn a_pair_component(class: &str, member: &str, arguments: &[ComputedType]) -> Option<ComputedType> {
+    if !is_std_pair(class) || arguments.len() < 2 {
+        return None;
+    }
+    match member {
+        "first" => Some(arguments[0].clone()),
+        "second" => Some(arguments[1].clone()),
+        _ => None,
+    }
+}
+
 /// [`type_of_expression`] with the caller's memo — no new map, and every question asked below shares it.
 pub(crate) fn type_of_expression_memoed(
     memo: &TypeMemo,
@@ -1430,6 +1447,15 @@ pub(crate) fn type_of_expression_inner(
             .iter()
             .map(|argument| argument.to_string())
             .collect();
+        // **`std::pair` is a shape, not a class the index has to hold.** The standard library is not indexed as a
+        // project, so `it->second` on a map iterator used to ask for `std::pair::second` and get `NotDeclaredHere`.
+        // The pair's two members are fixed by the language: `first` and `second` are exactly the stored arguments.
+        // A declaration is not needed to know that, and the answer is the same one a compiler would give.
+        if index.files_declaring("pair", path).is_empty()
+            && let Some(component) = a_pair_component(&class, &inner.member, &arguments)
+        {
+            return Known::Yes((component, declared_in));
+        }
         let found = memo.member(&class, &inner.member, || {
             member_fact(
                 shapes,

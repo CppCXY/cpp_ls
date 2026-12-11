@@ -316,6 +316,10 @@ pub fn member_definitions_across_files(
         return Known::Unknown(reason);
     };
 
+    // **An iterator's arrow reaches its element.** `it->second` on a map iterator is a member of
+    // `std::pair<const K, V>`, not of the alias `std::map<…>::iterator`.
+    let object_type = element_of_an_iterator_type(&object_type).unwrap_or(object_type);
+
     // **The class, not the type**: `std::vector<int>` is a type and `std::vector` is what has members — and a query
     // handed the whole spelling asks about a class nobody declares, which is one of the shapes that made a member
     // access on a standard container answer nothing. A reference is seen through here because C++ sees through it
@@ -325,6 +329,21 @@ pub fn member_definitions_across_files(
         return Known::Unknown(UnknownReason::UnknownType(Box::from(
             object_type.to_string(),
         )));
+    };
+    // `std::pair` is the one shape whose members are generated from its arguments; a bare `std::pair` cannot name
+    // them. Other classes keep the bare spelling this query has always used.
+    let class = if is_std_pair(&class) && !object_type.arguments().is_empty() {
+        format!(
+            "{class}<{}>",
+            object_type
+                .arguments()
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    } else {
+        class
     };
 
     let members = match members_of(index, scopes, root, path, &class) {
@@ -341,6 +360,9 @@ pub fn member_definitions_across_files(
         .members
         .iter()
         .filter(|member| index.member_name(member) == access.member)
+        // A synthesized pair member has no written declaration to jump to; a location at `file:1:1` would be a
+        // wrong answer where this layer's rule is to say nothing.
+        .filter(|member| member.fact.reading != FactRef::SYNTHETIC_READING)
         .map(|member| ProjectDefinition {
             file: member.fact.file,
             fact: member.fact,

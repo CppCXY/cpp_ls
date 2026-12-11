@@ -11,6 +11,53 @@ use crate::ScopeTree;
 use crate::sema;
 use cpp_parser::CppSyntaxNode;
 
+/// **`pair`'s two fixed members**, when `class` is `std::pair` and the arguments name both of them.
+///
+/// The same shape rule as `type_of`'s member arm, but reached before the lookup so a hover and a definition can
+/// name the declaration too. `first` and `second` are the only names answered; a `pair` has no others.
+fn pair_component(class: &str, member: &str, arguments: Option<&[String]>) -> Option<ComputedType> {
+    if !is_std_pair(class) {
+        return None;
+    }
+    let arguments = arguments?;
+    if arguments.len() < 2 {
+        return None;
+    }
+    let at = match member {
+        "first" => 0,
+        "second" => 1,
+        _ => return None,
+    };
+    Some(parse_type_spelling(&arguments[at]))
+}
+
+/// A **generated** pair member, for the type/hover path: no file wrote it, so its range is empty and its
+/// declaration is public, clean and unconditional.
+pub(crate) fn a_pair_member_fact(class: &str, member: &str, type_of: ComputedType) -> DeclFact {
+    DeclFact {
+        enumerator: false,
+        name: smol_str::SmolStr::new(member),
+        scope: Some(smol_str::SmolStr::new(class)),
+        local: false,
+        kind: DeclKind::Variable,
+        modifiers: Default::default(),
+        frees: 0,
+        type_of: DeclaredType::from_computed(Some(type_of)),
+        returns: DeclaredType::None,
+        parameters: index::ParamsId::NONE,
+        variadic_parameters: false,
+        split_by_a_directive: false,
+        range: SourceRange::new(0, 0),
+        name_range: SourceRange::new(0, 0),
+        clean: true,
+        guard: FactGuard::Unconditional,
+        access: Some(crate::summary::Access::Public),
+        exported: false,
+        definition: false,
+        detail: None,
+    }
+}
+
 pub(crate) fn member_fact(
     shapes: &sema::declarations::ShapeTable,
     index: &ProjectIndex,
@@ -62,6 +109,18 @@ pub(crate) fn member_fact_inner(
         sema::builtins::split_arguments(rest.trim_end().strip_suffix('>').unwrap_or(rest))
     });
     let arguments = arguments.or(from_the_spelling.as_deref());
+
+    // **`std::pair` is a shape, not a declaration the index has to hold.** The standard library is not part of the
+    // project's index, so `it->second` on a map iterator has no `pair` fact to look the name up in. The pair's two
+    // members are fixed by the language — `A first; B second;` — and the arguments are already in hand.
+    if index.files_declaring("pair", path).is_empty()
+        && let Some(component) = pair_component(class, member, arguments)
+    {
+        return Known::Yes((
+            a_pair_member_fact(class, member, component),
+            path.to_path_buf(),
+        ));
+    }
 
     if let Some(found) = direct_member(shapes, index, scopes, root, path, class, member, arguments)
     {

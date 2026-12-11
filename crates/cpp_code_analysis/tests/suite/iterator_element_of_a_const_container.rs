@@ -165,6 +165,57 @@ fn an_auto_from_begin_is_the_iterator_alias_and_its_deref_is_the_element() {
     );
 }
 
+const SOURCE_WITHOUT_PAIR: &str = "\
+namespace std {
+template <class K, class V> struct map {
+    struct iterator { };
+    iterator find(int key) const;
+};
+}
+void f() {
+    std::map<int, int> values;
+    auto it = values.find(0);
+    int value = it->second;
+    (void)value;
+}
+";
+
+/// **The pair members are a shape, even when the standard library's `pair` declaration was never read.** This is
+/// the real-map case: `std::map::find` yields an iterator alias, the alias's element is `std::pair<const K, V>`, and
+/// `second` must be typed from the arguments rather than from a `pair` fact the index does not hold.
+#[test]
+fn a_map_pair_member_is_typed_without_a_pair_declaration() {
+    let memory = MemoryFiles::new().with_file("/p/a.cpp", SOURCE_WITHOUT_PAIR);
+    let providers = SessionFiles::new(OpenDocuments::new(), memory);
+    let mut session = Session::with_config(
+        "/p",
+        providers,
+        WatchFilter::new("/p"),
+        CompilerConfig::default(),
+    );
+    session.add_project_files([std::path::PathBuf::from("/p/a.cpp")]);
+    session.index_everything();
+    let view = session
+        .view_of_the_file("/p/a.cpp")
+        .expect("the file is readable");
+
+    let Known::Yes(second) = session.type_of_the_expression(&view, &the_node(&view, "it->second"))
+    else {
+        panic!("`it->second` is typed from the pair's arguments");
+    };
+    assert_eq!(second.type_of, "int");
+
+    let Known::Yes(list) = session.members_of(&view, "std::pair<int, int>") else {
+        panic!("the pair lists its two fields without a declaration");
+    };
+    let names: Vec<&str> = list
+        .members
+        .iter()
+        .map(|member| session.index().member_name(member))
+        .collect();
+    assert_eq!(names, ["first", "second"]);
+}
+
 #[test]
 fn a_find_on_a_const_container_is_the_iterator_alias_it_returns() {
     let memory = MemoryFiles::new().with_file("/p/a.cpp", SOURCE);

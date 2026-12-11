@@ -2718,15 +2718,19 @@ fn declaration_markdown_with(
         out.push_str(&format!("\n{documentation}\n"));
     }
 
-    out.push_str(&format!(
-        "\nDeclared in {}",
-        where_clause(
-            session,
-            Some(view),
-            &found_file,
-            fact.name_range.start_offset
-        )
-    ));
+    // A synthesized member — `std::pair::first`/`second` — has no written declaration to point at; its range is
+    // empty, and saying `file:1:1` is a location the reader cannot use.
+    if found.fact.reading != cpp_code_analysis::index::project::FactRef::SYNTHETIC_READING {
+        out.push_str(&format!(
+            "\nDeclared in {}",
+            where_clause(
+                session,
+                Some(view),
+                &found_file,
+                fact.name_range.start_offset
+            )
+        ));
+    }
 
     // **The reflection annotation the declaration was written under.** `UCLASS(Blueprintable)` and
     // `UPROPERTY(EditAnywhere, Category="Game")` are empty macros: the tree has nothing of them, and the card a reader

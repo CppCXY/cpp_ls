@@ -924,6 +924,15 @@ pub(crate) fn as_a_range(type_of: &ComputedType) -> &ComputedType {
     }
 }
 
+/// **Is this the standard library's `pair`?** — `std::pair` and `std::pair<…>`, and nothing a project declared
+/// under a shorter name. The shape rule is only sound for the standard type.
+pub(crate) fn is_std_pair(class: &str) -> bool {
+    class
+        .split('<')
+        .next()
+        .is_some_and(|name| name == "std::pair")
+}
+
 /// **The element an iterator type yields, when the type is a container's own iterator alias.**
 ///
 /// [`crate::index::project::calls::iterator_type`] names `std::vector<int>::iterator` rather than its element, because
