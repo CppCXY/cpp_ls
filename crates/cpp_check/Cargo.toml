@@ -17,6 +17,7 @@ cpp_code_analysis.workspace = true
 
 clap.workspace = true
 serde_json.workspace = true
+mimalloc-safe.workspace = true
 
 [lints]
 workspace = true

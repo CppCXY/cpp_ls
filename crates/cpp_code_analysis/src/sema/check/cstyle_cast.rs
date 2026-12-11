@@ -25,6 +25,7 @@
 
 use cpp_parser::CppAstNode;
 use cpp_parser::CppCastExpr;
+use cpp_parser::CppExpr;
 use cpp_parser::SourceRange;
 use cpp_parser::source_range;
 use cpp_parser::subtree_text_spaced;
@@ -155,7 +156,7 @@ fn the_cast_data(
     context: &CheckContext<'_>,
     file: SourceRange,
     written: &str,
-    expression: Option<cpp_parser::CppExpr>,
+    expression: Option<CppExpr>,
 ) -> Option<FixData> {
     let simple = is_a_simple_numeric_type(written);
     let const_cast = !simple

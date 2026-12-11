@@ -20,6 +20,7 @@
 use crate::handlers;
 use crate::util;
 use cpp_code_analysis::DeclKind;
+use cpp_code_analysis::check;
 use cpp_code_analysis::check::{FixData, FixEdit};
 use cpp_code_analysis::file;
 use cpp_code_analysis::include;
@@ -124,7 +125,7 @@ fn fixes_from_diagnostics(
         if !named_by_the_diagnostic {
             continue;
         }
-        let Some(fix) = cpp_code_analysis::check::fix(&held.text, &data) else {
+        let Some(fix) = check::fix(&held.text, &data) else {
             continue;
         };
         let Some(edits) = text_edits(held, &fix.edits) else {

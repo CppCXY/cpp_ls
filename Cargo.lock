@@ -246,6 +246,7 @@ version = "0.6.1"
 dependencies = [
  "clap",
  "cpp_code_analysis",
+ "mimalloc-safe",
  "serde_json",
 ]
 

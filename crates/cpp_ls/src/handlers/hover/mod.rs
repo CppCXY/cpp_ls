@@ -45,6 +45,7 @@ use cpp_code_analysis::ProjectMember;
 use cpp_code_analysis::WrittenAttribute;
 use cpp_code_analysis::doc;
 use cpp_code_analysis::file;
+use cpp_code_analysis::index::project::FactRef;
 use cpp_code_analysis::members_of;
 use cpp_code_analysis::normalize_path;
 use cpp_code_analysis::sema;
@@ -2720,7 +2721,7 @@ fn declaration_markdown_with(
 
     // A synthesized member — `std::pair::first`/`second` — has no written declaration to point at; its range is
     // empty, and saying `file:1:1` is a location the reader cannot use.
-    if found.fact.reading != cpp_code_analysis::index::project::FactRef::SYNTHETIC_READING {
+    if found.fact.reading != FactRef::SYNTHETIC_READING {
         out.push_str(&format!(
             "\nDeclared in {}",
             where_clause(

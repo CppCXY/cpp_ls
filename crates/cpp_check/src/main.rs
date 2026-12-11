@@ -48,6 +48,7 @@
 use cpp_code_analysis::DiskFiles;
 use cpp_code_analysis::project;
 use cpp_code_analysis::session;
+use mimalloc_safe::MiMalloc;
 mod cli;
 mod report;
 mod rules;
@@ -65,6 +66,9 @@ use crate::cli::Args;
 use crate::report::{Fate, Report, report_json, report_text};
 use crate::rules::{codes, rule_names};
 use crate::run::{Stages, Tally, check_files};
+
+#[global_allocator]
+static GLOBAL: MiMalloc = MiMalloc;
 
 fn main() {
     let args = Args::parse();
