@@ -31,6 +31,7 @@ fn the_style_codes_are_named_and_round_trip() {
         // spelling here is a code the round trip does not cover.
         ("keyword-macro", DiagnosticCode::KeywordMacro),
         ("unresolved-type", DiagnosticCode::UnresolvedType),
+        ("unused-include", DiagnosticCode::UnusedInclude),
     ];
     for (name, code) in expected {
         assert_eq!(code.name(), name);
@@ -39,7 +40,7 @@ fn the_style_codes_are_named_and_round_trip() {
     }
     assert_eq!(
         DiagnosticCode::ALL.len(),
-        50,
+        51,
         "every code is in the list, `redefinition` and `missing-include` included"
     );
 }

@@ -729,6 +729,13 @@ pub struct DiagnosticsSection {
     /// ignored — a rule believed to be on and that never runs is the failure this pair exists to prevent.
     #[serde(default)]
     pub disable: Vec<String>,
+    /// **The conservative Include Cleaner**, off by default.
+    ///
+    /// It reads the file's resolved direct includes and the symbols its own names reach; enabling it adds that pass
+    /// to the diagnostics pull. It is opt-in because a header that is unused in one configuration can be required by
+    /// another, and the first release only reports a header whose whole closure contributes nothing.
+    #[serde(default)]
+    pub include_cleaner: Option<bool>,
 }
 
 /// `[hover]` — read by the language server.
@@ -2009,6 +2016,7 @@ parameter_name = false
 
             [diagnostics]
             on_change_ms = 250
+            include_cleaner = true
 
             [hover]
             enable = false
@@ -2040,6 +2048,7 @@ parameter_name = false
         assert_eq!(config.index.cache_dir.as_deref(), Some(".cache"));
         assert_eq!(config.index.max_files, Some(20000));
         assert_eq!(config.diagnostics.on_change_ms, Some(250));
+        assert_eq!(config.diagnostics.include_cleaner, Some(true));
         assert_eq!(config.hover.enable, Some(false));
         assert_eq!(
             config.code_lens.enable,

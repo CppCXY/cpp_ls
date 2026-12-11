@@ -86,6 +86,11 @@ pub enum DiagnosticCode {
     /// The finding a reader turns into a fix: `Widget w;` compiles only because something upstream happened to include
     /// `widget.h`, and the file should say so itself. The rule never names the standard library — see the module.
     MissingInclude,
+    /// **A direct `#include` nothing in this file reaches** — see [`super::include_cleaner`].
+    ///
+    /// The conservative half of Include Cleaner: only a header whose whole include closure contributes nothing is
+    /// reported, so removing it cannot break a transitive dependency. Strict/transitive work follows separately.
+    UnusedInclude,
     /// A member reached from somewhere that may not reach it - see [`super::access_invisible`].
     AccessInvisible,
     /// A function declared to return something whose body never returns - see [`super::missing_return`].
@@ -174,7 +179,7 @@ impl DiagnosticCode {
     /// what it says about types, then what it says about a whole body, then the two that are about the reading
     /// rather than the program. A consumer that shows a settings screen, or a test that asserts every rule has a
     /// name and a module, iterates this.
-    pub const ALL: [DiagnosticCode; 50] = [
+    pub const ALL: [DiagnosticCode; 51] = [
         DiagnosticCode::SyntaxError,
         DiagnosticCode::ParamTypeCheck,
         DiagnosticCode::AssignTypeCheck,
@@ -192,6 +197,7 @@ impl DiagnosticCode {
         DiagnosticCode::UnresolvedType,
         DiagnosticCode::IncludeNotFound,
         DiagnosticCode::MissingInclude,
+        DiagnosticCode::UnusedInclude,
         DiagnosticCode::AccessInvisible,
         DiagnosticCode::MissingReturn,
         DiagnosticCode::AssignmentInCondition,
@@ -251,6 +257,7 @@ impl DiagnosticCode {
             DiagnosticCode::UnresolvedType => "unresolved-type",
             DiagnosticCode::IncludeNotFound => "include-not-found",
             DiagnosticCode::MissingInclude => "missing-include",
+            DiagnosticCode::UnusedInclude => "unused-include",
             DiagnosticCode::AccessInvisible => "access-invisible",
             DiagnosticCode::MissingReturn => "missing-return",
             DiagnosticCode::AssignmentInCondition => "assignment-in-condition",
@@ -312,6 +319,7 @@ impl DiagnosticCode {
             // A judgement rather than a law: the file compiles while something upstream includes the header, and the
             // finding says the file should say so itself. The standard library is never named — see the module.
             DiagnosticCode::MissingInclude => RuleSeverity::Warning,
+            DiagnosticCode::UnusedInclude => RuleSeverity::Warning,
             // **A header this analysis could not find is a warning rather than an error**, and the reason is
             // that the *search* is ours, not the compiler's: a build system may pass `-I` paths through a
             // generator, a platform SDK may be installed where the toolchain discovery cannot see it, and a
@@ -417,6 +425,7 @@ impl DiagnosticCode {
     pub fn tags(self) -> &'static [RuleTag] {
         match self {
             DiagnosticCode::Unused => &[RuleTag::Unnecessary],
+            DiagnosticCode::UnusedInclude => &[RuleTag::Unnecessary],
             DiagnosticCode::UnnecessaryBranch => &[RuleTag::Unnecessary],
             _ => &[],
         }
@@ -450,6 +459,7 @@ impl DiagnosticCode {
             DiagnosticCode::UseNullptr
                 | DiagnosticCode::UseAuto
                 | DiagnosticCode::UseOverride
+                | DiagnosticCode::UnusedInclude
                 | DiagnosticCode::CStyleCast
                 | DiagnosticCode::AccessInvisible
                 | DiagnosticCode::ConceptNotSatisfied

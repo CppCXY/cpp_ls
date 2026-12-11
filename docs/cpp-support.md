@@ -191,7 +191,7 @@ This is the "understands C++" layer, and the base every completion, hover and ch
 
 ## 6. Diagnostics
 
-Forty-six codes, each with a fixed severity; `[diagnostics].disable` turns one off by name. The registry is
+Forty-seven codes, each with a fixed severity; `[diagnostics].disable` turns one off by name. The registry is
 [`DiagnosticCode`](../crates/cpp_code_analysis/src/sema/check/diagnostic_code.rs), and the C subset is
 [`c-support.md`](c-support.md) §6 — a C++-only rule is skipped for a C file rather than run and silenced.
 
@@ -215,6 +215,7 @@ Forty-six codes, each with a fixed severity; `[diagnostics].disable` turns one o
 | `ue-specifier` | Warning | a specifier the engine does not know, which the build tool silently ignores — **UE** (`[unreal] enable`) |
 | `include-not-found` | Warning | the `#include` was not found — a warning, because the search is ours rather than the compiler's |
 | `missing-include` | Warning | a type is used and no include in this file declares it; the fix names the header, and the standard library is never named |
+| `unused-include` | Warning | a direct include whose whole closure contributes nothing this file uses — conservative Include Cleaner, opt-in with `[diagnostics] include_cleaner`; the fix removes the line |
 | `access-invisible` | Error | a member reached from somewhere that may not reach it |
 | `missing-return` | Error | a function that promises a value can reach its end |
 | `concept-not-satisfied` | Error | a constraint is not met |

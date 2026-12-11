@@ -513,6 +513,11 @@ impl<F: FileProvider + Clone> Session<F> {
             view,
             &inactive,
             config,
+            self.project_config()
+                .config
+                .diagnostics
+                .include_cleaner
+                .unwrap_or(false),
             // **The language this file is compiled as**, which is what makes a C-only rule quiet in C: the compile flags say
             // `-std=c11`, and `cstyle_cast` is then not a rule about this file at all. Asked through
             // [`Session::config_for_file`], which is also where **the client's `languageId`** is consulted for a file

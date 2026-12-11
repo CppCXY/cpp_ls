@@ -272,6 +272,7 @@ on_change_ms = 300       # debounce for push diagnostics; pull requests remain c
 enable = []              # start from this list only (an empty list means "everything")
 disable = []             # never report these — wins over `enable`, and over the defaults
                          # e.g. disable = ["missing-include", "unused"] — the rule names are the codes below
+include_cleaner = false  # opt-in: report a direct include whose whole closure contributes nothing this file uses
 
 [hover]
 enable = true            # whether hover answers at all
@@ -378,6 +379,21 @@ file's include directories — so the list stays a suggestion and not a dump of 
 Both exclude the standard library **mechanically**: a candidate must be under the workspace root or under a library's
 own path, so a toolchain header, a module unit read for `import std;` and a vendored tree are never suggested. Neither
 needs the standard library's index, which is the reason the rule can run at all.
+
+### `include_cleaner` — conservative unused includes
+
+`[diagnostics] include_cleaner = true` adds the first half of Include Cleaner: a direct `#include` is reported when
+nothing this file uses is declared in it **or in anything it includes**. That closure rule is what makes removal safe
+against transitive dependencies; it is deliberately weaker than clangd's strict IWYU mode, which reports a transitive
+include as unused and asks for a direct one instead.
+
+Only a direct, unconditional, resolved include of a self-contained header under the workspace is a candidate. The
+associated header (`foo.cpp` and `foo.h`), an `IWYU pragma: keep` line, the standard library and a header with no
+declarations or macros are skipped. The finding carries a compact removal recipe, so its quick fix does not re-run the
+analysis.
+
+It is off by default: it is a file-level cross-check, and a header unused in one configuration can be required by
+another. The conservative rule reports only removal, never a missing include.
 
 ### The whole set, in one place
 

@@ -157,6 +157,7 @@ mod else_after_return;
 pub mod final_hierarchy;
 pub mod final_misplaced;
 mod implicit_bool_conversion;
+mod include_cleaner;
 pub mod include_not_found;
 pub mod keyword_macro;
 mod macro_parentheses;
@@ -270,6 +271,10 @@ pub enum FixData {
         start: usize,
         end: usize,
     },
+    RemoveInclude {
+        start: usize,
+        end: usize,
+    },
 }
 
 /// **The value `missing-return` inserts**, limited to types whose default is known to be valid.
@@ -307,6 +312,7 @@ impl FixData {
             FixData::MissingReturn { .. } => DiagnosticCode::MissingReturn,
             FixData::CStyleCast { .. } => DiagnosticCode::CStyleCast,
             FixData::ImplicitBool { .. } => DiagnosticCode::ImplicitBoolConversion,
+            FixData::RemoveInclude { .. } => DiagnosticCode::UnusedInclude,
         }
     }
 }
@@ -432,6 +438,7 @@ pub fn fix(written: &str, data: &FixData) -> Option<Fix> {
         FixData::ImplicitBool { .. } => {
             implicit_bool_conversion::ImplicitBoolConversion::fix(written, data)
         }
+        FixData::RemoveInclude { .. } => include_cleaner::IncludeCleaner::fix(written, data),
     }
 }
 
@@ -502,6 +509,8 @@ pub struct CheckContext<'a> {
     pub inactive: &'a [SourceRange],
     /// Which codes may be reported — see [`CheckConfig`].
     pub config: CheckConfig,
+    /// **Run the conservative Include Cleaner?** — `[diagnostics] include_cleaner`.
+    pub include_cleaner: bool,
     /// **The language this file is compiled as** — `-std=c++17`, `-std=gnu89`, or "not told".
     ///
     /// A rule is not always a rule in both languages: a C program has no `static_cast`, so a C-style cast is the only cast
@@ -567,6 +576,7 @@ impl<'a> CheckContext<'a> {
         view: &'a FileView,
         inactive: &'a [SourceRange],
         config: CheckConfig,
+        include_cleaner: bool,
         language: features::LanguageConfig,
         unreal: bool,
         ascend_c: bool,
@@ -584,6 +594,7 @@ impl<'a> CheckContext<'a> {
             view,
             inactive,
             config,
+            include_cleaner,
             language,
             unreal,
             ascend_c,
@@ -2176,6 +2187,7 @@ pub fn run(context: CheckContext<'_>) -> Vec<Finding> {
     // code. Nothing is hidden by this: the parse errors are published by the channel built for them
     // (`FileDiagnostics::errors`, which `diagnose_file` sends first), and the text-level rules below still run — an
     // include that is not on the search path and a macro redefined are facts about the file whoever could parse it.
+    run_check::<include_cleaner::IncludeCleaner>(&mut context);
     run_check::<include_not_found::IncludeNotFound>(&mut context);
     // **A type used but not included** — see the module. It runs first because the fix it exists for is a fix, and the
     // finding is only worth the noise if it can name where the type comes from.

@@ -4263,6 +4263,26 @@ impl ProjectIndex {
             .unwrap_or_default()
     }
 
+    /// **The files a name can be declared in, from this file's view** — the plural, path-only answer an include
+    /// cleaner needs.
+    ///
+    /// It is the same candidate walk as [`ProjectIndex::definitions`], but it does not collapse an overload set or
+    /// an ambiguity: every certain declaration's file is a file whose inclusion may be what makes this use compile.
+    /// One query per **distinct spelling**, not one per use, is what keeps the caller from paying the visibility walk
+    /// for every identifier.
+    pub fn visible_declaration_files(&self, name: &str, visible_from: &Path) -> Vec<PathBuf> {
+        let Ok((declarations, _)) = self.certain_declarations(name, visible_from) else {
+            return Vec::new();
+        };
+        let mut files: Vec<PathBuf> = declarations
+            .into_iter()
+            .map(|declaration| declaration.file)
+            .collect();
+        files.sort();
+        files.dedup();
+        files
+    }
+
     pub(crate) fn certain_declarations(
         &self,
         name: &str,

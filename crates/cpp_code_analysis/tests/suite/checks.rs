@@ -3305,6 +3305,7 @@ fn the_cpp_only_rules_are_known_by_name() {
     assert_eq!(
         marked,
         vec![
+            DiagnosticCode::UnusedInclude,
             DiagnosticCode::AccessInvisible,
             DiagnosticCode::ModuleNote,
             DiagnosticCode::UseNullptr,
