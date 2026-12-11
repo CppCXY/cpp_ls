@@ -846,7 +846,6 @@ impl RegisterCapabilities for CodeActionCapabilities {
 
 #[cfg(test)]
 mod tests {
-    use cpp_code_analysis::file;
     use cpp_code_analysis::include;
     use cpp_parser::MacroEnvironment;
     use std::path::PathBuf;
