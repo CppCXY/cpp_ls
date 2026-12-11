@@ -9,6 +9,7 @@ use crate::DeclKind;
 use crate::FileView;
 use crate::ScopeTree;
 use crate::sema;
+use crate::summary;
 use cpp_parser::CppSyntaxNode;
 
 /// **`pair`'s two fixed members**, when `class` is `std::pair` and the arguments name both of them.
@@ -51,7 +52,7 @@ pub(crate) fn a_pair_member_fact(class: &str, member: &str, type_of: ComputedTyp
         name_range: SourceRange::new(0, 0),
         clean: true,
         guard: FactGuard::Unconditional,
-        access: Some(crate::summary::Access::Public),
+        access: Some(summary::Access::Public),
         exported: false,
         definition: false,
         detail: None,

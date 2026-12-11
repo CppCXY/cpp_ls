@@ -17,6 +17,8 @@
 //! that is unused in one configuration can be required by another. The conservative rule is safe about transitive
 //! dependencies but still says nothing about a project that uses includes for configuration side effects.
 
+use super::missing_include;
+use crate::ProjectIndex;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
@@ -296,10 +298,10 @@ fn provider_for(
 fn is_ours(context: &CheckContext<'_>, path: &Path) -> bool {
     // The same spelling rule `missing-include` uses: Windows hands a path back with either separator, and a
     // case-insensitive filesystem must not turn one spelling into "not the project's".
-    super::missing_include::is_ours(context, path)
+    missing_include::is_ours(context, path)
 }
 
-fn is_self_contained(index: &crate::ProjectIndex, path: &Path) -> bool {
+fn is_self_contained(index: &ProjectIndex, path: &Path) -> bool {
     index
         .summary(path)
         .is_some_and(|summary| summary.guards.visit_once || summary.guards.own_guard.is_some())

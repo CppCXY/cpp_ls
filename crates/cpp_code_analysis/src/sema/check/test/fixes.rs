@@ -8,9 +8,10 @@
 
 use super::session_with;
 use crate::DiagnosticCode;
+use crate::check;
 
 /// **Turn the recipe on a finding into an edit**, the way a code action does.
-fn fix_of(source: &str, code: DiagnosticCode) -> Option<crate::check::Fix> {
+fn fix_of(source: &str, code: DiagnosticCode) -> Option<check::Fix> {
     let session = session_with(&[("/p/a.cpp", source)], "/p/a.cpp");
     let findings = session
         .diagnostics(std::path::Path::new("/p/a.cpp"))
@@ -18,7 +19,7 @@ fn fix_of(source: &str, code: DiagnosticCode) -> Option<crate::check::Fix> {
         .unwrap_or_default();
     let finding = findings.iter().find(|finding| finding.code == code)?;
     let data = finding.fix.as_ref()?;
-    crate::check::fix(source, data)
+    check::fix(source, data)
 }
 
 /// **Apply the first fix of `code` to `source`**, or `None` when the finding (or its fix) is absent.

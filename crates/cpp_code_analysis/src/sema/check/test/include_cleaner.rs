@@ -2,6 +2,8 @@
 //! nothing the file uses, and a macro-only use still keeps its header.
 
 use super::assert_reported;
+use crate::Finding;
+use crate::check;
 use crate::{
     CompilerConfig, DiagnosticCode, MemoryFiles, OpenDocuments, Session, SessionFiles, WatchFilter,
 };
@@ -29,7 +31,7 @@ fn a_session_with_the_cleaner(files: &[(&str, &str)], asking: &str) -> Session<M
     session
 }
 
-fn unused_includes(session: &Session<MemoryFiles>, asking: &str) -> Vec<crate::Finding> {
+fn unused_includes(session: &Session<MemoryFiles>, asking: &str) -> Vec<Finding> {
     session
         .diagnostics(std::path::Path::new(asking))
         .map(|found| {
@@ -176,7 +178,7 @@ fn the_unused_include_carries_a_removal_recipe() {
         "one unused include",
     );
     assert_eq!(findings.len(), 1, "{findings:?}");
-    let fix = crate::check::fix(source, findings[0].fix.as_ref().expect("a recipe"))
+    let fix = check::fix(source, findings[0].fix.as_ref().expect("a recipe"))
         .expect("the recipe builds an edit");
     let mut edited = source.to_string();
     for edit in fix.edits.iter().rev() {
