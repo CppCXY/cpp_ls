@@ -63,7 +63,7 @@ pub(crate) fn member_candidates(
             .filter(|binding| binding.name.identifier_text() == Some(member))
             .map(|binding| {
                 let synthesized = fact_from_binding_with(
-                    sema::declarations::shapes_from(shapes, root),
+                    &sema::declarations::shapes_from(shapes, root),
                     root,
                     class,
                     binding,

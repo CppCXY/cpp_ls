@@ -104,7 +104,7 @@ pub fn member_completions_at(
 
     let written = match type_of_expression_memoed(
         &memo,
-        &sema::declarations::ShapeTable::new(),
+        memo.shapes(),
         index,
         declaring,
         scopes,

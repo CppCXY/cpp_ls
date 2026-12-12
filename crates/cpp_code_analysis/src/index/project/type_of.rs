@@ -145,9 +145,16 @@ pub(crate) fn type_of_expression(
     // asked *inside* one expression are the ones that repeat. A caller that asks about many expressions shares a
     // larger memo by calling [`type_of_expression_memoed`] itself — see `SemanticModel`.
     let memo = TypeMemo::default();
-    let shapes = sema::declarations::ShapeTable::new();
     type_of_expression_memoed(
-        &memo, &shapes, index, declaring, scopes, root, path, expression, depth,
+        &memo,
+        memo.shapes(),
+        index,
+        declaring,
+        scopes,
+        root,
+        path,
+        expression,
+        depth,
     )
 }
 
@@ -165,6 +172,11 @@ pub(crate) fn type_of_expression(
 /// memo of the *lookup*, not of the answer's use: each caller still gets its own `DeclFact` clone.
 #[derive(Default)]
 pub(crate) struct TypeMemo {
+    /// **The declaration tables this request has built, by tree.** One memo is one request (`SemanticModel` owns one
+    /// for a pull, an inlay request owns one for its answer), and every query that resolves a declaration through
+    /// this memo shares the shapes rather than walking the file again — `DeclarationShapes::of` is a pass over the
+    /// whole tree, and `type_at` was building one per expression asked about.
+    shapes: sema::declarations::ShapeTable,
     types: std::cell::RefCell<HashMap<(u32, u32), Known<(ComputedType, PathBuf)>>>,
     /// **The questions being answered right now** — see [`TypeMemo::enter`]. Keyed like `types`, because a node is
     /// unique within one tree and a tree is not mutated while a query runs.
@@ -173,6 +185,11 @@ pub(crate) struct TypeMemo {
 }
 
 impl TypeMemo {
+    /// **The declaration tables this request shares** — see the field.
+    pub(crate) fn shapes(&self) -> &sema::declarations::ShapeTable {
+        &self.shapes
+    }
+
     /// **The type of a node already asked about, if it was.**
     pub(crate) fn remembered_type(
         &self,
@@ -3196,11 +3213,11 @@ impl NamedDeclaration {
                 // body is in this very tree, so no other file has to be read: the branch whose condition holds under
                 // the substitutions is the only one instantiated, and `_It + 0` becomes `int* + 0`.
                 let names_for_the_call = sema::declarations::declared_template_parameters_with(
-                    sema::declarations::shapes_from(shapes, root),
+                    &sema::declarations::shapes_from(shapes, root),
                     binding,
                 );
                 let returns = match sema::declarations::declared_returns_of_with(
-                    sema::declarations::shapes_from(shapes, root),
+                    &sema::declarations::shapes_from(shapes, root),
                     binding,
                 )
                 .filter(|returns| !returns.is_a_placeholder())
@@ -3228,7 +3245,7 @@ impl NamedDeclaration {
                 // happened to land in. Measured on a fixture with both: the same-file call refused and the
                 // header's call deduced.
                 let names = sema::declarations::declared_template_parameters_with(
-                    sema::declarations::shapes_from(shapes, root),
+                    &sema::declarations::shapes_from(shapes, root),
                     binding,
                 );
                 if names.is_empty() || written_arguments.is_empty() {
@@ -3382,7 +3399,7 @@ impl NamedDeclaration {
         match self {
             NamedDeclaration::Here(binding) => (
                 sema::declarations::declared_template_parameters_with(
-                    sema::declarations::shapes_from(shapes, root),
+                    &sema::declarations::shapes_from(shapes, root),
                     binding,
                 ),
                 sema::declarations::parameter_list_at(root, binding.name_range.start_offset),
@@ -3413,7 +3430,7 @@ impl NamedDeclaration {
         match self {
             NamedDeclaration::Here(binding) => {
                 sema::declarations::declared_parameter_defaults_with(
-                    sema::declarations::shapes_from(&shapes, root),
+                    &sema::declarations::shapes_from(&shapes, root),
                     binding,
                 )
             }

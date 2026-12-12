@@ -47,7 +47,7 @@ pub(crate) fn direct_member(
     {
         return Some((
             fact_from_binding_with(
-                sema::declarations::shapes_from(shapes, root),
+                &sema::declarations::shapes_from(shapes, root),
                 root,
                 class,
                 binding,
@@ -609,7 +609,7 @@ pub(crate) fn bases_of_inner(
         })
     {
         return Known::Yes(lookup_names(&sema::declarations::declared_bases_of_with(
-            sema::declarations::shapes_from(shapes, root),
+            &sema::declarations::shapes_from(shapes, root),
             binding,
         )));
     }

@@ -387,7 +387,7 @@ pub(crate) fn the_arguments_a_braced_initialisation_deduces(
         .filter_map(|element| {
             match type_of_expression_memoed(
                 memo,
-                &sema::declarations::ShapeTable::new(),
+                memo.shapes(),
                 index,
                 declaring,
                 scopes,
@@ -1687,7 +1687,7 @@ pub(crate) fn the_base_clauses_of(
         })
     {
         return Known::Yes(sema::declarations::declared_bases_of_with(
-            sema::declarations::shapes_from(shapes, root),
+            &sema::declarations::shapes_from(shapes, root),
             binding,
         ));
     }
@@ -2080,7 +2080,7 @@ pub(crate) fn direct_members(
                     // it describes belongs to the file's reading — the index is the only thing that can say which
                     // arena entry that is. The synthesized parameters travel only when the fact has no arena (the
                     // buffer the index has not read yet); see [`ProjectIndex::intern_a_view_fact`].
-                    let synthesized = fact_from_binding_with(shapes, root, class, binding);
+                    let synthesized = fact_from_binding_with(&shapes, root, class, binding);
                     match index.fact_ref_matching(path, &synthesized.fact) {
                         Some(reference) => reference,
                         // **The buffer the index has not read yet.** A member row has to name an arena entry, and a
@@ -2121,7 +2121,7 @@ pub(crate) fn direct_members(
             data.bindings
                 .iter()
                 .map(|binding| {
-                    let synthesized = fact_from_binding_with(shapes, root, &qualified, binding);
+                    let synthesized = fact_from_binding_with(&shapes, root, &qualified, binding);
                     match index.fact_ref_matching(path, &synthesized.fact) {
                         Some(reference) => reference,
                         None => {

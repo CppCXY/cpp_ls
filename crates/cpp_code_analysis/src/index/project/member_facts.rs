@@ -369,7 +369,7 @@ pub(crate) fn class_template_parameters(
         })
     {
         let found = sema::declarations::declared_template_parameters_with(
-            sema::declarations::shapes_from(shapes, root),
+            &sema::declarations::shapes_from(shapes, root),
             binding,
         );
         if !found.is_empty() {
@@ -776,7 +776,7 @@ pub(crate) fn alias_target_of(
             .iter()
             .find(|binding| binding.name.identifier_text() == Some(short.as_str()))
         && let Some(target) = sema::declarations::declared_alias_target_with(
-            sema::declarations::shapes_from(shapes, root),
+            &sema::declarations::shapes_from(shapes, root),
             binding,
         )
     {
@@ -785,7 +785,7 @@ pub(crate) fn alias_target_of(
         let target = sema::types::substituted_spelling(
             &target.to_string(),
             &sema::declarations::declared_template_parameters_with(
-                sema::declarations::shapes_from(shapes, root),
+                &sema::declarations::shapes_from(shapes, root),
                 binding,
             ),
             &written_arguments,

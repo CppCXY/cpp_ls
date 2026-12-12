@@ -759,7 +759,7 @@ fn modifiers_of(
     view: &FileView,
     name_at: usize,
     kind: NameKind,
-    shapes: &std::cell::OnceCell<sema::declarations::DeclarationShapes>,
+    shapes: &sema::declarations::ShapeTable,
 ) -> Vec<NameModifier> {
     // **Only what can carry these modifiers at all.** `readonly` and `static` are properties of an *object* and of a
     // function — not of a type, a namespace or an enumerator — and asking the shape table for them anyway is what
@@ -775,7 +775,7 @@ fn modifiers_of(
 
     // The declaration's own specifiers, in the shape table — the same source `access_at` reads, and for the same
     // reason: it is one entry per declaration rather than a walk of the tree.
-    let shapes = shapes.get_or_init(|| sema::declarations::DeclarationShapes::of(&view.root));
+    let shapes = sema::declarations::shapes_from(shapes, &view.root);
     let Some(specifiers) = shapes.specifiers_at(name_at) else {
         return Vec::new();
     };
@@ -1141,7 +1141,7 @@ fn kind_of_binding(
             {
                 NameKind::Property
             } else if !sema::declarations::declared_template_parameters_with(
-                sema::declarations::shapes_from(shapes, &view.root),
+                &sema::declarations::shapes_from(shapes, &view.root),
                 binding,
             )
             .is_empty()
@@ -1151,7 +1151,7 @@ fn kind_of_binding(
                 // is in the tree, and this is what asks it.
                 NameKind::VariableTemplate
             } else if sema::declarations::declared_type_of_with(
-                sema::declarations::shapes_from(shapes, &view.root),
+                &sema::declarations::shapes_from(shapes, &view.root),
                 binding,
             )
             .is_some_and(|written| {

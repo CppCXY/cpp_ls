@@ -83,6 +83,94 @@ use crate::{FileView, Known, ProjectIndex};
 use cpp_parser::CppAstNode;
 use cpp_parser::CppAstToken;
 
+/// **The nodes every inlay feature reads, collected once.**
+///
+/// Five features used to walk the whole tree separately: the type hints (init declarators, structured bindings,
+/// lambdas, declarations), the enumerator values (enumerations), the generic-lambda parameters (lambdas), the braced
+/// constructors (init lists), the closing braces (namespaces, classes, enums, functions) — and two of them wanted the
+/// calls as well. A request asks all of them of the same view, so the walk happens once here and each feature reads
+/// its own bucket.
+///
+/// A bucket holds `CppSyntaxNode` handles — a pointer and a range each — so collecting every kind costs less than
+/// the second walk it replaces.
+#[derive(Default)]
+pub struct InlaySyntax {
+    /// [`type_hints`]'s nodes, in document order.
+    type_nodes: Vec<CppSyntaxNode>,
+    /// [`lambda_parameter_hints`]'s nodes.
+    lambdas: Vec<CppSyntaxNode>,
+    /// [`enum_value_hints`]'s nodes.
+    enums: Vec<CppSyntaxNode>,
+    /// [`braced_parameter_hints`]'s nodes.
+    braced: Vec<CppSyntaxNode>,
+    /// [`closing_brace_hints`]'s nodes.
+    closing: Vec<CppSyntaxNode>,
+    /// [`parameter_hints`]'s and [`template_argument_hints`]'s nodes.
+    calls: Vec<CppSyntaxNode>,
+}
+
+impl InlaySyntax {
+    /// **One pass over the view's tree**, filling every bucket.
+    pub fn of(view: &FileView) -> Self {
+        use CppSyntaxKind as Kind;
+        let mut syntax = InlaySyntax::default();
+        for node in view.root.descendants() {
+            let kind = Kind::from(node.kind());
+            if matches!(
+                kind,
+                Kind::InitDeclarator
+                    | Kind::StructuredBinding
+                    | Kind::LambdaExpr
+                    | Kind::Declaration
+                    | Kind::FunctionDef
+            ) {
+                syntax.type_nodes.push(node.clone());
+            }
+            // One node can belong to two buckets — an enum closes a brace and carries enumerators — so these are
+            // tests rather than one `match`, whose arms would retire each other.
+            if matches!(kind, Kind::LambdaExpr) {
+                syntax.lambdas.push(node.clone());
+            }
+            // **Not `Kind::EnumDef` alone.** A scoped enum (`enum class E`) is parsed as a single
+            // `BuiltinType` specifier rather than an `EnumDef`, and `CppEnumDef::can_cast` is the one reader that
+            // accepts both shapes — the bucket has to ask it, not name a kind.
+            if CppEnumDef::can_cast(kind) {
+                syntax.enums.push(node.clone());
+            }
+            if matches!(kind, Kind::InitListExpr) {
+                syntax.braced.push(node.clone());
+            }
+            if matches!(
+                kind,
+                Kind::NamespaceDecl
+                    | Kind::ClassDef
+                    | Kind::StructDef
+                    | Kind::UnionDef
+                    | Kind::EnumDef
+                    | Kind::EnumClassDef
+                    | Kind::Declaration
+                    | Kind::FunctionDef
+            ) {
+                syntax.closing.push(node.clone());
+            }
+            if matches!(kind, Kind::CallExpr) {
+                syntax.calls.push(node.clone());
+            }
+        }
+        syntax
+    }
+
+    /// The calls whose **start** is inside `range` — the rule the old call scan stated: a call that begins above
+    /// the visible area and ends inside it is still the call the reader is looking at.
+    fn calls_in(&self, range: SourceRange) -> Vec<CppSyntaxNode> {
+        self.calls
+            .iter()
+            .filter(|call| contains(range, call.text_range().start().into()))
+            .cloned()
+            .collect()
+    }
+}
+
 /// **How a name hint is drawn** — a parameter's name (`count:`) or an aggregate field's designator (`.count =`).
 ///
 /// The two call for different punctuation and different tooltips: a parameter is named at a call, a field at a brace
@@ -181,7 +269,7 @@ pub struct ClosingBraceHint {
 /// * **the position is not in `range`** — a hint outside the viewport is work the client throws away;
 /// * **the declaration is not an `auto` one** — a written type is already on the line.
 pub fn type_hints<F, G>(
-    view: &FileView,
+    syntax: &InlaySyntax,
     range: SourceRange,
     mut type_at: F,
     mut returns_at: G,
@@ -192,7 +280,7 @@ where
 {
     let mut hints: Vec<TypeHint> = Vec::new();
 
-    for node in view.root.descendants() {
+    for node in &syntax.type_nodes {
         let kind = CppSyntaxKind::from(node.kind());
         match kind {
             // **`auto n = …` and a range-for's `auto`, which is the same node.** The specifier sequence is a sibling of
@@ -209,11 +297,11 @@ where
                     continue;
                 }
                 if !contains(range, node.text_range().start().into())
-                    || !writes_auto_in_the_declaration(&node)
+                    || !writes_auto_in_the_declaration(node)
                 {
                     continue;
                 }
-                let Some(name) = the_name_of_a_declarator(&node) else {
+                let Some(name) = the_name_of_a_declarator(node) else {
                     continue;
                 };
                 let at = usize::from(name.text_range().end());
@@ -229,12 +317,12 @@ where
                     // declarator's. Measured: `for (auto& w : ws)` drew `: Widget` while `auto& r = w;` drew
                     // `: Widget&` — the same declaration shape, answered by two paths, and only one of them added it.
                     // `const` is the same question: `const auto& w` is `const Widget&`, and the element is not const.
-                    if let Some(reference) = the_reference_a_declarator_writes(&node)
+                    if let Some(reference) = the_reference_a_declarator_writes(node)
                         && !label.ends_with('&')
                     {
                         label.push_str(reference);
                     }
-                    if the_declaration_writes_const(&node) && !label.starts_with("const") {
+                    if the_declaration_writes_const(node) && !label.starts_with("const") {
                         label = format!("const {label}");
                     }
                     hints.push(TypeHint {
@@ -297,7 +385,7 @@ where
                 if !contains(range, at) {
                     continue;
                 }
-                if let Some(label) = sema::declarations::a_lambdas_return_type(&node, &[])
+                if let Some(label) = sema::declarations::a_lambdas_return_type(node, &[])
                     && is_a_type_spelling(&label)
                 {
                     hints.push(TypeHint {
@@ -331,7 +419,7 @@ where
                 }) else {
                     continue;
                 };
-                if !writes_auto_in_the_declaration(&node) {
+                if !writes_auto_in_the_declaration(node) {
                     continue;
                 }
                 // **A trailing return type is already written.** `auto f() -> int` states the type after the `)`, so a
@@ -363,7 +451,7 @@ where
                 if !contains(range, at) {
                     continue;
                 }
-                let Some(name) = the_name_of_a_declarator(&node) else {
+                let Some(name) = the_name_of_a_declarator(node) else {
                     continue;
                 };
                 if let Some(label) = returns_at(usize::from(name.text_range().start()))
@@ -615,6 +703,7 @@ fn shapes_of_list(list: &CppSyntaxNode) -> Vec<ParameterShape> {
 pub fn parameter_hints<F>(
     index: &ProjectIndex,
     view: &FileView,
+    syntax: &InlaySyntax,
     range: SourceRange,
     mut view_of: F,
 ) -> Vec<ParameterHint>
@@ -625,17 +714,13 @@ where
 
     // Declaring files, parsed once each: a file with twenty calls into it is parsed once, not twenty times.
     let mut declaring: HashMap<PathBuf, FileView> = HashMap::new();
-    // **One shape table for the whole answer.** A `ShapeTable` is a `OnceCell`, and every call passed a **fresh**
-    // one — so the declaration-shape walk of this file was made again for every call that resolved. Measured on
-    // neovim's `channel.c`: `inlayHint` answered 225 hints in **904 ms**; the walk is the cost, and there is one
-    // file. Completion and hover already share one per request; this loop did not.
-    let shapes: sema::declarations::ShapeTable = sema::declarations::ShapeTable::new();
-    // **And one type memo for the whole answer**, for the same reason: `callee_of_a_call` built a fresh `TypeMemo`
-    // per call, so a file whose calls name the same variables (`channel`, `proc`, …) re-resolved every one of them
-    // from scratch. Measured on `channel.c`: four calls at **160 ms each**, on every request.
+    // **One memo for the whole answer, and the declaration tables inside it.** `callee_of_a_call` used to build a
+    // fresh `TypeMemo` and a fresh `ShapeTable` per call, so a file whose calls name the same variables (`channel`,
+    // `proc`, …) re-resolved every one of them from scratch and re-walked the file's declarations for each. Measured
+    // on `channel.c`: four calls at **160 ms each**, on every request; the whole answer was 904 ms.
     let types = index::project::TypeMemo::default();
 
-    for call in call_expressions(&view.root, range) {
+    for call in syntax.calls_in(range) {
         // **A call with nothing to hint cannot produce a hint, and resolving it is the expensive part.**
         //
         // The containment test below is the one that decides whether any hint is emitted for an argument — and it ran
@@ -690,13 +775,14 @@ where
             // class the fact lookup cannot place (a `this` call, a type only the buffer knows) falls through to the
             // general resolution below, which answers the way it always did.
             if is_a_member_call(&call)
-                && let Some(shapes) = member_call_parameter_shapes(&shapes, index, view, &call)
+                && let Some(shapes) =
+                    member_call_parameter_shapes(types.shapes(), index, view, &call)
             {
                 return Some(shapes);
             }
             let Known::Yes(callee) = callee_of_a_call(
                 &types,
-                &shapes,
+                types.shapes(),
                 index,
                 &mut |_: &Path| None,
                 &view.scopes,
@@ -981,13 +1067,6 @@ where
 /// still the call the reader is looking at, and one that begins inside and ends below is drawn from its first
 /// line. What matters is that the arguments — which is where the hints go — are inside, and each is checked
 /// against the range on its own.
-fn call_expressions(root: &CppSyntaxNode, range: SourceRange) -> Vec<CppSyntaxNode> {
-    root.descendants()
-        .filter(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::CallExpr)
-        .filter(|node| contains(range, node.text_range().start().into()))
-        .collect()
-}
-
 /// Is an offset inside a range?
 fn contains(range: SourceRange, offset: usize) -> bool {
     offset >= range.start_offset && offset <= range.end_offset()
@@ -1001,7 +1080,7 @@ fn contains(range: SourceRange, offset: usize) -> bool {
 /// A parameter type this layer cannot match (`std::pair<T, U>`) yields no binding for that position rather than a
 /// guess, and a call with no binding at all gets no hint.
 pub fn template_argument_hints<C, A>(
-    view: &FileView,
+    syntax: &InlaySyntax,
     range: SourceRange,
     mut callee: C,
     mut argument_type: A,
@@ -1011,7 +1090,7 @@ where
     A: FnMut(&CppSyntaxNode) -> Option<String>,
 {
     let mut hints = Vec::new();
-    for call in call_expressions(&view.root, range) {
+    for call in syntax.calls_in(range) {
         let Some((at, names, parameter_types)) = callee(&call) else {
             continue;
         };
@@ -1082,12 +1161,16 @@ fn a_template_parameter_in<'a>(parameter: &str, names: &'a [String]) -> Option<&
 /// analysis folds it (`sema::constant`), so an enumerator written `= 1 << 4` or `= Other + 1` is answered by the same
 /// reader a hover uses, not by a second scanner in this layer. An enumerator whose value cannot be folded gets no hint
 /// rather than a guessed number.
-pub fn enum_value_hints<V>(view: &FileView, range: SourceRange, mut value_at: V) -> Vec<TypeHint>
+pub fn enum_value_hints<V>(
+    syntax: &InlaySyntax,
+    range: SourceRange,
+    mut value_at: V,
+) -> Vec<TypeHint>
 where
     V: FnMut(usize) -> Option<i64>,
 {
     let mut hints = Vec::new();
-    for node in view.root.descendants() {
+    for node in syntax.enums.iter().cloned() {
         let Some(enumeration) = CppEnumDef::cast(node) else {
             continue;
         };
@@ -1142,7 +1225,7 @@ where
 /// **written `auto`**: one with a type already says it. A parameter with no name (`[](auto) {}`) gets none, because
 /// there is nothing to attach a label to.
 pub fn lambda_parameter_hints<H>(
-    view: &FileView,
+    syntax: &InlaySyntax,
     range: SourceRange,
     mut deduce: H,
 ) -> Vec<TypeHint>
@@ -1150,10 +1233,8 @@ where
     H: FnMut(&CppSyntaxNode) -> Option<String>,
 {
     let mut hints = Vec::new();
-    for node in view.root.descendants() {
-        if CppSyntaxKind::from(node.kind()) != CppSyntaxKind::LambdaExpr
-            || !contains(range, node.text_range().start().into())
-        {
+    for node in &syntax.lambdas {
+        if !contains(range, node.text_range().start().into()) {
             continue;
         }
         let Some(list) = node.descendants().find_map(|child| {
@@ -1203,14 +1284,15 @@ where
 pub fn braced_parameter_hints(
     index: &ProjectIndex,
     view: &FileView,
+    syntax: &InlaySyntax,
     range: SourceRange,
 ) -> Vec<ParameterHint> {
     let mut hints = Vec::new();
-    for node in view.root.descendants() {
+    for node in &syntax.braced {
         if CppSyntaxKind::from(node.kind()) != CppSyntaxKind::InitListExpr {
             continue;
         }
-        let Some(list) = CppInitListExpr::cast(node.clone()) else {
+        let Some(list) = CppInitListExpr::cast((*node).clone()) else {
             continue;
         };
         // `{.x = 1}` writes its field names already.
@@ -1237,7 +1319,7 @@ pub fn braced_parameter_hints(
             else {
                 continue;
             };
-            (specifiers.text().to_string(), element_starts(&node))
+            (specifiers.text().to_string(), element_starts(node))
         } else {
             // `W{…}`: the head is the class, and the elements are the braced list beside it.
             let Some(inner) = node
@@ -1348,16 +1430,17 @@ fn element_starts(list: &CppSyntaxNode) -> Vec<usize> {
 /// and enums are labelled; a plain block (`if`, a loop, a lambda's body) has no name to give and is skipped.
 pub fn closing_brace_hints(
     view: &FileView,
+    syntax: &InlaySyntax,
     range: SourceRange,
     min_lines: usize,
 ) -> Vec<ClosingBraceHint> {
     let mut hints = Vec::new();
-    for node in view.root.descendants() {
+    for node in &syntax.closing {
         let kind = CppSyntaxKind::from(node.kind());
         let (body, label) =
             match kind {
                 CppSyntaxKind::NamespaceDecl => {
-                    let Some(namespace) = CppNamespaceDecl::cast(node.clone()) else {
+                    let Some(namespace) = CppNamespaceDecl::cast((*node).clone()) else {
                         continue;
                     };
                     let Some(body) = namespace.get_body() else {
@@ -1369,7 +1452,7 @@ pub fn closing_brace_hints(
                     (body.syntax().clone(), format!("namespace {name}"))
                 }
                 CppSyntaxKind::ClassDef | CppSyntaxKind::StructDef | CppSyntaxKind::UnionDef => {
-                    let Some(class) = CppClassDef::cast(node.clone()) else {
+                    let Some(class) = CppClassDef::cast((*node).clone()) else {
                         continue;
                     };
                     let Some(body) = class.get_body() else {
@@ -1388,7 +1471,7 @@ pub fn closing_brace_hints(
                     (body.syntax().clone(), format!("{keyword} {name}"))
                 }
                 CppSyntaxKind::EnumDef | CppSyntaxKind::EnumClassDef => {
-                    let Some(enumeration) = CppEnumDef::cast(node.clone()) else {
+                    let Some(enumeration) = CppEnumDef::cast((*node).clone()) else {
                         continue;
                     };
                     let Some(body) = enumeration.get_body() else {
@@ -1413,7 +1496,7 @@ pub fn closing_brace_hints(
                     }) {
                         continue;
                     }
-                    let Some(name) = the_name_of_a_declarator(&node) else {
+                    let Some(name) = the_name_of_a_declarator(node) else {
                         continue;
                     };
                     (body, format!("{}()", name.text().to_string().trim()))
@@ -1488,7 +1571,7 @@ fn the_file_end_of(view: &FileView, in_the_reading: usize) -> Option<usize> {
 /// parses a spelling to compare. Only a conversion the relation names as [`Conversion::Implicit`] is hinted: `Same`
 /// is invisible by definition, and `Unknown`/`Refused` are not this layer's to report.
 pub fn conversion_hints<A, P>(
-    view: &FileView,
+    syntax: &InlaySyntax,
     range: SourceRange,
     mut argument_type: A,
     mut parameters: P,
@@ -1498,7 +1581,7 @@ where
     P: FnMut(&CppSyntaxNode) -> Option<Vec<Option<ComputedType>>>,
 {
     let mut hints = Vec::new();
-    for call in call_expressions(&view.root, range) {
+    for call in syntax.calls_in(range) {
         let Some(targets) = parameters(&call) else {
             continue;
         };
@@ -1568,6 +1651,7 @@ fn the_literal_type(kind: CppTokenKind) -> Option<ComputedType> {
 /// a builtin and is not a conversion this layer can place.
 pub fn declaration_conversion_hints<E>(
     view: &FileView,
+    syntax: &InlaySyntax,
     range: SourceRange,
     mut expression_type: E,
 ) -> Vec<TypeHint>
@@ -1579,7 +1663,15 @@ where
     // **`int x = 1.5;`** — the initializer that is an assignment, not a brace list and not a call. The parser writes
     // the value in two shapes: an `Initializer` node (`= 1.5`), or — for a bare literal — a **token** directly under
     // the init-declarator (`= 2`), with no node at all. Both are read here, because the second is the common one.
-    for declarator in typed_descendants::<CppInitDeclarator>(&view.root) {
+    for declarator in syntax
+        .type_nodes
+        .iter()
+        // **`can_cast`, not a named kind**, for the same reason the enum bucket asks it: the cast target is the
+        // contract, and a wrapper that accepts a second spelling would otherwise lose those declarations silently.
+        .filter(|node| CppInitDeclarator::can_cast(CppSyntaxKind::from(node.kind())))
+        .cloned()
+        .filter_map(CppInitDeclarator::cast)
+    {
         let Some(declaration) = declarator
             .syntax()
             .parent()

@@ -907,7 +907,7 @@ pub(crate) fn the_return_the_body_gives_back(
         };
         let Known::Yes((type_of, _)) = type_of_expression_memoed(
             memo,
-            &sema::declarations::ShapeTable::new(),
+            memo.shapes(),
             index,
             declaring,
             the_scopes,

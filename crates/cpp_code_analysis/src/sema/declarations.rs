@@ -856,29 +856,57 @@ pub struct DeclarationShapes {
     parameter_lists: Vec<SourceRange>,
 }
 
-/// **One file's declaration table, built at most once per request.**
+/// **One request's declaration tables, by tree.**
 ///
 /// [`DeclarationShapes::of`] is a pass over every node of a file (1.3 ms for a 200-line file, 3.6 ms for a
 /// 900-line one), and the queries that need it are asked **once per class-typed declaration** — so a query path
 /// that built its own table per call made diagnostics quadratic: measured on a 901-line file, one diagnostic pass
 /// built this table **1 801 times, 6.6 s of a 7.2 s pass** (`docs/diagnostics-performance.md` §2.4).
 ///
-/// The table is a *function of one tree*, so the thing a caller threads through is a cell, not the table: a cell
-/// can be handed to a query that turns out not to need one (`members_of` answers from its own cache before it
-/// looks at the tree), which is the property that keeps a warm pull at a microsecond. `OnceCell` rather than
-/// `OnceLock` because all of this runs on one thread, within one request; see [`SemanticModel`], which owns one
-/// for the duration of a pull.
+/// The table is a *function of one tree*, and a request touches several: the view's, and the declaring file's when a
+/// member is resolved through a header. So this is a **map from tree to table**, not one cell: a request that threads
+/// it through every query builds each file's shapes once, and a query that crosses files cannot silently read the
+/// first file's table. A `CppSyntaxNode` is the key because it is what the queries already have, and its equality is
+/// the tree's identity (a green node and a range), so the same root always finds the same entry.
 ///
-/// **A caller with no request to share one in passes `&ShapeTable::new()`** — completion, a hover, a test — and
-/// gets exactly what it built before: one table per query. That is what every public entry point does when it
-/// delegates to its `_with` form, and the reason that spelling appears at those call sites.
+/// All of this runs on one thread, within one request — see [`SemanticModel`], which owns one for the duration of a
+/// pull — so a `RefCell` of `Rc`s is the right cell rather than a lock.
+///
+/// **A caller with no request to share one in passes `&ShapeTable::new()`** — a one-off query, a test — and pays one
+/// table for that query, which is what it paid before. Public entry points that delegate to a `_with` form are the
+/// places that spelling appears.
 ///
 /// [`SemanticModel`]: crate::sema::model::SemanticModel
-pub type ShapeTable = std::cell::OnceCell<DeclarationShapes>;
+#[derive(Default)]
+pub struct ShapeTable {
+    tables: std::cell::RefCell<Vec<(CppSyntaxNode, std::rc::Rc<DeclarationShapes>)>>,
+}
 
-/// The table in `shapes`, built from `root` if this is the first ask.
-pub fn shapes_from<'a>(shapes: &'a ShapeTable, root: &CppSyntaxNode) -> &'a DeclarationShapes {
-    shapes.get_or_init(|| DeclarationShapes::of(root))
+impl ShapeTable {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+/// The table in `shapes` for `root`, built if this is the first ask for that tree.
+///
+/// An `Rc` rather than a reference because the table may hold several trees' tables, and a build pushes into the
+/// vector: a reference into it would not survive the next push.
+pub fn shapes_from(shapes: &ShapeTable, root: &CppSyntaxNode) -> std::rc::Rc<DeclarationShapes> {
+    if let Some((_, held)) = shapes
+        .tables
+        .borrow()
+        .iter()
+        .find(|(known, _)| known == root)
+    {
+        return std::rc::Rc::clone(held);
+    }
+    let built = std::rc::Rc::new(DeclarationShapes::of(root));
+    shapes
+        .tables
+        .borrow_mut()
+        .push((root.clone(), std::rc::Rc::clone(&built)));
+    built
 }
 
 /// One node a question is answered at, and how it is reached.

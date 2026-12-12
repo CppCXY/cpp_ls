@@ -81,7 +81,7 @@ pub(crate) fn range_for_element_type(
 
     let Known::Yes((container, _)) = type_of_expression_memoed(
         memo,
-        &sema::declarations::ShapeTable::new(),
+        memo.shapes(),
         index,
         declaring,
         scopes,
@@ -162,7 +162,7 @@ pub(crate) fn element_of_a_range_expression(
         && a_call_to_a_function(expression).is_none()
         && let Known::Yes((container, file)) = type_of_expression_memoed(
             memo,
-            &sema::declarations::ShapeTable::new(),
+            memo.shapes(),
             index,
             declaring,
             scopes,
@@ -212,7 +212,7 @@ pub(crate) fn element_of_a_range_expression(
             return Some(
                 match type_of_expression_memoed(
                     memo,
-                    &sema::declarations::ShapeTable::new(),
+                    memo.shapes(),
                     index,
                     declaring,
                     scopes,
@@ -869,7 +869,7 @@ pub(crate) fn element_of_an_iterator_expression(
         if written == "begin" || written.ends_with(".begin") {
             let Known::Yes((container, file)) = type_of_expression_memoed(
                 memo,
-                &sema::declarations::ShapeTable::new(),
+                memo.shapes(),
                 index,
                 declaring,
                 scopes,
@@ -1050,7 +1050,7 @@ pub(crate) fn initializer_type(
 
     type_of_expression_memoed(
         memo,
-        &sema::declarations::ShapeTable::new(),
+        memo.shapes(),
         index,
         declaring,
         scopes,
@@ -1500,7 +1500,7 @@ pub(crate) fn structured_binding_type(
     let container = match range_expression_of_the_pattern(&pattern) {
         Some(range) => type_of_expression_memoed(
             memo,
-            &sema::declarations::ShapeTable::new(),
+            memo.shapes(),
             index,
             declaring,
             scopes,
@@ -1513,7 +1513,7 @@ pub(crate) fn structured_binding_type(
             let initializer = initializer_of_the_pattern(&pattern)?;
             type_of_expression_memoed(
                 memo,
-                &sema::declarations::ShapeTable::new(),
+                memo.shapes(),
                 index,
                 declaring,
                 scopes,
@@ -1545,7 +1545,9 @@ pub(crate) fn structured_binding_type(
                 1 => "second",
                 _ => return None,
             };
-            let Known::Yes(listed) = members_of(index, scopes, root, path, name) else {
+            let Known::Yes(listed) =
+                members_of_with(memo.shapes(), index, scopes, root, path, name)
+            else {
                 return None;
             };
             // **And the container's arguments substituted through it.** The session's `members_of` does this for a caller that

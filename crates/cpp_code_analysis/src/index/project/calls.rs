@@ -420,7 +420,7 @@ pub(crate) fn type_of_a_call(
     // unknown-bound one — `const T(&)[]`. That is a type C++ spells, and it is exactly what is known here: a reference
     // to an array of `T`.
     // **The argument is typed first, and that is the whole difference**: the range helper below deliberately answers
-    // only for *values*, and the argument here is a call (`std::meta::nonstatic_data_members_of(…)`), whose type the
+    // only for *values*, and the argument here is a call (`std::meta::nonstatic_data_members_of_with(memo.shapes(), …)`), whose type the
     // ordinary expression typer does know. `vector<std::meta::info>` yields the element `std::meta::info`.
     if names_define_static_array(&callee)
         && let Some(first) =
@@ -936,7 +936,7 @@ pub(crate) fn iterator_type(
 
     let Known::Yes((object, file)) = type_of_expression_memoed(
         memo,
-        &sema::declarations::ShapeTable::new(),
+        memo.shapes(),
         index,
         declaring,
         scopes,
@@ -1188,7 +1188,7 @@ pub(crate) fn declaration_of_a_callee(
             .iter()
             .map(|binding| {
                 let synthesized = fact_from_binding_with(
-                    sema::declarations::shapes_from(shapes, root),
+                    &sema::declarations::shapes_from(shapes, root),
                     root,
                     "",
                     binding,
@@ -1584,7 +1584,7 @@ pub(crate) fn the_types_of_the_arguments(
             .map(|argument| {
                 match type_of_expression_memoed(
                     memo,
-                    &sema::declarations::ShapeTable::new(),
+                    memo.shapes(),
                     index,
                     declaring,
                     scopes,
@@ -1848,7 +1848,7 @@ pub(crate) fn member_callees(
 ) -> Known<Vec<Callee>> {
     let object = match type_of_expression_memoed(
         memo,
-        &sema::declarations::ShapeTable::new(),
+        memo.shapes(),
         index,
         declaring,
         scopes,
@@ -1873,7 +1873,7 @@ pub(crate) fn member_callees(
     // **The member's name is looked up in every class it could come from**, which is what `members_of` answers and
     // what an overloaded member needs: `push_back` is declared twice in `basic_string` itself, and a base's
     // overloads are the derived class's overloads unless something hides them.
-    let found = match members_of(index, scopes, root, path, &class) {
+    let found = match members_of_with(memo.shapes(), index, scopes, root, path, &class) {
         Known::Yes(found) => found,
         Known::Unknown(reason) => return Known::Unknown(reason),
         Known::No => return Known::Unknown(UnknownReason::NotDeclaredHere(Box::from(class))),
