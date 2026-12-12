@@ -170,6 +170,12 @@ impl<F: FileProvider + Clone> Session<F> {
                 toolchain.as_ref(),
                 configured,
             ));
+        if let Some(is_x86) = toolchain.as_ref().and_then(Toolchain::targets_x86) {
+            store.index_mut().set_compiler_builtins(
+                config.dialect(),
+                Some(if is_x86 { "x86_64" } else { "non-x86" }),
+            );
+        }
 
         if let Some(cache_dir) = &project_config.config.index.cache_dir {
             store = store.with_cache_directory(cache_dir);

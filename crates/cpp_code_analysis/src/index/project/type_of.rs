@@ -2978,6 +2978,8 @@ pub(crate) enum NamedDeclaration {
     /// decided by the object expression. Carrying them here is what lets both questions a consumer asks — "what
     /// type does this have" and "what does a call of it give" — finish the same way, instead of only the first.
     Indexed(DeclFact, PathBuf, TypeBindings),
+    /// A function the compiler supplies implicitly. It has a parsed signature but intentionally no navigable file.
+    Builtin(&'static index::builtins::BuiltinFunction),
 }
 
 impl NamedDeclaration {
@@ -2986,6 +2988,7 @@ impl NamedDeclaration {
         match self {
             NamedDeclaration::Here(_) => here.to_path_buf(),
             NamedDeclaration::Indexed(_, file, _) => file.clone(),
+            NamedDeclaration::Builtin(_) => here.to_path_buf(),
         }
     }
 
@@ -3007,6 +3010,7 @@ impl NamedDeclaration {
                 _ => DeclKind::Variable,
             },
             NamedDeclaration::Indexed(fact, _, _) => fact.kind,
+            NamedDeclaration::Builtin(_) => DeclKind::Function,
         }
     }
 
@@ -3026,6 +3030,7 @@ impl NamedDeclaration {
                 BindingKind::Class | BindingKind::Enum | BindingKind::Alias | BindingKind::Typedef
             ),
             NamedDeclaration::Indexed(fact, _, _) => fact.kind == DeclKind::Type,
+            NamedDeclaration::Builtin(_) => false,
         }
     }
 
@@ -3126,6 +3131,8 @@ impl NamedDeclaration {
                     .computed_type_of(fact)
                     .map(|computed| bindings.applied_to(&computed))
             }
+            // A compiler builtin is a function, not a value with a structural type of its own.
+            NamedDeclaration::Builtin(_) => None,
         }
     }
 
@@ -3353,6 +3360,7 @@ impl NamedDeclaration {
 
                 Some(finished)
             }
+            NamedDeclaration::Builtin(builtin) => Some(builtin.returns.clone()),
         }
     }
 
@@ -3383,6 +3391,10 @@ impl NamedDeclaration {
                 fact.parameters().iter().map(ToString::to_string).collect(),
                 fact.parameter_list().map(str::to_string),
             ),
+            NamedDeclaration::Builtin(builtin) => (
+                Vec::new(),
+                builtin.fact.parameter_list().map(str::to_string),
+            ),
         }
     }
 
@@ -3410,6 +3422,7 @@ impl NamedDeclaration {
                 .iter()
                 .map(ToString::to_string)
                 .collect(),
+            NamedDeclaration::Builtin(_) => Vec::new(),
         }
     }
     ///
@@ -3420,6 +3433,8 @@ impl NamedDeclaration {
         match self {
             NamedDeclaration::Here(binding) => binding.name_range.start_offset,
             NamedDeclaration::Indexed(fact, _, _) => fact.name_range.start_offset,
+            // Implicit declarations have no source range; callers may use this only as an identity sentinel.
+            NamedDeclaration::Builtin(_) => 0,
         }
     }
 
@@ -3431,6 +3446,7 @@ impl NamedDeclaration {
         match self {
             NamedDeclaration::Here(_) => None,
             NamedDeclaration::Indexed(fact, _, _) => fact.parameter_list().map(str::to_string),
+            NamedDeclaration::Builtin(builtin) => builtin.fact.parameter_list().map(str::to_string),
         }
     }
 }

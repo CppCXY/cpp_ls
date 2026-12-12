@@ -62,6 +62,22 @@ fn type_of_use(source: &str, spelling: &str) -> Option<String> {
     }
 }
 
+fn type_of_use_with_config(config: CompilerConfig, source: &str, spelling: &str) -> Option<String> {
+    let memory = MemoryFiles::new().with_file("/p/a.cpp", source);
+    let providers = SessionFiles::new(OpenDocuments::new(), memory);
+    let mut session = Session::with_config("/p", providers, WatchFilter::new("/p"), config);
+    session.add_project_files([std::path::PathBuf::from("/p/a.cpp")]);
+    session.want_cooked_reading(std::path::Path::new("/p/a.cpp"));
+    session.index_everything();
+
+    let view = session.view("/p/a.cpp").expect("the file is held");
+    let offset = last_word(source, spelling);
+    match session.type_at(&view, as_reading(&view, offset)) {
+        Known::Yes(found) => Some(found.type_of),
+        _ => None,
+    }
+}
+
 /// **A file offset in the rendering's coordinates**, for the queries that read `view.root`.
 ///
 /// The same crossing `tests/signature.rs`'s `signature_where_marked` makes, and the same mistake this file made at
@@ -230,6 +246,104 @@ fn an_auto_declaration_takes_the_type_of_its_initializer() {
             "in {source:?}"
         );
     }
+}
+
+#[test]
+fn implicit_compiler_declarations_supply_builtin_return_types() {
+    use cpp_parser::Dialect;
+
+    let gnu = CompilerConfig::default().with_dialect(Dialect::Gnu);
+    assert_eq!(
+        type_of_use_with_config(
+            gnu,
+            "void f(unsigned int value) { auto result = __builtin_clz(value); result; }",
+            "result",
+        )
+        .as_deref(),
+        Some("int")
+    );
+    let wrong_arity = type_of_use_with_config(
+        CompilerConfig::default().with_dialect(Dialect::Gnu),
+        "void f() { auto result = __builtin_clz(); result; }",
+        "result",
+    );
+    assert!(
+        wrong_arity.is_none(),
+        "a builtin signature with the wrong arity must not manufacture a return type, got {wrong_arity:?}"
+    );
+
+    let msvc = CompilerConfig::default().with_dialect(Dialect::Msvc);
+    assert_eq!(
+        type_of_use_with_config(
+            msvc,
+            "void f(unsigned int value) { auto result = _rotl(value, 1); result; }",
+            "result",
+        )
+        .as_deref(),
+        Some("unsigned int")
+    );
+    assert_eq!(
+        type_of_use_with_config(
+            CompilerConfig::default()
+                .with_dialect(Dialect::Msvc)
+                .with_target("x86_64"),
+            "void f() { auto stamp = __rdtsc(); stamp; }",
+            "stamp",
+        )
+        .as_deref(),
+        Some("unsigned __int64")
+    );
+    assert!(
+        type_of_use_with_config(
+            CompilerConfig::default().with_dialect(Dialect::Msvc),
+            "void f(unsigned int value) { auto result = __builtin_clz(value); result; }",
+            "result",
+        )
+        .is_none(),
+        "MSVC mode must not acquire a GNU builtin signature"
+    );
+    assert!(
+        type_of_use_with_config(
+            CompilerConfig::default().with_dialect(Dialect::Gnu),
+            "void f(unsigned int value) { auto result = _rotl(value, 1); result; }",
+            "result",
+        )
+        .is_none(),
+        "GNU mode must not acquire an MSVC builtin signature"
+    );
+
+    let clang_cl = CompilerConfig::default().with_dialect(Dialect::ClangCl);
+    for (call, expected) in [
+        ("__builtin_clz(1u)", "int"),
+        ("_rotl(1u, 1)", "unsigned int"),
+    ] {
+        let source = format!("void f() {{ auto result = {call}; result; }}");
+        assert_eq!(
+            type_of_use_with_config(clang_cl.clone(), &source, "result").as_deref(),
+            Some(expected),
+            "{call}"
+        );
+    }
+}
+
+#[test]
+fn a_project_declaration_wins_over_an_implicit_builtin() {
+    let source = "\
+double __builtin_clz(const char *text);
+void f() {
+    auto result = __builtin_clz(\"x\");
+    result;
+}
+";
+    assert_eq!(
+        type_of_use_with_config(
+            CompilerConfig::default().with_dialect(cpp_parser::Dialect::Gnu),
+            source,
+            "result",
+        )
+        .as_deref(),
+        Some("double")
+    );
 }
 
 /// **A chain of `auto`s resolves**, because the deducer asks the same question about the initializer's declaration

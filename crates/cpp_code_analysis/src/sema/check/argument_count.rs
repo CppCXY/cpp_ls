@@ -148,10 +148,22 @@ impl Check for ArgumentCount {
             // judged against it, every `LuaExpectedError(message)` in the file is one short. Eight of them were
             // underlined on `EmmyLuaCodeStyle`. The declarations name one signature, so the call is legal if *any* of
             // them can take it: see [`the_most_permissive_arity`].
-            let declared = the_most_permissive_arity(
-                callees.get(name.as_str()).cloned().unwrap_or_default(),
-                callees_from_the_index(context, &name),
-            );
+            let here = callees.get(name.as_str()).cloned().unwrap_or_default();
+            let mut elsewhere = callees_from_the_index(context, &name);
+            // A compiler builtin has a signature from the implicit vendor header but no navigable file. It is the
+            // fallback only when the project has not supplied a declaration of this spelling.
+            if here.is_empty()
+                && elsewhere.is_empty()
+                && let Some(builtin) = context.index().compiler_builtin(&name, None)
+            {
+                elsewhere.push(Callee {
+                    required: builtin.required_arguments,
+                    written: builtin.parameter_types.len(),
+                    variadic: builtin.variadic,
+                    parameters: builtin.parameter_types.to_vec(),
+                });
+            }
+            let declared = the_most_permissive_arity(here, elsewhere);
             if declared.is_empty() {
                 continue;
             }

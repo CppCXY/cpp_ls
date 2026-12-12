@@ -172,7 +172,10 @@ impl Check for UndefinedName {
             // (`<stdio.h>`, inlined into a C file, is where those came from — measured, **11 findings** on one
             // nine-file C corpus), and `__builtin_expect(…)` is supplied by the compiler and declared nowhere. Neither
             // is a claim about the reader's code, so neither is a finding.
-            if is_a_keyword_construct(&name) || is_the_implementations_builtin(&name) {
+            if is_a_keyword_construct(&name)
+                || context.index().is_compiler_builtin(&name)
+                || is_the_implementations_builtin(&name)
+            {
                 continue;
             }
             if a_declaration_is_visible(context, &name, at) {
@@ -236,7 +239,10 @@ impl Check for UndefinedName {
                 // and the reason it is here: `__declspec(dllexport)` and `__attribute__((…))` in a C file are the
                 // compiler's own words, and a bare-name rule without this reported 59 `__declspec` and 27
                 // `__attribute__` findings on sqlite.
-                if is_a_keyword_construct(&name) || is_the_implementations_builtin(&name) {
+                if is_a_keyword_construct(&name)
+                    || context.index().is_compiler_builtin(&name)
+                    || is_the_implementations_builtin(&name)
+                {
                     continue;
                 }
                 if in_a_template(&node) || in_a_lambda(context, at) {

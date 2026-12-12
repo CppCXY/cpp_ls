@@ -463,6 +463,13 @@ pub struct ProjectIndex {
     /// still does for a caller that builds an index by hand. See [`crate::index::environment`] for what the field
     /// is complete about and what it deliberately is not.
     macros: Marked,
+    /// **The compiler's implicit function declarations**.
+    ///
+    /// These are parsed from the bundled vendor headers but deliberately live outside `summaries`: a compiler
+    /// supplies them without an `#include`, and a navigation result pointing at an unopenable synthetic URI would
+    /// be a worse answer than no navigation. Type inference and exact undeclared-name suppression consult this
+    /// immutable catalog directly.
+    compiler_builtins: Option<&'static index::builtins::BuiltinCatalog>,
     /// The interned parameter lists of every declaration this index has inserted.
     parameters: index::params::ParamsStore,
     /// **What the cooked reading found**, by normalized path — the declarations a compiler sees, and the errors the

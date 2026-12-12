@@ -54,6 +54,7 @@ rust_i18n::i18n!("./locales", fallback = "en");
 // that a path written inside this crate (`crate::macros::MacroDef`, `crate::config::CompilerConfig`) names the same
 // item a consumer sees. Moving a file is a change to the filesystem, and this is what keeps it from being a change to
 // the vocabulary.
+pub mod builtins;
 pub mod hash;
 pub mod include;
 pub mod paths;
@@ -70,6 +71,7 @@ pub mod file {
 pub use include::{config, fuzzy, graph, msvc, system_headers, toolchain};
 pub use preprocess::{condition, cooked, directive, expand, guard, guards, macros};
 
+pub use builtins::{builtin_header_path, builtin_header_sources, target_is_x86};
 pub use hash::{content_hash, fnv1a64};
 pub use paths::{
     CACHE_DIRECTORY, CachedFiles, DiskFiles, FileId, FileProvider, MemoryFiles, OverlayFiles,

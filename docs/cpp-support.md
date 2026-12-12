@@ -45,6 +45,7 @@ Each construct is a **feature bit** opened by `-std=` or `[compile].standard`.
 | C++23 | deducing `this` (explicit object parameters), `if consteval`, multidimensional subscript `a[i, j]`, static `operator()`/`operator[]`, `#elifdef`/`#elifndef` |
 | C++26 | static reflection (`^^T`, `[: r :]`, the three splice positions), contracts (`pre(…)`, `post(…)`, `contract_assert(…)`) — below |
 | GNU extensions | statement expressions, `__typeof__`, `__attribute__`, `__builtin_*`, `asm`, `__restrict__` |
+| Compiler functions | implicit, vendor/target-specific declarations for common GCC, Clang, MSVC and `clang-cl` builtins; their return types and arity participate in inference |
 | MSVC extensions | `__declspec(...)`, `__int64`, `__try`/`__except`/`__finally`, `__cdecl`/`__stdcall`, macro prefixes such as `_STD_BEGIN`/`_STD_END` |
 | CUDA | `__global__`/`__device__`/`__host__`, the `<<<…>>>` launch syntax, built-in vector types such as `float4` and `dim3` |
 

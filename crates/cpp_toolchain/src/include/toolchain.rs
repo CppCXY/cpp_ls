@@ -1656,6 +1656,32 @@ impl ToolchainSource {
 }
 
 impl Toolchain {
+    /// Whether the compiler-reported predefined macros identify an x86-family target.
+    ///
+    /// `None` keeps target-specific builtins conservative: a project may be cross-compiled and the language
+    /// server's own architecture is not evidence about that target.
+    pub fn targets_x86(&self) -> Option<bool> {
+        let defined = |name: &str| {
+            self.builtin_macros
+                .iter()
+                .any(|define| define.name.as_ref() == name)
+        };
+
+        if defined("__x86_64__") || defined("__i386__") || defined("_M_X64") || defined("_M_IX86") {
+            Some(true)
+        } else if defined("__aarch64__")
+            || defined("__arm__")
+            || defined("_M_ARM")
+            || defined("_M_ARM64")
+            || defined("__riscv")
+            || defined("__wasm__")
+        {
+            Some(false)
+        } else {
+            None
+        }
+    }
+
     /// The same toolchain, with its source recorded.
     fn claiming(mut self, source: ToolchainSource) -> Self {
         self.source = source;

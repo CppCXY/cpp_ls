@@ -612,12 +612,15 @@ impl<F: FileProvider> SummaryStore<F> {
         // A new store's own contribution table starts empty — it is the store's, not the process's (it used to be a
         // `thread_local`, then a global, and either way a store could answer from another project's walks).
 
+        let index =
+            ProjectIndex::new().with_compiler_builtins(config.dialect(), config.target.as_deref());
+
         SummaryStore {
             cache: root.join(CACHE_DIRECTORY),
             root,
             config,
             files,
-            index: ProjectIndex::new(),
+            index,
             stats: StoreStats::default(),
             revision: std::sync::atomic::AtomicU64::new(0),
             dead_macros: std::sync::Mutex::new(std::collections::HashMap::new()),

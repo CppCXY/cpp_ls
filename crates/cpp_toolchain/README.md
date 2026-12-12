@@ -13,6 +13,7 @@ walk         the translation unit: which file includes which, and which macros a
 cook         one file's text as the compiler sees it: the rendering, and the spans back to the file
 preprocess   directives, macros, conditions, guards, expansion
 paths        the files a reader's questions are answered from
+internal     declaration-only compiler headers for GCC, Clang, MSVC and clang-cl
 ```
 
 ## The rule this crate enforces by existing
@@ -57,10 +58,19 @@ project      `.cppls.toml`, the databases, discovery, and the toolchain the flag
 include      the compiler's include search: user and system paths, the standard library, one spelling's resolution
 preprocess   the walk (one translation unit's files, order and macro timelines) and the renderer that expands one file
 paths        file providers: `DiskFiles`, and the in-memory one a test opens a buffer in
+builtins     implicit declaration headers, selected by compiler mode and target
 token        the token and trivia vocabulary the renderer works in
 hash         the hashing a cache key is made of
 probes       the tracing switches this crate answers to
 ```
+
+## Compiler-provided declarations
+
+`src/builtins` contains declaration-only fragments for functions compilers supply without a project `#include`.
+They are ordinary C/C++ text rather than a parallel signature language; the analysis layer parses and indexes them
+with the normal parser. `clang-cl` combines GNU-compatible, Clang and MSVC declarations, while target-specific
+families such as `__rdtsc` are included only for x86 targets. The fragments are an inference aid, not virtual project
+files: they do not appear as navigation targets or pollute completion with an unreal header.
 
 ## Testing
 

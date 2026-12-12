@@ -5,7 +5,7 @@
 //! the shapes where a naive arity count would be wrong — a default argument, a pack, an overload set, a call through
 //! a member, a constructor — and each one is silent for a reason the test states.
 
-use super::{assert_reported, assert_silent_about, codes_in, codes_of};
+use super::{assert_reported, assert_silent_about, codes_in, codes_in_dialect, codes_of};
 use crate::DiagnosticCode;
 
 /// The plain case, both directions: this is the rule's whole reason to exist.
@@ -130,6 +130,31 @@ fn an_unresolvable_callee_is_not_judged() {
         &codes,
         DiagnosticCode::ArgumentCount,
         "nothing declares `unknown`, so nothing says how many it takes",
+    );
+}
+
+#[test]
+fn a_compiler_builtin_is_judged_by_its_implicit_signature() {
+    let too_many = codes_in_dialect(
+        &[("/p/a.cpp", "void f(unsigned value) { _rotl(value, 1, 2); }")],
+        "/p/a.cpp",
+        cpp_parser::Dialect::Msvc,
+    );
+    assert_reported(
+        &too_many,
+        DiagnosticCode::ArgumentCount,
+        "the implicit `_rotl` declaration takes two arguments",
+    );
+
+    let exact = codes_in_dialect(
+        &[("/p/a.cpp", "void f(unsigned value) { _rotl(value, 1); }")],
+        "/p/a.cpp",
+        cpp_parser::Dialect::Msvc,
+    );
+    assert_silent_about(
+        &exact,
+        DiagnosticCode::ArgumentCount,
+        "two for the implicit declaration's two",
     );
 }
 

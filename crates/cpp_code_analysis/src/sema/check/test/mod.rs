@@ -118,6 +118,28 @@ pub(super) fn codes_in_c(files: &[(&str, &str)], asking: &str) -> Vec<Diagnostic
     codes_of_session(session, asking)
 }
 
+pub(super) fn codes_in_dialect(
+    files: &[(&str, &str)],
+    asking: &str,
+    dialect: cpp_parser::Dialect,
+) -> Vec<DiagnosticCode> {
+    let mut memory = MemoryFiles::new();
+    for (path, text) in files {
+        memory = memory.with_file(*path, *text);
+    }
+    let providers = SessionFiles::new(OpenDocuments::new(), memory);
+    let config = CompilerConfig::default().with_dialect(dialect);
+    let mut session = Session::with_config("/p", providers, WatchFilter::new("/p"), config);
+    session.add_project_files(
+        files
+            .iter()
+            .map(|(path, _)| std::path::PathBuf::from(*path)),
+    );
+    session.want_cooked_reading(std::path::Path::new(asking));
+    session.index_everything();
+    codes_of_session(session, asking)
+}
+
 fn session_with_language(
     files: &[(&str, &str)],
     asking: &str,

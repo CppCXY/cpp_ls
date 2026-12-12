@@ -1286,6 +1286,34 @@ pub(crate) fn declaration_of_a_callee(
         _ => known,
     };
 
+    // **A compiler builtin has no ordinary project declaration.** It is an implicit prelude, not an `#include`
+    // the graph can see. Consult the vendor header catalog only after the real scope/index lookup has failed, so a
+    // declaration the program writes still wins. Exact identifier spelling is intentional: `ns::__builtin_clz`
+    // is an ordinary qualified name and must not acquire the compiler builtin's meaning.
+    if matches!(
+        &known,
+        Known::No
+            | Known::Unknown(UnknownReason::NotDeclaredHere(_) | UnknownReason::UnknownType(_))
+    ) {
+        let written = callee.text().to_string();
+        let written = written.trim();
+        let is_one_identifier = !written.is_empty()
+            && written.chars().enumerate().all(|(at, character)| {
+                character == '_'
+                    || character.is_alphanumeric()
+                        && (at > 0 || character.is_alphabetic() || character == '_')
+            });
+        let argument_count = the_call_around(callee).map(|call| {
+            sema::call_syntax::arguments_of(&call)
+                .unwrap_or_default()
+                .len()
+        });
+        if is_one_identifier && let Some(builtin) = index.compiler_builtin(written, argument_count)
+        {
+            return Known::Yes(NamedDeclaration::Builtin(builtin));
+        }
+    }
+
     // **A name with several declarations, and a call that selects one of them.** `std::format("…", value)` is four
     // overloads — narrow and wide, with and without a locale — and the name lookup is right to refuse to pick. What
     // was missing is that the *call* is the tie-breaker: the arguments' types are exactly what a compiler uses, and

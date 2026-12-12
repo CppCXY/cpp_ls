@@ -69,6 +69,7 @@ use std::path::{Path, PathBuf};
 
 use cpp_parser::{CppParser, CppSyntaxTree, ParserConfig};
 
+pub(crate) mod builtins;
 pub mod effect;
 pub mod environment;
 mod names;

@@ -5,7 +5,7 @@
 //! negatives below are the reasons it stays quiet: a name the file declares, a keyword or an expression that is not a
 //! name, a body where the declaration is not this file's to see, and a call an argument's type may find by ADL.
 
-use super::{assert_reported, assert_silent_about, codes_in, codes_of};
+use super::{assert_reported, assert_silent_about, codes_in, codes_in_dialect, codes_of};
 use crate::DiagnosticCode;
 
 /// **The plain receiver**: `missing.size` has no declaration to type it, which is why `undefined-field` has nothing
@@ -28,6 +28,37 @@ fn a_callee_that_nothing_declares_is_reported() {
         &codes,
         DiagnosticCode::UndefinedName,
         "nothing declares `printh`",
+    );
+}
+
+#[test]
+fn a_compiler_builtin_is_an_implicit_declaration_for_its_dialect() {
+    let msvc = codes_in_dialect(
+        &[(
+            "/p/a.cpp",
+            "void f(unsigned value) { auto x = _rotl(value, 1); }",
+        )],
+        "/p/a.cpp",
+        cpp_parser::Dialect::Msvc,
+    );
+    assert_silent_about(
+        &msvc,
+        DiagnosticCode::UndefinedName,
+        "`_rotl` is supplied by the MSVC compiler mode",
+    );
+
+    let gnu = codes_in_dialect(
+        &[(
+            "/p/a.cpp",
+            "void f(unsigned value) { auto x = _rotl(value, 1); }",
+        )],
+        "/p/a.cpp",
+        cpp_parser::Dialect::Gnu,
+    );
+    assert_reported(
+        &gnu,
+        DiagnosticCode::UndefinedName,
+        "`_rotl` is not an implicit declaration in GCC mode",
     );
 }
 

@@ -1075,6 +1075,18 @@ fn toolchain_of(dialect: Option<Dialect>, include_paths: &[&str]) -> Toolchain {
     }
 }
 
+#[test]
+fn predefined_macros_distinguish_x86_from_non_x86_targets() {
+    let mut toolchain = toolchain_of(None, &[]);
+    assert_eq!(toolchain.targets_x86(), None);
+
+    toolchain.builtin_macros = parse_builtin_macros("#define __x86_64__ 1\n");
+    assert_eq!(toolchain.targets_x86(), Some(true));
+
+    toolchain.builtin_macros = parse_builtin_macros("#define __aarch64__ 1\n");
+    assert_eq!(toolchain.targets_x86(), Some(false));
+}
+
 /// **The sentence a reader gets for a module this project does not contain, and why it differs per compiler.**
 ///
 /// The failure this exists for is not a wrong answer but a useless one: "no file in this project declares module
