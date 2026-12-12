@@ -482,11 +482,13 @@ fn parse_type_spelling_without_a_trailing_qualifier(written: &str) -> ComputedTy
     {
         return ComputedType::Function(Arc::new(FunctionType {
             returns: Arc::new(parse_type_spelling(returns)),
+            // **The nested-comma splitter, not `split(',')`.** `int(std::pair<int, int>)` is a function of one
+            // parameter; a bare split made it two, `std::pair<int` and `int>`, and answered overload and conversion
+            // questions about a type nobody wrote.
             parameters: parameters
-                .split(',')
-                .map(str::trim)
-                .filter(|part| !part.is_empty())
-                .map(parse_type_spelling)
+                .split_arguments()
+                .iter()
+                .map(|part| parse_type_spelling(part))
                 .collect(),
         }));
     }
@@ -738,8 +740,11 @@ impl ArgumentSplit for str {
 
         for (index, character) in self.char_indices() {
             match character {
-                '<' => depth += 1,
-                '>' => depth -= 1,
+                // **Every bracket a type can nest**, not only the angle one: a template argument may hold a
+                // function type or an array (`Foo<void(int, char)>`, `Bar<int[2][3]>`), and its commas belong to
+                // the inner construct.
+                '<' | '(' | '[' | '{' => depth += 1,
+                '>' | ')' | ']' | '}' => depth = depth.saturating_sub(1),
                 ',' if depth == 0 => {
                     arguments.push(self[start..index].trim().to_string());
                     start = index + 1;
@@ -2421,6 +2426,30 @@ mod tests {
                 Known::No
             ),
             "two builtin pointees that differ are still a refusal"
+        );
+    }
+
+    /// **A function type's parameter list splits at its own commas, not at a template argument's.** `int(std::pair<int,
+    /// int>)` is a function taking one `std::pair<int, int>`; a bare `split(',')` made it two parameters, `std::pair<int`
+    /// and `int>` — a type nobody wrote, and one that then answered overload and conversion questions.
+    #[test]
+    fn a_function_types_nested_template_comma_is_one_parameter() {
+        let parsed = parse_type_spelling("int(std::pair<int, int>)");
+        let ComputedType::Function(function) = &parsed else {
+            panic!("a function type: {parsed:?}");
+        };
+        assert_eq!(
+            function.parameters.len(),
+            1,
+            "one parameter, not one per comma: {parsed:?}"
+        );
+        assert!(
+            matches!(
+                &function.parameters[0],
+                ComputedType::Generic(generic)
+                    if generic.name == "std::pair" && generic.arguments.len() == 2
+            ),
+            "the parameter is `std::pair<int, int>`: {parsed:?}"
         );
     }
 

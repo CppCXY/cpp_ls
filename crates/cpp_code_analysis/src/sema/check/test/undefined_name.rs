@@ -7,6 +7,7 @@
 
 use super::{assert_reported, assert_silent_about, codes_in, codes_in_dialect, codes_of};
 use crate::DiagnosticCode;
+use cpp_parser::Dialect;
 
 /// **The plain receiver**: `missing.size` has no declaration to type it, which is why `undefined-field` has nothing
 /// to say and this rule does.
@@ -39,7 +40,7 @@ fn a_compiler_builtin_is_an_implicit_declaration_for_its_dialect() {
             "void f(unsigned value) { auto x = _rotl(value, 1); }",
         )],
         "/p/a.cpp",
-        cpp_parser::Dialect::Msvc,
+        Dialect::Msvc,
     );
     assert_silent_about(
         &msvc,
@@ -53,7 +54,7 @@ fn a_compiler_builtin_is_an_implicit_declaration_for_its_dialect() {
             "void f(unsigned value) { auto x = _rotl(value, 1); }",
         )],
         "/p/a.cpp",
-        cpp_parser::Dialect::Gnu,
+        Dialect::Gnu,
     );
     assert_reported(
         &gnu,

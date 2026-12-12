@@ -66,6 +66,7 @@ use crate::index;
 use crate::sema;
 use cpp_parser::DocCommandKind;
 use cpp_parser::every_command;
+use cpp_parser::features::{Family, LanguageConfig};
 pub mod context;
 pub mod includes;
 pub mod matching;
@@ -81,7 +82,7 @@ use std::sync::Arc;
 
 use cpp_parser::{CppSyntaxNode, SourceRange};
 
-pub use context::{CompletionContext, context_at, doc_comment_at, doc_comment_in};
+pub use context::{CompletionContext, context_at, doc_comment_in};
 pub use includes::{Header, HeaderIndex, HeaderKind, SharedHeaders};
 pub use table::{
     BUILTIN_TYPES, DIRECTIVES, DirectiveName, KEYWORDS, Keyword, KeywordUse, SNIPPETS, Snippet,
@@ -479,19 +480,21 @@ pub fn completion_at(
     index: &ProjectIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
+    text: &str,
     path: &Path,
     offset: usize,
     headers: &HeaderIndex,
     family: ProjectLanguage,
+    language: LanguageConfig,
     budget: usize,
     unincluded: &[Unincluded],
 ) -> CompletionSet {
     // The context is this function's first question and the only one read from a tree; a caller that has already read
     // it — `Session::completions`, for the two contexts that live in the **file's** own text rather than in the
     // rendering — hands it over instead of having it asked again of the wrong tree.
-    let asked = context_at(root, offset);
+    let asked = context_at(root, text, offset);
     completion_with(
-        index, scopes, root, path, offset, headers, asked, family, budget, unincluded,
+        index, scopes, root, path, offset, headers, asked, family, language, budget, unincluded,
     )
 }
 
@@ -510,6 +513,7 @@ pub fn completion_with(
     headers: &HeaderIndex,
     context: CompletionContext,
     family: ProjectLanguage,
+    language: LanguageConfig,
     budget: usize,
     unincluded: &[Unincluded],
 ) -> CompletionSet {
@@ -535,10 +539,12 @@ pub fn completion_with(
             .set
         }
         CompletionContext::Qualified(position) => names(
-            index, scopes, root, path, &position, offset, false, family, budget, unincluded, None,
+            index, scopes, root, path, &position, offset, false, family, language, budget,
+            unincluded, None,
         ),
         CompletionContext::Name(position) => names(
-            index, scopes, root, path, &position, offset, true, family, budget, unincluded, None,
+            index, scopes, root, path, &position, offset, true, family, language, budget,
+            unincluded, None,
         ),
         CompletionContext::DirectiveName { written, range } => directives(&written, range),
         // **A module name is answered by the session, not here**, and the empty set says so rather than guessing:
@@ -557,8 +563,8 @@ pub fn completion_with(
             // what the program already declares. No keywords and no snippets — a macro's name is an identifier, and
             // a control-flow statement is not one — which is why this goes through the name query only.
             names(
-                index, scopes, root, path, &position, offset, false, family, budget, unincluded,
-                None,
+                index, scopes, root, path, &position, offset, false, family, language, budget,
+                unincluded, None,
             )
         }
         CompletionContext::Include {
@@ -591,7 +597,7 @@ pub fn completion_with(
                     range,
                 };
                 names(
-                    index, scopes, root, path, &position, offset, false, family, budget,
+                    index, scopes, root, path, &position, offset, false, family, language, budget,
                     unincluded, None,
                 )
             }
@@ -607,7 +613,7 @@ pub fn completion_with(
             wants,
         } => doc_comments(index, path, &written, range, wants).in_the_file(),
         CompletionContext::DocLink { written, range } => doc_link_names(
-            index, scopes, root, path, &written, range, family, budget, unincluded,
+            index, scopes, root, path, &written, range, family, language, budget, unincluded,
         )
         .in_the_file(),
         // **A code block is code**, so it is answered with the same list a statement gets — keywords and snippets
@@ -619,7 +625,8 @@ pub fn completion_with(
                 range,
             };
             names(
-                index, scopes, root, path, &position, 0, true, family, budget, unincluded, None,
+                index, scopes, root, path, &position, 0, true, family, language, budget,
+                unincluded, None,
             )
             .in_the_file()
         }
@@ -645,6 +652,7 @@ fn doc_link_names(
     written: &str,
     range: SourceRange,
     family: ProjectLanguage,
+    language: LanguageConfig,
     budget: usize,
     unincluded: &[Unincluded],
 ) -> CompletionSet {
@@ -675,6 +683,7 @@ fn doc_link_names(
         0,
         false,
         family,
+        language,
         budget,
         unincluded,
         Some(Known::Yes(listing)),
@@ -701,6 +710,7 @@ pub fn why_no_members(
     index: &ProjectIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
+    text: &str,
     path: &Path,
     // **A typed offset, because an untyped one let a caller pass the file's** — and the failure was a panic inside
     // `rowan` rather than a wrong answer: `"Bad offset: range 0..27 offset 52"`, where 52 is a position in the file
@@ -709,7 +719,7 @@ pub fn why_no_members(
     offset: file::coordinates::ReadingOffset,
 ) -> String {
     let offset = offset.get();
-    match context_at(root, offset) {
+    match context_at(root, text, offset) {
         CompletionContext::Member(access) => {
             members(index, scopes, root, path, &access, offset, ITEM_BUDGET).why
         }
@@ -1570,6 +1580,7 @@ fn names(
     offset: usize,
     with_table: bool,
     family: ProjectLanguage,
+    language: LanguageConfig,
     budget: usize,
     unincluded: &[Unincluded],
     // **The listing, when the caller already has it.** A documentation comment has no scope and no tree node, so the
@@ -1782,8 +1793,14 @@ fn names(
     if with_table && !inside_a_scope {
         let statements = true;
         let in_a_class = in_a_class_body(scopes, offset);
+        // **What the language has, not only what the project is.** `language` is the file's own `-std=`: a C file is
+        // offered C's vocabulary, never C++'s. See `table::C_KEYWORDS`.
+        let c_standard = the_c_standard_rank(language);
 
         for snippet in table::snippets_for(statements) {
+            if c_standard.is_some() && !table::is_a_c_snippet(snippet.trigger) {
+                continue;
+            }
             let matched = matching::quality(snippet.trigger, &listed_prefix);
             if matched == matching::NONE {
                 continue;
@@ -1796,6 +1813,12 @@ fn names(
         }
 
         for keyword in table::keywords_for(statements, in_a_class) {
+            // **A C file is not shown C++'s words**, nor a later C standard's than the one the file is compiled as.
+            if let Some(rank) = c_standard
+                && table::c_keyword_rank(keyword.spelling).is_none_or(|needed| needed > rank)
+            {
+                continue;
+            }
             // A snippet that writes the same word already stands for it: two items with one label and different
             // effects is a choice to make by accident.
             if table::a_snippet_writes_this(keyword.spelling) {
@@ -1816,6 +1839,9 @@ fn names(
         // keywords because that is how a compiler reads them, and they are here because a file that never includes
         // `<cstddef>` still writes `size_t`.
         for (name, detail) in BUILTIN_TYPES {
+            if c_standard.is_some() && !table::is_a_c_builtin(name) {
+                continue;
+            }
             let matched = matching::quality(name, &listed_prefix);
             if matched == matching::NONE {
                 continue;
@@ -2515,6 +2541,24 @@ pub fn header_index(
     Arc::new(std::sync::RwLock::new(
         HeaderIndex::read(includes::search_directories(config), root).with_project(project_files),
     ))
+}
+
+/// **The newest C standard this file is compiled as**, when it is C at all; `None` for a C++ file.
+///
+/// The vocabulary tables are C++'s, and a C file is offered only the words its own standard has — see
+/// [`table::C_KEYWORDS`]. `LanguageConfig` may enable every C standard at once (a `.c` file with no `-std=`), and the
+/// answer is then the newest, because that is the most a file might use.
+fn the_c_standard_rank(language: LanguageConfig) -> Option<u8> {
+    // **Only a language that is C and nothing else.** `permissive` enables every standard of both families, so a
+    // filter that merely looked at the C standards in it would call a C++ file C and offer it C's vocabulary.
+    if language.family() != Some(Family::C) {
+        return None;
+    }
+    language
+        .standards()
+        .filter(|standard| standard.family() == Family::C)
+        .map(|standard| standard.rank())
+        .max()
 }
 
 #[cfg(test)]

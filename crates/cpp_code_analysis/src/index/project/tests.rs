@@ -3213,6 +3213,7 @@ fn completions_at(
         &mut |_: &Path| None,
         &scopes,
         &root,
+        source,
         Path::new(from),
         after(source, needle),
     ) {
@@ -3533,6 +3534,7 @@ fn the_members_offered_cross_a_header() {
         &mut |_: &Path| None,
         &scopes,
         &root,
+        source,
         Path::new("/p/main.cpp"),
         after(source, "w."),
     );
@@ -3652,6 +3654,7 @@ fn a_cursor_on_the_object_asks_about_the_object() {
         &mut |_: &Path| None,
         &scopes,
         &root,
+        source,
         Path::new("/p/a.cpp"),
         at(source, "w.size"),
     );
@@ -3680,6 +3683,7 @@ fn a_cursor_inside_a_name_filters_by_the_part_before_it() {
         &mut |_: &Path| None,
         &scopes,
         &root,
+        source,
         Path::new("/p/a.cpp"),
         cursor,
     );

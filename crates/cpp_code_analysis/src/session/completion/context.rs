@@ -180,19 +180,23 @@ pub enum CompletionContext {
     },
 }
 
-/// The context at `offset`, read from the tree.
+/// The context at `offset`, read from the tree **and the text it was parsed from**.
 ///
 /// The order of the questions is load-bearing and is the order of specificity: a directive owns everything inside
 /// it, a member access owns the name after its operator, a qualified name owns its last segment, and only what is
 /// left over is an ordinary name position.
-pub fn context_at(root: &CppSyntaxNode, offset: usize) -> CompletionContext {
+///
+/// `text` is the tree's own source, passed rather than materialised: `root.text().to_string()` copies the whole file
+/// on every context question, and a file can be megabytes. Every text question below reads a line, a directive or a
+/// qualifier out of it.
+pub fn context_at(root: &CppSyntaxNode, text: &str, offset: usize) -> CompletionContext {
     // **A comment or a literal is prose.** Asked first because everything below would otherwise answer: a `w.`
     // inside a comment is a member access as far as the tree is concerned.
     //
     // **A documentation comment is the one exception**, and it is not prose to a Doxygen reader: `@param` is
     // vocabulary and the name after it is a parameter of the declaration below. Asked before the refusal below,
     // because the refusal is what made the whole of a comment unanswerable.
-    if let Some(comment) = doc_comment_at(root, offset) {
+    if let Some(comment) = doc_comment_in(text, offset) {
         return comment;
     }
 
@@ -200,14 +204,14 @@ pub fn context_at(root: &CppSyntaxNode, offset: usize) -> CompletionContext {
         return CompletionContext::Nothing;
     }
 
-    if let Some(directive) = directive_at(root, offset) {
+    if let Some(directive) = directive_at(root, text, offset) {
         return directive;
     }
 
     // **A module name comes before the name question**, because it is a name position in this grammar too:
     // `import math;` parses as an `IdentifierExpr` holding `math`, and the name question would answer "every name
     // in scope" for a word that names a file.
-    if let Some((written, range)) = module_name_from_the_text(&root.text().to_string(), offset) {
+    if let Some((written, range)) = module_name_from_the_text(text, offset) {
         return CompletionContext::ModuleName { written, range };
     }
 
@@ -224,7 +228,7 @@ pub fn context_at(root: &CppSyntaxNode, offset: usize) -> CompletionContext {
 
     // **A designator**, after the member question: it is the same `.` with no object, inside a braced
     // initializer.
-    if let Some(designator) = the_designator_at(root, offset) {
+    if let Some(designator) = the_designator_at(root, text, offset) {
         return designator;
     }
 
@@ -235,10 +239,7 @@ pub fn context_at(root: &CppSyntaxNode, offset: usize) -> CompletionContext {
             // `C:\Users\zc\Desktop\cpp_modules\src\main.cpp`, `std::ve` at the end of a function body came back as
             // `Name { scope: "", written: "ve" }`, and the list that followed was the file's own vocabulary
             // (`volatile`), not `std`'s. The qualifier is in the text either way.
-            match the_qualifier_written_before(
-                &root.text().to_string(),
-                position.range.start_offset,
-            ) {
+            match the_qualifier_written_before(text, position.range.start_offset) {
                 Some(scope) => CompletionContext::Qualified(NamePosition { scope, ..position }),
                 None => CompletionContext::Name(position),
             }
@@ -305,10 +306,6 @@ fn the_qualifier_written_before(text: &str, at: usize) -> Option<String> {
 /// Only a *documentation* comment answers. `// note to self: @param` is prose with an `@` in it, and offering
 /// Doxygen's vocabulary there would be wrong twice: it is not documentation, and a plain `//` comment is not what
 /// Doxygen reads.
-pub fn doc_comment_at(root: &CppSyntaxNode, offset: usize) -> Option<CompletionContext> {
-    doc_comment_in(&root.text().to_string(), offset)
-}
-
 /// **The same question asked of text with no tree behind it** — for a caller that has the file's own text and no parse
 /// of it: a comment produces no token in a rendering, so the position of one has to be read from the written text, and
 /// a caller deciding *whether* to ask the doc reader should not pay for a parse to find out.
@@ -529,7 +526,7 @@ pub fn module_name_from_the_text(text: &str, offset: usize) -> Option<(String, S
 /// same fixture, the tree at the dot was `token "." → CompoundStat → Declaration(f)` — the `{ … }` and the
 /// declarator were not nodes at all. What *is* written is unambiguous: a `.` with no object before it, back to the
 /// nearest unmatched `{`, and before that `{` a declaration's `name =`. The type is the text before the name.
-fn the_designator_at(root: &CppSyntaxNode, offset: usize) -> Option<CompletionContext> {
+fn the_designator_at(root: &CppSyntaxNode, text: &str, offset: usize) -> Option<CompletionContext> {
     let operator = resolve::operator_in(root, offset).or_else(|| {
         offset
             .checked_sub(1)
@@ -544,8 +541,6 @@ fn the_designator_at(root: &CppSyntaxNode, offset: usize) -> Option<CompletionCo
     if resolve::name_ending_before_an_operator(root, dot).is_some() {
         return None;
     }
-    let text = root.text().to_string();
-
     // **The braced initializer around the dot**: the nearest `{` that nothing has closed. A `;` at depth zero
     // before that means this is not an initializer list at all.
     let mut depth = 0i32;
@@ -685,8 +680,7 @@ fn member_access_from_the_text(root: &CppSyntaxNode, offset: usize) -> Option<Me
 ///
 /// Answers the line's own span and text: from its first character to the end of the line. `None` when the offset is
 /// not on a line whose first non-space character is a `#`, which is what keeps this from claiming ordinary code.
-fn directive_line(root: &CppSyntaxNode, offset: usize) -> Option<(String, usize, usize)> {
-    let text = root.text().to_string();
+fn directive_line(text: &str, offset: usize) -> Option<(String, usize, usize)> {
     let line_start = text[..offset.min(text.len())]
         .rfind('\n')
         .map_or(0, |at| at + 1);
@@ -703,7 +697,7 @@ fn directive_line(root: &CppSyntaxNode, offset: usize) -> Option<(String, usize,
         None
     }
 }
-fn directive_at(root: &CppSyntaxNode, offset: usize) -> Option<CompletionContext> {
+fn directive_at(root: &CppSyntaxNode, text: &str, offset: usize) -> Option<CompletionContext> {
     let (text, start, end) =
         match node_ancestor_of_kind(root, offset, CppSyntaxKind::PreprocessorDirective) {
             Some(node) => {
@@ -714,7 +708,7 @@ fn directive_at(root: &CppSyntaxNode, offset: usize) -> Option<CompletionContext
                     usize::from(range.end()),
                 )
             }
-            None => directive_line(root, offset)?,
+            None => directive_line(text, offset)?,
         };
 
     // The text from the `#` to the cursor. `get` rather than a slice, so a cursor that is not on a character
@@ -1077,7 +1071,7 @@ mod tests {
         let text = source.replace('|', "");
         let root = CppParser::parse(&text, ParserConfig::default()).get_red_root();
 
-        (context_at(&root, offset), offset, text)
+        (context_at(&root, &text, offset), offset, text)
     }
 
     #[test]

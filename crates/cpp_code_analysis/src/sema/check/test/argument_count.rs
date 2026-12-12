@@ -7,6 +7,7 @@
 
 use super::{assert_reported, assert_silent_about, codes_in, codes_in_dialect, codes_of};
 use crate::DiagnosticCode;
+use cpp_parser::Dialect;
 
 /// The plain case, both directions: this is the rule's whole reason to exist.
 #[test]
@@ -138,7 +139,7 @@ fn a_compiler_builtin_is_judged_by_its_implicit_signature() {
     let too_many = codes_in_dialect(
         &[("/p/a.cpp", "void f(unsigned value) { _rotl(value, 1, 2); }")],
         "/p/a.cpp",
-        cpp_parser::Dialect::Msvc,
+        Dialect::Msvc,
     );
     assert_reported(
         &too_many,
@@ -149,7 +150,7 @@ fn a_compiler_builtin_is_judged_by_its_implicit_signature() {
     let exact = codes_in_dialect(
         &[("/p/a.cpp", "void f(unsigned value) { _rotl(value, 1); }")],
         "/p/a.cpp",
-        cpp_parser::Dialect::Msvc,
+        Dialect::Msvc,
     );
     assert_silent_about(
         &exact,

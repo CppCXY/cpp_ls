@@ -1524,6 +1524,7 @@ int main() {
             session.index(),
             &view.scopes,
             &view.root,
+            &view.source,
             &view.path,
             in_the_reading,
         );
@@ -2257,7 +2258,7 @@ int f() {
         .expect("the cursor is in the rendering");
     println!(
         "context: {:?}",
-        completion::context_at(&view.root, reading.get())
+        completion::context_at(&view.root, &view.source, reading.get())
     );
     match session.members_of(&view, "Source") {
         Known::Yes(list) => println!(
@@ -2281,6 +2282,7 @@ int f() {
             session.index(),
             &view.scopes,
             &view.root,
+            &view.source,
             &view.path,
             reading
         )
@@ -2685,7 +2687,7 @@ fn an_arrow_is_read_as_an_arrow() {
     let tree = CppParser::parse(text, ParserConfig::default());
     let root = tree.get_red_root();
 
-    let arrow = completion::context_at(&root, text.find("p->").expect("fixture") + 3);
+    let arrow = completion::context_at(&root, text, text.find("p->").expect("fixture") + 3);
     match arrow {
         completion::CompletionContext::Member(access) => {
             assert!(
@@ -2701,7 +2703,7 @@ fn an_arrow_is_read_as_an_arrow() {
     }
 
     // And the other spelling: `v.member` is a dot, and the member is written.
-    let dot = completion::context_at(&root, text.find("v.member").expect("fixture") + 4);
+    let dot = completion::context_at(&root, text, text.find("v.member").expect("fixture") + 4);
     match dot {
         completion::CompletionContext::Member(access) => {
             assert!(!access.arrow, "a `.` is not an arrow");

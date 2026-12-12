@@ -27,6 +27,7 @@ use crate::ProjectLanguage;
 use crate::{
     CompilerConfig, DiagnosticCode, MemoryFiles, OpenDocuments, Session, SessionFiles, WatchFilter,
 };
+use cpp_parser::Dialect;
 
 /// The codes one file produces, through the whole session — exactly what a diagnostics request answers.
 pub(super) fn codes_of(source: &str) -> Vec<DiagnosticCode> {
@@ -121,7 +122,7 @@ pub(super) fn codes_in_c(files: &[(&str, &str)], asking: &str) -> Vec<Diagnostic
 pub(super) fn codes_in_dialect(
     files: &[(&str, &str)],
     asking: &str,
-    dialect: cpp_parser::Dialect,
+    dialect: Dialect,
 ) -> Vec<DiagnosticCode> {
     let mut memory = MemoryFiles::new();
     for (path, text) in files {

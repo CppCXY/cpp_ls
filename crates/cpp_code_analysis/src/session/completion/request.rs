@@ -18,10 +18,8 @@ use crate::inlay;
 use crate::sema;
 use cpp_parser::CppDocComment;
 use cpp_parser::CppParam;
-use cpp_parser::CppParser;
 use cpp_parser::CppSyntaxKind;
 use cpp_parser::CppSyntaxNode;
-use cpp_parser::ParserConfig;
 use cpp_parser::SourceRange;
 use cpp_parser::source_range;
 
@@ -44,6 +42,7 @@ impl<F: FileProvider + Clone> Session<F> {
             &mut |path| self.view(path),
             &view.scopes,
             &view.root,
+            &view.source,
             &view.path,
             offset.get(),
         )
@@ -271,10 +270,22 @@ impl<F: FileProvider + Clone> Session<F> {
         // (`import math;` survives the preprocess untouched), so the file's text is where it is read from. Asked
         // before the `written_text` branch below because a view of the file's own text has no `written_text` at all,
         // and that branch is what a *rendering* is answered through.
+        // **The file's own text and tree, from the cache.** `view` is a rendering: comments and directives are gone
+        // from it, so the questions below (a module name, a doc comment, a directive, a qualifier) are about the
+        // text the reader is editing. `written_view` is `view` itself when that is already the text, and the
+        // session's cached parse otherwise — never `CppParser::parse` with the defaults, which cost a whole-file
+        // parse per request and read a C file as C++.
+        let written = self.written_view(view);
+        let (text, written_root): (&str, &CppSyntaxNode) = match &written {
+            Some(written) => (&written.source, &written.root),
+            None => (view.written_text().unwrap_or(&view.source), &view.root),
+        };
+        let per_file = self.config_for_file(&view.path);
+        let family = per_file.family;
+        let language = per_file.language;
         {
-            let source: &str = view.written_text().unwrap_or(&view.source);
             if let Some((written, range)) =
-                completion::context::module_name_from_the_text(source, offset.get())
+                completion::context::module_name_from_the_text(text, offset.get())
             {
                 return self.module_completions(&written, range);
             }
@@ -286,8 +297,6 @@ impl<F: FileProvider + Clone> Session<F> {
         // complete` in `/// Hello w` answered the file's classes and functions, and the same happens in an editor
         // between opening a file and the cook finishing. So the text is chosen once, and the tree whose text it is
         // is the view's own for a file view and a parse of the written text for a rendering.
-        let written_text = view.written_text();
-        let text: &str = written_text.unwrap_or(&view.source);
         {
             // **A documentation comment is prose to the renderer and a language of its own to a reader.**
             //
@@ -298,14 +307,10 @@ impl<F: FileProvider + Clone> Session<F> {
             // is editing: same shortcut as a `#include`, and for the same reason.
             //
             // Asked before `in_prose`, which is the line that would otherwise turn the whole of a comment away.
-            let written_root = match written_text {
-                Some(written) => CppParser::parse(written, ParserConfig::default()).get_red_root(),
-                None => view.root.clone(),
-            };
             if let Some(
                 context @ (completion::CompletionContext::DocComment { .. }
                 | completion::CompletionContext::DocLink { .. }),
-            ) = completion::doc_comment_at(&written_root, offset.get())
+            ) = completion::doc_comment_in(text, offset.get())
             {
                 return completion::completion_with(
                     self.store.index(),
@@ -319,7 +324,8 @@ impl<F: FileProvider + Clone> Session<F> {
                         .map(|headers| headers.clone())
                         .unwrap_or_default(),
                     context,
-                    self.config.language(),
+                    family,
+                    language,
                     self.the_completion_budget(),
                     &[],
                 );
@@ -336,6 +342,7 @@ impl<F: FileProvider + Clone> Session<F> {
                     self.store.index(),
                     &view.scopes,
                     &view.root,
+                    &view.source,
                     &view.path,
                     0,
                     &self
@@ -343,7 +350,8 @@ impl<F: FileProvider + Clone> Session<F> {
                         .read()
                         .map(|headers| headers.clone())
                         .unwrap_or_default(),
-                    self.config.language(),
+                    family,
+                    language,
                     self.the_completion_budget(),
                     &[],
                 );
@@ -354,7 +362,7 @@ impl<F: FileProvider + Clone> Session<F> {
             {
                 return CompletionSet::default();
             }
-            let context = completion::context_at(&written_root, offset.get());
+            let context = completion::context_at(written_root, text, offset.get());
             match context {
                 // **The program is in the rendering; the buffer is in the file.** The `replace` range is carried by
                 // the context (read from the written text) and the *lookup* needs a reading offset - the one the
@@ -377,7 +385,8 @@ impl<F: FileProvider + Clone> Session<F> {
                             .map(|headers| headers.clone())
                             .unwrap_or_default(),
                         context,
-                        self.config.language(),
+                        family,
+                        language,
                         self.the_completion_budget(),
                         &[],
                     );
@@ -401,7 +410,8 @@ impl<F: FileProvider + Clone> Session<F> {
                             .map(|headers| headers.clone())
                             .unwrap_or_default(),
                         context,
-                        self.config.language(),
+                        family,
+                        language,
                         self.the_completion_budget(),
                         &[],
                     );
@@ -431,10 +441,12 @@ impl<F: FileProvider + Clone> Session<F> {
             self.store.index(),
             &view.scopes,
             &view.root,
+            &view.source,
             &view.path,
             offset.get(),
             &headers,
-            self.config.language(),
+            family,
+            language,
             self.the_completion_budget(),
             &unincluded,
         );
@@ -486,37 +498,20 @@ impl<F: FileProvider + Clone> Session<F> {
         file: &Path,
         offset: usize,
     ) -> Option<CppDocComment> {
-        if file == view.path {
-            // **The file's own text, for exactly the reason the branch below parses another file's.**
-            //
-            // A rendering is what a compiler reads, and a compiler reads no comments: they are removed before the
-            // parse, so a `DocComment` node cannot exist in `view.root` and this lookup could only ever answer
-            // `None` for a documented declaration. Measured: `Bad offset: range 0..6 offset 9` on
-            // `"/// Doc.\nint x;\n"`, whose rendering is the six bytes of `int x;` — the comment *and* its line are
-            // gone, so the offset a caller has (the file's) is past the tree as well as beside the comment.
-            //
-            // The other file's branch already accepts this price — "a parse per question is the honest price of not
-            // caching a tree per file" — and the current file is the one a person is most likely to hover, so the
-            // same price is paid here rather than a different answer being given for it. `might_be_documented` is
-            // asked first for the same reason it is asked there: a declaration with nothing above it costs no parse.
-            let Some(written) = view.written_text() else {
-                // No rendering: this view *is* a parse of the file's own text, and its comments are its own nodes.
-                return file::view::documentation_at(&view.root, offset);
-            };
-            if !file::view::might_be_documented(written, offset) {
-                return None;
-            }
-            let tree = CppParser::parse(written, ParserConfig::default());
-            return file::view::documentation_at(&tree.get_red_root(), offset);
+        if file == view.path && view.written_text().is_none() {
+            // No rendering: this view *is* a parse of the file's own text, and its comments are its own nodes.
+            return file::view::documentation_at(&view.root, offset);
         }
-
-        let declared_in = self.vfs.held(file)?;
-        if !file::view::might_be_documented(&declared_in.text, offset) {
+        // **The session's cached written view, parsed with the file's own language.** A comment is removed from a
+        // rendering before the parse, so a rendering's tree has no `DocComment` node at all — the file's own text is
+        // where this question lives. It used to be a `CppParser::parse` per hover with the defaults, which read a C
+        // file as C++ (a `///` above `int new;` was parsed under the wrong grammar) and cost a whole-file parse for
+        // a file the session had already parsed and cached.
+        let written = self.view_of_the_file(file)?;
+        if !file::view::might_be_documented(&written.source, offset) {
             return None;
         }
-
-        let tree = CppParser::parse(&declared_in.text, ParserConfig::default());
-        file::view::documentation_at(&tree.get_red_root(), offset)
+        file::view::documentation_at(&written.root, offset)
     }
 
     /// **The type of the expression at `offset`**, as far as this analysis can tell — what a hover shows when the

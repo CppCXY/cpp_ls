@@ -1878,11 +1878,25 @@ pub(crate) fn deduce_the_parameters<N: AsRef<str>>(
         // top-level `const` by definition. `_Iter*` — the parameter *contains* the parameter — is still not attempted,
         // because undoing a `*` needs the argument taken apart and a half-done version pairs the wrong argument with
         // the wrong parameter.
+        // **The template parameter's name, seen through the qualifiers a parameter is allowed to add.** Deduction
+        // takes `const` and `volatile` off: `const T&` says `T` and "bound to a const reference", and a rule that
+        // matched only a bare `T`/`T&` matched nothing here — so the template parameter's own name was left in the
+        // answer, and `identity_const(42)` was typed `T` instead of `int`.
         let bare = written_type
             .strip_suffix("&&")
             .or_else(|| written_type.strip_suffix('&'))
             .map(str::trim)
             .unwrap_or(written_type);
+        let bare = bare.strip_prefix("const ").map(str::trim).unwrap_or(bare);
+        let bare = bare
+            .strip_prefix("volatile ")
+            .map(str::trim)
+            .unwrap_or(bare);
+        let bare = bare.strip_suffix(" const").map(str::trim).unwrap_or(bare);
+        let bare = bare
+            .strip_suffix(" volatile")
+            .map(str::trim)
+            .unwrap_or(bare);
 
         let Some(name_at) = names.iter().position(|name| name.as_ref() == bare) else {
             continue;

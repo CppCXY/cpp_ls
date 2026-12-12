@@ -18,6 +18,7 @@ use crate::index::params::{ParameterFact, ParamsStore};
 use crate::index::types::ComputedType;
 use crate::summary::DeclarationAccounting;
 use cpp_parser::CppSyntaxNode;
+use cpp_parser::Dialect;
 
 /// **What one file contributes to a visibility walk**, as a number — see [`ProjectIndex::the_walks_fingerprint`].
 ///
@@ -271,20 +272,12 @@ impl ProjectIndex {
     /// Called while a `SummaryStore` is being constructed, before any query can observe it. Keeping this separate
     /// from `new` preserves the conservative "this hand-built index knows nothing" contract used by parser/index
     /// tests.
-    pub(crate) fn with_compiler_builtins(
-        mut self,
-        dialect: cpp_parser::Dialect,
-        target: Option<&str>,
-    ) -> Self {
+    pub(crate) fn with_compiler_builtins(mut self, dialect: Dialect, target: Option<&str>) -> Self {
         self.set_compiler_builtins(dialect, target);
         self
     }
 
-    pub(crate) fn set_compiler_builtins(
-        &mut self,
-        dialect: cpp_parser::Dialect,
-        target: Option<&str>,
-    ) {
+    pub(crate) fn set_compiler_builtins(&mut self, dialect: Dialect, target: Option<&str>) {
         self.compiler_builtins = Some(index::builtins::catalog_for(dialect, target));
     }
 

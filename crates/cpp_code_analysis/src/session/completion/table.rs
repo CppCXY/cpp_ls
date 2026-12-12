@@ -56,6 +56,100 @@ pub struct Keyword {
     pub detail: &'static str,
 }
 
+/// **The C standard that introduced each spelling** — C89 is 0, C99 is 1, C11 is 2, C17 is 3, C23 is 4.
+///
+/// The table above is C++'s: it is what a C++ reader may write, and it carries words C does not have at all
+/// (`namespace`, `noexcept`, `nullptr`, `constexpr`, `co_return`, …). A `.c` file is offered **this** set and nothing
+/// else. A spelling absent here is not a C keyword and is an ordinary identifier in C — including the alternative
+/// tokens (`and`, `or`, `not`, …), which C++ made keywords and C never did.
+pub const C_KEYWORDS: &[(&str, u8)] = &[
+    // C89.
+    ("auto", 0),
+    ("break", 0),
+    ("case", 0),
+    ("char", 0),
+    ("const", 0),
+    ("continue", 0),
+    ("default", 0),
+    ("do", 0),
+    ("double", 0),
+    ("else", 0),
+    ("enum", 0),
+    ("extern", 0),
+    ("float", 0),
+    ("for", 0),
+    ("goto", 0),
+    ("if", 0),
+    ("int", 0),
+    ("long", 0),
+    ("register", 0),
+    ("return", 0),
+    ("short", 0),
+    ("signed", 0),
+    ("sizeof", 0),
+    ("static", 0),
+    ("struct", 0),
+    ("switch", 0),
+    ("typedef", 0),
+    ("union", 0),
+    ("unsigned", 0),
+    ("void", 0),
+    ("volatile", 0),
+    ("while", 0),
+    // C99.
+    ("inline", 1),
+    ("restrict", 1),
+    ("_Bool", 1),
+    ("_Complex", 1),
+    ("_Imaginary", 1),
+    // C11.
+    ("_Alignas", 2),
+    ("_Alignof", 2),
+    ("_Atomic", 2),
+    ("_Generic", 2),
+    ("_Noreturn", 2),
+    ("_Static_assert", 2),
+    ("_Thread_local", 2),
+    // C23.
+    ("alignas", 4),
+    ("alignof", 4),
+    ("bool", 4),
+    ("constexpr", 4),
+    ("false", 4),
+    ("nullptr", 4),
+    ("static_assert", 4),
+    ("thread_local", 4),
+    ("true", 4),
+    ("typeof", 4),
+    ("typeof_unqual", 4),
+    ("_BitInt", 4),
+    ("_Decimal32", 4),
+    ("_Decimal64", 4),
+    ("_Decimal128", 4),
+];
+
+/// The C standard a keyword spelling came from, or `None` for a spelling C does not have.
+pub fn c_keyword_rank(spelling: &str) -> Option<u8> {
+    C_KEYWORDS
+        .iter()
+        .find(|(known, _)| *known == spelling)
+        .map(|(_, rank)| *rank)
+}
+
+/// A built-in type name that C has too. `char8_t`, `char16_t` and `char32_t` are C++'s, and a C file offering them
+/// is a claim about the program that is false.
+pub fn is_a_c_builtin(name: &str) -> bool {
+    !matches!(name, "char8_t" | "char16_t" | "char32_t")
+}
+
+/// A snippet whose construct C has. `class`, `namespace`, `template`, `try` and `catch` are C++'s only.
+pub fn is_a_c_snippet(trigger: &str) -> bool {
+    !matches!(
+        trigger,
+        "class" | "namespace" | "template" | "try" | "catch"
+    )
+}
+
 /// A snippet: a construct, its body, and what to call it.
 #[derive(Debug, Clone, Copy)]
 pub struct Snippet {

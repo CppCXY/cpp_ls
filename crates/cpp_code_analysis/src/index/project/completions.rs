@@ -82,6 +82,7 @@ pub fn member_completions_at(
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
+    text: &str,
     path: &Path,
     offset: usize,
 ) -> Known<MemberCompletions> {
@@ -96,7 +97,8 @@ pub fn member_completions_at(
     //
     // Two readers of one fact is the shape of every bug in this area; the completion layer owns this question, and
     // every consumer of it — this query, `Session::member_completions`, the log line — goes through it.
-    let completion::CompletionContext::Member(access) = completion::context_at(root, offset) else {
+    let completion::CompletionContext::Member(access) = completion::context_at(root, text, offset)
+    else {
         return Known::Unknown(UnknownReason::UnparsableName);
     };
 

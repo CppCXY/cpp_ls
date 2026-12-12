@@ -328,6 +328,8 @@ fn implicit_compiler_declarations_supply_builtin_return_types() {
 
 #[test]
 fn a_project_declaration_wins_over_an_implicit_builtin() {
+    use cpp_parser::Dialect;
+
     let source = "\
 double __builtin_clz(const char *text);
 void f() {
@@ -337,7 +339,7 @@ void f() {
 ";
     assert_eq!(
         type_of_use_with_config(
-            CompilerConfig::default().with_dialect(cpp_parser::Dialect::Gnu),
+            CompilerConfig::default().with_dialect(Dialect::Gnu),
             source,
             "result",
         )

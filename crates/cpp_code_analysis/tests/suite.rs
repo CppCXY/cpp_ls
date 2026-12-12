@@ -19,6 +19,8 @@ mod c_declarators;
 mod checks;
 #[path = "suite/class_body_continuity.rs"]
 mod class_body_continuity;
+#[path = "suite/code_analysis_audit.rs"]
+mod code_analysis_audit;
 #[path = "suite/completion.rs"]
 mod completion;
 #[path = "suite/completion_config.rs"]

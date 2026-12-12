@@ -24,10 +24,8 @@ use crate::sema;
 use cpp_formatter::Style;
 use cpp_formatter::reflow;
 use cpp_parser::CppDeclaration;
-use cpp_parser::CppParser;
 use cpp_parser::CppSyntaxKind;
 use cpp_parser::LexerConfig;
-use cpp_parser::ParserConfig;
 use cpp_parser::SourceRange;
 use cpp_parser::lex;
 use cpp_parser::source_range;
@@ -1402,12 +1400,12 @@ impl<F: FileProvider + Clone> Session<F> {
     /// `Session::folding_ranges` for folds.
     pub fn header_at(&self, view: &FileView, offset: FileOffset) -> Known<HeaderTarget> {
         let index = self.store.index();
-        let Some(written) = view.written_text() else {
-            // No rendering: this view *is* a parse of the file's own text, so its offsets are already the file's.
+        // **The session's cached parse of the file's own text**, not a per-jump `CppParser::parse` with the
+        // defaults — the same reason `documentation` and `selection_chain` read that view.
+        let Some(written) = self.written_view(view) else {
             return header_at(index, &view.root, &view.path, offset.get());
         };
-        let tree = CppParser::parse(written, ParserConfig::default());
-        header_at(index, &tree.get_red_root(), &view.path, offset.get())
+        header_at(index, &written.root, &view.path, offset.get())
     }
 
     /// Everywhere the macro name written at `offset` is used, across the project — the query a rename starts from.

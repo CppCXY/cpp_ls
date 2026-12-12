@@ -284,6 +284,7 @@ fn log_a_member_that_produced_no_members(
             session.index(),
             &view.scopes,
             &view.root,
+            &view.source,
             &view.path,
             // `offset` is the rendering's throughout this report — the lines above slice `view.source` with it — and
             // the query reads `view.root`, so it is the same number in the same numbering.

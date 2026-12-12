@@ -11,9 +11,7 @@ use crate::index;
 use crate::sema;
 use crate::semantic;
 use crate::signature;
-use cpp_parser::CppParser;
 use cpp_parser::LexerConfig;
-use cpp_parser::ParserConfig;
 use cpp_parser::SourceRange;
 use cpp_parser::is_keyword;
 use cpp_parser::lex;
@@ -396,12 +394,12 @@ impl<F: FileProvider + Clone> Session<F> {
     /// **Three facts, one rule**: a selection, a fold and a doc comment are things the reader sees in their buffer,
     /// so they are asked of the buffer.
     pub fn selection_chain(&self, view: &FileView, offset: FileOffset) -> Vec<SourceRange> {
-        let Some(written) = view.written_text() else {
-            // No rendering: this view *is* a parse of the file's own text, so its offsets are already the file's.
+        // **The session's cached parse of the file's own text**, not a per-selection `CppParser::parse` with the
+        // defaults: a selection is asked on every cursor move, and the file has usually been parsed already.
+        let Some(written) = self.written_view(view) else {
             return view.selection_chain(ReadingOffset::new(offset.get()));
         };
-        let tree = CppParser::parse(written, ParserConfig::default());
-        file::view::selection_chain_of(&tree.get_red_root(), offset.get())
+        file::view::selection_chain_of(&written.root, offset.get())
     }
 
     /// **The file's foldable regions** — see [`crate::folding`].
