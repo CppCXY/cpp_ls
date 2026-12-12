@@ -206,7 +206,7 @@ the impossible combination cannot be represented internally.
 [compile.cuda]
 enable = true                                   # read it as CUDA even without an `nvcc` in the database
 toolkit = "C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v12.4"
-host_compiler = "cl"                            # the host dialect: cl (MSVC) or g++/clang++ (GNU)
+host_compiler = "cl"                            # cl, clang-cl, clang++, or a GCC-family host compiler
 include = ["third_party/cutlass/include"]       # extra include directories for CUDA units
 args = ["-arch=sm_80"]                          # extra flags, appended to whatever won
 ```
@@ -215,7 +215,8 @@ The analysis reads a project as CUDA when its toolchain is `nvcc` (`__CUDACC__` 
 name); `enable` is the escape hatch for a project that has `.cu` files but no compile database. `toolkit` is what makes
 `#include <cuda_runtime.h>` resolve — the toolkit installs its headers under `<toolkit>/include` (and, from CUDA 12.8, a
 CCCL include beside it), and nothing on the system path knows that. `host_compiler` decides the **dialect**, which is a
-different question from the CUDA flag: on Windows `nvcc` drives `cl.exe`, on Linux `g++`.
+different question from the CUDA flag: it can name `cl`, `clang-cl`, `clang++`, or a GCC-family driver, independently
+of the CUDA switch.
 
 ### `[index]` — what is read and remembered
 

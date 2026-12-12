@@ -26,28 +26,38 @@
 ///
 /// # Where the answer comes from
 ///
-/// The compiler itself, not a guess: GCC and Clang predefine `__GNUC__`, MSVC predefines `_MSC_VER`, and the macro
-/// table the analysis layer already asks for with `-dM -E` carries both (see `CompilerConfig::dialect`). The
-/// default is [`Dialect::Gnu`] because that is what the parser's own corpus is compiled by, and because the
-/// ambiguity is not symmetric: reading `__int128` as a name is a silent wrong tree, while reading `__int64` as a
-/// name is merely conservative (the `#define` that would have made it one is a directive, and a directive is not
-/// this layer's business).
+/// The compiler itself, not a guess: GCC predefines `__GNUC__`, Clang adds `__clang__`, MSVC predefines
+/// `_MSC_VER`, and Clang's MSVC-compatible driver defines the Clang and MSVC markers together. The macro table the
+/// analysis layer already asks for carries those facts (see `CompilerConfig::dialect`). The default is
+/// [`Dialect::Gnu`] because that is what the parser's own corpus is compiled by, and because the ambiguity is not
+/// symmetric: reading `__int128` as a name is a silent wrong tree, while reading `__int64` as a name is merely
+/// conservative (the `#define` that would have made it one is a directive, and a directive is not this layer's
+/// business).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Dialect {
-    /// GCC and Clang: `__int128`, `_Float16`, `__bf16` and friends are types.
+    /// GCC: `__int128`, `_Float16`, `__bf16` and friends are types.
     #[default]
     Gnu,
 
+    /// Clang in its GNU-compatible mode: GNU spellings plus Clang's own extensions.
+    Clang,
+
     /// MSVC: `__int8`, `__int16`, `__int32`, `__int64` are types, and `__int128` is not one.
     Msvc,
+
+    /// Clang's MSVC-compatible mode: the Clang backend with MSVC language and ABI compatibility.
+    ///
+    /// It can read Clang's own extensions, GNU-compatible extension spellings, and MSVC-specific ones. Keeping it
+    /// distinct from both parents is what lets cache keys and ABI decisions retain the target compiler's identity.
+    ClangCl,
 }
 
 impl Dialect {
     /// The dialect a compiler's **predefined macros** say it is.
     ///
     /// `None` when the table has neither marker, which is "nobody said", not "neither" — the caller keeps
-    /// whatever it had. Both names are the compiler's own statement about itself: `__GNUC__` is defined by GCC and
-    /// by Clang (which is why Clang is on this side), `_MSC_VER` only by MSVC and its compatible drivers.
+    /// whatever it had. The names are the compiler's own statement about itself: `__clang__` distinguishes Clang
+    /// from GCC, and `_MSC_VER` distinguishes the MSVC-compatible mode from Clang's GNU-compatible mode.
     ///
     /// Only the *names* are read, so the caller may pass whatever its macro table holds — a `(name, value)` pair
     /// for each entry, with any spelling of the two strings. That is the shape `Toolchain::macros` already
@@ -57,24 +67,31 @@ impl Dialect {
         I: IntoIterator<Item = (N, V)>,
         N: AsRef<str>,
     {
+        let mut clang = false;
         let mut gnu = false;
         let mut msvc = false;
 
         for (name, _) in macros {
             match name.as_ref() {
+                "__clang__" => clang = true,
                 "__GNUC__" => gnu = true,
                 "_MSC_VER" => msvc = true,
                 _ => {}
             }
         }
 
-        match (gnu, msvc) {
-            // A compiler that defines both is claiming GNU compatibility on top of MSVC (`clang-cl`), and its
-            // *spellings* are MSVC's: that is the half this decides.
-            (_, true) => Some(Dialect::Msvc),
-            (true, false) => Some(Dialect::Gnu),
-            (false, false) => None,
+        match (clang, gnu, msvc) {
+            (true, _, true) => Some(Dialect::ClangCl),
+            (true, _, false) => Some(Dialect::Clang),
+            (false, _, true) => Some(Dialect::Msvc),
+            (false, true, false) => Some(Dialect::Gnu),
+            (false, false, false) => None,
         }
+    }
+
+    /// Whether this compiler uses MSVC's language- and ABI-compatible mode.
+    pub const fn is_msvc_compatible(self) -> bool {
+        matches!(self, Self::Msvc | Self::ClangCl)
     }
 }
 
@@ -95,12 +112,16 @@ mod tests {
         let clang_cl = [("__clang__", Some("1")), ("_MSC_VER", Some("1941"))];
 
         assert_eq!(Dialect::from_predefined_macros(gnu), Some(Dialect::Gnu));
-        assert_eq!(Dialect::from_predefined_macros(clang), Some(Dialect::Gnu));
+        assert_eq!(Dialect::from_predefined_macros(clang), Some(Dialect::Clang));
         assert_eq!(Dialect::from_predefined_macros(msvc), Some(Dialect::Msvc));
         assert_eq!(
             Dialect::from_predefined_macros(clang_cl),
-            Some(Dialect::Msvc)
+            Some(Dialect::ClangCl)
         );
+        assert!(Dialect::Msvc.is_msvc_compatible());
+        assert!(Dialect::ClangCl.is_msvc_compatible());
+        assert!(!Dialect::Clang.is_msvc_compatible());
+        assert!(!Dialect::Gnu.is_msvc_compatible());
 
         // Nothing to go on is **not** an answer: the caller keeps what it had rather than being told "neither".
         let unknown = [("__STDC__", Some("1"))];

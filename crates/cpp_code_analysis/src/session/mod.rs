@@ -1569,10 +1569,11 @@ impl Session<DiskFiles> {
             None => config,
         };
 
-        // **Which compiler this is**, asked of the compiler rather than guessed from the flags: GCC and Clang
-        // predefine `__GNUC__`, MSVC predefines `_MSC_VER`, and they arrive in the table the same call that gave
-        // the search paths (see `toolchain::discover`). It matters to the *parser*, which has to know what
-        // `__int128` means to the compiler reading the file — see `CompilerConfig::dialect`.
+        // **Which compiler this is**, asked of the compiler rather than guessed from the flags: GCC predefines
+        // `__GNUC__`, Clang adds `__clang__`, MSVC predefines `_MSC_VER`, and clang-cl defines the Clang and MSVC
+        // markers together. They arrive in the table the same call that gave the search paths (see
+        // `toolchain::discover`). It matters to the *parser*, which has to know what `__int128` means to the
+        // compiler reading the file — see `CompilerConfig::dialect`.
         //
         // No toolchain, no answer: the configuration keeps its default, and a caller that knows the target
         // (`with_config`) sets it itself.

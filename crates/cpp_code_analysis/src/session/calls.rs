@@ -19,7 +19,6 @@ use crate::sema;
 use cpp_parser::CppDeclaration;
 use cpp_parser::CppSyntaxKind;
 use cpp_parser::CppSyntaxNode;
-use cpp_parser::Dialect;
 use cpp_parser::SourceRange;
 use cpp_parser::source_range;
 use cpp_parser::token_at;
@@ -913,7 +912,7 @@ impl<F: FileProvider + Clone> Session<F> {
             // **MSVC's bitfield ABI is not the one the layout rules implement.** The card states the Itanium/GCC x64
             // rules, which MSVC agrees with for whole members and disagrees with for bitfields; until that ABI is
             // measured, a bitfield in an MSVC project is withheld rather than placed by the other compiler's rule.
-            if bit_width.is_some() && self.config.dialect() == Dialect::Msvc {
+            if bit_width.is_some() && self.config.dialect().is_msvc_compatible() {
                 unknown.push(fact.name.to_string());
                 continue;
             }

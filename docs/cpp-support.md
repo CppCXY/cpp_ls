@@ -16,8 +16,8 @@ Three different abilities, and "the parser supports X" claims only the first:
 
 The known gaps are listed where they are found rather than here: `crates/cpp_parser/tests/suite/gaps.rs` carries them as
 test data, so a gap that is closed becomes a test that fails if it comes back. The one C++ construct this document's own
-table knows is missing is the **function-try-block** (`void f() try { } catch (...) { }`): `try { } catch` as a *statement*
-is read, the same words in a function's own position are not.
+table formerly tracked as missing, the **function-try-block** (`void f() try { } catch (...) { }`), is now represented
+as one function declaration with a direct body and handler sequence.
 
 ## 1. Language identification
 

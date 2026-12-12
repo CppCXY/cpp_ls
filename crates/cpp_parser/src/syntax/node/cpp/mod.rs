@@ -388,9 +388,19 @@ impl CppDeclaration {
         }
     }
 
-    /// The declarator of the first `init-declarator`.
+    /// The declarator this declaration writes.
+    ///
+    /// Constructors, destructors, and conversion operators that begin with their own name use a nested head
+    /// declaration, so the lookup is allowed one or more direct declaration wrappers but never descendants of the
+    /// body.
     pub fn get_declarator(&self) -> Option<CppDeclarator> {
-        self.get_init_declarator()?.get_declarator()
+        self.get_init_declarator()
+            .and_then(|init| init.get_declarator())
+            .or_else(|| self.child())
+            .or_else(|| {
+                self.children::<CppDeclaration>()
+                    .find_map(|declaration| declaration.get_declarator())
+            })
     }
 
     /// The initializer of the first `init-declarator`, if it has one.
@@ -410,16 +420,11 @@ impl CppDeclaration {
     ///
     /// Asked of the **declarator**, not of the declaration's subtree: a function's body is a child of the declaration, so
     /// `descendants()` over the declaration reaches every lambda in that body and answers *their* parameters as well — measured,
-    /// `auto f(int a) { auto g = [](int b) { … }; }` answered two parameters for `f`. A constructor writes its declarator
-    /// directly (`S(std::string s)`), which is the second branch.
+    /// `auto f(int a) { auto g = [](int b) { … }; }` answered two parameters for `f`. [`CppDeclaration::get_declarator`]
+    /// also handles the direct head wrapper used by a constructor, destructor, or conversion operator.
     pub fn get_param_list(&self) -> Option<CppParamList> {
-        self.get_init_declarator()
-            .and_then(|init| init.get_declarator())
+        self.get_declarator()
             .and_then(|declarator| declarator.get_param_list())
-            .or_else(|| {
-                self.children::<CppDeclarator>()
-                    .find_map(|declarator| declarator.get_param_list())
-            })
     }
 
     /// The class, struct, union or enum this declaration defines, if any.

@@ -171,16 +171,7 @@ impl CachedCommands {
             bytes.push(0x1d);
             bytes.extend_from_slice(value.to_string_lossy().as_bytes());
         }
-        // **The compiler's own bytes**: an upgrade changes this, and a cache that ignored it would answer about the
-        // compiler that used to be installed.
-        if let Ok(metadata) = std::fs::metadata(program) {
-            bytes.extend_from_slice(&metadata.len().to_le_bytes());
-            if let Ok(modified) = metadata.modified()
-                && let Ok(since) = modified.duration_since(std::time::UNIX_EPOCH)
-            {
-                bytes.extend_from_slice(&since.as_secs().to_le_bytes());
-            }
-        }
+        append_compiler_identity(&mut bytes, program);
         // **The variables the compiler reads itself** — `-iwithprefix` directories come from the environment, and
         // `cl` finds its headers through `INCLUDE`. They are not in the caller's `environment` list, so they are
         // named here; anything that changes the search list changes the key.
@@ -243,6 +234,72 @@ impl CommandRunner for CachedCommands {
             self.remember(key, output);
         }
         made
+    }
+}
+
+/// **A compiler's file identity, with enough precision to notice an in-place replacement.**
+///
+/// The cached process answer is only valid for the exact executable that produced it. Size plus a whole-second
+/// timestamp is not an identity: replacing a compiler can keep both, especially when a wrapper or incremental
+/// install writes a same-sized file. Use the filesystem's high-resolution identity where available and sample the
+/// file's contents at both ends. The latter is small on the hot path (at most 8 KiB) and also protects small wrapper
+/// executables whose timestamp granularity is coarse.
+fn append_compiler_identity(bytes: &mut Vec<u8>, program: &Path) {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let Ok(metadata) = std::fs::metadata(program) else {
+        return;
+    };
+
+    bytes.extend_from_slice(&metadata.len().to_le_bytes());
+    if let Ok(modified) = metadata.modified()
+        && let Ok(since) = modified.duration_since(std::time::UNIX_EPOCH)
+    {
+        bytes.extend_from_slice(&since.as_nanos().to_le_bytes());
+    }
+    if let Ok(created) = metadata.created()
+        && let Ok(since) = created.duration_since(std::time::UNIX_EPOCH)
+    {
+        bytes.extend_from_slice(&since.as_nanos().to_le_bytes());
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        bytes.extend_from_slice(&metadata.dev().to_le_bytes());
+        bytes.extend_from_slice(&metadata.ino().to_le_bytes());
+        bytes.extend_from_slice(&metadata.ctime().to_le_bytes());
+        bytes.extend_from_slice(&metadata.ctime_nsec().to_le_bytes());
+    }
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        bytes.extend_from_slice(&metadata.creation_time().to_le_bytes());
+        bytes.extend_from_slice(&metadata.last_write_time().to_le_bytes());
+        bytes.extend_from_slice(&metadata.file_attributes().to_le_bytes());
+    }
+
+    let Ok(mut file) = std::fs::File::open(program) else {
+        return;
+    };
+    let mut head = vec![0; 4096.min(metadata.len() as usize)];
+    if let Ok(read) = file.read(&mut head) {
+        head.truncate(read);
+        bytes.extend_from_slice(&(head.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(&head);
+    }
+
+    if metadata.len() > head.len() as u64 {
+        let tail_length = 4096.min(metadata.len().saturating_sub(head.len() as u64) as usize);
+        if tail_length > 0 && file.seek(SeekFrom::End(-(tail_length as i64))).is_ok() {
+            let mut tail = vec![0; tail_length];
+            if let Ok(read) = file.read(&mut tail) {
+                tail.truncate(read);
+                bytes.extend_from_slice(&(tail.len() as u64).to_le_bytes());
+                bytes.extend_from_slice(&tail);
+            }
+        }
     }
 }
 
@@ -464,10 +521,9 @@ const ASSUMED_STANDARDS_GNU_C: [&str; 2] = ["c23", "c17"];
 /// and its target differ. The rest of the list is [`COMPILER_NAMES`] in the same order, for the case where a
 /// machine has a `g++` in a conventional place and nothing on `PATH` at all.
 ///
-/// **`clang-cl` is not on it**, and `cl` is not either: neither of them can be asked where its headers are. `cl`
-/// has no `-E -v` at all, and `clang-cl` has no `-v` *and* no macro dump — so offering either as a discovery
-/// candidate would be a process started to learn that it cannot answer. Both are only ever asked when a project
-/// **names** one, which is evidence rather than a guess; see [`is_msvc`] for what happens then.
+/// **`clang-cl` is not on it**, and `cl` is not either. The installation fallback asks `clang++` first when LLVM is
+/// present, because that driver can name its C++ search list without an MSVC-specific environment. A project that
+/// explicitly names `clang-cl` or `cl` still gets its dedicated route through [`ask`].
 const INSTALLED_COMPILER_NAMES: &[&str] = &["clang++", "g++", "clang", "gcc", "c++"];
 
 /// The directories an installer puts a compiler in, when `PATH` does not say.
@@ -1185,6 +1241,9 @@ fn ask(
     if is_msvc(&found) {
         return ask_msvc(runner, layout, standard, Some(found), for_file);
     }
+    if is_clang_cl(&found) {
+        return ask_clang_cl(runner, layout, standard, &found, flags, language);
+    }
 
     search_paths(runner, &found, standard, flags, language)
 }
@@ -1196,25 +1255,180 @@ fn ask(
 /// program called `cl` that is not Microsoft's would fail the macro dump and be reported as a compiler that could
 /// not be asked — which is the honest outcome, and not a silent wrong answer.
 ///
-/// # `clang-cl` is not `cl`, and the difference is not cosmetic
-///
-/// Measured on a machine with LLVM 18 installed: `clang-cl` with `cl`'s own macro-dump flags prints **nothing**
-/// and exits `1` — that dump is `cl`'s, and clang's MSVC driver does not implement it. So `clang-cl` stays out of
-/// this branch, deliberately, and pays for it: a `clang-cl` a project **names** (`compiler` in `.cppls.toml`, the
-/// first argument of a compile database entry) falls through to [`search_paths`], which asks it `cl`'s flags as
-/// GNU ones, gets an error, and **skips** the candidate in favour of whatever the machine offers next.
-///
-/// Answering for it properly needs the MSVC search list *plus* the resource directory clang keeps its own builtin
-/// headers in (`lib\clang\18\include`, where `stddef.h` and the `stdarg.h` family live) — one of those without the
-/// other is a toolchain that resolves `<vector>` and cannot find `<stddef.h>`, which is worse than saying so.
-/// [`Toolchain::source`] reports which candidate answered, so the skip is visible rather than silent.
-/// `clang++` — the same compiler, the GNU driver, and what LLVM's Windows installer puts beside `clang-cl` — **is**
-/// handled, and is what `INSTALLED_COMPILER_NAMES` looks for first.
+/// `clang-cl` has its own route: it is Clang, but speaks MSVC's command-line and ABI vocabulary.
 fn is_msvc(program: &Path) -> bool {
     program
         .file_stem()
         .and_then(|name| name.to_str())
         .is_some_and(|name| name.eq_ignore_ascii_case("cl"))
+}
+
+fn is_clang_cl(program: &Path) -> bool {
+    program
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case("clang-cl"))
+}
+
+/// Ask Clang's MSVC-compatible driver for its real search list and predefines.
+///
+/// clang-cl uses the MSVC frontend by default, so the MSVC environment is part of the question. Clang's own options
+/// are passed through `/clang:`, allowing one invocation to print macros and the complete search list, including the
+/// Clang resource directory and the MSVC/Windows SDK directories. If a frontend prints no search list, the fallback
+/// requires both a discovered MSVC layout and Clang's reported resource directory; one without the other is an
+/// incomplete C++ toolchain and must not be reported as usable.
+fn ask_clang_cl(
+    runner: &impl CommandRunner,
+    layout: &include::msvc::WindowsLayout,
+    standard: Option<&str>,
+    compiler: &Path,
+    flags: &[String],
+    language: Language,
+) -> Option<Toolchain> {
+    let mut fallback_msvc = None;
+
+    for candidate in standards_to_try(standard, language.assumed_standards()) {
+        let environment = fallback_msvc
+            .as_ref()
+            .map(include::msvc::Msvc::environment)
+            .unwrap_or_default();
+        if let Some(found) = ask_clang_cl_with(
+            runner,
+            compiler,
+            candidate,
+            standard.is_none(),
+            flags,
+            language,
+            &environment,
+            fallback_msvc.as_ref(),
+        ) {
+            return Some(found);
+        }
+
+        // Most clang-cl installations can print the complete list without asking Visual Studio first. Only the
+        // failure path discovers MSVC and retries, avoiding a `vswhere` process on every successful clang-cl
+        // session.
+        if fallback_msvc.is_none() {
+            fallback_msvc = include::msvc::discover(runner, layout);
+            if let Some(msvc) = &fallback_msvc {
+                let environment = msvc.environment();
+                if let Some(found) = ask_clang_cl_with(
+                    runner,
+                    compiler,
+                    candidate,
+                    standard.is_none(),
+                    flags,
+                    language,
+                    &environment,
+                    Some(msvc),
+                ) {
+                    return Some(found);
+                }
+            }
+        }
+    }
+
+    // A compiler that was named but cannot be asked is not silently replaced with a different compiler by this
+    // function. `discover_with` may continue to a weaker candidate, and records which source eventually answered.
+    None
+}
+
+fn ask_clang_cl_with(
+    runner: &impl CommandRunner,
+    compiler: &Path,
+    standard: Option<&str>,
+    assumed: bool,
+    flags: &[String],
+    language: Language,
+    environment: &[(std::ffi::OsString, std::ffi::OsString)],
+    fallback_msvc: Option<&include::msvc::Msvc>,
+) -> Option<Toolchain> {
+    let mut owned: Vec<String> = vec![
+        "/nologo".to_string(),
+        "/Zc:__cplusplus".to_string(),
+        "/clang:-dM".to_string(),
+        "/clang:-E".to_string(),
+        "/clang:-v".to_string(),
+        "/clang:-x".to_string(),
+        format!("/clang:{}", language.as_driver_flag()),
+    ];
+    owned.extend(flags.iter().map(|flag| format!("/clang:{flag}")));
+    if let Some(standard) = standard {
+        owned.push(if standard == "c++latest" {
+            "/std:c++latest".to_string()
+        } else {
+            format!("/clang:-std={standard}")
+        });
+    }
+    owned.push("-".to_string());
+    let arguments: Vec<&str> = owned.iter().map(String::as_str).collect();
+
+    let output = runner.run(compiler, &arguments, environment)?;
+    let combined = output.combined();
+    let mut system_include_paths = parse_search_list(&combined);
+
+    if system_include_paths.is_empty() {
+        let msvc = fallback_msvc?;
+        let resource = clang_cl_resource_directory(runner, compiler, environment)?;
+        system_include_paths.push(resource.join("include"));
+        system_include_paths.extend(msvc.include_paths());
+        deduplicate_paths(&mut system_include_paths);
+    }
+
+    if system_include_paths.is_empty() {
+        return None;
+    }
+
+    let builtin_macros = parse_builtin_macros(&combined);
+    let macros_missing = builtin_macros.is_empty();
+    Some(Toolchain {
+        compiler: Some(compiler.to_path_buf()),
+        version: parse_version(&combined),
+        system_include_paths,
+        builtin_macros,
+        cuda: false,
+        // The driver identity is stronger than the macro table when the dump failed. This still preserves the
+        // Clang+MSVC grammar surface while the note below keeps the absent predefined values explicitly unknown.
+        dialect: Some(Dialect::ClangCl),
+        standard: standard.map(str::to_string),
+        source: ToolchainSource::Path,
+        note: if macros_missing {
+            Some(
+                "clang-cl could be asked for its search paths, but not its predefined macros; conditions that \
+                 name compiler builtins are Unknown"
+                    .to_string(),
+            )
+        } else {
+            assumed.then(|| assumed_standard_note(standard)).flatten()
+        },
+    })
+}
+
+fn clang_cl_resource_directory(
+    runner: &impl CommandRunner,
+    compiler: &Path,
+    environment: &[(std::ffi::OsString, std::ffi::OsString)],
+) -> Option<PathBuf> {
+    let output = runner.run(compiler, &["/clang:-print-resource-dir"], environment)?;
+    if !output.succeeded {
+        return None;
+    }
+    output
+        .stdout
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(PathBuf::from)
+}
+
+fn deduplicate_paths(paths: &mut Vec<PathBuf>) {
+    let mut kept = Vec::new();
+    for path in std::mem::take(paths) {
+        if !kept.contains(&path) {
+            kept.push(path);
+        }
+    }
+    *paths = kept;
 }
 
 /// Ask Microsoft's compiler: build its search list, then dump its macros.
@@ -1483,9 +1697,8 @@ impl Toolchain {
     ///   library as a module, so `import std;` needs a build step that a project has to have, and until it does there
     ///   is no file to read.
     ///
-    /// [`Dialect`] has two values and these are three compilers, so GCC and Clang share a sentence — and that is
-    /// the honest direction: the fact this layer has is "the compiler is MSVC or it is not", and a sentence that
-    /// guessed which of the two it is would be right half the time for no gain over one that names both mechanisms.
+    /// GCC and Clang have different module-file formats, so this note names both rather than guessing from a source
+    /// spelling. `clang-cl` also takes this branch: despite MSVC compatibility, it is still Clang's module driver.
     ///
     /// The compiler's *name* is deliberately not in the sentence — the dialect is what decides it, and the reader
     /// already knows which compiler they are using.

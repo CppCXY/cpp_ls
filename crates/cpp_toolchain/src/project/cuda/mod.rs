@@ -45,7 +45,7 @@ use serde::Deserialize;
 /// [compile.cuda]
 /// enable = true                                       # read this project as CUDA even if nothing says so
 /// toolkit = "C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v12.4"
-/// host_compiler = "cl"                                # the host dialect: cl (MSVC) or g++/clang++ (GNU)
+/// host_compiler = "cl"                                # cl, clang-cl, clang++, or a GCC-family host compiler
 /// include = ["third_party/cutlass/include"]           # extra include directories for CUDA units
 /// args = ["-arch=sm_80"]                              # extra flags, appended to whatever won
 /// ```
@@ -80,7 +80,7 @@ pub struct CudaSection {
     /// are added as system include paths.
     #[serde(default)]
     pub toolkit: Option<PathBuf>,
-    /// The host compiler's name, for the **dialect**: `cl` is MSVC, `g++`/`gcc`/`clang++` is GNU.
+    /// The host compiler's name, for the **dialect**: `cl`, `clang-cl`, `clang++`, or a GCC-family driver.
     #[serde(default)]
     pub host_compiler: Option<String>,
     /// Extra include directories, relative to the workspace root (or absolute), added after the toolkit's own.
@@ -112,14 +112,15 @@ impl CudaSection {
                 .rsplit(['/', '\\'])
                 .next()
                 .unwrap_or(host)
-                .trim_end_matches(".exe");
+                .to_ascii_lowercase();
+            let name = name.strip_suffix(".exe").unwrap_or(&name);
             let dialect = if name == "cl" {
                 Dialect::Msvc
-            } else if name.contains("g++")
-                || name.contains("gcc")
-                || name.contains("clang")
-                || name == "cc"
-                || name == "c++"
+            } else if name.contains("clang-cl") {
+                Dialect::ClangCl
+            } else if name.contains("clang") {
+                Dialect::Clang
+            } else if name.contains("g++") || name.contains("gcc") || name == "cc" || name == "c++"
             {
                 Dialect::Gnu
             } else {

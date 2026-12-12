@@ -646,6 +646,53 @@ fn the_parser_carries_the_language_and_the_dialect_is_a_vendor() {
         gnu.language().standards().collect::<Vec<_>>(),
         vec![Standard::Cpp17]
     );
+
+    let clang = ParserConfig::new(CppLanguageLevel::Cpp17, None)
+        .with_language(strict)
+        .with_dialect(Dialect::Clang);
+    assert_eq!(
+        clang.language().vendors().collect::<Vec<_>>(),
+        vec![Vendor::Gnu, Vendor::Clang],
+        "Clang keeps both its GNU-compatible and Clang-only spellings"
+    );
+
+    let clang_cl = ParserConfig::new(CppLanguageLevel::Cpp17, None)
+        .with_language(strict)
+        .with_dialect(Dialect::ClangCl);
+    assert_eq!(
+        clang_cl.language().vendors().collect::<Vec<_>>(),
+        vec![Vendor::Gnu, Vendor::Msvc, Vendor::Clang],
+        "clang-cl combines Clang's, GNU-compatible, and MSVC extension surfaces"
+    );
+}
+
+#[test]
+fn clang_dialects_keep_clang_only_syntax() {
+    use cpp_parser::features::{LanguageConfig, Standard};
+    use cpp_parser::{CppLanguageLevel, CppParser, Dialect, ParserConfig};
+
+    let strict = LanguageConfig::new().with_standard(Standard::Cpp20);
+    let source = "void f() { auto block = ^(int n) { return n; }; }";
+
+    for dialect in [Dialect::Clang, Dialect::ClangCl] {
+        let config = ParserConfig::new(CppLanguageLevel::Cpp20, None)
+            .with_language(strict)
+            .with_dialect(dialect);
+        let tree = CppParser::parse(source, config);
+        assert!(
+            tree.get_errors().is_empty(),
+            "{dialect:?} must retain Clang block syntax: {:?}",
+            tree.get_errors()
+        );
+    }
+
+    let gcc = ParserConfig::new(CppLanguageLevel::Cpp20, None)
+        .with_language(strict)
+        .with_dialect(Dialect::Gnu);
+    assert!(
+        !CppParser::parse(source, gcc).get_errors().is_empty(),
+        "a GCC parse must not acquire Clang-only syntax"
+    );
 }
 
 /// **The same source, two configurations** — which is the whole point of the migration, stated as one test.

@@ -1766,7 +1766,7 @@ pub fn predefined_macros_of(config: &CompilerConfig) -> Vec<CommandLineMacro> {
 
             // MSVC's own headers ask `_MSVC_LANG` for the same number, and its value is the language version
             // rather than the compiler's — so it is decided by the standard here too.
-            if config.dialect() == Dialect::Msvc {
+            if config.dialect().is_msvc_compatible() {
                 macros.push(CommandLineMacro::with_value("_MSVC_LANG", value));
             }
         } else if let Some(value) = c_version(standard) {
@@ -2207,6 +2207,15 @@ mod tests {
                 .find(|entry| &*entry.name == "_MSVC_LANG")
                 .and_then(|entry| entry.value.as_deref()),
             Some("201703L")
+        );
+        let clang_cl = CompilerConfig::default()
+            .with_standard("c++17")
+            .with_dialect(Dialect::ClangCl);
+        assert!(
+            predefined_macros_of(&clang_cl)
+                .iter()
+                .any(|entry| &*entry.name == "_MSVC_LANG"),
+            "clang-cl's MSVC-compatible standard library needs the same language macro"
         );
         // And GCC's dialect does not: a name that compiler never defines is a name its headers never ask about.
         let config = CompilerConfig::default().with_standard("c++17");

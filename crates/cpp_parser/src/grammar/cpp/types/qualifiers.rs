@@ -366,10 +366,13 @@ pub(crate) fn ordinary_implementation_keyword(p: &CppParser) -> Option<Implement
 /// knows both vendors cannot answer "is `__int64` a type" by asking whether either is enabled — it needs to know *which
 /// one is reading the file*. `Dialect` is exactly that, and it is the one place where it still is.
 pub(crate) fn a_type_the_compiler_spells(p: &CppParser) -> bool {
-    match p.dialect() {
-        Dialect::Gnu => matches!(
-            p.current_token_text(),
-            "__int128"
+    let text = p.current_token_text();
+    let gnu = matches!(
+        p.dialect(),
+        Dialect::Gnu | Dialect::Clang | Dialect::ClangCl
+    ) && matches!(
+        text,
+        "__int128"
                 | "_Float16"
                 | "_Float32"
                 | "_Float64"
@@ -397,13 +400,11 @@ pub(crate) fn a_type_the_compiler_spells(p: &CppParser) -> bool {
                 | "_Decimal32"
                 | "_Decimal64"
                 | "_Decimal128"
-        ),
-        // MSVC's own integer types. Under GNU they are *not* types: MinGW's `_mingw.h` `#define`s every one of
-        // them (`#define __int64 long long`), so reading them as types there would be reading a macro as a
-        // keyword — the same mistake in the other direction.
-        Dialect::Msvc => matches!(
-            p.current_token_text(),
-            "__int8" | "__int16" | "__int32" | "__int64"
-        ),
-    }
+    );
+    // MSVC's own integer types. Under GCC they are *not* types: MinGW's `_mingw.h` `#define`s every one of them
+    // (`#define __int64 long long`), so reading them as types there would be reading a macro as a keyword — the
+    // same mistake in the other direction. Clang in MSVC-compatible mode accepts both extension families.
+    let msvc = matches!(p.dialect(), Dialect::Msvc | Dialect::ClangCl)
+        && matches!(text, "__int8" | "__int16" | "__int32" | "__int64");
+    gnu || msvc
 }

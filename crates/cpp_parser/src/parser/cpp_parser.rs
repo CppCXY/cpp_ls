@@ -624,21 +624,43 @@ impl<'a> CppParser<'a> {
         tokens: &[CppTokenData],
         config: ParserConfig<'a>,
     ) -> (CppSyntaxTree, EventStreamAudit) {
+        Self::parse_owned_tokens_with_audit(text, tokens.to_vec(), config)
+    }
+
+    /// Parse an already-owned token stream without copying the tokens.
+    ///
+    /// [`CppSyntaxTree`] owns its token stream. Callers that only have a borrowed slice must therefore pay one
+    /// O(n) copy in [`CppParser::parse_tokens`]; a caller that already owns the lexed vector can transfer it here
+    /// directly instead.
+    pub fn parse_owned_tokens(
+        text: &'a str,
+        tokens: Vec<CppTokenData>,
+        config: ParserConfig<'a>,
+    ) -> CppSyntaxTree {
+        Self::parse_owned_tokens_with_audit(text, tokens, config).0
+    }
+
+    /// [`CppParser::parse_owned_tokens`], plus the event stream's balance.
+    pub fn parse_owned_tokens_with_audit(
+        text: &'a str,
+        tokens: Vec<CppTokenData>,
+        config: ParserConfig<'a>,
+    ) -> (CppSyntaxTree, EventStreamAudit) {
         // **The caller's token ranges are input, and input is checked here.** This is a public entry point that takes
         // whatever a caller hands over, and every later slice is `text[start..end]`: a range past the end of the text,
         // one that ends before it starts, one that lands inside a character, or a stream that goes backwards all panicked
         // inside a safe API (`docs/worklog.md` P2-4). A tree that is one empty translation unit and one
         // error is the honest answer — the same shape a parse of garbage produces, so every consumer already handles it.
-        if let Some(problem) = why_the_tokens_do_not_fit(text, tokens) {
+        if let Some(problem) = why_the_tokens_do_not_fit(text, &tokens) {
             return (
-                a_tree_that_says(text, tokens, problem),
+                a_tree_that_says(text, &tokens, problem),
                 EventStreamAudit::default(),
             );
         }
 
         // Same reason as [`CppParser::parse_with_audit`] for the `CppParser::` path.
         let mut errors: Vec<CppParseError> = Vec::new();
-        CppParser::with_tokens(text, tokens.to_vec(), config, &mut errors).run()
+        CppParser::with_tokens(text, tokens, config, &mut errors).run()
     }
 
     /// A parser over `text`, reporting problems into `errors`.

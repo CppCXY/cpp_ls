@@ -248,8 +248,8 @@ fn the_environment_is_read_as_data() {
 
 use super::{
     COMPILER_NAMES, CommandRunner, CompilerConfig, IncludePath, Path, PathBuf, Toolchain,
-    ToolchainSource, discover, find_compiler, find_compiler_among, installed_compilers, is_msvc,
-    parse_builtin_macros, search_paths,
+    ToolchainSource, ask_clang_cl, discover, find_compiler, find_compiler_among,
+    installed_compilers, is_clang_cl, is_msvc, parse_builtin_macros, search_paths,
 };
 use crate::file::paths::{MemoryFiles, normalize_path};
 use crate::include::config::{CompileCommand, CompileCommands};
@@ -553,9 +553,7 @@ fn an_empty_installation_directory_is_not_a_compiler() {
     );
 }
 
-/// **`clang-cl` is not `cl`.** The two are asked in completely different ways — `cl` through `INCLUDE` and a
-/// macro dump that clang's MSVC driver does not implement, everything else through `-E -v` — so a name test
-/// that matched both would send one of them down the other's path.
+/// **`clang-cl` is not `cl`.** The two are distinct driver modes even though both target MSVC.
 #[test]
 fn clang_cl_is_not_mistaken_for_microsofts_compiler() {
     assert!(is_msvc(Path::new(
@@ -568,10 +566,101 @@ fn clang_cl_is_not_mistaken_for_microsofts_compiler() {
 
     assert!(
         !is_msvc(Path::new("C:/Program Files/LLVM/bin/clang-cl.exe")),
-        "clang's MSVC driver: it accepts `cl`'s flags and has no macro dump"
+        "clang's MSVC driver is not `cl`"
     );
+    assert!(is_clang_cl(Path::new(
+        "C:/Program Files/LLVM/bin/clang-cl.exe"
+    )));
     assert!(!is_msvc(Path::new("C:/Program Files/LLVM/bin/clang++.exe")));
+    assert!(!is_clang_cl(Path::new(
+        "C:/Program Files/LLVM/bin/clang++.exe"
+    )));
     assert!(!is_msvc(Path::new("/usr/bin/c++")));
+}
+
+struct ClangClAnswers;
+
+impl CommandRunner for ClangClAnswers {
+    fn run(
+        &self,
+        program: &Path,
+        arguments: &[&str],
+        _environment: &[(std::ffi::OsString, std::ffi::OsString)],
+    ) -> Option<Output> {
+        if program.file_name()?.to_str()? != "clang-cl.exe" {
+            return None;
+        }
+        assert!(
+            arguments.contains(&"/clang:-dM")
+                && arguments.contains(&"/clang:-E")
+                && arguments.contains(&"/clang:-v")
+                && arguments.contains(&"/clang:-x")
+                && arguments.contains(&"/clang:c++"),
+            "clang-cl gets Clang's preprocessing and search-list questions through `/clang:`: {arguments:?}"
+        );
+        assert!(
+            arguments.contains(&"/clang:-std=c++20"),
+            "the stated standard reaches the actual clang-cl driver: {arguments:?}"
+        );
+
+        Some(Output {
+            stdout: "\
+#define __clang__ 1
+#define __GNUC__ 4
+#define _MSC_VER 1941
+#define __cplusplus 202002L
+"
+            .to_string(),
+            stderr: "\
+clang version 19.1.0
+#include \"...\" search starts here:
+#include <...> search starts here:
+ C:\\Program Files\\LLVM\\lib\\clang\\19\\include
+ C:\\Program Files\\Microsoft Visual Studio\\VC\\Tools\\MSVC\\14.51.36231\\include
+End of search list.
+"
+            .to_string(),
+            status: Some(0),
+            succeeded: true,
+        })
+    }
+}
+
+#[test]
+fn clang_cl_is_asked_as_clang_with_an_msvc_search_list() {
+    let found = ask_clang_cl(
+        &ClangClAnswers,
+        &include::msvc::WindowsLayout::default(),
+        Some("c++20"),
+        Path::new("C:/Program Files/LLVM/bin/clang-cl.exe"),
+        &[],
+        Language::Cpp,
+    )
+    .expect("the project's clang-cl answers");
+
+    assert_eq!(found.dialect, Some(Dialect::ClangCl));
+    assert_eq!(
+        found.compiler.as_deref(),
+        Some(Path::new("C:/Program Files/LLVM/bin/clang-cl.exe"))
+    );
+    assert_eq!(found.system_include_paths.len(), 2);
+    assert!(
+        found.system_include_paths[0]
+            .to_string_lossy()
+            .replace('\\', "/")
+            .ends_with("lib/clang/19/include")
+    );
+    assert!(
+        found.system_include_paths[1]
+            .to_string_lossy()
+            .contains("MSVC")
+    );
+    assert!(
+        found
+            .builtin_macros
+            .iter()
+            .any(|define| define.name.as_ref() == "_MSC_VER")
+    );
 }
 
 #[test]
@@ -1304,5 +1393,28 @@ fn a_cached_answer_reads_back_and_its_key_notices_a_difference() {
     assert_ne!(
         one, other_environment,
         "an environment the compiler was given is part of the key"
+    );
+
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let directory = std::env::temp_dir().join(format!(
+        "cppls-command-key-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&directory).expect("the key fixture directory");
+    let compiler = directory.join(if cfg!(windows) {
+        "compiler.exe"
+    } else {
+        "compiler"
+    });
+    std::fs::write(&compiler, b"compiler-one").expect("the first compiler");
+    let before = CachedCommands::the_key(&compiler, &["-E"], &empty);
+    std::fs::write(&compiler, b"compiler-two").expect("the replacement has the same size");
+    let after = CachedCommands::the_key(&compiler, &["-E"], &empty);
+    let _ = std::fs::remove_dir_all(directory);
+
+    assert_ne!(
+        before, after,
+        "a same-path, same-size replacement in the same second is a different compiler"
     );
 }

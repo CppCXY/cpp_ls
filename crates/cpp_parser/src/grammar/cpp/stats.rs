@@ -1979,6 +1979,35 @@ fn at_the_implementations_catch(p: &CppParser) -> bool {
         && p.peek_next_token() == CppTokenKind::LeftParen
 }
 
+/// Parse one or more `catch` handlers, including directives at every joint.
+///
+/// The same sequence terminates an ordinary `try` statement and a function-try-block. It stays here rather than
+/// in the declaration grammar because the handler grammar owns a compound statement and a parameter-like
+/// exception declaration in exactly the same way in both positions.
+pub(crate) fn parse_catch_handler_sequence(p: &mut CppParser) -> Result<usize, CppParseError> {
+    let mut count = 0usize;
+    loop {
+        eat_preprocessor_directives(p)?;
+        if p.current_token() != CppTokenKind::CatchKeyword && !at_the_implementations_catch(p) {
+            break;
+        }
+
+        let handler = p.mark(CppSyntaxKind::CatchStat);
+        p.bump();
+
+        if p.current_token() == CppTokenKind::LeftParen {
+            parse_parameter_list_inline(p)?;
+        }
+
+        eat_preprocessor_directives(p)?;
+        parse_compound_stat(p)?;
+        handler.complete(p);
+        count += 1;
+    }
+
+    Ok(count)
+}
+
 fn parse_try_statement(p: &mut CppParser) -> ParseResult {
     let base = p.open_marks();
     let m = p.mark(CppSyntaxKind::TryStat);
@@ -2061,33 +2090,9 @@ fn parse_try_statement(p: &mut CppParser) -> ParseResult {
         }
     }
 
-    while p.current_token() == CppTokenKind::CatchKeyword || at_the_implementations_catch(p) {
-        let handler = p.mark(CppSyntaxKind::CatchStat);
-        p.bump();
-
-        if p.current_token() == CppTokenKind::LeftParen
-            && let Err(err) = parse_parameter_list_inline(p)
-        {
-            p.close_marks_above(base);
-            return Err(err);
-        }
-
-        // The same joint, one handler along: `catch (E& e)` and its block.
-        if let Err(err) = eat_preprocessor_directives(p) {
-            p.close_marks_above(base);
-            return Err(err);
-        }
-
-        if let Err(err) = parse_compound_stat(p) {
-            p.close_marks_above(base);
-            return Err(err);
-        }
-        handler.complete(p);
-
-        if let Err(err) = eat_preprocessor_directives(p) {
-            p.close_marks_above(base);
-            return Err(err);
-        }
+    if let Err(err) = parse_catch_handler_sequence(p) {
+        p.close_marks_above(base);
+        return Err(err);
     }
 
     Ok(m.complete(p))

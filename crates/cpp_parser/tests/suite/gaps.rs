@@ -1093,7 +1093,8 @@ fn a_conditional_may_decide_an_attribute() {
 /// **A type the target compiler spells** — `__int128`, `_Float16`, `__int64` — and the dialect that decides it.
 ///
 /// A handful of reserved spellings have no single answer: `__int128` is a builtin type to GCC and Clang and a
-/// plain name to cl.exe, `__int64` is the other way round, and `_Float16` belongs to GCC. Read as a *name* — the
+/// plain name to cl.exe, `__int64` is the other way round, and `_Float16` belongs to the GNU-compatible family.
+/// Read as a *name* — the
 /// only reading available before the dialect existed — the failure is silent and shaped like a declaration of
 /// something else:
 ///
@@ -1196,6 +1197,29 @@ fn a_type_may_be_spelled_by_the_compiler() {
             .is_empty(),
         "under GNU `__int64` is an ordinary name, so a typedef of it declares one"
     );
+
+    for (dialect, spelling) in [
+        (Dialect::Clang, "__int128"),
+        (Dialect::ClangCl, "__int128"),
+        (Dialect::ClangCl, "__int64"),
+    ] {
+        let tree = CppParser::parse(
+            &format!("{spelling} value;"),
+            ParserConfig::default().with_dialect(dialect),
+        );
+        assert!(
+            tree.get_errors().is_empty(),
+            "{dialect:?} must read {spelling} as a type: {:?}",
+            tree.get_errors()
+        );
+        assert!(
+            tree.get_red_root().descendants().any(|node| {
+                CppSyntaxKind::from(node.kind()) == CppSyntaxKind::BuiltinType
+                    && node.text().to_string().trim() == spelling
+            }),
+            "{dialect:?} must shape {spelling} as a builtin type"
+        );
+    }
 }
 
 /// **A braced body settles whether a parenthesised group was a parameter list.**
@@ -4180,6 +4204,8 @@ fn constructs_the_parser_reads() {
             "std::vector<std::vector<int>> vv;",
             "struct P { int x; } origin;",
             "struct F; struct G { struct H { int y; }; };",
+            "void run() try { } catch (...) { }",
+            "struct Resource { Resource() try : value(0) { } catch (...) { } int value; };",
             // Function and object types written with parenthesised declarators.
             "int (*signal(int sig))(int);",
             "using Callback = void (*)(int);",
@@ -4933,17 +4959,6 @@ fn constructs_the_parser_does_not_read_yet() {
         ],
     );
 
-    assert_does_not_read_yet(
-        Where::File,
-        &[(
-            "void f() try { } catch (...) { }",
-            "a **function-try-block**: `try` written between the declarator and its body. Valid C++ (checked \
-             with g++ 15), read today as four errors starting at `void`. The `try` was given a rule as a \
-             *statement* (that is why the same tokens are fine inside a body) and not as a part of a function \
-             definition",
-        )],
-    );
-
     // `namespace a::b::inline c { }` used to be here: the `inline` of a **nested** namespace definition, which
     // `parse_name` stopped at with "expected a name". The note said "nothing in the three toolchains on this
     // machine writes it", and that search missed a file — **`bits/std.cc`**, the `std` module source of GCC 15,
@@ -5028,17 +5043,65 @@ fn constructs_the_parser_does_not_read_yet() {
             // They are pinned as *read* in the test above instead, and this list is kept — rather than deleted —
             // so that the next gap has a place to go.
             //
-            // The next gap: a **function-try-block**, whose `try` sits between the declarator and the body.
-            // `try { } catch (const E& e) { }` as a *statement* is read (it is in the list above); the same words
-            // in a function's own position are not, and the declarator's tail accepts `{`, `;`, `:`, `requires`
-            // and an old-style parameter list — not `try`. Found while writing `old_style.rs`, whose list of
-            // "what a modern function declarator continues with" was meant to contain no unsupported spelling.
-            // Rare outside constructors, and loud rather than silent, so it is logged rather than fixed.
-            (
-                "void f() try { } catch (const E& e) { }",
-                "the declarator's tail has no rule for `try`",
-            ),
         ],
+    );
+}
+
+#[test]
+fn a_function_try_block_stays_one_function_definition() {
+    use cpp_parser::{CppAstNode, CppDeclaration, CppParser, CppSyntaxKind, ParserConfig};
+
+    for source in [
+        "void run() try { } catch (...) { }",
+        "void run() noexcept(noexcept(perform())) try { } catch (...) { }",
+        "struct S { S() try : value(1) { } catch (const Error& e) { } int value; };",
+        "struct S { ~S() try { } catch (...) { } };",
+        "struct S { operator int() try { return 1; } catch (...) { return 0; } };",
+        "S::S() try : value(1) { } catch (...) { }",
+    ] {
+        let tree = CppParser::parse(source, ParserConfig::default());
+        assert!(
+            tree.get_errors().is_empty(),
+            "{source}\n{:?}",
+            tree.get_errors()
+        );
+
+        let body = tree
+            .get_red_root()
+            .descendants()
+            .find(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::CompoundStat)
+            .expect("the function body");
+        assert_eq!(
+            body.parent()
+                .map(|parent| CppSyntaxKind::from(parent.kind()))
+                .expect("the body's parent"),
+            CppSyntaxKind::Declaration,
+            "the try block is part of the function definition, not a nested statement"
+        );
+        let declaration =
+            CppDeclaration::cast(body.parent().expect("the function body has a declaration"))
+                .expect("the enclosing node is a declaration");
+        assert!(
+            declaration.is_function_def(),
+            "the semantic declaration view must still recognise the function definition: {source}"
+        );
+        assert!(
+            declaration.get_param_list().is_some(),
+            "the enclosing declaration must expose the function parameters: {source}"
+        );
+        assert!(
+            tree.get_red_root()
+                .descendants()
+                .any(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::CatchStat),
+            "the handler remains a catch node"
+        );
+    }
+
+    assert!(
+        !CppParser::parse("int value try { } catch (...) { }", ParserConfig::default())
+            .get_errors()
+            .is_empty(),
+        "`try` is a function tail, not a variable declaration suffix"
     );
 }
 

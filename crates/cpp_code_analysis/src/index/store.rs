@@ -3567,7 +3567,9 @@ impl<F: FileProvider> SummaryStore<F> {
         // would serve one target's facts to the other. See `CompilerConfig::dialect`.
         bytes.push(match self.config.dialect() {
             Dialect::Gnu => b'g',
+            Dialect::Clang => b'c',
             Dialect::Msvc => b'm',
+            Dialect::ClangCl => b'v',
         });
         // …and **which project family the unit is**, for the same reason one step stronger: the same text is a
         // kernel definition to `nvcc`, an AICore kernel to `ccec`, and to nobody else, so a summary made under one

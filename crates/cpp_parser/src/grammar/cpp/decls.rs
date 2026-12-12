@@ -1410,6 +1410,14 @@ fn parse_declaration_here(p: &mut CppParser) -> ParseResult {
     // A function definition: the last init-declarator was a function declarator and a body
     // follows. `parse_init_declarator` has already recorded the parameters; the body belongs to
     // the declaration.
+    if p.current_token() == CppTokenKind::TryKeyword && p.last_declarator_is_function() {
+        if let Err(err) = parse_function_try_block(p) {
+            p.close_marks_above(base);
+            return Err(err);
+        }
+        return Ok(m.complete(p));
+    }
+
     if p.current_token() == CppTokenKind::LeftBrace {
         if let Err(err) = parse_compound_stat(p) {
             p.close_marks_above(base);
@@ -1469,6 +1477,37 @@ fn parse_declaration_here(p: &mut CppParser) -> ParseResult {
     }
 
     Ok(m.complete(p))
+}
+
+/// Parse the tail of a function-try-block:
+///
+/// ```cpp
+/// void f() try { ... } catch (...) { ... }
+/// S::S() try : member(value) { ... } catch (...) { ... }
+/// ```
+///
+/// The declaration's marker remains open around the body and handlers, so consumers continue to see the
+/// `CompoundStat` as the function definition's direct body rather than as a nested statement child.
+fn parse_function_try_block(p: &mut CppParser) -> ParseResult {
+    expect_token(p, CppTokenKind::TryKeyword)?;
+
+    while p.current_token() == CppTokenKind::Hash {
+        stats::parse_preprocessor_directive(p)?;
+    }
+
+    // A constructor's mem-initializer-list belongs after `try` in a function-try-block.
+    if p.current_token() == CppTokenKind::Colon {
+        parse_member_initializer_list(p)?;
+        parse_further_member_initializer_lists(p)?;
+    }
+
+    while p.current_token() == CppTokenKind::Hash {
+        stats::parse_preprocessor_directive(p)?;
+    }
+
+    parse_compound_stat(p)?;
+    stats::parse_catch_handler_sequence(p)?;
+    Ok(CompleteMarker::empty())
 }
 
 /// Did the specifier sequence just parsed contain a class-like *definition* (a body), as opposed to
@@ -2332,6 +2371,11 @@ fn finish_init_declarator(p: &mut CppParser, m: Marker, declarator_from: usize) 
 
     // **The declaration is completed, and the completed marker is handed back** so that a caller with a body to read
     // can wrap it — see this function's note.
+    // Preserve the answer this function computed. Parsing `noexcept(...)`, a `requires` clause, or a constructor
+    // initializer may itself parse nested declarators and overwrite the parser's live flag; the outer declaration
+    // tail must still know that this declarator was a function when it decides whether `try` starts a
+    // function-try-block.
+    p.set_last_declarator_is_function(declarator_is_function);
     Ok(m.complete(p))
 }
 
@@ -5517,8 +5561,12 @@ fn parse_conversion_operator_declaration(p: &mut CppParser) -> ParseResult {
             name.undo(p);
             return Err(err);
         }
+        // Keep the suffixes inside the declarator, just as the constructor route does. Closing before the parameter
+        // list makes `operator int()` expose a name declarator with no function shape; consumers then cannot tell
+        // it is a function definition or answer its parameters.
+        let suffixes = types::parse_declarator_function_suffixes(p, p.current_event_count());
         name.complete(p);
-        types::parse_declarator_function_suffixes(p, p.current_event_count())
+        suffixes
     })
 }
 
@@ -5742,6 +5790,17 @@ fn parse_declaration_starting_at_a_name(
             return Err(err);
         }
     };
+
+    // A constructor/destructor/conversion operator without a return type is still a function definition when
+    // its `try` is written between the declarator and the body.
+    if p.current_token() == CppTokenKind::TryKeyword {
+        let wrapped = declaration.precede(p, CppSyntaxKind::Declaration);
+        if let Err(err) = parse_function_try_block(p) {
+            p.close_marks_above(base);
+            return Err(err);
+        }
+        return Ok(wrapped.complete(p));
+    }
 
     // A body, or its `;`. A declarator whose parameter list has been read is a *function*, so the brace after
     // it is a definition rather than a braced initializer.

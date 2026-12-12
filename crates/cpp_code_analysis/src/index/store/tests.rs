@@ -452,12 +452,31 @@ fn the_key_knows_which_compiler_the_file_is_read_for() {
         CompilerConfig::default().with_dialect(Dialect::Msvc),
         files.clone(),
     );
-
-    assert_ne!(
-        gnu.context_hash(Path::new("/p/a.cpp")),
-        msvc.context_hash(Path::new("/p/a.cpp")),
-        "the same file read for two compilers is two different summaries"
+    let clang = SummaryStore::with_provider(
+        "r",
+        CompilerConfig::default().with_dialect(Dialect::Clang),
+        files.clone(),
     );
+    let clang_cl = SummaryStore::with_provider(
+        "r",
+        CompilerConfig::default().with_dialect(Dialect::ClangCl),
+        files,
+    );
+
+    let hashes = [
+        gnu.context_hash(Path::new("/p/a.cpp")),
+        clang.context_hash(Path::new("/p/a.cpp")),
+        msvc.context_hash(Path::new("/p/a.cpp")),
+        clang_cl.context_hash(Path::new("/p/a.cpp")),
+    ];
+    for (left, one) in hashes.iter().enumerate() {
+        for (right, two) in hashes.iter().enumerate().skip(left + 1) {
+            assert_ne!(
+                one, two,
+                "compiler identities {left} and {right} must not share a summary"
+            );
+        }
+    }
 }
 
 #[test]

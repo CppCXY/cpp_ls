@@ -140,11 +140,21 @@ pub struct ParserConfig<'cache> {
     skip_bodies: bool,
 }
 
-/// **The vendor a dialect stands for** - the one thing [`Dialect`] ever said about syntax.
-fn dialect_vendor(dialect: Dialect) -> features::Vendor {
+/// **The vendor spellings a dialect accepts**.
+///
+/// Clang is deliberately a GNU-compatible compiler with its own extensions. `clang-cl` additionally accepts the
+/// MSVC language surface. Keeping all applicable vendor bits is different from treating the compiler's identity as
+/// a permissive "all vendors" parse: the compiler mode still decides ambiguous spellings in [`Dialect`].
+fn dialect_vendors(dialect: Dialect) -> &'static [features::Vendor] {
     match dialect {
-        Dialect::Gnu => features::Vendor::Gnu,
-        Dialect::Msvc => features::Vendor::Msvc,
+        Dialect::Gnu => &[features::Vendor::Gnu],
+        Dialect::Clang => &[features::Vendor::Gnu, features::Vendor::Clang],
+        Dialect::Msvc => &[features::Vendor::Msvc],
+        Dialect::ClangCl => &[
+            features::Vendor::Gnu,
+            features::Vendor::Msvc,
+            features::Vendor::Clang,
+        ],
     }
 }
 
@@ -225,11 +235,10 @@ impl<'cache> ParserConfig<'cache> {
     pub fn with_dialect(mut self, dialect: Dialect) -> Self {
         self.dialect = dialect;
         self.dialect_was_named = true;
-        self.lexer_config.language = self
-            .lexer_config
-            .language
-            .with_no_vendors()
-            .with_vendor(dialect_vendor(dialect));
+        self.lexer_config.language = dialect_vendors(dialect).iter().fold(
+            self.lexer_config.language.with_no_vendors(),
+            |language, vendor| language.with_vendor(*vendor),
+        );
         self
     }
 
@@ -240,7 +249,11 @@ impl<'cache> ParserConfig<'cache> {
     /// builders idempotent in either order.
     pub fn with_language(mut self, language: features::LanguageConfig) -> Self {
         self.lexer_config.language = if self.dialect_was_named {
-            language.with_vendor(dialect_vendor(self.dialect))
+            dialect_vendors(self.dialect)
+                .iter()
+                .fold(language.with_no_vendors(), |language, vendor| {
+                    language.with_vendor(*vendor)
+                })
         } else {
             // **Nobody named a compiler**, so nothing is added: a caller that asks for strict C++23 must get strict
             // C++23 even though `Dialect::default()` is GNU (that default is "what a compiler's predefines said", not a

@@ -250,6 +250,18 @@ fn any_run_of_tokens_parses_losslessly() {
     }
 }
 
+#[test]
+fn an_owned_token_stream_has_the_same_result_without_the_borrowed_api_copy() {
+    let whole = CppParser::parse(SOURCE, ParserConfig::default());
+    let owned = whole.get_tokens().to_vec();
+    let tree = CppParser::parse_owned_tokens(SOURCE, owned, ParserConfig::default());
+
+    assert!(tree.get_errors().is_empty(), "{:?}", tree.get_errors());
+    assert_eq!(tree.get_tokens(), whole.get_tokens());
+    assert_eq!(tree.to_source_text(), SOURCE);
+    assert_eq!(tree.root_kind(), CppSyntaxKind::TranslationUnit);
+}
+
 /// **An empty run is a parse of nothing** — not a panic, and not a tree with a phantom token.
 #[test]
 fn an_empty_run_is_an_empty_tree() {
