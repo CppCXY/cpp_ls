@@ -31,6 +31,7 @@
 //! text does, and the VFS is what knows about that. See [`crate::file::vfs`]: the text and its index are made
 //! together and replaced together, so a view's index can never be one edit behind its text.
 
+use super::SyntaxAnalysis;
 use crate::CompilerConfig;
 use crate::MacroInvocation;
 use crate::Origin;
@@ -191,6 +192,10 @@ pub struct FileView {
     /// file with a rendering is a standard-library header of a hundred thousand lines, and a client asks about a
     /// position on every keystroke.
     written_lines: Option<Arc<LineIndex>>,
+    /// **The view's syntax, read once** — the buckets every inlay feature reads, the concepts the tree declares and
+    /// the declaration table its queries share. Built lazily; a clone of a view shares the cell, so a request that
+    /// hands the same view to four features walks the tree once. See [`SyntaxAnalysis`].
+    syntax: Arc<std::cell::OnceCell<SyntaxAnalysis>>,
     /// **One entry per token of the stream the rendering was made from**, in the same order, each saying where the
     /// spelling is in the rendering and where to act on it in the file.
     ///
@@ -238,6 +243,16 @@ impl FileView {
         }
     }
 
+    /// **The view's syntax, read once** — see [`SyntaxAnalysis`].
+    pub fn syntax(&self) -> &SyntaxAnalysis {
+        self.syntax.get_or_init(|| SyntaxAnalysis::of(&self.root))
+    }
+
+    /// **The declaration table this view's queries share** — a shortcut for `self.syntax().shapes()`.
+    pub fn shapes(&self) -> &sema::declarations::ShapeTable {
+        self.syntax().shapes()
+    }
+
     /// A view of an already-parsed one: the red root is rebuilt, and everything else is shared.
     pub fn from_parsed(parsed: ParsedView) -> FileView {
         let root = parsed.tree.get_red_root();
@@ -253,6 +268,7 @@ impl FileView {
             written: parsed.written,
             written_lines: parsed.written_lines,
             reading: parsed.reading,
+            syntax: Arc::default(),
         }
     }
 }
@@ -1001,6 +1017,7 @@ impl FileView {
             written: None,
             written_lines: None,
             reading: Arc::from(Vec::new()),
+            syntax: Arc::default(),
         }
     }
     pub fn parse_with(file: &VfsFile, macros: &MacroEnvironment) -> FileView {
@@ -1102,6 +1119,7 @@ impl FileView {
             written: Some(file.text.clone()),
             written_lines: Some(file.line_index.clone()),
             reading: Arc::from(rendered.spans.as_slice()),
+            syntax: Arc::default(),
         }
     }
 

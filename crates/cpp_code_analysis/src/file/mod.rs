@@ -196,6 +196,9 @@ impl FileAnalysis {
 // still resolve — moving a file is a change to the filesystem, not to the vocabulary.
 pub use cpp_toolchain::{paths, token};
 
+mod analysis;
+pub use analysis::SyntaxAnalysis;
+
 pub mod coordinates;
 pub mod stamp;
 pub mod vfs;

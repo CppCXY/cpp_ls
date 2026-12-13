@@ -544,7 +544,7 @@ impl<F: FileProvider + Clone> Session<F> {
         view: &FileView,
         expression: &CppSyntaxNode,
     ) -> Known<ExpressionType> {
-        let memo = index::project::TypeMemo::default();
+        let memo = index::project::TypeMemo::sharing(view.shapes());
         self.type_of_the_expression_with(&memo, view, expression)
     }
 
@@ -647,7 +647,7 @@ impl<F: FileProvider + Clone> Session<F> {
         }
     }
     pub fn type_at(&self, view: &FileView, offset: ReadingOffset) -> Known<ExpressionType> {
-        let memo = index::project::TypeMemo::default();
+        let memo = index::project::TypeMemo::sharing(view.shapes());
         self.type_at_with(&memo, view, offset)
     }
 
@@ -803,14 +803,14 @@ impl<F: FileProvider + Clone> Session<F> {
     pub fn inlay_hints(&self, view: &FileView, range: SourceRange) -> Vec<ParameterHint> {
         // **One walk for both kinds of parameter hint.** The names at calls and the names at brace lists are two
         // features over the same tree, and each used to walk it separately.
-        let syntax = inlay::InlaySyntax::of(view);
-        let mut hints = inlay::parameter_hints(self.store.index(), view, &syntax, range, |path| {
+        let syntax = view.syntax();
+        let mut hints = inlay::parameter_hints(self.store.index(), view, syntax, range, |path| {
             self.view_of_the_file(path)
         });
         // **A braced construction is a call the tree does not spell as one** — `Widget{3, 4}`. Its elements are the
         // same hint as a call's arguments, and they join the same list before the offsets are moved: a separate
         // category would make the reader ask twice about one line.
-        hints.extend(self.braced_hints(view, &syntax, range));
+        hints.extend(self.braced_hints(view, syntax, range));
 
         // **The range going in is the rendering's; the offsets coming out are the file's.**
         //
@@ -887,12 +887,12 @@ impl<F: FileProvider + Clone> Session<F> {
     pub fn type_hints(&self, view: &FileView, range: SourceRange) -> Vec<inlay::TypeHint> {
         // **One walk for the five type-shaped features** — the auto declarations, the generic lambdas, the
         // enumerators, the deduced template arguments and the braced constructors all read the same tree.
-        let syntax = inlay::InlaySyntax::of(view);
+        let syntax = view.syntax();
         // **One memo for the whole answer.** Every `auto` declaration in the range asks for an expression's type,
         // and a fresh memo per ask meant a fresh `DeclarationShapes` walk of the file per ask.
-        let memo = index::project::TypeMemo::default();
+        let memo = index::project::TypeMemo::sharing(view.shapes());
         let mut hints = inlay::type_hints(
-            &syntax,
+            syntax,
             range,
             |at| match self.type_at_with(&memo, view, ReadingOffset::new(at)) {
                 Known::Yes(found) => Some(found.type_of),
@@ -932,17 +932,17 @@ impl<F: FileProvider + Clone> Session<F> {
         );
         // **And a generic lambda's parameter**, whose type exists only at the call the lambda is an argument of —
         // see [`Session::a_generic_lambdas_parameter_type`], which is where the four rules live.
-        hints.extend(inlay::lambda_parameter_hints(&syntax, range, |parameter| {
+        hints.extend(inlay::lambda_parameter_hints(syntax, range, |parameter| {
             self.a_generic_lambdas_parameter_type(view, parameter)
         }));
         // **Enumerator values**, folded by the same constant reader the hover uses: `Red = 0`, `Blue = 6`.
-        hints.extend(inlay::enum_value_hints(&syntax, range, |at| {
+        hints.extend(inlay::enum_value_hints(syntax, range, |at| {
             self.constant_value_at(view, ReadingOffset::new(at))
         }));
         // **Deduced template arguments at calls** — `make_pair<T = int, U = double>(…)`. The callee is read from the
         // same definition query a hover uses, and each argument's type from the same `type_at` the other hints use.
         hints.extend(inlay::template_argument_hints(
-            &syntax,
+            syntax,
             range,
             |call| self.template_arguments_of_a_call(view, call),
             |argument| match self.type_at_with(
@@ -973,7 +973,7 @@ impl<F: FileProvider + Clone> Session<F> {
     fn braced_hints(
         &self,
         view: &FileView,
-        syntax: &inlay::InlaySyntax,
+        syntax: &crate::file::SyntaxAnalysis,
         range: SourceRange,
     ) -> Vec<ParameterHint> {
         inlay::braced_parameter_hints(self.store.index(), view, syntax, range)
@@ -987,7 +987,7 @@ impl<F: FileProvider + Clone> Session<F> {
         range: SourceRange,
         min_lines: usize,
     ) -> Vec<inlay::ClosingBraceHint> {
-        inlay::closing_brace_hints(view, &inlay::InlaySyntax::of(view), range, min_lines)
+        inlay::closing_brace_hints(view, view.syntax(), range, min_lines)
     }
 
     /// **The values a file passes where another type is expected** — `f(1.5)` for `void f(int)`.
@@ -999,12 +999,12 @@ impl<F: FileProvider + Clone> Session<F> {
     pub fn conversion_hints(&self, view: &FileView, range: SourceRange) -> Vec<inlay::TypeHint> {
         // **One walk for both conversion queries**: the call arguments and the declaration initializers are two
         // shapes of the same question over one tree.
-        let syntax = inlay::InlaySyntax::of(view);
+        let syntax = view.syntax();
         // **One memo for both conversion queries** — the arguments and the declaration initializers ask the same
         // type engine about the same file, and each ask used to build the file's declaration shapes again.
-        let memo = index::project::TypeMemo::default();
+        let memo = index::project::TypeMemo::sharing(view.shapes());
         let mut hints = inlay::conversion_hints(
-            &syntax,
+            syntax,
             range,
             |argument| match self.type_of_the_expression_with(&memo, view, argument) {
                 Known::Yes(found) => found.type_value,
@@ -1027,7 +1027,7 @@ impl<F: FileProvider + Clone> Session<F> {
         // [`Session::type_at`]'s structural answer, exactly as it is for a call's argument.
         hints.extend(inlay::declaration_conversion_hints(
             view,
-            &syntax,
+            syntax,
             range,
             |expression| match self.type_of_the_expression_with(&memo, view, expression) {
                 Known::Yes(found) => found.type_value,

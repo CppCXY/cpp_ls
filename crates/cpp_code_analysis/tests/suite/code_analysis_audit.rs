@@ -337,3 +337,20 @@ fn a_declaration_table_is_created_only_at_an_entry_point() {
     }
     assert!(checked > 0, "the guard found no ShapeTable::new() to watch");
 }
+
+/// **A view reads its syntax once.** The inlay buckets, the concept index and the declaration table are functions of
+/// one tree, and the view is where they are cached: asking twice returns the same value, and the table a query is
+/// handed is the view's own rather than a fresh one per request.
+#[test]
+fn a_view_reads_its_syntax_once() {
+    let session = session_with(&[("/p/a.cpp", "auto f() { return 1; }\n")]);
+    let view = session.view_of_the_file("/p/a.cpp").expect("a view");
+    assert!(
+        std::ptr::eq(view.syntax(), view.syntax()),
+        "the second ask is the first analysis, not a second walk"
+    );
+    assert!(
+        std::ptr::eq(view.shapes(), view.syntax().shapes()),
+        "the declaration table a query reads is the view's"
+    );
+}

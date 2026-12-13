@@ -877,9 +877,12 @@ pub struct DeclarationShapes {
 /// places that spelling appears.
 ///
 /// [`SemanticModel`]: crate::sema::model::SemanticModel
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct ShapeTable {
-    tables: std::cell::RefCell<Vec<(CppSyntaxNode, std::rc::Rc<DeclarationShapes>)>>,
+    // **A shared handle, not the table itself.** A view hands the same table to every query that asks it, so a
+    // clone of the handle must see the builds the other clones made; and the table belongs to one view, so it is
+    // created where the view is.
+    tables: std::rc::Rc<std::cell::RefCell<Vec<(CppSyntaxNode, std::rc::Rc<DeclarationShapes>)>>>,
 }
 
 impl ShapeTable {

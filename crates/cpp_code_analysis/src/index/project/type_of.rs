@@ -190,6 +190,15 @@ impl TypeMemo {
         &self.shapes
     }
 
+    /// **A memo that starts from a view's own table**, so every query of the request shares the shapes the view has
+    /// already built (or builds them once here). The handle is shared, not copied — see [`ShapeTable`].
+    pub(crate) fn sharing(shapes: &sema::declarations::ShapeTable) -> Self {
+        Self {
+            shapes: shapes.clone(),
+            ..Self::default()
+        }
+    }
+
     /// **The type of a node already asked about, if it was.**
     pub(crate) fn remembered_type(
         &self,

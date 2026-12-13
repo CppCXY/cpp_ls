@@ -145,13 +145,16 @@ impl<F: FileProvider + Clone> Session<F> {
         let Some(view) = self.view_of_the_file(&file) else {
             return Vec::new();
         };
-        let Some(token) = token_at(&view.root, fact.name_range.start_offset) else {
-            return Vec::new();
-        };
-        let Some(concept_node) = token
-            .parent_ancestors()
-            .find(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::ConceptDecl)
-        else {
+        // **The view's own concept index first** — one walk per view, however many concepts a chain names — and the
+        // token ancestors as the fallback for a tree whose analysis was built before the concept was written.
+        let concept_node = view.syntax().concept(&fact.qualified_name()).or_else(|| {
+            token_at(&view.root, fact.name_range.start_offset).and_then(|token| {
+                token
+                    .parent_ancestors()
+                    .find(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::ConceptDecl)
+            })
+        });
+        let Some(concept_node) = concept_node else {
             return Vec::new();
         };
         let mut concepts: Vec<String> = Vec::new();
@@ -230,13 +233,14 @@ impl<F: FileProvider + Clone> Session<F> {
         let Some(view) = self.view_of_the_file(&file) else {
             return;
         };
-        let Some(token) = token_at(&view.root, fact.name_range.start_offset) else {
-            return;
-        };
-        let Some(concept_node) = token
-            .parent_ancestors()
-            .find(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::ConceptDecl)
-        else {
+        let concept_node = view.syntax().concept(&fact.qualified_name()).or_else(|| {
+            token_at(&view.root, fact.name_range.start_offset).and_then(|token| {
+                token
+                    .parent_ancestors()
+                    .find(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::ConceptDecl)
+            })
+        });
+        let Some(concept_node) = concept_node else {
             return;
         };
 
