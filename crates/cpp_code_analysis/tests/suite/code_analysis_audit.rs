@@ -116,6 +116,62 @@ auto f(n::A auto a) {
     );
 }
 
+/// **A requires-clause constrains its parameter too.** `template <class T> requires n::A<T>` — the clause's typed
+/// condition names `n::A`, and the completion inside the body must offer what the concept requires. The old text
+/// reader cut the clause at `&&` and took the first word, so a qualified concept became `n`.
+#[test]
+fn a_requires_clause_constrains_its_parameter() {
+    let source = "\
+namespace n {
+template <class T>
+concept A = requires(T a) { a.foo; };
+}
+
+template <class T>
+requires n::A<T>
+void f(T a) {
+    a.
+}
+";
+    let session = session_with(&[("/p/a.cpp", source)]);
+    let at = source
+        .find("a.\n")
+        .expect("the fixture writes the member access")
+        + 2;
+    let labels = labels_at(&session, "/p/a.cpp", at);
+    assert!(
+        labels.iter().any(|label| label == "foo"),
+        "`n::A<T>` requires `a.foo`, so the member list holds it: {labels:?}"
+    );
+}
+
+/// **A template head's constraint is a typed parameter's constraint.** `template <n::A T>` — the head's parameter
+/// is a `TemplateParameter`, and the concept is the qualified name its specifier sequence writes.
+#[test]
+fn a_head_constraint_constrains_its_parameter() {
+    let source = "\
+namespace n {
+template <class T>
+concept A = requires(T a) { a.foo; };
+}
+
+template <n::A T>
+void f(T a) {
+    a.
+}
+";
+    let session = session_with(&[("/p/a.cpp", source)]);
+    let at = source
+        .find("a.\n")
+        .expect("the fixture writes the member access")
+        + 2;
+    let labels = labels_at(&session, "/p/a.cpp", at);
+    assert!(
+        labels.iter().any(|label| label == "foo"),
+        "`n::A` constrains `T`, so the member list holds `foo`: {labels:?}"
+    );
+}
+
 /// **A C file is offered C's vocabulary, not C++'s.** `static_cast` and `static_assert` are not words a C compiler
 /// knows, and offering them in a `.c` file is a claim that is false.
 #[test]

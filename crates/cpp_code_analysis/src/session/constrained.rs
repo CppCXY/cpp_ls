@@ -26,8 +26,15 @@ use super::*;
 use crate::CompletionItem;
 use crate::completion;
 use crate::sema;
+use cpp_parser::CppAstNode;
+use cpp_parser::CppAstToken;
+use cpp_parser::CppExpr;
+use cpp_parser::CppNameExpr;
+use cpp_parser::CppParamList;
+use cpp_parser::CppRequiresClause;
 use cpp_parser::CppSyntaxKind;
 use cpp_parser::CppSyntaxNode;
+use cpp_parser::CppTemplateParamList;
 use cpp_parser::SourceRange;
 use cpp_parser::token_at;
 
@@ -152,22 +159,31 @@ impl<F: FileProvider + Clone> Session<F> {
             .descendants()
             .filter(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::Requirement)
         {
-            let text = requirement.text().to_string();
-            let Some(arrow) = text.find("->") else {
+            // **The requirement's expression is a call, and the call names the member.** `{ a.foo() }` constrains
+            // `foo`'s result; a requirement that is not a call (`a.count;`) constrains no result. The member is read
+            // with the same typed reader a completion uses, not by searching the requirement's text.
+            let Some(expression) = requirement.descendants().find_map(CppExpr::cast) else {
                 continue;
             };
-            let expression = text[..arrow].trim();
-            // `{ a.foo() }` names the member; `a.foo() == 42` does not constrain its result and is not matched.
-            if !expression.contains(&format!(".{member}("))
-                && !expression.contains(&format!("->{member}("))
+            if CppSyntaxKind::from(expression.syntax().kind()) != CppSyntaxKind::CallExpr
+                || the_member_a_call_names(expression.syntax()).as_deref() != Some(member)
             {
                 continue;
             }
-            let constraint = text[arrow + 2..].trim().trim_end_matches(';').trim();
-            for concept in the_concepts_a_constraint_names(constraint) {
-                if !concepts.contains(&concept) {
-                    concepts.push(concept);
-                }
+            // **The trailing type is a node, and the first name it writes is the concept it applies.** A `-> n::A<T>`
+            // requirement names `n::A`; the arguments are not part of the name a concept is looked up by.
+            let Some(trailing) = requirement
+                .descendants()
+                .find(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::TrailingReturnType)
+            else {
+                continue;
+            };
+            let Some(name) = trailing.descendants().find_map(CppNameExpr::cast) else {
+                continue;
+            };
+            let concept = name.get_qualified_name_without_arguments();
+            if !concept.is_empty() && !concepts.contains(&concept) {
+                concepts.push(concept);
             }
         }
         concepts
@@ -270,133 +286,159 @@ impl<F: FileProvider + Clone> Session<F> {
 ///
 /// Three spellings say it, and a parameter may be constrained by more than one of them:
 ///
-/// * `A auto a` — the word before `auto`, read from the text between the previous comma and the name (a
-///   `ParameterList`'s contents are tokens, not nodes);
-/// * `template <A T> ... (T t)` — the parameter's type names a template parameter, and the constraint is in the head
-///   one level up, under a `TemplateDecl`;
-/// * `template <class T> requires A<T> ...` — a requires-clause on the declaration, whose terms name concepts.
+/// * `A auto a` — the typed type-constraint the parser records in front of the placeholder;
+/// * `template <A T> ... (T t)` — the parameter's written type names a template parameter, and the constraint is in
+///   the head one level up, under a `TemplateDecl`;
+/// * `template <class T> requires A<T> ...` — a requires-clause on the declaration, whose typed condition names the
+///   concepts.
+///
+/// The parameter list is a typed `CppParamList`, and **nothing here splits text**: the old reader found the word
+/// before `auto` by taking the bytes between commas, which read `n::A` as `A` and lost the qualifier.
 fn the_concepts_constraining(root: &CppSyntaxNode, name: usize) -> Vec<String> {
     let mut concepts: Vec<String> = Vec::new();
-    let Some(token) = token_at(root, name) else {
-        return concepts;
-    };
-    let Some(list) = token
-        .parent_ancestors()
-        .find(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::ParameterList)
+    let Some(list) = token_at(root, name)
+        .and_then(|token| token.parent_ancestors().find_map(CppParamList::cast))
     else {
         return concepts;
     };
-    let text = list.text().to_string();
-    let start = usize::from(list.text_range().start());
-    let Some(before) = text.get(..name.saturating_sub(start)) else {
-        return concepts;
-    };
-    let parameter = before.rsplit(',').next().unwrap_or_default().trim();
-    let words = the_words(parameter);
-    if let Some(at) = words.iter().position(|word| *word == "auto") {
-        if let Some(constraint) = at.checked_sub(1).and_then(|at| words.get(at)) {
-            concepts.push((*constraint).to_string());
-        }
-    } else if let Some(written_type) = words.last()
-        && let Some(constraint) = the_head_constraint_of(&list, written_type)
+    // **The parameter whose name starts at the offset** — a binding carries the name's own range, so this is an
+    // equality, not a range comparison against every node.
+    let parameter = list.get_params().find(|parameter| {
+        parameter
+            .get_name()
+            .is_some_and(|token| usize::from(token.syntax().text_range().start()) == name)
+    });
+    if let Some(parameter) = parameter
+        && let Some(specifiers) = parameter.get_decl_specifiers()
     {
-        concepts.push(constraint);
+        if let Some(constraint) = specifiers.get_type_constraint() {
+            if let Some(written) = the_constraints_name(&constraint) {
+                concepts.push(written);
+            }
+        } else if let Some(written_type) = specifiers.get_type_name()
+            && let Some(constraint) =
+                the_head_constraint_of(&list, &written_type.get_qualified_name())
+        {
+            concepts.push(constraint);
+        }
     }
-    // **A requires-clause is a constraint of the same kind**, and it is written beside the template head rather than
-    // in it. Read from the text for the same reason as the two above: the clause is a `RequiresClause` node, and the
-    // concepts it names are its leading identifiers.
-    // **Inside the declaration the parameter belongs to**, not anywhere above it: an ancestor's descendants reach
-    // every other declaration in the file, and a clause three functions further down is not this parameter's. Measured
-    // the first way: a completion in an unconstrained function offered the names of a concept another function wrote.
+    // **A requires-clause is a condition, and the parser has it as a typed expression.** Read from the clause's own
+    // node — not from the text — so `requires A<T> && B<T>` names the two concepts without a `&&` split.
     let declaration = list
+        .syntax()
         .ancestors()
         .find(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::Declaration);
-    if let Some(clause) = declaration.and_then(|declaration| {
-        declaration
-            .descendants()
-            .find(|child| CppSyntaxKind::from(child.kind()) == CppSyntaxKind::RequiresClause)
-    }) {
-        for concept in the_concepts_a_constraint_names(&clause.text().to_string()) {
-            if !concepts.contains(&concept) {
-                concepts.push(concept);
-            }
-        }
+    if let Some(clause) = declaration
+        .and_then(|declaration| declaration.descendants().find_map(CppRequiresClause::cast))
+        && let Some(condition) = clause.get_condition()
+    {
+        the_concepts_an_expression_names(&condition, &mut concepts);
     }
     concepts
 }
 
+/// **The concept name a type-constraint writes** — `n::A` for `n::A auto a`, `C<T>`'s `C` for a constraint with
+/// arguments.
+fn the_constraints_name(constraint: &CppSyntaxNode) -> Option<String> {
+    let name = constraint
+        .children()
+        .find_map(CppNameExpr::cast)
+        .or_else(|| constraint.descendants().find_map(CppNameExpr::cast))?;
+    let written = name.get_qualified_name_without_arguments();
+    (!written.is_empty()).then_some(written)
+}
+
+/// **The concept names a constraint expression applies** — `A<T> && B<T>` names two, `sizeof(T) > 0` names none.
+///
+/// The expression is the typed one the parser built; `&&`/`||` are binary operators with an operator token, and a
+/// term names the first name it writes. This replaces the text splitter that cut the spelling at `&&`.
+fn the_concepts_an_expression_names(expression: &CppExpr, names: &mut Vec<String>) {
+    match expression {
+        CppExpr::BinaryExpr(binary)
+            if matches!(binary.get_operator_text().as_deref(), Some("&&" | "||")) =>
+        {
+            if let Some(lhs) = binary.get_lhs() {
+                the_concepts_an_expression_names(&lhs, names);
+            }
+            if let Some(rhs) = binary.get_rhs() {
+                the_concepts_an_expression_names(&rhs, names);
+            }
+        }
+        CppExpr::ParenExpr(paren) => {
+            if let Some(inner) = paren.get_expr() {
+                the_concepts_an_expression_names(&inner, names);
+            }
+        }
+        // A requires-expression asks whether statements compile; it names no concept through `&&`.
+        CppExpr::RequiresExpr(_) => {}
+        _ => {
+            let Some(name) = expression
+                .syntax()
+                .descendants()
+                .find_map(CppNameExpr::cast)
+            else {
+                return;
+            };
+            let written = name.get_qualified_name_without_arguments();
+            if !written.is_empty()
+                && !matches!(written.as_str(), "true" | "false" | "requires")
+                && !names.contains(&written)
+            {
+                names.push(written);
+            }
+        }
+    }
+}
+
 /// **The constraint written in a template head** — `A` for `template <A T>` when the type being looked for is `T`.
-fn the_head_constraint_of(list: &CppSyntaxNode, written_type: &str) -> Option<String> {
+fn the_head_constraint_of(list: &CppParamList, written_type: &str) -> Option<String> {
     // **The head is a *child* of the declaration the function sits in**, not an ancestor of the parameter list: the
     // grammar keeps `template <...>` and what it introduces in one `Declaration`, with the head under a
     // `TemplateDecl`, so that a caller can tell a template from its declaration.
     let declaration = list
+        .syntax()
         .ancestors()
         .find(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::Declaration)?;
-    let head = declaration.ancestors().find_map(|ancestor| {
-        let head = ancestor.children().find(|child| {
-            CppSyntaxKind::from(child.kind()) == CppSyntaxKind::TemplateParameterList
-        });
-        head.or_else(|| {
-            ancestor
-                .children()
-                .find(|child| CppSyntaxKind::from(child.kind()) == CppSyntaxKind::TemplateDecl)
-                .and_then(|introduced| {
-                    introduced.children().find(|child| {
-                        CppSyntaxKind::from(child.kind()) == CppSyntaxKind::TemplateParameterList
-                    })
-                })
-        })
-    })?;
-    // **The head's parameters may be nodes or plain tokens** — same shape as a `ParameterList`, so the text is the
-    // one reader that answers both: `(HasFoo T)` split at the commas names each parameter, and the word before the
-    // one being looked for is its constraint.
-    let mut heads: Vec<String> = head
+    let head = declaration
         .children()
-        .map(|parameter| parameter.text().to_string())
-        .collect();
-    if heads.is_empty() {
-        let text = head.text().to_string();
-        let inside = text.trim_start_matches('<').trim_end_matches('>');
-        heads = inside.split(',').map(|part| part.to_string()).collect();
-    }
-    for parameter in heads {
-        let words = the_words(&parameter);
-        let Some(last) = words.last() else {
+        .find(|child| CppSyntaxKind::from(child.kind()) == CppSyntaxKind::TemplateDecl)
+        .and_then(|introduced| introduced.children().find_map(CppTemplateParamList::cast))
+        .or_else(|| declaration.children().find_map(CppTemplateParamList::cast))?;
+    for parameter in head.get_params() {
+        let Some(specifiers) = parameter.get_decl_specifiers() else {
             continue;
         };
-        if *last != written_type || words.len() < 2 {
+        // The names the parameter's specifier sequence writes: `integral T` is two, `A T` one and a declarator,
+        // `class T` one. The constraint is a name other than the parameter's own.
+        let names: Vec<String> = specifiers
+            .syntax()
+            .children()
+            .filter(|child| {
+                matches!(
+                    CppSyntaxKind::from(child.kind()),
+                    CppSyntaxKind::NamedType | CppSyntaxKind::TemplateType
+                )
+            })
+            .filter_map(|child| child.children().find_map(CppNameExpr::cast))
+            .map(|name| name.get_qualified_name_without_arguments())
+            .collect();
+        let declared = parameter
+            .get_name()
+            .map(|token| token.get_name_text().to_string());
+        if declared.as_deref() != Some(written_type)
+            && !names.iter().any(|name| name == written_type)
+        {
             continue;
         }
-        let constraint = words[words.len() - 2];
-        if matches!(constraint, "class" | "typename" | "template" | "concept") {
-            continue;
+        for name in names {
+            if name != written_type
+                && !matches!(name.as_str(), "class" | "typename" | "template" | "concept")
+            {
+                return Some(name);
+            }
         }
-        return Some(constraint.to_string());
     }
     None
-}
-
-/// **The concept names a constraint expression applies** — `A<T> && B<T>` names two, `sizeof(T) > 0` names none.
-fn the_concepts_a_constraint_names(text: &str) -> Vec<String> {
-    let body = text.trim().trim_start_matches("requires").trim();
-    let mut names: Vec<String> = Vec::new();
-    for term in body.split("&&").flat_map(|part| part.split("||")) {
-        let term = term.trim_matches(|character: char| {
-            character == '(' || character == ')' || character.is_whitespace()
-        });
-        let name: String = term
-            .chars()
-            .take_while(|character| character.is_alphanumeric() || *character == '_')
-            .collect();
-        if !name.is_empty()
-            && !matches!(name.as_str(), "true" | "false" | "requires")
-            && !names.contains(&name)
-        {
-            names.push(name);
-        }
-    }
-    names
 }
 
 /// **The member a call names** — `foo` for `a.foo()`.
@@ -406,63 +448,35 @@ fn the_member_a_call_names(call: &CppSyntaxNode) -> Option<String> {
     (!access.member.is_empty()).then_some(access.member.clone())
 }
 
-/// The identifier-shaped words of a spelling, in order.
-fn the_words(text: &str) -> Vec<&str> {
-    text.split(|character: char| !character.is_alphanumeric() && character != '_')
-        .filter(|word| !word.is_empty())
-        .collect()
-}
-
 /// **The concepts a concept's body applies** — `Combinable`'s `HasFoo<T> && HasBar<T>` names two.
 ///
-/// The body is the text after the `=` that defines the concept. A body that starts with `requires` is a
-/// requires-expression, whose member names are collected directly and which names no further concept through `&&`;
-/// anything else is a constraint expression, and each of its `&&`/`||` terms starts with the concept it applies.
-/// The `=` is searched for **after** the word `concept`, so a default argument in the template head
-/// (`template <class T = int>`) is not mistaken for the definition.
+/// The body is the concept declaration's own typed expression: `&&`/`||` are its binary operators, and a
+/// requires-expression names no further concept through them (its requirements are collected by the walk that needs
+/// them). The old reader searched the declaration's text for `=` and split at `&&`.
 fn the_concepts_a_body_names(node: &CppSyntaxNode) -> Vec<String> {
-    let text = node.text().to_string();
-    let after_the_keyword = text.find("concept").map_or(0, |at| at + "concept".len());
-    let Some(equals) = text[after_the_keyword..].find('=') else {
+    let mut expressions = node.children().filter_map(CppExpr::cast);
+    // The declaration's first expression is its name — `ConceptDecl > [NameExpr "Both", BinaryExpr …]`.
+    let _name = expressions.next();
+    let Some(body) = expressions.next() else {
         return Vec::new();
     };
-    let body = text[after_the_keyword + equals + 1..].trim();
-    let body = body.trim_end_matches(';').trim();
-    if body.starts_with("requires") {
-        return Vec::new();
-    }
-    body.split("&&")
-        .flat_map(|part| part.split("||"))
-        .filter_map(|term| {
-            let term = term.trim_matches(|character: char| {
-                character == '(' || character == ')' || character.is_whitespace()
-            });
-            let name: String = term
-                .chars()
-                .take_while(|character| character.is_alphanumeric() || *character == '_')
-                .collect();
-            (!name.is_empty() && !matches!(name.as_str(), "true" | "false" | "requires"))
-                .then_some(name)
-        })
-        .collect()
+    let mut names = Vec::new();
+    the_concepts_an_expression_names(&body, &mut names);
+    names
 }
 
 /// The names a requires-expression binds — `(T a)` is `a`, `(T a, U b)` is `a` and `b`.
+///
+/// The list is the expression's own `CppParamList`, a typed child rather than text between the parentheses.
 fn the_parameter_names_of(requires: &CppSyntaxNode) -> Vec<String> {
-    let Some(open) = requires.text().to_string().find('(') else {
-        return Vec::new();
-    };
-    let Some(close) = requires.text().to_string()[open..].find(')') else {
-        return Vec::new();
-    };
-    let inside = &requires.text().to_string()[open + 1..open + close];
-    inside
-        .split(',')
-        .filter_map(|parameter| {
-            parameter
-                .rsplit(|character: char| !character.is_alphanumeric() && character != '_')
-                .find(|word| !word.is_empty())
-                .map(|word| word.to_string())
-        })
-        .collect()
+    let list = requires
+        .children()
+        .find_map(CppParamList::cast)
+        .or_else(|| requires.descendants().find_map(CppParamList::cast));
+    list.map(|list| {
+        list.get_params()
+            .filter_map(|parameter| parameter.get_name_text())
+            .collect()
+    })
+    .unwrap_or_default()
 }
