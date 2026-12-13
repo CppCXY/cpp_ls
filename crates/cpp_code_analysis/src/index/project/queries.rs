@@ -293,7 +293,7 @@ pub fn member_definitions_across_files(
 
     let Known::Yes((object_type, _)) = type_of_expression_memoed(
         &memo,
-        &sema::declarations::ShapeTable::new(),
+        memo.shapes(),
         index,
         declaring,
         scopes,
@@ -304,7 +304,7 @@ pub fn member_definitions_across_files(
     ) else {
         let Known::Unknown(reason) = type_of_expression_memoed(
             &memo,
-            &sema::declarations::ShapeTable::new(),
+            memo.shapes(),
             index,
             declaring,
             scopes,
@@ -430,6 +430,7 @@ fn the_scope_of_the_answer(
 /// with the class's scope, is a member of it for this question. The fallback is deliberately narrow: it only looks
 /// at the resolved class's file and only answers a name that matches, so a `parse` in another header is not a jump.
 fn a_static_member_fact(
+    shapes: &sema::declarations::ShapeTable,
     index: &ProjectIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
@@ -440,8 +441,7 @@ fn a_static_member_fact(
     if qualifier.is_empty() || member.is_empty() {
         return None;
     }
-    let shapes = sema::declarations::ShapeTable::new();
-    let class = resolve_aliases(&shapes, index, scopes, root, path, qualifier);
+    let class = resolve_aliases(shapes, index, scopes, root, path, qualifier);
     let Known::Yes(found) = index.definition(&class, path) else {
         return None;
     };
@@ -609,7 +609,10 @@ pub fn definitions_across_files(
             // **A member fact whose class scope the reading did not recover.** Some library declarations place a
             // macro before `static` (`JSON_HEDLEY_WARN_UNUSED_RESULT`), and those facts are filed without a scope —
             // so `members_of` cannot see them. The class file is still known, and the fact is there; ask it directly.
-            if let Some(found) = a_static_member_fact(index, scopes, root, path, &name) {
+            // **The one table this fallback needs.** The member question above built its own for its own request;
+            // this is the name-query boundary, so it creates the table it passes down.
+            let shapes = sema::declarations::ShapeTable::new();
+            if let Some(found) = a_static_member_fact(&shapes, index, scopes, root, path, &name) {
                 return Known::Yes(found);
             }
             if let Some((qualifier, last)) = name.rsplit_once("::")

@@ -34,6 +34,7 @@ use std::sync::Arc;
 /// chain: `v.front` on a `std::vector<int>` is substituted from the *object's* type, which is a different question
 /// with a different source of arguments.
 pub(crate) fn substituted_at_the_use(
+    shapes: &sema::declarations::ShapeTable,
     index: &ProjectIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
@@ -47,13 +48,7 @@ pub(crate) fn substituted_at_the_use(
         return type_of;
     }
 
-    let (names, _) = named.parameters_of(
-        &sema::declarations::ShapeTable::new(),
-        index,
-        scopes,
-        root,
-        path,
-    );
+    let (names, _) = named.parameters_of(shapes, index, scopes, root, path);
     if names.is_empty() {
         return type_of;
     }
@@ -63,7 +58,7 @@ pub(crate) fn substituted_at_the_use(
     // [`crate::TypeSubstitutions::with_defaults`]. The defaults are written in the declaration's own parameter names
     // (`U = T`), so each one is substituted with what the use wrote before it stands for anything; a default that
     // names itself is left alone by `TypeSubstitutions::get`.
-    let written_defaults = named.parameter_defaults_of(index, root);
+    let written_defaults = named.parameter_defaults_of(shapes, index, root);
     let written_arguments: Vec<ComputedType> = arguments.clone();
     let mut defaults: Vec<ComputedType> = Vec::with_capacity(written_defaults.len());
     for default in &written_defaults {
@@ -643,6 +638,7 @@ pub(crate) fn lists_usable_parameter_names<N: AsRef<str>>(names: &[N]) -> bool {
 /// base's members. The alias's `type_of` is the base's spelling, already substituted with the use's arguments, so it is
 /// the step this walk needs: one level of alias, then the same question.
 pub(crate) fn an_element_type_through_the_members(
+    shapes: &sema::declarations::ShapeTable,
     index: &ProjectIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
@@ -704,15 +700,9 @@ pub(crate) fn an_element_type_through_the_members(
         // order, which is why both parts are removed here and the arguments stay in the substitution.
         let bare_target = without_arguments(target.trim()).to_string();
         let qualified = resolved_in_the_enclosing_scopes(index, scopes, path, class, &bare_target);
-        let qualified = resolve_aliases(
-            &sema::declarations::ShapeTable::new(),
-            index,
-            scopes,
-            root,
-            path,
-            &qualified,
-        );
+        let qualified = resolve_aliases(shapes, index, scopes, root, path, &qualified);
         if let Some(found) = an_element_type_through_the_members(
+            shapes,
             index,
             scopes,
             root,
@@ -732,15 +722,9 @@ pub(crate) fn an_element_type_through_the_members(
         .unwrap_or_default()
     {
         let base = resolved_in_the_enclosing_scopes(index, scopes, path, class, base.trim());
-        let base = resolve_aliases(
-            &sema::declarations::ShapeTable::new(),
-            index,
-            scopes,
-            root,
-            path,
-            &base,
-        );
+        let base = resolve_aliases(shapes, index, scopes, root, path, &base);
         if let Some(found) = an_element_type_through_the_members(
+            shapes,
             index,
             scopes,
             root,

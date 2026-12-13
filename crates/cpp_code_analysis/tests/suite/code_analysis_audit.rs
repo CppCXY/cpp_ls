@@ -235,3 +235,49 @@ fn types_and_parameters_are_not_split_on_a_bare_comma() {
         }
     }
 }
+
+/// **A declaration table is created at an entry point, never inside a query that was given one.** `ShapeTable` is a
+/// function of one tree, and building it per query is what made a diagnostics pass quadratic; an internal function
+/// that takes `shapes` and then calls `ShapeTable::new()` is the mistake this pins. Every such function now passes
+/// its caller's table, and the `new()` calls that remain are the public entry points that have none to take.
+#[test]
+fn a_declaration_table_is_created_only_at_an_entry_point() {
+    let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/index/project");
+    let mut checked = 0;
+    for entry in std::fs::read_dir(&directory).expect("the crate's own source") {
+        let path = entry.expect("a source file").path();
+        if path.extension().is_none_or(|extension| extension != "rs") {
+            continue;
+        }
+        let source = std::fs::read_to_string(&path).expect("the crate's own source");
+        let lines: Vec<&str> = source.lines().collect();
+        for (at, line) in lines.iter().enumerate() {
+            if !line.contains("ShapeTable::new()") {
+                continue;
+            }
+            let mut signature = String::new();
+            for back in (0..=at).rev() {
+                let trimmed = lines[back].trim_start();
+                if trimmed.starts_with("fn ")
+                    || trimmed.starts_with("pub fn ")
+                    || trimmed.starts_with("pub(crate) fn ")
+                {
+                    let end = (back + 8).min(at);
+                    signature = lines[back..=end].join(" ");
+                    break;
+                }
+            }
+            assert!(
+                !signature.contains("shapes: &sema::declarations::ShapeTable")
+                    && !signature.contains("shapes: &ShapeTable"),
+                "{}:{} creates a ShapeTable inside a query that already takes one; pass it through",
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("?"),
+                at + 1
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked > 0, "the guard found no ShapeTable::new() to watch");
+}

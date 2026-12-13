@@ -399,6 +399,7 @@ pub(crate) fn type_of_expression_inner(
         );
         if let Known::Yes((awaiter, _)) = awaited
             && let Some(settled) = operator_returns_of(
+                shapes,
                 index,
                 declaring,
                 scopes,
@@ -642,12 +643,13 @@ pub(crate) fn type_of_expression_inner(
                         // — a member of a class template applied to arguments, which
                         // `member_fact`'s pattern rule resolves once it is asked with those
                         // arguments.
-                        let type_of =
-                            a_trait_alias_resolved(index, scopes, root, path, &named, &type_of)
-                                .unwrap_or(type_of);
+                        let type_of = a_trait_alias_resolved(
+                            shapes, index, scopes, root, path, &named, &type_of,
+                        )
+                        .unwrap_or(type_of);
                         Known::Yes((
                             substituted_at_the_use(
-                                index, scopes, root, path, expression, &named, type_of,
+                                shapes, index, scopes, root, path, expression, &named, type_of,
                             ),
                             named.file(path),
                         ))
@@ -936,6 +938,7 @@ pub(crate) fn type_of_expression_inner(
             left_class,
             ComputedType::Named(_) | ComputedType::Generic(_)
         ) && let Some(returns) = operator_returns_of(
+            shapes,
             index,
             declaring,
             scopes,
@@ -1072,6 +1075,7 @@ pub(crate) fn type_of_expression_inner(
                     // operator promises. Tried first: a class that defines it has said what `*` means for itself.
                     Some(_) | None => {
                         if let Some(returns) = operator_returns_of(
+                            shapes,
                             index,
                             declaring,
                             scopes,
@@ -1165,6 +1169,7 @@ pub(crate) fn type_of_expression_inner(
                         | ComputedType::Generic(_)
                         | ComputedType::TemplateParameter(_)
                 ) && let Some(returns) = operator_returns_of(
+                    shapes,
                     index,
                     declaring,
                     scopes,
@@ -1299,6 +1304,7 @@ pub(crate) fn type_of_expression_inner(
                         })
                         .unwrap_or_default();
                     match operator_returns_of_with_arguments(
+                        shapes,
                         index,
                         declaring,
                         scopes,
@@ -1436,7 +1442,7 @@ pub(crate) fn type_of_expression_inner(
         // completion's resolver is the fallback for the shapes it covers (`p->` on a real pointer, an `operator->`
         // whose return type is a class).
         let (class, arguments) = match inner.arrow {
-            true => the_pointee_of_a_handle(index, scopes, root, path, &class, &arguments)
+            true => the_pointee_of_a_handle(shapes, index, scopes, root, path, &class, &arguments)
                 .or_else(|| {
                     reached_by_an_arrow
                         .clone()
@@ -1529,7 +1535,7 @@ pub(crate) fn type_of_expression_inner(
         // answered `UnknownType("v.data")` while the `(` one byte later answered `int*`, so the answer depended on
         // which byte of one name the user was pointing at.
         let arguments = arguments.to_vec();
-        let bindings = member_bindings(index, scopes, root, path, &class, &arguments);
+        let bindings = member_bindings(shapes, index, scopes, root, path, &class, &arguments);
 
         let being_called = expression
             .parent()
@@ -1594,9 +1600,17 @@ pub(crate) fn type_of_expression_inner(
                     .split_once('<')
                     .map(|(head, _)| head.trim())
                     .unwrap_or(named.as_str());
-                let trait_bindings =
-                    member_bindings(index, scopes, root, path, bare_named, &argument_types);
+                let trait_bindings = member_bindings(
+                    shapes,
+                    index,
+                    scopes,
+                    root,
+                    path,
+                    bare_named,
+                    &argument_types,
+                );
                 let finished = finish_a_nested_name(
+                    shapes,
                     index,
                     scopes,
                     root,
@@ -1613,6 +1627,7 @@ pub(crate) fn type_of_expression_inner(
 
             let finished = bindings.applied_to(&written_type);
             return Known::Yes(finish_a_nested_name(
+                shapes,
                 index,
                 scopes,
                 root,
@@ -1629,6 +1644,7 @@ pub(crate) fn type_of_expression_inner(
         // what the call has; for one merely named, there is no type and saying so is the honest answer.
         if being_called && let Some(returns) = what_a_call_has_in(index, &fact) {
             return Known::Yes(finish_a_nested_name(
+                shapes,
                 index,
                 scopes,
                 root,
@@ -1988,6 +2004,7 @@ fn is_a_view_spelling(written: &str) -> bool {
 /// for an operator whose declaration did not spell a return type. Every `None` means "this layer has no answer",
 /// never "the program has no answer".
 pub(crate) fn operator_returns_of(
+    shapes: &sema::declarations::ShapeTable,
     index: &ProjectIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     scopes: &ScopeTree,
@@ -1997,6 +2014,7 @@ pub(crate) fn operator_returns_of(
     operator: &str,
 ) -> Option<ComputedType> {
     operator_returns_of_with_arguments(
+        shapes,
         index,
         declaring,
         scopes,
@@ -2013,6 +2031,7 @@ pub(crate) fn operator_returns_of(
 /// body may name the operator's own template parameters (`wrapper<Pred>`), and only the argument types say what
 /// they stand for. See [`deduced_returns_of_the_member`].
 pub(crate) fn operator_returns_of_with_arguments(
+    shapes: &sema::declarations::ShapeTable,
     index: &ProjectIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     scopes: &ScopeTree,
@@ -2122,6 +2141,7 @@ pub(crate) fn operator_returns_of_with_arguments(
                     continue;
                 }
                 if let Some(answer) = operator_returns_of_with_arguments(
+                    shapes,
                     index,
                     declaring,
                     scopes,
@@ -2220,7 +2240,7 @@ pub(crate) fn operator_returns_of_with_arguments(
     let ranked = (!argument_types.is_empty())
         .then(|| {
             let declared = member_candidates(
-                &sema::declarations::ShapeTable::new(),
+                shapes,
                 index,
                 scopes,
                 root,
@@ -2322,7 +2342,7 @@ pub(crate) fn operator_returns_of_with_arguments(
             return Some(answer);
         }
         if let Known::Yes((fact, member_file)) = member_fact(
-            &sema::declarations::ShapeTable::new(),
+            shapes,
             index,
             scopes,
             root,
@@ -2431,6 +2451,7 @@ pub(crate) fn operator_returns_of_with_arguments(
             .computed_returns_of(found_fact)
             .or_else(|| found_fact.returns_in_the_class().and_then(a_type_spelling))
         && let Some(substituted) = a_base_operators_return(
+            shapes,
             index,
             scopes,
             root,
@@ -2767,6 +2788,7 @@ pub(crate) fn a_bare_type_and_its_operators(written: &str) -> Option<(&str, Stri
 /// function does. The operator's return type is the stored [`ComputedType`] and is never written out to be read
 /// back — the substitution along the clause is the type layer's own.
 pub(crate) fn a_base_operators_return(
+    shapes: &sema::declarations::ShapeTable,
     index: &ProjectIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
@@ -2808,16 +2830,8 @@ pub(crate) fn a_base_operators_return(
     // the completion after `shared_ptr<std::string>::operator->` is empty. A bare name is read as a member of the
     // class that declared the operator, substituted, and the operators around it put back on.
     if let Some((name, suffix)) = a_bare_type_and_its_operators(&returns.to_string())
-        && let Known::Yes((alias, _)) = member_fact(
-            &sema::declarations::ShapeTable::new(),
-            index,
-            scopes,
-            root,
-            path,
-            declared_in,
-            name,
-            None,
-        )
+        && let Known::Yes((alias, _)) =
+            member_fact(shapes, index, scopes, root, path, declared_in, name, None)
         && let Some(target) = index.computed_type_of(&alias)
     {
         let substituted = substituted_along_the_base(&target, &parameters, &arguments);
@@ -3409,6 +3423,7 @@ impl NamedDeclaration {
                     return Some(started);
                 };
                 let (finished, _) = finish_a_nested_name(
+                    shapes,
                     index,
                     scopes,
                     root,
@@ -3468,14 +3483,14 @@ impl NamedDeclaration {
     /// own name — see `substituted_at_the_use`.
     pub(crate) fn parameter_defaults_of(
         &self,
+        shapes: &sema::declarations::ShapeTable,
         _index: &ProjectIndex,
         root: &CppSyntaxNode,
     ) -> Vec<String> {
-        let shapes = sema::declarations::ShapeTable::new();
         match self {
             NamedDeclaration::Here(binding) => {
                 sema::declarations::declared_parameter_defaults_with(
-                    &sema::declarations::shapes_from(&shapes, root),
+                    &sema::declarations::shapes_from(shapes, root),
                     binding,
                 )
             }
@@ -3545,6 +3560,7 @@ impl NamedDeclaration {
 /// language server has to survive.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn finish_a_nested_name(
+    shapes: &sema::declarations::ShapeTable,
     index: &ProjectIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
@@ -3581,6 +3597,7 @@ pub(crate) fn finish_a_nested_name(
         let spelling = current.to_string();
         if spelling.contains("::") && !asked.contains(&spelling) {
             let resolved = a_spelling_through_the_aliases(
+                shapes,
                 index,
                 scopes,
                 root,
@@ -3628,35 +3645,18 @@ pub(crate) fn finish_a_nested_name(
             break;
         }
 
-        let found = match member_fact(
-            &sema::declarations::ShapeTable::new(),
-            index,
-            scopes,
-            root,
-            path,
-            class,
-            &nested,
-            None,
-        ) {
+        let found = match member_fact(shapes, index, scopes, root, path, class, &nested, None) {
             Known::Yes(found) => Known::Yes(found),
             miss => match the_head_and_the_member_of(&nested) {
                 Some((head, tail)) => {
-                    let head = resolve_aliases(
-                        &sema::declarations::ShapeTable::new(),
-                        index,
-                        scopes,
-                        root,
-                        path,
-                        head,
-                    )
-                    .to_string();
+                    let head = resolve_aliases(shapes, index, scopes, root, path, head).to_string();
                     let arguments: Vec<String> = parse_type_spelling(&head)
                         .arguments()
                         .iter()
                         .map(|argument| argument.to_string())
                         .collect();
                     match member_fact(
-                        &sema::declarations::ShapeTable::new(),
+                        shapes,
                         index,
                         scopes,
                         root,
@@ -3747,6 +3747,7 @@ pub(crate) fn the_head_and_the_member_of(nested: &str) -> Option<(&str, &str)> {
 /// `None` for every ordinary declaration — a spelling with no `<` is not an alias template, and that is the cheap
 /// question this asks first.
 pub(crate) fn a_trait_alias_resolved(
+    shapes: &sema::declarations::ShapeTable,
     index: &ProjectIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
@@ -3759,16 +3760,9 @@ pub(crate) fn a_trait_alias_resolved(
         return None;
     }
     let (class, member) = the_alias_behind(index, &named.file(path), &spelling)?;
-    let Known::Yes((fact, _)) = member_fact(
-        &sema::declarations::ShapeTable::new(),
-        index,
-        scopes,
-        root,
-        path,
-        &class,
-        &member,
-        None,
-    ) else {
+    let Known::Yes((fact, _)) =
+        member_fact(shapes, index, scopes, root, path, &class, &member, None)
+    else {
         return None;
     };
     // **The target is materialized, not parsed.** The use's arguments and the declaration's defaults are *source*

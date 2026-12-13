@@ -33,6 +33,7 @@ use crate::sema;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
+use crate::index;
 use cpp_parser::CppParam;
 use cpp_parser::CppParamList;
 use cpp_parser::token_at;
@@ -128,7 +129,11 @@ where
         return Vec::new();
     };
 
+    // **One request's memo and declaration table** — the signature question asks one call's candidates, and the
+    // callee resolution inside it is the only place a table is needed.
+    let memo = index::project::TypeMemo::default();
     let Known::Yes(candidates) = callees_of_a_call(
+        &memo,
         index,
         &mut view_of,
         &view.scopes,

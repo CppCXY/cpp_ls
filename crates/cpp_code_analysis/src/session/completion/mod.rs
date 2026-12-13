@@ -800,6 +800,8 @@ pub(crate) fn the_type_after_the_operator(
     written: &ComputedType,
     arrow: bool,
 ) -> Option<(ComputedType, bool)> {
+    // **One declaration table for this completion answer** — the pair lookups below read the same file.
+    let shapes = sema::declarations::ShapeTable::new();
     // **Whether a pointer was followed to find the class**, which is what says a `.` should have been a `->`.
     let mut followed_a_pointer = false;
     // **An iterator alias reaches its container's element through `->`.** The alias names a class this layer does
@@ -874,6 +876,7 @@ pub(crate) fn the_type_after_the_operator(
             // `followed_a_pointer` so that the completion can rewrite the `.` as `->`.
             let returns = if arrow {
                 index::project::operator_returns_of(
+                    &shapes,
                     index,
                     &mut |_: &Path| None,
                     scopes,

@@ -241,7 +241,7 @@ pub(crate) fn member_fact_inner(
     // handle), so it is substituted with the arguments the use wrote before the lookup. A class with no
     // `operator->`, or one whose answer is not a class this analysis can name, answers as it did before.
     if let Some(found) =
-        through_an_operator_arrow(index, scopes, root, path, class, member, arguments)
+        through_an_operator_arrow(shapes, index, scopes, root, path, class, member, arguments)
     {
         return Known::Yes(found);
     }
@@ -301,6 +301,7 @@ pub(crate) fn without_arguments(class: &str) -> &str {
 /// (`std::vector<int>::data` is `_Ty*` and therefore `int*`) and what a call of it returns (`_Ty*` again) — and a
 /// second copy of "which names go with which arguments" is a second place to get the pairing wrong.
 pub(crate) fn member_bindings(
+    shapes: &sema::declarations::ShapeTable,
     index: &ProjectIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
@@ -312,14 +313,7 @@ pub(crate) fn member_bindings(
         return TypeBindings::default();
     }
 
-    let names = class_template_parameters(
-        &sema::declarations::ShapeTable::new(),
-        index,
-        scopes,
-        root,
-        path,
-        class,
-    );
+    let names = class_template_parameters(shapes, index, scopes, root, path, class);
     TypeBindings::new(names, arguments.to_vec())
 }
 

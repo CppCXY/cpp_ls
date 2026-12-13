@@ -1745,6 +1745,7 @@ impl<F: FileProvider + Clone> Session<F> {
                 }
             };
             if let Some((pointee, pointee_arguments)) = index::project::the_pointee_of_a_handle(
+                &sema::declarations::ShapeTable::new(),
                 self.store.index(),
                 &view.scopes,
                 &view.root,

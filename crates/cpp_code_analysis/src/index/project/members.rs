@@ -429,6 +429,7 @@ pub(crate) fn the_arguments_a_braced_initialisation_deduces(
 /// `None` for a class that declares no `element_type` (an ordinary pointer, whose pointee the plain reader already
 /// strips) and for a substitution that does not land on a class.
 pub(crate) fn the_pointee_of_a_handle(
+    shapes: &sema::declarations::ShapeTable,
     index: &ProjectIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
@@ -441,7 +442,7 @@ pub(crate) fn the_pointee_of_a_handle(
         .map(|argument| argument.to_string())
         .collect();
     let Known::Yes((fact, file)) = member_fact(
-        &sema::declarations::ShapeTable::new(),
+        shapes,
         index,
         scopes,
         root,
@@ -455,13 +456,14 @@ pub(crate) fn the_pointee_of_a_handle(
     // **The fact's type is materialized, not parsed.** A fact from the index carries its handle (or a synthesized
     // value); there is no spelling in between.
     let written_type = index.computed_type_of(&fact)?;
-    let bindings = member_bindings(index, scopes, root, path, class, arguments);
+    let bindings = member_bindings(shapes, index, scopes, root, path, class, arguments);
     let finished = bindings.applied_to(&written_type);
     // **A nested spelling is followed**, which is the ordinary shape in the standard library: `shared_ptr` inherits
     // `__shared_ptr<_Tp>` and `element_type` is written there as `_Tp`, so the fact found through the base walk says
     // `__shared_ptr<_Tp>::element_type`. Substituted, that is `__shared_ptr<Node>::element_type` — a member of the class
     // `__shared_ptr<Node>`, and following it is what answers `Node`.
     let finished = finish_a_nested_name(
+        shapes,
         index,
         scopes,
         root,

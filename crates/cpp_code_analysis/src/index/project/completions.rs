@@ -162,7 +162,17 @@ pub fn member_completions_at(
         true => completion::the_class_after_the_operator(index, scopes, root, path, &written, true)
             .map(|(class, _)| class)
             .filter(|class| names_a_class(class))
-            .or_else(|| the_class_an_arrow_points_at(index, scopes, root, path, &spelled, None))
+            .or_else(|| {
+                the_class_an_arrow_points_at(
+                    memo.shapes(),
+                    index,
+                    scopes,
+                    root,
+                    path,
+                    &spelled,
+                    None,
+                )
+            })
             .unwrap_or(class),
         false => class,
     };
@@ -414,6 +424,8 @@ pub fn name_completions_at(
     // An **empty prefix must not filter**: that is the state the whole feature exists for (`return |`, a blank
     // line), and a filter that treated "nothing written" as "nothing matches" would empty the list exactly when it
     // is most wanted.
+    // **One declaration table for this completion answer**, shared with the scope query below.
+    let memo = TypeMemo::default();
     let names = if position.scope.is_empty() {
         match visible_names(index, scopes, root, path, offset, &position.written, true) {
             Known::Yes(names) => names,
@@ -422,6 +434,7 @@ pub fn name_completions_at(
         }
     } else {
         match names_in_a_scope(
+            memo.shapes(),
             index,
             scopes,
             root,
@@ -771,6 +784,7 @@ pub(crate) fn a_spelling_names_a_type(index: &ProjectIndex, spelling: &str, path
 
 /// The names written directly in one `::`-qualified scope.
 pub(crate) fn names_in_a_scope(
+    shapes: &sema::declarations::ShapeTable,
     index: &ProjectIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
@@ -778,13 +792,14 @@ pub(crate) fn names_in_a_scope(
     scope: &str,
     written: &str,
 ) -> Known<Vec<OfferedName>> {
-    names_in_a_scope_at(index, scopes, root, path, scope, written, 0)
+    names_in_a_scope_at(shapes, index, scopes, root, path, scope, written, 0)
 }
 
 /// The same query, with how many aliases have been followed — the guard is what makes a cycle in
 /// `namespace a = b; namespace b = a;` terminate rather than recurse for ever.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn names_in_a_scope_at(
+    shapes: &sema::declarations::ShapeTable,
     index: &ProjectIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
@@ -861,7 +876,9 @@ pub(crate) fn names_in_a_scope_at(
             {
                 let target = the_target_in_its_own_scope(scopes, spelling, &target);
                 if target != spelling {
-                    return names_in_a_scope_at(index, scopes, root, path, &target, written, 0);
+                    return names_in_a_scope_at(
+                        shapes, index, scopes, root, path, &target, written, 0,
+                    );
                 }
             }
         }
@@ -902,14 +919,7 @@ pub(crate) fn names_in_a_scope_at(
                 // finds nothing. Measured: `std::string::` offered **0** items, and it is the most-used class in
                 // the library. `resolve_aliases` is the same resolution `members_of` does for a member's own type,
                 // so the two cannot disagree about what the spelling names.
-                let named = resolve_aliases(
-                    &sema::declarations::ShapeTable::new(),
-                    index,
-                    scopes,
-                    root,
-                    path,
-                    spelling,
-                );
+                let named = resolve_aliases(shapes, index, scopes, root, path, spelling);
                 let named = named.as_ref();
 
                 match names_of_a_class(index, scopes, root, path, named) {
@@ -944,7 +954,7 @@ pub(crate) fn names_in_a_scope_at(
                                 && !declarations_in(&candidate, index, path, written).is_empty()
                             {
                                 return names_in_a_scope_at(
-                                    index, scopes, root, path, &candidate, written, 0,
+                                    shapes, index, scopes, root, path, &candidate, written, 0,
                                 );
                             }
                         }

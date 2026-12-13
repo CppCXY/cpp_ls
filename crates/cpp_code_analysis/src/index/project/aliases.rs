@@ -84,6 +84,7 @@ pub(crate) const MAX_ALIAS_PASSES: usize = 4;
 /// `visited` is `[outermost, …, innermost]`; the current `class` is the innermost of all and is asked first, so a
 /// member of the current class always wins over a same-named alias three classes back.
 pub(crate) fn a_spelling_through_the_aliases(
+    shapes: &sema::declarations::ShapeTable,
     index: &ProjectIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
@@ -94,6 +95,7 @@ pub(crate) fn a_spelling_through_the_aliases(
     depth: usize,
 ) -> String {
     a_spelling_through_the_aliases_in(
+        shapes,
         index,
         scopes,
         root,
@@ -122,7 +124,10 @@ impl ProjectIndex {
         written: &str,
     ) -> String {
         let class = parse_type_spelling(class);
+        // **The one table this question needs.** The walk below shares it with every alias step it takes.
+        let shapes = sema::declarations::ShapeTable::new();
         a_spelling_through_the_aliases(
+            &shapes,
             self,
             scopes,
             root,
@@ -166,6 +171,7 @@ pub(crate) fn substituted_through(
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn a_spelling_through_the_aliases_in(
+    shapes: &sema::declarations::ShapeTable,
     index: &ProjectIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
@@ -215,6 +221,7 @@ pub(crate) fn a_spelling_through_the_aliases_in(
         let mut found = None;
         for candidate in std::iter::once(class).chain(visited.iter().rev()) {
             if let Some(fact) = a_member_the_class_declares(
+                shapes,
                 index,
                 scopes,
                 root,
@@ -241,6 +248,7 @@ pub(crate) fn a_spelling_through_the_aliases_in(
             let qualified = format!("{named}::{member}");
             if qualified != core {
                 let followed = a_spelling_through_the_aliases(
+                    shapes,
                     index,
                     scopes,
                     root,
@@ -277,6 +285,7 @@ pub(crate) fn a_spelling_through_the_aliases_in(
             deeper.push(class.clone());
         }
         let followed = a_spelling_through_the_aliases_in(
+            shapes,
             index,
             scopes,
             root,
@@ -310,6 +319,7 @@ pub(crate) fn a_spelling_through_the_aliases_in(
         }
     };
     let inner = a_spelling_through_the_aliases_in(
+        shapes,
         index,
         scopes,
         root,
@@ -363,14 +373,7 @@ pub(crate) fn a_spelling_through_the_aliases_in(
     // `typename alloc_traits<Alloc>::template rebind<Tp>::other` — a spelling no reader can use, three levels into
     // the chain — and a class whose parameters cannot be found is a class whose members cannot be substituted.
     let inner_class = {
-        let qualified = resolve_aliases(
-            &sema::declarations::ShapeTable::new(),
-            index,
-            scopes,
-            root,
-            path,
-            inner_name,
-        );
+        let qualified = resolve_aliases(shapes, index, scopes, root, path, inner_name);
         if qualified.is_empty() || qualified == inner_name {
             inner_name.to_string()
         } else {
@@ -387,7 +390,7 @@ pub(crate) fn a_spelling_through_the_aliases_in(
     // **The class as the use wrote it** — with its arguments — because that is what selects a
     // partial specialization and what lets the qualifier's own aliases (`_Mybase =
     // _Tree_val<_Traits>`) be substituted.
-    let found = a_member_the_class_declares(index, scopes, root, path, &inner, member_name);
+    let found = a_member_the_class_declares(shapes, index, scopes, root, path, &inner, member_name);
 
     let Some(fact) = found else {
         return written.to_string();
@@ -467,6 +470,7 @@ pub(crate) fn a_spelling_through_the_aliases_in(
         deeper.push(class.clone());
     }
     let followed = a_spelling_through_the_aliases_in(
+        shapes,
         index,
         scopes,
         root,
@@ -490,6 +494,7 @@ pub(crate) fn a_spelling_through_the_aliases_in(
 /// The declaration preferred is the one that *has* a type: a re-exposed alias (`using typename _Base::value_type;`)
 /// declares none of its own, and answering that one would be answering nothing.
 pub(crate) fn a_member_the_class_declares(
+    shapes: &sema::declarations::ShapeTable,
     index: &ProjectIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
@@ -535,17 +540,7 @@ pub(crate) fn a_member_the_class_declares(
     // is built from the primary, which has no `type` at all. `direct_member` is the function with that rule — the
     // pattern comparison, with the arguments read from the spelling — and it is the one lookup that does **not** end by
     // asking about an `operator->`, which is what keeps this walk out of the arrow's cycle.
-    direct_member(
-        &sema::declarations::ShapeTable::new(),
-        index,
-        scopes,
-        root,
-        path,
-        class,
-        name,
-        None,
-    )
-    .map(|(fact, _)| fact)
+    direct_member(shapes, index, scopes, root, path, class, name, None).map(|(fact, _)| fact)
 }
 /// **The (parameters, arguments) pairing a declaration's `pattern` implies.**
 ///
@@ -700,6 +695,7 @@ pub(crate) fn split_the_operators_of(spelling: &str) -> (String, String, String)
 }
 
 pub(crate) fn through_an_operator_arrow(
+    shapes: &sema::declarations::ShapeTable,
     index: &ProjectIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
@@ -710,22 +706,14 @@ pub(crate) fn through_an_operator_arrow(
 ) -> Option<(DeclFact, PathBuf)> {
     // **The class without its arguments**, because that is the name its members are filed under, and the arguments
     // are what the arrow's return type is substituted with.
-    let target = the_class_an_arrow_points_at(index, scopes, root, path, class, arguments)?;
-    direct_member(
-        &sema::declarations::ShapeTable::new(),
-        index,
-        scopes,
-        root,
-        path,
-        &target,
-        member,
-        None,
-    )
+    let target = the_class_an_arrow_points_at(shapes, index, scopes, root, path, class, arguments)?;
+    direct_member(shapes, index, scopes, root, path, &target, member, None)
 }
 
 /// **The class an object's `operator->` reaches**, or `None` when it declares none — or when its answer is a
 /// template parameter this call cannot substitute.
 pub(crate) fn the_class_an_arrow_points_at(
+    shapes: &sema::declarations::ShapeTable,
     index: &ProjectIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
@@ -745,7 +733,7 @@ pub(crate) fn the_class_an_arrow_points_at(
     // **The arguments are handed to the lookup**, so that a partial specialization whose pattern does not match is not
     // the declaration `operator->` is read from — the same rule `direct_member`'s members already follow.
     let (arrow, _) = direct_member(
-        &sema::declarations::ShapeTable::new(),
+        shapes,
         index,
         scopes,
         root,
@@ -770,6 +758,7 @@ pub(crate) fn the_class_an_arrow_points_at(
     // because this is the second place a *spelling* is about to be used as a type.
     let class_type = parse_type_spelling(class);
     let resolved = a_spelling_through_the_aliases(
+        shapes,
         index,
         scopes,
         root,
@@ -826,7 +815,8 @@ pub(crate) fn the_class_an_arrow_points_at(
                     .iter()
                     .any(|found| found.fact.kind == DeclKind::Type && !found.fact.has_type_of())
         };
-        let walked = the_element_type_of(index, scopes, root, path, class, &bare, &arguments);
+        let walked =
+            the_element_type_of(shapes, index, scopes, root, path, class, &bare, &arguments);
         target = match walked {
             Some(walked) if names_a_class(&walked) => walked,
             // **The pointer-like class's own argument, when its `element_type` leads through a trait this layer cannot
@@ -892,10 +882,20 @@ pub fn element_type_of(
     bare: &str,
     arguments: &[String],
 ) -> Option<String> {
-    the_element_type_of(index, scopes, root, path, class, bare, arguments)
+    the_element_type_of(
+        &sema::declarations::ShapeTable::new(),
+        index,
+        scopes,
+        root,
+        path,
+        class,
+        bare,
+        arguments,
+    )
 }
 
 pub(crate) fn the_element_type_of(
+    shapes: &sema::declarations::ShapeTable,
     index: &ProjectIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
@@ -909,6 +909,7 @@ pub(crate) fn the_element_type_of(
     // [`an_element_type_through_the_members`]. The class this exists for names its base through an alias
     // (`class shared_ptr : public _Mybase`), so the base's `element_type` is never in the class's own member list.
     let through_the_members = an_element_type_through_the_members(
+        shapes,
         index,
         scopes,
         root,

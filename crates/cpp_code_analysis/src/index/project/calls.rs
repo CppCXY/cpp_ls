@@ -380,6 +380,7 @@ pub(crate) fn type_of_a_call(
             ComputedType::Named(_) | ComputedType::Generic(_)
         )
         && let Some(returns) = operator_returns_of_with_arguments(
+            shapes,
             index,
             declaring,
             scopes,
@@ -1106,7 +1107,7 @@ pub(crate) fn declaration_of_a_callee(
         // `char&`. One question, one reader.
         let (class, arguments) =
             member_access_class_and_arguments(shapes, index, scopes, root, path, &class, &object);
-        let bindings = member_bindings(index, scopes, root, path, &class, &arguments);
+        let bindings = member_bindings(shapes, index, scopes, root, path, &class, &arguments);
 
         // The arguments as **spellings**, for the pattern rule — see [`direct_member`].
         let written_arguments: Vec<String> = arguments
@@ -1389,6 +1390,7 @@ pub(crate) struct Callee {
 /// it. The object's type is worked out exactly as the singular path works it out, because that is the question the
 /// two share.
 pub(crate) fn callees_of_a_call(
+    memo: &TypeMemo,
     index: &ProjectIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     scopes: &ScopeTree,
@@ -1396,8 +1398,6 @@ pub(crate) fn callees_of_a_call(
     path: &Path,
     call: &CppSyntaxNode,
 ) -> Known<Vec<Callee>> {
-    let memo = TypeMemo::default();
-    let shapes = sema::declarations::ShapeTable::new();
     let written = call.text().to_string();
     let written = written.trim();
 
@@ -1406,7 +1406,7 @@ pub(crate) fn callees_of_a_call(
     };
 
     if let Some(access) = sema::resolve::member_access_of(&callee) {
-        let members = member_callees(&memo, index, declaring, scopes, root, path, &access);
+        let members = member_callees(memo, index, declaring, scopes, root, path, &access);
 
         // A member whose set could not be listed — the object's type is unknown, the class is not declared
         // anywhere the index can see — falls back to the singular path, which reports *why* rather than an empty
@@ -1416,7 +1416,14 @@ pub(crate) fn callees_of_a_call(
             other => match other {
                 Known::Unknown(reason) => Known::Unknown(reason),
                 _ => match callee_of_a_call(
-                    &memo, &shapes, index, declaring, scopes, root, path, call,
+                    memo,
+                    memo.shapes(),
+                    index,
+                    declaring,
+                    scopes,
+                    root,
+                    path,
+                    call,
                 ) {
                     Known::Yes(one) => Known::Yes(vec![one]),
                     Known::Unknown(reason) => Known::Unknown(reason),
