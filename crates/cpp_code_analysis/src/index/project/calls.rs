@@ -15,6 +15,7 @@ use crate::completion;
 use crate::index;
 use crate::sema;
 use cpp_parser::CppSyntaxNode;
+use cpp_parser::token_at;
 
 pub(crate) fn declaration_of_expression(
     index: &ProjectIndex,
@@ -218,12 +219,12 @@ pub(crate) fn a_lambdas_body_the_callee_names(
     // **The declarator that holds the name**, found by the range the binding already carries — no name comparison, which
     // would confuse two names of the same spelling in sibling scopes.
     let name = binding.name_range;
-    let declarator = root.descendants().find(|node| {
-        let range = node.text_range();
-        CppSyntaxKind::from(node.kind()) == CppSyntaxKind::InitDeclarator
-            && usize::from(range.start()) <= name.start_offset
-            && name.end_offset() <= usize::from(range.end())
-    })?;
+    // **By the name's own offset, not by a pass over the file.** A binding carries the range of the name it
+    // declares, so the token at that offset is the name and the declarator is its nearest `InitDeclarator`
+    // ancestor — the same answer the containment scan gave, from one path instead of every node.
+    let declarator = token_at(root, name.start_offset)?
+        .parent_ancestors()
+        .find(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::InitDeclarator)?;
     let lambda = declarator
         .descendants()
         .find(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::LambdaExpr)?;

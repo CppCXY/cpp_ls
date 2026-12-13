@@ -880,24 +880,16 @@ pub fn the_smallest_expression_covering(
     first: usize,
     last: usize,
 ) -> Option<CppSyntaxNode> {
-    let mut best: Option<CppSyntaxNode> = None;
-    for node in root.descendants() {
+    // **Every node that contains `first` is an ancestor of the token at `first`** — that is a property of the tree,
+    // not of this question. So the smallest expression covering both ends is the first expression on the way up
+    // from that token: one path instead of a pass over the whole file.
+    token_at(root, first)?.parent_ancestors().find(|node| {
         if !CppExpr::can_cast(node.kind().into()) {
-            continue;
+            return false;
         }
         let range = node.text_range();
-        if usize::from(range.start()) > first || usize::from(range.end()) <= last {
-            continue;
-        }
-        let smaller = best.as_ref().is_none_or(|known| {
-            usize::from(range.end()) - usize::from(range.start())
-                < usize::from(known.text_range().end()) - usize::from(known.text_range().start())
-        });
-        if smaller {
-            best = Some(node);
-        }
-    }
-    best
+        usize::from(range.start()) <= first && usize::from(range.end()) > last
+    })
 }
 
 /// **The largest expression that starts at or after `first` and ends at or before `stop`** — the question an
@@ -912,8 +904,12 @@ pub fn the_largest_expression_between(
     first: usize,
     stop: usize,
 ) -> Option<CppSyntaxNode> {
+    // The same path as [`the_smallest_expression_covering`]. The caller hands `first` as the first byte of what it
+    // wants covered, so a fitting expression starts at `first` — and every node that starts at `first` contains it,
+    // which is again the token's ancestor chain. The chain grows as it climbs, so the last fitting node is the
+    // largest; the size test keeps that true if a tree ever answers a chain out of order.
     let mut best: Option<CppSyntaxNode> = None;
-    for node in root.descendants() {
+    for node in token_at(root, first)?.parent_ancestors() {
         if !CppExpr::can_cast(node.kind().into()) {
             continue;
         }

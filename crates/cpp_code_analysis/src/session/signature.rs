@@ -35,6 +35,7 @@ use std::path::{Path, PathBuf};
 
 use cpp_parser::CppParam;
 use cpp_parser::CppParamList;
+use cpp_parser::token_at;
 use cpp_parser::{
     CppAstNode, CppDocComment, CppSyntaxElement, CppSyntaxKind, CppSyntaxNode, CppTokenKind,
 };
@@ -374,18 +375,21 @@ where
 fn constructors_of(declared_in: &FileView, name_offset: usize) -> Vec<Callee> {
     use cpp_parser::{CppAstNode, CppAstToken, CppClassDef, CppDeclaration, CppTokenKind};
 
-    let Some(class) = declared_in
-        .root
-        .descendants()
-        .filter_map(CppClassDef::cast)
-        .find(|class| {
-            class
-                .get_name()
-                .is_some_and(|name| usize::from(name.syntax().text_range().start()) == name_offset)
-        })
+    // **The class is the nearest `ClassDef` above the name's own offset** — the caller resolved the declaration
+    // there, so a descent to that token and a walk up is the same answer as a pass over every class in the file, and
+    // it is bounded by the nesting rather than by the file's size.
+    let Some(class) = token_at(&declared_in.root, name_offset)
+        .and_then(|token| token.parent_ancestors().find_map(CppClassDef::cast))
     else {
         return Vec::new();
     };
+    // The name the caller pointed at is the class's own name, not a nested class's or a member's.
+    if class
+        .get_name()
+        .is_none_or(|name| usize::from(name.syntax().text_range().start()) != name_offset)
+    {
+        return Vec::new();
+    }
     let class_name = class.get_name_text().unwrap_or_default().trim().to_string();
     if class_name.is_empty() {
         return Vec::new();
