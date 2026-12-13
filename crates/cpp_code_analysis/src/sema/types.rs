@@ -2453,6 +2453,36 @@ mod tests {
         );
     }
 
+    /// **A template-template parameter is the head of a generic, not an argument** — the alias
+    /// `template <template <typename> class C, typename T> using MadeOf = C<T>;` parses `C<T>` as a generic whose
+    /// name is `C`, and pairing `C` with `Store`, `T` with `int` has to produce `Store<int>`.
+    ///
+    /// The alias walk used to do this by substituting text and reading the answer back; this pins the structural
+    /// rule that replaced it.
+    #[test]
+    fn a_template_template_parameter_is_the_head_of_a_generic() {
+        let target = with_template_parameters(parse_type_spelling("C<T>"), &["C", "T"]);
+        let bindings = TypeBindings::new(
+            vec!["C".to_string(), "T".to_string()],
+            vec![parse_type_spelling("Store"), parse_type_spelling("int")],
+        );
+        assert_eq!(bindings.applied_to(&target).to_string(), "Store<int>");
+
+        // A head that is itself a template-id appends the use's arguments after its own.
+        let target = with_template_parameters(parse_type_spelling("C<T>"), &["C", "T"]);
+        let bindings = TypeBindings::new(
+            vec!["C".to_string(), "T".to_string()],
+            vec![
+                parse_type_spelling("std::vector<char>"),
+                parse_type_spelling("int"),
+            ],
+        );
+        assert_eq!(
+            bindings.applied_to(&target).to_string(),
+            "std::vector<char, int>"
+        );
+    }
+
     /// **A parameter inside a template-id is still a parameter.**
     ///
     /// Reported from an editor: hovering `box.query(1)` on a `Box<int>` answered `std::optional<V> query(int key)` —

@@ -2422,14 +2422,14 @@ pub(crate) fn operator_returns_of_with_arguments(
     // Measured on that fixture: 0 items before, the pointee's members after; the same shape is libstdc++'s
     // `shared_ptr`, whose `operator->` is declared in `__shared_ptr<_Tp, _Lp>`.
     //
-    // The base clause is written as spellings (`Base<T>`), so this one fallback works on a spelling and parses its
-    // answer once at its own boundary ([`a_base_operators_return`]); the declaration's own spelling comes from the
-    // fact, never from the structured `returns` above.
+    // The base clause is written as spellings (`Base<T>`), and its arguments are what the stored return value is
+    // substituted with — structurally. The declaration's own return value comes from the fact, never from a
+    // spelling; the one spelling this may still parse is `returns_in_the_class`, whose whole point is that a reader
+    // without a class cannot resolve it.
     if found.declared_in != class
-        && let Some(written) = index
-            .returns_spelling_of(found_fact)
-            .map(|spelled| spelled.to_string())
-            .or_else(|| found_fact.returns_in_the_class().map(str::to_string))
+        && let Some(returns) = index
+            .computed_returns_of(found_fact)
+            .or_else(|| found_fact.returns_in_the_class().and_then(a_type_spelling))
         && let Some(substituted) = a_base_operators_return(
             index,
             scopes,
@@ -2437,7 +2437,7 @@ pub(crate) fn operator_returns_of_with_arguments(
             path,
             &class,
             &found.declared_in,
-            &written,
+            &returns,
             parameter_names,
             &written_arguments,
         )
@@ -2763,8 +2763,9 @@ pub(crate) fn a_bare_type_and_its_operators(written: &str) -> Option<(&str, Stri
 /// base cannot be found or its arguments cannot be read — the caller then answers from the class's own parameters,
 /// which is what this function refines.
 ///
-/// The base clause is written as spellings (`Base<T>`), so the composition along it is spelling-level; the answer is
-/// parsed **once, at the end of this function**, and the caller gets a type.
+/// The base clause is written as spellings (`Base<T>`), and its arguments are text; those are the parses this
+/// function does. The operator's return type is the stored [`ComputedType`] and is never written out to be read
+/// back — the substitution along the clause is the type layer's own.
 pub(crate) fn a_base_operators_return(
     index: &ProjectIndex,
     scopes: &ScopeTree,
@@ -2772,7 +2773,7 @@ pub(crate) fn a_base_operators_return(
     path: &Path,
     class: &str,
     declared_in: &str,
-    returns: &str,
+    returns: &ComputedType,
     parameter_names: &[String],
     written_arguments: &[String],
 ) -> Option<ComputedType> {
@@ -2806,7 +2807,7 @@ pub(crate) fn a_base_operators_return(
     // `_Tp` alone never reaches it: the pointee comes out as a class called `element_type`, which has no members, and
     // the completion after `shared_ptr<std::string>::operator->` is empty. A bare name is read as a member of the
     // class that declared the operator, substituted, and the operators around it put back on.
-    if let Some((name, suffix)) = a_bare_type_and_its_operators(returns)
+    if let Some((name, suffix)) = a_bare_type_and_its_operators(&returns.to_string())
         && let Known::Yes((alias, _)) = member_fact(
             &sema::declarations::ShapeTable::new(),
             index,
@@ -2817,17 +2818,61 @@ pub(crate) fn a_base_operators_return(
             name,
             None,
         )
-        && let Some(target) = index.type_spelling_of(&alias)
+        && let Some(target) = index.computed_type_of(&alias)
     {
-        let substituted = sema::types::substituted_spelling(&target, &parameters, &arguments);
-        return Some(parse_type_spelling(&format!("{substituted}{suffix}")));
+        let substituted = substituted_along_the_base(&target, &parameters, &arguments);
+        return Some(with_the_operators(substituted, &suffix));
     }
 
-    Some(parse_type_spelling(&sema::types::substituted_spelling(
-        returns,
-        &parameters,
-        &arguments,
-    )))
+    Some(substituted_along_the_base(returns, &parameters, &arguments))
+}
+
+/// **`target` with a base clause's parameters replaced by its arguments.**
+///
+/// The names are the clause's parameters and the arguments are what it wrote; those are spellings from the clause,
+/// so they are parsed here — the target itself is already a [`ComputedType`].
+fn substituted_along_the_base(
+    target: &ComputedType,
+    parameters: &[String],
+    arguments: &[String],
+) -> ComputedType {
+    if parameters.is_empty() || arguments.is_empty() {
+        return target.clone();
+    }
+    let target = sema::types::with_template_parameters(target.clone(), parameters);
+    let bindings = TypeBindings::new(
+        parameters.to_vec(),
+        arguments
+            .iter()
+            .map(|argument| parse_type_spelling(argument))
+            .collect(),
+    );
+    bindings.applied_to(&target)
+}
+
+/// **A type with the `*`/`&` operators of a spelling put back on it** — the suffix
+/// [`a_bare_type_and_its_operators`] leaves behind.
+fn with_the_operators(target: ComputedType, suffix: &str) -> ComputedType {
+    let mut operators = suffix.chars().peekable();
+    let mut result = target;
+    while let Some(operator) = operators.next() {
+        result = match operator {
+            '*' => ComputedType::Pointer(Arc::new(result)),
+            '&' if operators.peek() == Some(&'&') => {
+                operators.next();
+                ComputedType::Reference {
+                    to: Arc::new(result),
+                    rvalue: true,
+                }
+            }
+            '&' => ComputedType::Reference {
+                to: Arc::new(result),
+                rvalue: false,
+            },
+            _ => return result,
+        };
+    }
+    result
 }
 
 /// **The substitution that reaches `wanted` from `class` along the base clauses** — its template parameters and their

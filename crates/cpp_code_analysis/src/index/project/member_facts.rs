@@ -501,26 +501,32 @@ pub(crate) fn resolve_aliases_or_unresolved(
             let segments: Vec<&str> = current.split("::").collect();
             (1..segments.len()).rev().find_map(|take| {
                 let prefix = segments[..take].join("::");
-                let (target, scope) = alias_target_of(shapes, index, scopes, root, path, &prefix)?;
+                let (target_type, scope) =
+                    alias_target_of(shapes, index, scopes, root, path, &prefix)?;
 
                 // **The arguments come off and the scope does not go on.** Both are the rules the candidate
                 // list below already applies, and applying them here as well compounded them: the first
                 // attempt produced `std::vector::std::vector::_Vb_val<_Alloc>::_Alvbase_traits`, with the
                 // enclosing scope twice over and a `_Vb_val<_Alloc>` no fact is named by.
-                let target =
-                    a_class_name_without_spaces(parse_type_spelling(&target).class_name()?);
+                let target = a_class_name_without_spaces(target_type.class_name()?);
 
-                Some((format!("{target}::{}", segments[take..].join("::")), scope))
+                Some((
+                    ComputedType::named(
+                        format!("{target}::{}", segments[take..].join("::")),
+                        Vec::new(),
+                    ),
+                    scope,
+                ))
             })
         });
 
-        let Some((target, scope)) = followed else {
+        let Some((target_type, scope)) = followed else {
             break;
         };
 
         // **Read as a type, not as a name**: the target's own arguments are what the class it names was written
         // with, and `base_type_name` — which the name-only walk used — is exactly the part that threw them away.
-        let target_type = parse_type_spelling(&target);
+        // The value is the one the alias step produced; nothing is written out and parsed back here.
         // **A `typedef` of a pointer names the class it points at.** Lua 5.5.0 declares
         // `typedef struct StackValue *StkId;` and writes its whole stack API with one, so `StkId` was read as "no
         // class", the walk broke, and every member question about it asked the *alias* for its members —
@@ -671,6 +677,31 @@ pub(crate) fn resolve_aliases_or_unresolved(
     (current, carried, None)
 }
 
+/// **An alias's target with the use's arguments applied, as a type.**
+///
+/// The target is a `ComputedType` on both paths that reach it (the binding's declaration and the indexed fact), and
+/// the arguments are what the use wrote — text, so they are parsed here once, which is the one parse this step needs.
+/// The parameter names are marked structurally before the substitution: a reading may have recorded a parameter as a
+/// plain name, and `substituted_spelling` used to make up for that by replacing text.
+fn the_alias_with_its_arguments<N: AsRef<str>>(
+    target: ComputedType,
+    names: &[N],
+    arguments: &[String],
+) -> ComputedType {
+    if names.is_empty() || arguments.is_empty() {
+        return target;
+    }
+    let target = sema::types::with_template_parameters(target, names);
+    let bindings = TypeBindings::new(
+        names.iter().map(|name| name.as_ref().to_string()).collect(),
+        arguments
+            .iter()
+            .map(|argument| parse_type_spelling(argument))
+            .collect(),
+    );
+    bindings.applied_to(&target)
+}
+
 /// **A class name with the whitespace taken out** — the rendering writes a macro's expansion spaced, so a target read
 /// out of it is spelled `:: std :: basic_string` rather than `::std::basic_string`.
 ///
@@ -716,7 +747,7 @@ pub(crate) fn alias_target_of(
     root: &CppSyntaxNode,
     path: &Path,
     class: &str,
-) -> Option<(String, Option<String>)> {
+) -> Option<(ComputedType, Option<String>)> {
     // **A qualifier's arguments are not the alias's arguments, and they have to come off first.**
     //
     // The split below separates an alias's **own** template argument list (`enable_if_t<int, double>`) and takes the
@@ -781,15 +812,13 @@ pub(crate) fn alias_target_of(
         )
     {
         // **The alias's own parameters replaced by what the use wrote.** A bare alias has no parameters and this
-        // changes nothing; a template alias is the case the split above exists for.
-        let target = sema::types::substituted_spelling(
-            &target.to_string(),
-            &sema::declarations::declared_template_parameters_with(
-                &sema::declarations::shapes_from(shapes, root),
-                binding,
-            ),
-            &written_arguments,
+        // changes nothing; a template alias is the case the split above exists for. The target is already a
+        // `ComputedType`, so the replacement is structural — nothing is written out and read back.
+        let names = sema::declarations::declared_template_parameters_with(
+            &sema::declarations::shapes_from(shapes, root),
+            binding,
         );
+        let target = the_alias_with_its_arguments(target, &names, &written_arguments);
         return Some((
             target,
             (!scope_name.is_empty()).then_some(scope_name.clone()),
@@ -809,16 +838,11 @@ pub(crate) fn alias_target_of(
         Known::Yes(found) => found.found.iter().find_map(|declaration| {
             let fact = index.definition_fact(declaration)?;
             (fact.kind == DeclKind::Type)
-                .then(|| index.type_spelling_of(fact))
+                .then(|| index.computed_type_of(fact))
                 .flatten()
-                .map(|target| target.to_string())
                 .map(|target| {
                     (
-                        sema::types::substituted_spelling(
-                            &target,
-                            fact.parameters(),
-                            &written_arguments,
-                        ),
+                        the_alias_with_its_arguments(target, fact.parameters(), &written_arguments),
                         fact.scope.clone().map(|scope| scope.to_string()),
                     )
                 })

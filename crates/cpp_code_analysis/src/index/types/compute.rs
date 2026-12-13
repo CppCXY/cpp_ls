@@ -584,14 +584,42 @@ impl ComputedType {
             ComputedType::Primary(_) | ComputedType::Named(_) | ComputedType::Value(_) => {
                 self.clone()
             }
-            ComputedType::Generic(generic) => ComputedType::Generic(Arc::new(GenericType {
-                name: generic.name.clone(),
-                arguments: generic
-                    .arguments
+            ComputedType::Generic(generic) => {
+                // The template-template rule, as [`ComputedType::substituted`] states it for the borrowed form.
+                if let Some((_, concrete)) = bindings
                     .iter()
-                    .map(|argument| argument.substituted_by_bindings(bindings))
-                    .collect(),
-            })),
+                    .find(|(parameter, _)| parameter.as_str() == generic.name.as_str())
+                {
+                    let arguments: Vec<ComputedType> = generic
+                        .arguments
+                        .iter()
+                        .map(|argument| argument.substituted_by_bindings(bindings))
+                        .collect();
+                    return match concrete {
+                        ComputedType::Named(name) => ComputedType::named(name.clone(), arguments),
+                        ComputedType::Generic(head) => {
+                            ComputedType::Generic(Arc::new(GenericType {
+                                name: head.name.clone(),
+                                arguments: head
+                                    .arguments
+                                    .iter()
+                                    .cloned()
+                                    .chain(arguments)
+                                    .collect(),
+                            }))
+                        }
+                        concrete => concrete.clone(),
+                    };
+                }
+                ComputedType::Generic(Arc::new(GenericType {
+                    name: generic.name.clone(),
+                    arguments: generic
+                        .arguments
+                        .iter()
+                        .map(|argument| argument.substituted_by_bindings(bindings))
+                        .collect(),
+                }))
+            }
             ComputedType::ElaboratedRecord { tag, of } => ComputedType::ElaboratedRecord {
                 tag: *tag,
                 of: Arc::new(of.substituted_by_bindings(bindings)),

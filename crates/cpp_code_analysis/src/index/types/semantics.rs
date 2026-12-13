@@ -530,14 +530,45 @@ impl ComputedType {
                 .cloned()
                 .unwrap_or_else(|| self.clone()),
             ComputedType::Value(_) => self.clone(),
-            ComputedType::Generic(generic) => ComputedType::Generic(Arc::new(GenericType {
-                name: generic.name.clone(),
-                arguments: generic
-                    .arguments
-                    .iter()
-                    .map(|argument| argument.substituted(substitutions))
-                    .collect(),
-            })),
+            // **A template-template parameter is the *head* of a generic, not one of its arguments.** The alias
+            // `template <template <typename> class C, typename T> using MadeOf = C<T>;` parses `C<T>` as a generic
+            // named `C`, and the pairing `C = Store` has to replace that head: the textual substitution this
+            // replaced used to rewrite the name in the spelling, and reading the tree structurally means doing the
+            // same here — the binding is the type `Store<int>` once these arguments are appended.
+            ComputedType::Generic(generic) => {
+                if let Some(concrete) = substitutions.get(generic.name.as_str()) {
+                    let arguments: Vec<ComputedType> = generic
+                        .arguments
+                        .iter()
+                        .map(|argument| argument.substituted(substitutions))
+                        .collect();
+                    return match concrete {
+                        ComputedType::Named(name) => ComputedType::named(name.clone(), arguments),
+                        ComputedType::Generic(head) => {
+                            ComputedType::Generic(Arc::new(GenericType {
+                                name: head.name.clone(),
+                                arguments: head
+                                    .arguments
+                                    .iter()
+                                    .cloned()
+                                    .chain(arguments)
+                                    .collect(),
+                            }))
+                        }
+                        // A parameter paired with something that is not a template has no head to put the
+                        // arguments on; the honest answer is what it was paired with.
+                        concrete => concrete.clone(),
+                    };
+                }
+                ComputedType::Generic(Arc::new(GenericType {
+                    name: generic.name.clone(),
+                    arguments: generic
+                        .arguments
+                        .iter()
+                        .map(|argument| argument.substituted(substitutions))
+                        .collect(),
+                }))
+            }
             ComputedType::TemplateParameter(name) => substitutions
                 .get(name)
                 .cloned()
