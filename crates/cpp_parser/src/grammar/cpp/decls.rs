@@ -402,7 +402,9 @@ fn a_type_parameter_name(p: &CppParser) -> Option<String> {
         return (!name.is_empty()).then(|| name.to_string());
     }
 
-    if p.peek_next_token() != CppTokenKind::Identifier {
+    if p.peek_next_token() != CppTokenKind::Identifier
+        || p.peek_token_kind_at(2..3).first() == Some(&CppTokenKind::Scope)
+    {
         return None;
     }
 

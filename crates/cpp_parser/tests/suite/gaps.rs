@@ -183,6 +183,17 @@ fn the_enable_borrowed_range_specialization_is_parsed() {
 }
 
 #[test]
+fn a_qualified_type_parameter_does_not_declare_its_first_segment() {
+    let source = "template<typename CharT, typename std::enable_if<std::is_pointer<CharT>::value && !std::is_array<CharT>::value, int>::type = 0> void f(CharT);\n";
+    let tree = CppParser::parse(source, ParserConfig::default());
+    assert!(
+        tree.get_errors().is_empty(),
+        "std is not a template parameter: {:?}",
+        tree.get_errors()
+    );
+}
+
+#[test]
 fn a_dependent_member_comparison_in_a_base_clause_is_parsed() {
     for source in [
         "template<typename A> struct X : Y<A::num < 1> { };\n",
