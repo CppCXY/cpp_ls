@@ -3,7 +3,6 @@ use crate::features;
 use crate::grammar;
 use crate::is_trivia;
 use crate::lexer;
-use crate::parser;
 use crate::{
     grammar::parse_cpp_unit,
     kind::{CppSyntaxKind, CppTokenKind, Dialect},
@@ -781,7 +780,6 @@ impl<'a> CppParser<'a> {
             (builder.finish(), unbalanced)
         };
 
-        parser::phases::report();
         let tokens = std::mem::take(&mut parser.tokens);
         let tree = CppSyntaxTree::new(root, errors, tokens, unbalanced_events);
         (tree, events)
@@ -826,7 +824,6 @@ impl<'a> CppParser<'a> {
             (builder.finish(), unbalanced)
         };
 
-        parser::phases::report();
         CppSyntaxTree::new(
             root,
             std::mem::take(self.errors),

@@ -6,7 +6,6 @@ use super::super::decls;
 use super::super::exprs;
 use super::super::stats;
 use super::*;
-use crate::parser;
 
 /// Parse a template argument list: `<T, int N, ...>`.
 ///
@@ -28,7 +27,6 @@ pub fn parse_template_argument_list(p: &mut CppParser) -> ParseResult {
 }
 
 pub(crate) fn parse_template_argument_list_inner(p: &mut CppParser) -> ParseResult {
-    let _phase = parser::phases::during("template-arguments");
     let base = p.open_marks();
     let m = p.mark(CppSyntaxKind::TemplateArgumentList);
 

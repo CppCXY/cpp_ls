@@ -5,7 +5,6 @@
 //! is where that is resolved; the control-flow rules below are ordinary recursive descent.
 
 use crate::features;
-use crate::parser;
 use crate::{
     grammar::{
         ParseResult,
@@ -388,7 +387,6 @@ fn block_follow(p: &CppParser) -> bool {
 /// node the statement opened, so callers can recover by skipping tokens without having to know how
 /// deep the failed rule got.
 pub fn parse_stat(p: &mut CppParser) -> ParseResult {
-    let _phase = parser::phases::during("statement");
     let base = p.open_marks();
 
     // **A pragma operator is a statement of its own, and it has no `;`.** doctest's assertion macros expand to

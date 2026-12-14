@@ -7,10 +7,8 @@ use super::super::exprs;
 use super::super::stats;
 use super::*;
 use crate::features;
-use crate::parser;
 
 pub fn parse_decl_specifier_seq(p: &mut CppParser) -> ParseResult {
-    let _phase = parser::phases::during("specifiers");
     parse_decl_specifier_seq_with(p, true, true)
 }
 
