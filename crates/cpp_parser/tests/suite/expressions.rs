@@ -752,6 +752,9 @@ fn a_class_definition_without_its_semicolon_is_reported() {
         "struct S { int a; };\nstruct After { int b; };\n",
         "struct S { int a; } x;\nstruct After { int b; };\n",
         "struct S { int a; } *p;\nstruct After { int b; };\n",
+        // A class definition followed by a declarator's specifiers: libstdc++ writes
+        // `struct _Decay_copy { ... } inline constexpr __decay_copy{};`.
+        "struct S { int a; } inline constexpr v{};\nstruct After { int b; };\n",
         "enum E { A };\nstruct After { int b; };\n",
     ] {
         let reported = errors(source);

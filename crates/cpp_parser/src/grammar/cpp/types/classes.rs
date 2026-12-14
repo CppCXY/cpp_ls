@@ -315,12 +315,6 @@ pub(crate) fn a_declaration_cannot_follow_here(p: &CppParser) -> bool {
             | NamespaceKeyword
             | UsingKeyword
             | TypedefKeyword
-            | StaticKeyword
-            | InlineKeyword
-            | ExternKeyword
-            | ConstexprKeyword
-            | ConstevalKeyword
-            | ConstinitKeyword
             | FriendKeyword
             | VirtualKeyword
             | PublicKeyword
