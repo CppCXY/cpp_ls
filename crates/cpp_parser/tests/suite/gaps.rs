@@ -84,29 +84,6 @@ fn an_extern_cpp_linkage_block_is_parsed() {
 }
 
 #[test]
-fn debug_memcmp_ordered_candidates() {
-    let candidates = [
-        "template<typename _Tp, bool _TreatAsBytes = __is_byte<_Tp>::__value > struct A { static const bool v = _Tp(-1) > _Tp(1); };",
-        "template<typename _Tp> struct A<_Tp, false> { static const bool v = false; };",
-        "template<typename _Tp, typename _Up, bool = sizeof(_Tp) == sizeof(_Up)> struct B { static const bool v = __is_memcmp_ordered<_Tp>::v && __is_memcmp_ordered<_Up>::v; };",
-        "template<typename _Tp, typename _Up> struct B<_Tp, _Up, false> { static const bool v = false; };",
-        "template<> struct B<std::byte, std::byte, true> { static constexpr bool v = true; };",
-        "template<typename _Tp, bool _SameSize> struct B<_Tp, std::byte, _SameSize> { static constexpr bool v = false; };",
-        "template<typename _Up, bool _SameSize> struct B<std::byte, _Up, _SameSize> { static constexpr bool v = false; };",
-    ];
-    for (index, candidate) in candidates.into_iter().enumerate() {
-        let source =
-            format!("namespace std {{ {candidate} }} template<typename T> concept C = true;");
-        let tree = CppParser::parse(&source, ParserConfig::default());
-        assert!(
-            tree.get_errors().is_empty(),
-            "candidate {index} failed: {:?} -- {candidate}",
-            tree.get_errors()
-        );
-    }
-}
-
-#[test]
 fn a_memcmp_ordered_with_declaration_does_not_poison_the_next_concept() {
     let source = "namespace std {\ntemplate<typename _Tp, bool _TreatAsBytes = __is_byte<_Tp>::__value > struct __is_memcmp_ordered { static const bool __value = _Tp(-1) > _Tp(1); };\ntemplate<typename _Tp> struct __is_memcmp_ordered<_Tp, false> { static const bool __value = false; };\ntemplate<typename _Tp, typename _Up, bool = sizeof(_Tp) == sizeof(_Up)> struct __is_memcmp_ordered_with { static const bool __value = __is_memcmp_ordered<_Tp>::__value && __is_memcmp_ordered<_Up>::__value; };\n}\ntemplate<typename T> concept C = true;\n";
     let tree = CppParser::parse(source, ParserConfig::default());

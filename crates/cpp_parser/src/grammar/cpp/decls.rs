@@ -420,8 +420,10 @@ fn parse_template_parameter(p: &mut CppParser) -> ParseResult {
     // `typename T` as one specifier, so by the time it returns the name is behind the cursor and the spelling
     // that said "this is a type" is the only thing that could have told us. `int N` and `auto N` declare values
     // and are deliberately not recorded — `N[4]` is not an array of anything.
+    let mut declared_a_name = false;
     if let Some(name) = a_type_parameter_name(p) {
         p.declare_template_parameter(&name);
+        declared_a_name = true;
     }
 
     // A template template parameter: `template <typename> class C`.
@@ -435,7 +437,7 @@ fn parse_template_parameter(p: &mut CppParser) -> ParseResult {
     // The name of a **template template** parameter comes after its head: `template <…> class C`. The head has
     // just been read, so this is the first moment the `class C` half can be seen, and the spelling is the same
     // one the check above looks for.
-    if let Some(name) = a_type_parameter_name(p) {
+    if !declared_a_name && let Some(name) = a_type_parameter_name(p) {
         p.declare_template_parameter(&name);
     }
 
@@ -664,7 +666,6 @@ pub fn parse_declaration(p: &mut CppParser) -> ParseResult {
     // rather than cleared, so a nested declaration (a member of a class template) keeps the parameters of the
     // head around it: what *it* saved already includes them.
     let parameters_before = p.template_parameter_count();
-
     let result = parse_declaration_here(p);
 
     p.truncate_template_parameters(parameters_before);
@@ -4966,7 +4967,12 @@ pub fn parse_class_body(p: &mut CppParser) -> ParseResult {
     // region, because a `:` after a member declarator means something different in here than outside.
     p.enter_type_name_scope();
     p.enter_class_body();
+    let parameters_before = p.template_parameter_count();
     let result = parse_class_body_members(p);
+    // **A member template's parameters belong to that member.** The class's own parameters stay in scope for the
+    // body; anything a member added is cut here, when the body ends. Without this, a member template leaked its
+    // parameters into the next member and, on a large libstdc++ unit, into declarations after the class.
+    p.truncate_template_parameters(parameters_before);
     p.leave_class_body();
     p.leave_type_name_scope();
     result?;

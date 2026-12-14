@@ -75,6 +75,13 @@ pub struct Checkpoint {
     /// depth would come back one too high for every remaining `>` in the file.
     bracket_depth: usize,
     innermost_template_argument_list: Option<usize>,
+    /// How many template parameters were in scope when the checkpoint was taken.
+    ///
+    /// A speculative declaration reads its own `template <…>` head and registers those parameters; rolling the tokens
+    /// and events back cannot undo that registration, and the next reading then sees names that belong to a discarded
+    /// declaration. On a large libstdc++ unit this accumulated six parameters across three functions and made the
+    /// following concept parse fail at its `;`.
+    template_parameters_len: usize,
 }
 
 /// A position in the parse, for a question asked later about the tokens around it.
@@ -950,6 +957,7 @@ impl<'a> CppParser<'a> {
             closed_marks_journal_len: self.closed_marks_journal.len(),
             bracket_depth: self.bracket_depth,
             innermost_template_argument_list: self.innermost_template_argument_list,
+            template_parameters_len: self.template_parameters.len(),
         }
     }
 
@@ -983,6 +991,8 @@ impl<'a> CppParser<'a> {
         self.terminator_came_from_a_branch = checkpoint.terminator_came_from_a_branch;
         self.bracket_depth = checkpoint.bracket_depth;
         self.innermost_template_argument_list = checkpoint.innermost_template_argument_list;
+        self.template_parameters
+            .truncate(checkpoint.template_parameters_len);
         self.move_the_cursor_to(checkpoint.token_index);
         self.current_token = self
             .tokens
