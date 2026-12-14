@@ -1351,6 +1351,14 @@ impl<F: FileProvider + Clone> Session<F> {
         // the fast path for one read and nothing else.
         self.remember_the_unit_index(program, &indexed);
 
+        // **The root itself needs a reading under this program.** `the_program_that_read` answers an importing file
+        // with `cooked[module_interface].last`; a module interface that is not in the parsed files leaves that answer
+        // `None`, so every lookup from the importer falls back to raw headers even though the program was committed.
+        let root_was_indexed = indexed
+            .files
+            .iter()
+            .any(|(path, _)| queue_key(path) == queue_key(&root));
+
         // **The gate is gone, and what replaced it is a repair rather than a refusal.** A parse error is filed
         // against the file it is in; a brace the parser paired across two files is neutralised in the stream and
         // counted (`repaired`), and the file that owned it is read on its own as well — see
@@ -1404,6 +1412,15 @@ impl<F: FileProvider + Clone> Session<F> {
             // read; the batch cost is P6's next measurement, not this line's.
             if let Ok(mut refined) = self.refined_readings.lock() {
                 refined.insert(queue_key(&path));
+            }
+        }
+
+        if !root_was_indexed {
+            self.cook(&root);
+            if let Some(cooked) = self.store.index().cooked_reading(&root).cloned() {
+                self.store
+                    .index_mut()
+                    .insert_cooked_in_a_program(&root, program, cooked);
             }
         }
 
@@ -1812,6 +1829,17 @@ impl<F: FileProvider + Clone> Session<F> {
             self.units_read.insert(key);
         }
         reading.is_some()
+    }
+
+    /// **The external module interface units an importing file names.** A project file outside the workspace root is
+    /// the wrapper shape whose exports live in an included header; these are the roots a member query must make
+    /// first-class dependencies.
+    pub fn external_module_interfaces_for(&self, path: &Path) -> Vec<PathBuf> {
+        let root = self.root.clone();
+        self.module_interface_units_to_read(path)
+            .into_iter()
+            .filter(|unit| !unit.starts_with(&root) && self.project.contains(unit))
+            .collect()
     }
 
     pub fn read_a_looked_at_unit(&mut self) -> Option<UnitReading> {

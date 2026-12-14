@@ -900,6 +900,21 @@ impl AnalysisState {
         read.and(program)
     }
 
+    /// **Make a member query's artifacts explicit.** The graph names the importing file's summary and the external
+    /// module interface it imports; the interface's program reading is a dependency, so the query cannot silently run
+    /// against the raw header summary. This is the first request path on the new loader.
+    pub async fn ensure_members(&self, path: &std::path::Path) {
+        let path = path.to_path_buf();
+        self.update_session("ensure a member query's artifacts", move |session| {
+            let module = session
+                .external_module_interfaces_for(&path)
+                .into_iter()
+                .next();
+            session.ensure_members(&path, module)
+        })
+        .await;
+    }
+
     /// **Write the per-file cache records a program read owes, in slices** — after the load, not before it.
     ///
     /// A record is keyed by its file's **environment fingerprint** (a walk of that file's closure) and carries the

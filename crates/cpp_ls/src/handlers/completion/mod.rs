@@ -80,6 +80,13 @@ pub async fn on_completion(
     let snippets = snippets_of(context.lsp_features().supports_snippets());
     let requested_path = uri_to_file_path(&uri);
 
+    // **The member query's artifacts are explicit in the new loader.** If the file imports an external module
+    // interface (`json.cppm`), the interface's program reading is a dependency; a completion cannot silently answer
+    // from the raw header summary while that reading is missing. Programs already filed are a no-op.
+    if let Some(path) = requested_path.as_ref() {
+        context.analysis().ensure_members(path).await;
+    }
+
     // **No request-side catch-up.** The update queue's writer owns the index impact of an edit — it calls
     // `Session::catch_up` and `cook` for the changed files before the barrier releases — and `didOpen` does the same
     // for a newly opened buffer. A completion that drained nine unread includes here would repeat that work on the

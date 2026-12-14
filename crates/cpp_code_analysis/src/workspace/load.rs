@@ -29,6 +29,30 @@ impl<E: ArtifactExecutor> Workspace<E> {
         }
     }
 
+    /// **A member query, with its module dependency made explicit.**
+    ///
+    /// `program` is the interface unit whose translation unit supplies the type — `json.cppm` for an importer of
+    /// `nlohmann.json`. There is no fallback to the importing file's raw header summary: the program is a job, and the
+    /// query is only answered after it is `Done`.
+    pub fn request_members(
+        &mut self,
+        file: std::path::PathBuf,
+        program: Option<std::path::PathBuf>,
+        priority: Priority,
+    ) {
+        let summary = super::ArtifactKey::Summary { file: file.clone() };
+        self.plan.add(summary.clone(), priority);
+        let Some(program) = program else {
+            return;
+        };
+        let program_key = super::ArtifactKey::Program {
+            root: program,
+            configuration: 0,
+        };
+        self.plan.add(program_key.clone(), Priority::Module);
+        self.plan.depends_on(program_key, summary);
+    }
+
     /// Add a job and its dependencies explicitly. This is the seam a project loader uses to describe a module
     /// program reading: `Program(json.cppm)` depends on the summaries of its include closure.
     pub fn add(
@@ -102,5 +126,28 @@ mod tests {
         assert!(report.is_clean());
         assert_eq!(report.completed, 3);
         assert_eq!(workspace.executor().0.len(), 3);
+    }
+
+    #[test]
+    fn a_member_query_makes_the_module_program_a_dependency() {
+        let mut workspace = Workspace::new(Records(Vec::new()));
+        workspace.request_members(
+            PathBuf::from("json_demo.cpp"),
+            Some(PathBuf::from("json.cppm")),
+            Priority::Interactive,
+        );
+
+        assert_eq!(workspace.plan().len(), 2);
+        assert!(
+            workspace.plan().state(&ArtifactKey::Summary {
+                file: PathBuf::from("json_demo.cpp"),
+            }) == Some(&crate::workspace::JobState::Pending)
+        );
+        assert!(
+            workspace.plan().state(&ArtifactKey::Program {
+                root: PathBuf::from("json.cppm"),
+                configuration: 0,
+            }) == Some(&crate::workspace::JobState::Pending)
+        );
     }
 }

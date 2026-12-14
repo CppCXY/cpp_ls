@@ -6,12 +6,12 @@
 //! disappear. There is no second queue here: a `Summary` job is one `index_one`, a `Rendering` job is one `cook`, and a
 //! `Program` job is one closure read plus one `read_the_unit`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::DiskFiles;
 use crate::index::worklist::Priority as IndexPriority;
 use crate::session::Session;
-use crate::workspace::{ArtifactExecutor, ArtifactKey, LoadError};
+use crate::workspace::{ArtifactExecutor, ArtifactKey, LoadError, LoadReport, Priority, Workspace};
 
 /// The executor the LSP's disk-backed workspace will use.
 pub struct DiskExecutor {
@@ -65,5 +65,76 @@ impl ArtifactExecutor for DiskExecutor {
                     })
             }
         }
+    }
+}
+
+/// **The same executor over a borrowed session.** A request that already holds the workspace session uses this rather
+/// than moving the session into a new owner: the plan runs, then the borrow ends and the query reads the artifacts the
+/// run filed.
+pub struct SessionExecutor<'a> {
+    session: &'a mut Session<DiskFiles>,
+}
+
+impl<'a> SessionExecutor<'a> {
+    pub fn new(session: &'a mut Session<DiskFiles>) -> Self {
+        Self { session }
+    }
+}
+
+impl ArtifactExecutor for SessionExecutor<'_> {
+    fn execute(&mut self, key: &ArtifactKey) -> Result<(), LoadError> {
+        match key {
+            ArtifactKey::Summary { file } => {
+                let _ = self
+                    .session
+                    .index_one(file.clone(), IndexPriority::Open, 0, None, false);
+                Ok(())
+            }
+            ArtifactKey::Rendering { file, .. } => {
+                self.session
+                    .cook(file)
+                    .map(|_| ())
+                    .ok_or_else(|| LoadError {
+                        message: format!("could not render {}", file.display()),
+                    })
+            }
+            ArtifactKey::Program { root, .. } | ArtifactKey::ProgramReading { file: root, .. } => {
+                self.session.read_the_closure_of(root);
+                self.session
+                    .read_the_unit(root)
+                    .map(|_| ())
+                    .ok_or_else(|| LoadError {
+                        message: format!("could not read {} as a program", root.display()),
+                    })
+            }
+        }
+    }
+}
+
+impl Session<DiskFiles> {
+    /// **Load what a member query needs through the new graph.** The caller names the import's interface unit when
+    /// there is one; the graph then treats the program read as a dependency, not as an optional background step.
+    pub fn ensure_members(&mut self, file: &Path, module_interface: Option<PathBuf>) -> LoadReport {
+        log::info!(
+            "ensure members: file={} module={:?} already_read={:?}",
+            file.display(),
+            module_interface,
+            module_interface
+                .as_deref()
+                .map(|module| self.index().the_program_that_read(module))
+        );
+        // **A program already read is the artifact.** Without this check every completion would re-read the module,
+        // because the new `Workspace` is a request-scoped plan rather than another global queue.
+        if module_interface
+            .as_deref()
+            .is_some_and(|module| self.index().the_program_that_read(module).is_some())
+        {
+            return LoadReport::default();
+        }
+        let mut workspace = Workspace::new(SessionExecutor::new(self));
+        workspace.request_members(file.to_path_buf(), module_interface, Priority::Interactive);
+        let report = workspace.run();
+        log::info!("ensure members report: {report:?}");
+        report
     }
 }
