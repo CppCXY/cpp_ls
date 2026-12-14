@@ -462,7 +462,10 @@ pub(crate) fn parse_type_id_inner(
 /// declared really can be a variable, and widening that answer is how a declaration reading starts claiming
 /// expressions.
 pub(crate) fn a_builtin_type_spelled_as_a_name(name: &str) -> bool {
-    matches!(name, "wchar_t" | "char8_t" | "char16_t" | "char32_t")
+    matches!(
+        name,
+        "wchar_t" | "char8_t" | "char16_t" | "char32_t" | "__int128"
+    )
 }
 
 /// An empty bound is legal (`int[]`) and so is a run of them (`int[2][3]`).

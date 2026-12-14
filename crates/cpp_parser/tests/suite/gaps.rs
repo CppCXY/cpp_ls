@@ -149,6 +149,17 @@ fn a_cast_to_a_builtin_character_type_is_parsed() {
     );
 }
 
+#[test]
+fn a_cast_to_gnu_int128_is_parsed() {
+    let source = "constexpr int f() { return ((__int128)1 < 0); }\n";
+    let tree = CppParser::parse(source, ParserConfig::default());
+    assert!(
+        tree.get_errors().is_empty(),
+        "`(__int128)1` is a GNU builtin cast: {:?}",
+        tree.get_errors()
+    );
+}
+
 /// Parse `fragment` in `place` and report whether it came out clean.
 fn reads(fragment: &str, place: Where) -> Result<(), String> {
     let source = match place {
