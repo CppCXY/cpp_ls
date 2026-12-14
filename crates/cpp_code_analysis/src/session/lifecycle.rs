@@ -218,6 +218,7 @@ impl<F: FileProvider + Clone> Session<F> {
                 MAX_WALKS_BY_CONTENT_BYTES,
             )),
             units_read: HashSet::new(),
+            directly_read_units: HashSet::new(),
             read_focused_programs: true,
             programs_wanted: HashSet::new(),
             units_attempted: HashMap::new(),

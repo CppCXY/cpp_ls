@@ -2083,6 +2083,132 @@ fn the_interface_unit_of_an_imported_module_can_be_queued_instead_of_read() {
     let _ = DiskFiles;
 }
 
+/// **A module whose interface the index already names still gets its program read.**
+///
+/// An external wrapper interface (`export module m; #include <m.hpp>`) can be in the project list — a compile database
+/// names it — while every exported declaration lives in the included header. The index knows which file declares the
+/// module, so the old queue asked only for modules it could *not* name and never cooked this one; the header kept a raw
+/// summary with every macro unexpanded. The interface unit is a program root even when its name is already known.
+#[test]
+fn a_known_module_interface_is_still_queued_for_its_program() {
+    use cpp_code_analysis::{OpenDocuments, SessionFiles, WatchFilter};
+
+    let files = MemoryFiles::new()
+        .with_file(
+            "/ext/ext.cppm",
+            "module;\n#include \"value.h\"\nexport module ext;\n",
+        )
+        .with_file("/ext/value.h", "export int answer();\n")
+        .with_file("/p/main.cpp", "import ext;\n");
+    let providers = SessionFiles::new(OpenDocuments::new(), files);
+    let mut session = Session::with_config(
+        "/p",
+        providers,
+        WatchFilter::new("/p"),
+        CompilerConfig::new(),
+    );
+    session.add_project_files([
+        std::path::PathBuf::from("/p/main.cpp"),
+        std::path::PathBuf::from("/ext/ext.cppm"),
+    ]);
+    session.did_open("/p/main.cpp", "import ext;\n");
+    session.index_everything();
+
+    assert_eq!(
+        session.index().interface_unit_of("ext"),
+        Some("/ext/ext.cppm"),
+        "the interface is already in the index"
+    );
+    assert_eq!(
+        session.queue_the_modules_the_open_files_import(),
+        1,
+        "and is still a program root: its included header is where the exports are"
+    );
+    assert!(
+        session.pending_units() > 0,
+        "the pump has the program read queued"
+    );
+
+    let reading = session
+        .read_a_looked_at_unit()
+        .expect("the queued interface is read as a program");
+    assert!(
+        reading.files >= 2,
+        "the program read includes the interface's header: {reading:?}"
+    );
+    assert!(
+        session
+            .index()
+            .cooked_declarations(Path::new("/ext/value.h"))
+            .is_some_and(|facts| !facts.is_empty()),
+        "and files the header's declarations"
+    );
+    assert_eq!(
+        session.queue_the_modules_the_open_files_import(),
+        0,
+        "after the program read the same interface is not queued again"
+    );
+}
+
+/// **The macro environment of a module's header is the unit's, and an `#undef` at the end does not hide a use.**
+///
+/// This is the mechanism the nlohmann/json fixture exposed: `JSON_TRY` is defined by an included `macro_scope.hpp`
+/// and removed by an included `macro_unscope.hpp` at the end of `json.hpp`. The header's last binding for the name is
+/// the removal, so a positional lookup that took only the last binding rejected the use and left `JSON_TRY` in the
+/// rendering — the parser then recovered by swallowing the class's remaining members.
+#[test]
+fn a_module_units_header_keeps_a_macro_that_is_undefed_after_the_use() {
+    use cpp_code_analysis::{OpenDocuments, SessionFiles, WatchFilter};
+
+    let header = "#define JSON_TRY try\n\
+                  struct S {\n\
+                      void f() { JSON_TRY { } }\n\
+                      void later();\n\
+                  };\n\
+                  #undef JSON_TRY\n";
+    let files = MemoryFiles::new()
+        .with_file("/ext/value.h", header)
+        .with_file(
+            "/ext/ext.cppm",
+            "module;\n#include \"value.h\"\nexport module ext;\nexport using ::S;\n",
+        )
+        .with_file("/p/main.cpp", "import ext;\nS value;\n");
+    let providers = SessionFiles::new(OpenDocuments::new(), files);
+    let mut session = Session::with_config(
+        "/p",
+        providers,
+        WatchFilter::new("/p"),
+        CompilerConfig::new(),
+    );
+    session.add_project_files([
+        std::path::PathBuf::from("/p/main.cpp"),
+        std::path::PathBuf::from("/ext/ext.cppm"),
+    ]);
+    session.index_everything();
+
+    let reading = session
+        .read_the_unit(Path::new("/ext/ext.cppm"))
+        .expect("the module interface is a program");
+    assert_eq!(
+        reading.files, 2,
+        "the interface and its header: {reading:?}"
+    );
+
+    let facts = session
+        .index()
+        .cooked_declarations(Path::new("/ext/value.h"))
+        .expect("the header was read in the unit");
+    let later = facts
+        .iter()
+        .find(|fact| fact.name.as_str() == "later")
+        .expect("the member after the macro use");
+    assert_eq!(
+        later.scope.as_deref(),
+        Some("S"),
+        "the member after `JSON_TRY` is still in the class, not inside `f`"
+    );
+}
+
 /// **A module interface unit is read as a translation unit, and its closure's facts come from that reading.**
 ///
 /// `import std;` names a module, not a file, so nothing includes `bits/std.cc`; it arrives through

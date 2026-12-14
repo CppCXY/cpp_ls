@@ -823,6 +823,11 @@ pub struct Session<F: FileProvider = DiskFiles> {
     /// Cleared wherever [Session::units] is: a unit read is a reading of the same timeline, so anything that
     /// moves inside it makes this list a claim about a reading that no longer describes its closure.
     units_read: HashSet<String>,
+    /// **Interfaces a request path read directly**, without the pump's `units_read` mark.
+    ///
+    /// `read_the_modules_a_file_imports` reads the unit synchronously but leaves the pump's ledger alone; a later
+    /// query still has to know the unit's facts are already indexed, or it queues the same seconds again.
+    directly_read_units: HashSet<String>,
     /// **Whether the focused document's program may be read again.** True for a fresh session (the load's one read)
     /// and false once the load has settled. Module interface units are not affected: they are dependencies named by
     /// `import`, not a re-read of the file being edited.

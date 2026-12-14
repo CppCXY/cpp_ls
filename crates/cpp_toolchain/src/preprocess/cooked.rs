@@ -1080,6 +1080,15 @@ pub trait MacroEnvironment {
 
     /// The unit's last binding for `name` in this file, and the offset it is in force from — layer 2.
     fn visible_binding(&self, name: &str) -> Option<(usize, u32)>;
+
+    /// **The binding in force at `offset`**, not merely the file's last one.
+    ///
+    /// A header that `#define`s a name and `#undef`s it at the end has two bindings; a cook of a use between them must
+    /// see the first. The last-binding query answers the second (and then `definition_at` rejects it because its
+    /// offset is later), which is how `nlohmann/json.hpp`'s `JSON_TRY` lost its body: it is defined by an included
+    /// `macro_scope.hpp` and removed by the included `macro_unscope.hpp` at the end, and every use between was
+    /// answered by the removal.
+    fn visible_binding_at(&self, name: &str, offset: usize) -> Option<(usize, u32)>;
 }
 
 /// **A unit's definitions, read once and answered by slot** — what [`FileMacros`] asks for a binding's body.
@@ -1160,8 +1169,15 @@ impl<'unit> FileMacros<'unit> {
     /// `None` rather than searching further back: the last entry is what a name *is* there, and that is what the
     /// name's collapse meant before this type existed. `None` is therefore "the unit says nothing usable", which
     /// leaves the seed underneath.
-    fn positional(&self, name: &str) -> Option<(usize, &'unit std::sync::Arc<MacroDef>)> {
-        let (at, index) = self.view.visible_binding(name)?;
+    fn positional(
+        &self,
+        name: &str,
+        offset: usize,
+    ) -> Option<(usize, &'unit std::sync::Arc<MacroDef>)> {
+        let (at, index) = self.view.visible_binding_at(name, offset)?;
+        if at > offset {
+            return None;
+        }
         Some((at, self.definitions.definition_of(index)?))
     }
 }
@@ -1198,9 +1214,7 @@ impl FileMacros<'_> {
             // In force from offset 0, so every offset sees it — see the type's note on the layer order.
             return Some(definition);
         }
-        if let Some((at, definition)) = self.positional(name)
-            && at <= offset
-        {
+        if let Some((_, definition)) = self.positional(name, offset) {
             return Some(definition);
         }
         self.seed?.definition_at(name, offset)

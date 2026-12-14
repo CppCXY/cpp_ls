@@ -1682,6 +1682,61 @@ fn a_macro_the_file_never_mentions_does_not_change_its_fingerprint() {
 /// **A definition reached through another definition counts.** `chain.h` writes `A`, `A` stands for `B`, and `B`
 /// differs: the expansion of `A` differs, so the reading does. Hashing only `A`'s own body — which is the same text
 /// `B` in both — would be the unsound half of the shortcut this design must not take.
+/// **A macro removed at the end of a header is still in force at a use before the removal.**
+///
+/// `JSON_TRY` is defined by nlohmann/json's included `macro_scope.hpp` and removed by its included
+/// `macro_unscope.hpp` at the end of `json.hpp`. A cook of a use between those two includes must expand it. The unit's
+/// last binding for the name is the `#undef`, so a positional lookup that only asked for the last binding rejected it
+/// and the use stayed written as `JSON_TRY` in the rendering — which is how every member after the first
+/// `JSON_TRY` block came to be indexed with no class scope.
+#[test]
+fn a_macro_removed_after_a_use_is_still_in_force_at_the_use() {
+    let unit = Unit::new(&[
+        ("/p/macro_scope.h", "#define JSON_TRY try\n"),
+        ("/p/macro_unscope.h", "#undef JSON_TRY\n"),
+        (
+            "/p/main.cpp",
+            "#include \"macro_scope.h\"\n\
+             void f() { JSON_TRY { } }\n\
+             #include \"macro_unscope.h\"\n",
+        ),
+    ]);
+    let mut definitions = MacroDefinitions::default();
+    let timeline = unit.timeline_of("/p/main.cpp", &mut definitions);
+    let shared = timeline.definitions();
+    let path = Path::new("/p/main.cpp");
+    let text = unit.sources.get(path).expect("read");
+    let view = timeline.environment_of(path).expect("reached");
+    let macros = FileMacros::new(&view, &shared, None, true);
+    let use_at = text.find("JSON_TRY").expect("the use") + 1;
+    let found = macros
+        .definition_at("JSON_TRY", use_at)
+        .expect("the definition is in force before the later undef");
+    assert_eq!(
+        found
+            .body
+            .significant()
+            .next()
+            .map(|token| token.text.as_str()),
+        Some("try"),
+        "and it is the definition, not the removal"
+    );
+
+    let (tokens, _) = lex(text, &LexerConfig::default());
+    let cooked = cook_with(text, &tokens, &macros);
+    let rendered = cooked.render();
+    assert!(
+        !rendered.text.contains("JSON_TRY"),
+        "the cook expands the use: {}",
+        rendered.text
+    );
+    assert!(
+        rendered.text.contains("try"),
+        "into the body the macro wrote: {}",
+        rendered.text
+    );
+}
+
 #[test]
 fn a_macro_reached_through_a_body_is_part_of_the_environment() {
     let unit = Unit::new(&[

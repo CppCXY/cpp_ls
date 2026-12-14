@@ -3381,6 +3381,38 @@ impl<'unit> MacroView<'unit> {
         })
     }
 
+    /// **The last fact in force at `offset`** — the positional form of [`MacroView::last_visible`].
+    ///
+    /// The last fact for a name is not necessarily the one in force at an earlier position: `#define NAME body` and a
+    /// later `#undef NAME` are two facts, and a use between them must see the definition. A query that took only the
+    /// last fact then rejected it for being later than the use, losing the definition entirely. This walks the name's
+    /// history backwards and returns the first fact whose **effective offset in this file** is at or before `offset`.
+    fn last_visible_at(
+        &self,
+        indices: &[u32],
+        wanted: impl Fn(&TuEvent) -> bool,
+        offset: usize,
+    ) -> Option<(usize, u32)> {
+        indices.iter().rev().find_map(|&index| {
+            let event = &self.unit.events[index as usize];
+            if !wanted(event) {
+                return None;
+            }
+            let at = self.offset_of(index as usize, event)?;
+            (at <= offset).then_some((at, index))
+        })
+    }
+
+    /// [`MacroView::last_visible_at`] for a caller that has a name and not the history.
+    fn last_visible_at_of(
+        &self,
+        name: &str,
+        wanted: impl Fn(&TuEvent) -> bool,
+        offset: usize,
+    ) -> Option<(usize, u32)> {
+        self.last_visible_at(self.unit.by_name.get(name)?, wanted, offset)
+    }
+
     /// [`MacroView::last_visible`] for a caller that has a name and not the history — the query path.
     fn last_visible_of(
         &self,
@@ -3462,6 +3494,18 @@ impl<'unit> MacroView<'unit> {
         self.last_visible_of(name, |event| {
             event.unconditional || event.body.is_some() || event.is_an_undef()
         })
+    }
+
+    /// **The binding `name` is in force with at `offset`** — see [`MacroEnvironment::visible_binding_at`].
+    ///
+    /// The same predicate as [`MacroView::visible_binding`], with the position the cook asks about. A header that
+    /// defines a name and removes it at its end has two facts; the last one is not the one a use in the middle sees.
+    pub(crate) fn visible_binding_at(&self, name: &str, offset: usize) -> Option<(usize, u32)> {
+        self.last_visible_at_of(
+            name,
+            |event| event.unconditional || event.body.is_some() || event.is_an_undef(),
+            offset,
+        )
     }
 
     /// [`MacroView::the_body_in_force`] as the timeline index of that fact.
@@ -6170,6 +6214,10 @@ impl preprocess::cooked::MacroEnvironment for MacroView<'_> {
 
     fn visible_binding(&self, name: &str) -> Option<(usize, u32)> {
         MacroView::visible_binding(self, name)
+    }
+
+    fn visible_binding_at(&self, name: &str, offset: usize) -> Option<(usize, u32)> {
+        MacroView::visible_binding_at(self, name, offset)
     }
 }
 

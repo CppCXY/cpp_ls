@@ -1863,12 +1863,12 @@ impl<F: FileProvider + Clone> Session<F> {
     pub fn queue_the_modules_the_open_files_import(&mut self) -> usize {
         let mut queued = 0;
         for path in self.documents.paths() {
-            let wanted = self.modules_the_index_cannot_name(&path);
-            if wanted.is_empty() {
+            let units = self.module_interface_units_to_read(&path);
+            if units.is_empty() {
                 continue;
             }
 
-            for unit in self.module_interface_units_of(&wanted, &path) {
+            for unit in units {
                 // **Cooked as well as read**: the names a module exports are in its *rendering* — `bits/std.cc`
                 // opens with `#include <bits/stdc++.h>` — and a summary of the raw text is the reading without a
                 // macro expansion, which for a module source is the reading without most of the names.
@@ -1906,12 +1906,11 @@ impl<F: FileProvider + Clone> Session<F> {
         if self.project_config().config.index.modules == Some(false) {
             return 0;
         }
-        let wanted = self.modules_the_index_cannot_name(path);
-        if wanted.is_empty() {
+        let found = self.module_interface_units_to_read(path);
+        if found.is_empty() {
             return 0;
         }
 
-        let found = self.module_interface_units_of(&wanted, path);
         for unit in &found {
             // The project list is what the pump's scan reads; the cooking queue is what makes the *rendering* be
             // built, and a module source's names are in its rendering (`bits/std.cc` writes `#include
@@ -2067,7 +2066,9 @@ impl<F: FileProvider + Clone> Session<F> {
                 due
             };
             for unit in due {
-                let _read = self.read_the_unit(&unit);
+                if self.read_the_unit(&unit).is_some() {
+                    self.directly_read_units.insert(queue_key(&unit));
+                }
             }
         }
 
@@ -2098,7 +2099,60 @@ impl<F: FileProvider + Clone> Session<F> {
     /// So a file that imports nothing — which is nearly every file — asks this, gets `false`, and never queues for
     /// the lock at all. A file that does import a module pays the lock exactly once, which is the call's whole point.
     pub fn imports_a_module_that_is_not_read(&self, path: &Path) -> bool {
-        !self.modules_the_index_cannot_name(path).is_empty()
+        if !self.modules_the_index_cannot_name(path).is_empty() {
+            return true;
+        }
+
+        // **A module the index can name may still need its program read.** Its interface unit's summary can name
+        // the module while every declaration it exports comes from an included header — nlohmann/json's
+        // `json.cppm` is the measured shape. Until the interface has been read as a translation unit, its headers
+        // keep raw summaries and unexpanded macros, so a request that skips this gate never queues the work.
+        let Some(summary) = self.store.index().summary(path) else {
+            return false;
+        };
+        summary.modules.imports.iter().any(|module| {
+            self.store
+                .index()
+                .interface_unit_of(module)
+                .is_some_and(|interface| !self.module_interface_was_read(Path::new(interface)))
+        })
+    }
+
+    /// **Has this interface unit been read as a program already?** A direct full read files a cooked reading without
+    /// going through the pump's `units_read` mark, so both are evidence.
+    fn module_interface_was_read(&self, interface: &Path) -> bool {
+        let key = queue_key(interface);
+        self.units_read.contains(&key) || self.directly_read_units.contains(&key)
+    }
+
+    /// **The interface units a file's imports need read**, including interfaces the index can already name.
+    ///
+    /// A resolved module is not necessarily a *read* module: an external interface unit can be in the project list
+    /// and have a raw summary — nlohmann/json's `json.cppm` is only `module; #include <nlohmann/json.hpp>; export module
+    /// nlohmann.json;` — while the declarations it exports live in the headers, and those headers are complete only in
+    /// the unit's rendering. The older two callers asked only for modules the index could not name, so a resolved
+    /// interface was never cooked as a program and its headers kept their raw summaries (all macros unexpanded).
+    fn module_interface_units_to_read(&self, path: &Path) -> Vec<PathBuf> {
+        let wanted = self.modules_the_index_cannot_name(path);
+        let mut units = self.module_interface_units_of(&wanted, path);
+
+        // **A module the index can name still needs its program read.** The interface unit is the root of the
+        // translation unit whose rendering gives the included headers their real macro environment. Internal
+        // module interfaces benefit too: their exported `using` declarations can name types from headers.
+        if let Some(summary) = self.store.index().summary(path) {
+            for module in &summary.modules.imports {
+                if let Some(interface) = self.store.index().interface_unit_of(module) {
+                    let interface = PathBuf::from(interface);
+                    if !self.module_interface_was_read(&interface) {
+                        units.push(interface);
+                    }
+                }
+            }
+        }
+
+        units.sort();
+        units.dedup();
+        units
     }
 
     /// **Which file each of these module names is declared in** — resolved the way `scan_imports` resolves them.
