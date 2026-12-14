@@ -817,6 +817,16 @@ fn parse_declaration_here(p: &mut CppParser) -> ParseResult {
         // was invisible until a *class member* was written the same way: `using Base::method;` inside a class
         // came out as an error node holding the keyword and a declaration of a type called `Base::method`.
         CppTokenKind::UsingKeyword => return parse_using_declaration(p),
+        // **`__extension__ using T = ...;`** — GCC writes the extension marker before a declaration form the
+        // specifier sequence does not dispatch. The marker says nothing about the declaration, so consume it and
+        // let the using rule start at the keyword it expects.
+        CppTokenKind::Identifier
+            if p.current_token_text() == "__extension__"
+                && p.peek_next_token() == CppTokenKind::UsingKeyword =>
+        {
+            p.bump();
+            return parse_using_declaration(p);
+        }
         CppTokenKind::ExternKeyword if starts_a_linkage_specification(p) => {
             return parse_linkage_specification(p);
         }

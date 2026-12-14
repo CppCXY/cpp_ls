@@ -50,6 +50,17 @@ fn a_variable_template_partial_specialization_is_parsed() {
     );
 }
 
+#[test]
+fn a_gnu_extension_using_declaration_is_parsed() {
+    let source = "void f() { __extension__ using uint128 = unsigned __int128; }\n";
+    let tree = CppParser::parse(source, ParserConfig::default());
+    assert!(
+        tree.get_errors().is_empty(),
+        "GCC's `__extension__ using` is a valid extension: {:?}",
+        tree.get_errors()
+    );
+}
+
 /// Parse `fragment` in `place` and report whether it came out clean.
 fn reads(fragment: &str, place: Where) -> Result<(), String> {
     let source = match place {
