@@ -505,6 +505,13 @@ pub fn parse_stat(p: &mut CppParser) -> ParseResult {
         // enough that no other rule claims the tokens first.
         _ if modules::starts_module_related_declaration(p) => decls::parse_declaration(p),
 
+        // **A template declaration is a declaration, not a statement.** The speculative declaration path can reach
+        // the same rule, but a namespace body is parsed by the statement loop, and a concept declaration inside it
+        // was falling through to an expression statement: its constraint's `;` became `expected primary expression`
+        // and the declaration produced no `Declaration` node. A `template` keyword cannot begin an expression, so
+        // there is nothing to disambiguate.
+        CppTokenKind::TemplateKeyword => decls::parse_declaration(p),
+
         // A label: `foo:` at the start of a statement.
         CppTokenKind::Identifier
             if p.peek_token_kind_at(1..2).as_slice() == [CppTokenKind::Colon] =>
