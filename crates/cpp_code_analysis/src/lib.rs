@@ -73,6 +73,7 @@ pub mod file;
 pub mod index;
 pub mod sema;
 pub mod session;
+pub mod workspace;
 
 // **The toolchain and the preprocessor live in `cpp_toolchain`** — the layer below this one, which finds a
 // translation unit, configures it, walks it and renders one file of it. The re-exports are deliberate and are the
