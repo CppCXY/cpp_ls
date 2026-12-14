@@ -9,10 +9,12 @@
 //! requests while the new executor is wired in, but the direction of migration is one-way. A caller migrates from
 //! `Session::advance`/`read_a_program` to [`Need`] + a scheduler; it does not grow another compatibility queue.
 
+pub mod engine;
 pub mod load;
 pub mod loader;
 pub mod plan;
 
+pub use engine::DiskExecutor;
 pub use load::Workspace;
 pub use loader::{ArtifactExecutor, LoadReport, run_ready};
 pub use plan::{ArtifactKey, Job, JobState, LoadError, LoadPlan, Need, Priority};
