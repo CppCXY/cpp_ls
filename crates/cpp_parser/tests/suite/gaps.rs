@@ -138,6 +138,17 @@ fn a_parenthesised_template_id_followed_by_a_concept_id_is_not_a_cast() {
     );
 }
 
+#[test]
+fn a_cast_to_a_builtin_character_type_is_parsed() {
+    let source = "constexpr unsigned f() { return ((wchar_t)1 << 2); }\n";
+    let tree = CppParser::parse(source, ParserConfig::default());
+    assert!(
+        tree.get_errors().is_empty(),
+        "`(wchar_t)1` is a cast, not a parenthesised name: {:?}",
+        tree.get_errors()
+    );
+}
+
 /// Parse `fragment` in `place` and report whether it came out clean.
 fn reads(fragment: &str, place: Where) -> Result<(), String> {
     let source = match place {

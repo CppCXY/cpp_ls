@@ -1294,7 +1294,11 @@ fn is_a_type_in_parentheses(p: &CppParser) -> bool {
             // a header — the case the file-local table cannot answer. A `Function` or `Variable` answer refuses the
             // cast, which is the direction the local table cannot express at all.
             let name = p.peek_token_text_at(1);
-            p.is_a_known_type_name(name)
+            // The four character types are language keywords this lexer hands over as identifiers; they are not in
+            // the file's type table unless the file itself declared the spelling, so `(wchar_t)1` was read as a
+            // parenthesised name and then failed on the `1`. See `a_builtin_type_spelled_as_a_name`.
+            types::a_builtin_type_spelled_as_a_name(name)
+                || p.is_a_known_type_name(name)
                 || p.symbol_kind(name)
                     .is_some_and(|kind| matches!(kind, SymbolKind::Type | SymbolKind::Template))
         }
