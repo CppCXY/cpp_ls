@@ -2150,6 +2150,22 @@ impl<F: FileProvider + Clone> Session<F> {
             }
         }
 
+        // **A project module interface is a program root even before its summary names the module.** The first
+        // request from an importing file can arrive while the project scan has queued `json.cppm` but has not read
+        // its summary yet; `interface_unit_of` is then `None`, the name-resolution path cannot find a file outside
+        // the include paths, and the interface is never queued. Its extension is the evidence the project already
+        // has. Deduplication below makes this free once it has been read.
+        for project_file in &self.project {
+            let extension = project_file
+                .extension()
+                .and_then(|extension| extension.to_str());
+            if matches!(extension, Some("cppm" | "ixx"))
+                && !self.module_interface_was_read(project_file)
+            {
+                units.push(project_file.clone());
+            }
+        }
+
         units.sort();
         units.dedup();
         units
