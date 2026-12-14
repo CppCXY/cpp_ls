@@ -1,0 +1,106 @@
+//! **The workspace object the request paths will move to.** A `Workspace` owns a plan and an artifact executor; a
+//! request adds a [`Need`](super::Need) to the plan, and a scheduler round runs every artifact that need discovered.
+//!
+//! This type deliberately does not know `Session`, `SummaryStore` or the LSP. Those become the executor's
+//! implementation during the migration; a request handler only ever sees `request` and `run`.
+
+use super::loader::{ArtifactExecutor, LoadReport, run_ready};
+use super::plan::{LoadPlan, Need, Priority};
+use super::roots_of;
+
+pub struct Workspace<E> {
+    plan: LoadPlan,
+    executor: E,
+}
+
+impl<E: ArtifactExecutor> Workspace<E> {
+    pub fn new(executor: E) -> Self {
+        Self {
+            plan: LoadPlan::new(),
+            executor,
+        }
+    }
+
+    /// **Add everything this need depends on.** The project executor is expected to register the deeper
+    /// dependencies in `dependencies_of` before the next `run`; the roots are enough to start the walk.
+    pub fn request(&mut self, need: Need, priority: Priority) {
+        for root in roots_of(&need) {
+            self.plan.add(root, priority);
+        }
+    }
+
+    /// Add a job and its dependencies explicitly. This is the seam a project loader uses to describe a module
+    /// program reading: `Program(json.cppm)` depends on the summaries of its include closure.
+    pub fn add(
+        &mut self,
+        key: super::ArtifactKey,
+        priority: Priority,
+        dependencies: impl IntoIterator<Item = super::ArtifactKey>,
+    ) {
+        self.plan.add(key.clone(), priority);
+        for dependency in dependencies {
+            self.plan.add(dependency.clone(), priority);
+            self.plan.depends_on(key.clone(), dependency);
+        }
+    }
+
+    /// Run every artifact that is ready now. Returns the failures of this round only.
+    pub fn run(&mut self) -> LoadReport {
+        let mut report = LoadReport::default();
+        run_ready(&mut self.plan, &mut self.executor, &mut report);
+        report
+    }
+
+    pub fn plan(&self) -> &LoadPlan {
+        &self.plan
+    }
+
+    pub fn executor(&self) -> &E {
+        &self.executor
+    }
+
+    pub fn executor_mut(&mut self) -> &mut E {
+        &mut self.executor
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::workspace::{ArtifactExecutor, ArtifactKey, LoadError};
+    use std::path::PathBuf;
+
+    struct Records(Vec<ArtifactKey>);
+
+    impl ArtifactExecutor for Records {
+        fn execute(&mut self, key: &ArtifactKey) -> Result<(), LoadError> {
+            self.0.push(key.clone());
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_request_becomes_a_plan_and_runs_in_artifact_order() {
+        let mut workspace = Workspace::new(Records(Vec::new()));
+        workspace.request(
+            Need::Members(PathBuf::from("json_demo.cpp")),
+            Priority::Interactive,
+        );
+        workspace.add(
+            ArtifactKey::Program {
+                root: PathBuf::from("json.cppm"),
+                configuration: 7,
+            },
+            Priority::Module,
+            [ArtifactKey::Summary {
+                file: PathBuf::from("json.hpp"),
+            }],
+        );
+
+        let report = workspace.run();
+
+        assert!(report.is_clean());
+        assert_eq!(report.completed, 3);
+        assert_eq!(workspace.executor().0.len(), 3);
+    }
+}
