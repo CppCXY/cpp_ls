@@ -72,6 +72,28 @@ fn a_concept_after_an_attributed_function_is_parsed() {
     );
 }
 
+#[test]
+fn a_concept_after_an_attributed_function_with_a_file_boundary_is_parsed() {
+    let source = "template<typename _II1, typename _II2, typename _Compare>\n[[__nodiscard__]] constexpr inline bool lexicographical_compare(_II1 __first1, _II1 __last1, _II2 __first2, _II2 __last2, _Compare __comp) { ; ; return std::__lexicographical_compare_impl(__first1, __last1, __first2, __last2, __gnu_cxx::__ops::__iter_comp_iter(__comp)); }\ntemplate<typename _Iter1, typename _Iter2>\nconcept _memcmp_ordered_with = (__is_memcmp_ordered_with<iter_value_t<_Iter1>, iter_value_t<_Iter2>>::__value) && contiguous_iterator<_Iter1> && contiguous_iterator<_Iter2>;\n";
+    let concept = source.find("concept").unwrap();
+    let second = source.rfind("contiguous_iterator").unwrap();
+    for boundary in [
+        concept,
+        second,
+        second + "contiguous_iterator<_Iter2>".len(),
+    ] {
+        let tree = CppParser::parse(
+            source,
+            ParserConfig::default().with_file_boundaries(vec![boundary]),
+        );
+        assert!(
+            tree.get_errors().is_empty(),
+            "a file boundary at {boundary} must not break the concept: {:?}",
+            tree.get_errors()
+        );
+    }
+}
+
 /// Parse `fragment` in `place` and report whether it came out clean.
 fn reads(fragment: &str, place: Where) -> Result<(), String> {
     let source = match place {
