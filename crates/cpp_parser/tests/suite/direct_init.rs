@@ -572,7 +572,7 @@ fn count_of(source: &str, kind: CppSyntaxKind) -> usize {
 ///
 /// A type keyword in front of the declarator's name is not a guess. `void f(T);` has a type, so the parentheses
 /// are a parameter list, and reading them as a value made the declaration a **variable** — `f` initialised with
-/// the value `T`. That reading is well formed, lossless and reported nothing: an A0-class wrong tree, and the
+/// the value `T`. That reading is well formed, lossless and reported nothing: a wrong-tree failure, and the
 /// definition spelled the same way was worse still, because the body's `{` then had no declaration to belong to
 /// and the whole thing was refused.
 ///

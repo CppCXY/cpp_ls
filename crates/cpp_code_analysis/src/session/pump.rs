@@ -717,7 +717,7 @@ impl<F: FileProvider + Clone> Session<F> {
                 misses.insert(key);
             }
         }
-        // **No timelines are built for the pass any more** (phase 2): the reading is composed from the index's macro
+        // **No timelines are built for the pass any more** (the composed reading): the reading is composed from the index's macro
         // facts, so the whole-closure walk was the cost of a question it no longer answers. `units` stays in the plan so
         // the callers that still expect one see an empty list rather than a different shape.
         let units = Vec::new();

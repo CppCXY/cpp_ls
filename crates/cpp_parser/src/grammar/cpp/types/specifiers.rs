@@ -483,7 +483,7 @@ pub(crate) fn parse_decl_specifier_seq_with(
         // `x` is not written like a macro and `__int64`/`HUGEP` are, so both readings survive — which the first
         // version of this rule did not manage: relaxing the condition to "a type has been named" read the second
         // line as the type `int x` with a declarator named `MY_DECL_SUFFIX`, losing the variable's name and
-        // producing an A0-class wrong tree instead of the silent one it was written to fix. Two existing tests
+        // producing a wrong tree instead of the silent one it was written to fix. Two existing tests
         // caught it (`a_macro_can_stand_among_a_declarators_suffixes`, and the asm-label assertion of
         // `a_using_enum_declaration_and_the_register_specifier_read`).
         //

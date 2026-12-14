@@ -26,7 +26,7 @@
 //! Both halves do the same thing — breadth-first from their seeds, following includes — so one queue seeded with
 //! the open files and then the project would look simpler. It is wrong, and the failure is silent: with one queue,
 //! a project list of ten thousand files is *in front of* the includes of the one file the user has open, so the
-//! closure that phase 2 exists to produce arrives last. Two queues are what keeps the phases honest, and a test
+//! closure the composed reading exists to produce arrives last. Two queues keep those passes honest, and a test
 //! with a longer project list than the closure pins it.
 //!
 //! # Why the project half follows includes too

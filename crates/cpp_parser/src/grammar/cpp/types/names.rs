@@ -223,7 +223,7 @@ pub(crate) fn a_matching_angle_bracket_follows(p: &CppParser) -> bool {
     // first `)` meant the template-id was never attempted at all: `sizeof(A<bool(T)>)` failed, `using F =
     // A<bool(T)>;` reported `expected ;` against its own `<`, and at file scope `A<bool(T)> x;` came out as the
     // **comparison** `A < bool(T) > x` — a declaration read as an expression, with no diagnostic anywhere, which
-    // is the A0 shape this file exists to prevent.
+    // is the wrong-tree shape this file exists to prevent.
     let mut parens = 0isize;
     // …and neither is a **braced-init-list**, which is the same argument a third time and the one that hid a
     // *silent* reading rather than a diagnostic. C++11's `T{…}` is a template argument like any other value:

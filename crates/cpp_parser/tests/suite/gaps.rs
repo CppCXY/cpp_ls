@@ -691,7 +691,7 @@ fn a_conditional_may_decide_a_functions_qualifier() {
 /// struct X<A, void_t<decltype(h(size_t{}))>> : B { };   the head read as body-less, base clause and body rubble
 /// ```
 ///
-/// Three of those are **silent** and one of them is the A0 shape this file exists for: the declaration the user
+/// Three of those are **silent** and one of them is the wrong-tree shape this file exists for: the declaration the user
 /// wrote is simply not in the tree, and every count stays the same. `bits/alloc_traits.h:941` is the fourth line,
 /// which is where the round that fixed this measured it.
 ///
@@ -741,7 +741,7 @@ fn a_braced_conversion_is_a_value_not_a_type() {
 
     // **The silent half, which is the whole reason this test asserts shapes.** `X<int{}> m;` was a well-formed
     // `BinaryExpr` before the fix — `(X < int{}) > m` as an `ExpressionStat` — so `assert_reads` would have called
-    // it correct, and a declaration read as a comparison is exactly the A0 defect opens
+    // it correct, and a declaration read as a comparison is exactly the wrong-tree defect this file opens
     // with.
     let tree = CppParser::parse("X<int{}> m;", ParserConfig::default());
     let root = tree.get_red_root();
@@ -2096,7 +2096,7 @@ fn a_using_enum_declaration_and_the_register_specifier_read() {
 /// The specifier sequence let a name join a type only when the type already written was a **name** — the
 /// `MY_API Widget *p;` shape — so `unsigned __int64 x;` was read as the type `unsigned`, a declarator named
 /// `__int64`, and `x` as a `MacroCall` standing for a declaration: no diagnostic, no `ErrorNode`, every token in
-/// the tree, and the wrong construct (an A0-class wrong tree, and `__int64` is a MinGW typedef, so this is how
+/// the tree, and the wrong construct (a wrong-tree failure, and `__int64` is a MinGW typedef, so this is how
 /// most of the Windows headers write a 64-bit variable).
 ///
 /// Relaxing that condition to "a type has been named" fixed the three shapes above and **broke the fourth** —

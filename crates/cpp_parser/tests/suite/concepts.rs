@@ -16,7 +16,7 @@
 //!
 //! The shapes are pinned rather than just "it parses", because the clause's *extent* is the thing that silently
 //! goes wrong: a clause read as ending at its first term leaves a well-formed tree in which the rest of the
-//! constraint has been absorbed by whatever follows. That is the A0 failure mode, and it is why the conjunction
+//! constraint has been absorbed by whatever follows. That is the wrong-tree failure mode, and it is why the conjunction
 //! test below asks where the second template-id ended up.
 
 use cpp_parser::{
@@ -237,7 +237,7 @@ fn a_requires_clause_is_read_more_widely_than_the_standard_allows() {
     //     template <typename T> struct S requires C<T> { };
     //
     // came out as a struct declaration followed by a `CompoundStat` at file scope — well formed, lossless, no
-    // diagnostic, and the class's members belonging to nothing. That is an A0-class wrong tree, and reporting
+    // diagnostic, and the class's members belonging to nothing. That is a wrong-tree failure, and reporting
     // `expected ;` against the `requires` is both what the standard says and the only reading that keeps the
     // body where it belongs.
     let refused = "template <typename T> struct S requires C<T> { };\n";

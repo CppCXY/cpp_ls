@@ -74,7 +74,7 @@ fn tree(source: &str) -> CppSyntaxTree {
 /// Parse, and require that the result is clean in **both** senses.
 ///
 /// An empty error list is not enough on its own: a tree can be lossless, well formed and free of diagnostics
-/// while describing a different construct than the one that was written — that is the A0 failure mode, and this
+/// while describing a different construct than the one that was written — that is the wrong-tree failure mode, and this
 /// feature has two places it could happen (the head read as two declarations, the body left at file scope). So
 /// the tokens are checked to be all there as well, and the shape tests below ask *what* was read.
 fn parses(source: &str) {
@@ -136,7 +136,7 @@ fn file_scope_declarations(source: &str) -> Vec<CppSyntaxNode> {
 fn an_old_style_definition_is_one_declaration_with_its_body() {
     parses(DEFINITION);
 
-    // One declaration, and the body is *inside* it: a body left at file scope would be the A0 shape this
+    // One declaration, and the body is *inside* it: a body left at file scope would be the wrong-tree shape this
     // feature's second defect produced (`struct S requires C<T> { }` did exactly that to a class).
     let declaration = node(DEFINITION, CppSyntaxKind::Declaration);
     assert_eq!(

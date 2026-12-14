@@ -270,7 +270,7 @@ impl<F: FileProvider + Clone> Session<F> {
         //    rendering made from one is a wrong answer. A composed environment is not empty, so the reason that rule
         //    existed is gone and the rule with it.
         //
-        // **The measurement that made rule 3 exist.** After phase 2 stopped building units for the pass, rule 2 was
+        // **The measurement that made rule 3 exist.** After the composed reading stopped building units for the pass, rule 2 was
         // reached for every header, rule 3 was `return None`, and `render_a_cooked`'s `unit.environment_of(path)?`
         // answered `None`: `include/techniques.h` came out `NOT COOKED` and the C++ corpus went **51/52 → 41/52** type
         // answers, 10/10 → 9/10 member answers. A capability that depends on a *cache* holding some other file's
@@ -447,7 +447,7 @@ impl<F: FileProvider + Clone> Session<F> {
         //
         // A `MacroView` is a *position* in a walk, so it answers a `#define` that arrives mid-file and a directive that
         // splits a declaration — which is what a compiler sees, and what every reading this session built before this
-        // change used. It requires a **held translation unit**, and after phase 2 stopped building units for the pass no
+        // change used. It requires a **held translation unit**, and after the composed reading stopped building units for the pass no
         // header had one: `include/techniques.h` came out `NOT COOKED` and the C++ corpus went 51/52 → 41/52 type
         // answers. A capability that depends on a *cache* holding another file's timeline is not a capability, so when
         // no walk covers the file its environment is **composed from the index**

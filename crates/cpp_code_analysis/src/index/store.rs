@@ -1641,7 +1641,7 @@ impl<F: FileProvider> SummaryStore<F> {
         // is the whole point of the split (design note §2.1), and the guard
         // `a_rendering_is_not_left_in_the_cache_for_the_next_session` is what fails if it is ever written over instead.
         //
-        // **And written down**, because a refinement's artifact no longer has a stored summary to ride with: phase 2
+        // **And written down**, because a refinement's artifact no longer has a stored summary to ride with: the composed reading
         // files the rendering as the cooked reading and leaves L1 alone, so this record is the only thing a warm start
         // can serve. Measured: a served refinement is 1.2 ms against 45 ms rebuilt (`docs/refinement.md` §3.2).
         for (path, cooked) in plan.cooked {
@@ -2146,7 +2146,7 @@ impl<F: FileProvider> SummaryStore<F> {
     /// A stored *summary* used to be served alone, and a refined summary is not a refined reading: `is_refined` then
     /// meant "the facts are L2" while the index held no cooked reading, so every consumer that answers from a
     /// reading answered `None` — traced as `cooked=false summary=true refined=true`, and two `checks` fixtures lost
-    /// every finding (108 → 105 passing). Phase 2 then removed the other half of that route: **a refinement writes no
+    /// every finding (108 → 105 passing). The composed reading then removed the other half of that route: **a refinement writes no
     /// summary at all** (its reading is the rendering, and L1 is left alone), so there is nothing else to ride with.
     /// The record served here is the cooked reading, and `is_refined` is made true by marking the path — the same mark
     /// the pass sets, without a summary that would say something the L1 entry does not.
@@ -2363,11 +2363,11 @@ impl<F: FileProvider> SummaryStore<F> {
             // **Only when there are timelines to retain against.** This line is about the *units* — "a name whose only
             // definers are outside them cannot be about the reading being repaired" — and a caller with no units has
             // nothing to compare with, so it used to drop **every** candidate: `bodies_of` answers `Some` only for a
-            // path a unit covers, and after phase 2 stopped building units the answer was `None` for all of them.
+            // path a unit covers, and after the composed reading stopped building units the answer was `None` for all of them.
             // Measured on the C++ corpus and on `a_class_scoped_by_another_files_macro_body…`: `bodied` came out
             // empty, `re-read: … 0 candidate file(s) … nothing bodied`, and no summary was ever refined (§3.1 of
             // `docs/open-questions.md`). With no units the per-candidate arm below builds the defining file's own
-            // composed environment instead, which is the reading phase 2 introduced.
+            // composed environment instead, which is the reading the composed pass introduced.
             if !environments.is_empty() {
                 candidates.retain(|summary| bodies_of(&environments, &summary.path).is_some());
             }

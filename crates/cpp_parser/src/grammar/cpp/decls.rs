@@ -3306,7 +3306,7 @@ fn an_initializer_needs_a_name(p: &CppParser, declarator_from: usize) -> bool {
 /// is the opposite of what it looks like: with the guard removed the construct "parses", but only by way of the
 /// defect the guard exists for — a declaration whose declarator named nothing. The walk finds `y` rather than
 /// `decltype` because by the time the guard runs, `decltype(x)` has been consumed by an *earlier* attempt and the
-/// remaining text is `y = 1`, whose first token is a plain name. Making the guard accept that would put A0-1
+/// remaining text is `y = 1`, whose first token is a plain name. Making the guard accept that would bring the wrong-tree failure
 /// back. Fixing it properly means making `decltype(auto)` parse as a type specifier in an expression-statement
 /// position, which is a rule of its own.
 fn the_declaration_has_a_type(p: &CppParser) -> bool {

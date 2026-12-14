@@ -854,7 +854,7 @@ pub(crate) fn a_wave_with_nothing_to_parse_still_carries_the_drains_timelines() 
         next.prepared.is_empty(),
         "there is nothing to parse, which is the state this test is about"
     );
-    // **Phase 2 removed the units, and this assertion went with them.** The pass used to prepare one timeline per
+    // **The composed reading removed the units, and this assertion went with them.** The pass used to prepare one timeline per
     // file it was about to re-read; it now composes each reading from the index (`docs/open-questions.md`), so
     // `units` is always empty — see the note at `prepare_a_wave`, where `Vec::new()` replaced the walk.
     //
@@ -982,7 +982,7 @@ pub(crate) fn a_unit_survives_typing_in_a_body_and_not_a_change_to_a_directive()
     // **A header no longer has a unit of its own, and that is the composed reading working.** `ns.h` is included by
     // `api.h`, so it cannot be the root of its own program; it used to be walked as one so that the *unit table*
     // had an entry to check, and `Session::cook` now composes its environment from the index instead (see
-    // `docs/open-questions.md` — the walk required a held timeline, which after phase 2 nothing holds).
+    // `docs/open-questions.md` — the walk required a held timeline, which after the composed reading nothing holds).
     // What this test is about — a **body** edit keeps the unit a directive edit would drop — is asserted on the file
     // that does have one.
     let typed = format!("{api}void body() {{ int inside; }}\n");
@@ -1007,7 +1007,7 @@ pub(crate) fn a_unit_survives_typing_in_a_body_and_not_a_change_to_a_directive()
     // **A header no longer has a unit of its own, and that is the composed reading working.** `ns.h` is included by
     // `api.h`, so it cannot be the root of its own program; it used to be walked as one so that the *unit table*
     // had an entry to check, and `Session::cook` now composes its environment from the index instead (see
-    // `docs/open-questions.md` — the walk required a held timeline, which after phase 2 nothing holds).
+    // `docs/open-questions.md` — the walk required a held timeline, which after the composed reading nothing holds).
     // What this test is about — a **body** edit keeps the unit a directive edit would drop — is asserted on the file
     // that does have one.
 }

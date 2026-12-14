@@ -797,7 +797,7 @@ pub struct Session<F: FileProvider = DiskFiles> {
     /// Keyed by the index's content hash, because the file need not be held by the VFS when the slice is planned.
     refinement_misses: std::sync::Mutex<HashSet<(String, u64)>>,
     /// **The files whose reading in the index is a refined one** — what [`Session::is_refined`] answers, and what
-    /// phase 1 needs to know when an answer is still the shape-only reading.
+    /// the refinement pass needs to know when an answer is still the shape-only reading.
     refined_readings: std::sync::Mutex<HashSet<String>>,
     /// **The open files whose cooked reading is missing or stale** — what [`Session::cook`] is called for when the
     /// queue drains.
@@ -2222,7 +2222,7 @@ const MAX_UNITS: usize = 8;
 /// # Why 128 MB became 64, measured
 ///
 /// The table is the session's largest single object and it was sized when the **second pass** walked units for every
-/// file it re-read — a phase-2 change removed that caller, and what uses the table now is a reader cooking one file
+/// file it re-read — the composed-reading change removed that caller, and what uses the table now is a reader cooking one file
 /// at a time. Measured with `tests/memory_probe.rs` on `EmmyLuaCodeStyle`, twenty files opened, cooked and cooked
 /// again:
 ///
@@ -2250,7 +2250,7 @@ const MAX_WALKS_BY_CONTENT_ENTRIES: usize = 32;
 /// # Why 64 MB became 16 MB, measured
 ///
 /// The cache's justification was a mass indexer: "2110 roots, 786 distinct closures, **46 % of walks removable**".
-/// That caller no longer exists — phase 2 stopped building units for the second pass — and what remains is a reader
+/// That caller no longer exists — the composed reading stopped building units for the second pass — and what remains is a reader
 /// cooking one file at a time, where a hit needs two roots whose *closure content* is identical. Measured with
 /// `tests/memory_probe.rs` on two real projects:
 ///

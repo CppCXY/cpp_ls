@@ -1,4 +1,4 @@
-//! **One view's syntax, read once** — the inventory Phase 3 of `docs/cpp-code-analysis-audit.md` asks for.
+//! **One view's syntax, read once** — the inventory every inlay and concept query shares.
 //!
 //! The inlay features used to walk the tree once each, the concept query walked it again per overload question, and
 //! the declaration-shape table was created per request by whichever entry point happened to need one. All of those

@@ -908,7 +908,7 @@ impl<F: FileProvider + Clone> Session<F> {
     /// "has either been refined already or never read". **Both halves of that were wrong**, and the cost was the whole
     /// capability: the pump drains that backlog before a request ever arrives, so every ask was refused, `advance`'s pass
     /// ran on an empty list, and no summary was ever refined. Measured on the C++ corpus: **51/52 type answers before
-    /// phase 0, 41/52 after**, with the failing test naming the mechanism
+    /// the change, 41/52 after**, with the failing test naming the mechanism
     /// (`a_class_scoped_by_another_files_macro_body_is_scoped_through_the_session`, `Widget` → `NotDeclaredHere`).
     ///
     /// A file that `is_refined` is the one real no-op: asking again would re-read a summary that already has its

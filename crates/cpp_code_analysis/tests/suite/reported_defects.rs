@@ -90,7 +90,7 @@ fn a_template_parameter_is_a_name_and_an_unnamed_one_is_a_slot() {
     );
 }
 
-/// **§A2 — `static const struct { … } priority[]` has no `void` in it anywhere.**
+/// **An unnamed struct in a declaration specifier has no `void` in it anywhere.**
 ///
 /// The specifier sequence of an unnamed class type contributed no name, so the reader fell back to `void` and the fact
 /// recorded `void[]`. `void` is not "no answer": it is a different type. The honest answer is that this layer cannot
@@ -133,7 +133,7 @@ fn an_anonymous_structs_variable_is_not_a_void() {
     );
 }
 
-/// **§A1 — the spelling the reader wrote survives into the fact.**
+/// **The spelling the reader wrote survives into the fact.**
 ///
 /// The hover card for `std::map<std::string, LuaTokenKind, std::less<>>` showed only the *declaration's* parameter
 /// names. The card is fixed in `cpp_ls` (it reads the use's spelling from the file), and this is the other half: the
@@ -162,7 +162,7 @@ fn a_template_id_keeps_the_spelling_that_was_written() {
     );
 }
 
-/// **§A3 — a `typedef` of a qualified name is its type, not its own name.**
+/// **A `typedef` of a qualified name is its type, not its own name.**
 ///
 /// The report was a hover: `auto lineStartOffset = _lineOffsetVec[line];` printed `void lineStartOffset;`. The
 /// chain that produced it, measured on libstdc++'s `vector`:

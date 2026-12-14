@@ -34,7 +34,7 @@
 //! answers `Some(SymbolKind::Function)`, which is what refuses the declaration reading; a table that has never
 //! heard of `Widget` answers `None`, and the parser falls back to its own evidence. Collapsing the two into a
 //! `bool` would make a stale index silently change how valid code parses, which is the one failure mode this
-//! crate's `A0` class is about.
+//! crate's wrong-tree tests are about.
 //!
 //! # Precedence, and the staleness that motivates it
 //!

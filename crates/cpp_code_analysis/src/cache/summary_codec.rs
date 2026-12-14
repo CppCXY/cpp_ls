@@ -13,7 +13,7 @@
 //! **A byte stream that does not parse is an error, never a default.** Every read is checked against the length
 //! that is left, and a truncated or corrupt entry is rejected rather than half-read into a summary with plausible
 //! facts. A cache is an optimisation: a miss costs a re-parse, while a *wrong* entry costs a wrong answer that
-//! nobody can see — which is the failure mode the crate's `A0` class is about.
+//! nobody can see — which is the wrong-tree failure the crate's tests exist for.
 //!
 //! # What is not in the format
 //!

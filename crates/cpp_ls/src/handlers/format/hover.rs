@@ -25,7 +25,7 @@
 //! It does not say anything about the *argument* a conversion takes beyond its type's name, and it does not check
 //! the call: a popup that said "this argument is a `std::string` and `%d` wants an `int`" would be a diagnostic
 //! wearing a tooltip's clothes, and it would be wrong wherever the analysis cannot see a template's instantiation.
-//! The check is Phase 3's other half and it is not here.
+//! The check's other half is not here.
 
 use super::config_for;
 use cpp_code_analysis::file::coordinates::FileOffset;

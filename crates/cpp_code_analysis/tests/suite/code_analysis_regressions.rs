@@ -1,5 +1,5 @@
-//! **The Phase 0 regressions from [`docs/cpp-code-analysis-audit.md`]** — the four wrong answers the audit found,
-//! written as the shapes a reader writes.
+//! **Silent wrong-answer regressions** — the four shapes the analysis once got wrong, written as a reader writes
+//! them.
 //!
 //! Each test is here because the failure it pins is **silent**: the analysis answered something that looks like a
 //! type, a completion or a context, and the answer was wrong. A test that only asserted "not empty" would have passed
