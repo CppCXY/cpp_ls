@@ -1842,6 +1842,28 @@ impl<F: FileProvider + Clone> Session<F> {
             .collect()
     }
 
+    /// Pair the import names in `importer` with the interface file whose program was just read.
+    pub fn record_module_interface_for(&mut self, importer: &Path, interface: &Path) {
+        let names: Vec<String> = self
+            .store
+            .index()
+            .summary(importer)
+            .map(|summary| {
+                summary
+                    .modules
+                    .imports
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        for name in names {
+            self.store
+                .index_mut()
+                .record_module_interface(&name, interface);
+        }
+    }
+
     pub fn read_a_looked_at_unit(&mut self) -> Option<UnitReading> {
         let root = self.the_next_unit_to_read()?;
 

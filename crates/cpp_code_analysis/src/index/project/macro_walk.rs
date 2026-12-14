@@ -1493,6 +1493,17 @@ impl ProjectIndex {
         self.module_interfaces.get(name).map(String::as_str)
     }
 
+    /// **Pair a module name with the interface file the session just read, when the summary did not.**
+    ///
+    /// A wrapper interface (`module; #include <json.hpp>; export module nlohmann.json;`) can be found as a project
+    /// `.cppm` before its module declaration is the one the parser recorded. The requesting file already states the
+    /// import name; this makes the program association reachable for that import instead of leaving it at the raw
+    /// header reading.
+    pub fn record_module_interface(&mut self, name: &str, path: &Path) {
+        self.module_interfaces
+            .insert(name.to_string(), normalize(path));
+    }
+
     /// **Record the files a module's unit was rendered from** — see [`ProjectIndex::unit_closures`].
     ///
     /// Called by the session when a unit's rendering is in hand: it is the only layer that has the rendering, and the
@@ -1604,6 +1615,12 @@ impl ProjectIndex {
         reading: CookedFile,
     ) {
         let path = normalize(path);
+        // **The association is recorded before the empty-reading refusal.** A module interface is a wrapper: its
+        // program reading can hold no declarations of its own, but the program it belongs to is exactly what an
+        // importer must use. `Readings::last` is set only with a filed reading, so it cannot carry that fact.
+        if let Some(program) = program {
+            self.cooked.entry(path.clone()).or_default().program_reader = Some(program);
+        }
         // **The reading keeps its own parameter table.** A `ParamsId` is local to the store that issued it, and the
         // reading travels with that store, so the facts resolve for as long as the reading is filed — the same
         // contract a summary has, and why `parameter_facts_of` asks the reading before the summary. A parse shared
@@ -2121,7 +2138,7 @@ impl ProjectIndex {
                 if let Some(program) = self
                     .cooked
                     .get(&normalize(Path::new(interface.as_str())))
-                    .and_then(|readings| readings.last)
+                    .and_then(|readings| readings.program_reader.or(readings.last))
                 {
                     return Some(program);
                 }
@@ -2129,7 +2146,7 @@ impl ProjectIndex {
         }
         self.cooked
             .get(&normalize(path))
-            .and_then(|readings| readings.last)
+            .and_then(|readings| readings.program_reader.or(readings.last))
     }
 
     /// Forget what a file **was read as**, keeping its summary.

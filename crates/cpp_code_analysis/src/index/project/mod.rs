@@ -213,6 +213,10 @@ struct Readings {
     in_a_program: Vec<(u64, CookedFile)>,
     /// The last program to read it, which is the reading a caller that cannot name one gets.
     last: Option<u64>,
+    /// **The program that read the file, whether or not its reading declared anything.** A module interface is a
+    /// declaration wrapper: its program reading can be empty while the program it belongs to is the one an importer
+    /// must use. `cooked.last` cannot represent that, because an empty reading is refused.
+    program_reader: Option<u64>,
 }
 
 impl Readings {

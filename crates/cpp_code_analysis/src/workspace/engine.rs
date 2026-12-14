@@ -18,6 +18,22 @@ pub struct DiskExecutor {
     session: Session<DiskFiles>,
 }
 
+/// **Build a unit's closure before reading it.** `read_the_closure_of` schedules the includes; the unit read needs
+/// their summaries, so the executor drains that work before calling `read_the_unit`. This is the one place the new
+/// executor still uses the session's index queue, and it disappears when closure membership becomes graph jobs.
+fn read_program(session: &mut Session<DiskFiles>, root: &Path) -> Result<(), LoadError> {
+    session.read_the_closure_of(root);
+    while session.pending() > 0 {
+        session.advance(256);
+    }
+    session
+        .read_the_unit(root)
+        .map(|_| ())
+        .ok_or_else(|| LoadError {
+            message: format!("could not read {} as a program", root.display()),
+        })
+}
+
 impl DiskExecutor {
     pub fn new(session: Session<DiskFiles>) -> Self {
         Self { session }
@@ -56,13 +72,7 @@ impl ArtifactExecutor for DiskExecutor {
                     })
             }
             ArtifactKey::Program { root, .. } | ArtifactKey::ProgramReading { file: root, .. } => {
-                self.session.read_the_closure_of(root);
-                self.session
-                    .read_the_unit(root)
-                    .map(|_| ())
-                    .ok_or_else(|| LoadError {
-                        message: format!("could not read {} as a program", root.display()),
-                    })
+                read_program(&mut self.session, root)
             }
         }
     }
@@ -99,13 +109,7 @@ impl ArtifactExecutor for SessionExecutor<'_> {
                     })
             }
             ArtifactKey::Program { root, .. } | ArtifactKey::ProgramReading { file: root, .. } => {
-                self.session.read_the_closure_of(root);
-                self.session
-                    .read_the_unit(root)
-                    .map(|_| ())
-                    .ok_or_else(|| LoadError {
-                        message: format!("could not read {} as a program", root.display()),
-                    })
+                read_program(self.session, root)
             }
         }
     }
@@ -115,14 +119,6 @@ impl Session<DiskFiles> {
     /// **Load what a member query needs through the new graph.** The caller names the import's interface unit when
     /// there is one; the graph then treats the program read as a dependency, not as an optional background step.
     pub fn ensure_members(&mut self, file: &Path, module_interface: Option<PathBuf>) -> LoadReport {
-        log::info!(
-            "ensure members: file={} module={:?} already_read={:?}",
-            file.display(),
-            module_interface,
-            module_interface
-                .as_deref()
-                .map(|module| self.index().the_program_that_read(module))
-        );
         // **A program already read is the artifact.** Without this check every completion would re-read the module,
         // because the new `Workspace` is a request-scoped plan rather than another global queue.
         if module_interface
@@ -131,10 +127,11 @@ impl Session<DiskFiles> {
         {
             return LoadReport::default();
         }
+        if let Some(module) = module_interface.as_deref() {
+            self.record_module_interface_for(file, module);
+        }
         let mut workspace = Workspace::new(SessionExecutor::new(self));
         workspace.request_members(file.to_path_buf(), module_interface, Priority::Interactive);
-        let report = workspace.run();
-        log::info!("ensure members report: {report:?}");
-        report
+        workspace.run()
     }
 }
