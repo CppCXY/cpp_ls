@@ -127,6 +127,17 @@ fn a_concept_after_an_attributed_function_with_a_file_boundary_is_parsed() {
     }
 }
 
+#[test]
+fn a_parenthesised_template_id_followed_by_a_concept_id_is_not_a_cast() {
+    let source = "template<typename A, typename B> struct X { static const bool v = true; };\ntemplate<typename A, typename B> concept C = (X<A, B>::v) && Z<A>;\n";
+    let tree = CppParser::parse(source, ParserConfig::default());
+    assert!(
+        tree.get_errors().is_empty(),
+        "`(X<A, B>::v) && Z<A>` is a logical expression, not a cast: {:?}",
+        tree.get_errors()
+    );
+}
+
 /// Parse `fragment` in `place` and report whether it came out clean.
 fn reads(fragment: &str, place: Where) -> Result<(), String> {
     let source = match place {

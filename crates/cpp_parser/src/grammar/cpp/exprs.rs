@@ -1224,6 +1224,18 @@ fn is_a_type_in_parentheses(p: &CppParser) -> bool {
         return false;
     }
 
+    // **`(Qualified) && Template<Arg>` is not a cast.** `&& name` is GNU's label-address expression, so the
+    // cast reading is available for almost any type-id — but a label is a name, never a template-id. A `<` after
+    // that name means the RHS is a concept-id/template-id, and the `&&` is the logical operator. Without this,
+    // a known type in the parentheses — `struct X { ... }; concept C = (X<A, B>::v) && Z<A>;` — made the parser
+    // read `(X<A, B>::v) && Z` as a cast whose operand is the label address `&&Z`, leaving `<A>` to fail at the
+    // semicolon.
+    if p.peek_token_kind_at(1..2).first() == Some(&CppTokenKind::Identifier)
+        && after_the_parentheses_is_a_template_id_after_a_label_address(p)
+    {
+        return false;
+    }
+
     // A `template` disambiguator *inside* the parentheses settles it the other way: `(T::template f<U>)x`
     // cannot be a cast, because a cast's type-id has no such keyword in it — `template` appears only in a name
     // being *used*, so the parentheses hold an expression. Without this the `::` in the name would claim the
@@ -1306,6 +1318,50 @@ fn is_a_type_in_parentheses(p: &CppParser) -> bool {
         // mistake (see `operators.rs` and T1).
         _ => false,
     }
+}
+
+/// Does the group at the cursor end at `) && Identifier <`?
+fn after_the_parentheses_is_a_template_id_after_a_label_address(p: &CppParser) -> bool {
+    let mut depth = 0isize;
+    let from = p.current_token_index() + 1;
+    // **A bounded lookahead.** This is a rejection of one ambiguous spelling, not a full group scan; a parenthesis
+    // whose `)` is hundreds of tokens away is not the `(Type) && Name<…>` cast shape. Without the bound every `(`
+    // in a large file scanned to its end, which is quadratic and hung the parser suite.
+    let reach = p.token_count().saturating_sub(from).min(512);
+    for offset in 0..reach {
+        match p.token_kind_at(from + offset) {
+            CppTokenKind::LeftParen => depth += 1,
+            CppTokenKind::RightParen => {
+                depth -= 1;
+                if depth < 0 {
+                    let mut after = from + offset + 1;
+                    let significant = |index: &mut usize| {
+                        loop {
+                            match p.token_kind_at(*index) {
+                                CppTokenKind::Whitespace
+                                | CppTokenKind::Newline
+                                | CppTokenKind::LineContinuation
+                                | CppTokenKind::LineComment
+                                | CppTokenKind::BlockComment => *index += 1,
+                                kind => return kind,
+                            }
+                        }
+                    };
+                    let and = significant(&mut after);
+                    after += 1;
+                    let name = significant(&mut after);
+                    after += 1;
+                    let less = significant(&mut after);
+                    return and == CppTokenKind::LogicalAnd
+                        && name == CppTokenKind::Identifier
+                        && less == CppTokenKind::Less;
+                }
+            }
+            CppTokenKind::Eof | CppTokenKind::None => return false,
+            _ => {}
+        }
+    }
+    false
 }
 
 // Is the "an operand follows" evidence **usable here**?
