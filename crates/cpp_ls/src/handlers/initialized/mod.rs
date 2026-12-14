@@ -1137,8 +1137,7 @@ async fn index_in_background(context: ServerContextSnapshot, version: i64, load:
             //     the index, take the analysis for writing, or cook a translation unit on the way to an answer;
             //   * the read is the whole STL closure (6 151 ms measured for `std` on a cold machine), and no request
             //     may hold the write lock for that. Queued as ordinary work, it is read over the same slices as
-            //     every other file, and the request handlers keep the option of paying for it themselves when a
-            //     reader is already waiting (`handlers::read_the_modules`).
+            //     every other file.
             //
             // Only when the queue has drained: while it is filling, the modules are not what the answer is waiting
             // for, and queueing them would crowd out the project's own files.
