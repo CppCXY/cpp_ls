@@ -39,6 +39,17 @@ enum Where {
     Class,
 }
 
+#[test]
+fn a_variable_template_partial_specialization_is_parsed() {
+    let source = "template<typename _Range>\ninline constexpr bool enable_borrowed_range<View<_Range>> = enable_borrowed_range<_Range>;\n";
+    let tree = CppParser::parse(source, ParserConfig::default());
+    assert!(
+        tree.get_errors().is_empty(),
+        "a variable template partial specialization is valid: {:?}",
+        tree.get_errors()
+    );
+}
+
 /// Parse `fragment` in `place` and report whether it came out clean.
 fn reads(fragment: &str, place: Where) -> Result<(), String> {
     let source = match place {
