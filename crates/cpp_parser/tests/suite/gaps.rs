@@ -161,6 +161,28 @@ fn a_cast_to_gnu_int128_is_parsed() {
 }
 
 #[test]
+fn a_variable_template_partial_specialization_with_nested_angles_is_parsed() {
+    let source = "template<typename A, typename B> inline constexpr bool F<X<Y<A, B>>> = true;\ntemplate<typename A> inline constexpr bool F<Z<A>> = false;\n";
+    let tree = CppParser::parse(source, ParserConfig::default());
+    assert!(
+        tree.get_errors().is_empty(),
+        "nested template-id specializations are valid: {:?}",
+        tree.get_errors()
+    );
+}
+
+#[test]
+fn the_enable_borrowed_range_specialization_is_parsed() {
+    let source = "namespace ranges {\nusing std::enable_borrowed_range;\ntemplate<typename _To, typename _Range> inline constexpr bool enable_borrowed_range<std::__unicode::_Utf_view<_To, _Range>> = enable_borrowed_range<_Range>;\ntemplate<typename _To, typename _Range> inline constexpr bool enable_borrowed_range<std::__unicode::_Grapheme_cluster_view<_Range>> = enable_borrowed_range<_Range>;\n}\n";
+    let tree = CppParser::parse(source, ParserConfig::default());
+    assert!(
+        tree.get_errors().is_empty(),
+        "the Unicode view specializations are valid: {:?}",
+        tree.get_errors()
+    );
+}
+
+#[test]
 fn a_dependent_member_comparison_in_a_base_clause_is_parsed() {
     for source in [
         "template<typename A> struct X : Y<A::num < 1> { };\n",
