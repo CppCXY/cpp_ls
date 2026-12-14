@@ -1446,6 +1446,13 @@ impl<'a> CppParser<'a> {
         self.template_parameters.push(Box::from(name));
     }
 
+    /// Is `name` a type template parameter in scope?
+    pub fn a_template_parameter_is_named(&self, name: &str) -> bool {
+        self.template_parameters
+            .iter()
+            .any(|parameter| parameter.as_ref() == name)
+    }
+
     /// How many template parameters are in scope, so that [`CppParser::truncate_template_parameters`] can cut
     /// the list back to a caller's own state.
     pub fn template_parameter_count(&self) -> usize {

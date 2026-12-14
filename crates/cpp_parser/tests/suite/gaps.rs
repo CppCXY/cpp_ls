@@ -160,6 +160,21 @@ fn a_cast_to_gnu_int128_is_parsed() {
     );
 }
 
+#[test]
+fn a_dependent_member_comparison_in_a_base_clause_is_parsed() {
+    for source in [
+        "template<typename A> struct X : Y<A::num < 1> { };\n",
+        "template<typename A, typename B> struct X : Y<bool, A::num < B::num> { };\n",
+    ] {
+        let tree = CppParser::parse(source, ParserConfig::default());
+        assert!(
+            tree.get_errors().is_empty(),
+            "{source:?} is a dependent comparison, not a template-id: {:?}",
+            tree.get_errors()
+        );
+    }
+}
+
 /// Parse `fragment` in `place` and report whether it came out clean.
 fn reads(fragment: &str, place: Where) -> Result<(), String> {
     let source = match place {

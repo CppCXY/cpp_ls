@@ -1438,6 +1438,9 @@ fn cannot_follow_an_expression(p: &CppParser) -> bool {
 /// what settles it is the token **after** the list — an operand there cannot follow a template-id. See
 /// [`starts_an_operand`], which is where that rule is written.
 fn read_a_template_id_here(p: &mut CppParser) -> bool {
+    if a_dependent_member_precedes_this_less_than(p) {
+        return false;
+    }
     let before_the_arguments = p.checkpoint();
     let read = types::parse_template_argument_list(p);
 
@@ -1456,6 +1459,37 @@ fn read_a_template_id_here(p: &mut CppParser) -> bool {
         return false;
     }
     true
+}
+
+/// Is the `<` at the cursor preceded by `A::member`, where `A` is a type template parameter?
+///
+/// A dependent qualified name is a value unless the whole name is written with `typename`; without that keyword,
+/// `<` after it compares. `A::num < 1` must not be taken for the template-id `A::num<1>`.
+fn a_dependent_member_precedes_this_less_than(p: &CppParser) -> bool {
+    let mut index = p.current_token_index();
+    let previous = |index: &mut usize| {
+        loop {
+            if *index == 0 {
+                return (CppTokenKind::None, "");
+            }
+            *index -= 1;
+            match p.token_kind_at(*index) {
+                CppTokenKind::Whitespace
+                | CppTokenKind::Newline
+                | CppTokenKind::LineContinuation
+                | CppTokenKind::LineComment
+                | CppTokenKind::BlockComment => continue,
+                kind => return (kind, p.token_text_at(*index)),
+            }
+        }
+    };
+    let (member_kind, _) = previous(&mut index);
+    let (scope_kind, _) = previous(&mut index);
+    let (owner_kind, owner) = previous(&mut index);
+    member_kind == CppTokenKind::Identifier
+        && scope_kind == CppTokenKind::Scope
+        && owner_kind == CppTokenKind::Identifier
+        && p.a_template_parameter_is_named(owner)
 }
 
 fn an_operand_is_decisive(p: &CppParser) -> bool {

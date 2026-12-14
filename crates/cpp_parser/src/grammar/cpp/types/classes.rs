@@ -387,6 +387,7 @@ pub(crate) fn a_body_follows_the_class_head(p: &CppParser) -> bool {
     // The token before the one being looked at, for the `<` question [`angle_depth_delta`] answers. The scan
     // starts at the head's own `:`, which cannot end a template-name, so that is what it starts as.
     let mut previous = CppTokenKind::Colon;
+    let mut before_previous = CppTokenKind::Colon;
 
     // **No fixed window.** What stood here was `p.peek_token_kind_at(0..64)` — a bound on how long a class head
     // may be, which is not a property this rule is entitled to, and the bound was reached: `tuple`'s
@@ -443,9 +444,14 @@ pub(crate) fn a_body_follows_the_class_head(p: &CppParser) -> bool {
             // boundary" rule the braced case above and the parenthesised case in `a_matching_angle_bracket_follows`
             // are both written for.
             _ if parens > 0 => {}
+            CppTokenKind::Less
+                if depth > 0
+                    && previous == CppTokenKind::Identifier
+                    && before_previous == CppTokenKind::Scope => {}
             kind => depth += angle_depth_delta(previous, kind),
         }
 
+        before_previous = previous;
         previous = kind;
         offset += 1;
     }
