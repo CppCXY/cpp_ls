@@ -85,7 +85,7 @@ impl<F: FileProvider + Clone> Session<F> {
             if let Some(known) = seen.borrow().get(path) {
                 return known.clone();
             }
-            let made = session.view_of_the_file(path);
+            let made = session.view(path);
 
             seen.borrow_mut().insert(path.to_path_buf(), made.clone());
             made

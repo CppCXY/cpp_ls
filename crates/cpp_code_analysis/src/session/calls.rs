@@ -501,8 +501,7 @@ impl<F: FileProvider + Clone> Session<F> {
         // the same information the facts carry, so the conversion here is representation rather than a parse.
         let session: &Session<F> = self;
         let index: &ProjectIndex = session.store.index();
-        let resolver =
-            Box::new(move |path: &Path| -> Option<FileView> { session.view_of_the_file(path) });
+        let resolver = Box::new(move |path: &Path| -> Option<FileView> { session.view(path) });
         let model = sema::model::SemanticModel::new(
             index,
             &view.root,
@@ -647,8 +646,7 @@ impl<F: FileProvider + Clone> Session<F> {
 
         let session: &Session<F> = self;
         let index: &ProjectIndex = session.store.index();
-        let resolver =
-            Box::new(move |path: &Path| -> Option<FileView> { session.view_of_the_file(path) });
+        let resolver = Box::new(move |path: &Path| -> Option<FileView> { session.view(path) });
         let model = sema::model::SemanticModel::new(
             index,
             &view.root,
