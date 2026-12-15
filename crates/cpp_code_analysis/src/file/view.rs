@@ -1144,29 +1144,43 @@ impl FileView {
         language: Option<features::LanguageConfig>,
     ) -> FileView {
         let source = file.text.clone();
-        let mut config = ParserConfig::default()
-            .with_language_family(family)
-            .with_macros_from_includes(macros);
-        // **The language the file is compiled as**, when the session knows it: a `.c` file read with C++'s keyword
-        // table cannot name a variable `new` or a parameter `delete` — see `CppLexer::name_to_kind`.
-        if let Some(language) = language {
-            config = config.with_language(language);
-        }
-        // **The raw view keeps file coordinates, so it cannot replace its text with a rendering.** It can still
-        // give the parser only the C++ outside preprocessor lines: mask each directive line to spaces at the same
-        // byte length. Ranges stay in file coordinates; the grammar never sees a `#`.
-        let parser_text = mask_preprocessor_directives(&source);
-        let tree = CppParser::parse(&parser_text, config);
-        let root = tree.get_red_root();
         let mut lexer_config = LexerConfig::default();
         if let Some(language) = language {
             lexer_config = lexer_config.with_language(language);
         }
         let (tokens, _) = lex(&source, &lexer_config);
+        let configuration = preprocess::cooked::configuration_from_environment(macros);
+        let seed = preprocess::macros::MacroTable::default();
+        let start = preprocess::cooked::Over::new(&configuration.table, &seed);
+        let bindings = preprocess::cooked::KeywordsAreNotMacros::for_language(
+            &start,
+            language.and_then(|language| language.family()),
+        );
+        let cooked = preprocess::cooked::cook_with_file_and_features(
+            &source,
+            &tokens,
+            &bindings,
+            Some(file.path.as_path()),
+            None,
+        );
+        let rendered = cooked.render();
+        let mut view = Self::parse_rendering_with_the_files_own_language(
+            file, &rendered, family, language, None,
+        );
+        view.written = Some(file.text.clone());
+        view.written_lines = Some(file.line_index.clone());
+        view
+    }
+    pub fn parse_with(file: &VfsFile, macros: &MacroEnvironment) -> FileView {
+        let source = file.text.clone();
+        let config = ParserConfig::default().with_macros_from_includes(macros);
+        let parser_text = mask_preprocessor_directives(&source);
+        let tree = CppParser::parse(&parser_text, config);
+        let root = tree.get_red_root();
+        let (tokens, _) = lex(&source, &LexerConfig::default());
         let preprocessing = preprocess(&source, &tokens);
         let file_and_included = sema::scopes::FileAndIncluded::new(&preprocessing, macros);
         let scopes = sema::scopes::build_scopes(&root, &file_and_included);
-
         FileView {
             file: file.id,
             path: file.path.clone(),
@@ -1181,9 +1195,6 @@ impl FileView {
             reading: Arc::from(Vec::new()),
             syntax: Arc::default(),
         }
-    }
-    pub fn parse_with(file: &VfsFile, macros: &MacroEnvironment) -> FileView {
-        Self::parse_with_family(file, macros, ProjectLanguage::Cpp, None)
     }
 
     /// **A view of what the preprocessor produced**, rather than of the file's own tokens.
