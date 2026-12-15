@@ -23,7 +23,6 @@ use cpp_code_analysis::{
     UnknownReason, WatchFilter,
 };
 use cpp_parser::CppParser;
-use cpp_parser::MacroEnvironment;
 use cpp_parser::ParserConfig;
 use cpp_parser::SourceRange;
 
@@ -1289,13 +1288,11 @@ fn a_completion_after_an_edit_is_about_the_file_the_edit_wrote() {
     );
 
     let cursor = FRESHNESS_USES_HEADER.find("w.").expect("the fixture") + 2;
-    // **A view without a pump, because the state under test is the un-pumped one.** `cooked_view` asks for the reading
-    // *and drains the queue* — which is exactly the catch-up whose **absence** this half of the test measures: with it
-    // the header's summary was already rebuilt and the first assertion read `["extra", "size"]` instead of the stale
-    // list. `FileView::parse_with` builds the file's own view from what the VFS holds and touches no queue, so the
-    // window stays open until `catch_up` below closes it.
-    let held = session.files().held("/p/a.cpp").expect("the file is held");
-    let view = FileView::parse_with(held, &MacroEnvironment::default());
+    // **A rendering built from the held buffer, without draining the queue**, so the window the test measures stays
+    // open until `catch_up` below closes it.
+    let view = session
+        .view_of_the_rendering_now("/p/a.cpp")
+        .expect("the caller's rendering");
 
     // **Without the catch-up**: the header's summary is the old one, so `Widget` still has only `size`.
     let stale = session.completions(&view, file::coordinates::FileOffset::new(cursor));

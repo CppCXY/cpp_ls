@@ -15,12 +15,11 @@
 
 use cpp_code_analysis::DeclFact;
 use cpp_code_analysis::DeclKind;
-use cpp_code_analysis::FileView;
 use cpp_code_analysis::Known;
+use cpp_code_analysis::file;
 use cpp_code_analysis::{
     CompilerConfig, MemoryFiles, OpenDocuments, Session, SessionFiles, WatchFilter,
 };
-use cpp_parser::MacroEnvironment;
 
 /// The facts of one source file, as the index files them.
 fn facts_of(source: &str) -> Vec<DeclFact> {
@@ -91,8 +90,6 @@ void  plain (int a, char *b);
 /// anywhere, and a rename edits every use).
 #[test]
 fn a_parenthesised_declarators_parameters_are_locals() {
-    use cpp_code_analysis::file::coordinates::ReadingOffset;
-
     let source = "void (foo) (int a, char *b);\n";
     let files = MemoryFiles::new().with_file("/p/a.c", source);
     let providers = SessionFiles::new(OpenDocuments::new(), files);
@@ -103,17 +100,18 @@ fn a_parenthesised_declarators_parameters_are_locals() {
         CompilerConfig::default(),
     );
     session.add_project_files([std::path::PathBuf::from("/p/a.c")]);
+    session.want_cooked_reading(std::path::Path::new("/p/a.c"));
     session.index_everything();
     session.load(std::path::Path::new("/p/a.c"));
-    let held = session
-        .files()
-        .held(std::path::Path::new("/p/a.c"))
-        .expect("the file is readable")
-        .clone();
-    let view = FileView::parse_with(&held, &MacroEnvironment::default());
+    let view = session
+        .view(std::path::Path::new("/p/a.c"))
+        .expect("the file is readable");
 
     let at = source.find("int a").expect("the parameter") + "int ".len();
-    match session.definitions(&view, ReadingOffset::new(at)) {
+    let at = view
+        .reading_offset_of(file::coordinates::FileOffset::new(at))
+        .expect("the parameter is in the rendering");
+    match session.definitions(&view, at) {
         Known::Yes(found) => {
             let parameter = session
                 .definition_fact(&found.found[0])
@@ -138,8 +136,6 @@ fn a_parenthesised_declarators_parameters_are_locals() {
 /// layer already applies to a written `T *`.
 #[test]
 fn a_typedef_of_a_pointer_is_followed_for_a_member() {
-    use cpp_code_analysis::file::coordinates::ReadingOffset;
-
     let source = "\
 struct StackValue { int val; };
 typedef struct StackValue *StkId;
@@ -159,17 +155,17 @@ int g(StkId s) { return s->val; }
     session.want_cooked_reading(std::path::Path::new("/p/a.c"));
     session.index_everything();
     session.load(std::path::Path::new("/p/a.c"));
-    let held = session
-        .files()
-        .held(std::path::Path::new("/p/a.c"))
-        .expect("the file is readable")
-        .clone();
-    let view = FileView::parse_with(&held, &MacroEnvironment::default());
+    let view = session
+        .view(std::path::Path::new("/p/a.c"))
+        .expect("the file is readable");
 
     // The `val` at the end of each chain, and what the chain says it is.
     for (needle, expected) in [("ci->func.p->val", "int"), ("return s->val", "int")] {
         let at = source.find(needle).expect("the chain") + needle.find("val").expect("the member");
-        let found = session.type_at(&view, ReadingOffset::new(at));
+        let at = view
+            .reading_offset_of(file::coordinates::FileOffset::new(at))
+            .expect("the member is in the rendering");
+        let found = session.type_at(&view, at);
         match found {
             Known::Yes(found) => assert_eq!(found.type_of, expected),
             other => panic!("{needle}: {other:?}"),
@@ -185,8 +181,6 @@ int g(StkId s) { return s->val; }
 /// inside `ci_func(ci)`'s expansion stopped at `->cl` and `->p` after it never ran.
 #[test]
 fn a_member_of_an_elaborated_cast_is_found() {
-    use cpp_code_analysis::file::coordinates::ReadingOffset;
-
     let source = "\
 struct Proto { int nup; };
 union Closure { struct LClosure { struct Proto *p; int n; } l; };
@@ -207,15 +201,15 @@ int f(void *object) {
     session.want_cooked_reading(std::path::Path::new("/p/a.c"));
     session.index_everything();
     session.load(std::path::Path::new("/p/a.c"));
-    let held = session
-        .files()
-        .held(std::path::Path::new("/p/a.c"))
-        .expect("the file is readable")
-        .clone();
-    let view = FileView::parse_with(&held, &MacroEnvironment::default());
+    let view = session
+        .view(std::path::Path::new("/p/a.c"))
+        .expect("the file is readable");
 
     let at = source.find("nup;").expect("the member") + 1;
-    match session.type_at(&view, ReadingOffset::new(at)) {
+    let at = view
+        .reading_offset_of(file::coordinates::FileOffset::new(at))
+        .expect("the member is in the rendering");
+    match session.type_at(&view, at) {
         Known::Yes(found) => assert_eq!(found.type_of, "int"),
         other => panic!("`->nup` through an elaborated cast: {other:?}"),
     }
