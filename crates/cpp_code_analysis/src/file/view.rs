@@ -225,6 +225,33 @@ pub struct ParsedView {
     pub reading: Arc<[preprocess::cooked::RenderedSpan]>,
 }
 
+/// Replace each preprocessor directive line with spaces of the same byte length.
+///
+/// The raw view answers questions about the file the reader is editing, whose offsets must not move. The parser is
+/// not a preprocessor: it must not see `#` or the tokens of a directive, but the text around them can stay exactly
+/// where it is. A trailing backslash continues the directive onto the next line.
+fn mask_preprocessor_directives(source: &str) -> String {
+    let mut out = String::with_capacity(source.len());
+    let mut in_a_directive = false;
+    for line in source.split_inclusive('\n') {
+        let body = line.strip_suffix('\n').unwrap_or(line);
+        let starts_a_directive = body.trim_start().starts_with('#');
+        let continuing = in_a_directive || starts_a_directive;
+        if continuing {
+            for character in body.chars() {
+                out.push(if character == '\r' { '\r' } else { ' ' });
+            }
+        } else {
+            out.push_str(body);
+        }
+        if line.ends_with('\n') {
+            out.push('\n');
+        }
+        in_a_directive = continuing && body.trim_end().ends_with('\\');
+    }
+    out
+}
+
 impl FileView {
     /// **The shareable half of a view** — everything but the red root, which is the one part that cannot cross
     /// threads. See [`ParsedView`].
@@ -1001,9 +1028,17 @@ impl FileView {
         if let Some(language) = language {
             config = config.with_language(language);
         }
-        let tree = CppParser::parse(&source, config);
+        // **The raw view keeps file coordinates, so it cannot replace its text with a rendering.** It can still
+        // give the parser only the C++ outside preprocessor lines: mask each directive line to spaces at the same
+        // byte length. Ranges stay in file coordinates; the grammar never sees a `#`.
+        let parser_text = mask_preprocessor_directives(&source);
+        let tree = CppParser::parse(&parser_text, config);
         let root = tree.get_red_root();
-        let (tokens, _) = lex(&source, &LexerConfig::default());
+        let mut lexer_config = LexerConfig::default();
+        if let Some(language) = language {
+            lexer_config = lexer_config.with_language(language);
+        }
+        let (tokens, _) = lex(&source, &lexer_config);
         let preprocessing = preprocess(&source, &tokens);
         let file_and_included = sema::scopes::FileAndIncluded::new(&preprocessing, macros);
         let scopes = sema::scopes::build_scopes(&root, &file_and_included);
