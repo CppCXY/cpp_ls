@@ -61,10 +61,10 @@ impl<F: FileProvider + Clone> Session<F> {
     ///
     /// `None` only when the file is neither open nor readable.
     ///
-    /// **Test-only**: no production handler asks a question about the text without first having a rendering, and
-    /// keeping this public made a type that only tests exercised look like a supported entry point. The lexical
-    /// properties worth pinning are still checked by the tests that use it.
-    #[cfg(test)]
+    /// This is the **written/text view** beside [`Session::view`]: it is the API for questions about the file the
+    /// reader is editing — comments, directives, folds, selections and cursor positions — and it deliberately has no
+    /// syntax tree. A caller that needs meaning asks [`Session::view`] and maps its file offset with
+    /// [`crate::FileView::reading_offset_of`].
     pub fn tokens_of(&self, path: impl AsRef<Path>) -> Option<TokensOf> {
         let file = self.vfs.held(path)?;
         Some(TokensOf {
