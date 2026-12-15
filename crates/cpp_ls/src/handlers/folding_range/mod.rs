@@ -54,12 +54,11 @@ pub async fn on_folding_range(
         // still being indexed. Measured over the wire on the handshake fixture: `textDocument/foldingRange` answered
         // `{"result":null}` on **every** retry for thirty seconds, because the handler asked for a reading it could
         // not have. This view needs nothing but the file, which `prepare` above has just read.
-        let view = session.view_of_the_file(&path)?;
-        let held = session.files().held(&view.path)?;
+        let held = session.files().held(&path)?;
 
         Some(
             session
-                .folding_ranges(&view)
+                .folding_ranges(&path)?
                 .into_iter()
                 .filter_map(|fold| folding_range_of(held, fold))
                 .collect(),

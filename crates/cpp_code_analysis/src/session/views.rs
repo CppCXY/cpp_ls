@@ -8,12 +8,10 @@ use super::*;
 use crate::cache;
 use crate::preprocess;
 use crate::summary;
-#[cfg(test)]
 use cpp_parser::LexerConfig;
 use cpp_parser::MacroEnvironment;
 use cpp_parser::MacroFacts;
 use cpp_parser::SourceRange;
-#[cfg(test)]
 use cpp_parser::lex;
 
 /// **The regions of a file this configuration does not compile**, with the one fact a caller that paints them must

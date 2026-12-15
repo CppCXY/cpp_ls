@@ -408,7 +408,7 @@ impl<F: FileProvider + Clone> Session<F> {
     /// same reason: folding is about the file in front of the reader, so an unsaved edit is folded as it is typed,
     /// and a declaration in a branch nobody takes is a region like any other. Nothing here consults the index, the
     /// cooked reading, or any other file — a fold is a fact about this text.
-    pub fn folding_ranges(&self, view: &FileView) -> Vec<folding::Fold> {
+    pub fn folding_ranges(&self, path: impl AsRef<Path>) -> Option<Vec<folding::Fold>> {
         // **The file in front of the reader, which is not the text this view parses any more.**
         //
         // The promise above — "the buffer's own tokens and directives" — was free while a view *was* the file's own
@@ -423,12 +423,8 @@ impl<F: FileProvider + Clone> Session<F> {
         // comment covers, where an `#if` closes — so reading the file's own text is not the "semantic view of
         // unexpanded C++" that was deliberately removed; it is the only text those regions exist in. The lexer runs
         // here rather than being kept because only this query wants these tokens, and only when a client asks.
-        let Some(written) = view.written_text() else {
-            // No rendering: this view *is* the file's own text, and its tokens are already the right ones.
-            return folding::folding_ranges(&view.source, view.tree.get_tokens());
-        };
-        let (tokens, _) = lex(written, &LexerConfig::default());
-        folding::folding_ranges(written, &tokens)
+        let tokens = self.tokens_of(path)?;
+        Some(folding::folding_ranges(&tokens.source, &tokens.tokens))
     }
 
     /// **The signatures of the call the cursor is inside** — see [`crate::signature`].
