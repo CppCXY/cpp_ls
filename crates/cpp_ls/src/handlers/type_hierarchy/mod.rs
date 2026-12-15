@@ -55,7 +55,7 @@ pub async fn on_prepare_type_hierarchy(
 
     snapshot_query(context.analysis(), cancel_token, move |session| {
         let path = uri_to_file_path(&uri)?;
-        let view = session.view_of_the_file(&path)?;
+        let view = session.view(&path)?;
         let offset = offset_at_position(&view, position)?;
         let item = item_at(session, &view, offset)?;
         Some(vec![item])

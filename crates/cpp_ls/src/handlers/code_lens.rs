@@ -89,7 +89,7 @@ pub async fn on_code_lens(
         if session.project_config().config.code_lens.enable == Some(false) {
             return Some(Vec::new());
         }
-        let view = session.view_of_the_file(&path)?;
+        let view = session.view(&path)?;
         anchor_lenses_of(session, &view, &uri)
     })
     .await;
