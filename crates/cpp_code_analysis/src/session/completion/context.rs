@@ -700,7 +700,7 @@ fn directive_line(text: &str, offset: usize) -> Option<(String, usize, usize)> {
         .map_or(text.len(), |at| directive.line.end_offset() + at);
     Some((text.get(start..end)?.to_string(), start, end))
 }
-fn directive_at(text: &str, offset: usize) -> Option<CompletionContext> {
+pub(crate) fn directive_at(text: &str, offset: usize) -> Option<CompletionContext> {
     let (text, start, end) = directive_line(text, offset)?;
 
     // The text from the `#` to the cursor. `get` rather than a slice, so a cursor that is not on a character

@@ -360,13 +360,6 @@ impl<F: FileProvider + Clone> Session<F> {
     /// rendering (which has no comments and no directives). This is the session's **cached** parse of that text
     /// ([`Session::view_of_the_file`]), never a fresh one: a request that parsed the file again cost 400 ms for
     /// 2.7 MB, before any completion logic, and it parsed a C file with C++'s defaults.
-    pub(crate) fn written_view(&self, view: &FileView) -> Option<FileView> {
-        if view.written_text().is_none() {
-            return Some(view.clone());
-        }
-        self.view_of_the_file(&view.path)
-    }
-
     pub fn view_of_the_file(&self, path: impl AsRef<Path>) -> Option<FileView> {
         let requested = path.as_ref();
         let file = self.vfs.held(requested)?;

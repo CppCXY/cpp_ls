@@ -352,16 +352,12 @@ impl<F: FileProvider + Clone> Session<F> {
         // (`import math;` survives the preprocess untouched), so the file's text is where it is read from. Asked
         // before the `written_text` branch below because a view of the file's own text has no `written_text` at all,
         // and that branch is what a *rendering* is answered through.
-        // **The file's own text and tree, from the cache.** `view` is a rendering: comments and directives are gone
-        // from it, so the questions below (a module name, a doc comment, a directive, a qualifier) are about the
-        // text the reader is editing. `written_view` is `view` itself when that is already the text, and the
-        // session's cached parse otherwise — never `CppParser::parse` with the defaults, which cost a whole-file
-        // parse per request and read a C file as C++.
-        let written = self.written_view(view);
-        let (text, written_root): (&str, &CppSyntaxNode) = match &written {
-            Some(written) => (&written.source, &written.root),
-            None => (view.written_text().unwrap_or(&view.source), &view.root),
+        // **The shapes that live in the written text are decided before crossing into the reading.** Comments,
+        // directives and module names have no rendering position; their ranges are file ranges.
+        let Some(written) = self.written_file(&view.path) else {
+            return CompletionSet::default();
         };
+        let text = written.tokens.source.as_ref();
         let per_file = self.config_for_file(&view.path);
         let family = per_file.family;
         let language = per_file.language;
@@ -444,65 +440,65 @@ impl<F: FileProvider + Clone> Session<F> {
             {
                 return CompletionSet::default();
             }
-            let context = completion::context_at(written_root, text, offset.get());
-            match context {
-                // **The program is in the rendering; the buffer is in the file.** The `replace` range is carried by
-                // the context (read from the written text) and the *lookup* needs a reading offset - the one the
-                // cursor maps to, or the rendering''s end when it maps nowhere (measured: `one::` at the end of a
-                // file has no position in the rendering at all, and the answer was an empty set).
-                completion::CompletionContext::DirectiveArgument { .. }
-                | completion::CompletionContext::Qualified(_) => {
-                    let in_the_reading = view
-                        .reading_offset_of(offset)
-                        .map_or(view.source.len(), |at| at.get());
-                    return completion::completion_with(
-                        self.store.index(),
-                        &view.scopes,
-                        &view.root,
-                        &view.path,
-                        in_the_reading,
-                        &self
-                            .headers
-                            .read()
-                            .map(|headers| headers.clone())
-                            .unwrap_or_default(),
-                        context,
-                        family,
-                        language,
-                        self.the_completion_budget(),
-                        &[],
-                    );
+            if let Some(context) = completion::context::directive_at(text, offset.get()) {
+                match context {
+                    // **The program is in the rendering; the buffer is in the file.** The `replace` range is carried by
+                    // the context (read from the written text) and the *lookup* needs a reading offset - the one the
+                    // cursor maps to, or the rendering''s end when it maps nowhere (measured: `one::` at the end of a
+                    // file has no position in the rendering at all, and the answer was an empty set).
+                    completion::CompletionContext::DirectiveArgument { .. } => {
+                        let in_the_reading = view
+                            .reading_offset_of(offset)
+                            .map_or(view.source.len(), |at| at.get());
+                        return completion::completion_with(
+                            self.store.index(),
+                            &view.scopes,
+                            &view.root,
+                            &view.path,
+                            in_the_reading,
+                            &self
+                                .headers
+                                .read()
+                                .map(|headers| headers.clone())
+                                .unwrap_or_default(),
+                            context,
+                            family,
+                            language,
+                            self.the_completion_budget(),
+                            &[],
+                        );
+                    }
+                    // **`MacroBody` is here too**: a `#define` line is in the file and not in the rendering, and the
+                    // answer needs no reading position at all — the parameters come from the line, the macros from the
+                    // summary.
+                    context @ (completion::CompletionContext::DirectiveName { .. }
+                    | completion::CompletionContext::Include { .. }
+                    | completion::CompletionContext::MacroBody { .. }
+                    | completion::CompletionContext::Condition { .. }) => {
+                        return completion::completion_with(
+                            self.store.index(),
+                            &view.scopes,
+                            &view.root,
+                            &view.path,
+                            offset.get(),
+                            &self
+                                .headers
+                                .read()
+                                .map(|headers| headers.clone())
+                                .unwrap_or_default(),
+                            context,
+                            family,
+                            language,
+                            self.the_completion_budget(),
+                            &[],
+                        );
+                    }
+                    // **`Nothing` is an answer, not a miss**: prose, and a directive that takes no argument (`#endif `).
+                    completion::CompletionContext::Nothing => {
+                        return CompletionSet::default();
+                    }
+                    _ => {}
                 }
-                // **`MacroBody` is here too**: a `#define` line is in the file and not in the rendering, and the
-                // answer needs no reading position at all — the parameters come from the line, the macros from the
-                // summary.
-                context @ (completion::CompletionContext::DirectiveName { .. }
-                | completion::CompletionContext::Include { .. }
-                | completion::CompletionContext::MacroBody { .. }
-                | completion::CompletionContext::Condition { .. }) => {
-                    return completion::completion_with(
-                        self.store.index(),
-                        &view.scopes,
-                        &view.root,
-                        &view.path,
-                        offset.get(),
-                        &self
-                            .headers
-                            .read()
-                            .map(|headers| headers.clone())
-                            .unwrap_or_default(),
-                        context,
-                        family,
-                        language,
-                        self.the_completion_budget(),
-                        &[],
-                    );
-                }
-                // **`Nothing` is an answer, not a miss**: prose, and a directive that takes no argument (`#endif `).
-                completion::CompletionContext::Nothing => {
-                    return CompletionSet::default();
-                }
-                _ => {}
             }
         }
 
