@@ -36,8 +36,10 @@ use crate::doc;
 use cpp_parser::CppTokenKind;
 use cpp_parser::DocCommandArgs;
 use cpp_parser::DocCommandKind;
+use cpp_parser::LexerConfig;
 use cpp_parser::command_args;
 use cpp_parser::command_kind;
+use cpp_parser::lex;
 use cpp_parser::source_range;
 use cpp_parser::token_at;
 use cpp_parser::{CppSyntaxKind, CppSyntaxNode, SourceRange};
@@ -675,27 +677,28 @@ fn member_access_from_the_text(root: &CppSyntaxNode, offset: usize) -> Option<Me
 /// So the node is used when the grammar made one — a complete `#include <vector>` is a directive the parser knows —
 /// and the **line's own text** is used when it did not. Both give the same two things: the text of the directive and
 /// where it starts in the tree's coordinates.
-/// **A `#` line taken from the text**, for the keystroke where the grammar has not made a directive node — see
-/// [`directive_at`].
+/// **The directive line containing `offset`, read from the written token stream.**
 ///
-/// Answers the line's own span and text: from its first character to the end of the line. `None` when the offset is
-/// not on a line whose first non-space character is a `#`, which is what keeps this from claiming ordinary code.
+/// A directive is a rule about lines, not a C++ construct. Scanning the tokens handles continuation lines, a
+/// directive being typed (`#inc`), and the trailing comment that is not part of the directive's own line — all
+/// without asking the C++ parser to recognise a `#` line.
 fn directive_line(text: &str, offset: usize) -> Option<(String, usize, usize)> {
-    let line_start = text[..offset.min(text.len())]
-        .rfind('\n')
-        .map_or(0, |at| at + 1);
-    let line_end = text[line_start..]
+    let (tokens, _) = lex(text, &LexerConfig::default());
+    let directives = crate::preprocess::directive::scan_directives(text, &tokens);
+    let directive = directives.iter().find(|directive| {
+        let start = directive.line.start_offset;
+        // The scanner's `line` ends at the last real token; a cursor after the trailing space of `#include ` is
+        // still on the line (and may be before a comment, which the comment check already handled).
+        let end = text[directive.line.end_offset()..]
+            .find('\n')
+            .map_or(text.len(), |at| directive.line.end_offset() + at);
+        offset >= start && offset <= end
+    })?;
+    let start = directive.line.start_offset;
+    let end = text[directive.line.end_offset()..]
         .find('\n')
-        .map_or(text.len(), |at| line_start + at);
-
-    let line = &text[line_start..line_end];
-    // A `#` after optional spaces is a directive; anything else on the line before it is code.
-    let hash = line_start + line.len() - line.trim_start().len();
-    if text[hash..].starts_with('#') {
-        Some((text[line_start..line_end].to_string(), line_start, line_end))
-    } else {
-        None
-    }
+        .map_or(text.len(), |at| directive.line.end_offset() + at);
+    Some((text.get(start..end)?.to_string(), start, end))
 }
 fn directive_at(text: &str, offset: usize) -> Option<CompletionContext> {
     let (text, start, end) = directive_line(text, offset)?;
