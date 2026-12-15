@@ -164,6 +164,80 @@ impl WrittenFile {
             .iter()
             .find(|directive| directive.line.contain(offset.get()))
     }
+
+    fn token_is_in_a_directive(&self, start: usize, end: usize) -> bool {
+        self.directives.iter().any(|directive| {
+            directive.range.start_offset <= start && end <= directive.range.end_offset()
+        })
+    }
+
+    /// **The start of the declaration that contains `offset`**, read from the token stream.
+    ///
+    /// The last statement/body delimiter before the cursor starts the next declaration; comments and directives are
+    /// trivia and are skipped. This is the written side's answer, independent of the cooked tree.
+    pub fn declaration_start_at(&self, offset: usize) -> Option<usize> {
+        let source = self.tokens.source.as_ref();
+        let tokens = &self.tokens.tokens;
+        let mut boundary = 0usize;
+        for token in tokens {
+            if token.range.end_offset() > offset {
+                break;
+            }
+            let Some(text) = source.get(token.range.start_offset..token.range.end_offset()) else {
+                continue;
+            };
+            if matches!(text, ";" | "{" | "}") {
+                boundary = token.range.end_offset();
+            }
+        }
+        tokens.iter().find_map(|token| {
+            if token.range.start_offset < boundary || token.range.start_offset > offset {
+                return None;
+            }
+            if is_trivia(token.kind)
+                || self.token_is_in_a_directive(token.range.start_offset, token.range.end_offset())
+            {
+                return None;
+            }
+            Some(token.range.start_offset)
+        })
+    }
+
+    /// **The comment immediately before a declaration**, if the written tokens have one.
+    ///
+    /// Trailing `///<` comments document what comes before them and are refused. Any other comment (plain or
+    /// documentation) is returned; the caller decides what to render.
+    pub fn comment_before(&self, declaration_start: usize) -> Option<&str> {
+        let source = self.tokens.source.as_ref();
+        for token in self.tokens.tokens.iter().rev() {
+            if token.range.end_offset() > declaration_start {
+                continue;
+            }
+            if self.token_is_in_a_directive(token.range.start_offset, token.range.end_offset()) {
+                continue;
+            }
+            if is_trivia(token.kind) {
+                if matches!(
+                    token.kind,
+                    CppTokenKind::LineComment | CppTokenKind::BlockComment
+                ) {
+                    let comment = source.get(token.range.start_offset..token.range.end_offset())?;
+                    let trimmed = comment.trim_start();
+                    if trimmed.starts_with("///<")
+                        || trimmed.starts_with("//!<")
+                        || trimmed.starts_with("/**<")
+                        || trimmed.starts_with("/*!<")
+                    {
+                        return None;
+                    }
+                    return Some(comment);
+                }
+                continue;
+            }
+            return None;
+        }
+        None
+    }
 }
 /// A file in the VFS, parsed, with its scopes.
 #[derive(Debug, Clone)]
