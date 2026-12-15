@@ -204,7 +204,7 @@ pub fn context_at(root: &CppSyntaxNode, text: &str, offset: usize) -> Completion
         return CompletionContext::Nothing;
     }
 
-    if let Some(directive) = directive_at(root, text, offset) {
+    if let Some(directive) = directive_at(text, offset) {
         return directive;
     }
 
@@ -697,19 +697,8 @@ fn directive_line(text: &str, offset: usize) -> Option<(String, usize, usize)> {
         None
     }
 }
-fn directive_at(root: &CppSyntaxNode, text: &str, offset: usize) -> Option<CompletionContext> {
-    let (text, start, end) =
-        match node_ancestor_of_kind(root, offset, CppSyntaxKind::PreprocessorDirective) {
-            Some(node) => {
-                let range = node.text_range();
-                (
-                    node.text().to_string(),
-                    usize::from(range.start()),
-                    usize::from(range.end()),
-                )
-            }
-            None => directive_line(text, offset)?,
-        };
+fn directive_at(text: &str, offset: usize) -> Option<CompletionContext> {
+    let (text, start, end) = directive_line(text, offset)?;
 
     // The text from the `#` to the cursor. `get` rather than a slice, so a cursor that is not on a character
     // boundary (possible in a directive holding a non-ASCII identifier) answers `Nothing` instead of panicking.
@@ -971,23 +960,6 @@ fn segment_written(rest: &str, at: usize, offset: usize) -> (String, SourceRange
         rest[start..cursor].to_string(),
         SourceRange::new(at + start, end - start),
     )
-}
-
-/// The innermost ancestor of the token at `offset` with this kind.
-fn node_ancestor_of_kind(
-    root: &CppSyntaxNode,
-    offset: usize,
-    kind: CppSyntaxKind,
-) -> Option<CppSyntaxNode> {
-    let token = token_at(root, offset);
-    match token {
-        Some(token) => token
-            .parent_ancestors()
-            .find(|node| CppSyntaxKind::from(node.kind()) == kind),
-        None => root
-            .ancestors()
-            .find(|node| CppSyntaxKind::from(node.kind()) == kind),
-    }
 }
 
 /// Is this token — or the comment it belongs to — prose rather than code?
