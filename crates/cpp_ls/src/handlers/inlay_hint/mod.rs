@@ -85,18 +85,9 @@ pub async fn on_inlay_hint(
 
     snapshot_query(context.analysis(), cancel_token, move |session| {
         let path = uri_to_file_path(&uri)?;
-        // **The file's own tokens, deliberately, and this is not the fallback it looks like.**
-        //
-        // The analysis does not need this file's macros to name a call's parameters: the names come from the
-        // *callee's* declaration, which is in another file and unaffected by anything typed here. Measured on a
-        // 31-line file with four `#include`s: the same question yields **4 hints on either reading**, so asking for
-        // the rendering would buy nothing and cost a render plus a parse of the file at every keystroke.
-        //
-        // It also keeps the two coordinate systems apart by construction. A hint's offset comes back in *this*
-        // view's coordinates and is placed with the file's line index — which is the same thing exactly when the
-        // view is the file's own tokens. Asking for a rendering here would silently move every hint by however many
-        // lines the directives had taken out, which is the mistake the hover handler had.
-        let view = session.view_of_the_file(&path)?;
+        // The hint APIs take a rendering's range and return file offsets: the visible range is mapped into the
+        // reading, and each hint's offset is mapped back by the session before it reaches the client.
+        let view = session.view(&path)?;
         let held = session.files().held(&view.path)?;
 
         // **Answered from what is known, rather than withheld until everything is.**
