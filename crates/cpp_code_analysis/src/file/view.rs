@@ -230,7 +230,7 @@ pub struct ParsedView {
 /// The raw view answers questions about the file the reader is editing, whose offsets must not move. The parser is
 /// not a preprocessor: it must not see `#` or the tokens of a directive, but the text around them can stay exactly
 /// where it is. A trailing backslash continues the directive onto the next line.
-fn mask_preprocessor_directives(source: &str) -> String {
+pub(crate) fn mask_preprocessor_directives(source: &str) -> String {
     let mut out = String::with_capacity(source.len());
     let mut in_a_directive = false;
     for line in source.split_inclusive('\n') {

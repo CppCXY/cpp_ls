@@ -447,11 +447,11 @@ pub fn classified_names_in_family(
         // 2. A macro this file defines. A name that is both a `#define` and something the scope tree can name is
         //    **the macro** to a reader — the preprocessor sees text, and the declaration sharing the spelling is a
         //    different thing that happens to be spelled the same way.
-        if let Some(define) = macros.get(text) {
+        if let Some(definitions) = macros.get(text) {
             out.push(Name {
                 range,
                 kind: NameKind::Macro,
-                declaration: define.start_offset == at,
+                declaration: definitions.iter().any(|define| define.start_offset == at),
                 modifiers: Vec::new(),
                 provenance: Provenance::Macro,
             });
@@ -669,6 +669,27 @@ pub fn classified_names_in_family(
 
         // 5. Nothing. No token is emitted: the identifier keeps the client's own colour, which is the honest
         //    drawing of "this analysis cannot say".
+    }
+
+    // **The directive lines themselves are not C++ tokens.** The raw view masks them before parsing, so the loop
+    // above never sees the name a `#define` introduces. A reader still colours that name, and the preprocessing
+    // layer is the authority for its range.
+    for (spelling, definitions) in &macros {
+        for range in definitions {
+            if !out
+                .iter()
+                .any(|name| name.range.start_offset == range.start_offset)
+            {
+                let _ = spelling;
+                out.push(Name {
+                    range: *range,
+                    kind: NameKind::Macro,
+                    declaration: true,
+                    modifiers: Vec::new(),
+                    provenance: Provenance::Macro,
+                });
+            }
+        }
     }
 
     out
@@ -950,8 +971,9 @@ fn parameter_offsets(view: &FileView) -> HashSet<usize> {
 /// answers "what is defined at this offset", which is a position question per identifier, while a reader's question
 /// is "is this name a macro in this file at all". A macro defined in a branch nobody takes is still a name the file
 /// defines and a reader sees.
-fn macro_names(view: &FileView) -> HashMap<String, SourceRange> {
-    let preprocessing = preprocess(&view.source, view.tree.get_tokens());
+fn macro_names(view: &FileView) -> HashMap<String, Vec<SourceRange>> {
+    let (tokens, _) = cpp_parser::lex(&view.source, &cpp_parser::LexerConfig::default());
+    let preprocessing = preprocess(&view.source, &tokens);
     let mut map = HashMap::new();
 
     for spanned in &preprocessing.directives {
@@ -959,7 +981,8 @@ fn macro_names(view: &FileView) -> HashMap<String, SourceRange> {
             && let Some(definition) = &define.macro_def
         {
             map.entry(definition.name.to_string())
-                .or_insert(definition.name_range);
+                .or_insert_with(Vec::new)
+                .push(definition.name_range);
         }
     }
 

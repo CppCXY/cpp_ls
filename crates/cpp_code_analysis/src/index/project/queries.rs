@@ -57,33 +57,39 @@ fn is_a_definition(index: &ProjectIndex, definition: &ProjectDefinition) -> bool
 /// `vector`, and the tree has no node for the second half of the line when the lexer never folded it.
 pub fn header_at(
     index: &ProjectIndex,
-    root: &CppSyntaxNode,
     path: &Path,
     offset: usize,
+    source: &str,
 ) -> Known<HeaderTarget> {
-    // The tree answers *which line*, because only the tree knows where the cursor is; the summary answers *where it
-    // points*, because resolution happened when the file was read and re-running the search here would be a second
-    // implementation of the resolver.
-    let Some((spelling, name_range)) = sema::resolve::header_name_at(root, offset) else {
+    let Some(summary) = index.summary(path) else {
+        // The file's own reading is not in the index, so nothing here knows where its includes resolved. The
+        // cursor may be on a header name, but resolving it again here would be a second implementation of the
+        // resolver. The directive has no summary to speak for it.
         return Known::Unknown(UnknownReason::UnparsableName);
     };
 
-    let Some(summary) = index.summary(path) else {
-        // The file's own reading is not in the index, so nothing here knows where its includes resolved. The
-        // spelling is what the caller pointed at, and saying it is better than an empty reason.
-        return Known::Unknown(UnknownReason::UnresolvedInclude(Box::from(
-            spelling.as_str(),
-        )));
-    };
-
-    // The fact whose **directive** covers the name: `range` is the whole `#include …` line, and the name sits
-    // inside it. A file has few includes, so this is a scan of a handful of ranges.
+    // The fact whose **directive** covers the cursor: `range` is the whole `#include …` line. The tree is not
+    // needed to recognize the line — the parser no longer has a preprocessor grammar, and the summary is the
+    // authority for both the directive's spelling and its resolved target.
     let Some(fact) = summary.includes.iter().find(|include| {
-        include.range.start_offset <= name_range.start_offset
-            && include.range.end_offset() >= name_range.end_offset()
+        include.range.start_offset <= offset && offset < include.range.end_offset()
     }) else {
         return Known::Unknown(UnknownReason::UnparsableName);
     };
+    // **Only the header-name token is a target.** The directive's fact covers the whole line, including the `#`
+    // and `include`; a reader pointing there is not pointing at a file name. The parser no longer produces a
+    // directive node to ask, so the spelling's own position inside the directive is read from the source text.
+    let directive = source
+        .get(fact.range.start_offset..fact.range.end_offset())
+        .unwrap_or("");
+    let Some(at) = directive.find(fact.spelling.as_str()) else {
+        return Known::Unknown(UnknownReason::UnparsableName);
+    };
+    let name_start = fact.range.start_offset + at;
+    let name_end = name_start + fact.spelling.len();
+    if offset < name_start || offset >= name_end {
+        return Known::Unknown(UnknownReason::UnparsableName);
+    }
 
     match fact.guard {
         FactGuard::Unconditional => {}

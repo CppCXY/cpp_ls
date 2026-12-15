@@ -331,7 +331,8 @@ impl<'a, F: FileProvider> FileIndexer<'a, F> {
         if let Some(facts) = self.macro_facts {
             config = config.with_macros_from_includes(facts);
         }
-        let tree = { CppParser::parse(source, config) };
+        let parser_text = crate::file::view::mask_preprocessor_directives(source);
+        let tree = { CppParser::parse(&parser_text, config) };
         let summary = { self.index_tree(path, source, &tree, key, true) };
         // **Destroying the tree is work**, and it is timed because it is not free and not obvious: a file's tree is
         // tens of thousands of green nodes held by `Arc`s, and dropping it walks every one of them. On the 138-file
@@ -809,6 +810,7 @@ impl<'a, F: FileProvider> FileIndexer<'a, F> {
         let key = SummaryKey::new(content_hash(source), key.context_hash);
 
         let root = tree.get_red_root();
+        let (source_tokens, _) = lex(source, &LexerConfig::default());
 
         let preprocessing = {
             // **With what the compilation already knows**, so a `#define` in a branch nobody compiles is not
@@ -816,8 +818,8 @@ impl<'a, F: FileProvider> FileIndexer<'a, F> {
             // `0L`, and a table that keeps all three answers `0L` for a file compiled as C++20. See
             // [`preprocess_with`], which is where the rule and its cost are stated.
             match self.seed {
-                Some(seed) => preprocess::preprocess_with_a_seed(source, tree.get_tokens(), seed),
-                None => preprocess(source, tree.get_tokens()),
+                Some(seed) => preprocess::preprocess_with_a_seed(source, &source_tokens, seed),
+                None => preprocess(source, &source_tokens),
             }
         };
         // The same evidence object for both readers — see the field's note. The cast is the point: the scope walk
@@ -924,7 +926,7 @@ impl<'a, F: FileProvider> FileIndexer<'a, F> {
             // looks like code") then saw code before a guard that has none — so every declaration in two guarded
             // headers was `ConditionalCompilation`. The token rule is the text's own answer, and the directive
             // summary uses the same one, which is what `examples/directive_oracle.rs` compares.
-            let own_guard = own_guard_region_from_tokens(&preprocessing, tree.get_tokens());
+            let own_guard = own_guard_region_from_tokens(&preprocessing, &source_tokens);
 
             // Stored, not just used here: a *walk* evaluating a condition needs the same rule, and it has only the
             // summary. See `SummaryGuards::own_guard` — a file's own guard is not a condition on anything.

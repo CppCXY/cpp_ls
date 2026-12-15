@@ -1400,12 +1400,8 @@ impl<F: FileProvider + Clone> Session<F> {
     /// `Session::folding_ranges` for folds.
     pub fn header_at(&self, view: &FileView, offset: FileOffset) -> Known<HeaderTarget> {
         let index = self.store.index();
-        // **The session's cached parse of the file's own text**, not a per-jump `CppParser::parse` with the
-        // defaults — the same reason `documentation` and `selection_chain` read that view.
-        let Some(written) = self.written_view(view) else {
-            return header_at(index, &view.root, &view.path, offset.get());
-        };
-        header_at(index, &written.root, &view.path, offset.get())
+        let source = view.written_text().unwrap_or(view.source.as_ref());
+        header_at(index, &view.path, offset.get(), source)
     }
 
     /// Everywhere the macro name written at `offset` is used, across the project — the query a rename starts from.
