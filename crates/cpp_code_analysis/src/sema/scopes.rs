@@ -47,7 +47,6 @@ use cpp_parser::CppNameExpr;
 use cpp_parser::CppNamespaceDecl;
 use cpp_parser::CppParam;
 use cpp_parser::CppParamList;
-use cpp_parser::CppPreprocessorDirective;
 use cpp_parser::CppStructuredBinding;
 use cpp_parser::CppSyntaxToken;
 use cpp_parser::CppTemplateParam;
@@ -61,7 +60,9 @@ use cpp_parser::typed_descendants;
 use cpp_parser::{
     CppAstNode, CppAstToken, CppSyntaxKind, CppSyntaxNode, CppTokenKind, MacroBodies,
 };
+use cpp_toolchain::MacroValues;
 
+use crate::FilePreprocessing;
 use crate::summary::MacroScopeReading;
 
 use crate::symbol::{
@@ -117,7 +118,6 @@ pub fn build_scopes_with(
     let mut walker = ScopeWalker {
         table: ScopeTree::new(),
         bodies,
-        own: Default::default(),
         want_bodies,
     };
 
@@ -140,44 +140,40 @@ struct ScopeWalker<'a> {
     bodies: &'a dyn MacroBodies,
     /// **Whether function bodies are entered at all.** See [`build_scopes_with`]: a program's reading does not.
     want_bodies: bool,
-    /// **The file's own `#define`s**, as the walk passes them.
-    ///
-    /// `bodies` is what the file's **includes** contribute, and a macro a file writes and invokes *itself* is in
-    /// neither: it is written here, so no include can carry it, and an environment built from the closure has
-    /// never seen it. Leaving it out cost the scope the macro opens, and the declarations behind it were filed
-    /// at file scope.
-    ///
-    /// Measured as a pair, which is what makes it a defect rather than a limitation:
-    ///
-    /// ```text
-    /// #define NSB namespace deepns {     written in a header main.cpp includes   → `Deep` is `deepns::Deep`  ✓
-    ///                                  written in the file that invokes it      → `Deep` is `Deep`          ✗
-    /// ```
-    ///
-    /// `tests/scopes.rs`'s `a_scope_a_macro_body_opens_is_held_where_the_invocation_is_two_headers_down` is that
-    /// pair, and it holds however deep the file is — the entry point's own summary is not the only one the index
-    /// builds.
-    ///
-    /// Filled **as the walk passes each directive**, which is what makes it positional for free: a `#define`
-    /// below its own use is not in the table yet when that use is read, and that is the language's rule rather
-    /// than a coincidence of this implementation.
-    own: rustc_hash::FxHashMap<Box<str>, Box<str>>,
 }
 
-/// A body reader that answers from the file's **own** `#define`s first, then from what its includes say.
+/// A body reader that answers from the file's **own** `#define`s at `at` first, then from what its includes say.
 ///
-/// The two are one question — "what does this name stand for here" — asked of two sources, and neither can
-/// answer for the other: a name written in this file is in no include, and a name from a header is in no
-/// `#define` of this file. [`ScopeWalker::opened_by_a_body`] used to ask only the second.
-struct OwnAndIncluded<'a> {
-    own: &'a rustc_hash::FxHashMap<Box<str>, Box<str>>,
+/// The own half now comes from the preprocessor's positional macro table, not from directive nodes in the syntax
+/// tree. The parser is fed cooked text and has no preprocessor grammar; a file's own definitions are still
+/// available to the scope walk because the scope walk is not a parser rule.
+pub struct FileAndIncluded<'a> {
+    preprocessing: &'a FilePreprocessing,
     included: &'a dyn MacroBodies,
 }
 
-impl MacroBodies for OwnAndIncluded<'_> {
+impl<'a> FileAndIncluded<'a> {
+    pub fn new(preprocessing: &'a FilePreprocessing, included: &'a dyn MacroBodies) -> Self {
+        FileAndIncluded {
+            preprocessing,
+            included,
+        }
+    }
+}
+
+impl MacroBodies for FileAndIncluded<'_> {
     fn body_at(&self, name: &str, at: usize) -> Option<std::borrow::Cow<'_, str>> {
-        if let Some(body) = self.own.get(name) {
-            return Some(std::borrow::Cow::Borrowed(body));
+        if let crate::condition::Lookup::Defined(definition) =
+            self.preprocessing.macros_at(at).lookup(name)
+            && definition.params.is_none()
+        {
+            let body = definition
+                .body
+                .tokens
+                .iter()
+                .map(|token| token.text())
+                .collect::<String>();
+            return Some(std::borrow::Cow::Owned(body));
         }
         self.included.body_at(name, at)
     }
@@ -220,52 +216,6 @@ fn begins_an_inline_namespace(node: &CppSyntaxNode) -> bool {
     }
 
     false
-}
-
-/// `#define NAME …` from a directive node, when that is what it is and `NAME` is **object-like**.
-///
-/// A function-like macro is not a scope opener — `#define F(x) namespace n {` opens nothing, because `F` is not
-/// the name a declaration can follow — so the `(` is what refuses it.
-///
-/// The body is the rest of the **logical line**: tokens up to the one that carries the newline, which is inside
-/// the directive node. Continuations are already part of that node, so a body written across lines
-/// (`_STD_BEGIN`'s real spelling) arrives whole.
-fn a_define_at(node: &CppSyntaxNode) -> Option<(String, String)> {
-    if !CppPreprocessorDirective::can_cast(node.kind().into()) {
-        return None;
-    }
-
-    let tokens: Vec<_> = node
-        .children_with_tokens()
-        .filter_map(|child| child.into_token())
-        .filter(|token| !token.text().trim().is_empty())
-        .collect();
-
-    if CppTokenKind::from(tokens.first()?.kind()) != CppTokenKind::Hash {
-        return None;
-    }
-    if tokens.get(1)?.text() != "define" {
-        return None;
-    }
-    let name = tokens.get(2)?;
-    if CppTokenKind::from(name.kind()) != CppTokenKind::Identifier {
-        return None;
-    }
-    if tokens
-        .get(3)
-        .is_some_and(|token| CppTokenKind::from(token.kind()) == CppTokenKind::LeftParen)
-    {
-        return None;
-    }
-
-    let body = tokens[3..]
-        .iter()
-        .take_while(|token| !token.text().contains('\n'))
-        .map(|token| token.text())
-        .collect::<Vec<_>>()
-        .join(" ");
-
-    Some((name.text().to_string(), body))
 }
 
 /// What an invocation does to the scope the walk is in, when its replacement list says.
@@ -339,12 +289,6 @@ impl ScopeWalker<'_> {
         let mut opened: Vec<(ScopeId, ScopeId)> = Vec::new();
 
         for child in node.children() {
-            // **A directive is read before it is asked about**, so a `#define` this file writes is in force for
-            // everything below it and not for what stands above. See [`ScopeWalker::own`].
-            if let Some((name, body)) = a_define_at(&child) {
-                self.own
-                    .insert(name.into_boxed_str(), body.into_boxed_str());
-            }
             match self.opened_by_a_body(&child) {
                 Some(OpenedByBody::Opens {
                     name,
@@ -413,20 +357,15 @@ impl ScopeWalker<'_> {
 
         let name = invocation_name(node)?;
         let range = source_range(node.text_range());
-        // **This file's own `#define`s first, then the includes'** — see [`ScopeWalker::own`]. Both the body and
-        // the words *inside* it are read through the pair, because a body this file wrote may name a word a
-        // header defines (`_STD_BEGIN` → `_EXTERN_CXX_WORKAROUND`) and the other way round.
-        let bodies = OwnAndIncluded {
-            own: &self.own,
-            included: self.bodies,
-        };
-        let body = bodies.body_at(&name, range.start_offset)?;
+        // **This file's own `#define`s first, then the includes'** — the reader handed to the walk already joins
+        // them positionally (see [`FileAndIncluded`]), and the words inside the body are read through the same pair.
+        let body = self.bodies.body_at(&name, range.start_offset)?;
 
         // **Asked at the invocation's own offset**, because a body is positional in two ways: the body itself
         // (`_GLIBCXX_BEGIN_NAMESPACE_VERSION` is `namespace __8 {` in one configuration and nothing in another),
         // and the words *inside* it (`_STD_BEGIN` is `_EXTERN_CXX_WORKAROUND namespace std {`, and
         // `_EXTERN_CXX_WORKAROUND` is empty in the arm that is in force — see [`cpp_parser::shape_of_a_body_at`]).
-        match shape_of_a_body_at(&body, &bodies, range.start_offset) {
+        match shape_of_a_body_at(&body, self.bodies, range.start_offset) {
             BodyShape::OpensANamespace(segments) => Some(OpenedByBody::Opens {
                 name,
                 segments,

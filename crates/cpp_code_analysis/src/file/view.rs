@@ -1003,7 +1003,10 @@ impl FileView {
         }
         let tree = CppParser::parse(&source, config);
         let root = tree.get_red_root();
-        let scopes = sema::scopes::build_scopes(&root, macros);
+        let (tokens, _) = lex(&source, &LexerConfig::default());
+        let preprocessing = preprocess(&source, &tokens);
+        let file_and_included = sema::scopes::FileAndIncluded::new(&preprocessing, macros);
+        let scopes = sema::scopes::build_scopes(&root, &file_and_included);
 
         FileView {
             file: file.id,

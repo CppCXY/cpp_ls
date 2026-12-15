@@ -826,7 +826,8 @@ impl<'a, F: FileProvider> FileIndexer<'a, F> {
             Some(bodies) => bodies,
             None => &sema::scopes::NoMacroBodies,
         };
-        let scopes = build_scopes_with(&root, evidence, keep_locals);
+        let file_and_included = sema::scopes::FileAndIncluded::new(&preprocessing, evidence);
+        let scopes = build_scopes_with(&root, &file_and_included, keep_locals);
         // The diagnostics, as ranges, for the one field a fact takes from them rather than from the tree — see
         // [`DeclFact::clean`]. Collected once for the whole file: the parser reports a handful per file, and
         // asking per declaration would be a scan of the list per fact.
