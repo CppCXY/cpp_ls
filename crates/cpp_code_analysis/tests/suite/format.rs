@@ -30,8 +30,11 @@ fn a_session(source: &str) -> (Session<MemoryFiles>, std::path::PathBuf) {
         WatchFilter::new("/p"),
         CompilerConfig::default(),
     );
+    let path = std::path::PathBuf::from("/p/a.cpp");
     session.load("/p/a.cpp");
-    (session, std::path::PathBuf::from("/p/a.cpp"))
+    session.want_cooked_reading(&path);
+    session.index_everything();
+    (session, path)
 }
 
 /// **Every format string of a file**, rendered as `kind literal [pieces]` — one line per literal, in source order.
@@ -41,7 +44,7 @@ fn a_session(source: &str) -> (Session<MemoryFiles>, std::path::PathBuf) {
 /// conversion:f specifier:}` is a `{:.3f}` field.
 fn formats(source: &str, config: &FormatConfig) -> Vec<String> {
     let (session, path) = a_session(source);
-    let view = session.view_of_the_file(&path).expect("a view of the file");
+    let view = session.view(&path).expect("a cooked view of the file");
     session
         .format_literals(&view, config)
         .into_iter()
@@ -381,7 +384,7 @@ void f(int y, double d) {
 }
 "#;
     let (session, path) = a_session(source);
-    let view = session.view_of_the_file(&path).expect("a view");
+    let view = session.view(&path).expect("a cooked view");
     let found = session.format_literals(&view, &everything());
     assert_eq!(found.len(), 2);
 
