@@ -35,7 +35,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::RegisterCapabilities;
 use crate::context::{RequestOutcome, ServerContextSnapshot, snapshot_query};
-use crate::util::{offset_at_position, position_in_file, uri_to_file_path};
+use crate::util::{file_offset_at_position_in_written, position_in_file, uri_to_file_path};
 
 pub async fn on_document_highlight(
     context: ServerContextSnapshot,
@@ -47,25 +47,39 @@ pub async fn on_document_highlight(
 
     snapshot_query(context.analysis(), cancel_token, move |session| {
         let path = uri_to_file_path(&uri)?;
-        // **The file's own text, for the cursor and for both answers.** A highlight is a set of ranges in the file the
-        // client is showing, and every offset below is an offset in that text — a rendering's would be a different
-        // coordinate system (directives resolved, lines merged), which is the defect that made `implementation` answer
-        // `null` on the same project.
-        let view = session.view_of_the_file(&path)?;
-        let held = session.files().held(&view.path)?;
-        let offset = offset_at_position(&view, position)?.get();
+        // The cursor is a file offset; the scopes are the rendered tree's. A local's offsets are mapped out of the
+        // reading once, so both the local highlights and the symbol fallback land in the file the client shows.
+        let written = session.written_file(&path)?;
+        let held = session.files().held(&written.tokens.path)?;
+        let in_the_file = file_offset_at_position_in_written(&written.tokens, position)?;
+        let view = session.view(&path)?;
+        let offset = view.reading_offset_of(in_the_file)?;
 
-        let locals = local_references_of(&view.scopes, &view.root);
-        let mut found = highlights_of(held, &view.source, offset, &locals);
+        let locals: Vec<LocalReferences> = local_references_of(&view.scopes, &view.root)
+            .into_iter()
+            .filter_map(|entry| {
+                let declared_at = view
+                    .file_offset_of(file::coordinates::ReadingOffset::new(
+                        entry.declared_at as usize,
+                    ))?
+                    .get() as u32;
+                let uses = entry
+                    .uses
+                    .iter()
+                    .filter_map(|at| {
+                        view.file_offset_of(file::coordinates::ReadingOffset::new(*at as usize))
+                            .map(|offset| offset.get() as u32)
+                    })
+                    .collect();
+                Some(LocalReferences { declared_at, uses })
+            })
+            .collect();
+        let mut found = highlights_of(held, &written.tokens.source, in_the_file.get(), &locals);
         // **A member, a global or a function is not a local**, and the local answer for it is empty rather than wrong.
         // The same rule Find References applies is what fills the gap, restricted to this file: one class's member,
         // its declaration here, and its uses here.
         if found.is_empty() {
-            found = symbol_highlights(
-                session,
-                &view,
-                file::coordinates::ReadingOffset::new(offset),
-            );
+            found = symbol_highlights(session, &view, offset);
         }
         Some(found)
     })
