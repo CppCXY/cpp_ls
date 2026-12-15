@@ -39,10 +39,6 @@ pub fn format_string_complete(
     file: &VfsFile,
     in_the_file: FileOffset,
 ) -> Option<Vec<CompletionItem>> {
-    // The offsets are the file's, so a rendering cannot answer — see [`super`].
-    if view.written_text().is_some() {
-        return None;
-    }
     let config = config_for(session)?;
 
     let literals = session.format_literals(view, &config);
@@ -50,9 +46,8 @@ pub fn format_string_complete(
         .iter()
         .find(|literal| literal.range.contain(in_the_file.get()))?;
 
-    let text = view
-        .source
-        .get(literal.range.start_offset..literal.range.end_offset())?;
+    let source = view.written_text().unwrap_or(&view.source);
+    let text = source.get(literal.range.start_offset..literal.range.end_offset())?;
     let at = in_the_file.get() - literal.range.start_offset;
     let found = completions_at(text, literal.kind, at);
 

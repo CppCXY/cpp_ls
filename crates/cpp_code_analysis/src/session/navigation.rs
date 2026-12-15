@@ -340,11 +340,15 @@ impl<F: FileProvider + Clone> Session<F> {
         view: &FileView,
         config: &format::FormatConfig,
     ) -> Vec<format::FormatLiteral> {
-        // **A rendering is not this pass's text.** Its tree's tokens are the cook's, and a range in it names a place
-        // in a string the reader has never seen.
-        if view.written_text().is_some() {
-            return Vec::new();
-        }
+        // **The literals are in the written text; the call names are resolved in the reading.** A rendered view
+        // carries both readings, so the token walk reads the written text and each call's name maps into the tree.
+        let lexed;
+        let (source, tokens) = if let Some(written) = view.written_text() {
+            lexed = lex(written, &LexerConfig::default()).0;
+            (written, lexed.as_slice())
+        } else {
+            (view.source.as_ref(), view.tree.get_tokens())
+        };
 
         // **A name the file does not qualify is resolved, and only where it decides something**: `format("…")` after
         // `using namespace std;` is the standard one, and a project's own `format` is not.
@@ -373,12 +377,7 @@ impl<F: FileProvider + Clone> Session<F> {
             })
         };
 
-        format::literals_in(
-            &view.source,
-            view.tree.get_tokens(),
-            config,
-            &mut qualified_name,
-        )
+        format::literals_in(source, tokens, config, &mut qualified_name)
     }
 
     /// **The ranges to select at a cursor, in the file's own coordinates** — the third fact that belongs to the text

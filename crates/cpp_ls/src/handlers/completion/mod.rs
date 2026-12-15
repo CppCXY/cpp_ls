@@ -145,9 +145,8 @@ pub async fn on_completion(
         // list this branch exists to suppress.
         //
         // Read first, before the index is asked anything, because it needs no index: one token walk of the file.
-        if let Some(editable) = session.view_of_the_file(&path)
-            && let Some(items) =
-                handlers::format::complete::format_string_complete(session, &editable, held, offset)
+        if let Some(items) =
+            handlers::format::complete::format_string_complete(session, &view, held, offset)
         {
             return Some(CompletionResponse::List(lsp_types::CompletionList {
                 // **Complete**, unlike the language's own list: the grammar's vocabulary is closed, so a client may
