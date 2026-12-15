@@ -377,8 +377,7 @@ mod tests {
 }
 #[cfg(test)]
 mod a_declaration_in_a_header {
-    use cpp_code_analysis::FileView;
-    use cpp_parser::MacroEnvironment;
+    use cpp_code_analysis::file;
     use std::path::PathBuf;
 
     use cpp_code_analysis::{
@@ -408,9 +407,15 @@ mod a_declaration_in_a_header {
         session.index_everything();
 
         let path = PathBuf::from("/p/base.h");
-        let held = session.files().held(&path).expect("the header is held");
-        let view = FileView::parse_with(held, &MacroEnvironment::default());
-        let at = "struct Base {\n    virtual void ".len();
+        let view = session
+            .view_of_the_rendering_now(&path)
+            .expect("the header cooks");
+        let at = view
+            .reading_offset_of(file::coordinates::FileOffset::new(
+                "struct Base {\n    virtual void ".len(),
+            ))
+            .expect("the member is in the rendering")
+            .get();
 
         let found = definitions_of(&session, &view, at);
         println!(

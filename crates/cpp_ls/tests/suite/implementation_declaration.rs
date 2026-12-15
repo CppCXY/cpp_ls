@@ -11,10 +11,10 @@
 
 use cpp_code_analysis::CompilerConfig;
 use cpp_code_analysis::FileView;
+use cpp_code_analysis::file::coordinates::FileOffset;
 use cpp_code_analysis::file::coordinates::ReadingOffset;
 use cpp_code_analysis::{Known, MemoryFiles, OpenDocuments, Session, SessionFiles, WatchFilter};
 use cpp_ls::handlers::implementation::definitions_of;
-use cpp_parser::MacroEnvironment;
 
 /// A session over the given files, everything indexed, and the view of `asked`.
 fn session_over(files: &[(&str, &str)], asked: &str) -> (Session<MemoryFiles>, FileView) {
@@ -32,12 +32,11 @@ fn session_over(files: &[(&str, &str)], asked: &str) -> (Session<MemoryFiles>, F
     session.add_project_files(files.iter().map(|(path, _)| std::path::PathBuf::from(path)));
     session.index_everything();
     session.load(std::path::Path::new(asked));
-    let held = session
-        .files()
-        .held(std::path::Path::new(asked))
-        .expect("the asked file is readable")
-        .clone();
-    let view = FileView::parse_with(&held, &MacroEnvironment::default());
+    session.want_cooked_reading(std::path::Path::new(asked));
+    session.index_everything();
+    let view = session
+        .view(std::path::Path::new(asked))
+        .expect("the asked file is readable");
     (session, view)
 }
 
@@ -64,6 +63,10 @@ int other(int y) {
 ";
     let (session, view) = session_over(&[("/p/a.h", header), ("/p/a.c", source)], "/p/a.h");
     let at = header.find("count").expect("the declaration") + 1;
+    let at = view
+        .reading_offset_of(FileOffset::new(at))
+        .expect("the declaration is in the rendering")
+        .get();
     let found = definitions_of(&session, &view, at);
     assert_eq!(found.len(), 1, "one implementation: {found:?}");
     assert!(
@@ -102,6 +105,10 @@ int Widget::size() {
         "/p/widget.h",
     );
     let at = header.find("run").expect("the member") + 1;
+    let at = view
+        .reading_offset_of(FileOffset::new(at))
+        .expect("the member is in the rendering")
+        .get();
     let found = definitions_of(&session, &view, at);
     assert_eq!(found.len(), 1, "one definition: {found:?}");
     assert!(
@@ -122,6 +129,10 @@ fn a_declaration_nothing_defines_answers_nothing() {
     let source = "#include \"a.h\"\n\nint present(int x) { return x; }\n";
     let (session, view) = session_over(&[("/p/a.h", header), ("/p/a.c", source)], "/p/a.h");
     let at = header.find("missing").expect("the declaration") + 1;
+    let at = view
+        .reading_offset_of(FileOffset::new(at))
+        .expect("the declaration is in the rendering")
+        .get();
     // The name resolves — the declaration is a fact — and nothing defines it.
     assert!(
         matches!(

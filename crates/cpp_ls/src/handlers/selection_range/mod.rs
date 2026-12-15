@@ -102,12 +102,10 @@ impl RegisterCapabilities for SelectionRangeCapabilities {
 #[cfg(test)]
 mod tests {
     use super::chain_of;
-    use cpp_code_analysis::FileView;
     use cpp_code_analysis::file;
     use cpp_code_analysis::{
         CompilerConfig, MemoryFiles, OpenDocuments, Session, SessionFiles, WatchFilter,
     };
-    use cpp_parser::MacroEnvironment;
     use lsp_types::SelectionRange;
 
     /// The rungs of an answer, from the client's point of view: the innermost range first, then each parent.
@@ -137,15 +135,15 @@ mod tests {
             CompilerConfig::default(),
         );
         session.load("/p/a.cpp");
-        // The file's own view, built from what the VFS holds — see the note in `handlers::references`: a rendering is
-        // asked for and waits for the cook, and this fixture is a plain file with nothing to cook.
-        let held = session.files().held("/p/a.cpp").expect("the file is held");
-        let view = FileView::parse_with(held, &MacroEnvironment::default());
+        let view = session
+            .view_of_the_rendering_now("/p/a.cpp")
+            .expect("the file cooks");
         let file = session.files().held("/p/a.cpp").expect("held");
 
-        let chain = view.selection_chain(file::coordinates::ReadingOffset::new(
-            source.find('1').expect("the fixture has one"),
-        ));
+        let chain = session.selection_chain(
+            &view,
+            file::coordinates::FileOffset::new(source.find('1').expect("the fixture has one")),
+        );
         assert!(chain.len() >= 3, "the fixture has several rungs: {chain:?}");
 
         let nested = chain_of(file, &chain).expect("every rung is a place in the file");

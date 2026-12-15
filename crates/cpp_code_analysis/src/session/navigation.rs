@@ -450,14 +450,15 @@ impl<F: FileProvider + Clone> Session<F> {
             })
             .collect();
         if rendered
-            && chain.is_empty()
             && let Some(written) = view.written_text()
             && offset.get() < written.len()
         {
-            // The cursor is in text the rendering does not contain (a comment, an inactive branch, trailing
-            // whitespace). A selection still has to start at the file it is in; the file itself is the first rung
-            // the reader can widen to.
-            chain.push(SourceRange::new(0, written.len()));
+            let whole = SourceRange::new(0, written.len());
+            if chain.last().is_none_or(|last| {
+                last.start_offset != 0 || last.end_offset() != whole.end_offset()
+            }) {
+                chain.push(whole);
+            }
         }
         chain
     }
