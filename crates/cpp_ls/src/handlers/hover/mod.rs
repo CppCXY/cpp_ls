@@ -184,7 +184,15 @@ pub async fn on_hover(
         let card = hover(session, &view, offset, in_the_file);
         match (card, inside_inactive_code) {
             (Some(card), true) => Some(with_the_inactive_note(card)),
-            (None, true) => Some(markdown(INACTIVE_NOTE.to_string())),
+            (None, true) => {
+                let word = word_in_the_file(&view, in_the_file);
+                let spelling = if word.is_empty() {
+                    String::new()
+                } else {
+                    format!("\n\n`{word}` — this spelling is written here, outside the compiler's reading.")
+                };
+                Some(markdown(format!("{INACTIVE_NOTE}{spelling}")))
+            }
             (card, false) => card,
         }
     })
