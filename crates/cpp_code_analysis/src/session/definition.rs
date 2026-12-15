@@ -229,9 +229,7 @@ fn signature_of<F: FileProvider + Clone>(
     {
         Some(parameters) => parameters,
         None => {
-            let view = session
-                .view_of_the_file(file)
-                .or_else(|| session.view(file))?;
+            let view = session.view(file)?;
             written_parameters_and_qualifiers(&view, fact.name_range.start_offset)?.0
         }
     };

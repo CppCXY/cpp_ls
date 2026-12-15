@@ -805,7 +805,7 @@ impl<F: FileProvider + Clone> Session<F> {
         // features over the same tree, and each used to walk it separately.
         let syntax = view.syntax();
         let mut hints = inlay::parameter_hints(self.store.index(), view, syntax, range, |path| {
-            self.view_of_the_file(path)
+            self.view(path)
         });
         // **A braced construction is a call the tree does not spell as one** — `Widget{3, 4}`. Its elements are the
         // same hint as a call's arguments, and they join the same list before the offsets are moved: a separate
@@ -1219,7 +1219,7 @@ impl<F: FileProvider + Clone> Session<F> {
         .get(at)
         .cloned()
         .flatten()?;
-        let declaring = self.view_of_the_file(&chosen_file)?;
+        let declaring = self.view(&chosen_file)?;
         // **That member's own body**, not the file: the first call named `fn` in a file that declares two classes is
         // the other class's, and the report this answers is a project where it was — `cbar.call(…)` was answered with
         // the type `Foo::call` passes its callback.
