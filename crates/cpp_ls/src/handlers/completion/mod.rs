@@ -68,7 +68,9 @@ use crate::context::{
     ReadPurpose, Readiness, RequestOutcome, ServerContextSnapshot, snapshot_query,
 };
 use crate::handlers::hover::documentation_text;
-use crate::util::{file_offset_at_position, position_at_offset, position_in, uri_to_file_path};
+use crate::util::{
+    file_offset_at_position_in_written, position_at_offset, position_in, uri_to_file_path,
+};
 
 pub async fn on_completion(
     context: ServerContextSnapshot,
@@ -130,8 +132,10 @@ pub async fn on_completion(
 
     snapshot_query(context.analysis(), cancel_token, move |session| {
         let path = uri_to_file_path(&uri)?;
-        let view = session.view_of_the_file(&path)?;
-        let offset = file_offset_at_position(&view, position)?;
+        let written = session.written_file(&path)?;
+        let offset = file_offset_at_position_in_written(&written.tokens, position)?;
+        let view = session.view(&path)?;
+        let held = session.files().held(&view.path)?;
 
         // **Inside a format string the vocabulary is the grammar's, not the language's.**
         //
@@ -141,9 +145,9 @@ pub async fn on_completion(
         // list this branch exists to suppress.
         //
         // Read first, before the index is asked anything, because it needs no index: one token walk of the file.
-        if let Some(held) = session.files().held(&view.path)
+        if let Some(editable) = session.view_of_the_file(&path)
             && let Some(items) =
-                handlers::format::complete::format_string_complete(session, &view, held, offset)
+                handlers::format::complete::format_string_complete(session, &editable, held, offset)
         {
             return Some(CompletionResponse::List(lsp_types::CompletionList {
                 // **Complete**, unlike the language's own list: the grammar's vocabulary is closed, so a client may
@@ -155,13 +159,15 @@ pub async fn on_completion(
         }
 
         let found = from_the_rendering.unwrap_or_else(|| session.completions(&view, offset));
-        log_a_member_that_produced_no_members(
-            session,
-            &view,
-            offset.get(),
-            (position.line, position.character),
-            &found.items,
-        );
+        if let Some(reading) = view.reading_offset_of(offset) {
+            log_a_member_that_produced_no_members(
+                session,
+                &view,
+                reading.get(),
+                (position.line, position.character),
+                &found.items,
+            );
+        }
 
         // **A list that cannot match what was typed is not a complete answer.** The flag is the protocol's one
         // way of saying "ask again"; clearing it unconditionally is what makes a client that trusts it show
