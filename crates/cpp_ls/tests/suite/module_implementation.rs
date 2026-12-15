@@ -15,7 +15,7 @@
 
 use std::path::PathBuf;
 
-use cpp_code_analysis::file::coordinates::ReadingOffset;
+use cpp_code_analysis::file::coordinates::FileOffset;
 use cpp_code_analysis::{DiskFiles, Known, OpenDocuments, Session, SessionFiles, WatchFilter};
 use cpp_ls::handlers::implementation::definitions_of;
 
@@ -122,13 +122,16 @@ int Report::joined(int separator) const {
         .view_of_the_rendering_now(&interface)
         .expect("the interface has a view");
     let at = interface_text.find("joined").expect("the declaration") + 1;
-    let definition = session.definition(&view, ReadingOffset::new(at));
+    let at = view
+        .reading_offset_of(FileOffset::new(at))
+        .expect("the declaration is in the rendering");
+    let definition = session.definition(&view, at);
     assert!(
         matches!(definition, Known::Yes(_)),
         "the declaration resolves: {definition:?}"
     );
 
-    let found = definitions_of(&session, &view, at);
+    let found = definitions_of(&session, &view, at.get());
     assert!(
         found
             .iter()

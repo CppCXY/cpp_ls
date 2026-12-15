@@ -745,24 +745,9 @@ pub async fn on_semantic_tokens(
             return None;
         }
 
-        let names: Vec<Name> = session
-            .classified_names(&view)
-            .into_iter()
-            .filter_map(|mut name| {
-                let start =
-                    view.file_offset_of(file::coordinates::ReadingOffset::new(
-                        name.range.start_offset,
-                    ))?;
-                let end = view.file_offset_of_end(file::coordinates::ReadingOffset::new(
-                    name.range.end_offset(),
-                ))?;
-                name.range = SourceRange::new(
-                    start.get(),
-                    end.get().saturating_sub(start.get()),
-                );
-                Some(name)
-            })
-            .collect();
+        // `classified_names` already answers in the file's coordinates (its rendered names are mapped, and the
+        // written-token supplement is authored there); mapping them a second time shifted every name after a macro.
+        let names: Vec<Name> = session.classified_names(&view);
 
         // **The format strings of the file**, read from its own text — and only when a project has not turned every
         // family off, which is the one state in which the pass costs nothing at all.

@@ -9,7 +9,7 @@ use crate::common;
 use cpp_ls::handlers;
 use std::path::PathBuf;
 
-use cpp_code_analysis::file::coordinates::{FileOffset, ReadingOffset};
+use cpp_code_analysis::file::coordinates::FileOffset;
 use cpp_code_analysis::{DiskFiles, OpenDocuments, Session, SessionFiles, WatchFilter};
 
 /// The card for the declaration `needle` names, from a one-file project.
@@ -35,10 +35,12 @@ fn the_card(source: &str, needle: &str) -> String {
     // **On the name**, not on the attribute: the attribute has a card of its own, and the one this asks about is the
     // declaration it decorates.
     let start = source.find(needle).expect("the fixture writes the needle");
-    let at = start + needle.rfind(' ').map_or(0, |space| space + 1);
-    let hover =
-        handlers::hover::hover(&session, &view, ReadingOffset::new(at), FileOffset::new(at))
-            .expect("the declaration has a card");
+    let at_in_file = start + needle.rfind(' ').map_or(0, |space| space + 1);
+    let at = view
+        .reading_offset_of(FileOffset::new(at_in_file))
+        .expect("the declaration name is in the rendering");
+    let hover = handlers::hover::hover(&session, &view, at, FileOffset::new(at_in_file))
+        .expect("the declaration has a card");
     let text = match hover.contents {
         lsp_types::HoverContents::Markup(markup) => markup.value,
         other => format!("{other:?}"),

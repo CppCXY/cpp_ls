@@ -383,9 +383,11 @@ fn a_local_is_not_answered_by_a_same_named_declaration_from_the_index() {
         .view_of_the_rendering_now(&file)
         .expect("the written text");
     let at = source.find("result").expect("the local") + 1;
-    let text =
-        handlers::hover::hover_text(&session, &view, ReadingOffset::new(at), FileOffset::new(at))
-            .expect("the local has a card");
+    let reading = view
+        .reading_offset_of(FileOffset::new(at))
+        .expect("the local is in the rendering");
+    let text = handlers::hover::hover_text(&session, &view, reading, FileOffset::new(at))
+        .expect("the local has a card");
 
     assert!(
         !text.contains("codecvt_base"),
@@ -889,9 +891,11 @@ fn the_specifiers_of_a_card_are_expanded_in_the_unit_that_includes_the_header() 
         .expect("the written text");
     let card_at = |needle: &str| {
         let at = source_text.find(needle).expect("the use");
-        let hover =
-            handlers::hover::hover(&session, &view, ReadingOffset::new(at), FileOffset::new(at))
-                .expect("the function has a card");
+        let reading = view
+            .reading_offset_of(FileOffset::new(at))
+            .expect("the function is in the rendering");
+        let hover = handlers::hover::hover(&session, &view, reading, FileOffset::new(at))
+            .expect("the function has a card");
         match hover.contents {
             lsp_types::HoverContents::Markup(markup) => markup.value,
             other => format!("{other:?}"),
@@ -993,14 +997,17 @@ fn a_command_line_macro_has_a_card() {
     session.add_project_files([file.clone()]);
     session.did_open(&file, source);
     session.load(&file);
+    session.index_everything();
 
     let view = session
         .view_of_the_rendering_now(&file)
         .expect("the written text");
     let at = source.find("FEATURE_ENABLED").expect("the macro");
-    let hover =
-        handlers::hover::hover(&session, &view, ReadingOffset::new(at), FileOffset::new(at))
-            .expect("the macro has a card");
+    let reading = view
+        .reading_offset_of(FileOffset::new(at))
+        .expect("the macro is in the rendering");
+    let hover = handlers::hover::hover(&session, &view, reading, FileOffset::new(at))
+        .expect("the macro has a card");
     let text = match hover.contents {
         lsp_types::HoverContents::Markup(markup) => markup.value,
         other => format!("{other:?}"),

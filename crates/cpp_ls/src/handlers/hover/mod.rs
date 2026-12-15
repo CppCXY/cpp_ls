@@ -376,7 +376,7 @@ pub fn hover(
 
     // **A macro the build defined with `-D`.** It has no `#define` to jump to and no fact, so every query above
     // answered nothing; the compilation that reads this file is where it comes from.
-    if let Some(card) = hover_of_a_compiler_macro(session, view, offset) {
+    if let Some(card) = hover_of_a_compiler_macro(session, view, in_the_file) {
         return Some(markdown(card));
     }
 
@@ -2389,10 +2389,10 @@ fn declaration_markdown_with(
         });
     if (a_placeholder || a_class_template)
         && is_the_viewed_file(view, &found_file)
-        && let Known::Yes(deduced) = session.type_at(
-            view,
-            file::coordinates::ReadingOffset::new(corrected.name_range.start_offset),
-        )
+        && let Some(reading) = view.reading_offset_of(file::coordinates::FileOffset::new(
+            corrected.name_range.start_offset,
+        ))
+        && let Known::Yes(deduced) = session.type_at(view, reading)
         // **An empty type is "no answer", not `void`.** A declaration whose type has no spelling — an anonymous
         // struct's variable — reaches this point with the empty `ComputedType`, and parsing that spelling is the one
         // way this layer can turn "nothing was written" into the *type* `void`.
@@ -2561,12 +2561,6 @@ fn declaration_markdown_with(
     // (`LUA_API` is `#define LUA_API extern`), and the sentence beside it correctly said "a variable of type `int`,
     // declared in a function body". A *declaration* in a function body can carry an annotation; a parameter's
     // specifiers are its own and the sentence already names the body.
-    let annotations = if fact.local {
-        Vec::new()
-    } else {
-        session.the_attributes_before_a_declaration(&found_file, fact.range.start_offset)
-    };
-    let (attributes, specifiers) = the_annotations_as_the_card_shows_them(&annotations);
     // **The declaration's node, from the name when the range starts before it.** A typedef's fact starts at its
     // `struct`/`union` body (its target), and the reader's name is the declarator at the end — asking at the range's
     // start found no declaration at all, so `an_item` got no syntax and a typedef of a class rendered as
@@ -2574,6 +2568,25 @@ fn declaration_markdown_with(
     let node = session
         .the_declaration_node(&found_file, fact.range.start_offset)
         .or_else(|| session.the_declaration_node(&found_file, fact.name_range.start_offset));
+    // **Annotations sit before the declaration node**, while a function's fact starts at its *name*. Scanning
+    // backwards from the fact's range therefore started at `int` and found no attribute; the node's own start is
+    // the file position the annotations were written before.
+    let annotation_offset = node
+        .as_ref()
+        .and_then(|node| {
+            let view = session.view(&found_file)?;
+            view.file_offset_of(file::coordinates::ReadingOffset::new(usize::from(
+                node.text_range().start(),
+            )))
+            .map(|offset| offset.get())
+        })
+        .unwrap_or(fact.range.start_offset);
+    let annotations = if fact.local {
+        Vec::new()
+    } else {
+        session.the_attributes_before_a_declaration(&found_file, annotation_offset)
+    };
+    let (attributes, specifiers) = the_annotations_as_the_card_shows_them(&annotations);
     // **The qualifiers a declaration keeps in its own specifier sequence.** They are not in the fact: `type_of` is a
     // name for lookup and drops the specifier words on purpose (`static const Widget` records `Widget`, so a lookup by
     // name finds the class). The node has them, and it is the *parameter's* node here even for a parameter — the
@@ -2697,10 +2710,10 @@ fn declaration_markdown_with(
             .as_deref()
             .is_none_or(|written| written == "auto")
         && is_the_viewed_file(view, &found_file)
-        && let Known::Unknown(reason) = session.type_at(
-            view,
-            file::coordinates::ReadingOffset::new(fact.name_range.start_offset),
-        )
+        && let Some(reading) = view.reading_offset_of(file::coordinates::FileOffset::new(
+            fact.name_range.start_offset,
+        ))
+        && let Known::Unknown(reason) = session.type_at(view, reading)
     {
         out.push_str(&format!(
             "\nThe type is deduced from the initializer, and that could not be typed: {}.\n",
@@ -3529,15 +3542,14 @@ fn hover_of_the_headers_unit(
 fn hover_of_a_compiler_macro(
     session: &Session<DiskFiles>,
     view: &FileView,
-    offset: file::coordinates::ReadingOffset,
+    in_the_file: file::coordinates::FileOffset,
 ) -> Option<String> {
-    let named = sema::resolve::name_at(&view.root, offset.get())
-        .map(|(name, _)| name)
-        .or_else(|| {
-            token_at(&view.root, offset.get())
-                .filter(|token| token.kind() == CppTokenKind::Identifier.into())
-                .map(|token| token.text().to_string())
-        })?;
+    // The command line can define a name where the rendering has no token at all (`#ifdef FEATURE_ENABLED`), so the
+    // spelling comes from the written file; the reading offset only says where the program is.
+    let named = word_in_the_file(view, in_the_file);
+    if named.is_empty() {
+        return None;
+    }
     // **A header's own configuration may not have resolved yet; the unit that reads it may already know.** Both are
     // asked because the card is about the compilation, not about which of the two lookups answered.
     let found = session.command_line_macro(&view.path, &named).or_else(|| {

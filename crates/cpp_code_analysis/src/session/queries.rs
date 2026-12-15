@@ -1256,19 +1256,23 @@ impl<F: FileProvider + Clone> Session<F> {
                 }) else {
                     break;
                 };
+                let name_text = source
+                    .get(name.range.start_offset..name.range.end_offset())
+                    .unwrap_or_default();
+                let a_builtin_attribute = matches!(name_text, "__attribute__" | "__declspec");
                 if name.kind != cpp_parser::CppTokenKind::Identifier
-                    || self
-                        .macro_at_written(&written.tokens, FileOffset::new(name.range.start_offset))
-                        .is_none()
+                    || !(a_builtin_attribute
+                        || self
+                            .macro_at_written(
+                                &written.tokens,
+                                FileOffset::new(name.range.start_offset),
+                            )
+                            .is_some())
                 {
                     break;
                 }
                 (name.range.start_offset, token.range.end_offset())
-            } else if token.kind == cpp_parser::CppTokenKind::Identifier
-                && self
-                    .macro_at_written(&written.tokens, FileOffset::new(token.range.start_offset))
-                    .is_some()
-            {
+            } else if token.kind == cpp_parser::CppTokenKind::Identifier {
                 (token.range.start_offset, token.range.end_offset())
             } else {
                 break;

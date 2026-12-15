@@ -453,6 +453,8 @@ impl AnalysisState {
                         SourceRange::new(start.get(), end.get().saturating_sub(start.get()));
                 }
             }
+            // The replace range is in the file's coordinates now; the handler must not map it a second time.
+            found.replace_in_the_file = true;
             // **Keep this answer for the next keystroke**, now that its replace range is in file offsets; see
             // `last_rendered`.
             if let Ok(mut cached) = last_rendered.lock() {
