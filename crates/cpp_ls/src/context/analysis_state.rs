@@ -365,19 +365,18 @@ impl AnalysisState {
         // The closure handed to `run_blocking` is `'static`; the cache is shared rather than borrowed.
         let last_rendered = Arc::clone(&self.last_rendered);
         self.run_blocking("a completion's reading", move |session| {
-            let editable = session.view_of_the_file(&path)?;
-            let offset = util::file_offset_at_position(&editable, position)?;
+            let written = session.written_file(&path)?;
+            let source = written.tokens.source.as_ref();
+            let offset = util::file_offset_at_position_in_written(&written.tokens, position)?;
             // **A documentation comment is prose the rendering does not contain.** Every answer below is computed
             // at an offset in the **rendering**, and a comment produces no token there at all — so a completion
             // inside one was answered from the wrong place: measured, `@see Widget` s edit landed 26 bytes away,
             // in the declaration below the comment. The written text is where the doc reader looks, and
             // `Session::completions` is the path that asks it (the handler falls back to that when this declines).
-            if let Some(text) = session.text(&path)
-                && completion::doc_comment_in(&text, offset.get()).is_some()
-            {
+            if completion::doc_comment_in(source, offset.get()).is_some() {
                 return None;
             }
-            let typed = identifier_before(&editable.source, offset.get());
+            let typed = identifier_before(source, offset.get());
             // **A keystroke that only lengthens the word reuses the last answer.** See `last_rendered`: the list is
             // the same scope read with a longer filter, and reading it again costs 66–68 ms on a large file.
             if !typed.is_empty() {
@@ -398,10 +397,10 @@ impl AnalysisState {
                     }
                     // The cached text is the current text with the longer word put back: anything else that changed
                     // (another line, another word, a closing brace) must go to the real query.
-                    let mut previous = String::with_capacity(editable.source.len());
-                    previous.push_str(&editable.source[..prefix_start]);
+                    let mut previous = String::with_capacity(source.len());
+                    previous.push_str(&source[..prefix_start]);
                     previous.push_str(&cached.prefix);
-                    previous.push_str(&editable.source[offset.get()..]);
+                    previous.push_str(&source[offset.get()..]);
                     if previous.as_str() != &*cached.source {
                         return None;
                     }
@@ -422,45 +421,15 @@ impl AnalysisState {
                 }
             }
 
-            let has_the_prefix = |set: &CompletionSet| {
-                !typed.is_empty() && set.items.iter().any(|item| item.label.starts_with(&typed))
-            };
-            let Some(rendered) = session
+            let rendered = session
                 .view(&path)
                 // **And when it is not read yet, read it now.** A completion is asked once and its answer is what
                 // the client draws; a provisional list is drawn as nothing, and the reader sits in front of an empty
                 // popup until a later keystroke finds the rendering ready. The cook of an open document measured
                 // 3–10 ms on `channel.c` (`writer phase: … cook 3.0987ms`), which is the right price for the first
                 // answer after an edit being the compiler's reading.
-                .or_else(|| session.view_of_the_rendering_now(&path))
-            else {
-                // **No rendering is a temporary state, and it is stated as one.** The file's own text, parsed with
-                // whatever environment is known for it, is offered and marked incomplete so the client asks again —
-                // the writer cooks this file on every edit, so the next request has the compiler's reading.
-                let mut incomplete = session.completions(&editable, offset);
-                incomplete.incomplete = true;
-                return Some(incomplete);
-            };
+                .or_else(|| session.view_of_the_rendering_now(&path))?;
             let mut found = session.completions(&rendered, offset);
-            // **The rendering wins whenever it answers, even if the file's own text also has a match.**
-            //
-            // This used to hand `raw` back as soon as the *file's* reading contained one item starting with the
-            // typed prefix — and a C file parsed without its macros has hundreds of names from the index, so `i`
-            // answered 803 items whose first were `int64_t_cmp`, `if`, `include` and **not the local `ids`** the
-            // reader was typing at. The rendering is the reading that has locals, members and macro-declared names;
-            // the file's own text is the fallback for a prefix only it can answer.
-            let rendering_answers = has_the_prefix(&found);
-            // **Do not build the raw list when the rendering can answer.** Measured through the real server on
-            // neovim's `channel.c`: the raw list cost 100–115 ms and the rendered list 116–135 ms, and the rendered
-            // one returned 1000 items while raw returned 2 — both were computed on every keystroke, and the raw
-            // answer was then thrown away. It is only needed when the rendered list is empty or misses the typed
-            // prefix; in that case it is still the fallback this branch documents.
-            if !rendering_answers && (!typed.is_empty() || found.items.is_empty()) {
-                let raw = session.completions(&editable, offset);
-                if has_the_prefix(&raw) || found.items.is_empty() {
-                    return Some(raw);
-                }
-            }
             // **An empty replace range is the cursor itself, and mapping it can move it.** `file_offset_of` asks
             // where an offset *starts*; at a token boundary an empty range in a rendering whose line breaks are gone
             // comes back at the start of the **next** file line. Measured at `ids.` in neovim's `channel.c`: the
@@ -491,7 +460,7 @@ impl AnalysisState {
                     path: path.clone(),
                     prefix_start: offset.get().saturating_sub(typed.len()),
                     prefix: typed.clone(),
-                    source: editable.source.clone(),
+                    source: written.tokens.source.clone(),
                     files: session.index().len(),
                     set: found.clone(),
                 });
