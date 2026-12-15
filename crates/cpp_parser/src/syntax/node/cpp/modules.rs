@@ -5,7 +5,6 @@
 //! standard places on module units are represented, because an editor has to parse files that are
 //! still being written.
 
-use crate::syntax;
 use crate::{
     CppSyntaxNode,
     kind::{CppKind, CppSyntaxKind, CppTokenKind},
@@ -221,82 +220,3 @@ impl CppExportBlock {
     }
 }
 
-/// A `#` directive, kept as a leaf of the tree.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct CppPreprocessorDirective {
-    syntax: CppSyntaxNode,
-}
-
-impl CppAstNode for CppPreprocessorDirective {
-    fn syntax(&self) -> &CppSyntaxNode {
-        &self.syntax
-    }
-
-    fn can_cast(kind: CppSyntaxKind) -> bool {
-        kind == CppSyntaxKind::PreprocessorDirective
-    }
-
-    fn cast(syntax: CppSyntaxNode) -> Option<Self> {
-        Self::can_cast(syntax.kind().into()).then_some(Self { syntax })
-    }
-}
-
-impl CppPreprocessorDirective {
-    /// The directive name (`include`, `define`, `if`, ...), or `None` for the null directive.
-    ///
-    /// Read from the token after `#`, which is an identifier — the directive names are not keywords.
-    pub fn get_directive_name(&self) -> Option<String> {
-        self.syntax()
-            .children_with_tokens()
-            .filter_map(|it| it.into_token())
-            .filter(|token| !syntax::node::traits::is_trivia(token.kind().into()))
-            .nth(1)
-            .map(|token| token.text().to_string())
-    }
-
-    /// The header name of an `#include`, when the lexer recognised one.
-    ///
-    /// This is the header's *text*, not a [`CppHeaderName`] node, because `#include <vector>` is not
-    /// a C++ construct: the lexer re-scans `<vector>` into a single `HeaderName` token and the
-    /// directive keeps it as a token, so there is no node to hand back. `import <iostream>;` is a
-    /// real declaration and does have a node — see [`CppImportDecl::get_header_name`].
-    pub fn get_header_name_text(&self) -> Option<String> {
-        self.syntax()
-            .children_with_tokens()
-            .filter_map(|it| it.into_token())
-            .find(|token| token.kind() == CppKind::Token(CppTokenKind::HeaderName))
-            .map(|token| {
-                token
-                    .text()
-                    .trim_start_matches(['<', '"'])
-                    .trim_end_matches(['>', '"'])
-                    .to_string()
-            })
-    }
-
-    /// The condition text of a conditional directive, for the preprocessor layer.
-    pub fn get_condition_text(&self) -> String {
-        let mut seen_hash = false;
-        let mut seen_name = false;
-        let mut out = Vec::new();
-
-        for token in self
-            .syntax()
-            .children_with_tokens()
-            .filter_map(|it| it.into_token())
-            .filter(|token| !syntax::node::traits::is_trivia(token.kind().into()))
-        {
-            if !seen_hash {
-                seen_hash = true;
-                continue;
-            }
-            if !seen_name {
-                seen_name = true;
-                continue;
-            }
-            out.push(token.text().to_string());
-        }
-
-        out.join(" ")
-    }
-}

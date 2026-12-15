@@ -803,15 +803,6 @@ pub enum CppSyntaxKind {
     DocCodeBlock,
 
     // ========== Declarations (grammar detail) ==========
-    /// A preprocessor directive, from `#` to the end of its logical line: `#include <vector>`,
-    /// `#define MAX(a, b) ...`, `#if`, `#endif`.
-    ///
-    /// Directives are *not* removed from the tree. They have to stay for the CST to be lossless, and
-    /// more importantly the branches of a conditional compilation block contain real declarations
-    /// that an editor must still parse and index — the preprocessor layer, which knows which branch
-    /// is selected, is built on top of this node rather than underneath it.
-    PreprocessorDirective,
-
     // ========== Modules (C++20) ==========
     // `module` and `import` are *contextual* keywords: the standard calls them "identifier with
     // special meaning", so they stay usable as ordinary names and the lexer hands them over as

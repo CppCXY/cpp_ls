@@ -31,8 +31,6 @@ pub enum CppStat {
     ThrowStat(CppThrowStat),
     ExpressionStat(CppExpressionStat),
     EmptyStat(CppEmptyStat),
-    /// A directive: not a C++ construct, but it sits in statement position.
-    PreprocessorDirective(CppPreprocessorDirective),
     ModuleDecl(CppModuleDecl),
     ImportDecl(CppImportDecl),
     ExportBlock(CppExportBlock),
@@ -62,7 +60,6 @@ impl CppAstNode for CppStat {
             CppStat::ThrowStat(node) => node.syntax(),
             CppStat::ExpressionStat(node) => node.syntax(),
             CppStat::EmptyStat(node) => node.syntax(),
-            CppStat::PreprocessorDirective(node) => node.syntax(),
             CppStat::ModuleDecl(node) => node.syntax(),
             CppStat::ImportDecl(node) => node.syntax(),
             CppStat::ExportBlock(node) => node.syntax(),
@@ -94,7 +91,6 @@ impl CppAstNode for CppStat {
                 | CppSyntaxKind::ThrowStat
                 | CppSyntaxKind::ExpressionStat
                 | CppSyntaxKind::EmptyStat
-                | CppSyntaxKind::PreprocessorDirective
                 | CppSyntaxKind::ModuleDecl
                 | CppSyntaxKind::ImportDecl
                 | CppSyntaxKind::ExportBlock
@@ -129,9 +125,6 @@ impl CppAstNode for CppStat {
                 CppExpressionStat::cast(syntax).map(CppStat::ExpressionStat)
             }
             CppSyntaxKind::EmptyStat => CppEmptyStat::cast(syntax).map(CppStat::EmptyStat),
-            CppSyntaxKind::PreprocessorDirective => {
-                CppPreprocessorDirective::cast(syntax).map(CppStat::PreprocessorDirective)
-            }
             CppSyntaxKind::ModuleDecl => CppModuleDecl::cast(syntax).map(CppStat::ModuleDecl),
             CppSyntaxKind::ImportDecl => CppImportDecl::cast(syntax).map(CppStat::ImportDecl),
             CppSyntaxKind::ExportBlock => CppExportBlock::cast(syntax).map(CppStat::ExportBlock),
@@ -158,7 +151,6 @@ pub enum CppAst {
     ClassDef(CppClassDef),
     EnumDef(CppEnumDef),
     NamespaceDecl(CppNamespaceDecl),
-    PreprocessorDirective(CppPreprocessorDirective),
 }
 
 impl CppAstNode for CppAst {
@@ -177,7 +169,6 @@ impl CppAstNode for CppAst {
             CppAst::ClassDef(node) => node.syntax(),
             CppAst::EnumDef(node) => node.syntax(),
             CppAst::NamespaceDecl(node) => node.syntax(),
-            CppAst::PreprocessorDirective(node) => node.syntax(),
         }
     }
 
@@ -195,7 +186,6 @@ impl CppAstNode for CppAst {
             || CppClassDef::can_cast(kind)
             || CppEnumDef::can_cast(kind)
             || CppNamespaceDecl::can_cast(kind)
-            || CppPreprocessorDirective::can_cast(kind)
     }
 
     fn cast(syntax: CppSyntaxNode) -> Option<Self> {
@@ -233,9 +223,6 @@ impl CppAstNode for CppAst {
         }
         if let Some(node) = CppNamespaceDecl::cast(syntax.clone()) {
             return Some(CppAst::NamespaceDecl(node));
-        }
-        if let Some(node) = CppPreprocessorDirective::cast(syntax.clone()) {
-            return Some(CppAst::PreprocessorDirective(node));
         }
         if let Some(node) = CppExpr::cast(syntax.clone()) {
             return Some(CppAst::Expr(node));

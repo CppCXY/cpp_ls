@@ -271,7 +271,7 @@ fn declares_something_before(root: &CppSyntaxNode, offset: usize) -> bool {
     // directive is none, anything else is code.
     fn is_code(node: &CppSyntaxNode) -> bool {
         match CppSyntaxKind::from(node.kind()) {
-            CppSyntaxKind::DocComment | CppSyntaxKind::PreprocessorDirective => false,
+            CppSyntaxKind::DocComment => false,
             CppSyntaxKind::TranslationUnit => node.children().any(|child| is_code(&child)),
             _ => true,
         }
