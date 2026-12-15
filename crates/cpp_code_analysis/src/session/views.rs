@@ -361,54 +361,9 @@ impl<F: FileProvider + Clone> Session<F> {
     /// ([`Session::view_of_the_file`]), never a fresh one: a request that parsed the file again cost 400 ms for
     /// 2.7 MB, before any completion logic, and it parsed a C file with C++'s defaults.
     pub fn view_of_the_file(&self, path: impl AsRef<Path>) -> Option<FileView> {
-        let requested = path.as_ref();
-        let file = self.vfs.held(requested)?;
-        // Queue it **only if there is nothing to read yet** — the rule `view` states, and the reason this one used to
-        // make every request work: it asked unconditionally, so the file was cooked again on every query even though
-        // its rendering was in the cache. Measured on a real project with the loop probe
-        // (`crates/cpp_ls/tests/loop_probe.rs`): ten diagnostics pulls caused **five** cooks, the same two headers
-        // each time (`types.h`, `stl_vector.h`), each a render and a parse — and raising the cache from 8 to 64
-        // entries changed the count **not at all**, which is what named the cause: the ask, not the eviction.
-        // **Is a rendering in memory?** — and deliberately not "is one *known*": `known_rendering_of` falls back to
-        // the disk record, and reading and decoding one is **150 ms** for a header whose closure is large. This call
-        // only decides whether to *ask* for a rendering; the view below is parsed from the file's own text either
-        // way, so the disk was read for an answer nothing here uses. Measured on `channel.c`: four headers at
-        // 152–162 ms each, on **every** inlay-hint request (`channel.h`, `proc.h`, `uv.h`, `typval.h`).
-        if !self.a_rendering_is_known_in_memory(&file.path, &file.text) {
-            self.ask_for_a_rendering(&file.path, &file.text);
-        }
-
-        // **And the plain view, which this used to leave out - the whole of the answer.**
-        //
-        // The arrangement `macro_environments` describes is *"a query cannot pay the 103.7 ms walk, so it asks for the
-        // environment and reads the **plain view**, and the work loop builds what is missing"* - and this function is
-        // the "reads the plain view" half, which was never written. It queued the work and returned `None`, so every
-        // caller that wanted the text the reader is typing got nothing. Measured, on the handshake suite: the
-        // completion handler's one call answered `None` on **every** attempt, the query logged `(answer missing)`, and
-        // the server wrote `{"result":null}` to a client that re-asked for thirty seconds.
-        //
-        // The environment is the one **already read** for this content - `known_macros_of` is a hash and a lookup -
-        // and an empty one otherwise, which is the honest answer for a file whose include closure has not been walked.
-        let known = self.known_macros_of(&file.path, &file.text);
-        // **The same cache as `view`**, because the question is the same one and the cost is the same shape: a parse
-        // of this file's own text with an environment that has not moved. The identity is the environment *object* —
-        // held in the key, so its address cannot be reused under it — and `None` for the empty one, which is one value
-        // however often it is made.
-        let key = buffer_view_key(file, self.config.language(), known.clone());
-        if let Some(held) = self.a_view_already_parsed(&key) {
-            return Some(held);
-        }
-        let macros = known.unwrap_or_default();
-        let view = FileView::parse_with_family(
-            file,
-            macros.as_ref(),
-            self.config.language(),
-            Some(self.config_for_file(&file.path).language),
-        );
-        self.remember_a_view(key, &view);
-        Some(view)
+        self.view(path.as_ref())
+            .or_else(|| self.view_of_the_rendering_now(path.as_ref()))
     }
-
     /// **The view of a file that a compiler's parser would see**, built if it has to be.
     ///
     /// [`Session::view`] gets the same reading **one query later** without ever blocking on it. This is for a caller
@@ -466,14 +421,52 @@ impl<F: FileProvider + Clone> Session<F> {
         let rendered = match self.known_rendering_of(&file.path, &file.text) {
             Some(known) => known,
             None => {
-                let built = Arc::new(self.rendering_of(&file.path)?);
-                // Remembered, so the next `view` — which cannot build one — finds it.
-                self.remember_a_rendering(
-                    &file.path,
-                    cache::content_hash(&file.text),
-                    Arc::clone(&built),
-                );
-                built
+                if let Some(built) = self.rendering_of(&file.path) {
+                    let built = Arc::new(built);
+                    // Remembered, so the next `view` — which cannot build one — finds it.
+                    self.remember_a_rendering(
+                        &file.path,
+                        cache::content_hash(&file.text),
+                        Arc::clone(&built),
+                    );
+                    built
+                } else {
+                    // A summary that has just been dropped after an edit would otherwise leave a completion with no
+                    // rendering at all. This is a **local** cook: the buffer's own text over the macros already
+                    // known for it, with no include closure. It is not remembered (a later full cook must win).
+                    let (tokens, _) = lex(&file.text, &LexerConfig::default());
+                    let macros = self.known_macros_of(&file.path, &file.text);
+                    let configuration = match macros {
+                        Some(macros) => {
+                            preprocess::cooked::configuration_from_environment(macros.as_ref())
+                        }
+                        None => preprocess::cooked::configuration_from_environment(
+                            &MacroEnvironment::default(),
+                        ),
+                    };
+                    let seed = self.a_seed_for(&file.path);
+                    let start = preprocess::cooked::Over::new(&configuration.table, &seed);
+                    let family = self
+                        .config_for_file(&file.path)
+                        .config
+                        .language_for(&file.path)
+                        .family();
+                    let bindings =
+                        preprocess::cooked::KeywordsAreNotMacros::for_language(&start, family);
+                    let features = self.feature_probe(&file.path);
+                    let stream = preprocess::cooked::cook_with_file_and_features(
+                        &file.text,
+                        &tokens,
+                        &bindings,
+                        Some(
+                            self.config
+                                .presumed_name_for(&file.path)
+                                .unwrap_or(file.path.as_path()),
+                        ),
+                        features.as_deref(),
+                    );
+                    Arc::new(stream.render())
+                }
             }
         };
         Some(FileView::parse_rendering_in(
@@ -481,23 +474,6 @@ impl<F: FileProvider + Clone> Session<F> {
             &rendered,
             &self.config_for_file(&file.path).config,
         ))
-    }
-
-    /// **Whether a rendering for this text is in memory**, without consulting the disk — see
-    /// [`Session::view_of_the_file`], which wants to know only whether to ask for one.
-    pub(crate) fn a_rendering_is_known_in_memory(&self, path: &Path, text: &str) -> bool {
-        let text_hash = cache::content_hash(text);
-        if let Ok(open) = self.open_renderings.lock()
-            && let Some((hash, _)) = open.get(&queue_key(path))
-            && *hash == text_hash
-        {
-            return true;
-        }
-        self.renderings
-            .lock()
-            .ok()
-            .and_then(|mut known| known.get(&a_rendering_key(path, text_hash)).map(|_| ()))
-            .is_some()
     }
 
     /// The rendering for `text`, **if it is already read** — a hash and a lookup, and nothing else.

@@ -217,7 +217,7 @@ impl<F: FileProvider + Clone> Session<F> {
 
     /// **The macro table a file's rendering starts from** — its own compilation's command-line macros, not the
     /// session's default table. `the_seed_for` is otherwise the same function.
-    fn a_seed_for(&self, path: &Path) -> MacroTable {
+    pub(crate) fn a_seed_for(&self, path: &Path) -> MacroTable {
         let config = self.config_for_file(path);
         let macros = crate::index::environment::compilation_environment(
             &config.config,

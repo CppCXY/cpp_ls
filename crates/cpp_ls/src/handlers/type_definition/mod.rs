@@ -351,6 +351,7 @@ mod tests {
     };
 
     use super::{the_name_of_a_type, type_definitions_of};
+    use cpp_code_analysis::file;
 
     fn session() -> Session<MemoryFiles> {
         let files = MemoryFiles::new().with_file(
@@ -391,7 +392,12 @@ mod tests {
 
         {
             let needle = "Widget w;";
-            let at = offset_of(&source, needle);
+            let at = view
+                .reading_offset_of(file::coordinates::FileOffset::new(offset_of(
+                    &source, needle,
+                )))
+                .expect("the fixture is in the rendering")
+                .get();
             let found = type_definitions_of(&session, &view, at);
             println!(
                 "{needle} → {:?}",
@@ -413,7 +419,13 @@ mod tests {
 
         // **A class name is its own type definition** — `std::string s;` asks where `string` is declared, and the
         // answer is the class, not the variable.
-        let at = offset_of(&source, "Widget w;");
+        let at = view
+            .reading_offset_of(file::coordinates::FileOffset::new(offset_of(
+                &source,
+                "Widget w;",
+            )))
+            .expect("the fixture is in the rendering")
+            .get();
         let found = type_definitions_of(&session, &view, at + "Widget".len() - 1);
         assert_eq!(
             found.len(),
@@ -436,7 +448,12 @@ mod tests {
             .expect("parses");
         // **On `size`, not on `w`** — a cursor on the object asks about the object, which is the right answer for that
         // caret and not what this test is about.
-        let at = offset_of(&source, "w.size") + 1;
+        let at = view
+            .reading_offset_of(file::coordinates::FileOffset::new(
+                offset_of(&source, "w.size") + 1,
+            ))
+            .expect("the fixture is in the rendering")
+            .get();
         let found = type_definitions_of(&session, &view, at);
         println!("w.size → {found:?}");
         // `w.size` is a call to a member returning `int`: `int` has no declaration to go to, and the object's class is

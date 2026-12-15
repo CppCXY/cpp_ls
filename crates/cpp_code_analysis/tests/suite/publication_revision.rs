@@ -240,7 +240,7 @@ fn local_completion_can_use_the_new_buffer_before_its_summary_is_ready() {
     session.did_change(&path, new);
 
     let view = session
-        .view_of_the_file(&path)
+        .view_of_the_rendering_now(&path)
         .expect("the edited buffer has a view");
     let offset = new.find("w.").unwrap() + 2;
     let completion = session.completions(&view, file::coordinates::FileOffset::new(offset));

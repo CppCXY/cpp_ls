@@ -176,6 +176,7 @@ impl<F: FileProvider + Clone> Session<F> {
         {
             let definitions =
                 semantic::macro_names_in_written(&written.tokens.source, &written.tokens.tokens);
+            let included_macros = self.store.index().macro_names_in_force(&view.path);
             let mut at_offset: HashMap<usize, usize> = names
                 .iter()
                 .enumerate()
@@ -193,6 +194,22 @@ impl<F: FileProvider + Clone> Session<F> {
                     continue;
                 };
                 let Some(define_ranges) = definitions.get(text) else {
+                    if included_macros.contains(text) {
+                        let name = semantic::Name {
+                            range: token.range,
+                            kind: semantic::NameKind::Macro,
+                            declaration: false,
+                            modifiers: Vec::new(),
+                            provenance: semantic::Provenance::Macro,
+                        };
+                        match at_offset.get(&token.range.start_offset) {
+                            Some(&index) => names[index] = name,
+                            None => {
+                                at_offset.insert(token.range.start_offset, names.len());
+                                names.push(name);
+                            }
+                        }
+                    }
                     continue;
                 };
                 let name = semantic::Name {

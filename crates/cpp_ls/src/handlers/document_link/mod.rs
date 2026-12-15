@@ -195,8 +195,8 @@ mod tests {
     #[test]
     fn a_resolved_include_becomes_a_link_that_covers_the_path() {
         let (session, path, text) = a_held_file();
-        let view = session
-            .view_of_the_file(&path)
+        let written = session
+            .written_file(&path)
             .expect("the file's own reading is held");
         let file = session.files().held(&path).expect("the file is held");
         let summary = session.index().summary(&path).expect("the file is indexed");
@@ -205,7 +205,11 @@ mod tests {
             .includes
             .iter()
             .filter_map(|include| {
-                document_link_of(file, include, header_name_in(&view.source, include.range))
+                document_link_of(
+                    file,
+                    include,
+                    header_name_in(&written.tokens.source, include.range),
+                )
             })
             .collect();
 
@@ -243,7 +247,7 @@ mod tests {
             document_link_of(
                 file,
                 unresolved,
-                header_name_in(&view.source, unresolved.range),
+                header_name_in(&written.tokens.source, unresolved.range),
             )
             .is_none(),
             "an include that did not resolve leads nowhere and is not a link"

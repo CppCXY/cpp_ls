@@ -1580,8 +1580,11 @@ fn a_constructors_parameters_are_in_scope() {
         CompilerConfig::default(),
     );
     session.load("/p/ctor.cpp");
+    session.add_project_files([std::path::PathBuf::from("/p/ctor.cpp")]);
+    session.want_cooked_reading(std::path::Path::new("/p/ctor.cpp"));
+    session.index_everything();
     let view = session
-        .view_of_the_file(std::path::Path::new("/p/ctor.cpp"))
+        .view(std::path::Path::new("/p/ctor.cpp"))
         .expect("a view");
 
     for scope in view.scopes.scopes() {

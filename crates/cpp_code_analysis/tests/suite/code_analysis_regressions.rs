@@ -43,8 +43,8 @@ fn type_of_the_last_use(
 ) -> Option<String> {
     let view = session.view(path)?;
     let at = session
-        .view_of_the_file(path)
-        .and_then(|written| written.source.rfind(spelling))?;
+        .written_file(path)
+        .and_then(|written| written.tokens.source.rfind(spelling))?;
     let reading = view.reading_offset_of(file::coordinates::FileOffset::new(at))?;
     match session.type_at(&view, reading) {
         Known::Yes(found) => Some(found.type_of),

@@ -2524,14 +2524,19 @@ int f(int kind) {
 Colour c = Colour::Red;
 ";
     let session = session_with(&[("/p/tok.h", header), ("/p/a.cpp", source)]);
-    let view = session
-        .view_of_the_file("/p/a.cpp")
-        .expect("the file is held");
+    let view = session.view("/p/a.cpp").expect("the file is held");
 
     let kinds: Vec<(String, NameKind)> = session
         .classified_names(&view)
         .into_iter()
-        .filter_map(|name| Some((view.get_token_text(name.range)?.to_string(), name.kind)))
+        .filter_map(|name| {
+            Some((
+                source
+                    .get(name.range.start_offset..name.range.end_offset())?
+                    .to_string(),
+                name.kind,
+            ))
+        })
         .collect();
 
     assert!(
