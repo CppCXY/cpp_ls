@@ -279,7 +279,7 @@ fn a_definition_in_the_headers_unit(
         .into_iter()
         .find(|site| site.includer == unit)?;
     let at = site.at?;
-    let unit_view = session.view_of_the_file(&unit)?;
+    let unit_view = session.view(&unit)?;
     let Known::Yes(found) = session.macro_at_a_file_offset(
         &unit_view,
         file::coordinates::FileOffset::new(at.start_offset),
