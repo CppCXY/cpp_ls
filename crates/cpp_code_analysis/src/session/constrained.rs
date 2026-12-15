@@ -148,9 +148,7 @@ impl<F: FileProvider + Clone> Session<F> {
         // **The view's own concept index first** — one walk per view, however many concepts a chain names — and the
         // token ancestors as the fallback for a tree whose analysis was built before the concept was written.
         let concept_node = view.syntax().concept(&fact.qualified_name()).or_else(|| {
-            let at = view.reading_offset_of(crate::file::coordinates::FileOffset::new(
-                fact.name_range.start_offset,
-            ))?;
+            let at = view.reading_offset_of(FileOffset::new(fact.name_range.start_offset))?;
             token_at(&view.root, at.get()).and_then(|token| {
                 token
                     .parent_ancestors()
@@ -237,9 +235,7 @@ impl<F: FileProvider + Clone> Session<F> {
             return;
         };
         let concept_node = view.syntax().concept(&fact.qualified_name()).or_else(|| {
-            let at = view.reading_offset_of(crate::file::coordinates::FileOffset::new(
-                fact.name_range.start_offset,
-            ))?;
+            let at = view.reading_offset_of(FileOffset::new(fact.name_range.start_offset))?;
             token_at(&view.root, at.get()).and_then(|token| {
                 token
                     .parent_ancestors()

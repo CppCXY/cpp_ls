@@ -608,7 +608,7 @@ impl<F: FileProvider + Clone> Session<F> {
     /// `std::string const& left`. The node is what has the specifiers; a caller that needs the declaration API casts.
     pub fn the_declaration_node(&self, file: &Path, offset: usize) -> Option<CppSyntaxNode> {
         let view = self.view(file)?;
-        let offset = view.reading_offset_of(crate::file::coordinates::FileOffset::new(offset))?;
+        let offset = view.reading_offset_of(FileOffset::new(offset))?;
         let token = token_at(&view.root, offset.get())?;
         use cpp_parser::CppAstNode as _;
         token.parent_ancestors().find(|node| {

@@ -469,9 +469,17 @@ impl<F: FileProvider + Clone> Session<F> {
     ) -> Vec<signature::CallSignature> {
         let mut signatures =
             signature::signatures_at(self.store.index(), view, offset.get(), |path| {
-                // **A rendering first; the file's own parsed tree second.** Both are parsed by the session with
-                // the file's own config, so the fallback is never a synthetic fragment.
-                self.view(path).or_else(|| self.view_of_the_file(path))
+                // **A rendering first; a rendering built now, second.** A signature reads meaning, so the
+                // fallback is a real rendering rather than a parse of the file's own text.
+                self.view(path).or_else(|| {
+                    let file = self.vfs.held(path)?;
+                    let rendered = self.rendering_of(&file.path)?;
+                    Some(FileView::parse_rendering_in(
+                        file,
+                        &rendered,
+                        &self.config_for_file(&file.path).config,
+                    ))
+                })
             });
 
         for signature in &mut signatures {
