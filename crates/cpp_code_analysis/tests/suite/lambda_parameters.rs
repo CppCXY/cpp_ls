@@ -76,6 +76,7 @@ fn session_with(source: &str) -> Session<MemoryFiles> {
         CompilerConfig::default(),
     );
     session.add_project_files([std::path::PathBuf::from("/p/a.cpp")]);
+    session.want_cooked_reading(std::path::Path::new("/p/a.cpp"));
     session.index_everything();
     session
 }
@@ -93,10 +94,8 @@ fn parameter_of(source: &str, offset: usize) -> String {
 #[test]
 fn a_generic_lambdas_parameter_gets_the_type_the_call_site_gives_it() {
     let session = session_with(SOURCE);
-    let view = session
-        .view_of_the_file("/p/a.cpp")
-        .expect("the file is readable");
-    let range = SourceRange::new(0, SOURCE.len());
+    let view = session.view("/p/a.cpp").expect("the file is readable");
+    let range = SourceRange::new(0, view.source.len());
     let found: std::collections::HashMap<String, String> = session
         .type_hints(&view, range)
         .into_iter()

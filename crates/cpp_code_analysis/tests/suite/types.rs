@@ -4789,7 +4789,7 @@ void f() {
 ";
     let session = session_with(&[("/p/a.cpp", source)]);
     let view = session
-        .view_of_the_file(std::path::Path::new("/p/a.cpp"))
+        .view(std::path::Path::new("/p/a.cpp"))
         .expect("the file is held");
 
     let bare = session.members_of(&view, "lib::tuple");
@@ -4861,7 +4861,7 @@ fn a_partial_specializations_members_are_not_the_primary_templates() {
     ];
     let session = session_with(&files);
     let view = session
-        .view_of_the_file(std::path::Path::new("/p/a.cpp"))
+        .view(std::path::Path::new("/p/a.cpp"))
         .expect("the file is held");
 
     let members = session.members_of(&view, "vector<int>");
@@ -4910,7 +4910,7 @@ struct Hashed {
 ";
     let session = session_with(&[("/p/a.cpp", source)]);
     let view = session
-        .view_of_the_file(std::path::Path::new("/p/a.cpp"))
+        .view(std::path::Path::new("/p/a.cpp"))
         .expect("the file is held");
     let members = session.members_of(&view, "Hashed");
     let Known::Yes(members) = members else {
@@ -4950,30 +4950,45 @@ void f(std::string const& text, std::string& plain) {
 ";
     let session = session_with(&[("/p/a.cpp", source)]);
     let view = session
-        .view_of_the_file(std::path::Path::new("/p/a.cpp"))
+        .view(std::path::Path::new("/p/a.cpp"))
         .expect("the file is held");
 
-    let operator = source.find("operator()").expect("the operator is written") + 2;
+    let operator = as_reading(
+        &view,
+        source.find("operator()").expect("the operator is written") + 2,
+    )
+    .get();
     assert_eq!(
         session.the_name_declared_at(&view, operator).as_deref(),
         Some("operator()"),
         "an operator's name is composed from the keyword, not read as an identifier"
     );
 
-    let text = source.find("text.size").expect("the const one is used");
+    let text = as_reading(
+        &view,
+        source.find("text.size").expect("the const one is used"),
+    )
+    .get();
     assert_eq!(
         session.the_object_is_const(&view, text),
         Some(true),
         "`text` is declared `std::string const&`"
     );
-    let plain = source.find("plain.size").expect("the other one is used");
+    let plain = as_reading(
+        &view,
+        source.find("plain.size").expect("the other one is used"),
+    )
+    .get();
     assert_eq!(
         session.the_object_is_const(&view, plain),
         Some(false),
         "`plain` is declared `std::string&`, so every overload is callable"
     );
     assert_eq!(
-        session.the_object_is_const(&view, source.find("nothing").unwrap_or(0)),
+        session.the_object_is_const(
+            &view,
+            as_reading(&view, source.find("nothing").unwrap_or(0)).get(),
+        ),
         None,
         "an offset that is not a name answers nothing rather than `false`"
     );

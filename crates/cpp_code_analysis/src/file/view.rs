@@ -38,6 +38,7 @@ use crate::Origin;
 use crate::preprocess;
 use crate::preprocess::directive::SpannedDirective;
 use crate::sema;
+use cpp_parser::CppAstNode as _;
 use cpp_parser::CppParser;
 use cpp_parser::CppTokenData;
 use cpp_parser::CppTokenKind;
@@ -209,6 +210,8 @@ impl WrittenFile {
     /// documentation) is returned; the caller decides what to render.
     pub fn comment_before(&self, declaration_start: usize) -> Option<&str> {
         let source = self.tokens.source.as_ref();
+        let mut start: Option<usize> = None;
+        let mut end: Option<usize> = None;
         for token in self.tokens.tokens.iter().rev() {
             if token.range.end_offset() > declaration_start {
                 continue;
@@ -230,15 +233,43 @@ impl WrittenFile {
                     {
                         return None;
                     }
-                    return Some(comment);
+                    if let Some(current_start) = start {
+                        let gap = source.get(token.range.end_offset()..current_start)?;
+                        if gap.chars().filter(|character| *character == '\n').count() > 1 {
+                            break;
+                        }
+                        start = Some(token.range.start_offset);
+                    } else {
+                        start = Some(token.range.start_offset);
+                        end = Some(token.range.end_offset());
+                    }
                 }
                 continue;
             }
-            return None;
+            break;
         }
-        None
+        let (start, end) = (start?, end?);
+        source.get(start..end)
     }
 }
+
+/// **The typed documentation comment above a written declaration.**
+///
+/// The comment is parsed on its own, with a synthetic declaration after it; this is a comment parser, not a parse of
+/// the file's C++ (no directives, no masking, no full-file tree).
+pub(crate) fn documentation_in_written(
+    written: &WrittenFile,
+    offset: usize,
+) -> Option<CppDocComment> {
+    let declaration_start = written.declaration_start_at(offset)?;
+    let comment = written.comment_before(declaration_start)?;
+    let synthetic = format!("{comment}\nint __cppls_doc_owner;\n");
+    let tree = CppParser::parse(&synthetic, ParserConfig::default());
+    tree.get_red_root()
+        .descendants()
+        .find_map(CppDocComment::cast)
+}
+
 /// A file in the VFS, parsed, with its scopes.
 #[derive(Debug, Clone)]
 pub struct FileView {
