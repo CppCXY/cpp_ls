@@ -611,9 +611,7 @@ mod inside {
 }
 #[cfg(test)]
 mod a_symbol {
-    use cpp_code_analysis::FileView;
     use cpp_code_analysis::file;
-    use cpp_parser::MacroEnvironment;
     use std::path::PathBuf;
 
     use cpp_code_analysis::{
@@ -665,24 +663,25 @@ void Second::update() { _value = 2; }
     #[test]
     fn is_renamed_in_its_own_class_and_the_declaration_follows() {
         let (session, path) = session();
-        let held = session.files().held(&path).expect("the file is held");
-        let view = FileView::parse_with(held, &MacroEnvironment::default());
+        let view = session
+            .view_of_the_rendering_now(&path)
+            .expect("the file cooks");
         let at = USE_CPP
             .find("_value = 1")
             .expect("the fixture writes the member in First::update");
+        let at = view
+            .reading_offset_of(file::coordinates::FileOffset::new(at))
+            .expect("the use is in the rendering");
 
-        let (name, range) = symbol_at(&session, &view, file::coordinates::ReadingOffset::new(at))
-            .expect("a member is a symbol");
+        let (name, range) = symbol_at(&session, &view, at).expect("a member is a symbol");
         assert_eq!(name, "_value");
-        assert_eq!(&USE_CPP[range.start_offset..range.end_offset()], "_value");
+        assert_eq!(
+            &view.source[range.start_offset..range.end_offset()],
+            "_value"
+        );
 
-        let edit = workspace_edit_of_renaming_a_symbol(
-            &session,
-            &view,
-            file::coordinates::ReadingOffset::new(at),
-            "_renamed",
-        )
-        .expect("an indexed project can rename a member");
+        let edit = workspace_edit_of_renaming_a_symbol(&session, &view, at, "_renamed")
+            .expect("an indexed project can rename a member");
         let changes = edit.changes.expect("a change map");
         let total: usize = changes.values().map(|edits| edits.len()).sum();
         println!(
