@@ -1471,6 +1471,28 @@ impl<F: FileProvider + Clone> Session<F> {
             ReferenceBudget::default(),
         )
     }
+
+    /// **A macro's written name at an offset**, without a syntax tree.
+    pub fn macro_at_written(
+        &self,
+        written: &TokensOf,
+        offset: FileOffset,
+    ) -> Option<(String, SourceRange)> {
+        let at = offset.get();
+        let token = written.tokens.iter().find(|token| {
+            token.kind == cpp_parser::CppTokenKind::Identifier
+                && token.range.start_offset <= at
+                && at < token.range.end_offset()
+        })?;
+        let name = written
+            .source
+            .get(token.range.start_offset..token.range.end_offset())?;
+        self.store
+            .index()
+            .macro_definition(name, &written.path, at)
+            .value()?;
+        Some((name.to_string(), token.range))
+    }
 }
 
 /// **Is the module name at `at` a partition** — the `:area` of `export import :area;`?

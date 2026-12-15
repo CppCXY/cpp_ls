@@ -220,29 +220,6 @@ fn locations_of_macro<F: FileProvider + Clone>(
 
 /// **The macro the cursor is on**: its name, and the range the name occupies in this file.
 ///
-/// Shared with `rename`, which has to answer the same question before it may offer to rename anything — and it is
-/// answered the **cheap** way (one `Session::macro_definition` lookup, which follows the name to whatever defines it)
-/// rather than by running the reference search: a client asks whether a cursor can be renamed on every cursor move,
-/// and a search over a few thousand files is not a thing to do per keystroke.
-///
-/// `name_at_including_directives` rather than `name_at` for the reason that function documents: half the time the
-/// name a user asks about is written in a `#define`, which is tokens in a directive rather than a name node the
-/// scope walker sees.
-pub(super) fn macro_at<F: FileProvider + Clone>(
-    session: &Session<F>,
-    view: &FileView,
-    offset: file::coordinates::ReadingOffset,
-) -> Option<(String, SourceRange)> {
-    let (name, range) = sema::resolve::name_at_including_directives(&view.root, offset.get())?;
-
-    match session.macro_definition(view, offset) {
-        Known::Yes(_) => Some((name, range)),
-        // `No` and `Unknown` are the same answer here, and it is the cautious one: a name that is not a macro (or
-        // whose macro state is not known yet) cannot be renamed as one.
-        Known::No | Known::Unknown(_) => None,
-    }
-}
-
 pub struct ReferencesCapabilities;
 
 impl RegisterCapabilities for ReferencesCapabilities {

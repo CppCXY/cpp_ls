@@ -35,6 +35,7 @@ use crate::util;
 use cpp_code_analysis::FileProvider;
 use cpp_code_analysis::FileView;
 use cpp_code_analysis::file;
+use cpp_code_analysis::file::view::TokensOf;
 use cpp_code_analysis::sema;
 use cpp_parser::CppTokenKind;
 use cpp_parser::LexerConfig;
@@ -51,9 +52,17 @@ use lsp_types::{
 use tokio_util::sync::CancellationToken;
 
 use super::RegisterCapabilities;
-use super::references::macro_at;
 use crate::context::{RequestOutcome, ServerContextSnapshot, snapshot_query};
 use crate::util::{path_to_uri, position_in_file, uri_to_file_path};
+
+fn file_range_of(view: &FileView, range: SourceRange) -> Option<SourceRange> {
+    let start = view.file_offset_of(file::coordinates::ReadingOffset::new(range.start_offset))?;
+    let end = view.file_offset_of_end(file::coordinates::ReadingOffset::new(range.end_offset()))?;
+    Some(SourceRange::new(
+        start.get(),
+        end.get().saturating_sub(start.get()),
+    ))
+}
 
 /// `textDocument/prepareRename` — the name a client may put a rename box around.
 ///
@@ -88,14 +97,19 @@ pub async fn on_prepare_rename(
 
     snapshot_query(context.analysis(), cancel_token, move |session| {
         let path = uri_to_file_path(&uri)?;
-        let view = session.view_of_the_file(&path)?;
-        let offset = util::offset_at_position(&view, position)?;
+        let written = session.written_file(&path)?;
+        let view = session.view(&path)?;
+        let in_the_file = util::file_offset_at_position_in_written(&written.tokens, position)?;
+        let offset = view.reading_offset_of(in_the_file)?;
         // **A macro first, then a symbol.** The two paths ask the same question of different layers: a macro lives in
         // the preprocessor's table, a symbol in the index. A cursor is on one or the other, never both, so the order
         // does not change an answer; it only decides which layer is asked first.
-        let (name, range) = match macro_at(session, &view, offset) {
+        let (name, range) = match session.macro_at_written(&written.tokens, in_the_file) {
             Some(found) => found,
-            None => symbol_at(session, &view, offset)?,
+            None => {
+                let (name, range) = symbol_at(session, &view, offset)?;
+                (name, file_range_of(&view, range)?)
+            }
         };
         let held = session.files().held(&view.path)?;
 
@@ -121,11 +135,16 @@ pub async fn on_rename(
 
     snapshot_query(context.analysis(), cancel_token, move |session| {
         let path = uri_to_file_path(&uri)?;
-        let view = session.view_of_the_file(&path)?;
-        let offset = util::offset_at_position(&view, position)?;
-
-        workspace_edit_of_renaming_a_macro(session, &view, offset, &new_name)
-            .or_else(|| workspace_edit_of_renaming_a_symbol(session, &view, offset, &new_name))
+        let written = session.written_file(&path)?;
+        let in_the_file = util::file_offset_at_position_in_written(&written.tokens, position)?;
+        if let Some(edit) =
+            workspace_edit_of_renaming_a_macro(session, &written.tokens, in_the_file, &new_name)
+        {
+            return Some(edit);
+        }
+        let view = session.view(&path)?;
+        let offset = view.reading_offset_of(in_the_file)?;
+        workspace_edit_of_renaming_a_symbol(session, &view, offset, &new_name)
     })
     .await
 }
@@ -314,12 +333,12 @@ pub fn workspace_edit_of_renaming_a_symbol<F: FileProvider + Clone>(
 /// build the refused state exactly — a session with work queued — rather than hoping to catch one.
 pub fn workspace_edit_of_renaming_a_macro<F: FileProvider + Clone>(
     session: &Session<F>,
-    view: &FileView,
-    offset: file::coordinates::ReadingOffset,
+    written: &TokensOf,
+    offset: file::coordinates::FileOffset,
     new_name: &str,
 ) -> Option<WorkspaceEdit> {
     // (1) A macro's name, or nothing.
-    macro_at(session, view, offset)?;
+    session.macro_at_written(written, offset)?;
 
     // (2) A single identifier, by the lexer's own reading of it.
     if !is_one_identifier(new_name) {
@@ -338,7 +357,7 @@ pub fn workspace_edit_of_renaming_a_macro<F: FileProvider + Clone>(
         return None;
     }
 
-    let Known::Yes(found) = session.macro_references(view, offset) else {
+    let Known::Yes(found) = session.macro_references_at_written(written, offset) else {
         return None;
     };
 
@@ -450,12 +469,10 @@ impl RegisterCapabilities for RenameCapabilities {
 #[cfg(test)]
 mod tests {
     use super::{is_one_identifier, workspace_edit_of_renaming_a_macro};
-    use cpp_code_analysis::FileView;
     use cpp_code_analysis::file;
     use cpp_code_analysis::{
         CompilerConfig, MemoryFiles, OpenDocuments, Session, SessionFiles, WatchFilter,
     };
-    use cpp_parser::MacroEnvironment;
     use std::path::PathBuf;
 
     const LIMITS_H: &str = "#define MAX_ITEMS 64\n";
@@ -515,16 +532,9 @@ mod tests {
         session.add_project_files([PathBuf::from("/p/limits.h"), PathBuf::from("/p/items.cpp")]);
         session.load("/p/items.cpp");
 
-        // **A view of the file the session holds, not of its rendering.** This test is about the state where the
-        // index still has work to do, so it deliberately does not pump — and `Session::view` is a *request* for the
-        // rendering that answers `None` until that work is done ("a caller that needs meaning waits"). Asking it here
-        // was the test contradicting itself: the fixture is "unread on purpose" and the view needs a read.
-        // `FileView::parse_with` is the constructor for exactly this: the file's own text, parsed, no cooking.
-        let held = session
-            .files()
-            .held("/p/items.cpp")
+        let written = session
+            .written_file("/p/items.cpp")
             .expect("the file is held");
-        let view = FileView::parse_with(held, &MacroEnvironment::default());
         let on_the_use = ITEMS_CPP
             .find("MAX_ITEMS")
             .expect("the fixture uses the macro");
@@ -533,8 +543,8 @@ mod tests {
         assert!(
             workspace_edit_of_renaming_a_macro(
                 &session,
-                &view,
-                file::coordinates::ReadingOffset::new(on_the_use),
+                &written.tokens,
+                file::coordinates::FileOffset::new(on_the_use),
                 "MAX_ENTRIES"
             )
             .is_none(),
@@ -542,20 +552,13 @@ mod tests {
         );
 
         session.index_everything();
-        // **A view of the file the session holds, not of its rendering.** This test is about the state where the
-        // index still has work to do, so it deliberately does not pump — and `Session::view` is a *request* for the
-        // rendering that answers `None` until that work is done ("a caller that needs meaning waits"). Asking it here
-        // was the test contradicting itself: the fixture is "unread on purpose" and the view needs a read.
-        // `FileView::parse_with` is the constructor for exactly this: the file's own text, parsed, no cooking.
-        let held = session
-            .files()
-            .held("/p/items.cpp")
+        let written = session
+            .written_file("/p/items.cpp")
             .expect("the file is held");
-        let view = FileView::parse_with(held, &MacroEnvironment::default());
         let edit = workspace_edit_of_renaming_a_macro(
             &session,
-            &view,
-            file::coordinates::ReadingOffset::new(on_the_use),
+            &written.tokens,
+            file::coordinates::FileOffset::new(on_the_use),
             "MAX_ENTRIES",
         )
         .expect("the index is complete now");
