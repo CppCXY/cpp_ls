@@ -821,7 +821,7 @@ fn macro_signature_where_marked(source: &str) -> Option<CallSignature> {
     let without_marker = source.replace('|', "");
     let session = session_with(&[("/p/a.cpp", &without_marker)]);
     let written = session
-        .view_of_the_file(std::path::Path::new("/p/a.cpp"))
+        .tokens_of(std::path::Path::new("/p/a.cpp"))
         .expect("the file is held");
     session.macro_signature_at(&written, file::coordinates::FileOffset::new(offset))
 }

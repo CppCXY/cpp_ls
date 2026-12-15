@@ -105,7 +105,8 @@ where
     // there: `ADD(1, |)` is `((1) + ())`, so `call_around` finds no call and every macro's popup was empty — the
     // shape every C project's `ASSERT(x, msg)` and most C++ projects' formatting macros use. The written text still
     // has the macro in it, and so does the `#define` that declares its parameters; both are read below.
-    if let Some(signature) = a_macro_signature(index, view, offset, &mut view_of) {
+    let written = view.written_text().unwrap_or(&view.source);
+    if let Some(signature) = a_macro_signature(index, written, &view.path, offset, &mut view_of) {
         return vec![signature];
     }
 
@@ -446,14 +447,14 @@ fn constructors_of(declared_in: &FileView, name_offset: usize) -> Vec<Callee> {
 /// identifier-shaped run only, which is what keeps `obj.MACRO(` from being treated as a macro of that spelling.
 pub(crate) fn a_macro_signature<F>(
     index: &ProjectIndex,
-    view: &FileView,
+    text: &str,
+    path: &Path,
     in_the_file: usize,
     view_of: &mut F,
 ) -> Option<CallSignature>
 where
     F: FnMut(&Path) -> Option<FileView>,
 {
-    let text = view.written_text().unwrap_or(&view.source);
     let before = text.get(..in_the_file)?;
 
     // **The innermost unclosed `(` before the cursor** — the call being typed, in the reader's own text.
@@ -492,7 +493,7 @@ where
         return None;
     }
 
-    let Known::Yes(found) = index.macro_definition(name, &view.path, in_the_file) else {
+    let Known::Yes(found) = index.macro_definition(name, path, in_the_file) else {
         return None;
     };
     if !found.fact.function_like {
@@ -502,7 +503,7 @@ where
 
     // **The declaring text, where the `#define` is written.** A view of another file keeps its written text beside
     // the rendering's, which is exactly what a macro question needs; a plain view's `source` is that text already.
-    let declared_in_the_text: String = if found.file == view.path {
+    let declared_in_the_text: String = if found.file == path {
         text.to_string()
     } else {
         let other = view_of(&found.file)?;

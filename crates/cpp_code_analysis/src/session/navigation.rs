@@ -450,12 +450,16 @@ impl<F: FileProvider + Clone> Session<F> {
     /// invocation), and a caller that already has the client's position has the file offset for free.
     pub fn macro_signature_at(
         &self,
-        view: &FileView,
+        written: &TokensOf,
         offset: FileOffset,
     ) -> Option<signature::CallSignature> {
-        signature::a_macro_signature(self.store.index(), view, offset.get(), &mut |path| {
-            self.view(path)
-        })
+        signature::a_macro_signature(
+            self.store.index(),
+            &written.source,
+            &written.path,
+            offset.get(),
+            &mut |path| self.view(path),
+        )
     }
 
     pub fn signatures_at(

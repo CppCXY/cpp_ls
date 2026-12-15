@@ -56,8 +56,8 @@ pub async fn on_signature_help(
         let path = uri_to_file_path(&uri)?;
         // This handler answered `null` for every call site on a real project before the two steps
         // were done in this order.
-        let written = session.view_of_the_file(&path)?;
-        let in_the_file = util::file_offset_at_position(&written, position)?;
+        let written = session.tokens_of(&path)?;
+        let in_the_file = util::file_offset_at_position_in_written(&written, position)?;
 
         // **A function-like macro is a call, and it exists only in the file's own text.** The engine below reads the
         // *rendering*, where every macro is already expanded (`ADD(1, |)` is `((1) + ())`), so a macro call had no
