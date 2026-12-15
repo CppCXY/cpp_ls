@@ -23,13 +23,11 @@ use crate::preprocess::macros::MacroFile;
 use crate::sema;
 use cpp_formatter::Style;
 use cpp_formatter::reflow;
-use cpp_parser::CppDeclaration;
 use cpp_parser::CppSyntaxKind;
 use cpp_parser::LexerConfig;
 use cpp_parser::SourceRange;
 use cpp_parser::lex;
 use cpp_parser::source_range;
-use cpp_parser::token_at;
 
 /// **A specifier written before a declaration but kept outside its node** — see
 /// [`Session::the_attributes_before_a_declaration`].
@@ -1181,79 +1179,135 @@ impl<F: FileProvider + Clone> Session<F> {
         file: &Path,
         offset: usize,
     ) -> Vec<WrittenAttribute> {
-        use cpp_parser::CppAstNode as _;
-
-        let Some(view) = self.view_of_the_file(file) else {
+        let Some(written) = self.written_file(file) else {
             return Vec::new();
         };
-        let Some(token) = token_at(&view.root, offset) else {
-            return Vec::new();
+        let source = written.tokens.source.as_ref();
+        let tokens = &written.tokens.tokens;
+        let directives = &written.directives;
+        let in_a_directive = |start: usize, end: usize| {
+            directives.iter().any(|directive| {
+                directive.range.start_offset <= start && end <= directive.range.end_offset()
+            })
         };
-        let Some(declaration) = token.parent_ancestors().find_map(CppDeclaration::cast) else {
-            return Vec::new();
-        };
-        let mut found: Vec<WrittenAttribute> = Vec::new();
-        // **Only a run written against the declaration belongs to it.** A macro on an earlier line with a blank line
-        // or a comment in between is a statement of its own: `_GLIBCXX_END_NAMESPACE_CXX11` stands above
-        // `std::string`'s declaration past a blank line and the doc comment, and the walk that ignored the gap took it
-        // as an annotation — the hover then drew the macro in front of the declaration. The gap is measured in the
-        // file's own text, where comments and blank lines are visible.
-        let source = view.written_text().unwrap_or(&view.source);
-        let mut boundary = usize::from(declaration.syntax().text_range().start());
-        let mut sibling = declaration.syntax().prev_sibling();
-        while let Some(node) = sibling {
-            let kind = CppSyntaxKind::from(node.kind());
-            let is_a_macro = kind == CppSyntaxKind::MacroCall;
-            if !is_a_macro && kind != CppSyntaxKind::AttributeList {
+        let mut boundary = offset;
+        let mut found = Vec::new();
+        while let Some((index, token)) = tokens.iter().enumerate().rev().find(|(_, token)| {
+            token.range.end_offset() <= boundary
+                && !cpp_parser::is_trivia(token.kind)
+                && !in_a_directive(token.range.start_offset, token.range.end_offset())
+        }) {
+            let text = source
+                .get(token.range.start_offset..token.range.end_offset())
+                .unwrap_or_default();
+            let (start, end) = if text == "]" {
+                // An ordinary C++ attribute: `[[ ... ]]`.
+                let mut depth = 0i32;
+                let mut start = None;
+                for previous in tokens[..=index].iter().rev() {
+                    let spelling = source
+                        .get(previous.range.start_offset..previous.range.end_offset())
+                        .unwrap_or_default();
+                    match spelling {
+                        "]" => depth += 1,
+                        "[" => {
+                            depth -= 1;
+                            if depth == 0 {
+                                start = Some(previous.range.start_offset);
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                let Some(start) = start else { break };
+                if !source
+                    .get(start..)
+                    .is_some_and(|rest| rest.starts_with("[["))
+                {
+                    break;
+                }
+                (start, token.range.end_offset())
+            } else if text == ")" {
+                // A macro invocation: `NAME(...)`.
+                let mut depth = 0i32;
+                let mut open = None;
+                for previous in tokens[..=index].iter().rev() {
+                    let spelling = source
+                        .get(previous.range.start_offset..previous.range.end_offset())
+                        .unwrap_or_default();
+                    match spelling {
+                        ")" => depth += 1,
+                        "(" => {
+                            depth -= 1;
+                            if depth == 0 {
+                                open = Some(previous.range.start_offset);
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                let Some(open) = open else { break };
+                let Some(name) = tokens.iter().rev().find(|previous| {
+                    previous.range.end_offset() <= open
+                        && !cpp_parser::is_trivia(previous.kind)
+                        && !in_a_directive(previous.range.start_offset, previous.range.end_offset())
+                }) else {
+                    break;
+                };
+                if name.kind != cpp_parser::CppTokenKind::Identifier
+                    || self
+                        .macro_at_written(&written.tokens, FileOffset::new(name.range.start_offset))
+                        .is_none()
+                {
+                    break;
+                }
+                (name.range.start_offset, token.range.end_offset())
+            } else if token.kind == cpp_parser::CppTokenKind::Identifier
+                && self
+                    .macro_at_written(&written.tokens, FileOffset::new(token.range.start_offset))
+                    .is_some()
+            {
+                (token.range.start_offset, token.range.end_offset())
+            } else {
                 break;
-            }
-            let start = usize::from(node.text_range().start());
-            let end = usize::from(node.text_range().end());
-            let written = node.text().to_string().trim().to_string();
-            // **A node whose text carries a comment is not just the macro.** The tree files a macro invocation and the
-            // documentation of the declaration *below* it as one node — `stringfwd.h` has
-            // `_GLIBCXX_END_NAMESPACE_CXX11\n\n  /// A string of @c char` as the sibling before `std::string`'s
-            // declaration — so the comment's presence says the macro is a statement of its own. Left in, it is read as
-            // a specifier and drawn in front of the declaration.
-            if written.contains("//") || written.contains("/*") || written.contains("\n\n") {
+            };
+            let Some(written_text) = source.get(start..end) else {
                 break;
-            }
+            };
             let between = source
                 .get(end..boundary)
                 .unwrap_or_default()
                 .replace("\r\n", "\n");
-            if between.contains("\n\n") || between.contains("//") || between.contains("/*") {
+            if between.contains("\n\n")
+                || between.contains("//")
+                || between.contains("/*")
+                || written_text.contains("//")
+                || written_text.contains("/*")
+                || written_text.contains("\n\n")
+            {
                 break;
             }
-            boundary = start;
-            let expansion = is_a_macro
-                .then(|| {
-                    self.the_expansion_of_a_macro(
-                        &view,
-                        FileOffset::new(usize::from(node.text_range().start())),
-                    )
-                })
-                .flatten()
-                .map(|expanded| expanded.split_whitespace().collect::<Vec<_>>().join(" "));
-            // **The name, not the invocation**: a function-like macro is written `API(x)`, and the index knows it by
-            // `API`. A name nothing defines is a type as far as any reader can tell — see the field.
-            let name = written
+            let name = written_text
                 .split(|character: char| !(character.is_alphanumeric() || character == '_'))
                 .next()
                 .unwrap_or_default();
-            let a_macro_the_index_knows =
-                is_a_macro && !self.store.index().files_defining_macro(name).is_empty();
+            let a_macro_the_index_knows = !self.store.index().files_defining_macro(name).is_empty();
+            let expansion = self
+                .view(file)
+                .and_then(|view| self.the_expansion_of_a_macro(&view, FileOffset::new(start)))
+                .map(|expanded| expanded.split_whitespace().collect::<Vec<_>>().join(" "));
             found.push(WrittenAttribute {
-                written,
+                written: written_text.to_string(),
                 expansion,
                 a_macro_the_index_knows,
             });
-            sibling = node.prev_sibling();
+            boundary = start;
         }
         found.reverse();
         found
     }
-
     /// The index of the `)` that closes the `(` at `open`, counting nesting and skipping literals.
     ///
     /// The argument list of a nested call is inside the first `(`, and a `)` in a string literal closes nothing:
