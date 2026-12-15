@@ -972,8 +972,29 @@ fn parameter_offsets(view: &FileView) -> HashSet<usize> {
 /// is "is this name a macro in this file at all". A macro defined in a branch nobody takes is still a name the file
 /// defines and a reader sees.
 fn macro_names(view: &FileView) -> HashMap<String, Vec<SourceRange>> {
-    let (tokens, _) = cpp_parser::lex(&view.source, &cpp_parser::LexerConfig::default());
-    let preprocessing = preprocess(&view.source, &tokens);
+    let lexed;
+    let (source, tokens) = if let Some(written) = view.written_text() {
+        lexed = cpp_parser::lex(written, &cpp_parser::LexerConfig::default()).0;
+        (written, lexed.as_slice())
+    } else {
+        (view.source.as_ref(), view.tree.get_tokens())
+    };
+    let mut map = macro_names_in_written(source, tokens);
+    if view.written_text().is_some() {
+        // The directives are not in the rendered tree, so their definition ranges are not reading offsets. Keep
+        // the spellings so the existing identifiers can be classified as macros, but not the ranges.
+        for definitions in map.values_mut() {
+            definitions.clear();
+        }
+    }
+    map
+}
+
+pub(crate) fn macro_names_in_written(
+    source: &str,
+    tokens: &[cpp_parser::CppTokenData],
+) -> HashMap<String, Vec<SourceRange>> {
+    let preprocessing = preprocess(source, tokens);
     let mut map = HashMap::new();
 
     for spanned in &preprocessing.directives {

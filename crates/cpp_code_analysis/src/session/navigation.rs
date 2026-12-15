@@ -146,7 +146,7 @@ impl<F: FileProvider + Clone> Session<F> {
                 continue;
             };
             let end = view
-                .file_offset_of(ReadingOffset::new(name.range.end_offset()))
+                .file_offset_of_end(ReadingOffset::new(name.range.end_offset()))
                 .unwrap_or(start);
             name.range = SourceRange::new(start.get(), end.get().saturating_sub(start.get()));
             placed.push(name);
@@ -168,29 +168,46 @@ impl<F: FileProvider + Clone> Session<F> {
         // The guard is "the two readings differ", because a file the cook did not change needs no second pass — and
         // the cost when they do differ is a second walk, which the `Classify` stage timer in
         // `examples/semantic_probe.rs` measures.
-        if view
-            .written_text()
-            .is_some_and(|written| written != &*view.source)
-            && let Some(own) = self.view_of_the_file(&view.path)
+        // **Macro names from the written reading.** The rendered tree has neither the `#define` names nor an
+        // invocation the cook expanded; the written tokens have both. Macro names are a preprocessor fact, so this
+        // supplement belongs to the token/directive layer rather than to a second C++ parse.
+        if view.written_text().is_some()
+            && let Some(written) = self.written_file(&view.path)
         {
-            // **Where the two passes disagree about one name, the file's own text wins.** Measured both ways: keeping
-            // the rendering's answer for a shared start lost `(Parameter, false)` — a use the cook rewrote — and
-            // keeping *both* broke `the_classifications_are_sorted_and_disjoint`. A colour is drawn on the reader's
-            // text, so for two answers about one offset the one read from that text is the one to draw.
+            let definitions =
+                semantic::macro_names_in_written(&written.tokens.source, &written.tokens.tokens);
             let mut at_offset: HashMap<usize, usize> = names
                 .iter()
                 .enumerate()
                 .map(|(index, name)| (name.range.start_offset, index))
                 .collect();
-            for name in semantic::classified_names_in_family(
-                self.store.index(),
-                &own,
-                self.config.language(),
-            ) {
-                match at_offset.get(&name.range.start_offset) {
+            for token in &written.tokens.tokens {
+                if token.kind != CppTokenKind::Identifier {
+                    continue;
+                }
+                let Some(text) = written
+                    .tokens
+                    .source
+                    .get(token.range.start_offset..token.range.end_offset())
+                else {
+                    continue;
+                };
+                let Some(define_ranges) = definitions.get(text) else {
+                    continue;
+                };
+                let name = semantic::Name {
+                    range: token.range,
+                    kind: semantic::NameKind::Macro,
+                    declaration: define_ranges
+                        .iter()
+                        .any(|range| range.start_offset == token.range.start_offset),
+                    modifiers: Vec::new(),
+                    provenance: semantic::Provenance::Macro,
+                };
+                match at_offset.get(&token.range.start_offset) {
                     Some(&index) => names[index] = name,
                     None => {
-                        at_offset.insert(name.range.start_offset, names.len());
+                        at_offset.insert(token.range.start_offset, names.len());
                         names.push(name);
                     }
                 }
