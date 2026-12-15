@@ -24,8 +24,8 @@ pub use catch_unwind::catch_unwind;
 pub use kind::symbol_kind;
 pub use messages::set_locale;
 pub use position::{
-    file_offset_at_position, line_body, offset_at_position, position_at_offset, position_in,
-    position_in_file, utf16_column,
+    file_offset_at_position, file_offset_at_position_in_written, line_body, offset_at_position,
+    position_at_offset, position_in, position_in_file, utf16_column,
 };
 // `position_in_file` is the one a handler wants for a file the VFS is holding; `position_in` is the piece it is
 // built from, and what a handler with its own text and line index uses — a declaration in a header this session

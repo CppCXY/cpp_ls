@@ -60,9 +60,9 @@ pub async fn on_code_action(
 
     snapshot_query(context.analysis(), cancel_token, move |session| {
         let path = uri_to_file_path(&uri)?;
-        let written = session.view_of_the_file(&path)?;
+        let written = session.tokens_of(&path)?;
         let held = session.files().held(&path)?;
-        let in_the_file = util::file_offset_at_position(&written, position)?;
+        let in_the_file = util::file_offset_at_position_in_written(&written, position)?;
         let view = session.view(&path)?;
         let offset =
             view.reading_offset_of(file::coordinates::FileOffset::new(in_the_file.get()))?;

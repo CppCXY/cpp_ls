@@ -22,6 +22,7 @@
 //! inventing a position between two halves of one character.
 
 use cpp_code_analysis::file::coordinates::{FileOffset, ReadingOffset};
+use cpp_code_analysis::file::view::TokensOf;
 use cpp_code_analysis::{FileView, VfsFile};
 use cpp_parser::LineIndex;
 use lsp_types::Position;
@@ -61,6 +62,25 @@ pub fn file_offset_at_position(view: &FileView, position: Position) -> Option<Fi
     let body = line_body(written, view.written_lines(), line)?;
     let column = character_column(body, position.character as usize);
     view.file_offset_at(line, column)
+}
+
+/// A client's position in the **written** text, without needing a parsed view.
+///
+/// Text-side handlers use [`Session::tokens_of`] instead of a raw `FileView`; this is the same protocol-to-file
+/// conversion over that view's source and line index.
+///
+/// [`Session::tokens_of`]: cpp_code_analysis::Session::tokens_of
+pub fn file_offset_at_position_in_written(
+    written: &TokensOf,
+    position: Position,
+) -> Option<FileOffset> {
+    let line = position.line as usize;
+    let body = line_body(&written.source, &written.line_index, line)?;
+    let column = character_column(body, position.character as usize);
+    written
+        .line_index
+        .get_offset(line, column, &written.source)
+        .map(|at| FileOffset::new(usize::from(at)))
 }
 /// **A client's position for a byte offset in a view's reading** — the other half of the seam
 /// [`offset_at_position`] documents.
