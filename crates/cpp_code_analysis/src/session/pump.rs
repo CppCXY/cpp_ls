@@ -962,21 +962,10 @@ impl<F: FileProvider + Clone> Session<F> {
             None
         };
         let input = self.store.detached_read(spelled, timeline)?;
-        let view =
-            self.vfs
-                .held(spelled)
-                .filter(|file| file.open)
-                .map(|file| BufferViewMaterials {
-                    file: file.clone(),
-                    family: self.config.language(),
-                    language: Some(self.config_for_file(&file.path).language),
-                    environment: self.known_macros_of(&file.path, &file.text),
-                });
         Some(FileReadMaterials {
             path: spelled.to_path_buf(),
             revision,
             input,
-            view,
         })
     }
 
@@ -1008,20 +997,6 @@ impl<F: FileProvider + Clone> Session<F> {
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .insert((path.clone(), hash), rendered, weight);
             self.cooking.forget(&path);
-        }
-        if let Some(view) = file.view
-            && let Some(current) = self.vfs.held(&path)
-            && view.key
-                == buffer_view_key(
-                    current,
-                    self.config.language(),
-                    self.known_macros_of(&current.path, &current.text),
-                )
-        {
-            self.views
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .insert(view.key, Arc::new(view.parsed), view.weight);
         }
         if !step.with_the_environment {
             self.want_refinement(&path);

@@ -102,7 +102,7 @@ use std::sync::{Arc, RwLock};
 use crate::cache::SummaryKey;
 use crate::file::coordinates::{FileOffset, ReadingOffset};
 use crate::file::paths::{DiskFiles, FileProvider, OverlayFiles, normalize_path};
-use crate::file::vfs::{Vfs, VfsFile};
+use crate::file::vfs::Vfs;
 use crate::file::view::TokensOf;
 use crate::file::view::{FileView, ParsedView};
 use crate::include::config::{CompileCommands, CompilerConfig, project_config_from_flags};
@@ -620,23 +620,6 @@ fn a_rendering_key(path: &Path, text_hash: u64) -> (PathBuf, u64) {
         PathBuf::from(normalize_path(path, cfg!(windows))),
         text_hash,
     )
-}
-
-fn buffer_view_key(
-    file: &VfsFile,
-    family: ProjectLanguage,
-    environment: Option<Arc<MacroEnvironment>>,
-) -> ViewKey {
-    ViewKey {
-        path: file.path.clone(),
-        rendering: None,
-        text: cache::content_hash(&file.text),
-        id: file.id,
-        family,
-        language: None,
-        open: file.open,
-        environment: environment.map(EnvironmentId),
-    }
 }
 
 /// The identity of a rendering — **by object, held**, see [`ViewKey::rendering`].
@@ -1685,82 +1668,20 @@ pub struct FileReadMaterials<F: FileProvider> {
     path: PathBuf,
     revision: SessionRevision,
     input: index::store::DetachedRead<F>,
-    view: Option<BufferViewMaterials>,
 }
 
 pub struct PreparedFile {
     path: PathBuf,
     revision: SessionRevision,
     prepared: index::store::Prepared,
-    view: Option<PreparedBufferView>,
-}
-
-#[derive(Clone)]
-struct BufferViewMaterials {
-    file: VfsFile,
-    family: ProjectLanguage,
-    /// The language the file is compiled as — see [`FileView::parse_with_family`].
-    language: Option<features::LanguageConfig>,
-    environment: Option<Arc<MacroEnvironment>>,
-}
-
-struct PreparedBufferView {
-    key: ViewKey,
-    parsed: ParsedView,
-    weight: usize,
-}
-
-impl BufferViewMaterials {
-    fn parse(self) -> PreparedBufferView {
-        let key = buffer_view_key(&self.file, self.family, self.environment.clone());
-        let macros = self.environment.unwrap_or_default();
-        let view =
-            FileView::parse_with_family(&self.file, macros.as_ref(), self.family, self.language);
-        let weight = a_view_weighs(&view);
-        PreparedBufferView {
-            key,
-            parsed: view.into_parsed(),
-            weight,
-        }
-    }
 }
 
 impl<F: FileProvider> FileReadMaterials<F> {
     pub fn read(self) -> PreparedFile {
-        let (prepared, view) = match self.view {
-            Some(view)
-                if view.file.text.len() >= 16 * 1024
-                    && std::thread::available_parallelism().is_ok_and(|count| count.get() > 1) =>
-            {
-                std::thread::scope(|scope| {
-                    let worker_view = view.clone();
-                    let worker = std::thread::Builder::new()
-                        .name("cpp-ls-buffer-view".to_string())
-                        .stack_size(16 * 1024 * 1024)
-                        .spawn_scoped(scope, move || worker_view.parse());
-                    match worker {
-                        Ok(worker) => {
-                            let prepared = self.input.read();
-                            let view = worker
-                                .join()
-                                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-                            (prepared, Some(view))
-                        }
-                        Err(error) => {
-                            log::warn!("could not start a buffer-view worker: {error}");
-                            (self.input.read(), Some(view.parse()))
-                        }
-                    }
-                })
-            }
-            Some(view) => (self.input.read(), Some(view.parse())),
-            None => (self.input.read(), None),
-        };
         PreparedFile {
             path: self.path,
             revision: self.revision,
-            prepared,
-            view,
+            prepared: self.input.read(),
         }
     }
 }
