@@ -44,17 +44,13 @@ pub fn format_string_hover(
     view: &FileView,
     in_the_file: FileOffset,
 ) -> Option<Hover> {
-    if view.written_text().is_some() {
-        return None;
-    }
-
     // **The one translation**, from [`super::config_for`]: a project that turned the feature off gets no popup, which
     // is the same answer the colouring gives — the three faces are one feature and `[format_strings] enable = false` is all
     // of it.
     let config = config_for(session)?;
 
     let literals = session.format_literals(view, &config);
-    let source = view.source.as_ref();
+    let source = view.written_text().unwrap_or(&view.source);
     for literal in &literals {
         if !literal.range.contain(in_the_file.get()) {
             continue;
