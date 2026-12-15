@@ -117,7 +117,7 @@ pub async fn on_goto_definition_handler(
         // The offset and the view are taken **together**, from one reading. Resolving the position through one and
         // querying the other is the mistake this replaces — and it is not hypothetical: a completion fix that did
         // exactly that resolved the same client position to offset 53 before an edit and 26 after it.
-        let view = session.view_of_the_file(&path)?;
+        let view = session.view(&path)?;
         let offset = offset_at_position(&view, position)?;
         // **The file's own offset for the one query that lives in the file's text**: a header name is a
         // directive's argument, and `Session::header_at` parses the written text to find it. Everything below
