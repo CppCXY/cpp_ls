@@ -848,7 +848,6 @@ impl RegisterCapabilities for CodeActionCapabilities {
 #[cfg(test)]
 mod tests {
     use cpp_code_analysis::include;
-    use cpp_parser::MacroEnvironment;
     use std::path::PathBuf;
 
     use cpp_code_analysis::{
@@ -882,11 +881,15 @@ mod tests {
         let source = "void f(Widget w) {\n    (void)w;\n}\n";
         let session = a_project(source);
         let path = PathBuf::from("/p/use.cpp");
-        let held = session.files().held(&path).expect("the file is held");
-        let view = FileView::parse_with(held, &MacroEnvironment::default());
+        let view = session
+            .view_of_the_rendering_now(&path)
+            .expect("the file cooks");
         let at = source.find("Widget").expect("the fixture names it");
+        let at = view
+            .reading_offset_of(file::coordinates::FileOffset::new(at))
+            .expect("the name is in the rendering");
 
-        let fixes = fixes_of(&session, &view, file::coordinates::ReadingOffset::new(at));
+        let fixes = fixes_of(&session, &view, at);
         assert_eq!(fixes.len(), 1, "one header declares it: {fixes:?}");
         assert!(fixes[0].title.contains("base.h"), "{:?}", fixes[0].title);
 
@@ -915,12 +918,16 @@ mod tests {
         let source = "#include \"base.h\"\nvoid f(Widget w) {\n    (void)w;\n}\n";
         let session = a_project(source);
         let path = PathBuf::from("/p/use.cpp");
-        let held = session.files().held(&path).expect("the file is held");
-        let view = FileView::parse_with(held, &MacroEnvironment::default());
+        let view = session
+            .view_of_the_rendering_now(&path)
+            .expect("the file cooks");
         let at = source.find("Widget").expect("the fixture names it");
+        let at = view
+            .reading_offset_of(file::coordinates::FileOffset::new(at))
+            .expect("the name is in the rendering");
 
         assert!(
-            fixes_of(&session, &view, file::coordinates::ReadingOffset::new(at)).is_empty(),
+            fixes_of(&session, &view, at).is_empty(),
             "a name that resolves is not a missing include"
         );
     }
@@ -1007,16 +1014,15 @@ mod tests {
         session.add_project_files([PathBuf::from("/p/report.cppm"), PathBuf::from("/p/use.cpp")]);
         session.index_everything();
         let path = PathBuf::from("/p/use.cpp");
-        let held = session.files().held(&path).expect("the file is held");
-        let view = FileView::parse_with(held, &MacroEnvironment::default());
+        let view = session
+            .view_of_the_rendering_now(&path)
+            .expect("the file cooks");
         let at = use_cpp.find("Report").expect("the fixture names it");
+        let at = view
+            .reading_offset_of(file::coordinates::FileOffset::new(at))
+            .expect("the name is in the rendering");
 
-        let fixes = fixes_of_named(
-            &session,
-            &view,
-            file::coordinates::ReadingOffset::new(at),
-            &["Report".to_string()],
-        );
+        let fixes = fixes_of_named(&session, &view, at, &["Report".to_string()]);
         let import = fixes
             .iter()
             .find(|fix| fix.title.contains("import report"))
