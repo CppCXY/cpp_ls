@@ -142,13 +142,16 @@ impl<F: FileProvider + Clone> Session<F> {
         let Some((file, fact)) = self.definition_parts(&found) else {
             return Vec::new();
         };
-        let Some(view) = self.view_of_the_file(&file) else {
+        let Some(view) = self.view(&file) else {
             return Vec::new();
         };
         // **The view's own concept index first** — one walk per view, however many concepts a chain names — and the
         // token ancestors as the fallback for a tree whose analysis was built before the concept was written.
         let concept_node = view.syntax().concept(&fact.qualified_name()).or_else(|| {
-            token_at(&view.root, fact.name_range.start_offset).and_then(|token| {
+            let at = view.reading_offset_of(crate::file::coordinates::FileOffset::new(
+                fact.name_range.start_offset,
+            ))?;
+            token_at(&view.root, at.get()).and_then(|token| {
                 token
                     .parent_ancestors()
                     .find(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::ConceptDecl)
@@ -230,11 +233,14 @@ impl<F: FileProvider + Clone> Session<F> {
         let Some((file, fact)) = self.definition_parts(&found) else {
             return;
         };
-        let Some(view) = self.view_of_the_file(&file) else {
+        let Some(view) = self.view(&file) else {
             return;
         };
         let concept_node = view.syntax().concept(&fact.qualified_name()).or_else(|| {
-            token_at(&view.root, fact.name_range.start_offset).and_then(|token| {
+            let at = view.reading_offset_of(crate::file::coordinates::FileOffset::new(
+                fact.name_range.start_offset,
+            ))?;
+            token_at(&view.root, at.get()).and_then(|token| {
                 token
                     .parent_ancestors()
                     .find(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::ConceptDecl)
