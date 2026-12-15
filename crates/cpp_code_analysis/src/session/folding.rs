@@ -58,9 +58,19 @@ pub struct Fold {
 /// Source order rather than grouped by kind, because that is the order a client draws them in and the order a
 /// reader expects to find them: the rules run independently and the result is sorted once.
 pub fn folding_ranges(source: &str, tokens: &[CppTokenData]) -> Vec<Fold> {
+    let directives = scan_directives(source, tokens);
+    folding_ranges_with_directives(source, tokens, &directives)
+}
+
+/// The same regions when the caller has already read the file's directives from these tokens.
+pub fn folding_ranges_with_directives(
+    source: &str,
+    tokens: &[CppTokenData],
+    directives: &[SpannedDirective],
+) -> Vec<Fold> {
     let mut folds = brace_folds(source, tokens);
     folds.extend(comment_folds(source, tokens));
-    folds.extend(directive_folds(source, &scan_directives(source, tokens)));
+    folds.extend(directive_folds(source, directives));
 
     folds.sort_by_key(|fold| (fold.range.start_offset, fold.range.end_offset()));
     folds

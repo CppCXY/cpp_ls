@@ -423,8 +423,12 @@ impl<F: FileProvider + Clone> Session<F> {
         // comment covers, where an `#if` closes — so reading the file's own text is not the "semantic view of
         // unexpanded C++" that was deliberately removed; it is the only text those regions exist in. The lexer runs
         // here rather than being kept because only this query wants these tokens, and only when a client asks.
-        let tokens = self.tokens_of(path)?;
-        Some(folding::folding_ranges(&tokens.source, &tokens.tokens))
+        let written = self.written_file(path)?;
+        Some(folding::folding_ranges_with_directives(
+            &written.tokens.source,
+            &written.tokens.tokens,
+            &written.directives,
+        ))
     }
 
     /// **The signatures of the call the cursor is inside** — see [`crate::signature`].
