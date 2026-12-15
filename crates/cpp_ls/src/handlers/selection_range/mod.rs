@@ -28,7 +28,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::RegisterCapabilities;
 use crate::context::{RequestOutcome, ServerContextSnapshot, snapshot_query};
-use crate::util::{file_offset_at_position, position_in_file, uri_to_file_path};
+use crate::util::{file_offset_at_position_in_written, position_in_file, uri_to_file_path};
 
 pub async fn on_selection_range(
     context: ServerContextSnapshot,
@@ -44,8 +44,9 @@ pub async fn on_selection_range(
     snapshot_query(context.analysis(), cancel_token, move |session| {
         let path = uri_to_file_path(&uri)?;
         // **The file's own text, for the cursor and for the walk.**
-        let view = session.view_of_the_file(&path)?;
-        let held = session.files().held(&view.path)?;
+        let written = session.written_file(&path)?;
+        let held = session.files().held(&written.tokens.path)?;
+        let view = session.view(&path)?;
 
         let mut answered = Vec::with_capacity(positions.len());
         for position in positions {
@@ -56,7 +57,7 @@ pub async fn on_selection_range(
             // mappings are what produced the defects this module's notes describe: a chain one line too high, and a
             // rung that did not contain the cursor it was built for (a cursor in whitespace maps forward to the next
             // token, so a walk of the rendering starts after the cursor).
-            let offset = file_offset_at_position(&view, position)?;
+            let offset = file_offset_at_position_in_written(&written.tokens, position)?;
             let chain = session.selection_chain(&view, offset);
 
             answered.push(chain_of(held, &chain)?);

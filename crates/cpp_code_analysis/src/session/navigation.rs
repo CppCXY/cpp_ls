@@ -393,12 +393,39 @@ impl<F: FileProvider + Clone> Session<F> {
     /// **Three facts, one rule**: a selection, a fold and a doc comment are things the reader sees in their buffer,
     /// so they are asked of the buffer.
     pub fn selection_chain(&self, view: &FileView, offset: FileOffset) -> Vec<SourceRange> {
-        // **The session's cached parse of the file's own text**, not a per-selection `CppParser::parse` with the
-        // defaults: a selection is asked on every cursor move, and the file has usually been parsed already.
-        let Some(written) = self.written_view(view) else {
-            return view.selection_chain(ReadingOffset::new(offset.get()));
+        let rendered = view.written_text().is_some();
+        let reading = if rendered {
+            let Some(reading) = view.reading_offset_of(offset) else {
+                return Vec::new();
+            };
+            reading
+        } else {
+            ReadingOffset::new(offset.get())
         };
-        file::view::selection_chain_of(&written.root, offset.get())
+        let mut chain: Vec<SourceRange> = file::view::selection_chain_of(&view.root, reading.get())
+            .into_iter()
+            .filter_map(|range| {
+                if !rendered {
+                    return Some(range);
+                }
+                let start = view.file_offset_of(ReadingOffset::new(range.start_offset))?;
+                let end = view.file_offset_of_end(ReadingOffset::new(range.end_offset()))?;
+                let length = end.get().saturating_sub(start.get());
+                let contains = start.get() <= offset.get() && offset.get() < end.get();
+                contains.then_some(SourceRange::new(start.get(), length))
+            })
+            .collect();
+        if rendered
+            && chain.is_empty()
+            && let Some(written) = view.written_text()
+            && offset.get() < written.len()
+        {
+            // The cursor is in text the rendering does not contain (a comment, an inactive branch, trailing
+            // whitespace). A selection still has to start at the file it is in; the file itself is the first rung
+            // the reader can widen to.
+            chain.push(SourceRange::new(0, written.len()));
+        }
+        chain
     }
 
     /// **The file's foldable regions** — see [`crate::folding`].
