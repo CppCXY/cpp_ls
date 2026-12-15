@@ -223,8 +223,6 @@ impl RegisterCapabilities for DocumentHighlightCapabilities {
 
 #[cfg(test)]
 mod tests {
-    use cpp_code_analysis::FileView;
-    use cpp_parser::MacroEnvironment;
     use std::path::PathBuf;
 
     use cpp_code_analysis::{
@@ -253,14 +251,35 @@ mod tests {
 
         let path = PathBuf::from("/p/a.cpp");
         let held = session.files().held(&path).expect("the file is held");
-        // The view without a project: the file's own text, parsed and scoped, which is what a highlight of a local
-        // needs — no include closure is involved in resolving a local.
-        let view = FileView::parse_with(held, &MacroEnvironment::default());
-        let locals = local_references_of(&view.scopes, &view.root);
+        let written = session
+            .written_file(&path)
+            .expect("the written file is held");
+        let view = session
+            .view_of_the_rendering_now(&path)
+            .expect("the file cooks");
+        let locals: Vec<LocalReferences> = local_references_of(&view.scopes, &view.root)
+            .into_iter()
+            .filter_map(|entry| {
+                let declared_at = view
+                    .file_offset_of(file::coordinates::ReadingOffset::new(
+                        entry.declared_at as usize,
+                    ))?
+                    .get() as u32;
+                let uses = entry
+                    .uses
+                    .iter()
+                    .filter_map(|at| {
+                        view.file_offset_of(file::coordinates::ReadingOffset::new(*at as usize))
+                            .map(|offset| offset.get() as u32)
+                    })
+                    .collect();
+                Some(LocalReferences { declared_at, uses })
+            })
+            .collect();
 
         // The cursor on the first use of `value` on the third line: a use selects its declaration's entry.
         let on_a_use = text.find("value = value").expect("the fixture uses it");
-        let found = highlights_of(held, &view.source, on_a_use, &locals);
+        let found = highlights_of(held, &written.tokens.source, on_a_use, &locals);
         assert_eq!(found.len(), 3, "the declaration and two uses: {found:?}");
         assert_eq!(found[0].kind, Some(DocumentHighlightKind::WRITE));
         assert!(
@@ -280,14 +299,12 @@ mod tests {
         );
 
         // A cursor on nothing is no highlight at all, which is what a client expects on every blank position.
-        assert!(highlights_of(held, &view.source, 0, &locals).is_empty());
+        assert!(highlights_of(held, &written.tokens.source, 0, &locals).is_empty());
     }
 }
 #[cfg(test)]
 mod a_symbol {
-    use cpp_code_analysis::FileView;
     use cpp_code_analysis::file;
-    use cpp_parser::MacroEnvironment;
     use std::path::PathBuf;
 
     use cpp_code_analysis::{
@@ -334,13 +351,17 @@ void Second::update() { _value = 2; }
         session.index_everything();
 
         let path = PathBuf::from("/p/use.cpp");
-        let held = session.files().held(&path).expect("the file is held");
-        let view = FileView::parse_with(held, &MacroEnvironment::default());
+        let view = session
+            .view_of_the_rendering_now(&path)
+            .expect("the file cooks");
         let at = USE_CPP
             .find("_value = 1")
             .expect("the fixture writes it in First::update");
+        let at = view
+            .reading_offset_of(file::coordinates::FileOffset::new(at))
+            .expect("the use is in the rendering");
 
-        let found = symbol_highlights(&session, &view, file::coordinates::ReadingOffset::new(at));
+        let found = symbol_highlights(&session, &view, at);
         println!(
             "highlights: {:?}",
             found
