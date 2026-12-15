@@ -43,12 +43,16 @@
 
 use crate::context;
 use crate::handlers;
+use cpp_code_analysis::file;
 use cpp_code_analysis::format;
 use cpp_code_analysis::semantic::{Name, NameKind};
 use cpp_parser::CppSyntaxKind;
 use cpp_parser::CppTokenKind;
+use cpp_parser::LexerConfig;
+use cpp_parser::SourceRange;
 use cpp_parser::command_kind;
 use cpp_parser::is_keyword;
+use cpp_parser::lex;
 use cpp_parser::source_range;
 
 use cpp_code_analysis::{FileView, VfsFile};
@@ -181,7 +185,16 @@ fn push_keywords(builder: &mut Builder<'_>, view: Option<&FileView>) {
         return;
     };
 
-    for token in view.tree.get_tokens() {
+    let written = view.written_text().unwrap_or(&view.source);
+    let lexed;
+    let tokens = if view.written_text().is_some() {
+        lexed = lex(written, &LexerConfig::default()).0;
+        lexed.as_slice()
+    } else {
+        view.tree.get_tokens()
+    };
+
+    for token in tokens {
         // **The kind is asked first, and the text only where the kind cannot answer.** A file has thousands of
         // tokens and the keywords are a minority of them: measured on the standard library's `<algorithm>`, 4 100
         // tokens of which 700 are keywords. The first version fetched every token's text before looking at its
@@ -191,7 +204,8 @@ fn push_keywords(builder: &mut Builder<'_>, view: Option<&FileView>) {
             // The lexer deliberately leaves these as identifiers — `int requires;` compiles — so the **spelling**
             // is the only thing that can tell a keyword from a name, and only these tokens need it.
             CppTokenKind::Identifier => {
-                let Some(text) = view.get_token_text(token.range) else {
+                let Some(text) = written.get(token.range.start_offset..token.range.end_offset())
+                else {
                     continue;
                 };
                 if !is_contextual_keyword(text) {
@@ -202,10 +216,12 @@ fn push_keywords(builder: &mut Builder<'_>, view: Option<&FileView>) {
             // **`bool` shares its kind with `true`/`false`** — the lexer's table says `"bool" => BoolLiteral` and
             // the literals have kinds of their own only for `true`/`false`, so this is the one lexer keyword whose
             // colour lives in its spelling: the type is drawn as a type and the literals as values.
-            CppTokenKind::BoolLiteral => match view.get_token_text(token.range) {
-                Some("bool") => TypeKind::Type,
-                _ => TypeKind::Variable,
-            },
+            CppTokenKind::BoolLiteral => {
+                match written.get(token.range.start_offset..token.range.end_offset()) {
+                    Some("bool") => TypeKind::Type,
+                    _ => TypeKind::Variable,
+                }
+            }
             other if is_keyword(other) => kind_of_keyword(other).unwrap_or(TypeKind::Keyword),
             // Punctuation, literals, comments: not this pass's business.
             _ => continue,
@@ -263,6 +279,7 @@ fn push_module_declarations(builder: &mut Builder<'_>, view: Option<&FileView>) 
     let Some(view) = view else {
         return;
     };
+    let written = view.written_text();
 
     // **The directives first, then the tokens inside them.** A module file has one or two, so this walks a line or
     // two rather than the file. The first version walked every token and asked each one's ancestors which node it
@@ -282,7 +299,26 @@ fn push_module_declarations(builder: &mut Builder<'_>, view: Option<&FileView>) 
                 continue;
             };
             let range = source_range(token.text_range());
-            let Some(text) = view.get_token_text(range) else {
+            let range = if written.is_some() {
+                let Some(start) =
+                    view.file_offset_of(file::coordinates::ReadingOffset::new(range.start_offset))
+                else {
+                    continue;
+                };
+                let Some(end) = view
+                    .file_offset_of_end(file::coordinates::ReadingOffset::new(range.end_offset()))
+                else {
+                    continue;
+                };
+                SourceRange::new(start.get(), end.get().saturating_sub(start.get()))
+            } else {
+                range
+            };
+            let Some(text) = view
+                .written_text()
+                .unwrap_or(&view.source)
+                .get(range.start_offset..range.end_offset())
+            else {
                 continue;
             };
 
@@ -688,7 +724,7 @@ pub async fn on_semantic_tokens(
 
     snapshot_query(context.analysis(), cancel_token, move |session| {
         let path = uri_to_file_path(&uri)?;
-        let view = session.view_of_the_file(&path)?;
+        let view = session.view(&path)?;
         let held = session.files().held(&view.path)?;
 
         // **No answer while the file's closure is still being read.** A name a header declares is classified
@@ -709,7 +745,24 @@ pub async fn on_semantic_tokens(
             return None;
         }
 
-        let names = session.classified_names(&view);
+        let names: Vec<Name> = session
+            .classified_names(&view)
+            .into_iter()
+            .filter_map(|mut name| {
+                let start =
+                    view.file_offset_of(file::coordinates::ReadingOffset::new(
+                        name.range.start_offset,
+                    ))?;
+                let end = view.file_offset_of_end(file::coordinates::ReadingOffset::new(
+                    name.range.end_offset(),
+                ))?;
+                name.range = SourceRange::new(
+                    start.get(),
+                    end.get().saturating_sub(start.get()),
+                );
+                Some(name)
+            })
+            .collect();
 
         // **The format strings of the file**, read from its own text — and only when a project has not turned every
         // family off, which is the one state in which the pass costs nothing at all.
