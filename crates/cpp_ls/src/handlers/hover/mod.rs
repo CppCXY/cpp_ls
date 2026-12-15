@@ -80,7 +80,7 @@ use super::RegisterCapabilities;
 use crate::context::{
     ReadPurpose, Readiness, RequestOutcome, ServerContextSnapshot, snapshot_query,
 };
-use crate::util::{file_offset_at_position, uri_to_file_path};
+use crate::util::{file_offset_at_position_in_written, uri_to_file_path};
 
 /// The two vocabularies a popup has an answer for and the analysis does not: keywords, and Doxygen's commands.
 mod vocabulary;
@@ -168,10 +168,22 @@ pub async fn on_hover(
         //
         // **The cursor is read from the file's own text, then mapped into the rendering.** The two
         // steps are done in the order that cannot drift.
+        let view_step = Step("written_file", std::time::Instant::now());
+        let written_file = session.written_file(&path)?;
+        drop(view_step);
+        let in_the_file = file_offset_at_position_in_written(&written_file.tokens, position)?;
+        // The include question is about the written text, not the program: answer it before asking for a C++ tree.
+        if let Known::Yes(header) = cpp_code_analysis::header_at(
+            session.index(),
+            &written_file.tokens.path,
+            in_the_file.get(),
+            &written_file.tokens.source,
+        ) {
+            return Some(markdown(header_markdown(&header)));
+        }
         let view_step = Step("view_of_the_file", std::time::Instant::now());
         let written = session.view_of_the_file(&path)?;
         drop(view_step);
-        let in_the_file = file_offset_at_position(&written, position)?;
         // **The hover answers from the file's own text, not from its rendering** — and that is a fix, not a
         // simplification. `session.view` asks for a cook when the rendering is not cached, and the cache holds eight,
         // so on a project whose closure is a hundred files hovering the file the reader is in **evicted it** and
@@ -183,10 +195,6 @@ pub async fn on_hover(
         // the scopes that answer those are the written text's.
         let view = written.clone();
         let offset = file::coordinates::ReadingOffset::new(in_the_file.get());
-        if let Known::Yes(header) = session.header_at(&view, in_the_file) {
-            return Some(markdown(header_markdown(&header)));
-        }
-
         // **A hover inside a region this configuration does not compile says so.** The dimming raises the question,
         // and a card that answers a name in dead code without mentioning it is a confident answer about text the
         // compiler never saw. Only spans whose branch decisions were exact qualify; a guessed span gets no note rather
