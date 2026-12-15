@@ -58,7 +58,7 @@ pub async fn on_goto_implementation(
         // `definitions` answered the class rather than the function, and the feature answered `null` — while the same
         // question asked of the written text answered `CodeFormat.cpp:18` first time
         // (`tests/implementation_real.rs`).
-        let view = session.view_of_the_file(&path)?;
+        let view = session.view(&path)?;
         let offset = offset_at_position(&view, position)?;
 
         // **The name comes from the declaration the cursor is on**, not from the text: the analysis already answered
