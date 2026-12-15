@@ -16,12 +16,94 @@ use crate::file;
 use crate::index;
 use crate::inlay;
 use crate::sema;
+use cpp_parser::CppAstNode as _;
 use cpp_parser::CppDocComment;
 use cpp_parser::CppParam;
+use cpp_parser::CppParser;
 use cpp_parser::CppSyntaxKind;
 use cpp_parser::CppSyntaxNode;
+use cpp_parser::CppTokenKind;
+use cpp_parser::ParserConfig;
 use cpp_parser::SourceRange;
 use cpp_parser::source_range;
+
+/// **The comment above the declaration at a file offset, from the written tokens.**
+///
+/// A comment is not in a rendering, so this is a question about the written reading. The token stream gives the
+/// comment's text; a small parsed comment document gives the typed `CppDocComment` accessors, without parsing the
+/// file's C++ (and without a masked raw tree).
+fn documentation_in_written(written: &TokensOf, offset: usize) -> Option<CppDocComment> {
+    let source = written.source.as_ref();
+    let directives = preprocess::directive::scan_directives(source, &written.tokens);
+    let in_a_directive = |start: usize, end: usize| {
+        directives.iter().any(|directive| {
+            directive.range.start_offset <= start && end <= directive.range.end_offset()
+        })
+    };
+
+    // The declaration starts at the first code token after the previous statement/body delimiter. This is the
+    // token-stream form of "which declaration contains this offset"; comments and directives between that delimiter
+    // and the declaration are trivia and are seen by the backward scan below.
+    let mut boundary = 0usize;
+    for token in &written.tokens {
+        if token.range.end_offset() > offset {
+            break;
+        }
+        let Some(text) = source.get(token.range.start_offset..token.range.end_offset()) else {
+            continue;
+        };
+        if matches!(text, ";" | "{" | "}") {
+            boundary = token.range.end_offset();
+        }
+    }
+    let declaration_start = written.tokens.iter().find_map(|token| {
+        if token.range.start_offset < boundary || token.range.start_offset > offset {
+            return None;
+        }
+        if cpp_parser::is_trivia(token.kind)
+            || in_a_directive(token.range.start_offset, token.range.end_offset())
+        {
+            return None;
+        }
+        Some(token.range.start_offset)
+    })?;
+
+    for token in written.tokens.iter().rev() {
+        if token.range.end_offset() > declaration_start {
+            continue;
+        }
+        if in_a_directive(token.range.start_offset, token.range.end_offset()) {
+            continue;
+        }
+        if cpp_parser::is_trivia(token.kind) {
+            if matches!(
+                token.kind,
+                CppTokenKind::LineComment | CppTokenKind::BlockComment
+            ) {
+                let comment = source.get(token.range.start_offset..token.range.end_offset())?;
+                let trimmed = comment.trim_start();
+                if matches!(
+                    trimmed,
+                    text if text.starts_with("///<")
+                        || text.starts_with("//!<")
+                        || text.starts_with("/**<")
+                        || text.starts_with("/*!<")
+                ) {
+                    return None;
+                }
+                let synthetic = format!("{comment}\nint __cppls_doc_owner;\n");
+                let tree = CppParser::parse(&synthetic, ParserConfig::default());
+                return tree
+                    .get_red_root()
+                    .descendants()
+                    .find_map(CppDocComment::cast);
+            }
+            continue;
+        }
+        return None;
+    }
+    None
+}
 
 impl<F: FileProvider + Clone> Session<F> {
     /// What to offer after a member access at `offset`: the object's type, its members, and the edit.
@@ -498,20 +580,15 @@ impl<F: FileProvider + Clone> Session<F> {
         file: &Path,
         offset: usize,
     ) -> Option<CppDocComment> {
-        if file == view.path && view.written_text().is_none() {
-            // No rendering: this view *is* a parse of the file's own text, and its comments are its own nodes.
-            return file::view::documentation_at(&view.root, offset);
-        }
-        // **The session's cached written view, parsed with the file's own language.** A comment is removed from a
-        // rendering before the parse, so a rendering's tree has no `DocComment` node at all — the file's own text is
-        // where this question lives. It used to be a `CppParser::parse` per hover with the defaults, which read a C
-        // file as C++ (a `///` above `int new;` was parsed under the wrong grammar) and cost a whole-file parse for
-        // a file the session had already parsed and cached.
-        let written = self.view_of_the_file(file)?;
+        let _ = view;
+        // A comment belongs to the written reading: a rendering has removed it before the parse. Read the
+        // comment's text and its owner from the written token stream, not from a second C++ parse under a
+        // masked tree.
+        let written = self.tokens_of(file)?;
         if !file::view::might_be_documented(&written.source, offset) {
             return None;
         }
-        file::view::documentation_at(&written.root, offset)
+        documentation_in_written(&written, offset)
     }
 
     /// **The type of the expression at `offset`**, as far as this analysis can tell — what a hover shows when the
