@@ -1171,32 +1171,6 @@ impl FileView {
         view.written_lines = Some(file.line_index.clone());
         view
     }
-    pub fn parse_with(file: &VfsFile, macros: &MacroEnvironment) -> FileView {
-        let source = file.text.clone();
-        let config = ParserConfig::default().with_macros_from_includes(macros);
-        let parser_text = mask_preprocessor_directives(&source);
-        let tree = CppParser::parse(&parser_text, config);
-        let root = tree.get_red_root();
-        let (tokens, _) = lex(&source, &LexerConfig::default());
-        let preprocessing = preprocess(&source, &tokens);
-        let file_and_included = sema::scopes::FileAndIncluded::new(&preprocessing, macros);
-        let scopes = sema::scopes::build_scopes(&root, &file_and_included);
-        FileView {
-            file: file.id,
-            path: file.path.clone(),
-            source,
-            line_index: file.line_index.clone(),
-            tree: Arc::new(tree),
-            root,
-            scopes: Arc::new(scopes),
-            open: file.open,
-            written: None,
-            written_lines: None,
-            reading: Arc::from(Vec::new()),
-            syntax: Arc::default(),
-        }
-    }
-
     /// **A view of what the preprocessor produced**, rather than of the file's own tokens.
     ///
     /// This is the reading a compiler's parser is handed, and the reason it is worth having one of: a parser given

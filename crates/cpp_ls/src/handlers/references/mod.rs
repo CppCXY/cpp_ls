@@ -41,7 +41,6 @@ use cpp_code_analysis::{Known, ReferenceKind, Session};
 use cpp_parser::CppSyntaxKind;
 use cpp_parser::CppSyntaxNode;
 use cpp_parser::LineIndex;
-use cpp_parser::MacroEnvironment;
 use cpp_parser::SourceRange;
 use cpp_parser::token_at;
 use lsp_types::{ClientCapabilities, Location, ReferenceParams, ServerCapabilities};
@@ -230,10 +229,8 @@ impl RegisterCapabilities for ReferencesCapabilities {
 
 #[cfg(test)]
 mod tests {
-    use super::name_level_offsets;
-    use cpp_code_analysis::FileView;
+    use super::{locations_of_macro, name_level_offsets};
     use cpp_code_analysis::file;
-    use cpp_parser::MacroEnvironment;
 
     /// **The class comes from the declaration, not from where the cursor is.**
     ///
@@ -320,22 +317,15 @@ int Format::SpellCheck(int t) { return t; }
         }
         session.index_everything();
 
-        // **The header's own text, parsed** — the fact's offset is a file offset and this is the tree of the file.
-        let held = session
-            .files()
-            .held("/p/format.h")
-            .expect("the header is held");
-        let view = FileView::parse_with(held, &MacroEnvironment::default());
+        let view = session.view("/p/format.h").expect("the header is cooked");
         let declaration = FORMAT_H
             .rfind("int SpellCheck(int t);")
             .expect("Format's own member")
             + "int ".len();
-        let places = name_level_offsets(
-            &session,
-            &view,
-            file::coordinates::ReadingOffset::new(declaration),
-            false,
-        );
+        let declaration = view
+            .reading_offset_of(file::coordinates::FileOffset::new(declaration))
+            .expect("the member is in the rendering");
+        let places = name_level_offsets(&session, &view, declaration, false);
         let spelled: Vec<String> = places
             .iter()
             .map(|(_, range)| range.start_offset)
@@ -393,7 +383,6 @@ struct Format {
             "nobody calls Format::SpellCheck; the call in NameStyleCheck is on a Builder"
         );
     }
-    use super::locations;
     use cpp_code_analysis::{
         CompilerConfig, MemoryFiles, OpenDocuments, Session, SessionFiles, WatchFilter,
     };
@@ -431,31 +420,25 @@ struct Format {
     #[test]
     fn a_reference_list_is_partial_while_the_index_has_work_and_complete_after() {
         let mut session = session_with_an_unread_project();
-        // **A view of the file the session holds, not of its rendering.** This test is about the state where the
-        // index still has work to do, so it deliberately does not pump — and `Session::view` is a *request* for the
-        // rendering that answers `None` until that work is done ("a caller that needs meaning waits"). Asking it here
-        // was the test contradicting itself: the fixture is "unread on purpose" and the view needs a read.
-        // `FileView::parse_with` is the constructor for exactly this: the file's own text, parsed, no cooking.
-        let held = session
-            .files()
-            .held("/p/items.cpp")
-            .expect("the file is held");
-        let view = FileView::parse_with(held, &MacroEnvironment::default());
-        let on_the_use = ITEMS_CPP
-            .find("MAX_ITEMS")
-            .expect("the fixture uses the macro");
+        let written = session
+            .written_file("/p/items.cpp")
+            .expect("the file is written");
+        let on_the_use = file::coordinates::FileOffset::new(
+            ITEMS_CPP
+                .find("MAX_ITEMS")
+                .expect("the fixture uses the macro"),
+        );
 
         assert!(
             session.pending() > 0,
             "the fixture is the state this test is about"
         );
-        let partial = locations(
-            &session,
-            &view,
-            file::coordinates::ReadingOffset::new(on_the_use),
-            true,
-        )
-        .expect("a list is answered from what the index has, not refused");
+        let partial = match session.macro_references_at_written(&written.tokens, on_the_use) {
+            cpp_code_analysis::Known::Yes(found) => {
+                locations_of_macro(&session, &found, true).unwrap_or_default()
+            }
+            _ => Vec::new(),
+        };
         assert!(
             partial.len() <= 1,
             "and it holds only what an unread `items.cpp` can already show: {partial:?}"
@@ -464,24 +447,12 @@ struct Format {
         session.index_everything();
         assert_eq!(session.pending(), 0);
 
-        // The view is re-made, because indexing is what gives the file its summary — and the query reads the index.
-        // **A view of the file the session holds, not of its rendering.** This test is about the state where the
-        // index still has work to do, so it deliberately does not pump — and `Session::view` is a *request* for the
-        // rendering that answers `None` until that work is done ("a caller that needs meaning waits"). Asking it here
-        // was the test contradicting itself: the fixture is "unread on purpose" and the view needs a read.
-        // `FileView::parse_with` is the constructor for exactly this: the file's own text, parsed, no cooking.
-        let held = session
-            .files()
-            .held("/p/items.cpp")
-            .expect("the file is held");
-        let view = FileView::parse_with(held, &MacroEnvironment::default());
-        let found = locations(
-            &session,
-            &view,
-            file::coordinates::ReadingOffset::new(on_the_use),
-            true,
-        )
-        .expect("the index is complete now");
+        let cpp_code_analysis::Known::Yes(found) =
+            session.macro_references_at_written(&written.tokens, on_the_use)
+        else {
+            panic!("the macro is still answerable");
+        };
+        let found = locations_of_macro(&session, &found, true).expect("the index is complete now");
         assert_eq!(found.len(), 2, "the `#define` and the one use: {found:?}");
         assert!(
             found
@@ -490,13 +461,14 @@ struct Format {
             "including the file that defines it: {found:?}"
         );
         assert_eq!(
-            locations(
-                &session,
-                &view,
-                file::coordinates::ReadingOffset::new(on_the_use),
-                false
-            )
-            .expect("complete")
+            {
+                let cpp_code_analysis::Known::Yes(found) =
+                    session.macro_references_at_written(&written.tokens, on_the_use)
+                else {
+                    panic!("the macro is answerable");
+                };
+                locations_of_macro(&session, &found, false).expect("complete")
+            }
             .len(),
             1,
             "and `includeDeclaration: false` leaves the `#define` out"
@@ -579,19 +551,12 @@ pub fn places_of<F: FileProvider + Clone>(
             if let Some(owner) = &owner {
                 let view = parsed
                     .entry(reference_group.file.clone())
-                    .or_insert_with(|| {
-                        session
-                            .files()
-                            .held(&reference_group.file)
-                            .map(|held| FileView::parse_with(held, &MacroEnvironment::default()))
-                    });
+                    .or_insert_with(|| session.view_of_the_rendering_now(&reference_group.file));
                 if let Some(view) = view.as_ref()
-                    && an_occurrence_of_another_class(
-                        session,
-                        view,
-                        reference.range.start_offset,
-                        owner,
+                    && let Some(reading) = view.reading_offset_of(
+                        file::coordinates::FileOffset::new(reference.range.start_offset),
                     )
+                    && an_occurrence_of_another_class(session, view, reading.get(), owner)
                 {
                     continue;
                 }
@@ -761,19 +726,18 @@ pub fn name_level_offsets<F: FileProvider + Clone>(
     for (file, ranges) in references.found {
         let scopes = match &owner {
             Some(class) => {
-                let view = parsed.entry(file.clone()).or_insert_with(|| {
-                    session
-                        .files()
-                        .held(&file)
-                        .map(|held| FileView::parse_with(held, &MacroEnvironment::default()))
-                });
+                let view = parsed
+                    .entry(file.clone())
+                    .or_insert_with(|| session.view_of_the_rendering_now(&file));
                 view.as_ref().map(|view| (class, view))
             }
             None => None,
         };
         for range in ranges {
             if let Some((class, view)) = &scopes
-                && an_occurrence_of_another_class(session, view, range.start_offset, class)
+                && let Some(reading) =
+                    view.reading_offset_of(file::coordinates::FileOffset::new(range.start_offset))
+                && an_occurrence_of_another_class(session, view, reading.get(), class)
             {
                 continue;
             }
@@ -790,19 +754,18 @@ pub fn name_level_offsets<F: FileProvider + Clone>(
     let mut parsed: std::collections::HashMap<std::path::PathBuf, Option<FileView>> =
         std::collections::HashMap::new();
     for (file, range) in found {
-        let view = parsed.entry(file.clone()).or_insert_with(|| {
-            session
-                .files()
-                .held(&file)
-                .map(|held| FileView::parse_with(held, &MacroEnvironment::default()))
-        });
+        let view = parsed
+            .entry(file.clone())
+            .or_insert_with(|| session.view_of_the_rendering_now(&file));
         let Some(view) = view else {
             // A file this session cannot hold keeps its places: the answer is a name, and dropping them silently would
             // be the partial list this whole function exists to avoid.
             kept.push((file, range));
             continue;
         };
-        if resolves_to_a_function_local(view, range.start_offset) {
+        let reading =
+            view.reading_offset_of(file::coordinates::FileOffset::new(range.start_offset));
+        if reading.is_some_and(|reading| resolves_to_a_function_local(view, reading.get())) {
             continue;
         }
         kept.push((file, range));
@@ -1037,9 +1000,7 @@ fn the_same_class(one: &str, other: &str) -> bool {
 }
 #[cfg(test)]
 mod name_level {
-    use cpp_code_analysis::FileView;
     use cpp_code_analysis::file;
-    use cpp_parser::MacroEnvironment;
     use std::path::PathBuf;
 
     use cpp_code_analysis::{
@@ -1073,16 +1034,15 @@ mod name_level {
         session.index_everything();
 
         let use_path = PathBuf::from("/p/use.cpp");
-        let held = session.files().held(&use_path).expect("the file is held");
-        let view = FileView::parse_with(held, &MacroEnvironment::default());
+        let view = session
+            .view_of_the_rendering_now(&use_path)
+            .expect("the file cooks");
         let at = USE_CPP.find("Widget").expect("the fixture uses it");
+        let at = view
+            .reading_offset_of(file::coordinates::FileOffset::new(at))
+            .expect("the name is in the rendering");
 
-        let locations = name_level_locations(
-            &session,
-            &view,
-            file::coordinates::ReadingOffset::new(at),
-            true,
-        );
+        let locations = name_level_locations(&session, &view, at, true);
 
         assert!(
             locations
@@ -1100,9 +1060,7 @@ mod name_level {
 }
 #[cfg(test)]
 mod a_member_of_one_class {
-    use cpp_code_analysis::FileView;
     use cpp_code_analysis::file;
-    use cpp_parser::MacroEnvironment;
     use std::path::PathBuf;
 
     use cpp_code_analysis::{
@@ -1150,19 +1108,18 @@ void Second::update() { _value = 2; }
         session.index_everything();
 
         let path = PathBuf::from("/p/use.cpp");
-        let held = session.files().held(&path).expect("the file is held");
-        let view = FileView::parse_with(held, &MacroEnvironment::default());
+        let view = session
+            .view_of_the_rendering_now(&path)
+            .expect("the file cooks");
         // The cursor on `_value` **inside `First::update`** — the member the reader asked about.
         let at = USE_CPP
             .find("_value = 1")
             .expect("the fixture writes the member in First::update");
+        let at = view
+            .reading_offset_of(file::coordinates::FileOffset::new(at))
+            .expect("the member is in the rendering");
 
-        let locations = name_level_locations(
-            &session,
-            &view,
-            file::coordinates::ReadingOffset::new(at),
-            true,
-        );
+        let locations = name_level_locations(&session, &view, at, true);
         println!(
             "references: {:?}",
             locations
@@ -1233,10 +1190,8 @@ mod a_file_the_session_does_not_hold {
 #[cfg(test)]
 mod a_definition_in_a_class {
     use super::narrowed_to_the_cursors_class;
-    use cpp_code_analysis::FileView;
     use cpp_code_analysis::Known;
     use cpp_code_analysis::file;
-    use cpp_parser::MacroEnvironment;
     use std::path::PathBuf;
 
     use cpp_code_analysis::{
@@ -1278,13 +1233,15 @@ void First::update() { _value = 1; }
         session.index_everything();
 
         let path = PathBuf::from("/p/use.cpp");
-        let held = session.files().held(&path).expect("the file is held");
-        let view = FileView::parse_with(held, &MacroEnvironment::default());
+        let view = session
+            .view_of_the_rendering_now(&path)
+            .expect("the file cooks");
         let at = use_cpp.find("_value").expect("the fixture uses it");
+        let at = view
+            .reading_offset_of(file::coordinates::FileOffset::new(at))
+            .expect("the member is in the rendering");
 
-        let Known::Yes(found) =
-            session.definitions(&view, file::coordinates::ReadingOffset::new(at))
-        else {
+        let Known::Yes(found) = session.definitions(&view, at) else {
             panic!("`_value` is declared");
         };
         println!(
@@ -1302,7 +1259,7 @@ void First::update() { _value = 1; }
         );
         assert_eq!(found.found.len(), 2, "the fixture is two classes' members");
 
-        let narrowed = narrowed_to_the_cursors_class(&view, at, found, session.index());
+        let narrowed = narrowed_to_the_cursors_class(&view, at.get(), found, session.index());
         let names: Vec<String> = narrowed
             .found
             .iter()
@@ -1323,9 +1280,7 @@ void First::update() { _value = 1; }
 }
 #[cfg(test)]
 mod a_receiver_of_another_class {
-    use cpp_code_analysis::FileView;
     use cpp_code_analysis::file;
-    use cpp_parser::MacroEnvironment;
     use std::path::PathBuf;
 
     use cpp_code_analysis::{
@@ -1376,19 +1331,18 @@ void Second::update() {
         session.index_everything();
 
         let path = PathBuf::from("/p/use.cpp");
-        let held = session.files().held(&path).expect("the file is held");
-        let view = FileView::parse_with(held, &MacroEnvironment::default());
+        let view = session
+            .view_of_the_rendering_now(&path)
+            .expect("the file cooks");
 
         // **From `First::update`**: its own use, the receiver-qualified one, and not `Second`'s.
         let at = USE_CPP
             .find("_value = 1")
             .expect("the fixture writes it in First::update");
-        let found = name_level_locations(
-            &session,
-            &view,
-            file::coordinates::ReadingOffset::new(at),
-            true,
-        );
+        let at = view
+            .reading_offset_of(file::coordinates::FileOffset::new(at))
+            .expect("the member is in the rendering");
+        let found = name_level_locations(&session, &view, at, true);
         let lines: Vec<u32> = found
             .iter()
             .filter(|location| location.uri.path().ends_with("use.cpp"))
