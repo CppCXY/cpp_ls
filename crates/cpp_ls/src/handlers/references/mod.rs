@@ -74,13 +74,11 @@ pub async fn on_references(
         // The file's own text is where a macro's spelling lives, so the name at the cursor is read there first and
         // the choice follows from it. Both reads are needed and neither is a fallback: each is the only reading that
         // can answer its own half.
-        let written = session.view_of_the_file(&path)?;
-        let in_the_file = util::offset_at_position(&written, position)?;
-        if matches!(
-            session.macro_references(&written, in_the_file),
-            Known::Yes(_)
-        ) {
-            return locations(session, &written, in_the_file, include_declaration);
+        let written = session.written_file(&path)?;
+        let in_the_file = util::file_offset_at_position_in_written(&written.tokens, position)?;
+        if let Known::Yes(found) = session.macro_references_at_written(&written.tokens, in_the_file)
+        {
+            return locations_of_macro(session, &found, include_declaration);
         }
 
         // **A symbol, which is the ordinary case and was the missing one.**
@@ -96,7 +94,9 @@ pub async fn on_references(
         // only one that can place a position inside a comment or a directive — and the search is across files, which
         // is why this handler waited for the analysis first. **The list itself is [`places_of`]**, which the code lens
         // asks too: one implementation, so the number a lens shows and the places a click reveals cannot disagree.
-        match session.definitions(&written, in_the_file) {
+        let view = session.view(&path)?;
+        let offset = view.reading_offset_of(in_the_file)?;
+        match session.definitions(&view, offset) {
             Known::Yes(defined) => {
                 let first = defined.found.first()?;
                 let (first_file, first_fact) = session.definition_parts(first)?;
@@ -174,21 +174,23 @@ pub fn locations<F: FileProvider + Clone>(
         ));
     };
 
-    let mut locations = Vec::new();
+    locations_of_macro(session, &found, include_declaration)
+}
 
+fn locations_of_macro<F: FileProvider + Clone>(
+    session: &Session<F>,
+    found: &cpp_code_analysis::MacroReferences,
+    include_declaration: bool,
+) -> Option<Vec<Location>> {
+    let mut locations = Vec::new();
     for file in &found.files {
-        // The line index of the file the reference is **in**, which is the only thing that can turn an offset into
-        // a position: a reference in a header nobody opened is a reference in a header this session still holds
-        // (every file the indexer read, it holds), and a file that is gone cannot be reported at all.
         let Some(held) = session.files().held(&file.file) else {
             continue;
         };
-
         for reference in &file.references {
             if !include_declaration && matches!(reference.kind, ReferenceKind::Definition) {
                 continue;
             }
-
             let Some(uri) = path_to_uri(&file.file) else {
                 continue;
             };
@@ -198,16 +200,12 @@ pub fn locations<F: FileProvider + Clone>(
             ) else {
                 continue;
             };
-
             locations.push(Location {
                 uri,
                 range: lsp_types::Range::new(start, end),
             });
         }
     }
-
-    // **A file whose uses could not be listed is the same false answer**: the budget stopped before it, or it could
-    // not be read. `None` rather than a list with a hole in it.
     if found.not_looked_at > 0 || !found.unreadable.is_empty() {
         log::warn!(
             "no reference list for `{}`: {} candidate file(s) were not looked at and {} could not be read",
@@ -217,7 +215,6 @@ pub fn locations<F: FileProvider + Clone>(
         );
         return None;
     }
-
     Some(locations)
 }
 

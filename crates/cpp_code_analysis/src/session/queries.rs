@@ -1440,6 +1440,37 @@ impl<F: FileProvider + Clone> Session<F> {
             ReferenceBudget::default(),
         )
     }
+
+    /// **The macro references at a written offset**, without a C++ tree.
+    ///
+    /// The cursor is a name in the written text — in a `#define` line, a macro use, or ordinary code. A token
+    /// containing the cursor and an identifier spelling are all the reference search needs.
+    pub fn macro_references_at_written(
+        &self,
+        written: &TokensOf,
+        offset: FileOffset,
+    ) -> Known<MacroReferences> {
+        let at = offset.get();
+        let Some(token) = written.tokens.iter().find(|token| {
+            token.kind == cpp_parser::CppTokenKind::Identifier
+                && token.range.start_offset <= at
+                && at < token.range.end_offset()
+        }) else {
+            return Known::Unknown(UnknownReason::UnparsableName);
+        };
+        let Some(name) = written
+            .source
+            .get(token.range.start_offset..token.range.end_offset())
+        else {
+            return Known::Unknown(UnknownReason::UnparsableName);
+        };
+        macro_references(
+            self.store.index(),
+            &self.files,
+            name,
+            ReferenceBudget::default(),
+        )
+    }
 }
 
 /// **Is the module name at `at` a partition** — the `:area` of `export import :area;`?
