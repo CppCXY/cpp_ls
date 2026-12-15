@@ -247,6 +247,14 @@ impl<F: FileProvider + Clone> Session<F> {
             open_renderings: std::sync::Mutex::new(HashMap::new()),
             feature_cache: FeatureCache::default(),
             views: std::sync::Mutex::new(cache::cache_lru::Cache::views()),
+            written_tokens: std::sync::Mutex::new(cache::cache_lru::Cache::new(
+                32,
+                64 * 1024 * 1024,
+            )),
+            written_directives: std::sync::Mutex::new(cache::cache_lru::Cache::new(
+                32,
+                8 * 1024 * 1024,
+            )),
             rendering_views: std::sync::Mutex::new(cache::cache_lru::Cache::rendering_views()),
             rendering_summaries: std::sync::Mutex::new(cache::cache_lru::Cache::new(
                 RENDERING_SUMMARY_ENTRIES,

@@ -6,6 +6,7 @@
 
 use super::*;
 use crate::cache;
+use crate::file::vfs::VfsFile;
 use crate::preprocess;
 use crate::summary;
 use cpp_parser::LexerConfig;
@@ -65,13 +66,37 @@ impl<F: FileProvider + Clone> Session<F> {
     /// [`crate::FileView::reading_offset_of`].
     pub fn tokens_of(&self, path: impl AsRef<Path>) -> Option<TokensOf> {
         let file = self.vfs.held(path)?;
-        Some(TokensOf {
+        Some(self.tokens_for(file))
+    }
+
+    fn tokens_for(&self, file: &VfsFile) -> TokensOf {
+        let cached = self.written_tokens.lock().ok().and_then(|mut known| {
+            known.get(&file.id).and_then(|(source, tokens)| {
+                Arc::ptr_eq(source, &file.text).then(|| Arc::clone(tokens))
+            })
+        });
+        let tokens = match cached {
+            Some(tokens) => tokens,
+            None => {
+                let tokens: Arc<[cpp_parser::CppTokenData]> =
+                    Arc::from(lex(&file.text, &LexerConfig::default()).0);
+                if let Ok(mut known) = self.written_tokens.lock() {
+                    known.insert(
+                        file.id,
+                        (file.text.clone(), Arc::clone(&tokens)),
+                        tokens.len() * size_of::<cpp_parser::CppTokenData>(),
+                    );
+                }
+                tokens
+            }
+        };
+        TokensOf {
             path: file.path.clone(),
             source: file.text.clone(),
             line_index: file.line_index.clone(),
             open: file.open,
-            tokens: lex(&file.text, &LexerConfig::default()).0,
-        })
+            tokens,
+        }
     }
 
     /// **The visible file with the preprocessor directives read from its tokens.**
@@ -79,8 +104,30 @@ impl<F: FileProvider + Clone> Session<F> {
     /// This is the entry point for directive hover and completion: it is the written text, the written tokens, and
     /// the directive lines over the same text — never a C++ syntax tree and never a cooked rendering.
     pub fn written_file(&self, path: impl AsRef<Path>) -> Option<file::view::WrittenFile> {
-        let tokens = self.tokens_of(path)?;
-        let directives = preprocess::directive::scan_directives(&tokens.source, &tokens.tokens);
+        let file = self.vfs.held(path)?;
+        let tokens = self.tokens_for(file);
+        let cached = self.written_directives.lock().ok().and_then(|mut known| {
+            known.get(&file.id).and_then(|(source, directives)| {
+                Arc::ptr_eq(source, &file.text).then(|| Arc::clone(directives))
+            })
+        });
+        let directives = match cached {
+            Some(directives) => directives,
+            None => {
+                let directives: Arc<[crate::preprocess::directive::SpannedDirective]> = Arc::from(
+                    preprocess::directive::scan_directives(&tokens.source, &tokens.tokens),
+                );
+                if let Ok(mut known) = self.written_directives.lock() {
+                    known.insert(
+                        file.id,
+                        (file.text.clone(), Arc::clone(&directives)),
+                        directives.len()
+                            * size_of::<crate::preprocess::directive::SpannedDirective>(),
+                    );
+                }
+                directives
+            }
+        };
         Some(file::view::WrittenFile { tokens, directives })
     }
 

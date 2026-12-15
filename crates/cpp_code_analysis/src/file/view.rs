@@ -94,7 +94,7 @@ pub struct TokensOf {
     pub open: bool,
     /// Every token of the text, in order. They cover the file byte for byte, so concatenating their text reproduces
     /// `source` — which is what makes a range built from two of them a range in this file.
-    pub tokens: Vec<CppTokenData>,
+    pub tokens: Arc<[CppTokenData]>,
 }
 
 impl TokensOf {
@@ -154,7 +154,7 @@ impl TokensOf {
 /// cooked view instead.
 pub struct WrittenFile {
     pub tokens: TokensOf,
-    pub directives: Vec<SpannedDirective>,
+    pub directives: Arc<[SpannedDirective]>,
 }
 
 impl WrittenFile {
@@ -180,7 +180,7 @@ impl WrittenFile {
         let source = self.tokens.source.as_ref();
         let tokens = &self.tokens.tokens;
         let mut boundary = 0usize;
-        for token in tokens {
+        for token in tokens.iter() {
             if token.range.end_offset() > offset {
                 break;
             }
@@ -1463,7 +1463,7 @@ mod tests {
             source: file.text.clone(),
             line_index: file.line_index.clone(),
             open: file.open,
-            tokens: lex(&file.text, &LexerConfig::default()).0,
+            tokens: Arc::from(lex(&file.text, &LexerConfig::default()).0),
         };
         (tokens, file)
     }

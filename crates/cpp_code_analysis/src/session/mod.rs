@@ -1113,6 +1113,26 @@ pub struct Session<F: FileProvider = DiskFiles> {
     /// made per hit — see `FileView::from_parsed`.
     views: std::sync::Mutex<cache::cache_lru::Cache<ViewKey, Arc<ParsedView>>>,
 
+    /// **The lexer's reading of each file, kept — the written layer's tokens are asked for on almost every
+    /// request, and lexing a large file per request was the cost this cache exists to remove.**
+    ///
+    /// **Keyed by the VFS file id, and validated by the text's `Arc` identity.** The id is stable across edits, so it
+    /// alone cannot say whether the text changed; the VFS replaces the `Arc` on every update, so one pointer compare
+    /// is the version check. No content hash is computed here: hashing a multi-megabyte header to validate a cache
+    /// costs more than the lex it avoids. The cached value keeps a clone of the source so a freed text's address
+    /// cannot be reused while its tokens remain cached.
+    written_tokens: std::sync::Mutex<
+        cache::cache_lru::Cache<file::paths::FileId, (Arc<str>, Arc<[cpp_parser::CppTokenData]>)>,
+    >,
+    /// **The directive scan of the same text**, also shared: `written_file` asks for it on hover, completion,
+    /// references and rename, and scanning a large header per request is the second half of the same waste.
+    written_directives: std::sync::Mutex<
+        cache::cache_lru::Cache<
+            file::paths::FileId,
+            (Arc<str>, Arc<[preprocess::directive::SpannedDirective]>),
+        >,
+    >,
+
     /// **The parse trees of whole renderings, in a cache of their own** — see [`Cache::rendering_views`].
     ///
     /// A rendering view and a buffer view are different populations: one is a whole unit's closure (measured at

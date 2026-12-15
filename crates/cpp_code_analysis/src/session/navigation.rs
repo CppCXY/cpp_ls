@@ -182,7 +182,7 @@ impl<F: FileProvider + Clone> Session<F> {
                 .enumerate()
                 .map(|(index, name)| (name.range.start_offset, index))
                 .collect();
-            for token in &written.tokens.tokens {
+            for token in written.tokens.tokens.iter() {
                 if token.kind != CppTokenKind::Identifier {
                     continue;
                 }
