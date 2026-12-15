@@ -52,23 +52,27 @@ pub async fn on_document_link(
 
     snapshot_query(context.analysis(), cancel_token, move |session| {
         let path = uri_to_file_path(&uri)?;
-        // **The file's own reading, not its rendering.** A rendering has the directives resolved: the `#include`
-        // line is gone from it, with the included file's content written in its place — so the one span a link is
-        // about does not exist in the tree this handler can see, and the facts would have no text to be found in.
-        // `view_of_the_file` parses the text the reader wrote, which is where every directive is.
-        let view = session.view_of_the_file(&path)?;
-        let held = session.files().held(&view.path)?;
-        let summary = session.index().summary(&view.path)?;
+        // **The file's own text, not its rendering.** A rendering has the directives resolved, so the `#include`
+        // line is gone; links are about the written text and the index's include facts.
+        let written = session.tokens_of(&path)?;
+        let held = session.files().held(&written.path)?;
+        let summary = session.index().summary(&written.path)?;
 
         let headers = summary.includes.iter().filter_map(|include| {
-            document_link_of(held, include, header_name_in(&view.source, include.range))
+            document_link_of(
+                held,
+                include,
+                header_name_in(&written.source, include.range),
+            )
         });
 
         // **And the modules it imports.** `import math;` names a file exactly as `#include "math.cppm"` would, and
         // the analysis already knows which one — through the index once the interface unit has been read, and
         // through the naming convention before that. The link covers the **module name**, not the declaration.
         let modules = session
-            .module_imports_of(&view)
+            .view(&path)
+            .map(|view| session.module_imports_of(&view))
+            .unwrap_or_default()
             .into_iter()
             .filter_map(move |import| module_link_of(held, &import));
 
