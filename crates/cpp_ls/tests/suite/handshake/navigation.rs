@@ -516,15 +516,12 @@ fn a_workspace_search_finds_a_symbol_in_a_file_nobody_opened() {
     server.notify("exit", Value::Null);
 }
 
-/// **The outline shows the file, not the compiler** — both halves of that, in one fixture.
+/// **The outline is the rendered file's declaration tree** — the active branch, and the declarations a macro wrote.
 ///
-/// `#if OFF` is false once the header says so, so a compiler never sees `Dead` — and a reader editing that branch
-/// very much does, which is why an outline is built from the file's **own** declarations rather than from the
-/// cooked reading every other feature uses. The other direction is `DECLARE_HANDLE(HWND)`: the file writes a call,
-/// so `HWND__` and `HWND` are in the index and in completions and are *not* here — an outline listing a name the
-/// file never writes would be claiming something about the file that is not true.
+/// `#if OFF` is false once the header says so, so `Dead` is not part of the rendered tree. `DECLARE_HANDLE(HWND)`
+/// expands to `HWND__` and `HWND`, and those declarations are in the compiler's reading, so they are in the outline.
 #[test]
-fn the_outline_shows_the_file_and_not_the_compiler() {
+fn the_outline_shows_the_rendered_declarations() {
     let project = Project::new("outline");
     project.write("cfg.h", CFG_H);
     project.write("handle.h", HANDLE_H);
@@ -584,8 +581,8 @@ fn the_outline_shows_the_file_and_not_the_compiler() {
     all_names(symbols, &mut names);
     assert_eq!(
         names,
-        vec!["Dead", "x", "Live", "y"],
-        "the branch nobody takes is in the outline, the file's own class, and nothing else: {answer}"
+        vec!["Live", "y", "HWND__", "unused", "HWND"],
+        "the active branch and the macro-expanded declarations: {answer}"
     );
 
     assert_eq!(symbols[0]["kind"], json!(5), "a class: {}", symbols[0]);
@@ -599,13 +596,13 @@ fn the_outline_shows_the_file_and_not_the_compiler() {
     // The pair of ranges: the name is what a client selects, and it is inside the declaration it folds.
     assert_eq!(
         symbols[0]["selectionRange"],
-        json!({ "start": { "line": 3, "character": 7 }, "end": { "line": 3, "character": 11 } }),
-        "`Dead` is selected by its own name: {}",
+        json!({ "start": { "line": 5, "character": 7 }, "end": { "line": 5, "character": 11 } }),
+        "`Live` is selected by its own name: {}",
         symbols[0]
     );
     assert_eq!(
         symbols[0]["range"]["start"]["line"],
-        json!(3),
+        json!(5),
         "and the declaration starts on the same line: {}",
         symbols[0]
     );
