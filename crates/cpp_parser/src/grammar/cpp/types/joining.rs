@@ -274,10 +274,6 @@ pub(crate) fn a_declarator_still_follows_the_name(p: &CppParser) -> bool {
     //
     // The directive is skipped by its **logical line**, which is where `parse_preprocessor_directive` ends one: a
     // `\`-spliced directive is one line, and every token between here and there is the directive's own.
-    while p.token_kind_at(after) == CppTokenKind::Hash {
-        after = after_the_directive(p, after);
-        after = decls::next_significant_index(p, after);
-    }
     while p.token_kind_at(after) == CppTokenKind::Scope {
         let segment = decls::next_significant_index(p, after);
         if p.token_kind_at(segment) != CppTokenKind::Identifier {

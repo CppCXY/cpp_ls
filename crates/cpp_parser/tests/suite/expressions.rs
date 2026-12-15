@@ -123,48 +123,6 @@ fn sizeof_reads_an_operand_that_is_not_a_bare_name() {
     );
 }
 
-#[test]
-fn a_directive_inside_a_literal_run_is_read_as_a_directive() {
-    // A message whose middle is conditional is how a generated file writes "this compiler's spelling of X", and
-    // the preprocessor removes the directives before the string is concatenated:
-    //
-    // ```c
-    // const char* info = "INFO" ":" "extensions["
-    // #if defined(__clang__)
-    //   "ON"
-    // #else
-    //   "OFF"
-    // #endif
-    //   "]";
-    // ```
-    //
-    // A `#` in the middle of a string-literal run cannot be anything else, so it is read as the directive node it
-    // is and the run continues. Everywhere else in an expression a `#` is still an error, which is the half that
-    // keeps this from hiding real ones.
-    parses(
-        "void f() { const char* s = \"a\"\n#if X\n  \"b\"\n#else\n  \"c\"\n#endif\n  \"d\"; }\n",
-    );
-
-    let conditional = "void f() { const char* s = \"a\"\n#if X\n  \"b\"\n#endif\n  \"c\"; }\n";
-    assert_eq!(
-        count(conditional, CppSyntaxKind::LiteralExpr),
-        1,
-        "the run is one literal"
-    );
-    assert_eq!(
-        count(conditional, CppSyntaxKind::PreprocessorDirective),
-        2,
-        "and both directives are in the tree"
-    );
-
-    assert!(
-        !CppParser::parse("void f() { x = 1 # 2; }\n", ParserConfig::default())
-            .get_errors()
-            .is_empty(),
-        "a stray `#` in an expression is still reported"
-    );
-}
-
 /// An **array type** as the operand of `sizeof`, and the same tokens as an *index*.
 ///
 /// `sizeof(int[4])` and `sizeof(a[0])` are the same shape, and only name lookup tells them apart — is `a` a type?

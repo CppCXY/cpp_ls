@@ -15,7 +15,6 @@ use cpp_parser::CppCommentToken;
 use cpp_parser::CppDeclarator;
 use cpp_parser::CppImportDecl;
 use cpp_parser::CppParam;
-use cpp_parser::CppPreprocessorDirective;
 use cpp_parser::CppSyntaxTree;
 use cpp_parser::{
     CppAstNode, CppAstToken, CppDeclaration, CppExpr, CppParser, CppStat, CppSyntaxKind,
@@ -476,30 +475,6 @@ fn names_report_qualification() {
 
     assert!(name.is_qualified());
     assert_eq!(name.get_qualified_name(), "std::vector<int>");
-}
-
-#[test]
-fn preprocessor_directives_are_typed() {
-    let (root, _) = unit("#include <vector>\n#define N 3\n");
-    let directives: Vec<_> = root
-        .syntax()
-        .descendants()
-        .filter_map(CppPreprocessorDirective::cast)
-        .collect();
-
-    assert_eq!(directives.len(), 2);
-    assert_eq!(
-        directives[0].get_directive_name().as_deref(),
-        Some("include")
-    );
-    assert_eq!(
-        directives[0].get_header_name_text().as_deref(),
-        Some("vector")
-    );
-    assert_eq!(
-        directives[1].get_directive_name().as_deref(),
-        Some("define")
-    );
 }
 
 #[test]

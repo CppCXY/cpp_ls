@@ -4,7 +4,6 @@
 
 use super::super::decls;
 use super::super::exprs;
-use super::super::stats;
 use super::*;
 
 /// Parse a class, struct, union or enum head: keyword, optional name, optional base clause, optional
@@ -226,18 +225,7 @@ pub(crate) fn parse_class_like_head(p: &mut CppParser) -> ParseResult {
     // of the next line — a diagnostic about a line that is not wrong. The directives are read as the nodes they
     // are, so the tree keeps them and both branches stay visible.
     loop {
-        let mut read_a_directive = false;
-
-        while p.current_token() == CppTokenKind::Hash {
-            let checkpoint = p.checkpoint();
-
-            if stats::parse_preprocessor_directive(p).is_err() {
-                p.rollback(checkpoint);
-                break;
-            }
-
-            read_a_directive = true;
-        }
+        let read_a_directive = false;
 
         if keyword != CppTokenKind::EnumKeyword
             && p.current_token() == CppTokenKind::Colon
@@ -383,7 +371,7 @@ pub(crate) fn a_body_follows_the_class_head(p: &CppParser) -> bool {
     // Matched parentheses, for the same reason `braces` is counted: `(A < B ? B : A)` holds a `<` that is a
     // comparison and not the start of a template-argument list — see the arm that reads it below.
     let mut parens = 0isize;
-    let mut after_a_directive = false;
+    let after_a_directive = false;
     // The token before the one being looked at, for the `<` question [`angle_depth_delta`] answers. The scan
     // starts at the head's own `:`, which cannot end a template-name, so that is what it starts as.
     let mut previous = CppTokenKind::Colon;
@@ -425,8 +413,6 @@ pub(crate) fn a_body_follows_the_class_head(p: &CppParser) -> bool {
             // that is perfectly good C++20.
             CppTokenKind::Semicolon if braces > 0 => {}
             CppTokenKind::Semicolon | CppTokenKind::RightBrace | CppTokenKind::Eof => return false,
-            // The `#` of a directive: everything past it is on another line, and may be another branch.
-            CppTokenKind::Hash => after_a_directive = true,
             CppTokenKind::LeftParen => parens += 1,
             CppTokenKind::RightParen => parens = (parens - 1).max(0),
             // **A `<` inside matched parentheses is not an angle bracket**, and counting it as one is what made
@@ -555,12 +541,6 @@ pub(crate) fn parse_enumerator_body(p: &mut CppParser) -> ParseResult {
         // A `#` where an enumerator should be is not an enumerator, so the directive is read as the node it is and
         // the question is asked again about the token that follows it. The seam is **before** the enumerator and
         // after the comma, so it also covers a directive that closes a branch in the middle of the list.
-        while p.current_token() == CppTokenKind::Hash {
-            if let Err(err) = stats::parse_preprocessor_directive(p) {
-                p.close_marks_above(base);
-                return Err(err);
-            }
-        }
 
         if p.current_token() != CppTokenKind::Identifier {
             break;
@@ -644,12 +624,6 @@ pub(crate) fn parse_enumerator_body(p: &mut CppParser) -> ParseResult {
         // …and the same seam on the **other side of the enumerator**, because a directive may also close a branch
         // before the comma: `b = 2` `#endif` `,` is written as often as the comma-first spelling, and the comma is
         // what the loop below is looking for.
-        while p.current_token() == CppTokenKind::Hash {
-            if let Err(err) = stats::parse_preprocessor_directive(p) {
-                p.close_marks_above(base);
-                return Err(err);
-            }
-        }
 
         if p.current_token() == CppTokenKind::Comma {
             p.bump();

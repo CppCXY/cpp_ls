@@ -1049,9 +1049,6 @@ fn parse_macro_call(p: &mut CppParser) -> ParseResult {
 /// cursor — and getting it wrong produces a wrong but plausible tree, which is much worse.
 fn parse_declaration_or_expression_statement(p: &mut CppParser) -> ParseResult {
     // A preprocessor directive is not a C++ construct at all; it only exists at the token level.
-    if p.current_token() == CppTokenKind::Hash {
-        return parse_preprocessor_directive(p);
-    }
 
     // `using` declarations cannot be expressions, so they do not need the speculative path.
     if p.current_token() == CppTokenKind::UsingKeyword {
@@ -1152,132 +1149,6 @@ fn parse_declaration_or_expression_statement(p: &mut CppParser) -> ParseResult {
             parse_expression_statement(p)
         }
     }
-}
-
-/// Parse a preprocessor directive as a leaf of the syntax tree: `#` name rest-of-line.
-///
-/// The directive is kept as a node rather than skipped, for two reasons. It has to stay in the tree
-/// for the CST to remain lossless, and the *unselected* branches of `#if` contain real
-/// declarations — an editor needs to see them, both so the file parses at all and so that code
-/// inside a disabled branch is not reported as garbage.
-///
-/// One directive gets special treatment: `#include` is followed by a header name, which the lexer
-/// only produces on request because `<` and `>` are far too common to guess at.
-/// Exposed to the initializer rule, which meets directives between the elements of a table rather than between
-/// statements — see [`decls::parse_braced_initializer`].
-pub(super) fn parse_preprocessor_directive(p: &mut CppParser) -> ParseResult {
-    let m = p.mark(CppSyntaxKind::PreprocessorDirective);
-    // Where the directive begins, for the one thing that has to be said about its *text* afterwards: a
-    // replacement list is not C++ (see the `forget_unrecognized_characters_within` call at the end).
-    let directive_from = p.current_token_range().start_offset;
-
-    // A directive runs to the end of its **logical** line, and a `\`-newline splice does not end one.
-    //
-    // The boundary has to be computed as an *offset*, not looked for as a `Newline` token: the newline
-    // is trivia, and `bump` skips trivia while attaching it to the current node. So after consuming the
-    // last real token of the line the cursor is already on the next line's first token, a `Newline` is
-    // never seen, and a loop that waits for one consumes the whole file. That failure is not local —
-    // every declaration after the first directive disappears into it.
-    //
-    // A splice is the other half of the same problem. `#define F(a, b) \` followed by the body on the
-    // next line is one directive, and a boundary taken at the first newline byte cuts the body off
-    // after the `\` — leaving a macro whose replacement list is empty while the file still round-trips,
-    // which is the kind of wrong that no losslessness check can see.
-    let text = p.origin_text();
-    let mut line_end = logical_line_end(text, p.current_token_range().start_offset);
-
-    p.bump(); // `#`
-
-    // **How deep the conditional nesting is**, kept here because this is the one place a directive is read: a
-    // construct that asks "did I open a conditional inside myself?" cannot count the directives it *read* — a
-    // nested reading may have consumed one on its way past (the expression grammar's operator-position seam does
-    // exactly that, and the conditional that follows it is the case). The question is instead "how many were open
-    // when I started, and how many are open now", and this is what keeps that answer.
-    //
-    // `#else`/`#elif` stay at the level they were opened at; `#endif` closes one; everything else — `#define`,
-    // `#include`, `#pragma`, the null directive — does not nest.
-    //
-    // The name is matched by **text** rather than by kind, and the two spellings that need that are the common
-    // ones: `if` and `else` are C++ keywords, so `#if`/`#else` arrive as `IfKeyword`/`ElseKeyword` and a
-    // kind-based test would miss every one of them. The line bound is what keeps the null directive (`#` alone on
-    // a line) from reading the *next* line's `if` as its own name.
-    if p.current_token_range().start_offset < line_end {
-        p.note_a_directive_name();
-    }
-
-    // The directive name is a plain identifier (`include`, `define`, `if`, ...); the null directive
-    // `#` alone on a line has none.
-    let directive_is_include = p.current_token() == CppTokenKind::Identifier
-        && matches!(p.current_token_text(), "include" | "include_next");
-    if p.current_token() == CppTokenKind::Identifier {
-        p.bump();
-    }
-
-    // Reading the rest token by token keeps the text in the tree; the preprocessor layer re-reads
-    // these tokens when it needs their real meaning.
-    let mut header_name_expected = directive_is_include;
-
-    while !p.is_eof() && p.current_token_range().start_offset < line_end {
-        if p.current_token() == CppTokenKind::LineContinuation {
-            // The directive continues on the line after the splice, so the boundary moves with it.
-            p.bump();
-            line_end = logical_line_end(text, p.current_token_range().start_offset);
-            continue;
-        }
-
-        if header_name_expected {
-            header_name_expected = false;
-            if p.try_lex_header_name() {
-                continue;
-            }
-        }
-
-        p.bump();
-    }
-
-    // **A replacement list is not C++ text**. `shared/apiset.h:64` is
-    // `#define API_SET_BY_ORDINAL(X,O,PO)   X @##O NONAME PRIVATE` inside `#ifdef _API_SET_HOST` — apiset-tool
-    // syntax in a branch no compiler takes — and `shared/driverspecs.h:401` carries a `\` in a SAL macro's body.
-    // A compiler lexes neither until the macro is *used*, so the character diagnostics that landed inside this
-    // directive's own line are dropped: 42 messages over the SDK corpus, all of them about text no compiler would
-    // refuse. Everything else inside the line is still reported — see the method's own documentation.
-    let directive_to = p.current_token_range().start_offset;
-    p.forget_unrecognized_characters_within(directive_from, directive_to);
-
-    Ok(m.complete(p))
-}
-
-/// The offset at which the logical line containing `start` ends.
-///
-/// A newline does not end a logical line when the byte before it is a `\` — that is a splice, and
-/// translation phase 2 has already removed it by the time a directive's extent matters. Only the
-/// backslash immediately before the newline counts, which is what the standard says and what keeps a
-/// `\\` at the end of a line from swallowing the next one.
-pub(super) fn logical_line_end(text: &str, start: usize) -> usize {
-    let Some(rest) = text.get(start..) else {
-        return text.len();
-    };
-
-    let bytes = rest.as_bytes();
-    let mut index = 0;
-
-    while index < bytes.len() {
-        if bytes[index] == b'\n' {
-            // Look back for the splice. `\r\n` is one line ending, so the check skips a `\r`.
-            let before = if index > 0 && bytes[index - 1] == b'\r' {
-                index.checked_sub(2)
-            } else {
-                index.checked_sub(1)
-            };
-            let spliced = before.is_some_and(|at| bytes[at] == b'\\');
-            if !spliced {
-                return start + index;
-            }
-        }
-        index += 1;
-    }
-
-    text.len()
 }
 
 /// Parse an expression statement: `expr ;`.
@@ -1398,20 +1269,12 @@ fn parse_if_statement(p: &mut CppParser) -> ParseResult {
     // nothing before it, and the error is reported against the `}` of a class whose body is a hundred lines away.
     // Read as the node it is, then **ask again whether the token is `else`** rather than assuming: a `#` that is
     // not a directive is still an error, and this seam only accepts directives.
-    if let Err(err) = eat_preprocessor_directives(p) {
-        p.close_marks_above(base);
-        return Err(err);
-    }
 
     if p.current_token() == CppTokenKind::ElseKeyword {
         let else_m = p.mark(CppSyntaxKind::ElseStat);
         p.bump();
 
         // The other side of the same joint: `else` and the statement it introduces.
-        if let Err(err) = eat_preprocessor_directives(p) {
-            p.close_marks_above(base);
-            return Err(err);
-        }
 
         if let Err(err) = parse_statement_body(p) {
             p.close_marks_above(base);
@@ -1992,7 +1855,6 @@ fn at_the_implementations_catch(p: &CppParser) -> bool {
 pub(crate) fn parse_catch_handler_sequence(p: &mut CppParser) -> Result<usize, CppParseError> {
     let mut count = 0usize;
     loop {
-        eat_preprocessor_directives(p)?;
         if p.current_token() != CppTokenKind::CatchKeyword && !at_the_implementations_catch(p) {
             break;
         }
@@ -2004,7 +1866,6 @@ pub(crate) fn parse_catch_handler_sequence(p: &mut CppParser) -> Result<usize, C
             parse_parameter_list_inline(p)?;
         }
 
-        eat_preprocessor_directives(p)?;
         parse_compound_stat(p)?;
         handler.complete(p);
         count += 1;
@@ -2042,17 +1903,8 @@ fn parse_try_statement(p: &mut CppParser) -> ParseResult {
     //
     // Read as the nodes they are, exactly as the other places that read one inside a construct record, for the
     // same argument; a `#` anywhere it cannot be a directive is still an error.
-    if let Err(err) = eat_preprocessor_directives(p) {
-        p.close_marks_above(base);
-        return Err(err);
-    }
 
     if let Err(err) = parse_compound_stat(p) {
-        p.close_marks_above(base);
-        return Err(err);
-    }
-
-    if let Err(err) = eat_preprocessor_directives(p) {
         p.close_marks_above(base);
         return Err(err);
     }
@@ -2078,21 +1930,11 @@ fn parse_try_statement(p: &mut CppParser) -> ParseResult {
             return Err(err);
         }
 
-        if let Err(err) = eat_preprocessor_directives(p) {
-            p.close_marks_above(base);
-            return Err(err);
-        }
-
         if let Err(err) = parse_compound_stat(p) {
             p.close_marks_above(base);
             return Err(err);
         }
         handler.complete(p);
-
-        if let Err(err) = eat_preprocessor_directives(p) {
-            p.close_marks_above(base);
-            return Err(err);
-        }
     }
 
     if let Err(err) = parse_catch_handler_sequence(p) {
@@ -2101,19 +1943,6 @@ fn parse_try_statement(p: &mut CppParser) -> ParseResult {
     }
 
     Ok(m.complete(p))
-}
-
-/// Read the preprocessor directives at the cursor as nodes, and stop at the first thing that is not one.
-///
-/// For the constructs whose parts a conditional can separate — see [`parse_try_statement`] — the same
-/// reading applies in an initializer, in a string-literal run, and between a
-/// function's head and its body. The directives stay in the tree, so nothing is lost and a consumer can see
-/// which branch each one guards.
-fn eat_preprocessor_directives(p: &mut CppParser) -> ParseResult {
-    while p.current_token() == CppTokenKind::Hash {
-        parse_preprocessor_directive(p)?;
-    }
-    Ok(CompleteMarker::empty())
 }
 
 /// Parse a catch clause's parameter list, reusing the declaration grammar.

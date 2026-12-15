@@ -276,13 +276,6 @@ pub fn parse_template_parameter_list(p: &mut CppParser) -> ParseResult {
         // #endif
         //         >
         // ```
-        if p.current_token() == CppTokenKind::Hash {
-            if let Err(err) = stats::parse_preprocessor_directive(p) {
-                p.close_marks_above(base);
-                return Err(err);
-            }
-            continue;
-        }
 
         if let Err(err) = parse_template_parameter(p) {
             p.close_marks_above(base);
@@ -305,14 +298,7 @@ pub fn parse_template_parameter_list(p: &mut CppParser) -> ParseResult {
         // Read *before* the terminator is matched rather than by going round the loop again: a directive here
         // ends something, so the next token is the `,`/`>` this parameter was always going to end with — going
         // round would ask for another *parameter* and report a missing type specifier at the `>`.
-        let mut terminator = p.current_token();
-        while terminator == CppTokenKind::Hash {
-            if let Err(err) = stats::parse_preprocessor_directive(p) {
-                p.close_marks_above(base);
-                return Err(err);
-            }
-            terminator = p.current_token();
-        }
+        let terminator = p.current_token();
 
         match terminator {
             CppTokenKind::Comma => {
@@ -556,12 +542,6 @@ fn parse_template_parameter(p: &mut CppParser) -> ParseResult {
         //
         // A `#` after the `=` cannot be anything else: a default argument begins with a type, an expression — or
         // a directive.
-        while p.current_token() == CppTokenKind::Hash {
-            if let Err(err) = stats::parse_preprocessor_directive(p) {
-                p.close_marks_above(base);
-                return Err(err);
-            }
-        }
 
         // **…and the value itself may be written once per branch.** An `#else`/`#elif` here does *not* start a new
         // parameter — it spells the same argument the other way, so another value follows:
@@ -585,11 +565,6 @@ fn parse_template_parameter(p: &mut CppParser) -> ParseResult {
                 || !matches!(p.peek_token_text_at(1), "else" | "elif")
             {
                 break;
-            }
-
-            if let Err(err) = stats::parse_preprocessor_directive(p) {
-                p.close_marks_above(base);
-                return Err(err);
             }
         }
     }
@@ -1161,13 +1136,6 @@ fn parse_declaration_here(p: &mut CppParser) -> ParseResult {
         // A directive between the head and what it heads — the `#endif` half of the shape above, and of
         // `#if __cpp_deduction_guides … template<…> #endif`. Read as the node it is, and go round again: the next
         // token is either another head or the declaration itself, and both are answers this loop already has.
-        if seen_a_template_head && p.current_token() == CppTokenKind::Hash {
-            if let Err(err) = stats::parse_preprocessor_directive(p) {
-                p.rollback(checkpoint);
-                return Err(err);
-            }
-            continue;
-        }
 
         // **A clause that a directive pushed away from the head.** The head rule reads a requires-clause written
         // directly after its parameter list, but libstdc++ puts one *inside a conditional* — and then the clause
@@ -1295,16 +1263,6 @@ fn parse_declaration_here(p: &mut CppParser) -> ParseResult {
     if seen_a_template_head {
         loop {
             let before = p.current_token_index();
-
-            if p.current_token() == CppTokenKind::Hash {
-                if let Err(err) = stats::parse_preprocessor_directive(p) {
-                    p.rollback(checkpoint);
-                    return Err(err);
-                }
-            } else if let Err(err) = types::parse_attribute_specifiers(p) {
-                p.rollback(checkpoint);
-                return Err(err);
-            }
 
             if p.current_token_index() == before {
                 break;
@@ -1502,18 +1460,10 @@ fn parse_declaration_here(p: &mut CppParser) -> ParseResult {
 fn parse_function_try_block(p: &mut CppParser) -> ParseResult {
     expect_token(p, CppTokenKind::TryKeyword)?;
 
-    while p.current_token() == CppTokenKind::Hash {
-        stats::parse_preprocessor_directive(p)?;
-    }
-
     // A constructor's mem-initializer-list belongs after `try` in a function-try-block.
     if p.current_token() == CppTokenKind::Colon {
         parse_member_initializer_list(p)?;
         parse_further_member_initializer_lists(p)?;
-    }
-
-    while p.current_token() == CppTokenKind::Hash {
-        stats::parse_preprocessor_directive(p)?;
     }
 
     parse_compound_stat(p)?;
@@ -1953,36 +1903,6 @@ fn finish_init_declarator(p: &mut CppParser, m: Marker, declarator_from: usize) 
     // directive may be followed by a macro, and a macro by a directive.
     loop {
         let mut consumed = false;
-        while declarator_is_function && p.current_token() == CppTokenKind::Hash {
-            if let Err(err) = stats::parse_preprocessor_directive(p) {
-                m.undo(p);
-                return Err(err);
-            }
-            consumed = true;
-
-            // **The conditional can decide which *qualifier* is written, not only which macro.** The suffix
-            // reader has already run by the time this loop is reached, so a qualifier written after the directive
-            // was still waiting when the loop came back — and the reading that came out was well formed, lossless
-            // and silent, which is the shape of defect this file keeps having to fix:
-            //
-            // ```cpp
-            // void f()                                    // bits/alloc_traits.h:662
-            // #if __cplusplus <= 201703L
-            //   noexcept(noexcept(__a.construct(__p, __args...)))
-            // #else
-            //   noexcept(__is_nothrow_new_constructible<_Up, _Args...>)
-            // #endif
-            //   { … }
-            // ```
-            //
-            // `noexcept` was read as *the next declaration's type* (`BuiltinType` over `noexcept(true)`, a node
-            // whose two tokens have nothing to do with each other), the member after it became a `{ }`-initialised
-            // variable, and the body's own directives then landed at class scope — which is where the diagnostic
-            // finally appeared, 27 lines later, on a member that was not the one at fault. Asking for the
-            // qualifiers again after each directive is the whole fix, and it is the same edit as the macro arm
-            // below: what a conditional decides may be any part of the suffix.
-            types::eat_function_qualifiers(p);
-        }
         consumed |= eat_a_macro_suffix(p);
         if !consumed {
             break;
@@ -2069,12 +1989,6 @@ fn finish_init_declarator(p: &mut CppParser, m: Marker, declarator_from: usize) 
             // It stays **inside** the `Initializer` node: the directives are part of how the initializer is
             // written, exactly as they are part of how an enumerator's value is written, and a consumer asking for
             // the initializer's tokens should get all of them.
-            while p.current_token() == CppTokenKind::Hash {
-                if let Err(err) = stats::parse_preprocessor_directive(p) {
-                    init.undo(p);
-                    return Err(err);
-                }
-            }
 
             if let Err(err) = parse_initializer_clause(p) {
                 init.undo(p);
@@ -2122,29 +2036,6 @@ fn finish_init_declarator(p: &mut CppParser, m: Marker, declarator_from: usize) 
             // `parse_a_definition_per_branch` made the *branch* the owner of the `;`, and three attempts to say
             // otherwise broke five files each time. Here the branches own nothing but their values, which is what
             // the file wrote.
-            loop {
-                let mut read_another_branch = false;
-
-                while p.current_token() == CppTokenKind::Hash {
-                    let opens_another_branch = matches!(p.peek_token_text_at(1), "else" | "elif");
-                    if let Err(err) = stats::parse_preprocessor_directive(p) {
-                        init.undo(p);
-                        return Err(err);
-                    }
-                    if opens_another_branch {
-                        if let Err(err) = parse_initializer_clause(p) {
-                            init.undo(p);
-                            return Err(err);
-                        }
-                        read_another_branch = true;
-                    }
-                }
-
-                if !read_another_branch {
-                    break;
-                }
-            }
-
             init.complete(p);
         }
         // **A declarator takes one initializer**, and this arm is the shape where a second one is written.
@@ -2277,12 +2168,6 @@ fn finish_init_declarator(p: &mut CppParser, m: Marker, declarator_from: usize) 
             parse_requires_clause(p)?;
 
             // A directive between the clause and what follows it, for the reason the loop before the match gives.
-            while p.current_token() == CppTokenKind::Hash {
-                if let Err(err) = stats::parse_preprocessor_directive(p) {
-                    m.undo(p);
-                    return Err(err);
-                }
-            }
 
             // …and the member initializer list a constrained **constructor** may still write after its clause:
             // `S(U u) requires C<U> : a(u) { }`. Without this the `:` is nobody's token; with it, the caller sees
@@ -4306,13 +4191,6 @@ fn parse_braced_initializer_with(
         // It is read as the node it is — the tree stays lossless and a consumer can still see the directive —
         // rather than reported as a missing element. Only *here* is the directive claimed: in an expression proper
         // a `#` is still an error, so nothing that used to be reported stops being reported.
-        if p.current_token() == CppTokenKind::Hash {
-            if let Err(err) = stats::parse_preprocessor_directive(p) {
-                p.close_marks_above(base);
-                return Err(err);
-            }
-            continue;
-        }
 
         // A designated initializer: `.field = 1` (C++20) or `[index] = 1`.
         //
@@ -4472,21 +4350,8 @@ fn parse_member_initializer_list(p: &mut CppParser) -> ParseResult {
 /// after it was read at file scope. A directive and a `:` are the only two
 /// tokens this loop accepts, so it stops at the first body brace, `;` or anything else.
 fn parse_further_member_initializer_lists(p: &mut CppParser) -> ParseResult {
-    loop {
-        let mut saw_a_directive = false;
-        while p.current_token() == CppTokenKind::Hash {
-            stats::parse_preprocessor_directive(p)?;
-            saw_a_directive = true;
-        }
-
-        // The `:` of the next branch, and only after a directive: without one, the first list would be read
-        // again — `Foo() : a(1)` has one `:`, and a loop that took every `:` would take a *bit-field*'s.
-        if !saw_a_directive || p.current_token() != CppTokenKind::Colon {
-            return Ok(CompleteMarker::empty());
-        }
-
-        parse_member_initializer_list(p)?;
-    }
+    let _ = p;
+    Ok(CompleteMarker::empty())
 }
 /// Parse a parenthesised list of **initializer clauses**: `(a, b)`, `(a, {})`.
 ///
@@ -4625,12 +4490,6 @@ pub fn parse_parameter_list(p: &mut CppParser) -> ParseResult {
         // ```
         //
         // A `#` at a parameter position cannot be anything else: a parameter begins with a type — or a directive.
-        while p.current_token() == CppTokenKind::Hash {
-            if let Err(err) = stats::parse_preprocessor_directive(p) {
-                p.close_marks_above(base);
-                return Err(err);
-            }
-        }
 
         if let Err(err) = parse_one_parameter(p) {
             p.close_marks_above(base);
@@ -4653,29 +4512,6 @@ pub fn parse_parameter_list(p: &mut CppParser) -> ParseResult {
         // Any other directive (`#endif`, and the `#else` that ends the *first* branch's whole declaration in
         // `bits/algorithmfwd.h`) only closes something, and the terminator is what comes next — which is why the
         // two cases are told apart by the directive's name and not by "is there a `#`".
-        loop {
-            if p.current_token() != CppTokenKind::Hash {
-                break;
-            }
-
-            let another_spelling_of_this_parameter =
-                matches!(p.peek_token_text_at(1), "else" | "elif");
-
-            if let Err(err) = stats::parse_preprocessor_directive(p) {
-                p.close_marks_above(base);
-                return Err(err);
-            }
-
-            if !another_spelling_of_this_parameter {
-                continue;
-            }
-
-            if let Err(err) = parse_one_parameter(p) {
-                p.close_marks_above(base);
-                return Err(err);
-            }
-        }
-
         match p.current_token() {
             CppTokenKind::Comma => {
                 p.bump();
@@ -4723,13 +4559,6 @@ pub fn parse_parameter_list(p: &mut CppParser) -> ParseResult {
             p.bump(); // this branch's `;`
             p.note_the_terminator_came_from_a_branch();
             read_a_branch_of_the_tail = true;
-        }
-
-        while p.current_token() == CppTokenKind::Hash {
-            if let Err(err) = stats::parse_preprocessor_directive(p) {
-                p.close_marks_above(base);
-                return Err(err);
-            }
         }
 
         // …and the branch's own tail: the parameters it repeats, and the `)` that closes the list there.
@@ -4801,10 +4630,6 @@ pub(super) fn a_branch_continues_the_tail(p: &CppParser) -> Option<bool> {
     if p.token_kind_at(index) == CppTokenKind::Semicolon {
         writes_the_terminator = true;
         index = next_significant_index(p, index);
-    }
-
-    if p.token_kind_at(index) != CppTokenKind::Hash {
-        return None;
     }
 
     let directive = next_significant_index(p, index);
@@ -5117,10 +4942,6 @@ fn parse_class_body_members(p: &mut CppParser) -> ParseResult {
         //
         // Read as the node it is, then go round the loop again: the next token is a member, an access specifier, or
         // the closing brace, and each of those is a case the loop already handles.
-        if p.current_token() == CppTokenKind::Hash {
-            stats::parse_preprocessor_directive(p)?;
-            continue;
-        }
 
         if matches!(
             p.current_token(),
@@ -6180,9 +6001,6 @@ fn parse_a_definition_per_branch(
 
     loop {
         // A directive **before** the `=`, and the one that closes a branch and opens the next.
-        while p.current_token() == CppTokenKind::Hash {
-            stats::parse_preprocessor_directive(p)?;
-        }
 
         if p.current_token() != CppTokenKind::Assign {
             break;
@@ -6753,15 +6571,6 @@ pub fn parse_linkage_block(p: &mut CppParser) -> ParseResult {
         // bytes of `winnt.h`, every directive inside it an `ErrorNode`, and *eight* `#endif`s that the directive
         // scanner never saw. Measured on the 455-file closure: this one construct is why the whole file's
         // conditional nesting was unusable, which is what the branch rule needs.
-        if p.current_token() == CppTokenKind::Hash {
-            // A directive that does not read is not a reason to lose the block.
-            let directive_base = p.open_marks();
-            if let Err(err) = stats::parse_preprocessor_directive(p) {
-                p.end_marks_to(directive_base);
-                p.push_error(err);
-            }
-            continue;
-        }
 
         let member_base = p.open_marks();
         let before = p.current_token_index();

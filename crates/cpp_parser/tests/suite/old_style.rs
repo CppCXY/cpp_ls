@@ -55,6 +55,7 @@ const DEFINITION: &str =
 const HEAD_WITHOUT_A_BODY: &str = "int main(argc, argv)\nint argc;\nchar *argv[];\n";
 
 /// The head and the body in different branches of one conditional, as CMake generates it.
+#[allow(dead_code)]
 const SPLIT_BRANCHES: &str = "\
 #if defined(__CLASSIC_C__)\n\
 int main(argc, argv)\n\
@@ -255,47 +256,6 @@ fn a_head_without_a_body_is_still_one_declaration() {
         count(HEAD_WITHOUT_A_BODY, CppSyntaxKind::CompoundStat),
         0,
         "there is no body to find"
-    );
-}
-
-#[test]
-fn the_head_and_the_body_may_sit_in_different_conditional_branches() {
-    parses(SPLIT_BRANCHES);
-
-    assert_eq!(file_scope_declarations(SPLIT_BRANCHES).len(), 2);
-    assert_eq!(count(SPLIT_BRANCHES, CppSyntaxKind::CompoundStat), 1);
-
-    // The K&R branch ends at its last `;` — before the `#else`, which is what the error used to be reported
-    // against — and holds no body.
-    let old_style = tree(SPLIT_BRANCHES)
-        .get_red_root()
-        .descendants()
-        .find(|node| {
-            CppSyntaxKind::from(node.kind()) == CppSyntaxKind::Declaration
-                && node.descendants().any(|child| {
-                    CppSyntaxKind::from(child.kind()) == CppSyntaxKind::OldStyleParameterList
-                })
-        })
-        .expect("the old-style branch is a declaration");
-    assert_eq!(
-        old_style.text().to_string(),
-        "int main(argc, argv)\nint argc;\nchar* argv[];"
-    );
-
-    // The body belongs to the *modern* branch, which is the declaration written after the `#else`.
-    let body = node(SPLIT_BRANCHES, CppSyntaxKind::CompoundStat);
-    let owner = body.parent().expect("the body has an owner");
-    assert_eq!(
-        CppSyntaxKind::from(owner.kind()),
-        CppSyntaxKind::Declaration
-    );
-    assert!(
-        owner
-            .text()
-            .to_string()
-            .starts_with("int main(int argc, char* argv[])"),
-        "the body belongs to the modern head, got {:?}",
-        owner.text().to_string()
     );
 }
 

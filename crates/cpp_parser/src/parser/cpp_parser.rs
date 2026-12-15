@@ -683,7 +683,12 @@ impl<'a> CppParser<'a> {
     ) -> CppParser<'a> {
         let (tokens, lexical_errors) = lexer::lex(text, &config.lexer_config());
         errors.extend(lexical_errors);
-        Self::with_tokens(text, tokens, config, errors)
+        Self::with_tokens(
+            text,
+            without_preprocessor_directives(tokens),
+            config,
+            errors,
+        )
     }
 
     /// A parser over an **already lexed** token stream — see [`CppParser::parse_tokens`].
@@ -2224,33 +2229,6 @@ impl<'a> CppParser<'a> {
         self.recursion_depth = self.recursion_depth.saturating_sub(1);
     }
 
-    /// Forget the "unrecognised character" diagnostics that fall inside `from..to`.
-    ///
-    /// The one caller is the directive rule, and the rule it implements is that **a replacement list is not C++
-    /// text**: `shared/apiset.h:64` writes `#define API_SET_BY_ORDINAL(X,O,PO) X @##O NONAME PRIVATE`,
-    /// inside `#ifdef _API_SET_HOST` — a branch only Microsoft's apiset tooling takes — and the `@` is that tool's
-    /// syntax rather than C++'s. A compiler never lexes the branch, and never lexes a replacement list until the
-    /// macro is *used*; reporting the character anyway cost 42 messages over the Windows SDK corpus and told the
-    /// reader about text no compiler would refuse.
-    ///
-    /// **Only the character diagnostics**, and only inside the directive: the same `@` in C++ position is still a
-    /// gap in the lexer, and every other diagnostic inside a directive's line — an unterminated argument list, a
-    /// malformed `#if` — is still reported. A rule that dropped all of them would be hiding defects rather than
-    /// declining to report non-C++ text.
-    pub(crate) fn forget_unrecognized_characters_within(&mut self, from: usize, to: usize) {
-        self.errors.retain(|error| {
-            let about_a_character_no_cpp_token_has = error.message.starts_with("unrecognized character")
-                // A `\` that is neither a splice nor a universal character name is the other one, and it is the
-                // same claim: the character has no reading *as C++*. `shared/driverspecs.h:401` carries one inside a
-                // SAL macro's replacement list.
-                || error.message.starts_with("stray");
-
-            !(about_a_character_no_cpp_token_has
-                && usize::from(error.range.start()) >= from
-                && usize::from(error.range.end()) <= to)
-        });
-    }
-
     /// Append a token produced by the documentation layer to the event stream.
     ///
     /// The doc layer hands over a token that already carries a range in *file* coordinates, so this
@@ -2556,6 +2534,33 @@ fn is_line_layout_kind(kind: CppTokenKind) -> bool {
         kind,
         CppTokenKind::Whitespace | CppTokenKind::Newline | CppTokenKind::LineContinuation
     )
+}
+
+/// Replace directive tokens with whitespace trivia, keeping their text and ranges in the tree.
+///
+/// Preprocessor directives are not C++ constructs. The grammar has no production for them; callers that still hold
+/// raw source get the lossless tree because the tokens stay, but the grammar never sees a `#`.
+fn without_preprocessor_directives(tokens: Vec<CppTokenData>) -> Vec<CppTokenData> {
+    let mut out = Vec::with_capacity(tokens.len());
+    let mut in_a_directive = false;
+    for token in tokens {
+        if in_a_directive {
+            if token.kind == CppTokenKind::Newline {
+                in_a_directive = false;
+                out.push(token);
+            } else {
+                out.push(CppTokenData::new(CppTokenKind::Whitespace, token.range));
+            }
+            continue;
+        }
+        if token.kind == CppTokenKind::Hash {
+            in_a_directive = true;
+            out.push(CppTokenData::new(CppTokenKind::Whitespace, token.range));
+            continue;
+        }
+        out.push(token);
+    }
+    out
 }
 
 #[cfg(test)]

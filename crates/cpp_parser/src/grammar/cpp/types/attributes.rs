@@ -3,7 +3,6 @@
 //! Moved here from `types.rs` without a change.
 
 use super::super::decls;
-use super::super::stats;
 use super::*;
 
 /// Is an attribute written at the cursor — in any of the three spellings?
@@ -332,28 +331,4 @@ pub(crate) fn parse_an_implementation_keyword(p: &mut CppParser) -> CompleteMark
             CompleteMarker::empty()
         }
     }
-}
-/// **The token after the directive that starts at `index`** — the lookahead half of a directive that stands *inside* a
-/// declaration.
-///
-/// A directive is not a token of the declaration it sits in: the text on either side of it belongs to one
-/// declaration, and a question asked about the follower of a name has to see through it. The end is the directive's
-/// **logical line** (`stats::logical_line_end`), which is also where the directive's own rule stops, so a
-/// `\`-spliced directive is skipped whole.
-pub(crate) fn after_the_directive(p: &CppParser, index: usize) -> usize {
-    let Some(range) = p.token_range_at(index) else {
-        return index + 1;
-    };
-    let end = stats::logical_line_end(p.origin_text(), range.start_offset);
-    let mut next = index + 1;
-    while next < p.token_count() {
-        let Some(token) = p.token_range_at(next) else {
-            break;
-        };
-        if token.start_offset >= end {
-            break;
-        }
-        next += 1;
-    }
-    next
 }

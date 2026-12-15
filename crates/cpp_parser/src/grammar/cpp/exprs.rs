@@ -597,9 +597,6 @@ fn parse_ternary_expr(p: &mut CppParser) -> ParseResult {
         // expression above *is* an expression, and its operator-position seam consumes a `# if` on its way past —
         // so a count kept by this function would have to know about every rule that can read a directive between
         // here and there. See [`CppParser::open_conditionals`], and the snapshot at the top of this arm.
-        while p.current_token() == CppTokenKind::Hash {
-            stats::parse_preprocessor_directive(p)?;
-        }
 
         expect_token(p, CppTokenKind::Colon)?;
         parse_ternary_expr(p)?; // false expression
@@ -634,10 +631,6 @@ fn parse_ternary_expr(p: &mut CppParser) -> ParseResult {
                 p.bump(); // this branch's `;`
                 p.note_the_terminator_came_from_a_branch();
                 read_a_branch_of_the_tail = true;
-            }
-
-            while p.current_token() == CppTokenKind::Hash {
-                stats::parse_preprocessor_directive(p)?;
             }
 
             expect_token(p, CppTokenKind::Colon)?;
@@ -733,6 +726,7 @@ fn parse_binary_expr_with_precedence(p: &mut CppParser, min_prec: u8) -> ParseRe
     // lossless, it is silent, and it attaches every token to the construct that owns it; the alternative is a
     // file that does not parse at all, which is what this file did (the first error was ``expected `;` after
     // expression`` against the `#if`). The same trade is documented for a macro's arguments.
+    #[allow(clippy::while_let_loop)]
     loop {
         // Read the directives **only when they are this expression's**. Two things can follow them, and each is a
         // different owner:
@@ -759,27 +753,6 @@ fn parse_binary_expr_with_precedence(p: &mut CppParser, min_prec: u8) -> ParseRe
         // ```
         //
         // — where the `#endif`s stand *inside* the parentheses, between the last operand and the `)`.
-        if p.current_token() == CppTokenKind::Hash {
-            let checkpoint = p.checkpoint();
-            let mut opens_another_branch = false;
-
-            while p.current_token() == CppTokenKind::Hash {
-                if matches!(p.peek_token_text_at(1), "else" | "elif") {
-                    opens_another_branch = true;
-                }
-                stats::parse_preprocessor_directive(p)?;
-            }
-
-            let an_operator_follows =
-                get_operator_precedence(p, p.joined_operator_at_the_cursor().0)
-                    .is_some_and(|prec| prec >= min_prec);
-            if !an_operator_follows {
-                if opens_another_branch {
-                    p.rollback(checkpoint);
-                }
-                break;
-            }
-        }
 
         let Some(prec) = get_operator_precedence(p, p.joined_operator_at_the_cursor().0) else {
             break;
@@ -881,9 +854,6 @@ fn parse_unary_expr_inner(p: &mut CppParser, fold_operand: bool) -> ParseResult 
     // What this reads and what it does not is the operator seam's trade, told there: the tokens of both branches end
     // up in one chain, which is not what either branch says, and it is lossless, silent, and attaches every token to
     // the construct that owns it.
-    while p.current_token() == CppTokenKind::Hash {
-        stats::parse_preprocessor_directive(p)?;
-    }
 
     // An **alternative spelling** of a unary operator — `not x`, `compl x` — reaches here as an identifier, so
     // it is mapped before the match. In operand position a name would otherwise start a primary expression, and
@@ -2538,16 +2508,10 @@ fn parse_primary_expr(p: &mut CppParser, fold_operand: bool) -> ParseResult {
             while is_a_string
                 && matches!(
                     p.current_token(),
-                    CppTokenKind::StringLiteral
-                        | CppTokenKind::Identifier
-                        | CppTokenKind::Hash
+                    CppTokenKind::StringLiteral | CppTokenKind::Identifier
                 )
             {
-                if p.current_token() == CppTokenKind::Hash {
-                    stats::parse_preprocessor_directive(p)?;
-                } else {
-                    p.bump();
-                }
+                p.bump();
             }
 
             Ok(m.complete(p))
@@ -3357,12 +3321,6 @@ fn parse_block_literal(p: &mut CppParser) -> ParseResult {
     }
 
     // The same directive seam a lambda body has: `#if` between the head and the body is a real spelling.
-    while p.current_token() == CppTokenKind::Hash {
-        if let Err(err) = stats::parse_preprocessor_directive(p) {
-            m.undo(p);
-            return Err(err);
-        }
-    }
 
     if let Err(err) = stats::parse_compound_stat(p) {
         m.undo(p);
@@ -3577,13 +3535,6 @@ fn parse_requires_expression(p: &mut CppParser) -> ParseResult {
         // **What the missing seam cost** is worth keeping: the whole member failed, and the failure then ate the
         // class's own `}` — so every member after it was read at *namespace* scope and the file's only diagnostic
         // appeared 900 lines later, on the leftover `}` at the end. One seam, one file.
-        if p.current_token() == CppTokenKind::Hash {
-            if let Err(err) = stats::parse_preprocessor_directive(p) {
-                p.close_marks_above(base);
-                return Err(err);
-            }
-            continue;
-        }
 
         if let Err(err) = parse_requirement(p) {
             p.close_marks_above(base);

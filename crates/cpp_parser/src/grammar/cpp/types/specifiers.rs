@@ -63,7 +63,7 @@ pub(crate) fn parse_decl_specifier_seq_with(
     p.begin_declaration_type();
     // Where the specifier sequence begins, so the loop can read back what it has produced. See the note on
     // `a_further_name_may_join` below — and on `#else`, which moves it forward: the evidence is per branch.
-    let mut specifiers_from = p.current_event_count();
+    let specifiers_from = p.current_event_count();
     loop {
         // **An attribute where a specifier goes.** `[[…]]` is one of the things the grammar allows in a
         // decl-specifier-sequence, and reading it is what keeps a declaration that *starts* with one from being
@@ -327,79 +327,6 @@ pub(crate) fn parse_decl_specifier_seq_with(
         // Only **between** specifiers, and only in a declaration: a `#` where the *first* specifier should be is
         // not this rule's, because a declaration never begins with a directive — the loop that asked for the
         // declaration reads directives itself, and one read here would be one it can no longer see.
-        if allow_second_name && specifiers > 0 && p.current_token() == CppTokenKind::Hash {
-            // **Which directive is it?** Ask *before* reading it, because the answer decides how much of what the
-            // sequence knows survives: `#else`/`#elif` opens the **other branch**, and the branches are
-            // alternatives — one spelling of the same declaration each. What the branch just read said about the
-            // type therefore says nothing about this one, and carrying it over is a real misreading:
-            //
-            // ```cpp
-            // template<typename _Tp, typename... _Args>              // bits/alloc_traits.h:430
-            // #if __cpp_concepts && __cpp_constexpr_dynamic_alloc
-            //   requires __can_construct<_Alloc, _Tp, _Args...>
-            //   static constexpr void
-            // #else
-            //   static __enable_if_t<__can_construct<_Alloc, _Tp, _Args...>>
-            // #endif
-            //   construct(_Alloc& __a, _Tp* __p, _Args&&... __args)
-            // ```
-            //
-            // The `#if` branch names `void`, so "a type has been named" was already true when the `#else` branch's
-            // `__enable_if_t<…>` arrived — and a name that is not the first type of its own head was refused the
-            // type position, became the **declarator**, and the declaration then ended at the `#endif` with no `;`
-            // (the error surfaced on the next member). Forget the flags at the branch boundary and the name joins
-            // its own branch's type, which leaves `construct` — the name that comes after the `#endif` — as the
-            // declarator, where it belongs.
-            //
-            // `#endif` is deliberately **not** a boundary of this kind: after it the declaration continues with
-            // whatever the branches agreed on, which is exactly the knowledge the tail needs.
-            let starts_the_other_branch = matches!(p.peek_token_text_at(1), "else" | "elif");
-            if let Err(err) = stats::parse_preprocessor_directive(p) {
-                p.close_marks_above(base);
-                return Err(err);
-            }
-            if starts_the_other_branch {
-                // The same three things the loop started with, put back: no type named *in this branch*, the
-                // one-name allowance unspent, and the evidence window (what the sequence has produced, read back
-                // by `a_further_name_may_join` below) starting after the directive rather than at the head.
-                has_type_specifier = false;
-                name_allowed = allow_second_name;
-                specifiers_from = p.current_event_count();
-            }
-
-            // **The other branch's head.** libstdc++ writes two variants of one member with a head each, and the
-            // `#else` falls *between* the first head's specifiers and the second head:
-            //
-            // ```cpp
-            // #if __cplusplus >= 201103L                  // bits/basic_string.h:1673
-            //   template<class _InputIterator,
-            //            typename = std::_RequireInputIter<_InputIterator>>
-            //     _GLIBCXX20_CONSTEXPR
-            // #else
-            //   template<class _InputIterator>
-            // #endif
-            //     basic_string&
-            //     append(_InputIterator __first, _InputIterator __last)
-            // ```
-            //
-            // The sequence has already taken `_GLIBCXX20_CONSTEXPR` — the first branch's specifier — so the head
-            // that follows the directive cannot be read by the caller's head loop, which is behind the cursor.
-            // Read here, and go round again: the second `#endif` is this branch's again, and `basic_string&` is
-            // the next specifier.
-            //
-            // The head ends up **inside** the `DeclSpecifierSeq`, which is the honest place for it: the declaration
-            // has one leading part, the file wrote both branches of it there, and a consumer that reads the type
-            // off this node sees both branches' specifiers rather than only the first. What it must not do is take
-            // the whole text for a spelling — see the note on `DeclFact::returns`.
-            while p.current_token() == CppTokenKind::TemplateKeyword {
-                p.set_a_template_id_may_be_the_name(true);
-                if let Err(err) = decls::parse_template_head(p) {
-                    p.close_marks_above(base);
-                    return Err(err);
-                }
-            }
-            continue;
-        }
 
         // A **macro invocation standing where the declaration's specifiers go** — a macro from a header nobody
         // indexed, called with an argument list, with the declaration's own declarator after it:

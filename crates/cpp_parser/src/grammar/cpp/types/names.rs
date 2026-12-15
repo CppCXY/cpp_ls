@@ -3,7 +3,6 @@
 //! Moved here from `types.rs` without a change.
 
 use super::super::exprs;
-use super::super::stats;
 use super::*;
 
 /// Parse a name: `foo`, `ns::foo`, `::foo`, `Foo<int>`, `ns::Foo<int>::type`.
@@ -40,12 +39,6 @@ pub fn parse_name(p: &mut CppParser) -> ParseResult {
         // `operator`/`~` — or a directive. Read it and ask again, which is what every other seam in this grammar
         // does. (In `bits/vector.tcc` the branch's parameter list follows the name, and the `#else` after it is
         // read by the declarator's own suffix reader — the same alternation, one position later.)
-        while p.current_token() == CppTokenKind::Hash {
-            if let Err(err) = stats::parse_preprocessor_directive(p) {
-                p.close_marks_above(base);
-                return Err(err);
-            }
-        }
 
         // `template` as a disambiguator rather than a name: `T::template rebind<U>`. It says the `<` after
         // the name that follows starts template arguments instead of a comparison, which is the one thing

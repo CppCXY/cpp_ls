@@ -3,7 +3,6 @@
 //! Moved here from `types.rs` without a change.
 
 use super::super::decls;
-use super::super::stats;
 use super::*;
 use crate::features;
 
@@ -274,9 +273,6 @@ pub fn parse_abstract_declarator_with(
             // Only once an operator has been read (`container` is open): a directive *before* the first one is not
             // this rule's, and taking it here would take it away from the loop that owns the declaration's
             // specifiers — the rule that has to see it to keep its own sequence going.
-            CppTokenKind::Hash if container.is_some() => {
-                stats::parse_preprocessor_directive(p)?;
-            }
             _ => break,
         }
     }

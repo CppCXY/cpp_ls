@@ -4,7 +4,6 @@
 
 use super::super::decls;
 use super::super::exprs;
-use super::super::stats;
 use super::*;
 
 /// Parse a template argument list: `<T, int N, ...>`.
@@ -103,10 +102,6 @@ pub(crate) fn parse_template_argument_list_inner(p: &mut CppParser) -> ParseResu
                     read_a_branch_of_the_tail = true;
                 }
 
-                while p.current_token() == CppTokenKind::Hash {
-                    stats::parse_preprocessor_directive(p)?;
-                }
-
                 // …and the branch's own tail: its arguments, and the `>` that closes the list there. Each one is
                 // marked the way the loop above marks an argument — a `TemplateArgument` node — because a consumer
                 // counting a list's arguments must not have to know which branch it was reading.
@@ -156,13 +151,6 @@ pub(crate) fn parse_template_argument_list_inner(p: &mut CppParser) -> ParseResu
         // The same seam as the one between requirements (`parse_requires_expression`), between the elements of a
         // braced initialiser and between the members of a class: a `#` here cannot be anything else, because an
         // argument begins with a type, an expression — or a directive.
-        if p.current_token() == CppTokenKind::Hash {
-            if let Err(err) = stats::parse_preprocessor_directive(p) {
-                p.close_marks_above(base);
-                return Err(err);
-            }
-            continue;
-        }
 
         let before = p.current_token_index();
         let argument = p.mark(CppSyntaxKind::TemplateArgument);
@@ -202,12 +190,6 @@ pub(crate) fn parse_template_argument_list_inner(p: &mut CppParser) -> ParseResu
         // The `#if` sits between an argument and the comma that follows it, so a seam only at the top of the loop
         // (the one above) never sees it: the loop came back around to a comma check, not to an argument. Both
         // sides of the comma need the seam, exactly as in the enumerator list.
-        while p.current_token() == CppTokenKind::Hash {
-            if let Err(err) = stats::parse_preprocessor_directive(p) {
-                p.close_marks_above(base);
-                return Err(err);
-            }
-        }
 
         match p.current_token() {
             CppTokenKind::Comma => {
