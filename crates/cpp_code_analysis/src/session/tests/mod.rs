@@ -13,6 +13,7 @@ mod names;
 mod programs;
 mod reconcile;
 mod types;
+mod written;
 
 pub(crate) use disk::*;
 pub(crate) use fixtures::*;

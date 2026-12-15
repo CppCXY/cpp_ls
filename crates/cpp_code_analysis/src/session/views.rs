@@ -74,6 +74,16 @@ impl<F: FileProvider + Clone> Session<F> {
         })
     }
 
+    /// **The visible file with the preprocessor directives read from its tokens.**
+    ///
+    /// This is the entry point for directive hover and completion: it is the written text, the written tokens, and
+    /// the directive lines over the same text — never a C++ syntax tree and never a cooked rendering.
+    pub fn written_file(&self, path: impl AsRef<Path>) -> Option<file::view::WrittenFile> {
+        let tokens = self.tokens_of(path)?;
+        let directives = preprocess::directive::scan_directives(&tokens.source, &tokens.tokens);
+        Some(file::view::WrittenFile { tokens, directives })
+    }
+
     /// Check whether the current text has a rendering without parsing a view or scheduling work.
     pub fn has_rendering(&self, path: impl AsRef<Path>) -> bool {
         let requested = path.as_ref();

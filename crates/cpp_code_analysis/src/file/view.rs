@@ -36,6 +36,7 @@ use crate::CompilerConfig;
 use crate::MacroInvocation;
 use crate::Origin;
 use crate::preprocess;
+use crate::preprocess::directive::SpannedDirective;
 use crate::sema;
 use cpp_parser::CppParser;
 use cpp_parser::CppTokenData;
@@ -141,6 +142,27 @@ impl TokensOf {
     /// The text, for a caller that wants a `&str` rather than the shared handle.
     pub fn source(&self) -> &str {
         &self.source
+    }
+}
+
+/// **The visible file with its preprocessor directives.** The appearance layer's two readings together: the
+/// written tokens, which cover the source byte for byte, and the directives scanned from those same tokens.
+///
+/// They are read together because a directive is a rule about lines in the token stream, not a construct in a
+/// syntax tree. A hover or completion inside a directive asks this layer; a semantic question maps into the
+/// cooked view instead.
+pub struct WrittenFile {
+    pub tokens: TokensOf,
+    pub directives: Vec<SpannedDirective>,
+}
+
+impl WrittenFile {
+    /// The directive whose **own logical line** contains `offset`; `None` in ordinary C++ and in trivia between
+    /// directives. The trailing comment after a directive is not part of its line.
+    pub fn directive_at(&self, offset: FileOffset) -> Option<&SpannedDirective> {
+        self.directives
+            .iter()
+            .find(|directive| directive.line.contain(offset.get()))
     }
 }
 /// A file in the VFS, parsed, with its scopes.
