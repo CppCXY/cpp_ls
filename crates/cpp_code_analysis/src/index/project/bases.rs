@@ -387,7 +387,10 @@ pub(crate) fn fact_from_binding_with(
     };
     let fact = DeclFact {
         enumerator: binding.kind == BindingKind::Enumerator,
-        split_by_a_directive: sema::declarations::split_by_a_directive_with(shapes, binding),
+        // A view fact is built from text the compiler parses; a conditional directive there has already been
+        // rendered away, so there is no alternate type to mark. A raw buffer needing that flag reads it from
+        // preprocessing, not from a syntax-tree node.
+        split_by_a_directive: false,
         // **The spelling, the same one the index stores** — `operator[]`, `~Widget`, `operator int`.
         //
         // This path used to answer an empty name for every declaration without an identifier, on the argument that

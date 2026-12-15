@@ -54,7 +54,6 @@ use cpp_parser::CppNameExpr;
 use cpp_parser::CppNamespaceDecl;
 use cpp_parser::CppParam;
 use cpp_parser::CppParamList;
-use cpp_parser::CppPreprocessorDirective;
 use cpp_parser::CppRequiresClause;
 use cpp_parser::CppReturnStat;
 use cpp_parser::CppTemplateDecl;
@@ -3944,6 +3943,7 @@ fn fact_for(
     // scope in the file per declaration.
     in_namespace: Option<String>,
     declarations: &Declarations<'_>,
+    preprocessing: &FilePreprocessing,
     // **The summary's local parameter arena.** Each parameter's type is lowered once from its own `CppParam`
     // (structurally) and the list itself interned into this table, *before* the fact is pushed — so the fact carries
     // only a `ParamsId`, and no build-time copy of the list survives on the declaration. The table is returned beside
@@ -4007,7 +4007,7 @@ fn fact_for(
     // compiler configuration a summary is deliberately not keyed by. So the honest fact says nothing rather than a
     // branch: a consumer holding a **rendering** (the reading where the directive is resolved) has the real type, and
     // one that holds only this summary is told the truth.
-    let split_by_a_directive = split_by_a_directive_with(shapes, binding);
+    let split_by_a_directive = split_by_a_directive_with(shapes, binding, preprocessing);
     // **The three type questions are lowered structurally, once, here.** Each reader below walks the syntax and
     // answers a `ComputedType`; the fact then stores the immutable `ComputedType` that value denotes. No spelling is
     // assembled, interned or parsed on this path.
@@ -4984,6 +4984,7 @@ impl<'a> DeclarationFacts<'a> {
                     local,
                     in_namespace.clone(),
                     &declarations,
+                    preprocessing,
                     &mut parameters,
                 ) {
                     facts.push(fact);
@@ -5053,6 +5054,7 @@ impl<'a> DeclarationFacts<'a> {
                 false,
                 None,
                 &declarations,
+                preprocessing,
                 &mut parameters,
             ) {
                 // **The walker answered `None` for a definition's list**, because the shape it reads the declarator
@@ -5951,7 +5953,11 @@ pub fn template_parameters_for<'a>(scopes: &'a ScopeTree, fact: &DeclFact) -> Ve
 /// The text is the one the written type was read from: `_GLIBCXX20_CONSTEXPR\n\treference\n#else\n\tvoid\n#endif` for
 /// libstdc++'s `emplace_back`. A `#` at the start of a line inside it is the parser's own spelling of "this
 /// declaration was written for two configurations", and it costs one `to_string` of a specifier node per declaration.
-pub fn split_by_a_directive_with(shapes: &DeclarationShapes, binding: &Binding) -> bool {
+pub fn split_by_a_directive_with(
+    shapes: &DeclarationShapes,
+    binding: &Binding,
+    preprocessing: &FilePreprocessing,
+) -> bool {
     // **Asked of the tree, not of the text.** The first version built the whole specifier sequence with
     // `node.text().to_string()` — one allocation of every specifier of every declaration — to answer a boolean, and
     // the allocation sampler put it at 2 907 of 22 005 samples on a `import std;` read. A conditional directive is a
@@ -5964,26 +5970,19 @@ pub fn split_by_a_directive_with(shapes: &DeclarationShapes, binding: &Binding) 
     // else. Asking whether *any* directive is present was wrong: a `#pragma warning(push)` between the type and the
     // name answered yes — measured on MSVC`s `<vector>`, whose rendering has every branch resolved and still carried
     // the flag on `emplace_back`, so a hover asked a second reading for a question the first had already answered.
-    use cpp_parser::CppAstNode;
-    specifiers
-        .descendants()
-        .filter_map(CppPreprocessorDirective::cast)
-        .any(|directive| {
-            let word = directive
-                .syntax()
-                .children_with_tokens()
-                .filter_map(|element| element.into_token())
-                .filter(|token| CppTokenKind::from(token.kind()) != CppTokenKind::Hash)
-                .find(|token| !token.text().trim().is_empty());
-            let Some(word) = word else {
-                return false;
-            };
-            let word = word.text().to_string();
-            matches!(
-                word.as_str(),
-                "if" | "ifdef" | "ifndef" | "elif" | "else" | "endif"
-            )
-        })
+    let range = source_range(specifiers.text_range());
+    preprocessing.directives.iter().any(|directive| {
+        matches!(
+            directive.directive.kind(),
+            DirectiveKind::If
+                | DirectiveKind::Ifdef
+                | DirectiveKind::Ifndef
+                | DirectiveKind::Elif
+                | DirectiveKind::Else
+                | DirectiveKind::Endif
+        ) && directive.range.start_offset < range.end_offset()
+            && directive.range.end_offset() > range.start_offset
+    })
 }
 
 #[cfg(test)]
