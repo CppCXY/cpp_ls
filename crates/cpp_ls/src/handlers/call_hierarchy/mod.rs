@@ -46,7 +46,6 @@ use cpp_code_analysis::sema;
 use cpp_code_analysis::{FileProvider, Known, Session};
 use cpp_parser::CppSyntaxKind;
 use cpp_parser::CppSyntaxNode;
-use cpp_parser::MacroEnvironment;
 use cpp_parser::SourceRange;
 use lsp_types::{
     CallHierarchyIncomingCall, CallHierarchyIncomingCallsParams, CallHierarchyItem,
@@ -219,18 +218,29 @@ pub fn incoming_calls_of<F: FileProvider + Clone>(
         };
         let parsed_view = parsed
             .entry(file.clone())
-            .or_insert_with(|| Some(FileView::parse_with(held, &MacroEnvironment::default())))
+            .or_insert_with(|| session.view_of_the_rendering_now(&file))
             .as_ref();
         let Some(parsed_view) = parsed_view else {
             continue;
         };
-        if is_a_declaration(parsed_view, range) {
+        let Some(start) =
+            parsed_view.reading_offset_of(file::coordinates::FileOffset::new(range.start_offset))
+        else {
+            continue;
+        };
+        let Some(end) =
+            parsed_view.reading_offset_of(file::coordinates::FileOffset::new(range.end_offset()))
+        else {
+            continue;
+        };
+        let reading = SourceRange::new(start.get(), end.get().saturating_sub(start.get()));
+        if is_a_declaration(parsed_view, reading) {
             continue;
         }
         if !is_a_call(&held.text, range) {
             continue;
         }
-        let Some(caller) = the_caller_of(session, parsed_view, &file, range.start_offset) else {
+        let Some(caller) = the_caller_of(session, parsed_view, &file, reading.start_offset) else {
             continue;
         };
         let (Some(start), Some(end)) = (
@@ -305,6 +315,14 @@ fn the_caller_of<F: FileProvider + Clone>(
     offset: usize,
 ) -> Option<CallHierarchyItem> {
     let held = session.files().held(file)?;
+    let into_the_file = |start: usize, end: usize| -> Option<(usize, usize)> {
+        if view.written_text().is_none() {
+            return Some((start, end));
+        }
+        let start = view.file_offset_of(file::coordinates::ReadingOffset::new(start))?;
+        let end = view.file_offset_of_end(file::coordinates::ReadingOffset::new(end))?;
+        Some((start.get(), end.get()))
+    };
     let mut node = view.root.clone();
     loop {
         let mut child = None;
@@ -363,16 +381,16 @@ fn the_caller_of<F: FileProvider + Clone>(
                 return None;
             }
             let uri = path_to_uri(file)?;
-            let range = span(
-                held,
+            let (range_start, range_end) = into_the_file(
                 usize::from(node.text_range().start()),
                 usize::from(node.text_range().end()),
             )?;
-            let selection_range = span(
-                held,
+            let range = span(held, range_start, range_end)?;
+            let (name_start, name_end) = into_the_file(
                 usize::from(name_node.text_range().start()),
                 usize::from(name_node.text_range().end()),
             )?;
+            let selection_range = span(held, name_start, name_end)?;
             return Some(CallHierarchyItem {
                 name: name.clone(),
                 // **A member is a method**: an out-of-line definition writes `C::f`, and a qualifier is what says the
