@@ -289,8 +289,10 @@ inspect facts    --fixture "a.cpp=struct S { int x; };" --file a.cpp
 
 ## AI assistance
 
-DeepSeek was the primary AI model used for implementation. Other models, including Maicode2, Gemini 4, Claude 5.5
+Before 2026-12-14: DeepSeekV4.1-1017 was the primary AI model used for implementation. Other models, including Maicode2, Gemini 4, Claude 5.5
 Sonnet and GPT-6.1, were also used for review and feedback. The final design and decisions remain with the maintainers.
+
+Since 2026-12-14: DeepSeekV4.1-1214 was the primary AI model used and review implementation.
 
 ## License
 
