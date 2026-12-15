@@ -70,7 +70,7 @@ pub async fn on_goto_type_definition(
         let path = uri_to_file_path(&uri)?;
         // The cursor is read from the file's own text, for the reason `implementation` states at its own call:
         // positions converted through a rendering name a different place.
-        let view = session.view(&path)?;
+        let view = session.view_of_the_rendering_now(&path)?;
         let offset = offset_at_position(&view, position)?;
 
         let found = type_definitions_of(session, &view, offset.get());

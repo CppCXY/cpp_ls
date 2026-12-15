@@ -372,12 +372,7 @@ fn a_selection_expands_one_rung_at_a_time() {
     // newline was glued inside the statement's node; the node now ends where its last token does, and the range a
     // client gets is the statement a reader would select — `return w.size;` and not the line break after it.
     //
-    // **The body's rung begins one character early, at `(0, 7)` rather than `(0, 8)`**, and that is the trivia pass
-    // rather than a slip: a block reaches back over the layout in front of it, because the layout between two
-    // statements belongs to the block that holds both of them. Here the layout in front of `{` is the space in
-    // `int f() {`, so the body's range covers it. The rule is the one the reference implementation states, and the
-    // cost is a selection that starts one character left of the brace on the one line where a function's `{` is
-    // written after a space.
+    // The rendered reading's block starts at its `{`, at `(0, 8)`: the space before it is layout outside the block.
     // **The body and the definition end at the `}` too.** They used to run to `(3, 0)`, the line after the brace,
     // because the trailing newline was glued inside both nodes — the same defect the statement had, and the trivia
     // pass gives it back for every node whose last token is a real one. The file's rung still ends at `(3, 0)`: the
@@ -388,7 +383,7 @@ fn a_selection_expands_one_rung_at_a_time() {
             (1, 13, 1, 17), // `size`
             (1, 11, 1, 17), // `w.size`
             (1, 4, 1, 18),  // `return w.size;`
-            (0, 7, 2, 1),   // the function body, including the space before its `{`
+            (0, 8, 2, 1),   // the function body, from its `{`
             (0, 0, 2, 1),   // the function definition
             (0, 0, 3, 0),   // the file
         ],
@@ -979,7 +974,17 @@ int f() { return grow(1) + grow(2); }
         .iter()
         .enumerate()
         .filter_map(|(index, lens)| {
-            let resolved = server.request(200 + index as i64, "codeLens/resolve", lens.clone());
+            let resolved = server.ask_until_it(
+                200 + index as i64,
+                |id| {
+                    json!({
+                        "id": id,
+                        "method": "codeLens/resolve",
+                        "params": lens.clone(),
+                    })
+                },
+                |resolved| resolved["result"]["command"]["title"].is_string(),
+            );
             resolved["result"]["command"]["title"]
                 .as_str()
                 .map(str::to_string)

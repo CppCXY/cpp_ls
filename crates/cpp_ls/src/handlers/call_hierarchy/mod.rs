@@ -74,7 +74,7 @@ pub async fn on_prepare_call_hierarchy(
     snapshot_query(context.analysis(), cancel_token, move |session| {
         let path = uri_to_file_path(&uri)?;
         log::debug!("call hierarchy: inside the query for {}", path.display());
-        let view = session.view(&path)?;
+        let view = session.view_of_the_rendering_now(&path)?;
         let offset = offset_at_position(&view, position)?;
         let item = item_at(session, &view, offset.get())?;
         Some(vec![item])
@@ -93,7 +93,7 @@ pub async fn on_incoming_calls(
     };
 
     snapshot_query(context.analysis(), cancel_token, move |session| {
-        let view = session.view(&path)?;
+        let view = session.view_of_the_rendering_now(&path)?;
         // The name the item points at: its `selection_range`'s start is the declaration's own name.
         let offset = offset_at_position(&view, item.selection_range.start)?;
         let Known::Yes(defined) = session.definitions(&view, offset) else {
@@ -119,7 +119,7 @@ pub async fn on_outgoing_calls(
     };
 
     snapshot_query(context.analysis(), cancel_token, move |session| {
-        let view = session.view(&path)?;
+        let view = session.view_of_the_rendering_now(&path)?;
         let offset = offset_at_position(&view, item.selection_range.start)?;
         Some(outgoing_calls_of(session, &view, offset.get()))
     })

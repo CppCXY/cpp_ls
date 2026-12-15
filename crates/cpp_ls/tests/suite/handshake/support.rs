@@ -236,6 +236,12 @@ impl Server {
             let response = self.request(id, &method, request["params"].clone());
 
             if let Some(error) = response.get("error") {
+                // A client retries a request whose content changed; this loop is that client.
+                if error["code"] == json!(-32801) {
+                    id += 1;
+                    std::thread::sleep(Duration::from_millis(50));
+                    continue;
+                }
                 panic!("the server answered with an error: {error}");
             }
 
@@ -313,6 +319,11 @@ impl Server {
             let response = self.request(id, &method, request["params"].clone());
 
             if let Some(error) = response.get("error") {
+                if error["code"] == json!(-32801) {
+                    id += 1;
+                    std::thread::sleep(Duration::from_millis(50));
+                    continue;
+                }
                 panic!("the server answered with an error: {error}");
             }
 

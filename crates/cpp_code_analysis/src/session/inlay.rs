@@ -1467,13 +1467,8 @@ pub fn closing_brace_hints(
 /// one past the last span: a `}` that closes the file maps to nothing and the hint vanished. The last byte maps, so
 /// the answer is one past it.
 fn the_file_end_of(view: &FileView, in_the_reading: usize) -> Option<usize> {
-    if let Some(placed) = view.file_offset_of(file::coordinates::ReadingOffset::new(in_the_reading))
-    {
-        return Some(placed.get());
-    }
-    let last = in_the_reading.checked_sub(1)?;
-    view.file_offset_of(file::coordinates::ReadingOffset::new(last))
-        .map(|placed| placed.get() + 1)
+    view.file_offset_of_end(file::coordinates::ReadingOffset::new(in_the_reading))
+        .map(|placed| placed.get())
 }
 
 /// **A value used where another type is expected** — an implicit conversion the reader cannot see, drawn after the
