@@ -70,7 +70,11 @@ impl Roles {
 /// *extra* fact, and the absence of one only sends the layout back to its heuristic.
 pub fn of(source: &str) -> Roles {
     let mut roles = Roles::default();
-    let tree = CppParser::parse(source, ParserConfig::default());
+    // The formatter's roles are about C++ tokens, not preprocessor lines: a directive line is masked at the same
+    // byte length so the parser never has to recover through a `#` it has no production for, while every code token
+    // keeps its offset.
+    let masked = mask_preprocessor_directives(source);
+    let tree = CppParser::parse(&masked, ParserConfig::default());
     let root = tree.get_red_root();
 
     for node in root.descendants() {
@@ -215,6 +219,28 @@ pub fn of(source: &str) -> Roles {
     }
 
     roles
+}
+
+fn mask_preprocessor_directives(source: &str) -> String {
+    let mut out = String::with_capacity(source.len());
+    let mut in_a_directive = false;
+    for line in source.split_inclusive('\n') {
+        let body = line.strip_suffix('\n').unwrap_or(line);
+        let starts_a_directive = body.trim_start().starts_with('#');
+        let continuing = in_a_directive || starts_a_directive;
+        if continuing {
+            for character in body.chars() {
+                out.push(if character == '\r' { '\r' } else { ' ' });
+            }
+        } else {
+            out.push_str(body);
+        }
+        if line.ends_with('\n') {
+            out.push('\n');
+        }
+        in_a_directive = continuing && body.trim_end().ends_with('\\');
+    }
+    out
 }
 
 /// **What the `{` under this node opens** — the nearest enclosing construct the wrapping table names.
