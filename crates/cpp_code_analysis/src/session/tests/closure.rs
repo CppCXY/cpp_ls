@@ -3,7 +3,6 @@
 use crate::CompletionSet;
 use crate::ProjectLanguage;
 use crate::file;
-use crate::file::coordinates::ReadingOffset;
 use crate::file::paths::MemoryFiles;
 use crate::include::config::{CommandLineMacro, CompilerConfig};
 use crate::include::toolchain::{Toolchain, ToolchainSource};
@@ -318,7 +317,7 @@ pub(crate) fn cuda_words_are_offered_only_by_a_cuda_project() {
     session.index_everything();
 
     let path = PathBuf::from("/p/a.cu");
-    let view = session.view_of_the_file(&path).expect("a view");
+    let view = session.view_of_the_rendering_now(&path).expect("a view");
     let at = text.find("__dev\n").expect("the fixture") + "__dev".len();
     let labels = |set: &CompletionSet| {
         set.items
@@ -339,7 +338,7 @@ pub(crate) fn cuda_words_are_offered_only_by_a_cuda_project() {
     let mut session = fixture.session();
     session.did_open("/p/a.cu", text);
     session.index_everything();
-    let view = session.view_of_the_file(&path).expect("a view");
+    let view = session.view_of_the_rendering_now(&path).expect("a view");
     let cpp = session.completions(&view, file::coordinates::FileOffset::new(at));
     let offered = labels(&cpp);
     assert!(
@@ -360,7 +359,7 @@ pub(crate) fn the_built_in_variables_and_vector_types_complete_too() {
     session.did_open("/p/a.cu", text);
     session.index_everything();
     let path = PathBuf::from("/p/a.cu");
-    let view = session.view_of_the_file(&path).expect("a view");
+    let view = session.view_of_the_rendering_now(&path).expect("a view");
     let at = text.find("thr\n").expect("the fixture") + "thr".len();
     let set = session.completions(&view, file::coordinates::FileOffset::new(at));
     let labels: Vec<&str> = set.items.iter().map(|item| item.label.as_str()).collect();
@@ -411,11 +410,14 @@ pub(crate) fn an_implementation_unit_sees_its_interface_units_declarations() {
     }
 
     let path = PathBuf::from("/p/math.cpp");
-    let view = session.view_of_the_file(&path).expect("a view");
+    let view = session.view_of_the_rendering_now(&path).expect("a view");
 
     // **`x_` is a member of `Vec2`**, and it is declared in the interface unit alone.
     let at = unit_text.find("x_)").expect("the fixture") + 1;
-    let typed = session.type_at(&view, ReadingOffset::new(at));
+    let at = view
+        .reading_offset_of(file::coordinates::FileOffset::new(at))
+        .expect("reading offset");
+    let typed = session.type_at(&view, at);
     assert!(
         matches!(&typed, Known::Yes(found) if found.type_of.contains("double")),
         "`x_` must have the type the interface unit gives it: {typed:?}"
@@ -490,7 +492,7 @@ pub(crate) fn a_modules_includes_define_what_a_later_condition_asks() {
     }
 
     let path = PathBuf::from("/p/a.cpp");
-    let view = session.view_of_the_file(&path).expect("a view");
+    let view = session.view_of_the_rendering_now(&path).expect("a view");
 
     // **The class is what `std::vector` names**, not the re-export in the interface unit.
     let at = consumer_text.find("push_back").expect("the fixture") + 2;
@@ -689,11 +691,14 @@ pub(crate) fn a_parameter_of_an_out_of_class_definition_is_declared() {
     session.did_open("/p/archive.cpp", text);
     session.index_everything();
     let path = PathBuf::from("/p/archive.cpp");
-    let view = session.view_of_the_file(&path).expect("a view");
+    let view = session.view_of_the_rendering_now(&path).expect("a view");
 
     // **The use, not the declaration**: `entry` in `entry.key`, inside the body.
     let at = text.find("entry.key").expect("the fixture") + 1;
-    let found = session.definition(&view, ReadingOffset::new(at));
+    let at = view
+        .reading_offset_of(file::coordinates::FileOffset::new(at))
+        .expect("reading offset");
+    let found = session.definition(&view, at);
     assert!(
         matches!(found, Known::Yes(_)),
         "the body's `entry` is the parameter: {found:?}"
@@ -762,14 +767,14 @@ pub(crate) fn a_member_defined_inside_a_namespace_declares_itself() {
 
     // **And it is still not a name this file can use unqualified** — the rule the qualified pass exists to respect.
     let view = session
-        .view_of_the_file(Path::new("/p/report.cpp"))
+        .view_of_the_rendering_now(Path::new("/p/report.cpp"))
         .expect("a view");
     let at = text.find("line + 1").expect("the fixture");
+    let at = view
+        .reading_offset_of(file::coordinates::FileOffset::new(at))
+        .expect("reading offset");
     assert!(
-        matches!(
-            session.definition(&view, ReadingOffset::new(at)),
-            Known::Yes(_)
-        ),
+        matches!(session.definition(&view, at), Known::Yes(_)),
         "the parameter is still declared"
     );
 }

@@ -153,7 +153,7 @@ pub(crate) fn a_name_from_a_nearby_header_is_offered_with_its_include() {
     session.index_everything();
 
     let path = PathBuf::from("/p/use.cpp");
-    let view = session.view_of_the_file(&path).expect("a view");
+    let view = session.view_of_the_rendering_now(&path).expect("a view");
     let at = source.find("Wid").expect("the fixture") + "Wid".len();
     let offered = session.completions(&view, file::coordinates::FileOffset::new(at));
     let item = offered
@@ -348,7 +348,7 @@ pub(crate) fn a_class_whose_name_is_also_its_constructor_still_lists_its_members
     session.index_everything();
 
     let view = session
-        .view_of_the_file(Path::new("/p/LSPHandle.cpp"))
+        .view_of_the_rendering_now(Path::new("/p/LSPHandle.cpp"))
         .expect("a view of the source");
     let at = SOURCE
         .rfind("LSPHandle::RefreshDiagnostic")
@@ -371,7 +371,10 @@ pub(crate) fn a_class_whose_name_is_also_its_constructor_still_lists_its_members
         .rfind("LSPHandle::RefreshDiagnostic")
         .expect("the qualified call")
         + 3;
-    let typed = session.type_at(&view, ReadingOffset::new(qualifier));
+    let qualifier = view
+        .reading_offset_of(file::coordinates::FileOffset::new(qualifier))
+        .expect("reading offset");
+    let typed = session.type_at(&view, qualifier);
     let shown = format!("{typed:?}");
     assert!(
         !shown.contains("LSPHandle(int") && !shown.contains("LSPHandle(int)"),
@@ -383,7 +386,7 @@ pub(crate) fn a_class_whose_name_is_also_its_constructor_still_lists_its_members
     session.did_change("/p/LSPHandle.cpp", &edited);
     session.catch_up(Path::new("/p/LSPHandle.cpp"));
     let view = session
-        .view_of_the_file(Path::new("/p/LSPHandle.cpp"))
+        .view_of_the_rendering_now(Path::new("/p/LSPHandle.cpp"))
         .expect("a view of the edited source");
     let set = session.completions(&view, file::coordinates::FileOffset::new(at));
     let names: Vec<&str> = set.items.iter().map(|item| item.label.as_str()).collect();
@@ -415,11 +418,14 @@ pub(crate) fn a_conditional_macros_value_is_folded_when_every_definition_agrees(
     session.did_open("/p/agree.cpp", agreeing);
     session.index_everything();
     let view = session
-        .view_of_the_file(Path::new("/p/agree.cpp"))
+        .view_of_the_rendering_now(Path::new("/p/agree.cpp"))
         .expect("a view");
     let at = agreeing.find("VALUE = ").expect("the fixture");
+    let at = view
+        .reading_offset_of(file::coordinates::FileOffset::new(at))
+        .expect("reading offset");
     assert_eq!(
-        session.constant_value_at(&view, ReadingOffset::new(at)),
+        session.constant_value_at(&view, at),
         Some(32),
         "both definitions in force say 0x10"
     );
@@ -636,7 +642,7 @@ pub(crate) fn a_rendering_view_survives_twelve_buffer_views() {
 
     // The twelve cheap ones, each a distinct key and each far smaller than the rendering.
     for header in &project {
-        let _ = session.view_of_the_file(header);
+        let _ = session.view_of_the_rendering_now(header);
     }
     assert!(
         session.views.lock().expect("not poisoned").len() <= 8,
