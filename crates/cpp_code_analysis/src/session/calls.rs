@@ -1755,23 +1755,9 @@ impl<F: FileProvider + Clone> Session<F> {
 
     /// **The file's declarations as a tree** — what an outline, a breadcrumb bar or a folding range is drawn from.
     ///
-    /// # One source: the file's own text
-    ///
-    /// An outline is about the **file**, not about the program: a declaration in a branch nobody takes belongs in an
-    /// outline, and a type a macro declares does not. So this reads the view it is given — the file's own parse
-    /// ([`Session::view_of_the_file`]) — and never the index's summary.
-    ///
-    /// **That used to be worded "the index's summary when it has one, and the buffer's own parse
-    /// when it does not", and the difference is no longer a fallback but a wrong answer.** While a
-    /// summary was the file's own text reading, the two sources agreed about everything an outline
-    /// shows. Measured in `cpp_ls`'s `the_outline_shows_the_file_and_not_the_compiler`, which is
-    /// what says the two readings must not be mixed here.
-    ///
-    /// # What it costs, and why that is not a regression
-    ///
-    /// One parse of the file's own bytes per request (the buffer, which the VFS already holds), and no dependence on a
-    /// rendering existing — so the "summary is gone between a keystroke and the next drain" case that the fallback
-    /// existed for is now the only case, and the panel never waits for a cook.
+    /// The declarations are read from the view it is given: rendered views contribute the active branches and
+    /// macro-expanded declarations, written views the file's own parse. When the view is rendered, every fact's
+    /// ranges are mapped back into file offsets here, because the outline's contract is the file the client shows.
     pub fn outline(&self, view: &FileView) -> Vec<OutlineSymbol> {
         let (tokens, _) = cpp_parser::lex(&view.source, &cpp_parser::LexerConfig::default());
         let preprocessing = preprocess(&view.source, &tokens);
@@ -1789,7 +1775,33 @@ impl<F: FileProvider + Clone> Session<F> {
             true,
         ));
 
-        outline_of(&facts)
+        let mut outline = outline_of(&facts);
+        if view.written_text().is_some() {
+            map_outline_into_the_file(view, &mut outline);
+        }
+        outline
+    }
+}
+
+/// **An outline built from a rendering, placed into the file's coordinates.**
+///
+/// The outline is still a declaration tree, but every fact's ranges are written/reading offsets until the view maps
+/// them back. The public outline contract is file offsets (that is what an editor draws).
+fn map_outline_into_the_file(view: &FileView, outline: &mut [OutlineSymbol]) {
+    for symbol in outline {
+        let fact = &mut symbol.fact;
+        let map = |range: SourceRange| -> SourceRange {
+            let Some(start) = view.file_offset_of(ReadingOffset::new(range.start_offset)) else {
+                return range;
+            };
+            let Some(end) = view.file_offset_of_end(ReadingOffset::new(range.end_offset())) else {
+                return range;
+            };
+            SourceRange::new(start.get(), end.get().saturating_sub(start.get()))
+        };
+        fact.range = map(fact.range);
+        fact.name_range = map(fact.name_range);
+        map_outline_into_the_file(view, &mut symbol.children);
     }
 }
 

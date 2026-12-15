@@ -1,17 +1,8 @@
-//! # `textDocument/documentSymbol` — the file's own structure
+//! # `textDocument/documentSymbol` — the rendered file's structure
 //!
-//! The one handler whose query is deliberately **not** the cooked reading. Every other feature asks what a compiler
-//! makes of the file; an outline asks what the file **is**, and the two answers differ in both directions:
-//!
-//! ```text
-//! #if 0                                in the outline (the reader is editing it), never compiled
-//! struct Never { int x; };
-//! #endif
-//! DECLARE_HANDLE(HWND);                not in the outline: the file writes a call, not a declaration
-//! ```
-//!
-//! So the tree comes from the file's own declarations ([`cpp_code_analysis::FileSummary::outline`]) and the nesting
-//! from their scopes — a class's members under the class, a namespace's contents under the namespace.
+//! An outline is a declaration tree of the compiler's reading: active branches and macro-expanded declarations,
+//! with the nesting from their scopes. Declarations in an untaken `#if` branch are a preprocessor fact, not part of
+//! this tree. `Session::outline` maps each fact's reading ranges back into file offsets for the protocol.
 //!
 //! # Two ranges per symbol, and the client needs both
 //!
@@ -24,9 +15,8 @@
 //!
 //! # Freshness, which for this feature is the whole game
 //!
-//! An outline is refreshed as the user types, and a file's summary is dropped the moment it is edited. That is why
-//! [`cpp_code_analysis::Session::outline`] falls back to the buffer's own parse: the alternative is a panel that
-//! blinks empty between a keystroke and the next drain.
+//! An outline is refreshed as the user types; it is served from the session's rendered view, whose cook is rebuilt
+//! by the pump after an edit.
 
 use crate::util;
 use cpp_code_analysis::DeclFact;
@@ -60,11 +50,9 @@ pub async fn on_document_symbol(
 
     snapshot_query(context.analysis(), cancel_token, move |session| {
         let path = uri_to_file_path(&uri)?;
-        // **The file's own text, not the reading a compiler takes of it.** An outline is about the file: a
-        // declaration in a branch nobody takes belongs in it, and a type a macro declares does not — see
-        // [`cpp_code_analysis::Session::outline`] for the measurement. This also makes the answer independent of
-        // whether a rendering exists yet, which is the state a file is in between a keystroke and the next drain.
-        let view = session.view_of_the_file(&path)?;
+        // The outline is the rendered file's declaration tree; its facts are mapped back into file offsets inside
+        // `Session::outline`, so the symbols below are drawn in the buffer the client shows.
+        let view = session.view(&path)?;
         let outline = session.outline(&view);
 
         Some(DocumentSymbolResponse::Nested(symbols(&view, &outline)))
