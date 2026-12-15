@@ -22,8 +22,10 @@ fn session_with(source: &str) -> (Session<MemoryFiles>, FileView) {
         CompilerConfig::default(),
     );
     session.load("/p/a.cpp");
+    session.want_cooked_reading(std::path::Path::new("/p/a.cpp"));
+    session.index_everything();
     let view = session
-        .view_of_the_file(std::path::Path::new("/p/a.cpp"))
+        .view(std::path::Path::new("/p/a.cpp"))
         .expect("the file is held");
     (session, view)
 }
@@ -32,8 +34,11 @@ fn session_with(source: &str) -> (Session<MemoryFiles>, FileView) {
 fn type_after(source: &str, needle: &str) -> Option<String> {
     let (session, view) = session_with(source);
     let at = source.find(needle).expect("the fixture writes it");
+    let at = view
+        .reading_offset_of(file::coordinates::FileOffset::new(at))
+        .expect("the fixture is in the rendering");
     session
-        .type_at(&view, file::coordinates::ReadingOffset::new(at))
+        .type_at(&view, at)
         .value()
         .map(|found| found.type_of.clone())
 }
