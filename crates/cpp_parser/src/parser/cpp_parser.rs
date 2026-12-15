@@ -704,9 +704,7 @@ impl<'a> CppParser<'a> {
         errors: &'a mut Vec<CppParseError>,
     ) -> CppParser<'a> {
         debug_assert!(
-            tokens
-                .iter()
-                .all(|token| token.kind != CppTokenKind::Hash),
+            tokens.iter().all(|token| token.kind != CppTokenKind::Hash),
             "parser input must be preprocessed: a `#` directive is not a C++ token"
         );
         let angle_closes = matching_angles(&tokens);

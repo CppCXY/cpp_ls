@@ -2515,7 +2515,8 @@ mod tests {
         // `(a) + (b)` is a sum: it starts with `(` and ends with `)` and the group closes before the end. Calling
         // it an expression would be right in this case and wrong for a statement that happens to be written that
         // way, so the answer is `Unknown` — which still rules out the call reading.
-        let (tokens, _) = cpp_parser::lex("#define A (a) + (b)", &cpp_parser::LexerConfig::default());
+        let (tokens, _) =
+            cpp_parser::lex("#define A (a) + (b)", &cpp_parser::LexerConfig::default());
         let preprocessing = preprocess("#define A (a) + (b)", &tokens);
 
         let Directive::Define(define) = &preprocessing.directives[0].directive else {
@@ -2530,10 +2531,7 @@ mod tests {
     fn an_unresolved_include_does_not_stop_the_other_facts() {
         let source = "#include <nonexistent_xyz>\nstruct W { int a; };\n";
         let (tokens, _) = cpp_parser::lex(source, &cpp_parser::LexerConfig::default());
-        let preprocessing = preprocess(
-            source,
-            &tokens,
-        );
+        let preprocessing = preprocess(source, &tokens);
 
         let files = MemoryFiles::new();
         let config = CompilerConfig::default();

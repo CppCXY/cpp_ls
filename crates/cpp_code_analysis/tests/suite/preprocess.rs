@@ -16,9 +16,9 @@ use cpp_code_analysis::{
 use cpp_parser::CppLexer;
 use cpp_parser::CppTokenKind;
 use cpp_parser::LexerConfig;
-use cpp_parser::lex;
 use cpp_parser::SourceRange;
 use cpp_parser::is_trivia;
+use cpp_parser::lex;
 use cpp_parser::{CppParser, ParserConfig};
 
 // ============================================================================

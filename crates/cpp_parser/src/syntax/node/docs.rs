@@ -219,17 +219,17 @@ impl CppDocComment {
         let node = current?;
         match CppSyntaxKind::from(node.kind()) {
             CppSyntaxKind::Declaration => CppDeclaration::cast(node),
-                // `using Point = shapes::Point;` is its own node kind rather than a `Declaration`,
-                // because its shape is not `specifiers declarators`. It is deliberately *not* added to
-                // `CppDeclaration::can_cast`: that would put every `using` into
-                // `CppTranslationUnit::get_declarations`, where a consumer would see one spelled
-                // "variable" with no name. So a `using` alias is answered here, by the accessor whose
-                // question it actually is — "what does this comment document?" — and left out of the
-                // general declaration walk.
+            // `using Point = shapes::Point;` is its own node kind rather than a `Declaration`,
+            // because its shape is not `specifiers declarators`. It is deliberately *not* added to
+            // `CppDeclaration::can_cast`: that would put every `using` into
+            // `CppTranslationUnit::get_declarations`, where a consumer would see one spelled
+            // "variable" with no name. So a `using` alias is answered here, by the accessor whose
+            // question it actually is — "what does this comment document?" — and left out of the
+            // general declaration walk.
             CppSyntaxKind::UsingDecl => CppDeclaration::cast(node),
-                // A template head is a wrapper the declaration grammar produces for
-                // `template <...> class Grid { ... };`, so a comment in front of one documents the
-                // template *declaration* — which is a `Declaration` node like any other.
+            // A template head is a wrapper the declaration grammar produces for
+            // `template <...> class Grid { ... };`, so a comment in front of one documents the
+            // template *declaration* — which is a `Declaration` node like any other.
             CppSyntaxKind::TemplateDecl => CppDeclaration::cast(node),
             _ => None,
         }
@@ -340,14 +340,14 @@ pub fn documentation_of(node: &CppSyntaxNode) -> Option<CppDocComment> {
     let candidate = previous_construct(node);
     let before = candidate?;
     match CppSyntaxKind::from(before.kind()) {
-            // A comment ends the search whichever way it goes: the forward rule never steps over one,
-            // so a comment that does not document this node means this node is not documented.
-            CppSyntaxKind::DocComment => {
-                let comment = CppDocComment::cast(before)?;
-                documents_it(&comment, node).then_some(comment)
+        // A comment ends the search whichever way it goes: the forward rule never steps over one,
+        // so a comment that does not document this node means this node is not documented.
+        CppSyntaxKind::DocComment => {
+            let comment = CppDocComment::cast(before)?;
+            documents_it(&comment, node).then_some(comment)
         }
         // Anything else ends the search, but it may hold the comment at its end: see above.
-            _ => {
+        _ => {
             let comment = last_comment_in(&before)?;
             documents_it(&comment, node).then_some(comment)
         }

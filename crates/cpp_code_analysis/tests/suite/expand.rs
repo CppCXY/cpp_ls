@@ -14,8 +14,8 @@ use cpp_code_analysis::{
     ExpandedToken, MacroTable, Origin, Token, expand, expand_with_budget, preprocess::preprocess,
 };
 use cpp_parser::CppLexer;
-use cpp_parser::LexerConfig;
 use cpp_parser::CppTokenKind;
+use cpp_parser::LexerConfig;
 
 // ============================================================================
 // Helpers

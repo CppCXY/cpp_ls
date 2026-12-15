@@ -163,27 +163,22 @@ pub fn name_at(root: &CppSyntaxNode, offset: usize) -> Option<(String, SourceRan
 /// include (`#include HEADER`) is a name rather than a path, and a directive the parser could not read is not a
 /// path either. A caller that gets `None` still has the directive's own range to fall back to, and that is the
 /// honest answer for the one shape where nothing better exists.
-pub fn header_name_in(root: &CppSyntaxNode, directive: SourceRange) -> Option<SourceRange> {
-    let token = root
-        .descendants_with_tokens()
-        .filter_map(|element| element.into_token())
-        .find(|token| {
-            CppTokenKind::from(token.kind()) == CppTokenKind::HeaderName
-                && directive.start_offset <= usize::from(token.text_range().start())
-                && usize::from(token.text_range().end()) <= directive.end_offset()
-        })?;
-
-    let range = source_range(token.text_range());
-    let text = token.text();
+pub fn header_name_in(text: &str, directive: SourceRange) -> Option<SourceRange> {
+    // The parser no longer folds a header name into a token: directive lines are not C++ grammar. The directive's
+    // own range and the file text hold the name between `<…>` or `"…"`.
+    let directive_text = text.get(directive.start_offset..directive.end_offset())?;
+    let open = directive_text.find(['<', '"'])?;
+    let close = if directive_text.as_bytes()[open] == b'<' {
+        '>'
+    } else {
+        '"'
+    };
+    let rest = &directive_text[open + 1..];
+    let end = rest.find(close)?;
 
     // The delimiters are one byte each when they are there, and a token without them (`#include vector`, which is a
     // macro include and should not have produced a `HeaderName`) keeps its own bounds.
-    let inside = text.len().saturating_sub(2);
-    if inside == 0 || !(text.starts_with('<') || text.starts_with('"')) {
-        return Some(range);
-    }
-
-    Some(SourceRange::new(range.start_offset + 1, inside))
+    Some(SourceRange::new(directive.start_offset + open + 1, end))
 }
 
 /// The `.` or `->` token **inside `position`**, wherever in it the token's own range begins.
@@ -1555,8 +1550,8 @@ fn contains_range(outer: SourceRange, inner: SourceRange) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        definition_at, identifier_written_at, member_access_at, name_at,
-        name_node_at, qualified_name_at,
+        definition_at, identifier_written_at, member_access_at, name_at, name_node_at,
+        qualified_name_at,
     };
     use crate::Binding;
     use crate::NoMacroBodies;

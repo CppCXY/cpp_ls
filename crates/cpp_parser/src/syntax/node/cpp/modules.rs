@@ -219,4 +219,3 @@ impl CppExportBlock {
         self.children()
     }
 }
-

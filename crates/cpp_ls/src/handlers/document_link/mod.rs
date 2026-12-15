@@ -61,7 +61,7 @@ pub async fn on_document_link(
         let summary = session.index().summary(&view.path)?;
 
         let headers = summary.includes.iter().filter_map(|include| {
-            document_link_of(held, include, header_name_in(&view.root, include.range))
+            document_link_of(held, include, header_name_in(&view.source, include.range))
         });
 
         // **And the modules it imports.** `import math;` names a file exactly as `#include "math.cppm"` would, and
@@ -201,7 +201,7 @@ mod tests {
             .includes
             .iter()
             .filter_map(|include| {
-                document_link_of(file, include, header_name_in(&view.root, include.range))
+                document_link_of(file, include, header_name_in(&view.source, include.range))
             })
             .collect();
 
@@ -239,7 +239,7 @@ mod tests {
             document_link_of(
                 file,
                 unresolved,
-                header_name_in(&view.root, unresolved.range),
+                header_name_in(&view.source, unresolved.range),
             )
             .is_none(),
             "an include that did not resolve leads nowhere and is not a link"
