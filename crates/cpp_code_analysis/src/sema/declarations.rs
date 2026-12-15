@@ -5995,9 +5995,9 @@ mod tests {
     use crate::summary;
     use crate::summary::DeclFact;
     use crate::summary::{DeclKind, FactGuard};
+    use cpp_parser::ParserConfig;
     use cpp_parser::SourceRange;
     use cpp_parser::source_range;
-    use cpp_parser::{CppParser, ParserConfig};
 
     /// **`export` governs two spellings, and the namespace one is the case that hid a whole library.**
     ///
@@ -6056,7 +6056,7 @@ mod tests {
                       };\n\
                       template <class _Ty> void take(_Ty value) { }\n";
 
-        let tree = CppParser::parse(source, ParserConfig::default());
+        let tree = crate::parse_with_directives(source, ParserConfig::default());
         assert_eq!(tree.get_errors(), [], "the input must parse cleanly");
 
         let root = tree.get_red_root();
@@ -6582,7 +6582,7 @@ int Box<int>::Inner::deep = 0;
     }
 
     fn facts(source: &str) -> (Vec<DeclFact>, summary::SummaryGuards) {
-        let tree = CppParser::parse(source, ParserConfig::default());
+        let tree = crate::parse_with_directives(source, ParserConfig::default());
         assert_eq!(tree.get_errors(), [], "the input must parse cleanly");
 
         let root = tree.get_red_root();
@@ -6602,7 +6602,7 @@ int Box<int>::Inner::deep = 0;
     /// The same facts, with the parameter table their `ParamsId`s name — what a test that reads a declaration's
     /// parameters needs.
     fn facts_with_parameters(source: &str) -> (Vec<DeclFact>, index::params::ParamsStore) {
-        let tree = CppParser::parse(source, ParserConfig::default());
+        let tree = crate::parse_with_directives(source, ParserConfig::default());
         assert_eq!(tree.get_errors(), [], "the input must parse cleanly");
 
         let root = tree.get_red_root();
@@ -6803,7 +6803,7 @@ public:
     }
     /// The facts of a file that **does not** parse cleanly, with the diagnostics that say so.
     fn facts_of_a_broken_file(source: &str) -> (Vec<DeclFact>, Vec<SourceRange>) {
-        let tree = CppParser::parse(source, ParserConfig::default());
+        let tree = crate::parse_with_directives(source, ParserConfig::default());
         assert_ne!(
             tree.get_errors(),
             [],

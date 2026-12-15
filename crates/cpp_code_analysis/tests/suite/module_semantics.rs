@@ -18,19 +18,19 @@ use cpp_code_analysis::ModuleGraph;
 use cpp_code_analysis::{
     CompilerConfig, FileProvider, MemoryFiles, ModuleInfo, PathInterner, scan_imports, walk,
 };
-use cpp_parser::{CppParser, ParserConfig};
+use cpp_parser::ParserConfig;
 use std::path::Path;
 
 /// Parse a source string and read its module shape.
 fn info(source: &str) -> ModuleInfo {
-    let tree = CppParser::parse(source, ParserConfig::default());
+    let tree = crate::parse_with_directives(source, ParserConfig::default());
     ModuleInfo::from_tree(&tree.get_red_root())
 }
 
 /// Walk `#include`s from a root, returning the graph and interner.
 fn include_walk(files: &MemoryFiles, root: &str) -> (FileGraph, PathInterner) {
     let source = files.read(Path::new(root)).expect("the root");
-    let tree = CppParser::parse(&source, ParserConfig::default());
+    let tree = crate::parse_with_directives(&source, ParserConfig::default());
 
     let mut interner = PathInterner::new(files.is_case_insensitive());
     let graph = walk(
@@ -48,7 +48,7 @@ fn include_walk(files: &MemoryFiles, root: &str) -> (FileGraph, PathInterner) {
 /// Scan `import`s from a root, returning the graph and interner.
 fn import_scan(files: &MemoryFiles, root: &str) -> (ModuleGraph, PathInterner) {
     let source = files.read(Path::new(root)).expect("the root");
-    let tree = CppParser::parse(&source, ParserConfig::default());
+    let tree = crate::parse_with_directives(&source, ParserConfig::default());
 
     let mut interner = PathInterner::new(files.is_case_insensitive());
     let graph = scan_imports(

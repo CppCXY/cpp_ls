@@ -14,7 +14,7 @@ use cpp_code_analysis::{
     PathInterner, QualifiedName, ScopeId, ScopeKind, ScopeTree, UnknownReason,
 };
 use cpp_parser::SourceRange;
-use cpp_parser::{CppParser, ParserConfig, source_range};
+use cpp_parser::{ParserConfig, source_range};
 use std::path::Path;
 
 /// A range at `start` with `length` bytes.
@@ -24,7 +24,7 @@ use std::path::Path;
 /// means — an offset into a file — and keeps it from depending on a parser type it should not name.
 fn range(start: usize, length: usize) -> SourceRange {
     let whole = source_range(
-        CppParser::parse(&" ".repeat(start + length), ParserConfig::default())
+        crate::parse_with_directives(&" ".repeat(start + length), ParserConfig::default())
             .get_red_root()
             .text_range(),
     );

@@ -10,7 +10,7 @@
 //! than the crash), and an ordinary nesting must stay **unreported** (a budget that fires on real code is a false
 //! positive in every file).
 
-use cpp_parser::{CppParser, ParserConfig};
+use cpp_parser::ParserConfig;
 
 /// **Fifty thousand parentheses on a 2 MiB stack** — the shape that overflowed, produced on the thread size a language
 /// server's worker has.
@@ -20,7 +20,7 @@ fn fifty_thousand_parentheses_are_reported_not_fatal() {
         .stack_size(2 * 1024 * 1024)
         .spawn(|| {
             let source = format!("int x = {}1{};\n", "(".repeat(50_000), ")".repeat(50_000));
-            let tree = CppParser::parse(&source, ParserConfig::default());
+            let tree = crate::common::parse_with_directives(&source, ParserConfig::default());
             (tree.get_tokens().len(), tree.get_errors().len())
         })
         .expect("a thread with the worker's stack")
@@ -38,7 +38,7 @@ fn fifty_thousand_parentheses_are_reported_not_fatal() {
 #[test]
 fn ordinary_nesting_is_not_reported() {
     let source = format!("int x = {}1{};\n", "(".repeat(30), ")".repeat(30));
-    let tree = CppParser::parse(&source, ParserConfig::default());
+    let tree = crate::common::parse_with_directives(&source, ParserConfig::default());
     assert!(tree.get_errors().is_empty(), "{:?}", tree.get_errors());
 }
 
@@ -51,7 +51,7 @@ fn fifty_thousand_unclosed_parentheses_terminate() {
         .stack_size(2 * 1024 * 1024)
         .spawn(|| {
             let source = format!("int x = {};\n", "(".repeat(50_000));
-            let tree = CppParser::parse(&source, ParserConfig::default());
+            let tree = crate::common::parse_with_directives(&source, ParserConfig::default());
             (tree.get_tokens().len(), tree.get_errors().len())
         })
         .expect("a thread with the worker's stack")
@@ -75,7 +75,7 @@ fn a_failed_statement_does_not_nest_the_next_one() {
     let source: String = (0..500)
         .map(|index| format!("{{\"a{index}\", \"b{index}\"}},\n"))
         .collect();
-    let tree = CppParser::parse(&source, ParserConfig::default());
+    let tree = crate::common::parse_with_directives(&source, ParserConfig::default());
 
     let mut deepest = 0usize;
     let mut pending = vec![(tree.get_red_root(), 0usize)];
@@ -100,7 +100,7 @@ fn a_failed_statement_does_not_nest_the_next_one() {
 #[test]
 fn consecutive_declarations_missing_their_semicolon_do_not_nest() {
     let source: String = (0..500).map(|index| format!("int a{index}\n")).collect();
-    let tree = CppParser::parse(&source, ParserConfig::default());
+    let tree = crate::common::parse_with_directives(&source, ParserConfig::default());
 
     let mut deepest = 0usize;
     let mut pending = vec![(tree.get_red_root(), 0usize)];

@@ -16,12 +16,12 @@
 use cpp_parser::CppClassBody;
 use cpp_parser::CppTranslationUnit;
 use cpp_parser::{
-    CppAstNode, CppDeclaration, CppDocComment, CppParser, CppSyntaxKind, CppSyntaxTree,
-    ParserConfig, documentation_of,
+    CppAstNode, CppDeclaration, CppDocComment, CppSyntaxKind, CppSyntaxTree, ParserConfig,
+    documentation_of,
 };
 
 fn parse(source: &str) -> CppSyntaxTree {
-    CppParser::parse(source, ParserConfig::default())
+    crate::common::parse_with_directives(source, ParserConfig::default())
 }
 
 /// Every documentation comment in the tree, outermost first.

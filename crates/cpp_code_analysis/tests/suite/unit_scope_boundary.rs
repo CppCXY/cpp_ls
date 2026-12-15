@@ -13,9 +13,9 @@
 //! minutes and this takes microseconds.
 
 use cpp_parser::CppNamespaceDecl;
+use cpp_parser::CppSyntaxNode;
 use cpp_parser::source_range;
 use cpp_parser::{CppAstNode, ParserConfig};
-use cpp_parser::{CppParser, CppSyntaxNode};
 
 /// The qualified scope a declaration's name sits in, by walking the tree's ancestors.
 fn scopes_around(root: &CppSyntaxNode, name_offset: usize) -> Vec<String> {
@@ -57,7 +57,7 @@ fn an_unclosed_namespace_does_not_hold_the_next_file() {
     // `RenderedUnit::file_boundaries` reports.
     let boundary = text.find("a_global_intrinsic").expect("the fixture") - "int ".len();
 
-    let tree = CppParser::parse(
+    let tree = crate::parse_with_directives(
         &text,
         ParserConfig::default().with_file_boundaries(vec![boundary]),
     );

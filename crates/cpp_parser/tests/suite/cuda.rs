@@ -10,11 +10,11 @@
 //! are declarations `nvcc`'s headers make, not syntax, and they are the analysis layer's to provide.
 
 use cpp_parser::CppSyntaxTree;
-use cpp_parser::{CppParser, ParserConfig, ProjectLanguage};
+use cpp_parser::{ParserConfig, ProjectLanguage};
 
 /// Parse `source` as CUDA and fail with every error it reported.
 fn parses_as_cuda(name: &str, source: &str) {
-    let tree = CppParser::parse(
+    let tree = crate::common::parse_with_directives(
         source,
         ParserConfig::default().with_language_family(ProjectLanguage::Cuda),
     );
@@ -27,7 +27,7 @@ fn parses_as_cuda(name: &str, source: &str) {
 
 /// Parse `source` as ordinary C++ and say how many errors it reported — the other half of every pair below.
 fn errors_as_cpp(source: &str) -> usize {
-    CppParser::parse(source, ParserConfig::default())
+    crate::common::parse_with_directives(source, ParserConfig::default())
         .get_errors()
         .len()
 }
@@ -115,7 +115,7 @@ fn a_kernel_launch_is_one_expression() {
 #[test]
 fn the_launch_is_a_node_of_its_own() {
     let source = "void host() { kernel<<<1, 32>>>(out); }";
-    let tree = CppParser::parse(
+    let tree = crate::common::parse_with_directives(
         source,
         ParserConfig::default().with_language_family(ProjectLanguage::Cuda),
     );
@@ -169,11 +169,11 @@ fn a_launch_is_three_shifts_to_a_cpp_parser() {
     // of the switch. The C++ reading is not silent about it either — it reports an error, which is what a reader
     // editing a project that has never seen `nvcc` should see.
     let source = "void host() { kernel<<<1, 32>>>(out); }";
-    let as_cuda = CppParser::parse(
+    let as_cuda = crate::common::parse_with_directives(
         source,
         ParserConfig::default().with_language_family(ProjectLanguage::Cuda),
     );
-    let as_cpp = CppParser::parse(source, ParserConfig::default());
+    let as_cpp = crate::common::parse_with_directives(source, ParserConfig::default());
     let launches = |tree: &CppSyntaxTree| {
         tree.get_red_root()
             .descendants()

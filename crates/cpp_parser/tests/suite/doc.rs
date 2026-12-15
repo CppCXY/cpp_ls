@@ -18,12 +18,10 @@ use cpp_parser::CppTokenKind;
 use cpp_parser::SourceRange;
 use cpp_parser::doc_links;
 use cpp_parser::doc_references;
-use cpp_parser::{
-    CppParser, CppSyntaxKind, CppSyntaxTree, DocCommandKind, ParserConfig, command_kind,
-};
+use cpp_parser::{CppSyntaxKind, CppSyntaxTree, DocCommandKind, ParserConfig, command_kind};
 
 fn parse(source: &str) -> CppSyntaxTree {
-    CppParser::parse(source, ParserConfig::default())
+    crate::common::parse_with_directives(source, ParserConfig::default())
 }
 
 /// Every `DocComment` node in the tree, outermost first.
@@ -409,7 +407,8 @@ fn a_comment_does_not_swallow_the_declaration() {
 #[test]
 fn the_event_stream_stays_balanced_with_comments() {
     for source in LOSS_CORPUS {
-        let (_, audit) = CppParser::parse_with_audit(source, ParserConfig::default());
+        let (_, audit) =
+            crate::common::parse_with_audit_directives(source, ParserConfig::default());
         assert!(
             audit.is_balanced(),
             "{source:?} left the event stream unbalanced: {audit:?}"
@@ -517,7 +516,8 @@ fn half_typed_comments_do_not_break_anything() {
             );
         }
 
-        let (_, audit) = CppParser::parse_with_audit(source, ParserConfig::default());
+        let (_, audit) =
+            crate::common::parse_with_audit_directives(source, ParserConfig::default());
         assert!(audit.is_balanced(), "{source:?}: {audit:?}");
     }
 }

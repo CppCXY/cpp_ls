@@ -17,13 +17,13 @@ use cpp_parser::CppImportDecl;
 use cpp_parser::CppParam;
 use cpp_parser::CppSyntaxTree;
 use cpp_parser::{
-    CppAstNode, CppAstToken, CppDeclaration, CppExpr, CppParser, CppStat, CppSyntaxKind,
-    CppTranslationUnit, ParserConfig,
+    CppAstNode, CppAstToken, CppDeclaration, CppExpr, CppStat, CppSyntaxKind, CppTranslationUnit,
+    ParserConfig,
 };
 
 /// Parse and hand back the typed root.
 fn unit(source: &str) -> (CppTranslationUnit, CppSyntaxTree) {
-    let tree = CppParser::parse(source, ParserConfig::default());
+    let tree = crate::common::parse_with_directives(source, ParserConfig::default());
     let root = CppTranslationUnit::cast(tree.get_red_root()).expect("root is a translation unit");
     (root, tree)
 }
@@ -247,7 +247,7 @@ fn a_return_without_a_semicolon_is_an_error() {
         ("a `continue`", "void f() { while (1) { continue } }\n"),
         ("a `goto`", "void f() { goto done }\n"),
     ] {
-        let tree = CppParser::parse(source, ParserConfig::default());
+        let tree = crate::common::parse_with_directives(source, ParserConfig::default());
         assert!(
             !tree.get_errors().is_empty(),
             "{what}: a missing `;` is an error in {source:?}"
@@ -256,7 +256,8 @@ fn a_return_without_a_semicolon_is_an_error() {
 
     // …and the correct spelling stays clean, which is what makes the above a statement about the `;` rather than
     // about `return`.
-    let tree = CppParser::parse("int f() { return 0; }\n", ParserConfig::default());
+    let tree =
+        crate::common::parse_with_directives("int f() { return 0; }\n", ParserConfig::default());
     assert!(
         tree.get_errors().is_empty(),
         "and `return 0;` is not an error"
@@ -656,7 +657,7 @@ fn accessors_agree_across_entry_points() {
 #[test]
 fn a_realistic_module_unit_yields_its_declarations() {
     let source = include_str!("../real_world.cpp");
-    let tree = CppParser::parse(source, ParserConfig::default());
+    let tree = crate::common::parse_with_directives(source, ParserConfig::default());
 
     assert_eq!(
         tree.get_errors(),
@@ -1043,7 +1044,7 @@ fn a_function_definition_holds_its_body() {
             "struct A {\n    A(int f) : x(f) { int q = f; }\n    int x;\n};\n",
         ),
     ] {
-        let tree = CppParser::parse(source, ParserConfig::default());
+        let tree = crate::common::parse_with_directives(source, ParserConfig::default());
         let declaration = tree
             .get_red_root()
             .descendants()
@@ -1105,7 +1106,7 @@ int f() {
     second = 2;
 }
 ";
-    let tree = CppParser::parse(source, ParserConfig::default());
+    let tree = crate::common::parse_with_directives(source, ParserConfig::default());
     let declarations: Vec<String> = tree
         .get_red_root()
         .descendants()
@@ -1408,7 +1409,7 @@ fn an_explicit_constructor_declares_its_own_name() {
             "struct A {\n    constexpr A(int f) : x(f) {}\n    int x;\n};\n",
         ),
     ] {
-        let tree = CppParser::parse(source, ParserConfig::default());
+        let tree = crate::common::parse_with_directives(source, ParserConfig::default());
         assert_eq!(tree.get_errors(), [], "{what} parses cleanly");
         let names: Vec<String> = tree
             .get_red_root()
@@ -1453,7 +1454,7 @@ fn a_lambda_where_a_designator_could_stand_is_an_initialiser_element() {
             "struct S { int a; int b; }; void f() { S s{ [0] = 1, [1] = 2 }; (void)s; }\n",
         ),
     ] {
-        let tree = CppParser::parse(source, ParserConfig::default());
+        let tree = crate::common::parse_with_directives(source, ParserConfig::default());
         assert_eq!(tree.get_errors(), [], "{what} parses cleanly: {source:?}");
     }
 }

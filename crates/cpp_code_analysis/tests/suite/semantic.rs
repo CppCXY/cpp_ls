@@ -664,7 +664,7 @@ fn a_stray_identifier_in_a_template_argument_drops_the_declarations_after_it() {
     // `After` or whether it is the fact builder that drops it. Bindings are what facts are made from —
     // `DeclarationFacts::build` walks the scopes and their bindings, not the tree — so a binding that is missing
     // moves the answer one layer down again.
-    let parsed = CppParser::parse(source, ParserConfig::default());
+    let parsed = crate::parse_with_directives(source, ParserConfig::default());
     let root = parsed.get_red_root();
     let scopes = sema::scopes::build_scopes(&root, &sema::scopes::NoMacroBodies);
     let bound: Vec<&str> = scopes

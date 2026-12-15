@@ -1,7 +1,6 @@
 //! **C++11 syntax**, as a project that adopted it would write it.
 
 use crate::common::assert_all_parse;
-use cpp_parser::CppParser;
 use cpp_parser::ParserConfig;
 
 const CONSTRUCTS: &[(&str, &str)] = &[
@@ -71,7 +70,7 @@ fn every_cpp11_construct_parses_without_an_error() {
 /// list, exactly as it is in an argument, on an assignment's right side and in a declaration's initializer.
 #[test]
 fn a_braced_range_parses() {
-    let tree = CppParser::parse(
+    let tree = crate::common::parse_with_directives(
         "void f() { for (int x : {1, 2, 3}) { (void)x; } }",
         ParserConfig::default(),
     );

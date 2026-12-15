@@ -16,7 +16,7 @@ use cpp_code_analysis::parse_compile_commands;
 use cpp_code_analysis::{
     CompilerConfig, FileProvider, MemoryFiles, PathInterner, SkipReason, Visit, walk,
 };
-use cpp_parser::{CppParser, ParserConfig};
+use cpp_parser::ParserConfig;
 use std::path::Path;
 
 /// A tiny project: a root, two headers, and a nested one.
@@ -40,7 +40,7 @@ fn walk_project(files: &MemoryFiles) -> (FileGraph, PathInterner) {
     let source = files
         .read(Path::new("src/main.cpp"))
         .expect("the root exists");
-    let tree = CppParser::parse(&source, ParserConfig::default());
+    let tree = crate::parse_with_directives(&source, ParserConfig::default());
 
     let mut interner = PathInterner::new(files.is_case_insensitive());
     let graph = walk(
@@ -58,7 +58,7 @@ fn walk_project(files: &MemoryFiles) -> (FileGraph, PathInterner) {
 /// Walk a project from a named root, with no compiler configuration.
 fn walk_from(files: &MemoryFiles, root: &str) -> (FileGraph, PathInterner) {
     let source = files.read(Path::new(root)).expect("the root exists");
-    let tree = CppParser::parse(&source, ParserConfig::default());
+    let tree = crate::parse_with_directives(&source, ParserConfig::default());
 
     let mut interner = PathInterner::new(files.is_case_insensitive());
     let graph = walk(
@@ -76,7 +76,7 @@ fn walk_from(files: &MemoryFiles, root: &str) -> (FileGraph, PathInterner) {
 /// Analyse one file and nothing it includes.
 fn file_only(files: &MemoryFiles, root: &str) -> (FileGraph, PathInterner) {
     let source = files.read(Path::new(root)).expect("the root exists");
-    let tree = CppParser::parse(&source, ParserConfig::default());
+    let tree = crate::parse_with_directives(&source, ParserConfig::default());
 
     let mut interner = PathInterner::new(files.is_case_insensitive());
     let graph = cpp_code_analysis::file_only(
@@ -228,7 +228,7 @@ fn a_cycle_is_detected() {
 
     let mut interner = PathInterner::new(false);
     let source = files.read(Path::new("a.h")).expect("a.h");
-    let tree = CppParser::parse(&source, ParserConfig::default());
+    let tree = crate::parse_with_directives(&source, ParserConfig::default());
 
     let graph = walk(
         &source,
@@ -260,7 +260,7 @@ fn a_guarded_self_include_is_a_visit_skip_not_a_cycle() {
 
     let mut interner = PathInterner::new(false);
     let source = files.read(Path::new("a.h")).expect("a.h");
-    let tree = CppParser::parse(&source, ParserConfig::default());
+    let tree = crate::parse_with_directives(&source, ParserConfig::default());
 
     let graph = walk(
         &source,
@@ -377,7 +377,7 @@ fn a_pragma_once_header_is_guarded() {
 
     let mut interner = PathInterner::new(false);
     let source = files.read(Path::new("b.cpp")).expect("b.cpp");
-    let tree = CppParser::parse(&source, ParserConfig::default());
+    let tree = crate::parse_with_directives(&source, ParserConfig::default());
     let graph = walk(
         &source,
         &tree,
@@ -414,7 +414,7 @@ fn a_missing_header_is_recorded_and_the_walk_continues() {
 
     let mut interner = PathInterner::new(false);
     let source = files.read(Path::new("main.cpp")).expect("main.cpp");
-    let tree = CppParser::parse(&source, ParserConfig::default());
+    let tree = crate::parse_with_directives(&source, ParserConfig::default());
     let graph = walk(
         &source,
         &tree,
@@ -459,7 +459,7 @@ fn an_unreadable_file_still_gets_an_entry() {
     }
 
     let source = "#include \"a.h\"\n";
-    let tree = CppParser::parse(source, ParserConfig::default());
+    let tree = crate::parse_with_directives(source, ParserConfig::default());
     let mut interner = PathInterner::new(false);
 
     let graph = walk(
@@ -709,7 +709,7 @@ fn a_command_line_define_is_in_force_from_the_start() {
         .with_file("uses.h", "int x;\n");
 
     let source = files.read(Path::new("main.cpp")).expect("main.cpp");
-    let tree = CppParser::parse(&source, ParserConfig::default());
+    let tree = crate::parse_with_directives(&source, ParserConfig::default());
     let config = CompilerConfig::new().with_define(CommandLineMacro::defined("FROM_CMDLINE"));
 
     let mut interner = PathInterner::new(false);
@@ -1133,7 +1133,7 @@ fn a_configured_project_answers_what_a_header_change_affects() {
 
     for unit in ["src/one.cpp", "src/two.cpp"] {
         let source = files.read(Path::new(unit)).expect("the unit");
-        let tree = CppParser::parse(&source, ParserConfig::default());
+        let tree = crate::parse_with_directives(&source, ParserConfig::default());
 
         // What a consumer does with the database: the unit's own command, resolved against this checkout
         // rather than the `/proj` the database was written from.
@@ -1353,7 +1353,7 @@ fn the_walk_never_panics() {
     for files in cases {
         let mut interner = PathInterner::new(false);
         let source = files.read(Path::new("a.cpp")).unwrap_or_default();
-        let tree = CppParser::parse(&source, ParserConfig::default());
+        let tree = crate::parse_with_directives(&source, ParserConfig::default());
 
         let graph = walk(
             &source,
@@ -1387,7 +1387,7 @@ fn a_chain_deeper_than_the_limit_stops() {
 
     let mut interner = PathInterner::new(false);
     let source = files.read(Path::new("h0.h")).expect("h0.h");
-    let tree = CppParser::parse(&source, ParserConfig::default());
+    let tree = crate::parse_with_directives(&source, ParserConfig::default());
     let graph = walk(
         &source,
         &tree,

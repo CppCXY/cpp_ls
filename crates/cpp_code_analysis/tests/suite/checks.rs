@@ -14,7 +14,6 @@ use cpp_code_analysis::sema::check::{RuleSeverity, RuleTag};
 use cpp_code_analysis::{
     CompilerConfig, DiagnosticCode, MemoryFiles, OpenDocuments, Session, SessionFiles, WatchFilter,
 };
-use cpp_parser::CppParser;
 use cpp_parser::ParserConfig;
 use cpp_parser::SourceRange;
 use cpp_parser::set_locale;
@@ -396,7 +395,7 @@ fn a_finding_after_a_comment_lands_on_the_line_the_reader_wrote() {
     // `rendering_at` and read against the file as **line 0**. The two numbers are asserted to differ, so this test
     // fails if the crossing is ever removed.
     let file_at = source.find("never_used").expect("the fixture writes it");
-    let rendering = CppParser::parse(
+    let rendering = crate::parse_with_directives(
         "int main() { int never_used = 1; return 0; }\n",
         ParserConfig::default(),
     );

@@ -10,10 +10,10 @@
 //! * a **throw-expression** is the second half of a keyword that already had a statement rule;
 //! * **`extern template`** and **`inline namespace`** are keyword pairs where neither keyword is a type.
 
-use cpp_parser::{CppParser, CppSyntaxKind, ParserConfig};
+use cpp_parser::{CppSyntaxKind, ParserConfig};
 
 fn parses(source: &str) {
-    let tree = CppParser::parse(source, ParserConfig::default());
+    let tree = crate::common::parse_with_directives(source, ParserConfig::default());
     assert_eq!(
         tree.get_errors(),
         [],
@@ -32,7 +32,7 @@ fn parses(source: &str) {
 }
 
 fn count(source: &str, kind: CppSyntaxKind) -> usize {
-    CppParser::parse(source, ParserConfig::default())
+    crate::common::parse_with_directives(source, ParserConfig::default())
         .get_red_root()
         .descendants()
         .filter(|node| CppSyntaxKind::from(node.kind()) == kind)
@@ -75,7 +75,7 @@ fn an_explicit_object_parameter_does_not_create_a_second_member() {
     assert_eq!(count(source, CppSyntaxKind::ThisExpr), 1);
 
     // The class holds exactly one member declaration, and the parameter belongs to it.
-    let tree = CppParser::parse(source, ParserConfig::default());
+    let tree = crate::common::parse_with_directives(source, ParserConfig::default());
     let root = tree.get_red_root();
     let class_body = root
         .descendants()
@@ -235,7 +235,10 @@ fn an_explicit_instantiation_declaration_parses() {
 
     // The `extern` and the `template` are still in the declaration's own tokens, so a consumer can see that
     // this is an instantiation *declaration* rather than a definition.
-    let tree = CppParser::parse("extern template struct S<int>;\n", ParserConfig::default());
+    let tree = crate::common::parse_with_directives(
+        "extern template struct S<int>;\n",
+        ParserConfig::default(),
+    );
     let declaration = tree
         .get_red_root()
         .descendants()
@@ -280,7 +283,10 @@ fn an_explicit_instantiation_without_extern_parses() {
 
     // The keyword is inside the declaration, as it is for the `extern` spelling: the declaration's own tokens
     // are what a consumer reads to tell an instantiation from a definition.
-    let tree = CppParser::parse("template void f<int>(int);\n", ParserConfig::default());
+    let tree = crate::common::parse_with_directives(
+        "template void f<int>(int);\n",
+        ParserConfig::default(),
+    );
     let declaration = tree
         .get_red_root()
         .descendants()
@@ -408,7 +414,7 @@ fn decltype_where_a_value_is_expected_is_refused() {
         "void f() { decltype(x); }\n",
         "void f() { decltype(x) + 1; }\n",
     ] {
-        let tree = CppParser::parse(source, ParserConfig::default());
+        let tree = crate::common::parse_with_directives(source, ParserConfig::default());
         assert_eq!(tree.to_source_text(), source, "{source:?} stays lossless");
     }
 }

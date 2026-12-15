@@ -2945,19 +2945,19 @@ fn the_constraint_evaluator_decides_the_fundamental_traits() {
     use cpp_code_analysis::sema::constraint::{
         a_requires_clause_node, satisfies, the_condition_of_node,
     };
-    use cpp_parser::{CppAstNode, CppParser, CppRequiresClause, CppSyntaxNode, ParserConfig};
+    use cpp_parser::{CppAstNode, CppRequiresClause, CppSyntaxNode, ParserConfig};
     use smol_str::SmolStr;
     use std::sync::Arc;
 
     /// The condition of an `enable_if` return type, through the production entry point.
     fn an_enable_ifs_condition(declaration: &str) -> CppSyntaxNode {
-        let tree = CppParser::parse(declaration, ParserConfig::default());
+        let tree = crate::parse_with_directives(declaration, ParserConfig::default());
         the_condition_of_node(&tree.get_red_root()).expect("the declaration carries a condition")
     }
 
     /// The condition a `requires` clause states, through the production entry point.
     fn a_requires_conditions(declaration: &str) -> CppSyntaxNode {
-        let tree = CppParser::parse(declaration, ParserConfig::default());
+        let tree = crate::parse_with_directives(declaration, ParserConfig::default());
         let clause = tree
             .get_red_root()
             .descendants()
@@ -3250,12 +3250,12 @@ fn the_constraint_evaluator_decides_the_fundamental_traits() {
         "`is_class` is a symbol-table question"
     );
 
-    let plain = CppParser::parse("void plain(int value);\n", ParserConfig::default());
+    let plain = crate::parse_with_directives("void plain(int value);\n", ParserConfig::default());
     assert!(
         the_condition_of_node(&plain.get_red_root()).is_none(),
         "an ordinary function carries no condition"
     );
-    let requires_expression = CppParser::parse(
+    let requires_expression = crate::parse_with_directives(
         "template <typename T> requires requires(T t) { t.f(); } void f(T value);\n",
         ParserConfig::default(),
     );

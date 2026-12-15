@@ -1034,7 +1034,7 @@ fn condition_argument(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cpp_parser::CppParser;
+
     use cpp_parser::CppTokenKind;
     use cpp_parser::ParserConfig;
     use cpp_parser::token_at;
@@ -1044,7 +1044,7 @@ mod tests {
     fn context_in(source: &str) -> (CompletionContext, usize, String) {
         let offset = source.find('|').expect("the fixture marks the cursor");
         let text = source.replace('|', "");
-        let root = CppParser::parse(&text, ParserConfig::default()).get_red_root();
+        let root = crate::parse_with_directives(&text, ParserConfig::default()).get_red_root();
 
         (context_at(&root, &text, offset), offset, text)
     }
@@ -1247,7 +1247,7 @@ mod tests {
         // the byte after it. Measured on a live server, the completion at the byte *after* the operator answered
         // `Name` — the names in scope — which is what this test is here to keep from happening.
         let source = "#include <string>\nint main() {\n    std::string full;\n    full.\n;\n}\n";
-        let root = CppParser::parse(source, ParserConfig::default()).get_red_root();
+        let root = crate::parse_with_directives(source, ParserConfig::default()).get_red_root();
 
         let dot = source.find("full.").expect("the fixture") + "full".len();
         assert_eq!(&source[dot..dot + 1], ".", "the fixture's operator");

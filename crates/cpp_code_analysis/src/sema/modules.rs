@@ -437,7 +437,8 @@ impl<'a, F: FileProvider> ModuleScanner<'a, F> {
                 continue;
             };
 
-            let tree = CppParser::parse(&source, ParserConfig::default());
+            let parser_text = crate::file::view::mask_preprocessor_directives(&source);
+            let tree = CppParser::parse(&parser_text, ParserConfig::default());
             let info = ModuleInfo::from_tree(&tree.get_red_root());
 
             if info.module_name.as_deref() != Some(name) {
@@ -496,7 +497,8 @@ impl<'a, F: FileProvider> ModuleScanner<'a, F> {
                 continue;
             };
 
-            let tree = CppParser::parse(&source, ParserConfig::default());
+            let parser_text = crate::file::view::mask_preprocessor_directives(&source);
+            let tree = CppParser::parse(&parser_text, ParserConfig::default());
             let info = ModuleInfo::from_tree(&tree.get_red_root());
 
             let matches = info.module_name.as_deref() == Some(module)
@@ -979,7 +981,8 @@ fn follow_imports<F: FileProvider>(
             continue;
         };
 
-        let target_tree = CppParser::parse(&target_source, ParserConfig::default());
+        let parser_text = crate::file::view::mask_preprocessor_directives(&target_source);
+        let target_tree = CppParser::parse(&parser_text, ParserConfig::default());
         let target_info = scanner.add_file(target, &target_path, &target_tree);
 
         if !graph.analysed.contains(&target) {

@@ -27,7 +27,7 @@
 //! literal, a call or an operator that no type contains can only be a value, and a value list can only be an
 //! initialiser.
 
-use cpp_parser::{CppParser, CppSyntaxKind, ParserConfig};
+use cpp_parser::{CppSyntaxKind, ParserConfig};
 
 struct Parsed {
     calls: usize,
@@ -36,7 +36,7 @@ struct Parsed {
 }
 
 fn parse(source: &str) -> Parsed {
-    let tree = CppParser::parse(source, ParserConfig::default());
+    let tree = crate::common::parse_with_directives(source, ParserConfig::default());
     let root = tree.get_red_root();
     let count = |kind: CppSyntaxKind| {
         root.descendants()
@@ -421,7 +421,7 @@ fn an_assignment_is_not_a_declaration() {
         "void f() { cache = table[key]; }\n",
         "x = 1;\n",
     ] {
-        let tree = CppParser::parse(source, ParserConfig::default());
+        let tree = crate::common::parse_with_directives(source, ParserConfig::default());
 
         assert_eq!(
             tree.get_errors(),
@@ -432,7 +432,7 @@ fn an_assignment_is_not_a_declaration() {
         // The statement is an `ExpressionStat`. Asserted on the *statement* rather than on the absence of a
         // declaration, because `void f() { ... }` is one: the statement is the node child of the `CompoundStat`
         // that holds it — a leaf token has no children, so the filter picks out the constructs.
-        let statement = CppParser::parse(source, ParserConfig::default())
+        let statement = crate::common::parse_with_directives(source, ParserConfig::default())
             .get_red_root()
             .descendants()
             .find(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::CompoundStat)
@@ -444,7 +444,7 @@ fn an_assignment_is_not_a_declaration() {
             .map(|node| CppSyntaxKind::from(node.kind()))
             // A file-scope input has no body; the statement is the root's own child.
             .or_else(|| {
-                CppParser::parse(source, ParserConfig::default())
+                crate::common::parse_with_directives(source, ParserConfig::default())
                     .get_red_root()
                     .children()
                     .next()
@@ -480,7 +480,7 @@ fn a_qualified_declarator_keeps_its_reading() {
         "int A::b = 1;\n",
         "int Outer::Inner::value = 42;\n",
     ] {
-        let tree = CppParser::parse(source, ParserConfig::default());
+        let tree = crate::common::parse_with_directives(source, ParserConfig::default());
 
         assert_eq!(
             tree.get_errors(),
@@ -531,7 +531,7 @@ fn a_cv_qualifier_after_the_type_does_not_swallow_the_name() {
         "alignas(16) const MyType value;\n",
         "void f() { char const buf[4] = { 0 }; }\n",
     ] {
-        let tree = CppParser::parse(source, ParserConfig::default());
+        let tree = crate::common::parse_with_directives(source, ParserConfig::default());
         assert_eq!(
             tree.get_errors(),
             [],
@@ -556,7 +556,7 @@ fn a_cv_qualifier_after_the_type_does_not_swallow_the_name() {
 
 /// Count the nodes of one kind in `source`.
 fn count_of(source: &str, kind: CppSyntaxKind) -> usize {
-    CppParser::parse(source, ParserConfig::default())
+    crate::common::parse_with_directives(source, ParserConfig::default())
         .get_red_root()
         .descendants()
         .filter(|node| CppSyntaxKind::from(node.kind()) == kind)
@@ -589,7 +589,7 @@ fn an_unnamed_parameter_of_an_unknown_type_is_a_parameter() {
         "void f(std::vector<T>);\n",
         "struct S { void f(T); };\n",
     ] {
-        let tree = CppParser::parse(source, ParserConfig::default());
+        let tree = crate::common::parse_with_directives(source, ParserConfig::default());
         assert_eq!(
             tree.get_errors(),
             [],
@@ -652,7 +652,7 @@ fn an_unnamed_parameter_of_an_unknown_type_is_a_parameter() {
         "void Widget::draw(Canvas&) { }\n",
         "void ns::C::method() { }\n",
     ] {
-        let tree = CppParser::parse(source, ParserConfig::default());
+        let tree = crate::common::parse_with_directives(source, ParserConfig::default());
         assert_eq!(
             tree.get_errors(),
             [],
@@ -697,7 +697,7 @@ fn a_qualified_declarator_behind_a_storage_specifier_is_still_a_definition() {
         "static void Widget::draw(T) { }\n",
         "static void Widget::draw(Canvas&) { }\n",
     ] {
-        let tree = CppParser::parse(source, ParserConfig::default());
+        let tree = crate::common::parse_with_directives(source, ParserConfig::default());
         assert_eq!(
             tree.get_errors(),
             [],

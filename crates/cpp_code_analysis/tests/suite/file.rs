@@ -14,11 +14,11 @@ use cpp_code_analysis::macros;
 use cpp_code_analysis::token;
 use cpp_code_analysis::{FileAnalysis, FileTokens, Origin};
 use cpp_parser::CppSyntaxKind;
-use cpp_parser::{CppParser, ParserConfig, SourceRange};
+use cpp_parser::{ParserConfig, SourceRange};
 
 /// Analyse a source string.
 fn analyse(source: &str) -> FileAnalysis {
-    let tree = CppParser::parse(source, ParserConfig::default());
+    let tree = crate::parse_with_directives(source, ParserConfig::default());
     assert_eq!(
         tree.to_source_text(),
         source,
@@ -264,7 +264,7 @@ fn an_expanded_token_keeps_its_origin_through_the_file_api() {
 #[test]
 fn a_node_can_be_expanded() {
     let source = "#define A 1\nint x = A;\n";
-    let tree = CppParser::parse(source, ParserConfig::default());
+    let tree = crate::parse_with_directives(source, ParserConfig::default());
     let analysis = FileAnalysis::new(source, &tree);
 
     let declaration = tree
@@ -347,7 +347,7 @@ fn a_comment_only_file_has_the_comment_s_tokens() {
 #[test]
 fn tokens_can_be_read_without_preprocessing() {
     let source = "int x;\n";
-    let tree = CppParser::parse(source, ParserConfig::default());
+    let tree = crate::parse_with_directives(source, ParserConfig::default());
     let tokens = FileTokens::from_tree(source, &tree);
 
     assert_eq!(tokens.source(), source);

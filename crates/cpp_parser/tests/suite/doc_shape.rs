@@ -29,10 +29,10 @@
 //!   which for a description on the same line as its command is the whole description.
 
 use cpp_parser::CppSyntaxNode;
-use cpp_parser::{CppKind, CppParser, CppSyntaxKind, CppSyntaxTree, CppTokenKind, ParserConfig};
+use cpp_parser::{CppKind, CppSyntaxKind, CppSyntaxTree, CppTokenKind, ParserConfig};
 
 fn parse(source: &str) -> CppSyntaxTree {
-    CppParser::parse(source, ParserConfig::default())
+    crate::common::parse_with_directives(source, ParserConfig::default())
 }
 
 /// The node kinds and token text of a subtree, as one line.

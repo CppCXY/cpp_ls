@@ -13,10 +13,10 @@
 
 use cpp_parser::CppSyntaxTree;
 use cpp_parser::source_range;
-use cpp_parser::{CppAstNode, CppNamespaceDecl, CppParser, ParserConfig};
+use cpp_parser::{CppAstNode, CppNamespaceDecl, ParserConfig};
 
 fn parse(text: &str) -> CppSyntaxTree {
-    CppParser::parse(text, ParserConfig::default())
+    crate::common::parse_with_directives(text, ParserConfig::default())
 }
 
 /// Is `name` written at file scope — no namespace above it?

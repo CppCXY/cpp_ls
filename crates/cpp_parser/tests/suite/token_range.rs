@@ -102,7 +102,7 @@ fn span_of(tokens: &[CppTokenData]) -> std::ops::Range<usize> {
 /// If this did not hold, a difference in the per-construct test could be the entry point's fault rather than the cut's.
 #[test]
 fn the_whole_stream_through_the_range_entry_point_is_the_same_parse() {
-    let whole = CppParser::parse(SOURCE, ParserConfig::default());
+    let whole = crate::common::parse_with_directives(SOURCE, ParserConfig::default());
     assert!(
         whole.get_errors().is_empty(),
         "the source itself must parse cleanly, or this test is measuring the grammar: {:?}",
@@ -135,7 +135,7 @@ fn the_whole_stream_through_the_range_entry_point_is_the_same_parse() {
 /// cut at a construct boundary must not change that construct's shape.
 #[test]
 fn every_top_level_construct_parses_the_same_from_its_own_tokens() {
-    let whole = CppParser::parse(SOURCE, ParserConfig::default());
+    let whole = crate::common::parse_with_directives(SOURCE, ParserConfig::default());
     let tokens = whole.get_tokens();
     let root = whole.get_red_root();
 
@@ -220,7 +220,7 @@ fn every_top_level_construct_parses_the_same_from_its_own_tokens() {
 /// What is *not* promised is an error-free tree, so no claim is made about the shape.
 #[test]
 fn any_run_of_tokens_parses_losslessly() {
-    let whole = CppParser::parse(SOURCE, ParserConfig::default());
+    let whole = crate::common::parse_with_directives(SOURCE, ParserConfig::default());
     let tokens = whole.get_tokens();
 
     for width in [1usize, 2, 3, 5, 8, 13, 21] {
@@ -252,7 +252,7 @@ fn any_run_of_tokens_parses_losslessly() {
 
 #[test]
 fn an_owned_token_stream_has_the_same_result_without_the_borrowed_api_copy() {
-    let whole = CppParser::parse(SOURCE, ParserConfig::default());
+    let whole = crate::common::parse_with_directives(SOURCE, ParserConfig::default());
     let owned = whole.get_tokens().to_vec();
     let tree = CppParser::parse_owned_tokens(SOURCE, owned, ParserConfig::default());
 
@@ -278,7 +278,7 @@ fn an_empty_run_is_an_empty_tree() {
 /// means **absolute**: a consumer that maps them through the same line index as the whole text needs no arithmetic.
 #[test]
 fn a_run_reports_its_own_grammar_errors_at_absolute_offsets() {
-    let whole = CppParser::parse(SOURCE, ParserConfig::default());
+    let whole = crate::common::parse_with_directives(SOURCE, ParserConfig::default());
     let tokens = whole.get_tokens();
 
     // A `for` header cut after its first `;`: a statement no production accepts whole.

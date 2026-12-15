@@ -13,8 +13,8 @@ use cpp_code_analysis::{
     CompilerConfig, FileProvider, ImportEdge, ImportOutcome, ImportTarget, MAX_IMPORT_DEPTH,
     MemoryFiles, ModuleGraph, ModuleUnit, PathInterner, Session, scan_imports,
 };
+use cpp_parser::ParserConfig;
 use cpp_parser::SourceRange;
-use cpp_parser::{CppParser, ParserConfig};
 use std::path::Path;
 
 /// Scan from a named root, with no compiler configuration.
@@ -29,7 +29,7 @@ fn scan_with(
     config: &CompilerConfig,
 ) -> (ModuleGraph, PathInterner) {
     let source = files.read(Path::new(root)).expect("the root exists");
-    let tree = CppParser::parse(&source, ParserConfig::default());
+    let tree = crate::parse_with_directives(&source, ParserConfig::default());
 
     let mut interner = PathInterner::new(files.is_case_insensitive());
     let graph = scan_imports(&tree, Path::new(root), files, config, &mut interner);
@@ -259,7 +259,7 @@ fn importers_of_is_the_reverse_edge() {
 
     for unit in ["one.cpp", "two.cpp", "three.cpp"] {
         let source = files.read(Path::new(unit)).expect("the unit");
-        let tree = CppParser::parse(&source, ParserConfig::default());
+        let tree = crate::parse_with_directives(&source, ParserConfig::default());
         graphs.push(scan_imports(
             &tree,
             Path::new(unit),
@@ -918,7 +918,7 @@ fn the_scan_never_panics() {
     for files in cases {
         let mut interner = PathInterner::new(false);
         let source = files.read(Path::new("a.cppm")).unwrap_or_default();
-        let tree = CppParser::parse(&source, ParserConfig::default());
+        let tree = crate::parse_with_directives(&source, ParserConfig::default());
 
         let graph = scan_imports(
             &tree,

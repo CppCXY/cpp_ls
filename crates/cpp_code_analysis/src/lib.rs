@@ -270,3 +270,33 @@ pub use symbol::{
     QualifiedName, Scope, ScopeId, ScopeKind, ScopeTree, UnknownReason,
 };
 pub use token::Token;
+
+/// Fixtures in this crate still write raw source with directives; the parser takes cooked tokens, so its unit tests
+/// keep the directive tokens as whitespace text (the same shape the parser used to produce before cooking was the
+/// only input).
+#[cfg(test)]
+pub(crate) fn parse_with_directives<'a>(
+    text: &'a str,
+    config: cpp_parser::ParserConfig<'a>,
+) -> cpp_parser::CppSyntaxTree {
+    use cpp_parser::{CppTokenData, CppTokenKind};
+    let (tokens, _) = cpp_parser::lex(text, &config.lexer_config());
+    let mut out = Vec::with_capacity(tokens.len());
+    let mut in_a_directive = false;
+    for token in tokens {
+        if in_a_directive {
+            if token.kind == CppTokenKind::Newline {
+                in_a_directive = false;
+                out.push(token);
+            } else {
+                out.push(CppTokenData::new(CppTokenKind::Whitespace, token.range));
+            }
+        } else if token.kind == CppTokenKind::Hash {
+            in_a_directive = true;
+            out.push(CppTokenData::new(CppTokenKind::Whitespace, token.range));
+        } else {
+            out.push(token);
+        }
+    }
+    cpp_parser::CppParser::parse_owned_tokens(text, out, config)
+}

@@ -15,7 +15,6 @@ use cpp_code_analysis::cook_with;
 use cpp_code_analysis::preprocess;
 use cpp_code_analysis::summarize;
 use cpp_code_analysis::{CookedStream, Origin, cook};
-use cpp_parser::CppParser;
 use cpp_parser::CppSyntaxKind;
 use cpp_parser::CppSyntaxTree;
 use cpp_parser::CppTokenKind;
@@ -295,7 +294,7 @@ fn defines(source: &str) -> MacroTable {
 
 /// Parse a cooked stream's rendering, the way the real tree will.
 fn parse_rendered(rendered: &RenderedCooked) -> CppSyntaxTree {
-    CppParser::parse(&rendered.text, ParserConfig::default())
+    crate::parse_with_directives(&rendered.text, ParserConfig::default())
 }
 
 /// How many tokens of a tree spell `word` — a query that needs no accessor and cannot be fooled by shape.
@@ -317,7 +316,7 @@ fn the_raw_reading_reads_every_branch_and_the_cooked_one_reads_the_compiled_bran
     let source =
         "struct S {\n#if FEATURE\n  int only_when_on;\n#else\n  int only_when_off;\n#endif\n};\n";
 
-    let raw = CppParser::parse(source, ParserConfig::default());
+    let raw = crate::parse_with_directives(source, ParserConfig::default());
     assert_eq!(raw.get_errors(), [], "both branches are readable as text");
     assert_eq!(count_of(&raw, "only_when_on"), 1);
     assert_eq!(count_of(&raw, "only_when_off"), 1);
@@ -366,7 +365,7 @@ fn the_annotation_families_read_the_same_way_cooked_as_they_do_raw() {
     ];
 
     for (source, configuration) in cases {
-        let raw = CppParser::parse(source, ParserConfig::default());
+        let raw = crate::parse_with_directives(source, ParserConfig::default());
 
         let (tokens, _) = lex(source, &LexerConfig::default());
         let cooked = cook_with(source, tokens.as_slice(), &defines(configuration));

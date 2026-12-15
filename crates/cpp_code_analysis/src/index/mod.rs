@@ -453,7 +453,8 @@ impl<'a, F: FileProvider> FileIndexer<'a, F> {
             .with_dialect(self.config.dialect())
             .with_language_family(self.config.language())
             .with_language(self.config.language_for(path));
-        let tree = CppParser::parse(&rendered.text, config);
+        let parser_text = crate::file::view::mask_preprocessor_directives(&rendered.text);
+        let tree = CppParser::parse(&parser_text, config);
         let mut summary = self.index_tree(path, &rendered.text, &tree, key, true);
         let report = summary.map_into_the_file(rendered);
 
@@ -665,6 +666,7 @@ impl<'a, F: FileProvider> FileIndexer<'a, F> {
         // to see which file's text a wrong scope came from — the rendering has no file markers in it, and the
         // boundaries are what say where one file stops.
 
+        let parser_text = crate::file::view::mask_preprocessor_directives(&stream.text);
         let tree = {
             // **And where one file's text ends and the next begins**, which is the parser's half of "a scope may not
             // cross a file boundary". `stream` has known it all along — [`crate::RenderedUnit::file_boundaries`] is
@@ -673,7 +675,7 @@ impl<'a, F: FileProvider> FileIndexer<'a, F> {
             // is the same rule from the other side: the repair this replaces was deleted on purpose, and the parser
             // is where it belongs.
             CppParser::parse(
-                &stream.text,
+                &parser_text,
                 config().with_file_boundaries(stream.file_boundaries()),
             )
         };

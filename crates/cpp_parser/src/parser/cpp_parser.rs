@@ -683,12 +683,7 @@ impl<'a> CppParser<'a> {
     ) -> CppParser<'a> {
         let (tokens, lexical_errors) = lexer::lex(text, &config.lexer_config());
         errors.extend(lexical_errors);
-        Self::with_tokens(
-            text,
-            without_preprocessor_directives(tokens),
-            config,
-            errors,
-        )
+        Self::with_tokens(text, tokens, config, errors)
     }
 
     /// A parser over an **already lexed** token stream — see [`CppParser::parse_tokens`].
@@ -2538,33 +2533,6 @@ fn is_line_layout_kind(kind: CppTokenKind) -> bool {
         kind,
         CppTokenKind::Whitespace | CppTokenKind::Newline | CppTokenKind::LineContinuation
     )
-}
-
-/// Replace directive tokens with whitespace trivia, keeping their text and ranges in the tree.
-///
-/// Preprocessor directives are not C++ constructs. The grammar has no production for them; callers that still hold
-/// raw source get the lossless tree because the tokens stay, but the grammar never sees a `#`.
-fn without_preprocessor_directives(tokens: Vec<CppTokenData>) -> Vec<CppTokenData> {
-    let mut out = Vec::with_capacity(tokens.len());
-    let mut in_a_directive = false;
-    for token in tokens {
-        if in_a_directive {
-            if token.kind == CppTokenKind::Newline {
-                in_a_directive = false;
-                out.push(token);
-            } else {
-                out.push(CppTokenData::new(CppTokenKind::Whitespace, token.range));
-            }
-            continue;
-        }
-        if token.kind == CppTokenKind::Hash {
-            in_a_directive = true;
-            out.push(CppTokenData::new(CppTokenKind::Whitespace, token.range));
-            continue;
-        }
-        out.push(token);
-    }
-    out
 }
 
 #[cfg(test)]

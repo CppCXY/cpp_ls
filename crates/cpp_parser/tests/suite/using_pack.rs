@@ -9,7 +9,7 @@
 //! a `...`.
 
 use cpp_parser::CppSyntaxTree;
-use cpp_parser::{CppParser, CppSyntaxKind, ParserConfig};
+use cpp_parser::{CppSyntaxKind, ParserConfig};
 
 /// How many nodes of a kind the tree holds.
 fn count_of(tree: &CppSyntaxTree, kind: CppSyntaxKind) -> usize {
@@ -35,7 +35,7 @@ int probe() {
     return value;
 }
 ";
-    let tree = CppParser::parse(source, ParserConfig::default());
+    let tree = crate::common::parse_with_directives(source, ParserConfig::default());
 
     assert_eq!(
         tree.to_source_text(),
@@ -67,7 +67,7 @@ int probe() {
     return value;
 }
 ";
-    let tree = CppParser::parse(source, ParserConfig::default());
+    let tree = crate::common::parse_with_directives(source, ParserConfig::default());
 
     let probe = tree
         .get_red_root()

@@ -70,12 +70,12 @@ fn a_block_literal_parses() {
 #[test]
 fn atomic_is_a_type_specifier_and_nullability_is_not_a_name() {
     use cpp_parser::features::{LanguageConfig, Standard};
-    use cpp_parser::{CppParser, CppSyntaxKind, ParserConfig};
+    use cpp_parser::{CppSyntaxKind, ParserConfig};
 
     // **`_Atomic` is C11's**, and the feature table says so; a C++ configuration has no such keyword.
     let c11 =
         ParserConfig::default().with_language(LanguageConfig::new().with_standard(Standard::C11));
-    let tree = CppParser::parse(
+    let tree = crate::common::parse_with_directives(
         "void f() { _Atomic(int) n = 0; _Atomic int m = 0; int * _Atomic p = 0; }\n",
         c11,
     );
@@ -103,7 +103,8 @@ fn atomic_is_a_type_specifier_and_nullability_is_not_a_name() {
 
     // **An unnamed parameter stays unnamed.** Before the nullability qualifiers were read, `_Nullable` stood where
     // the declarator's name goes, so this parameter was a parameter *named* `_Nullable`.
-    let tree = CppParser::parse("void f(int * _Nullable);\n", ParserConfig::default());
+    let tree =
+        crate::common::parse_with_directives("void f(int * _Nullable);\n", ParserConfig::default());
     assert!(tree.get_errors().is_empty(), "{:?}", tree.get_errors());
     let parameter = tree
         .get_red_root()

@@ -5,7 +5,6 @@
 
 use crate::common::assert_all_parse;
 use cpp_parser::CppDeclaration;
-use cpp_parser::CppParser;
 use cpp_parser::CppSyntaxNode;
 use cpp_parser::ParserConfig;
 
@@ -219,7 +218,7 @@ struct bits {
         if let Some(language) = language {
             config = config.with_language(language);
         }
-        let tree = CppParser::parse(BITS, config);
+        let tree = crate::common::parse_with_directives(BITS, config);
         assert!(
             tree.get_errors().is_empty(),
             "{name}: the struct did not parse: {:?}",
@@ -246,7 +245,7 @@ struct bits {
 #[test]
 fn dump_a_function_pointer_declaration() {
     let source = "void f() {\n    int (*fp)(int) = negate;\n}\n";
-    let tree = CppParser::parse(source, ParserConfig::default());
+    let tree = crate::common::parse_with_directives(source, ParserConfig::default());
     fn walk(node: &CppSyntaxNode, depth: usize) {
         eprintln!(
             "{}{:?} {:?}",
@@ -286,7 +285,7 @@ fn the_complex_operators_do_not_swallow_the_rest_of_the_class() {
     use cpp_parser::CppAstNode;
 
     let text = "struct C {\n    float real() const { return __real__ 1; }\n    float imag() const { return __imag__ 1; }\n    void next();\n};\n";
-    let tree = CppParser::parse(text, ParserConfig::default());
+    let tree = crate::common::parse_with_directives(text, ParserConfig::default());
     let names: Vec<String> = tree
         .get_red_root()
         .descendants()
@@ -305,14 +304,14 @@ fn the_complex_operators_do_not_swallow_the_rest_of_the_class() {
 #[test]
 fn a_nested_function_is_a_declaration_inside_a_body() {
     use cpp_parser::features::{LanguageConfig, Standard, Vendor};
-    use cpp_parser::{CppParser, CppSyntaxKind, ParserConfig};
+    use cpp_parser::{CppSyntaxKind, ParserConfig};
 
     // **GNU nested functions are C's**, so the configuration is a GNU C one; g++ refuses the construct and a
     // C++ parse must keep reading `T x(y) { … }` as a declaration followed by a block.
     let language = LanguageConfig::new()
         .with_standard(Standard::C11)
         .with_vendor(Vendor::Gnu);
-    let tree = CppParser::parse(
+    let tree = crate::common::parse_with_directives(
         "void outer(void) { int inner(int x) { return x + 1; } (void)inner(1); }\n",
         ParserConfig::default().with_language(language),
     );
@@ -338,7 +337,7 @@ fn a_nested_function_is_a_declaration_inside_a_body() {
 #[test]
 fn the_gnu_spellings_are_read_as_their_constructs() {
     use cpp_parser::features::{LanguageConfig, Standard, Vendor};
-    use cpp_parser::{CppParser, CppSyntaxKind, ParserConfig};
+    use cpp_parser::{CppSyntaxKind, ParserConfig};
 
     // **A GNU configuration**, not the permissive default: the point of these spellings is which vendor's grammar
     // reads them, and `with_language` without the vendor would leave `__typeof_unqual__` an ordinary name.
@@ -350,7 +349,10 @@ void f() { __typeof_unqual__(1) n = 1; int a = __alignof__(int); }
 _Decimal64 d; _Float32x x; __float80 g;
 _Complex double z; double _Complex w; __complex__ float c;
 ";
-    let tree = CppParser::parse(source, ParserConfig::default().with_language(language));
+    let tree = crate::common::parse_with_directives(
+        source,
+        ParserConfig::default().with_language(language),
+    );
 
     assert!(tree.get_errors().is_empty(), "{:?}", tree.get_errors());
     let root = tree.get_red_root();

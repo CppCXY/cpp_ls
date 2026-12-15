@@ -5,7 +5,6 @@
 //! does not merely produce one wrong token — it re-lexes the tail of the raw string as C++, which
 //! corrupts everything downstream. So each case asserts the exact token text, not just the kind.
 
-use cpp_parser::CppParser;
 use cpp_parser::ParserConfig;
 use cpp_parser::SourceRange;
 use cpp_parser::features;
@@ -586,7 +585,7 @@ fn a_fixed_width_float_suffix_is_part_of_the_literal() {
         ("1.0bf16", "bf16"),
         ("1.0BF16", "BF16"),
     ] {
-        let tree = CppParser::parse(text, ParserConfig::default());
+        let tree = crate::common::parse_with_directives(text, ParserConfig::default());
         let root = tree.get_red_root();
         let tokens: Vec<_> = root
             .descendants_with_tokens()
@@ -612,7 +611,7 @@ fn a_fixed_width_float_suffix_is_part_of_the_literal() {
 fn a_float16_constant_parses_as_a_return_statement() {
     let text =
         "struct limits { static constexpr _Float16 min() noexcept { return 6.1e-05F16; } };\n";
-    let tree = CppParser::parse(text, ParserConfig::default());
+    let tree = crate::common::parse_with_directives(text, ParserConfig::default());
     let errors = tree.get_errors();
 
     assert!(errors.is_empty(), "{errors:?}");

@@ -5,10 +5,10 @@
 //! a declaration of `__aicore__`, and the kernel body is not a function body. Each construct is therefore tested with
 //! the switch on, and the qualifier spellings are not accepted without it.
 
-use cpp_parser::{CppParser, ParserConfig, ProjectLanguage};
+use cpp_parser::{ParserConfig, ProjectLanguage};
 
 fn parses_as_ascend(name: &str, source: &str) {
-    let tree = CppParser::parse(
+    let tree = crate::common::parse_with_directives(
         source,
         ParserConfig::default().with_language_family(ProjectLanguage::AscendC),
     );
@@ -58,7 +58,7 @@ fn the_aicore_qualifiers_are_specifiers_in_an_ascend_unit() {
 #[test]
 fn the_simd_and_mix_qualifiers_are_specifiers_not_macros() {
     let source = "__simd_vf__ inline void vf() { }\n__global__ __mix__(1, 2) void kernel() { }\n";
-    let tree = CppParser::parse(
+    let tree = crate::common::parse_with_directives(
         source,
         ParserConfig::default().with_language_family(ProjectLanguage::AscendC),
     );
@@ -81,7 +81,7 @@ fn the_simd_and_mix_qualifiers_are_specifiers_not_macros() {
 #[test]
 fn a_kernel_at_the_start_of_a_unit_is_a_declaration() {
     let source = "__global__ __aicore__ void bad() { new int; }\n";
-    let tree = CppParser::parse(
+    let tree = crate::common::parse_with_directives(
         source,
         ParserConfig::default().with_language_family(ProjectLanguage::AscendC),
     );
@@ -110,7 +110,7 @@ void host() {
     add_kernel<<<8, nullptr, stream>>>(x, y, z);
 }
 ";
-    let tree = CppParser::parse(
+    let tree = crate::common::parse_with_directives(
         source,
         ParserConfig::default().with_language_family(ProjectLanguage::AscendC),
     );
@@ -159,7 +159,7 @@ fn a_memory_space_qualifier_is_not_the_type_name() {
     use cpp_parser::{CppAstNode, CppDeclSpecifierSeq, CppSyntaxKind};
 
     let source = "template <typename T> struct GlobalTensor { __gm__ T *address; };\n";
-    let tree = CppParser::parse(
+    let tree = crate::common::parse_with_directives(
         source,
         ParserConfig::default().with_language_family(ProjectLanguage::AscendC),
     );

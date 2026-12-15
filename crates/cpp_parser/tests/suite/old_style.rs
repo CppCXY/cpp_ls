@@ -45,7 +45,7 @@
 //! with it — including the branch that had done nothing wrong. `a_head_without_a_body_is_still_one_declaration`
 //! and `the_head_and_the_body_may_sit_in_different_conditional_branches` are the two halves of that.
 
-use cpp_parser::{CppParser, CppSyntaxKind, CppSyntaxNode, CppSyntaxTree, ParserConfig};
+use cpp_parser::{CppSyntaxKind, CppSyntaxNode, CppSyntaxTree, ParserConfig};
 
 /// A definition with everything spelled out, and its head written the way old C wrote it.
 const DEFINITION: &str =
@@ -69,7 +69,7 @@ int main(int argc, char* argv[])\n\
 }\n";
 
 fn tree(source: &str) -> CppSyntaxTree {
-    CppParser::parse(source, ParserConfig::default())
+    crate::common::parse_with_directives(source, ParserConfig::default())
 }
 
 /// Parse, and require that the result is clean in **both** senses.

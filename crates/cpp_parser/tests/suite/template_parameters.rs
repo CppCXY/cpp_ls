@@ -4,11 +4,11 @@
 //! parameter's subtree is the type's `std`. The card rendered `template <class Function, class Tuple, ... std>`, so
 //! the parameter was `std` and the pack's dots stood where its type should be.
 
-use cpp_parser::{CppAstNode, CppParser, CppTemplateDecl, CppTranslationUnit, ParserConfig};
+use cpp_parser::{CppAstNode, CppTemplateDecl, CppTranslationUnit, ParserConfig};
 
 /// The names of the template parameters of the file's first declaration.
 fn parameter_names(source: &str) -> Vec<String> {
-    let tree = CppParser::parse(source, ParserConfig::default());
+    let tree = crate::common::parse_with_directives(source, ParserConfig::default());
     assert_eq!(tree.get_errors(), [], "the fixture must parse cleanly");
     let unit = CppTranslationUnit::cast(tree.get_red_root()).expect("a translation unit");
     let declaration = unit

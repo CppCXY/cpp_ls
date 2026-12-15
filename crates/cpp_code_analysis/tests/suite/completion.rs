@@ -22,7 +22,6 @@ use cpp_code_analysis::{
     CompilerConfig, ItemKind, Known, MemoryFiles, OpenDocuments, Session, SessionFiles,
     UnknownReason, WatchFilter,
 };
-use cpp_parser::CppParser;
 use cpp_parser::ParserConfig;
 use cpp_parser::SourceRange;
 
@@ -2684,7 +2683,7 @@ void f() {
 #[test]
 fn an_arrow_is_read_as_an_arrow() {
     let text = "void f(Widget* p, Widget v) {\n    p->\n    v.member\n}\n";
-    let tree = CppParser::parse(text, ParserConfig::default());
+    let tree = crate::parse_with_directives(text, ParserConfig::default());
     let root = tree.get_red_root();
 
     let arrow = completion::context_at(&root, text, text.find("p->").expect("fixture") + 3);

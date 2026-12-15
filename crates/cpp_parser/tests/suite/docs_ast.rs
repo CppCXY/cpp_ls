@@ -12,12 +12,12 @@
 
 use cpp_parser::{
     CppAstNode, CppDocCodeBlock, CppDocCommand, CppDocCommandArg, CppDocCommandBody, CppDocComment,
-    CppDocCommentBody, CppDocInline, CppDocItem, CppParser, CppSyntaxKind, CppSyntaxNode,
-    CppSyntaxTree, DocCommandKind, ParserConfig,
+    CppDocCommentBody, CppDocInline, CppDocItem, CppSyntaxKind, CppSyntaxNode, CppSyntaxTree,
+    DocCommandKind, ParserConfig,
 };
 
 fn parse(source: &str) -> CppSyntaxTree {
-    CppParser::parse(source, ParserConfig::default())
+    crate::common::parse_with_directives(source, ParserConfig::default())
 }
 
 /// The first node of `kind` in `source`, untyped.

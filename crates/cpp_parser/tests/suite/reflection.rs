@@ -22,10 +22,10 @@
 //!   unambiguous without a lookup.
 
 use cpp_parser::CppSyntaxNode;
-use cpp_parser::{CppParser, CppSyntaxKind, ParserConfig};
+use cpp_parser::{CppSyntaxKind, ParserConfig};
 
 fn tree(source: &str) -> CppSyntaxNode {
-    CppParser::parse(source, ParserConfig::default()).get_red_root()
+    crate::common::parse_with_directives(source, ParserConfig::default()).get_red_root()
 }
 
 fn kinds(source: &str) -> Vec<CppSyntaxKind> {
@@ -36,7 +36,7 @@ fn kinds(source: &str) -> Vec<CppSyntaxKind> {
 }
 
 fn parses(source: &str) {
-    let parsed = CppParser::parse(source, ParserConfig::default());
+    let parsed = crate::common::parse_with_directives(source, ParserConfig::default());
     assert_eq!(
         parsed.get_errors(),
         [],
@@ -174,7 +174,7 @@ void f() {
     }
 }
 ";
-    let tree = CppParser::parse(source, ParserConfig::default());
+    let tree = crate::common::parse_with_directives(source, ParserConfig::default());
     assert_eq!(
         tree.get_errors(),
         [],

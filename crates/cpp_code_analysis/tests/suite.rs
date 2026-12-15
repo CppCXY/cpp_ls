@@ -5,6 +5,34 @@
 //! in 4.85 s. The files live in `tests/suite/` — a subdirectory, which cargo does not treat as a target — and this
 //! file declares each of them as a module, so they keep their own names and helpers and only the linking changes.
 
+/// Fixtures still write raw source with directives. The parser takes cooked tokens, so this test-layer helper replaces
+/// directive tokens with whitespace while keeping their ranges and text, exactly as the parser used to do.
+fn parse_with_directives<'a>(
+    text: &'a str,
+    config: cpp_parser::ParserConfig<'a>,
+) -> cpp_parser::CppSyntaxTree {
+    use cpp_parser::{CppTokenData, CppTokenKind};
+    let (tokens, _) = cpp_parser::lex(text, &config.lexer_config());
+    let mut out = Vec::with_capacity(tokens.len());
+    let mut in_a_directive = false;
+    for token in tokens {
+        if in_a_directive {
+            if token.kind == CppTokenKind::Newline {
+                in_a_directive = false;
+                out.push(token);
+            } else {
+                out.push(CppTokenData::new(CppTokenKind::Whitespace, token.range));
+            }
+        } else if token.kind == CppTokenKind::Hash {
+            in_a_directive = true;
+            out.push(CppTokenData::new(CppTokenKind::Whitespace, token.range));
+        } else {
+            out.push(token);
+        }
+    }
+    cpp_parser::CppParser::parse_owned_tokens(text, out, config)
+}
+
 #[path = "suite/alias_members.rs"]
 mod alias_members;
 #[path = "suite/alias_qualified_members.rs"]

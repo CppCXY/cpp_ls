@@ -138,7 +138,8 @@ impl FileAnalysis {
     /// For callers that have no tree yet. A caller that already parsed the file should use
     /// [`new`](Self::new), because parsing twice is the most expensive thing this layer can do.
     pub fn parse(source: &str, config: ParserConfig<'_>) -> Self {
-        let tree = CppParser::parse(source, config);
+        let parser_text = view::mask_preprocessor_directives(source);
+        let tree = CppParser::parse(&parser_text, config);
         FileAnalysis::new(source, &tree)
     }
 

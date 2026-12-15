@@ -1248,7 +1248,8 @@ impl FileView {
         if let Some(language) = language {
             parser_config = parser_config.with_language(language);
         }
-        let tree = CppParser::parse(&source, parser_config);
+        let parser_text = mask_preprocessor_directives(&source);
+        let tree = CppParser::parse(&parser_text, parser_config);
         let root = tree.get_red_root();
         // **No macro bodies**, and the answer is the point rather than a simplification: the text being parsed has
         // no invocations in it, so a body reader would be consulted for names that were already replaced.

@@ -11,7 +11,6 @@ use cpp_code_analysis::sema;
 use cpp_code_analysis::{
     CompilerConfig, Known, MemoryFiles, OpenDocuments, Session, SessionFiles, WatchFilter,
 };
-use cpp_parser::CppParser;
 use cpp_parser::ParserConfig;
 use cpp_parser::source_range;
 
@@ -209,7 +208,7 @@ void probe(bool check_parents) {
     }));
 }
 ";
-    let tree = CppParser::parse(source, ParserConfig::default());
+    let tree = crate::parse_with_directives(source, ParserConfig::default());
     let errors = tree.get_errors();
     println!("{} error(s)", errors.len());
     for error in errors {

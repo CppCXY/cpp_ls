@@ -16,10 +16,10 @@ use cpp_code_analysis::{
 use cpp_parser::CppLexer;
 use cpp_parser::CppTokenKind;
 use cpp_parser::LexerConfig;
+use cpp_parser::ParserConfig;
 use cpp_parser::SourceRange;
 use cpp_parser::is_trivia;
 use cpp_parser::lex;
-use cpp_parser::{CppParser, ParserConfig};
 
 // ============================================================================
 // Helpers
@@ -140,7 +140,7 @@ fn a_truncated_directive_is_read_as_far_as_it_goes() {
         "#pragma\n",
         "#error\n",
     ] {
-        let tree = CppParser::parse(text, ParserConfig::default());
+        let tree = crate::parse_with_directives(text, ParserConfig::default());
         assert_eq!(tree.to_source_text(), text, "{text:?}");
         let (tokens, _) = lex(text, &LexerConfig::default());
         let _ = preprocess(text, &tokens);
