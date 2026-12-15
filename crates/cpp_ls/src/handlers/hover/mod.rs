@@ -146,28 +146,10 @@ pub async fn on_hover(
         let _whole = Step("query", std::time::Instant::now());
         let path = uri_to_file_path(&uri)?;
 
-        // **The two questions about the text are asked of the file's own text.**
-        //
-        // A view is of the **rendering** — the file with its macros replaced and its directives resolved, which is
-        // where declarations, types and members are resolved, and the right reading for those. Two of the questions
-        // below are not about the program at all but about the line the reader wrote: `#include <vector>` declares
-        // nothing, and a macro's name is *gone* from the rendering because it was replaced by what it stands for.
-        // Asked of the rendering, both answer "nothing to say" — the reader sees an empty popup on the two things
-        // they most obviously want a popup for.
-        //
-        // So the answers to those two are asked of the **file's own text** — which is what `Session::header_at` and
-        // `Session::macro_definition` do by parsing the written text themselves — and the rendering answers the rest.
-        // Neither is a fallback: each is the only reading that has the thing being asked about.
-        //
-        // **The block this replaces was dead**, and it is worth naming why: it began
-        // `let written = session.view_of_the_file(&path)?;`, and `view_of_the_file` is an **ask** — it queues the
-        // work and answers `None` ("a caller that needs meaning waits for the rendering"). So the `?` returned from
-        // the whole handler and *every* hover answered `null`; the two queries below it never ran. What is left is one
-        // reading and two of its offsets: the **file's** for the two text-shaped questions, the **rendering's** for
-        // everything else.
-        //
-        // **The cursor is read from the file's own text, then mapped into the rendering.** The two
-        // steps are done in the order that cannot drift.
+        // **The cursor is read from the file's own text, then mapped into the rendering.** The written reading
+        // answers the questions about text (`#include <vector>`) before any tree is asked for; the rendering
+        // answers declarations, types, members and the rest of the program. The two offsets are kept apart because
+        // the two readings have different coordinate systems, and the order here cannot drift.
         let view_step = Step("written_file", std::time::Instant::now());
         let written_file = session.written_file(&path)?;
         drop(view_step);
@@ -181,20 +163,12 @@ pub async fn on_hover(
         ) {
             return Some(markdown(header_markdown(&header)));
         }
-        let view_step = Step("view_of_the_file", std::time::Instant::now());
-        let written = session.view_of_the_file(&path)?;
+        let view_step = Step("view", std::time::Instant::now());
+        let view = session.view(&path)?;
         drop(view_step);
-        // **The hover answers from the file's own text, not from its rendering** — and that is a fix, not a
-        // simplification. `session.view` asks for a cook when the rendering is not cached, and the cache holds eight,
-        // so on a project whose closure is a hundred files hovering the file the reader is in **evicted it** and
-        // answered `None` for that request while queuing the cook that would answer the next one. Reported from a real
-        // session as "分离定义的 cpp 文件里面没有 hover 结果", together with a log of
-        // `cook slice: asked 1, rendered 1, emptied the queue` on every hover.
-        //
-        // Everything below — `definitions`, `type_at`, `members_of`, the doc comment — is a name or type question, and
-        // the scopes that answer those are the written text's.
-        let view = written.clone();
-        let offset = file::coordinates::ReadingOffset::new(in_the_file.get());
+        // Everything below — `definitions`, `type_at`, `members_of`, the doc comment — is a name or type question,
+        // so it is asked in the reading. The written offsets for the text questions are already in `in_the_file`.
+        let offset = view.reading_offset_of(in_the_file)?;
         // **A hover inside a region this configuration does not compile says so.** The dimming raises the question,
         // and a card that answers a name in dead code without mentioning it is a confident answer about text the
         // compiler never saw. Only spans whose branch decisions were exact qualify; a guessed span gets no note rather
@@ -2380,7 +2354,7 @@ fn declaration_markdown_with(
         && let Some(the_view) = if found_file == view.path {
             Some(view.clone())
         } else {
-            session.view_of_the_file(&found_file)
+            session.view(&found_file)
         }
         && let Some(complete) = session
             .facts_of_the_view(&the_view)
@@ -2474,7 +2448,7 @@ fn declaration_markdown_with(
     // the summary would hold, so the card reads them rather than showing a class with no annotation.
     if corrected.reflection().is_none()
         && let Some(facts) = session
-            .view_of_the_file(&found_file)
+            .view(&found_file)
             .map(|view| session.facts_of_the_view(&view))
         && let Some(the_files) = facts
             .iter()
@@ -2552,7 +2526,7 @@ fn declaration_markdown_with(
     // passing them to the cursor's view found another enumerator's body — neovim's `EVENT_BUFADD` (= 0) was drawn
     // as `= 3` from whatever declaration happened to sit at that offset in `buffer.c`.
     let enumerator = session
-        .view_of_the_file(&found_file)
+        .view(&found_file)
         .and_then(|declaring_view| enumerator_value(&declaring_view, fact.name_range.start_offset));
     // **The value is folded in the unit where the declaration is read**, not in the file the cursor happens to be
     // in: a header's `UCHAR_MAX` comes from `<climits>`, which the header itself need not include — every `.cpp` that
@@ -3510,7 +3484,7 @@ fn hover_of_the_headers_unit(
         .into_iter()
         .find(|site| site.includer == unit)?;
     let at = site.at?;
-    let unit_view = session.view_of_the_file(&unit)?;
+    let unit_view = session.view(&unit)?;
     if let Known::Yes(found) = session.macro_at_a_file_offset(
         &unit_view,
         file::coordinates::FileOffset::new(at.start_offset),
