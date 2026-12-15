@@ -98,20 +98,20 @@ pub async fn on_prepare_rename(
     snapshot_query(context.analysis(), cancel_token, move |session| {
         let path = uri_to_file_path(&uri)?;
         let written = session.written_file(&path)?;
-        let view = session.view(&path)?;
         let in_the_file = util::file_offset_at_position_in_written(&written.tokens, position)?;
-        let offset = view.reading_offset_of(in_the_file)?;
         // **A macro first, then a symbol.** The two paths ask the same question of different layers: a macro lives in
         // the preprocessor's table, a symbol in the index. A cursor is on one or the other, never both, so the order
         // does not change an answer; it only decides which layer is asked first.
         let (name, range) = match session.macro_at_written(&written.tokens, in_the_file) {
             Some(found) => found,
             None => {
+                let view = session.view_of_the_rendering_now(&path)?;
+                let offset = view.reading_offset_of(in_the_file)?;
                 let (name, range) = symbol_at(session, &view, offset)?;
                 (name, file_range_of(&view, range)?)
             }
         };
-        let held = session.files().held(&view.path)?;
+        let held = session.files().held(&path)?;
 
         Some(PrepareRenameResponse::RangeWithPlaceholder {
             range: lsp_types::Range::new(

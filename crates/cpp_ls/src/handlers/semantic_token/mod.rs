@@ -724,7 +724,7 @@ pub async fn on_semantic_tokens(
 
     snapshot_query(context.analysis(), cancel_token, move |session| {
         let path = uri_to_file_path(&uri)?;
-        let view = session.view(&path)?;
+        let view = session.view_of_the_rendering_now(&path)?;
         let held = session.files().held(&view.path)?;
 
         // **No answer while the file's closure is still being read.** A name a header declares is classified

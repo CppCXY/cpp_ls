@@ -164,7 +164,9 @@ pub async fn on_hover(
             return Some(markdown(header_markdown(&header)));
         }
         let view_step = Step("view", std::time::Instant::now());
-        let view = session.view(&path)?;
+        let view = session
+            .view(&path)
+            .or_else(|| session.view_of_the_rendering_now(&path))?;
         drop(view_step);
         // Everything below — `definitions`, `type_at`, `members_of`, the doc comment — is a name or type question,
         // so it is asked in the reading. The written offsets for the text questions are already in `in_the_file`.
