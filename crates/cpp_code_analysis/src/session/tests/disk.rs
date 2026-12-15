@@ -553,7 +553,7 @@ pub(crate) fn a_stored_cook_answers_the_next_session() {
         second.unit_stats()
     );
     assert!(
-        second.view_of_the_file(&main).is_some(),
+        second.view_of_the_rendering_now(&main).is_some(),
         "and the rendering is there for a view, which is what a facts-only record could not give"
     );
     assert!(

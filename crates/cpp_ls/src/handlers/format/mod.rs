@@ -20,9 +20,8 @@
 //!
 //! # What a caller has to know
 //!
-//! `view` must be a view of the file's **own text** ([`cpp_code_analysis::Session::view_of_the_file`]), never a
-//! rendering: the answers are in the file's coordinates, and the analysis's own `format_literals` refuses a rendering
-//! rather than translating.
+//! `view` is the **rendered** reading. The answers are in the file's coordinates, so format literals are read from
+//! the written tokens ([`cpp_code_analysis::Session::written_file`]) under that view, with their ranges mapped back.
 //!
 //! ```text
 //! Session::format_literals(view, &config)     which literals, and the pieces of each — one token walk

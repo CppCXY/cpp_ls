@@ -278,7 +278,7 @@ mod tests {
         session.index_everything();
 
         let view = session
-            .view_of_the_file("/p/main.cpp")
+            .view_of_the_rendering_now("/p/main.cpp")
             .expect("the file's own reading is held");
         let file = session
             .files()
@@ -337,7 +337,7 @@ mod tests {
         session.index_everything();
 
         let view = session
-            .view_of_the_file("/p/geometry.cppm")
+            .view_of_the_rendering_now("/p/geometry.cppm")
             .expect("the file's own reading is held");
         let file = session
             .files()

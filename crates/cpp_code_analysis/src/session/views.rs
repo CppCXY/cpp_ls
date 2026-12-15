@@ -353,17 +353,6 @@ impl<F: FileProvider + Clone> Session<F> {
     /// **meaning** waits for the rendering. `None` therefore means "not now" for this file, and a caller must not
     /// read it as "no such file" — [`Session::is_indexed`] and [`Session::pending_cooking`] are how those are told
     /// apart.
-    /// **The view of the file's own text that a request about its rendering needs.**
-    ///
-    /// A completion asks some questions of the *text* — is the cursor in a comment, which directive is being typed,
-    /// where does the module name start — and those are about the file the reader is editing, not about the
-    /// rendering (which has no comments and no directives). This is the session's **cached** parse of that text
-    /// ([`Session::view_of_the_file`]), never a fresh one: a request that parsed the file again cost 400 ms for
-    /// 2.7 MB, before any completion logic, and it parsed a C file with C++'s defaults.
-    pub fn view_of_the_file(&self, path: impl AsRef<Path>) -> Option<FileView> {
-        self.view(path.as_ref())
-            .or_else(|| self.view_of_the_rendering_now(path.as_ref()))
-    }
     /// **The view of a file that a compiler's parser would see**, built if it has to be.
     ///
     /// [`Session::view`] gets the same reading **one query later** without ever blocking on it. This is for a caller

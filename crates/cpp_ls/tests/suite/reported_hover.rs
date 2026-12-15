@@ -43,7 +43,9 @@ fn a_member_of_a_class_template_instantiation_is_named() {
     let _ = session.cook(&file);
     let _ = session.index_everything();
 
-    let view = session.view_of_the_file(&file).expect("the written text");
+    let view = session
+        .view_of_the_rendering_now(&file)
+        .expect("the written text");
     let at =
         source.find("Pair<int, int>{1, 2}.sum").expect("the use") + "Pair<int, int>{1, 2}.".len();
     let hover =
@@ -98,7 +100,9 @@ fn a_member_of_an_instance_answers_in_the_instance_terms() {
     let _ = session.cook(&file);
     let _ = session.index_everything();
 
-    let view = session.view_of_the_file(&file).expect("the written text");
+    let view = session
+        .view_of_the_rendering_now(&file)
+        .expect("the written text");
     let at = source.find("box.query").expect("the use") + "box.".len();
     let hover =
         handlers::hover::hover(&session, &view, ReadingOffset::new(at), FileOffset::new(at))
@@ -162,7 +166,9 @@ fn a_member_declared_twice_shows_both_declarations_and_their_clauses() {
     session.catch_up(&file);
     let _ = session.cook(&file);
     let _ = session.index_everything();
-    let view = session.view_of_the_file(&file).expect("the written text");
+    let view = session
+        .view_of_the_rendering_now(&file)
+        .expect("the written text");
 
     // **The *last* occurrence**, because `foo.call` is a substring of `cfoo.call` — the first match was the const
     // object's use, and the mutable one's card was never asked for (measured: the assertion below failed with the
@@ -250,7 +256,9 @@ fn a_deduced_local_shows_its_type() {
     let _ = session.cook(&file);
     let _ = session.index_everything();
 
-    let view = session.view_of_the_file(&file).expect("the written text");
+    let view = session
+        .view_of_the_rendering_now(&file)
+        .expect("the written text");
     let at = source.find("tree.HasError").expect("the use");
     let hover =
         handlers::hover::hover(&session, &view, ReadingOffset::new(at), FileOffset::new(at))
@@ -308,7 +316,9 @@ fn a_member_through_a_smart_pointers_arrow_is_named() {
     let _ = session.cook(&file);
     let _ = session.index_everything();
 
-    let view = session.view_of_the_file(&file).expect("the written text");
+    let view = session
+        .view_of_the_rendering_now(&file)
+        .expect("the written text");
     let at = source.find("called = true").expect("the member");
     let hover =
         handlers::hover::hover(&session, &view, ReadingOffset::new(at), FileOffset::new(at))
@@ -369,7 +379,9 @@ fn a_local_is_not_answered_by_a_same_named_declaration_from_the_index() {
     let _ = session.cook(&file);
     let _ = session.index_everything();
 
-    let view = session.view_of_the_file(&file).expect("the written text");
+    let view = session
+        .view_of_the_rendering_now(&file)
+        .expect("the written text");
     let at = source.find("result").expect("the local") + 1;
     let text =
         handlers::hover::hover_text(&session, &view, ReadingOffset::new(at), FileOffset::new(at))
@@ -417,7 +429,9 @@ struct Widget {
     let _ = session.cook(&file);
     let _ = session.index_everything();
 
-    let view = session.view_of_the_file(&file).expect("the written text");
+    let view = session
+        .view_of_the_rendering_now(&file)
+        .expect("the written text");
     let at = source.find("See [`").expect("the fixture") + "See [`Widget::".len();
     let hover =
         handlers::hover::hover(&session, &view, ReadingOffset::new(at), FileOffset::new(at))
@@ -466,7 +480,9 @@ fn a_lambda_initializer_is_explained_rather_than_printed() {
     let _ = session.cook(&file);
     let _ = session.index_everything();
 
-    let view = session.view_of_the_file(&file).expect("the written text");
+    let view = session
+        .view_of_the_rendering_now(&file)
+        .expect("the written text");
     let at = source.find("show_division =").expect("the declaration") + "show_divisi".len();
     let hover =
         handlers::hover::hover(&session, &view, ReadingOffset::new(at), FileOffset::new(at))
@@ -530,7 +546,9 @@ fn a_construction_of_an_alias_in_a_namespace_names_the_member() {
     let _ = session.cook(&file);
     let _ = session.index_everything();
 
-    let view = session.view_of_the_file(&file).expect("the written text");
+    let view = session
+        .view_of_the_rendering_now(&file)
+        .expect("the written text");
     let at = source.find("MadeInside<Duo, int>{}.put").expect("the use")
         + "MadeInside<Duo, int>{}.".len();
     let hover =
@@ -605,7 +623,9 @@ int f() {
     let _ = session.cook(&file);
     let _ = session.index_everything();
 
-    let view = session.view_of_the_file(&file).expect("the written text");
+    let view = session
+        .view_of_the_rendering_now(&file)
+        .expect("the written text");
     let at = source.find("thing.is_text()").expect("the use") + "thing.".len();
     let hover =
         handlers::hover::hover(&session, &view, ReadingOffset::new(at), FileOffset::new(at))
@@ -693,7 +713,9 @@ struct User {
     let _ = session.cook(&file);
     let _ = session.index_everything();
 
-    let view = session.view_of_the_file(&file).expect("the written text");
+    let view = session
+        .view_of_the_rendering_now(&file)
+        .expect("the written text");
     let at = source.find("it->second").expect("the use") + "it->".len();
     let hover =
         handlers::hover::hover(&session, &view, ReadingOffset::new(at), FileOffset::new(at))
@@ -747,7 +769,9 @@ LUA_API int lua_getstack (void *L, int level, void *ar) {
     let _ = session.cook(&file);
     let _ = session.index_everything();
 
-    let view = session.view_of_the_file(&file).expect("the written text");
+    let view = session
+        .view_of_the_rendering_now(&file)
+        .expect("the written text");
     let at = source.find("int level").expect("the parameter") + "int ".len();
     let hover =
         handlers::hover::hover(&session, &view, ReadingOffset::new(at), FileOffset::new(at))
@@ -795,7 +819,9 @@ fn a_c_enumerator_card_has_its_own_enums_value() {
     let _ = session.cook(&file);
     let _ = session.index_everything();
 
-    let view = session.view_of_the_file(&file).expect("the written text");
+    let view = session
+        .view_of_the_rendering_now(&file)
+        .expect("the written text");
     let at = source.find("EVENT_BUFADD").expect("the use");
     let hover =
         handlers::hover::hover(&session, &view, ReadingOffset::new(at), FileOffset::new(at))
@@ -858,7 +884,9 @@ fn the_specifiers_of_a_card_are_expanded_in_the_unit_that_includes_the_header() 
     let _ = session.cook(&source);
     let _ = session.index_everything();
 
-    let view = session.view_of_the_file(&source).expect("the written text");
+    let view = session
+        .view_of_the_rendering_now(&source)
+        .expect("the written text");
     let card_at = |needle: &str| {
         let at = source_text.find(needle).expect("the use");
         let hover =
@@ -920,7 +948,9 @@ fn a_base_clauses_pack_argument_has_a_hover() {
     let _ = session.cook(&file);
     let _ = session.index_everything();
 
-    let view = session.view_of_the_file(&file).expect("the written text");
+    let view = session
+        .view_of_the_rendering_now(&file)
+        .expect("the written text");
     let at = source.rfind("Elements").expect("the base argument");
     let hover =
         handlers::hover::hover(&session, &view, ReadingOffset::new(at), FileOffset::new(at))
@@ -964,7 +994,9 @@ fn a_command_line_macro_has_a_card() {
     session.did_open(&file, source);
     session.load(&file);
 
-    let view = session.view_of_the_file(&file).expect("the written text");
+    let view = session
+        .view_of_the_rendering_now(&file)
+        .expect("the written text");
     let at = source.find("FEATURE_ENABLED").expect("the macro");
     let hover =
         handlers::hover::hover(&session, &view, ReadingOffset::new(at), FileOffset::new(at))

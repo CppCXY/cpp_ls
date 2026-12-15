@@ -846,7 +846,7 @@ LuaCodeFormat::LuaCodeFormat()
 }
 ";
         let (session, path) = a_held_file(text);
-        let view = session.view_of_the_file(&path).expect("a view");
+        let view = session.view_of_the_rendering_now(&path).expect("a view");
         let file = session.files().held(&path).expect("the file is held");
         let names = session.classified_names(&view);
         let tokens = encode(file, Some(&view), &names, &None, false, &[]);
@@ -884,7 +884,7 @@ void f() {
 }
 ";
         let (session, path) = a_held_file(text);
-        let view = session.view_of_the_file(&path).expect("a view");
+        let view = session.view_of_the_rendering_now(&path).expect("a view");
         let file = session.files().held(&path).expect("the file is held");
         let names = session.classified_names(&view);
 
@@ -918,7 +918,7 @@ namespace std {
 void f() { std::cout << std::endl; }
 ";
         let (session, path) = a_held_file(text);
-        let view = session.view_of_the_file(&path).expect("a view");
+        let view = session.view_of_the_rendering_now(&path).expect("a view");
         let file = session.files().held(&path).expect("the file is held");
         let names = session.classified_names(&view);
         let tokens = encode(file, Some(&view), &names, &None, false, &[]);
@@ -977,7 +977,7 @@ void f() { std::cout << std::endl; }
         session.index_everything();
 
         let path = std::path::PathBuf::from("/p/a.cpp");
-        let view = session.view_of_the_file(&path).expect("a view");
+        let view = session.view_of_the_rendering_now(&path).expect("a view");
         let file = session.files().held(&path).expect("the file is held");
         let names = session.classified_names(&view);
         let tokens = encode(file, Some(&view), &names, &None, false, &[]);
@@ -1007,7 +1007,7 @@ template <typename T>
 concept Number = std::integral<T> || std::floating_point<T>;
 ";
         let (session, path) = a_held_file(text);
-        let view = session.view_of_the_file(&path).expect("a view");
+        let view = session.view_of_the_rendering_now(&path).expect("a view");
         let file = session.files().held(&path).expect("the file is held");
         let names = session.classified_names(&view);
         let tokens = encode(file, Some(&view), &names, &None, false, &[]);
@@ -1041,7 +1041,7 @@ void f(int index, int* p) {
 }
 ";
         let (session, path) = a_held_file(text);
-        let view = session.view_of_the_file(&path).expect("a view");
+        let view = session.view_of_the_rendering_now(&path).expect("a view");
         let file = session.files().held(&path).expect("the file is held");
         let names = session.classified_names(&view);
         let tokens = encode(file, Some(&view), &names, &None, false, &[]);
@@ -1090,7 +1090,7 @@ template <class To, class From>
 constexpr bool is_assignable_v = __is_assignable(To, From);
 ";
         let (session, path) = a_held_file(text);
-        let view = session.view_of_the_file(&path).expect("a view");
+        let view = session.view_of_the_rendering_now(&path).expect("a view");
         let file = session.files().held(&path).expect("the file is held");
         let names = session.classified_names(&view);
 
@@ -1176,7 +1176,7 @@ template <template <typename, typename> class Container, typename T>
 using ContainerOf = Container<int, int>;
 ";
         let (session, path) = a_held_file(text);
-        let view = session.view_of_the_file(&path).expect("a view");
+        let view = session.view_of_the_rendering_now(&path).expect("a view");
         let file = session.files().held(&path).expect("the file is held");
         let names = session.classified_names(&view);
         let tokens = by_offset(text, &encode(file, Some(&view), &names, &None, false, &[]));
@@ -1234,7 +1234,7 @@ int f(CallInfo *ci) {
 }
 ";
         let (session, path) = a_held_file(text);
-        let view = session.view_of_the_file(&path).expect("a view");
+        let view = session.view_of_the_rendering_now(&path).expect("a view");
         let file = session.files().held(&path).expect("the file is held");
         let names = session.classified_names(&view);
         let tokens = encode(file, Some(&view), &names, &None, false, &[]);
@@ -1341,7 +1341,7 @@ int f(CallInfo *ci) {
                     \x20   constexpr ~ExpectedVoid() requires is_trivially_destructible_v<Err> = default;\n\
                     };\n";
         let (session, path) = a_held_file(text);
-        let view = session.view_of_the_file(&path).expect("a view");
+        let view = session.view_of_the_rendering_now(&path).expect("a view");
         let file = session.files().held(&path).expect("the file is held");
         let names = session.classified_names(&view);
         let tokens = encode(file, Some(&view), &names, &None, false, &[]);
@@ -1412,7 +1412,7 @@ int f(CallInfo *ci) {
         // nesting the concept inside the `TemplateDecl`, and the test was asking about a file nobody would write.
         let text = "template <class T>\nconcept UnaryCopyable = requires(T t) { t.f(); };\n";
         let (session, path) = a_held_file(text);
-        let view = session.view_of_the_file(&path).expect("a view");
+        let view = session.view_of_the_rendering_now(&path).expect("a view");
         let file = session.files().held(&path).expect("the file is held");
         let names = session.classified_names(&view);
         let tokens = encode(file, Some(&view), &names, &None, false, &[]);
@@ -1671,7 +1671,7 @@ int f(CallInfo *ci) {
                     Widget operator+(const Widget& left, const Widget& right);\n\
                     int f(Widget& w) { return w.size; }\n";
         let (session, path) = a_held_file(text);
-        let view = session.view_of_the_file(&path).expect("a view");
+        let view = session.view_of_the_rendering_now(&path).expect("a view");
         let file = session.files().held(&path).expect("the file is held");
         let names = session.classified_names(&view);
         let tokens = encode(file, Some(&view), &names, &None, false, &[]);
@@ -1792,7 +1792,7 @@ int f(CallInfo *ci) {
                     /// \\returns the width\n\
                     int width(int x);\n";
         let (session, path) = a_held_file(text);
-        let view = session.view_of_the_file(&path).expect("a view");
+        let view = session.view_of_the_rendering_now(&path).expect("a view");
         let file = session.files().held(&path).expect("the file is held");
         let names = session.classified_names(&view);
         let tokens = encode(file, Some(&view), &names, &None, false, &[]);
@@ -1840,7 +1840,7 @@ int f(CallInfo *ci) {
     fn a_module_declaration_is_drawn_and_a_variable_called_import_is_not() {
         let text = "export module math;\nimport math;\nint import = 1;\n";
         let (session, path) = a_held_file(text);
-        let view = session.view_of_the_file(&path).expect("a view");
+        let view = session.view_of_the_rendering_now(&path).expect("a view");
         let file = session.files().held(&path).expect("the file is held");
         let names = session.classified_names(&view);
         let tokens = encode(file, Some(&view), &names, &None, false, &[]);
@@ -1920,7 +1920,7 @@ int f(int value);
 // mail me at someone@example.com
 ";
         let (session, path) = a_held_file(text);
-        let view = session.view_of_the_file(&path).expect("a view");
+        let view = session.view_of_the_rendering_now(&path).expect("a view");
         let file = session.files().held(&path).expect("the file is held");
         let names = session.classified_names(&view);
         let tokens = encode(file, Some(&view), &names, &None, false, &[]);
@@ -1969,7 +1969,7 @@ int f(int value);
                     \x20   constexpr int size() const noexcept;\n\
                     };\n";
         let (session, path) = a_held_file(text);
-        let view = session.view_of_the_file(&path).expect("a view");
+        let view = session.view_of_the_rendering_now(&path).expect("a view");
         let file = session.files().held(&path).expect("the file is held");
         let names = session.classified_names(&view);
         let tokens = encode(file, Some(&view), &names, &None, false, &[]);
@@ -2011,7 +2011,7 @@ int f(int value);
                         }\n\
                     }\n";
         let (session, path) = a_held_file(text);
-        let view = session.view_of_the_file(&path).expect("a view");
+        let view = session.view_of_the_rendering_now(&path).expect("a view");
         let file = session.files().held(&path).expect("the file is held");
         let names = session.classified_names(&view);
         let tokens = encode(file, Some(&view), &names, &None, false, &[]);
@@ -2068,7 +2068,7 @@ int f(int value);
         let text = "constexpr bool ready() const { this->x = nullptr; return true; }\n\
                     auto y = 1; const int z = 2;\n";
         let (session, path) = a_held_file(text);
-        let view = session.view_of_the_file(&path).expect("a view");
+        let view = session.view_of_the_rendering_now(&path).expect("a view");
         let file = session.files().held(&path).expect("the file is held");
         let names = session.classified_names(&view);
         let tokens = encode(file, Some(&view), &names, &None, false, &[]);
@@ -2147,7 +2147,7 @@ int f(int value);
     fn a_keyword_is_coloured_and_nothing_overlaps() {
         let text = "struct Widget { int size; };\n";
         let (session, path) = a_held_file(text);
-        let view = session.view_of_the_file(&path).expect("a view");
+        let view = session.view_of_the_rendering_now(&path).expect("a view");
         let file = session.files().held(&path).expect("the file is held");
         let names = session.classified_names(&view);
 
@@ -2273,7 +2273,7 @@ void f(int y, double d, char* s) {
 }
 ";
         let (session, path) = a_held_file(text);
-        let view = session.view_of_the_file(&path).expect("a view");
+        let view = session.view_of_the_rendering_now(&path).expect("a view");
         let file = session.files().held(&path).expect("the file is held");
         let names = session.classified_names(&view);
         let formats = session.format_literals(&view, &Default::default());
@@ -2344,7 +2344,7 @@ void g() {
 }
 ";
         let (session, path) = a_held_file(escaped);
-        let view = session.view_of_the_file(&path).expect("a view");
+        let view = session.view_of_the_rendering_now(&path).expect("a view");
         let file = session.files().held(&path).expect("the file is held");
         let names = session.classified_names(&view);
         let formats = session.format_literals(&view, &Default::default());
@@ -2371,7 +2371,7 @@ void f(int width, double d) {
 }
 ";
         let (session, path) = a_held_file(text);
-        let view = session.view_of_the_file(&path).expect("a view");
+        let view = session.view_of_the_rendering_now(&path).expect("a view");
         let file = session.files().held(&path).expect("the file is held");
         let names = session.classified_names(&view);
         let formats = session.format_literals(&view, &Default::default());
@@ -2457,7 +2457,7 @@ void f(int width, double d) {
     fn a_project_that_turned_the_colouring_off_gets_no_format_tokens() {
         let text = "void f() { printf(\"%d\", 1); }\n";
         let (session, path) = a_held_file(text);
-        let view = session.view_of_the_file(&path).expect("a view");
+        let view = session.view_of_the_rendering_now(&path).expect("a view");
         let file = session.files().held(&path).expect("the file is held");
         let names = session.classified_names(&view);
 
@@ -2495,7 +2495,7 @@ void f(int width, double d) {
         // where the inspector showed `typename` as nothing and `T` as a `typeParameter`.
         let text = "constexpr auto kTyped = []<typename T>(T value) {\n    return value * 2;\n};\n";
         let (session, path) = a_held_file(text);
-        let view = session.view_of_the_file(&path).expect("a view");
+        let view = session.view_of_the_rendering_now(&path).expect("a view");
         let file = session.files().held(&path).expect("the file is held");
         let names = session.classified_names(&view);
         let tokens = encode(file, Some(&view), &names, &None, false, &[]);
@@ -2554,7 +2554,7 @@ namespace std {
 void f() { std::cout << std::endl; }
 ";
         let (session, path) = a_held_file(text);
-        let view = session.view_of_the_file(&path).expect("a view");
+        let view = session.view_of_the_rendering_now(&path).expect("a view");
         let file = session.files().held(&path).expect("the file is held");
         let names = session.classified_names(&view);
         let tokens = encode(file, Some(&view), &names, &None, false, &[]);
@@ -2610,7 +2610,7 @@ void Pattern::Lex(int reader) {}
         session.want_cooked_reading(std::path::Path::new("/p/a.cpp"));
         session.index_everything();
         let path = std::path::PathBuf::from("/p/a.cpp");
-        let view = session.view_of_the_file(&path).expect("a view");
+        let view = session.view_of_the_rendering_now(&path).expect("a view");
         let file = session.files().held(&path).expect("the file is held");
         let names = session.classified_names(&view);
         let tokens = encode(file, Some(&view), &names, &None, false, &[]);
@@ -2653,7 +2653,7 @@ Pattern::Pattern() {}
 void Pattern::Lex(int reader) {}
 ";
         let (session, path) = a_held_file(text);
-        let view = session.view_of_the_file(&path).expect("a view");
+        let view = session.view_of_the_rendering_now(&path).expect("a view");
         let file = session.files().held(&path).expect("the file is held");
         let names = session.classified_names(&view);
         let tokens = encode(file, Some(&view), &names, &None, false, &[]);
@@ -2681,7 +2681,7 @@ public:
 };
 ";
         let (session, path) = a_held_file(text);
-        let view = session.view_of_the_file(&path).expect("a view");
+        let view = session.view_of_the_rendering_now(&path).expect("a view");
         let file = session.files().held(&path).expect("the file is held");
         let names = session.classified_names(&view);
         let tokens = encode(file, Some(&view), &names, &None, false, &[]);
@@ -2722,7 +2722,7 @@ LuaCodeFormat::LuaCodeFormat()
 }
 ";
         let (session, path) = a_held_file(text);
-        let view = session.view_of_the_file(&path).expect("a view");
+        let view = session.view_of_the_rendering_now(&path).expect("a view");
         let file = session.files().held(&path).expect("the file is held");
         let names = session.classified_names(&view);
         let tokens = encode(file, Some(&view), &names, &None, false, &[]);
@@ -2756,7 +2756,7 @@ void LuaCodeFormat::NameStyleCheck(int style) {
 }
 ";
         let (session, path) = a_held_file(text);
-        let view = session.view_of_the_file(&path).expect("a view");
+        let view = session.view_of_the_rendering_now(&path).expect("a view");
         let file = session.files().held(&path).expect("the file is held");
         let names = session.classified_names(&view);
         let tokens = encode(file, Some(&view), &names, &None, false, &[]);

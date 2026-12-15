@@ -344,7 +344,9 @@ fn a_declaration_table_is_created_only_at_an_entry_point() {
 #[test]
 fn a_view_reads_its_syntax_once() {
     let session = session_with(&[("/p/a.cpp", "auto f() { return 1; }\n")]);
-    let view = session.view_of_the_file("/p/a.cpp").expect("a view");
+    let view = session
+        .view_of_the_rendering_now("/p/a.cpp")
+        .expect("a view");
     assert!(
         std::ptr::eq(view.syntax(), view.syntax()),
         "the second ask is the first analysis, not a second walk"

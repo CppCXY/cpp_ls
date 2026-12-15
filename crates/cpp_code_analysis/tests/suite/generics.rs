@@ -226,7 +226,7 @@ void f() {
         rounds += 1;
     }
     let view = session
-        .view_of_the_file(std::path::Path::new("/p/a.cpp"))
+        .view_of_the_rendering_now(std::path::Path::new("/p/a.cpp"))
         .expect("a view");
     let at = source.find("p->").expect("the fixture") + 3;
     let set = session.completions(&view, FileOffset::new(at));
@@ -274,7 +274,7 @@ void f() {
         rounds += 1;
     }
     let view = session
-        .view_of_the_file(std::path::Path::new("/p/a.cpp"))
+        .view_of_the_rendering_now(std::path::Path::new("/p/a.cpp"))
         .expect("a view");
     let at = source.find("p->").expect("the fixture") + 3;
     let set = session.completions(&view, FileOffset::new(at));
@@ -328,7 +328,7 @@ void f() {
         rounds += 1;
     }
     let view = session
-        .view_of_the_file(std::path::Path::new("/p/a.cpp"))
+        .view_of_the_rendering_now(std::path::Path::new("/p/a.cpp"))
         .expect("a view");
     let at = source.find("text.").expect("the fixture") + 5;
     let set = session.completions(&view, FileOffset::new(at));

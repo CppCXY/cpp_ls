@@ -388,7 +388,9 @@ mod tests {
         let path = PathBuf::from("/p/a.cpp");
         let held = session.files().held(&path).expect("the file is held");
         let source = held.text.to_string();
-        let view = session.view_of_the_file(&path).expect("the file parses");
+        let view = session
+            .view_of_the_rendering_now(&path)
+            .expect("the file parses");
 
         {
             let needle = "Widget w;";
@@ -444,7 +446,7 @@ mod tests {
             .expect("held");
         let source = held.text.to_string();
         let view = session
-            .view_of_the_file(PathBuf::from("/p/a.cpp"))
+            .view_of_the_rendering_now(PathBuf::from("/p/a.cpp"))
             .expect("parses");
         // **On `size`, not on `w`** — a cursor on the object asks about the object, which is the right answer for that
         // caret and not what this test is about.

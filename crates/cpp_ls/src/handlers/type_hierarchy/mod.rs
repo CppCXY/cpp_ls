@@ -281,7 +281,7 @@ mod tests {
     fn prepare_finds_the_class_under_the_cursor() {
         let session = family();
         let view = session
-            .view_of_the_file(std::path::Path::new("/p/derived.h"))
+            .view_of_the_rendering_now(std::path::Path::new("/p/derived.h"))
             .expect("a view");
         let at = DERIVED.find("Derived :").expect("the fixture names it");
         let reading = view
@@ -293,7 +293,7 @@ mod tests {
 
         // A cursor on `int` inside `Base` is not a class.
         let base = session
-            .view_of_the_file(std::path::Path::new("/p/base.h"))
+            .view_of_the_rendering_now(std::path::Path::new("/p/base.h"))
             .expect("a view");
         let at = BASE.find("virtual").expect("the fixture writes it");
         let reading = base

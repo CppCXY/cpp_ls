@@ -29,7 +29,9 @@ fn the_card(source: &str, needle: &str) -> String {
     let _ = session.cook(&file);
     let _ = session.index_everything();
 
-    let view = session.view_of_the_file(&file).expect("the written text");
+    let view = session
+        .view_of_the_rendering_now(&file)
+        .expect("the written text");
     // **On the name**, not on the attribute: the attribute has a card of its own, and the one this asks about is the
     // declaration it decorates.
     let start = source.find(needle).expect("the fixture writes the needle");

@@ -482,7 +482,7 @@ mod tests {
         let text = "namespace ns {\r\n\tstruct Widget {\r\n\t\tint size;\r\n\t\tvoid f();\r\n\t};\r\n}\r\n";
         let (session, path) = a_session(text);
         let view = session
-            .view_of_the_file(&path)
+            .view_of_the_rendering_now(&path)
             .expect("a view of the file's own text");
         let outline = session.outline(&view);
 
@@ -592,7 +592,7 @@ mod tests {
         let text = "int a = 1, b = 2;\n";
         let (session, path) = a_session(text);
         let view = session
-            .view_of_the_file(&path)
+            .view_of_the_rendering_now(&path)
             .expect("a view of the file's own text");
         let outline = session.outline(&view);
         let symbols = symbols(&view, &outline);
@@ -658,7 +658,7 @@ constexpr bool test_triviality_of_assignment_all() {
 ";
         let (session, path) = a_session(text);
         let view = session
-            .view_of_the_file(&path)
+            .view_of_the_rendering_now(&path)
             .expect("a view of the file's own text");
         let outline = session.outline(&view);
         let symbols = symbols(&view, &outline);
@@ -760,7 +760,7 @@ constexpr void test_triviality_of_assignment() {
 ";
         let (session, path) = a_session(text);
         let view = session
-            .view_of_the_file(&path)
+            .view_of_the_rendering_now(&path)
             .expect("a view of the file's own text");
         let outline = session.outline(&view);
         let symbols = symbols(&view, &outline);
@@ -850,7 +850,7 @@ public:
 ";
         let (session, path) = a_session(text);
         let view = session
-            .view_of_the_file(&path)
+            .view_of_the_rendering_now(&path)
             .expect("a view of the file's own text");
         let outline = session.outline(&view);
         let symbols = symbols(&view, &outline);

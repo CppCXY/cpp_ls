@@ -3746,7 +3746,7 @@ mod tests {
         );
         session.load("/p/a.cpp");
         let view = session
-            .view_of_the_file(std::path::Path::new("/p/a.cpp"))
+            .view_of_the_rendering_now(std::path::Path::new("/p/a.cpp"))
             .expect("a view");
         let _ = tree;
 
@@ -3778,7 +3778,7 @@ mod tests {
         );
         session.load("/p/s.cpp");
         let view = session
-            .view_of_the_file(std::path::Path::new("/p/s.cpp"))
+            .view_of_the_rendering_now(std::path::Path::new("/p/s.cpp"))
             .expect("a view");
         let offset = shifted.find(" A").expect("the fixture") + 1;
         assert_eq!(enumerator_value(&view, offset), None);

@@ -262,7 +262,7 @@ pub fn open(args: &ProjectArgs) -> Result<Opened, String> {
     let indexed = indexed.elapsed();
 
     let view_at = Instant::now();
-    let view = session.view_of_the_file(&file).ok_or_else(|| {
+    let view = session.view_of_the_rendering_now(&file).ok_or_else(|| {
         format!(
             "{} was opened and cooked, and the session has no view of it",
             file.display()

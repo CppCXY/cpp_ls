@@ -119,7 +119,7 @@ int Report::joined(int separator) const {
 
     // **And the handler's answer** — asked at the declaration, answered with the definition.
     let view = session
-        .view_of_the_file(&interface)
+        .view_of_the_rendering_now(&interface)
         .expect("the interface has a view");
     let at = interface_text.find("joined").expect("the declaration") + 1;
     let definition = session.definition(&view, ReadingOffset::new(at));

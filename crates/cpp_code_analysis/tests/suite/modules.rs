@@ -1346,7 +1346,7 @@ fn a_module_name_is_offered_after_import() {
     session.index_everything();
 
     let view = session
-        .view_of_the_file("src/main.cpp")
+        .view_of_the_rendering_now("src/main.cpp")
         .expect("the file is held");
     let cursor = text.find("import ").expect("the fixture writes it") + "import ".len();
 
@@ -1513,7 +1513,7 @@ fn an_exported_namespace_and_its_concept_are_exported_facts() {
 
     // **And the consequence the reader sees**: the name is offered in the importing file.
     let view = session
-        .view_of_the_file("src/main.cpp")
+        .view_of_the_rendering_now("src/main.cpp")
         .expect("the caller is held");
     let cursor = caller.find("mat").expect("the fixture writes it") + "mat".len();
     let offered = session.completions(&view, FileOffset::new(cursor));

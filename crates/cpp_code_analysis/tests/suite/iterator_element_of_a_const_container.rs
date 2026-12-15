@@ -143,7 +143,7 @@ fn an_auto_from_begin_is_the_iterator_alias_and_its_deref_is_the_element() {
     session.add_project_files([std::path::PathBuf::from("/p/a.cpp")]);
     session.index_everything();
     let view = session
-        .view_of_the_file("/p/a.cpp")
+        .view_of_the_rendering_now("/p/a.cpp")
         .expect("the file is readable");
 
     let Known::Yes(iterator) =
@@ -196,7 +196,7 @@ fn a_map_pair_member_is_typed_without_a_pair_declaration() {
     session.add_project_files([std::path::PathBuf::from("/p/a.cpp")]);
     session.index_everything();
     let view = session
-        .view_of_the_file("/p/a.cpp")
+        .view_of_the_rendering_now("/p/a.cpp")
         .expect("the file is readable");
 
     let Known::Yes(second) = session.type_of_the_expression(&view, &the_node(&view, "it->second"))
@@ -229,7 +229,7 @@ fn a_find_on_a_const_container_is_the_iterator_alias_it_returns() {
     session.add_project_files([std::path::PathBuf::from("/p/a.cpp")]);
     session.index_everything();
     let view = session
-        .view_of_the_file("/p/a.cpp")
+        .view_of_the_rendering_now("/p/a.cpp")
         .expect("the file is readable");
 
     // **The call is the iterator alias**, not its element: `auto it = configMap.find(0)` declares a

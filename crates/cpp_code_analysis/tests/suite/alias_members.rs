@@ -65,7 +65,7 @@ fn an_alias_templates_members_are_the_members_of_the_class_it_names() {
     session.add_project_files([std::path::PathBuf::from("/p/a.cpp")]);
     session.index_everything();
     let view = session
-        .view_of_the_file("/p/a.cpp")
+        .view_of_the_rendering_now("/p/a.cpp")
         .expect("the file is readable");
 
     for alias in ["MadeOf<Store, int>", "Twice<int>", "Store<int>"] {
@@ -128,7 +128,7 @@ int read(const IntBox &box) {
     session.add_project_files([std::path::PathBuf::from("/p/a.cpp")]);
     session.index_everything();
     let view = session
-        .view_of_the_file("/p/a.cpp")
+        .view_of_the_rendering_now("/p/a.cpp")
         .expect("the file is readable");
 
     let subscript = view
@@ -192,7 +192,7 @@ void use() {
     session.add_project_files([std::path::PathBuf::from("/p/a.cpp")]);
     session.index_everything();
     let view = session
-        .view_of_the_file("/p/a.cpp")
+        .view_of_the_rendering_now("/p/a.cpp")
         .expect("the file is readable");
 
     for alias in ["MadeOutside<Duo, int>", "MadeInside<Duo, int>"] {

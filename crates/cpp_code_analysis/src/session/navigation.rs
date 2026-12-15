@@ -361,7 +361,7 @@ impl<F: FileProvider + Clone> Session<F> {
     /// A colour is painted on the text the reader has in the buffer, and the answers here are **file offsets**. A
     /// rendering's offsets are its own (see [`FileView::file_offset_of`]), and a format string is a *literal*: the cook
     /// never expands one, but it does move everything after the macros it did expand. So this reads
-    /// [`Session::view_of_the_file`] and refuses a rendering — the same rule `push_doc_commands` one layer up states
+    /// [`Session::written_file`] and reads its tokens — the same rule `push_doc_commands` one layer up states
     /// for a comment, and for the same reason.
     ///
     /// # Why the tokens rather than the tree

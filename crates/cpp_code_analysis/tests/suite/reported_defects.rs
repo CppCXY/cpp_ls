@@ -249,7 +249,9 @@ fn a_braced_initialisation_of_a_class_template_keeps_its_arguments() {
          }\n",
     )]);
     let path = std::path::Path::new("/p/a.cpp");
-    let view = session.view_of_the_file(path).expect("the written text");
+    let view = session
+        .view_of_the_rendering_now(path)
+        .expect("the written text");
     let source = view.source.clone();
     let nodes: Vec<CppSyntaxNode> = view.root.descendants().collect();
 
@@ -333,7 +335,9 @@ fn a_member_function_records_its_qualifiers_and_its_requires_clause() {
          };\n",
     )]);
     let path = std::path::Path::new("/p/a.cpp");
-    let view = session.view_of_the_file(path).expect("the written text");
+    let view = session
+        .view_of_the_rendering_now(path)
+        .expect("the written text");
 
     let is_const = |fact: &DeclFact| fact.modifiers.bits() & DeclModifiers::CONST.bits() != 0;
 
@@ -432,7 +436,9 @@ fn a_call_of_a_type_and_an_arrow_through_a_handle() {
          }\n",
     )]);
     let path = std::path::Path::new("/p/a.cpp");
-    let view = session.view_of_the_file(path).expect("the written text");
+    let view = session
+        .view_of_the_rendering_now(path)
+        .expect("the written text");
     let source = view.source.clone();
 
     let type_of_member = |needle: &str| {
@@ -478,7 +484,9 @@ fn a_type_whose_last_segment_is_the_declared_name_is_not_dropped() {
          }\n",
     )]);
     let path = std::path::Path::new("/p/a.cpp");
-    let view = session.view_of_the_file(path).expect("the written text");
+    let view = session
+        .view_of_the_rendering_now(path)
+        .expect("the written text");
     let source = view.source.clone();
 
     for (declaration, type_of) in [
@@ -540,7 +548,9 @@ fn a_braced_initialisation_of_a_class_template_deduces_its_arguments() {
          }\n",
     )]);
     let path = std::path::Path::new("/p/a.cpp");
-    let view = session.view_of_the_file(path).expect("the written text");
+    let view = session
+        .view_of_the_rendering_now(path)
+        .expect("the written text");
     let source = view.source.clone();
     let at_of = |needle: &str| {
         let at = source.find(needle).expect("the use");
@@ -599,7 +609,9 @@ fn a_member_of_a_template_base_is_substituted_with_the_base_arguments() {
         ),
     ]);
     let path = std::path::Path::new("/p/a.cpp");
-    let view = session.view_of_the_file(path).expect("the written text");
+    let view = session
+        .view_of_the_rendering_now(path)
+        .expect("the written text");
 
     let Known::Yes(listed) = session.members_of(&view, "Node") else {
         panic!("`Node` is declared in this file");
@@ -660,7 +672,9 @@ fn a_braced_construction_in_an_expression_deduces_its_arguments() {
          }\n",
     )]);
     let path = std::path::Path::new("/p/a.cpp");
-    let view = session.view_of_the_file(path).expect("the written text");
+    let view = session
+        .view_of_the_rendering_now(path)
+        .expect("the written text");
     let source = view.source.clone();
     let at = source.find("auto p").expect("the fixture") + "auto p".len() - 1;
 
@@ -695,7 +709,9 @@ fn a_structured_binding_over_a_project_class_takes_its_members_types() {
          }\n",
     )]);
     let path = std::path::Path::new("/p/a.cpp");
-    let view = session.view_of_the_file(path).expect("the written text");
+    let view = session
+        .view_of_the_rendering_now(path)
+        .expect("the written text");
     let source = view.source.clone();
     let at = |needle: &str| source.find(needle).expect("the fixture");
 
@@ -737,7 +753,9 @@ fn a_braced_construction_of_a_template_id_is_typed() {
          }\n",
     )]);
     let path = std::path::Path::new("/p/a.cpp");
-    let view = session.view_of_the_file(path).expect("the written text");
+    let view = session
+        .view_of_the_rendering_now(path)
+        .expect("the written text");
     let source = view.source.clone();
 
     // **At the variable's own name**, not after the `=`: the first byte of the initializer is the head of the
@@ -769,7 +787,9 @@ fn a_pointer_subscript_is_its_pointee() {
         "int main() {\n    int* a;\n    a = new int(42);\n    auto x = a[0];\n    return 0;\n}\n",
     )]);
     let path = std::path::Path::new("/p/a.cpp");
-    let view = session.view_of_the_file(path).expect("the written text");
+    let view = session
+        .view_of_the_rendering_now(path)
+        .expect("the written text");
     let source = view.source.clone();
     let at = source.find("auto x").expect("the fixture") + "auto x".len() - 1;
     assert_eq!(
@@ -792,7 +812,9 @@ fn a_returned_local_states_its_type() {
         "auto make() {\n    std::vector<int> result;\n    return result;\n}\n",
     )]);
     let path = std::path::Path::new("/p/a.cpp");
-    let view = session.view_of_the_file(path).expect("the written text");
+    let view = session
+        .view_of_the_rendering_now(path)
+        .expect("the written text");
     let source = view.source.clone();
     let _ = &source;
     // **The index's fact, not the binding's.** `Session::definition` answers a *place to jump to* and records no return
@@ -844,7 +866,9 @@ fn a_qualified_name_is_resolved_through_a_namespace_alias() {
         ),
     ]);
     let path = std::path::Path::new("/p/a.cpp");
-    let view = session.view_of_the_file(path).expect("the written text");
+    let view = session
+        .view_of_the_rendering_now(path)
+        .expect("the written text");
     let source = view.source.clone();
     let at = source.find("std::views::filter").expect("the fixture") + "std::views::".len();
 
@@ -879,7 +903,9 @@ fn a_qualified_name_is_resolved_through_a_namespace_alias() {
             "#include \"views.h\"\nint main() { std::views::_Filter value; return value.arity; }\n",
         ),
     ]);
-    let view = session.view_of_the_file(path).expect("the written text");
+    let view = session
+        .view_of_the_rendering_now(path)
+        .expect("the written text");
     let known = session.members_of(&view, "std::views::_Filter");
     let Known::Yes(listed) = known else {
         panic!("the alias names the class `std::ranges::views::_Filter`: {known:?}");
@@ -917,7 +943,9 @@ fn a_type_name_through_an_inline_namespace_names_the_type() {
          }\n",
     )]);
     let path = std::path::Path::new("/p/a.cpp");
-    let view = session.view_of_the_file(path).expect("the written text");
+    let view = session
+        .view_of_the_rendering_now(path)
+        .expect("the written text");
     let source = view.source.clone();
     let at = source.find("s2{").expect("the fixture");
 
@@ -942,7 +970,9 @@ fn a_generic_lambda_called_with_an_int_returns_an_int() {
         "int main() {\n    auto twice = [](auto v) { return v * 2; };\n    auto x = twice(2.5);\n}\n",
     )]);
     let path = std::path::Path::new("/p/a.cpp");
-    let view = session.view_of_the_file(path).expect("the written text");
+    let view = session
+        .view_of_the_rendering_now(path)
+        .expect("the written text");
     let source = view.source.clone();
     let at = source.find("auto x").expect("the fixture") + "auto x".len() - 1;
 

@@ -84,7 +84,7 @@ fn completions(project: &Project) -> (usize, bool) {
     session.did_open(&main, SOURCE);
     session.add_project_files([main.clone(), header]);
     session.index_everything();
-    let view = session.view_of_the_file(&main).expect("a view");
+    let view = session.view_of_the_rendering_now(&main).expect("a view");
     let at = SOURCE.find("wide::").expect("the fixture") + "wide::".len();
     let offered = session.completions(&view, FileOffset::new(at));
     (offered.items.len(), offered.truncated)

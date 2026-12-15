@@ -71,7 +71,9 @@ fn a_macros_expansion_is_read_at_the_use_and_not_at_offset_zero() {
         "main.c",
     );
     let text = std::fs::read_to_string(&file).expect("the fixture reads");
-    let view = session.view_of_the_file(&file).expect("the written text");
+    let view = session
+        .view_of_the_rendering_now(&file)
+        .expect("the written text");
     let at = text.find("FLAG;").expect("the use");
     let expansion = session.the_expansion_of_a_macro(&view, FileOffset::new(at));
     assert_eq!(
@@ -104,7 +106,9 @@ double g() {
 }
 ";
     let (session, file) = a_session("cppls-comma-expression", &[("a.cpp", source)], "a.cpp");
-    let view = session.view_of_the_file(&file).expect("the written text");
+    let view = session
+        .view_of_the_rendering_now(&file)
+        .expect("the written text");
     for (written, expected) in [("(a, b)", "int"), ("(a, d)", "double")] {
         let expression = view
             .root

@@ -35,7 +35,7 @@ fn two_invocations_on_one_line_are_both_macros() {
     session.want_cooked_reading(std::path::Path::new("/p/lua_style.cpp"));
     session.index_everything();
     let view = session
-        .view_of_the_file(std::path::Path::new("/p/lua_style.cpp"))
+        .view_of_the_rendering_now(std::path::Path::new("/p/lua_style.cpp"))
         .expect("a view");
     let names = classified_names(session.index(), &view);
     let mut kinds = Vec::new();

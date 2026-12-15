@@ -92,7 +92,7 @@ fn session_of(files: &[(&str, &str)]) -> Session<MemoryFiles> {
 
 fn where_at(session: &Session<MemoryFiles>, path: &str, needle: &str) -> String {
     let path = Path::new(path);
-    let Some(view) = session.view_of_the_file(path) else {
+    let Some(view) = session.view_of_the_rendering_now(path) else {
         return "no view".to_string();
     };
     let Some(at) = view.source.find(needle) else {

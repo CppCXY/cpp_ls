@@ -583,7 +583,9 @@ int both(int a, int b) {
     fn a_call_appears_from_both_ends() {
         let session = session();
         let path = PathBuf::from("/p/main.cpp");
-        let view = session.view_of_the_file(&path).expect("the file parses");
+        let view = session
+            .view_of_the_rendering_now(&path)
+            .expect("the file parses");
         let source = view.source.to_string();
 
         let add = source.find("int add(int a").expect("the definition") + "int ".len();
@@ -658,7 +660,9 @@ int both(int a, int b) {
     fn a_class_is_not_a_call_item() {
         let session = session();
         let path = PathBuf::from("/p/base.h");
-        let view = session.view_of_the_file(&path).expect("the header parses");
+        let view = session
+            .view_of_the_rendering_now(&path)
+            .expect("the header parses");
         let at = 0;
         assert!(
             item_at(&session, &view, at).is_none(),

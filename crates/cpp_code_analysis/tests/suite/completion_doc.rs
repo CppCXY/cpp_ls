@@ -33,9 +33,11 @@ fn completion_where_marked(source: &str) -> (CompletionSet, usize) {
     let mut session = session_with(&text);
     let path = std::path::Path::new("/p/a.cpp");
     // The ask, the pump, the ask — the deferral contract every view has.
-    let _ = session.view_of_the_file(path);
+    let _ = session.view_of_the_rendering_now(path);
     session.index_everything();
-    let view = session.view_of_the_file(path).expect("the file is held");
+    let view = session
+        .view_of_the_rendering_now(path)
+        .expect("the file is held");
     let set = session.completions(&view, file::coordinates::FileOffset::new(marker));
     (set, marker)
 }

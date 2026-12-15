@@ -633,7 +633,7 @@ struct Widget {
         session.load("/p/a.cpp");
 
         let view = session
-            .view_of_the_file(std::path::Path::new("/p/a.cpp"))
+            .view_of_the_rendering_now(std::path::Path::new("/p/a.cpp"))
             .expect("the written text");
         let at = source.find("See [`").expect("the fixture") + "See [`Widget::".len();
         let found = definition_of_a_documentation_link(
@@ -749,7 +749,7 @@ class Promised;
         session.load("/p/a.cpp");
 
         let view = session
-            .view_of_the_file(std::path::Path::new("/p/a.cpp"))
+            .view_of_the_rendering_now(std::path::Path::new("/p/a.cpp"))
             .expect("the written text");
         let at = source.rfind("Elements").expect("the base argument");
         let found = template_parameter_location(&view, file::coordinates::ReadingOffset::new(at))

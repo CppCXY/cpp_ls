@@ -402,7 +402,7 @@ int f() { return grow(1) + grow(2); }
 
         let uri = "file:///p/a.cpp".parse::<Uri>().expect("a uri");
         let view = session
-            .view_of_the_file(std::path::Path::new("/p/a.cpp"))
+            .view_of_the_rendering_now(std::path::Path::new("/p/a.cpp"))
             .expect("a view");
         let titles: Vec<String> = lenses_of(&session, &view, &uri, ClientId::VSCode)
             .into_iter()
@@ -418,7 +418,7 @@ int f() { return grow(1) + grow(2); }
         // The declaration, in the header — the same number, because it is the same entity.
         let header_uri = "file:///p/a.h".parse::<Uri>().expect("a uri");
         let header_view = session
-            .view_of_the_file(std::path::Path::new("/p/a.h"))
+            .view_of_the_rendering_now(std::path::Path::new("/p/a.h"))
             .expect("a view");
         let titles: Vec<String> = lenses_of(&session, &header_view, &header_uri, ClientId::VSCode)
             .into_iter()
@@ -478,7 +478,7 @@ int use() { Pair p(3, 4); return p.Mine(); }
         let session = session_of(&[("/p/pair.cpp", source)]);
         let uri = "file:///p/pair.cpp".parse::<Uri>().expect("a uri");
         let view = session
-            .view_of_the_file(std::path::Path::new("/p/pair.cpp"))
+            .view_of_the_rendering_now(std::path::Path::new("/p/pair.cpp"))
             .expect("a view");
         let titles: Vec<(String, String)> = lenses_of(&session, &view, &uri, ClientId::VSCode)
             .into_iter()
@@ -517,7 +517,7 @@ int f() { return grow(1) + grow(2); }
         let session = session_of(&[("/p/a.cpp", source)]);
         let uri = "file:///p/a.cpp".parse::<Uri>().expect("a uri");
         let view = session
-            .view_of_the_file(std::path::Path::new("/p/a.cpp"))
+            .view_of_the_rendering_now(std::path::Path::new("/p/a.cpp"))
             .expect("a view");
 
         let lens = lenses_of(&session, &view, &uri, ClientId::VSCode)
@@ -554,7 +554,7 @@ int use(Format &f, Builder &b) { return f.NameStyleCheck(b, 1); }
         let session = session_of(&[("/p/a.cpp", source)]);
         let uri = "file:///p/a.cpp".parse::<Uri>().expect("a uri");
         let view = session
-            .view_of_the_file(std::path::Path::new("/p/a.cpp"))
+            .view_of_the_rendering_now(std::path::Path::new("/p/a.cpp"))
             .expect("a view");
         let titles: Vec<(String, String)> = lenses_of(&session, &view, &uri, ClientId::VSCode)
             .into_iter()
@@ -666,7 +666,7 @@ void f(Widget a, Widget b) { a.grow(1); (void)(a + b); }
         let session = session_of(&[("/p/a.cpp", source)]);
         let uri: Uri = "file:///p/a.cpp".parse().expect("a uri");
         let view = session
-            .view_of_the_file(std::path::Path::new("/p/a.cpp"))
+            .view_of_the_rendering_now(std::path::Path::new("/p/a.cpp"))
             .expect("a view");
         let lenses = lenses_of(&session, &view, &uri, ClientId::VSCode);
         let named: Vec<(String, String)> = lenses

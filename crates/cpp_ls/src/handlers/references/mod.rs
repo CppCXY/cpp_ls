@@ -258,7 +258,7 @@ struct Format {
         session.load("/p/a.cpp");
         session.index_everything();
         let view = session
-            .view_of_the_file(std::path::Path::new("/p/a.cpp"))
+            .view_of_the_rendering_now(std::path::Path::new("/p/a.cpp"))
             .expect("a view");
 
         let at_the_use = SOURCE.find("b.SpellCheck").expect("the use on a Builder") + "b.".len();
@@ -364,7 +364,7 @@ struct Format {
         session.load("/p/a.cpp");
         session.index_everything();
         let view = session
-            .view_of_the_file(std::path::Path::new("/p/a.cpp"))
+            .view_of_the_rendering_now(std::path::Path::new("/p/a.cpp"))
             .expect("a view");
 
         let declaration = SOURCE

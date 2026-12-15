@@ -49,7 +49,7 @@ impl<F: FileProvider + Clone> Session<F> {
     /// # Why it takes only `&self`, and why the memo is still sound
     ///
     /// The resolver it installs *is* the session: the model may need another file's tree, and obtaining one is
-    /// [`Session::view_of_the_file`] — a read through the VFS, and a parse. That is a **read**, so the model borrows
+    /// [`Session::view`] — a read through the VFS, and a parse when one is asked for. That is a **read**, so the model borrows
     /// the session shared, which is what lets a caller hold the model and still ask the session other questions
     /// beside it. The first version took `&mut self` on the theory that a parse is a mutation; it is not — the VFS
     /// is already behind its own lock — and the mutable borrow bought nothing while forbidding the model and its
