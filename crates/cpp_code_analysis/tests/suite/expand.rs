@@ -15,7 +15,7 @@ use cpp_code_analysis::{
 };
 use cpp_parser::CppLexer;
 use cpp_parser::LexerConfig;
-use cpp_parser::{CppParser, CppTokenKind, ParserConfig};
+use cpp_parser::CppTokenKind;
 
 // ============================================================================
 // Helpers
@@ -60,8 +60,8 @@ fn tokens_of(source: &str) -> Vec<Token> {
 
 /// A macro table built from a source string full of `#define`s.
 fn table(defines: &str) -> MacroTable {
-    let tree = CppParser::parse(defines, ParserConfig::default());
-    preprocess(defines, tree.get_tokens()).macros
+    let (tokens, _) = cpp_parser::lex(defines, &LexerConfig::default());
+    preprocess(defines, &tokens).macros
 }
 
 /// Expand a use site against a set of definitions.

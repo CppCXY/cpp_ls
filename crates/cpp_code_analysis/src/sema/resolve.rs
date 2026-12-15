@@ -149,52 +149,6 @@ pub fn name_at(root: &CppSyntaxNode, offset: usize) -> Option<(String, SourceRan
     Some((token.text().to_string(), source_range(token.text_range())))
 }
 
-/// **The header name written at `offset`**, if the cursor is on one: `"vector"` for `#include <vector>`.
-///
-/// The fourth kind of "what is under the cursor", beside a name, a member and a macro — and it is its own query
-/// because none of those three can answer it. A header name is not a declaration (nothing in the file declares it),
-/// not a name the scope walker sees (the grammar folds `<vector>` into a single `HeaderName` token inside a
-/// directive, exactly as [`name_at_including_directives`] describes), and not a member. So a reader who
-/// ctrl-clicks `#include <vector>` gets nothing at all from the three questions a jump is built out of.
-///
-/// The spelling is returned **without its delimiters**, which is what every consumer of a header name wants: the
-/// resolver searches for `vector`, the reverse map is keyed by `vector`, and the delimiters are the *form* rather
-/// than part of the name — see [`crate::IncludeForm`].
-///
-/// `None` for a cursor anywhere else on the line — on the `#`, on `include`, on a `//` comment after the name —
-/// which is the same "nothing to say here" answer [`name_at`] gives for punctuation. A **macro** include
-/// (`#include HEADER`) is also `None`: `HEADER` is a name, and the question about it is the macro question.
-pub fn header_name_at(root: &CppSyntaxNode, offset: usize) -> Option<(String, SourceRange)> {
-    let token = header_name_token_at(root, offset)?;
-    let text = token.text();
-    let range = source_range(token.text_range());
-
-    let spelling = text
-        .strip_prefix('<')
-        .and_then(|rest| rest.strip_suffix('>'))
-        .or_else(|| {
-            text.strip_prefix('"')
-                .and_then(|rest| rest.strip_suffix('"'))
-        })
-        .unwrap_or(text);
-
-    Some((spelling.to_string(), range))
-}
-
-/// The `HeaderName` token holding `offset`, if the offset is **inside** it.
-///
-/// Strictly inside rather than at its edge: a cursor at the end of `#include <vector>|` is past the name, and a
-/// completion there is not asking about the header that was just written — see
-/// [`crate::completion::context`], which is the other consumer of that boundary.
-fn header_name_token_at(root: &CppSyntaxNode, offset: usize) -> Option<CppSyntaxToken> {
-    root.descendants_with_tokens()
-        .filter_map(|element| element.into_token())
-        .find(|token| {
-            CppTokenKind::from(token.kind()) == CppTokenKind::HeaderName
-                && contains_token(token, offset)
-        })
-}
-
 /// **The span of the path inside one `#include`** — `vector` for `#include <vector>`, not the directive.
 ///
 /// The question a **document link** asks, which [`header_name_at`] cannot answer: that one is about a cursor and
@@ -1601,7 +1555,7 @@ fn contains_range(outer: SourceRange, inner: SourceRange) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        definition_at, header_name_at, identifier_written_at, member_access_at, name_at,
+        definition_at, identifier_written_at, member_access_at, name_at,
         name_node_at, qualified_name_at,
     };
     use crate::Binding;
@@ -1734,39 +1688,6 @@ mod tests {
     /// **A header name is its own kind of thing under the cursor**, and the delimiters are the *form* rather than
     /// part of the name: the resolver searches for `vector`, the reverse map is keyed by `vector`, and a consumer
     /// that had to strip `<` and `>` would be re-reading a token the lexer already folded.
-    #[test]
-    fn a_header_name_is_read_without_its_delimiters() {
-        let source = "#include <vector>\n#include \"local.h\"\n#include MACRO\n";
-        let parsed = tree(source);
-        let root = parsed.get_red_root();
-
-        let (angled, range) =
-            header_name_at(&root, at(source, "vector")).expect("`vector` is a header name");
-        assert_eq!(angled, "vector");
-        assert_eq!(&source[range.start_offset..range.end_offset()], "<vector>");
-
-        let (quoted, _) =
-            header_name_at(&root, at(source, "local.h")).expect("`local.h` is a header name");
-        assert_eq!(quoted, "local.h");
-
-        // A **macro** include names a macro, so the question about it is the macro question — answering it here
-        // would be a second, weaker implementation of `#define` resolution.
-        assert!(
-            header_name_at(&root, at(source, "MACRO")).is_none(),
-            "`#include MACRO` names a macro, not a header"
-        );
-
-        // The `#` and the word `include` are part of the directive, not of the name.
-        assert!(
-            header_name_at(&root, 0).is_none(),
-            "the `#` is not the name"
-        );
-        assert!(
-            header_name_at(&root, source.find("include").expect("the fixture") + 2).is_none(),
-            "and neither is `include`"
-        );
-    }
-
     #[test]
     fn the_name_under_the_cursor_is_the_innermost_one() {
         let source = "ns::Widget value;\n";

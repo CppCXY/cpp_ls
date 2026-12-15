@@ -45,10 +45,8 @@ use crate::condition;
 use crate::macros;
 use crate::preprocess;
 use crate::token;
-use cpp_parser::CppParser;
 use cpp_parser::CppTokenData;
 use cpp_parser::LexerConfig;
-use cpp_parser::ParserConfig;
 use cpp_parser::SourceRange;
 use cpp_parser::lex;
 use std::collections::HashSet;
@@ -399,7 +397,7 @@ pub fn walk<F: FileProvider>(
 /// handed over, so reading it is the one thing that was certainly asked for.
 pub fn walk_scoped<F: FileProvider>(
     source: &str,
-    tree: &CppSyntaxTree,
+    _tree: &CppSyntaxTree,
     root_path: &Path,
     files: &F,
     config: &CompilerConfig,
@@ -438,7 +436,7 @@ pub fn walk_scoped<F: FileProvider>(
     // **The root's directives, from the tokens the caller's tree already holds** — the same stream the parser read,
     // so this is not a second lex. Everything below the root reaches this through a lex of its own (`walk_into`), and
     // nothing below the root builds a tree: that is the whole point of [`Directives`].
-    let mut tokens = tree.get_tokens().to_vec();
+    let mut tokens = lex(source, &LexerConfig::default()).0;
     let directives = Directives::of(source, &mut tokens);
 
     visit(
@@ -1414,8 +1412,8 @@ impl Marked {
 
 /// Read one `#define` from a source string, the way a directive's tokens are read.
 fn parse_define_source(source: &str) -> Option<macros::MacroDef> {
-    let tree = CppParser::parse(source, ParserConfig::default());
-    let preprocessing = preprocess::preprocess(source, tree.get_tokens());
+    let (tokens, _) = lex(source, &LexerConfig::default());
+    let preprocessing = preprocess::preprocess(source, &tokens);
     preprocessing.macros.iter().next().cloned()
 }
 

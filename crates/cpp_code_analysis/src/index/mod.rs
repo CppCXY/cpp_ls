@@ -1871,7 +1871,7 @@ mod tests {
     use crate::summary;
     use crate::summary::{DeclKind, FactGuard, MacroKind};
     use cpp_parser::Dialect;
-    use cpp_parser::{CppParser, MacroBody, ParserConfig};
+    use cpp_parser::MacroBody;
     use std::path::{Path, PathBuf};
 
     fn key() -> SummaryKey {
@@ -2494,8 +2494,8 @@ mod tests {
         ];
 
         for (source, expected) in cases {
-            let tree = CppParser::parse(source, ParserConfig::default());
-            let preprocessing = preprocess(source, tree.get_tokens());
+            let (tokens, _) = cpp_parser::lex(source, &cpp_parser::LexerConfig::default());
+            let preprocessing = preprocess(source, &tokens);
 
             let Directive::Define(define) = &preprocessing.directives[0].directive else {
                 panic!("{source:?} must be a define");
@@ -2515,8 +2515,8 @@ mod tests {
         // `(a) + (b)` is a sum: it starts with `(` and ends with `)` and the group closes before the end. Calling
         // it an expression would be right in this case and wrong for a statement that happens to be written that
         // way, so the answer is `Unknown` — which still rules out the call reading.
-        let tree = CppParser::parse("#define A (a) + (b)", ParserConfig::default());
-        let preprocessing = preprocess("#define A (a) + (b)", tree.get_tokens());
+        let (tokens, _) = cpp_parser::lex("#define A (a) + (b)", &cpp_parser::LexerConfig::default());
+        let preprocessing = preprocess("#define A (a) + (b)", &tokens);
 
         let Directive::Define(define) = &preprocessing.directives[0].directive else {
             panic!("must be a define");
@@ -2528,13 +2528,11 @@ mod tests {
 
     #[test]
     fn an_unresolved_include_does_not_stop_the_other_facts() {
-        let tree = CppParser::parse(
-            "#include <nonexistent_xyz>\nstruct W { int a; };\n",
-            ParserConfig::default(),
-        );
+        let source = "#include <nonexistent_xyz>\nstruct W { int a; };\n";
+        let (tokens, _) = cpp_parser::lex(source, &cpp_parser::LexerConfig::default());
         let preprocessing = preprocess(
-            "#include <nonexistent_xyz>\nstruct W { int a; };\n",
-            tree.get_tokens(),
+            source,
+            &tokens,
         );
 
         let files = MemoryFiles::new();

@@ -6,22 +6,20 @@
 
 use cpp_code_analysis::MacroDef;
 use cpp_code_analysis::condition;
-use cpp_code_analysis::token;
 use cpp_code_analysis::{
     Directive, DirectiveKind, FilePreprocessing, Include, IncludeForm, Lookup, MacroValues,
     NoMacros, Token, Value, Visibility,
-    directive::parse_directive_tokens,
     guard::{Branch, GuardStack},
     macros::MacroTable,
     preprocess::preprocess,
 };
 use cpp_parser::CppLexer;
-use cpp_parser::CppSyntaxKind;
 use cpp_parser::CppTokenKind;
 use cpp_parser::LexerConfig;
+use cpp_parser::lex;
 use cpp_parser::SourceRange;
 use cpp_parser::is_trivia;
-use cpp_parser::{CppParser, ParserConfig, source_range};
+use cpp_parser::{CppParser, ParserConfig};
 
 // ============================================================================
 // Helpers
@@ -29,13 +27,8 @@ use cpp_parser::{CppParser, ParserConfig, source_range};
 
 /// Preprocess a source string.
 fn run(source: &str) -> FilePreprocessing {
-    let tree = CppParser::parse(source, ParserConfig::default());
-    assert_eq!(
-        tree.to_source_text(),
-        source,
-        "the parse must stay lossless before anything is read out of it"
-    );
-    preprocess(source, tree.get_tokens())
+    let (tokens, _) = lex(source, &LexerConfig::default());
+    preprocess(source, &tokens)
 }
 
 /// Every directive's kind, in order.
@@ -59,14 +52,12 @@ fn first(source: &str, kind: DirectiveKind) -> Directive {
 
 /// Parse a single directive written on its own line.
 fn directive(text: &str) -> Directive {
-    let tree = CppParser::parse(text, ParserConfig::default());
-    let node = tree
-        .get_red_root()
-        .descendants()
-        .find(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::PreprocessorDirective)
-        .expect("a directive node");
-
-    parse_directive_tokens(&token::tokens_of(&node), source_range(node.text_range()))
+    run(text)
+        .directives
+        .into_iter()
+        .next()
+        .expect("a directive")
+        .directive
 }
 
 /// The macro a `#define` introduces.
@@ -151,7 +142,8 @@ fn a_truncated_directive_is_read_as_far_as_it_goes() {
     ] {
         let tree = CppParser::parse(text, ParserConfig::default());
         assert_eq!(tree.to_source_text(), text, "{text:?}");
-        let _ = preprocess(text, tree.get_tokens());
+        let (tokens, _) = lex(text, &LexerConfig::default());
+        let _ = preprocess(text, &tokens);
     }
 }
 

@@ -6063,7 +6063,10 @@ mod tests {
         let scopes = build_scopes(&root, &NoMacroBodies);
         let facts = build_facts(
             &scopes,
-            &preprocess(source, tree.get_tokens()),
+            &preprocess(
+                source,
+                &cpp_parser::lex(source, &cpp_parser::LexerConfig::default()).0,
+            ),
             &root,
             &[],
             true,
@@ -6585,7 +6588,10 @@ int Box<int>::Inner::deep = 0;
         let root = tree.get_red_root();
         let built = build_facts(
             &build_scopes(&root, &NoMacroBodies),
-            &preprocess(source, tree.get_tokens()),
+            &preprocess(
+                source,
+                &cpp_parser::lex(source, &cpp_parser::LexerConfig::default()).0,
+            ),
             &root,
             &[],
             true,
@@ -6602,7 +6608,10 @@ int Box<int>::Inner::deep = 0;
         let root = tree.get_red_root();
         let built = build_facts(
             &build_scopes(&root, &NoMacroBodies),
-            &preprocess(source, tree.get_tokens()),
+            &preprocess(
+                source,
+                &cpp_parser::lex(source, &cpp_parser::LexerConfig::default()).0,
+            ),
             &root,
             &[],
             true,
@@ -6811,7 +6820,10 @@ public:
         (
             build_facts(
                 &build_scopes(&root, &NoMacroBodies),
-                &preprocess(source, tree.get_tokens()),
+                &preprocess(
+                    source,
+                    &cpp_parser::lex(source, &cpp_parser::LexerConfig::default()).0,
+                ),
                 &root,
                 &errors,
                 true,

@@ -1052,7 +1052,10 @@ mod tests {
         let scopes = sema::scopes::build_scopes(&root, &NoMacroBodies);
         let built = sema::declarations::build_facts(
             &scopes,
-            &preprocess(source, tree.get_tokens()),
+            &preprocess(
+                source,
+                &cpp_parser::lex(source, &cpp_parser::LexerConfig::default()).0,
+            ),
             &root,
             &[],
             true,

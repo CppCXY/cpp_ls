@@ -570,7 +570,8 @@ impl<F: FileProvider + Clone> Session<F> {
     ///
     /// One parse and one fact-building pass, the price [`Session::outline`] already pays per request.
     pub fn facts_of_the_view(&self, view: &FileView) -> Vec<DeclFact> {
-        let preprocessing = preprocess(&view.source, view.tree.get_tokens());
+        let (tokens, _) = cpp_parser::lex(&view.source, &cpp_parser::LexerConfig::default());
+        let preprocessing = preprocess(&view.source, &tokens);
         let errors: Vec<SourceRange> = view
             .tree
             .get_errors()
@@ -1773,7 +1774,8 @@ impl<F: FileProvider + Clone> Session<F> {
     /// rendering existing — so the "summary is gone between a keystroke and the next drain" case that the fallback
     /// existed for is now the only case, and the panel never waits for a cook.
     pub fn outline(&self, view: &FileView) -> Vec<OutlineSymbol> {
-        let preprocessing = preprocess(&view.source, view.tree.get_tokens());
+        let (tokens, _) = cpp_parser::lex(&view.source, &cpp_parser::LexerConfig::default());
+        let preprocessing = preprocess(&view.source, &tokens);
         let errors: Vec<SourceRange> = view
             .tree
             .get_errors()

@@ -126,9 +126,10 @@ pub struct FileAnalysis {
 impl FileAnalysis {
     /// Analyse a file.
     pub fn new(source: &str, tree: &CppSyntaxTree) -> Self {
+        let (tokens, _) = cpp_parser::lex(source, &cpp_parser::LexerConfig::default());
         FileAnalysis {
             tokens: FileTokens::from_tree(source, tree),
-            preprocessing: preprocess(source, tree.get_tokens()),
+            preprocessing: preprocess(source, &tokens),
         }
     }
 

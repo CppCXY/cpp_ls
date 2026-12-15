@@ -209,7 +209,8 @@ fn a_names_value(
 /// **This file's own object-like macro**, when it writes one with that name — the body as the **tokens** the
 /// preprocessor read, never as one concatenated string.
 fn own_macro_body(view: &FileView, name: &str) -> Option<Vec<(CppTokenKind, String)>> {
-    let preprocessing = preprocess(&view.source, view.tree.get_tokens());
+    let (tokens, _) = lex(&view.source, &LexerConfig::default());
+    let preprocessing = preprocess(&view.source, &tokens);
     for spanned in &preprocessing.directives {
         if let preprocess::directive::Directive::Define(define) = &spanned.directive
             && let Some(definition) = &define.macro_def
