@@ -506,6 +506,35 @@ struct WithDataBase : HasData {
     );
 }
 
+/// **A base whose layout failed is not the empty base.** `HasMissing` cannot size its member, so its layout is
+/// `size 1, unknown ["member"]`; treating that as an empty base made the derived layout claim a size built without
+/// its base. The reported case is `std::vector<int>`, whose nested `_Vector_impl` chain produced exactly this shape
+/// and whose hover said "size 1 byte(s), alignment 1".
+#[test]
+fn an_unknown_base_layout_is_not_an_empty_base() {
+    let layout = layout(
+        "\
+struct Missing;
+struct HasMissing {
+    Missing member;
+};
+template <class T>
+struct WithUnknownBase : HasMissing {
+    T value;
+};
+",
+        "WithUnknownBase<double>",
+    );
+    assert!(
+        layout
+            .unknown
+            .iter()
+            .any(|name| name.contains("base") || name.contains("HasMissing")),
+        "the base with the unresolvable member withholds the layout: {:?}",
+        layout.unknown
+    );
+}
+
 /// **`int64_t` and the other fixed-width typedefs are sized by name.** They are defined in the compiler's
 /// `stdint.h`, which is not a project summary, so the typedef lookup has nothing to read — and every neovim struct
 /// with an `OptInt` or `int64_t` member was "not computed" for that reason alone.

@@ -862,6 +862,21 @@ impl<F: FileProvider + Clone> Session<F> {
         // (names sorted, because a lookup by name is what it is for), and a layout computed in that order is a
         // different class. A member's own declaration offset is the only thing that says where it was written.
         let index = self.store.index();
+        // **A base's data member is still storage.** The layout pass places members it sizes, but it does not lay
+        // out base subobjects. An inherited data member is enough to know a base is not empty, even when the base's
+        // own class fact cannot be placed — the shape `std::vector<int>` hit: its `_Vector_impl` chain is a nested
+        // class template, and treating the unread/unknown layout as an empty base reported the whole vector as
+        // `size 1 byte(s), alignment 1`. Withholding is the honest answer until base subobjects are laid out.
+        let inherited_data = list.members.iter().any(|member| {
+            member.depth > 0
+                && index.member_kind(member) == Some(DeclKind::Variable)
+                && index.member_fact(member).is_some_and(|fact| {
+                    !fact.enumerator && !fact.modifiers.contains(DeclModifiers::STATIC)
+                })
+        });
+        if inherited_data {
+            unknown.push("bases with data".to_string());
+        }
         let mut own: Vec<&index::ProjectMember> = list.own().collect();
         own.sort_by(|left, right| {
             let at = |member: &index::ProjectMember| {
@@ -964,7 +979,12 @@ impl<F: FileProvider + Clone> Session<F> {
             for base in &written.bases {
                 let empty = self
                     .the_layout_of_a_base(view, base, depth + 1, &instantiation)
-                    .is_some_and(|layout| layout.fields.is_empty() && layout.size == 1);
+                    // **A layout that could not be computed is not an empty base.** `unknown` with no fields and
+                    // `size == 1` is the shape a failed member walk leaves behind; treating it as the empty-base
+                    // optimization made `std::vector<int>` one byte.
+                    .is_some_and(|layout| {
+                        layout.unknown.is_empty() && layout.fields.is_empty() && layout.size == 1
+                    });
                 if !empty {
                     unknown.push(format!("base {base}"));
                 }
