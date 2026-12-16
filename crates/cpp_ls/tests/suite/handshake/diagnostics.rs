@@ -1028,13 +1028,15 @@ template <int Position, int Depth> struct TQue { };
 }
 using GM_ADDR = __gm__ uint8_t *;
 ";
+    // The qualifier request is before the dangling `local.`: `local.` followed by another line is still one
+    // member-access expression, so an `__ai` after it would be answered as a member lookup, not global vocabulary.
     const SOURCE: &str = "\
 #include \"kernel_operator.h\"
 using namespace AscendC;
 extern \"C\" __global__ __aicore__ void add_kernel(GM_ADDR x) {
+    __ai
     LocalTensor<float> local;
     local.
-    __ai
 }
 ";
     let project = Project::new("ascend-family");
