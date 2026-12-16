@@ -1239,6 +1239,28 @@ pub fn definitions_at(
         }
     }
 
+    // **An unnamed or inline namespace is transparent, but its scope is a child rather than an ancestor.** The
+    // ordinary walk above follows only the enclosing scope chain; `namespace { struct Value {}; }` and
+    // `inline namespace __cxx11 { int to_string(int); }` therefore left their members invisible outside the
+    // namespace even though C++ exposes them in the enclosing scope. Search the visible children after the normal
+    // chain so a local declaration still wins, and keep the same declaration-before-use rule.
+    for scope in scopes.scopes_visible_from(innermost) {
+        if visited.contains(&scope) {
+            continue;
+        }
+        let Some(scope_data) = scopes.scope(scope) else {
+            continue;
+        };
+        let visible: Vec<Binding> = bindings_named(scope_data, &name)
+            .into_iter()
+            .filter(|binding| binding.name_range.start_offset <= offset)
+            .cloned()
+            .collect();
+        if !visible.is_empty() {
+            return Known::Yes(visible);
+        }
+    }
+
     // **An unscoped enumeration's enumerators are visible one scope *out*.** The bindings live in the enum's own
     // scope — a *child* of the scope that can see them — so the upward walk above never reaches them, and a bare
     // `AnotherClass` resolved nowhere. Measured on `enum { MyClass = 123, AnotherClass };` used inside `main()`:

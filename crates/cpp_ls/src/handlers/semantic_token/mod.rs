@@ -1148,6 +1148,41 @@ constexpr bool is_assignable_v = __is_assignable(To, From);
         );
     }
 
+    /// **Tokens from a macro body do not paint over the invocation.** The span map reports them at the call site,
+    /// so placing them by the *reported* range put a namespace token from `n::value` over the first letters of
+    /// `SHOW(1)` — the gradient a reader saw on `TEST_CPP_LOG`. Only the written invocation is placed; a macro
+    /// argument is still written in this file and keeps its own range.
+    #[test]
+    fn a_macro_bodys_tokens_are_not_painted_over_the_invocation() {
+        let text = "\
+#define SHOW(x) n::value
+namespace n {
+int value = 1;
+}
+int f() { return SHOW(1); }
+";
+        let (session, path) = a_held_file(text);
+        let view = session.view_of_the_rendering_now(&path).expect("a view");
+        let file = session.files().held(&path).expect("the file is held");
+        let names = session.classified_names(&view);
+        let tokens = encode(file, Some(&view), &names, &None, false, &[]);
+        let at_type = by_offset(text, &tokens);
+        let invocation = text.find("SHOW(1)").expect("the invocation");
+
+        assert_eq!(
+            at_type.get(&invocation),
+            Some(&index_of(TypeKind::Macro)),
+            "the invocation itself is the macro"
+        );
+        for inside in invocation + 1..invocation + "SHOW".len() {
+            assert_eq!(
+                at_type.get(&inside),
+                None,
+                "the expansion does not claim part of the invocation: {tokens:?}"
+            );
+        }
+    }
+
     /// **Both `template`s of a template template parameter are keywords**, and the first version sent neither.
     ///
     /// Reported from an editor with the hover on the second one: *"template has no semantic token"*, and VS Code showed

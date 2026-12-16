@@ -81,6 +81,30 @@ double f() { return scale(3, 0.5); }
     );
 }
 
+/// **A function in an unnamed namespace is a callee like any other.** Its scope is a child of the file scope, not
+/// an ancestor of the call, so the lookup has to follow C++'s implicit using-directive for unnamed namespaces.
+#[test]
+fn a_call_of_a_function_in_an_unnamed_namespace_reports_its_parameters() {
+    let source = "\
+namespace {
+template <typename T>
+void call_if_addable(T left, T right) {}
+}
+void f() {
+    call_if_addable(1, 2);
+}
+";
+    let call = source.find("call_if_addable(1").expect("the call") + "call_if_addable(".len();
+
+    assert_eq!(
+        hints_of(source),
+        vec![
+            (call, "left".to_string()),
+            (call + "1, ".len(), "right".to_string()),
+        ]
+    );
+}
+
 /// **A call into a header nobody has cooked still gets its hints.**
 ///
 /// The names used to come only from the declaring file's **rendering**, and a query does not build one — so a

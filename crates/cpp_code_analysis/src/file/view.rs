@@ -613,6 +613,47 @@ impl FileView {
         Some(SourceRange::new(start, end.saturating_sub(start)))
     }
 
+    /// **The range the file itself wrote for this reading range**, for a consumer placing tokens in the buffer.
+    ///
+    /// [`FileView::file_range_of`] answers "where should a diagnostic point?", which for a token produced by a macro
+    /// is the whole invocation. A semantic highlighter must not paint the tokens of a macro body — nor a header
+    /// inlined into this reading — over the invocation's spelling: `TEST_CPP_LOG` is twelve characters, while its
+    /// expansion contains `std::printf` and would otherwise place a `std` token over the first three of them.
+    ///
+    /// Every covered span must have a `written` range in this file. A range made of macro arguments still answers
+    /// exactly, because an argument is text this file wrote. `None` when any part came from elsewhere; the caller
+    /// drops the token rather than placing it at a position the reader cannot see.
+    pub fn written_range_of(&self, in_the_reading: SourceRange) -> Option<SourceRange> {
+        if self.written.is_none() {
+            return Some(in_the_reading);
+        }
+        let mut bounds: Option<(usize, usize)> = None;
+        let mut any = false;
+        for span in self
+            .reading
+            .iter()
+            .skip_while(|span| span.cooked.end_offset() <= in_the_reading.start_offset)
+            .take_while(|span| span.cooked.start_offset < in_the_reading.end_offset())
+        {
+            any = true;
+            let written = span.written?;
+            let from = in_the_reading.start_offset.max(span.cooked.start_offset);
+            let to = in_the_reading.end_offset().min(span.cooked.end_offset());
+            let mapped = (
+                written.start_offset + (from - span.cooked.start_offset),
+                written.start_offset + (to - span.cooked.start_offset),
+            );
+            bounds = Some(match bounds {
+                Some((start, end)) => (start.min(mapped.0), end.max(mapped.1)),
+                None => mapped,
+            });
+        }
+        any.then(|| {
+            let (start, end) = bounds.expect("a covering span sets the bounds");
+            SourceRange::new(start, end.saturating_sub(start))
+        })
+    }
+
     /// **Was this range of the reading written in this file?**
     ///
     /// The cook already knows, per token: [`RenderedSpan::written`] is `Some` where the file wrote the spelling and

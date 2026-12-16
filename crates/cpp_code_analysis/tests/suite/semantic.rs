@@ -2618,11 +2618,10 @@ Colour c = Colour::Red;
 /// **A type declared in an unnamed namespace is a type where it is used.**
 ///
 /// C++ gives an unnamed namespace an implicit using-directive in the enclosing scope ([namespace.unnamed]), so
-/// `Value` written at file scope means the `Value` inside `namespace { … }`. The scope tree does not model that rule,
-/// so the resolution at the *use* answers `NotHere` — and the classifier used to answer **nothing** for any name this
-/// file declares but cannot resolve here, on the argument that an index keyed on bare names might mean a different
-/// declaration. The index answers only when every declaration of the spelling agrees on the kind
-/// ([`ProjectIndex::kind_of`]), so it is the right layer to ask.
+/// `Value` written at file scope means the `Value` inside `namespace { … }`. The scope tree now follows that rule
+/// (through [`ScopeTree::scopes_visible_from`]); the index fallback remains the second line of defence for names the
+/// file declares but cannot resolve locally, and answers only when every declaration of the spelling agrees on the
+/// kind ([`ProjectIndex::kind_of`]).
 ///
 /// Measured on `test_cpp/src/containers.cpp:135`, `Value{1}.describe()`: the editor drew `Value` with its own grammar
 /// (`variable.other.unknown`, from `variable.other.unknown.Value.cpp` in the theme inspector) while the hover on the
@@ -2686,6 +2685,42 @@ constexpr T twice(T value) {
         uses[uses.len() - 2..],
         [NameKind::Parameter, NameKind::Parameter],
         "a use inside `twice` is that function's parameter, not the enumeration's member: {names:#?}"
+    );
+}
+
+/// **A miss from a type token does not poison the variable's later uses.** `std::set<int> set` uses the spelling
+/// `set` twice in one scope: the type token comes before the variable is declared, and a cache keyed only by
+/// spelling and scope remembered that miss. Every later `set` then fell through to the index and took an
+/// unrelated enumerator's kind.
+#[test]
+fn a_use_after_a_same_named_type_resolves_to_the_variable() {
+    let source = "\
+namespace std {
+template <typename T> struct set {};
+}
+void f() {
+    std::set<int> set{};
+    set = {};
+}
+";
+    let session = session_with(&[("/p/a.cpp", source)]);
+    let view = session.view("/p/a.cpp").expect("the file is held");
+    let names = session.classified_names(&view);
+    let find = |at: usize| {
+        names
+            .iter()
+            .find(|name| name.range.start_offset == at)
+            .unwrap_or_else(|| panic!("no classification at {at}: {names:?}"))
+    };
+    assert_eq!(
+        find(source.find("set<int>").expect("the type")).kind,
+        NameKind::Type,
+        "the type token is the class template"
+    );
+    assert_eq!(
+        find(source.rfind("set =").expect("the use")).kind,
+        NameKind::Variable,
+        "the later use is the local variable"
     );
 }
 /// **A class template and its specializations are one kind of thing** — a type.

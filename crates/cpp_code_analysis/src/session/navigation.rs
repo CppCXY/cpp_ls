@@ -125,30 +125,19 @@ impl<F: FileProvider + Clone> Session<F> {
                 }
             }
         }
-        // **The ranges are moved out of the rendering and into the file, because that is what both consumers read.**
+        // **The ranges are moved out of the rendering and into the file, and only ranges this file wrote survive.**
         //
-        // The walk reads `view.root`, so every range it answers is an offset in the **rendering** — and the two
-        // consumers of this query take it for an offset in the **file**: the semantic-tokens handler computes the
-        // client's line and column with `position_in_file(file, name.range.start_offset)` and measures the token with
-        // `&file.text[range]`, and `tests/semantic.rs` slices the fixture's own text the same way. Two independent
-        // consumers agreeing is the contract; the query was the side that was wrong, and it is user-visible: a colour
-        // drawn at an offset the cook shifted is a colour on **another word**.
-        //
-        // Measured on the suite: `the_header's_class` read `[("l", Function), ("de \"b.", Type), ("\n", Parameter)]`
-        // — the tokens of a rendering sliced out of the file. A name whose start the file cannot place is **dropped**,
-        // which is the same choice the handler makes one layer up ("dropping one token is the only option that keeps
-        // the walk valid"): a name in a region the rendering does not cover — an untaken `#if` branch, the body of a
-        // macro — has no file position at all, and keeping it would put a token at an offset that means something else.
+        // The semantic-tokens consumer places every range over `file.text[range]`. Mapping a token of a macro body
+        // (or of an inlined header) through its **reported** position puts it over the invocation: the expansion of
+        // `TEST_CPP_LOG` contains `std`, and placing that token through the invocation's range painted the first
+        // three letters of `TEST_CPP_LOG` as a namespace. A range made of macro arguments still maps because the
+        // argument is written here; a body token has no position here and is dropped.
         let mut placed = Vec::with_capacity(names.len());
         for mut name in names {
-            let Some(start) = view.file_offset_of(ReadingOffset::new(name.range.start_offset))
-            else {
+            let Some(range) = view.written_range_of(name.range) else {
                 continue;
             };
-            let end = view
-                .file_offset_of_end(ReadingOffset::new(name.range.end_offset()))
-                .unwrap_or(start);
-            name.range = SourceRange::new(start.get(), end.get().saturating_sub(start.get()));
+            name.range = range;
             placed.push(name);
         }
         names = placed;

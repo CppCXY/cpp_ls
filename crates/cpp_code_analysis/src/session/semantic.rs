@@ -307,19 +307,15 @@ pub fn classified_names_in_family(
     let members = member_kinds(index, view, &types, &shapes);
     let qualified = qualified_names(view);
 
-    // **Both layers are asked once per spelling.** Neither question depends on *where* in the file the name is
-    // written in a way that a spelling cannot carry: a macro is in force from its `#define` to the end of the file,
-    // and a name that is not a declaration's own name means the same thing at every use of it — `definition_at`
-    // resolves through the scopes containing the offset, and two uses of one spelling are resolved among the scopes
-    // they are both inside of. Caching is what makes a header with a thousand identifiers a thousand lookups rather
-    // than a thousand scope walks, and the **misses are cached too**, which matters more than the hits here: what a
-    // real header is full of is names this file does not declare, and the answer for each of those is a whole
-    // visibility walk.
+    // **A miss is not cached.** A token earlier in a scope can be a type name (`std::set<int> set`) whose local
+    // variable of the same spelling is declared later; caching that miss under the spelling and scope made every
+    // later use of `set` fall through to the index and take some unrelated enumerator's kind. Positive answers are
+    // cached only when the binding lives in this same scope — an outer binding can be shadowed later in a child
+    // scope, and the answer for one position must not become another position's answer.
     //
     // The one shape that cannot be cached by spelling is a member access, which is a question about a type — see
     // [`member_kinds`], which answers it and is asked once per access rather than once per spelling.
-    // **Keyed by the spelling and the scope the use is in** — see the note where it is read.
-    let mut held: HashMap<(&str, usize), Option<NameKind>> = HashMap::new();
+    let mut held: HashMap<(&str, usize), NameKind> = HashMap::new();
     let mut asked: HashMap<String, Option<NameKind>> = HashMap::new();
     // **Every guard question this pass is about to ask, answered by one walk through the file's translation unit.**
     //
@@ -524,18 +520,28 @@ pub fn classified_names_in_family(
             // which this scope tree does not bind) had answered `NotHere` and every later one inherited it — and then
             // fell through to the index, which answered some enumeration's member.
             let scope = view.scopes.scope_at(at).map_or(usize::MAX, |id| id.index());
-            let resolved = *held
-                .entry((text, scope))
-                .or_insert_with(|| match held_at(view, at) {
-                    Held::InThisFile(binding) => kind_of_binding(
-                        index,
-                        &binding,
-                        view,
-                        parameters.contains(&binding.name_range.start_offset),
-                        &shapes,
-                    ),
+            let resolved = if let Some(kind) = held.get(&(text, scope)) {
+                Some(*kind)
+            } else {
+                match held_at(view, at) {
+                    Held::InThisFile(binding) => {
+                        let kind = kind_of_binding(
+                            index,
+                            &binding,
+                            view,
+                            parameters.contains(&binding.name_range.start_offset),
+                            &shapes,
+                        );
+                        if let Some(kind) = kind
+                            && binding.scope.index() == scope
+                        {
+                            held.insert((text, scope), kind);
+                        }
+                        kind
+                    }
                     Held::NotHere => None,
-                });
+                }
+            };
 
             if let Some(kind) = resolved {
                 out.push(Name {
