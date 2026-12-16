@@ -141,13 +141,13 @@ pub async fn on_goto_definition_handler(
             return location_of_a_file(session, &header).map(GotoDefinitionResponse::Scalar);
         }
 
-        // **A module name or partition, which declares nothing either** — the same shape as the header above, and
-        // the same coordinate: an `import` is *resolved* in the rendering, so `:shapes` is a token of the file's own
-        // text and only there. `import :shapes;` in the module unit `geometry` names the partition `geometry:shapes`,
-        // which is a file of its own — reported from an editor, where a jump on `:shapes` landed in `shapes.cppm`, a
-        // *different* module that happens to share the partition's spelling. `Session::module_unit_at` resolves the
-        // position through the file's own module declaration, so the two cannot be confused.
-        if let Some(module) = session.module_unit_at(&view, in_the_file) {
+        // **A module name or partition, which declares nothing either.** `import :shapes;` in the module unit
+        // `geometry` names the partition `geometry:shapes`, which is a file of its own — reported from an editor,
+        // where a jump on `:shapes` landed in `shapes.cppm`, a *different* module that happens to share the
+        // partition's spelling. `Session::module_unit_at` reads the rendering tree's own import ranges, so the
+        // cursor is the rendering offset here; using the file offset shifted the range whenever a comment preceded
+        // the import.
+        if let Some(module) = session.module_unit_at(&view, offset) {
             let uri = path_to_uri(&module.file)?;
             return Some(GotoDefinitionResponse::Scalar(Location {
                 uri,

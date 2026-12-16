@@ -2122,6 +2122,44 @@ fn an_unimported_project_module_is_not_queued_for_an_open_file() {
     );
 }
 
+/// **An import jump reads the rendering's offsets.** Comments and blank lines before an `import` are removed by
+/// the rendering; passing the file's own offset to a query over the rendering tree missed its import range, so
+/// Ctrl-click on `import math;` stopped naming `math.cppm`.
+#[test]
+fn an_import_jump_uses_the_rendering_offset() {
+    use cpp_code_analysis::{OpenDocuments, SessionFiles, WatchFilter};
+
+    let source = "// a comment the rendering drops\n\nimport math;\n";
+    let files = MemoryFiles::new()
+        .with_file("/p/main.cpp", source)
+        .with_file("/p/math.cppm", "export module math;\n");
+    let providers = SessionFiles::new(OpenDocuments::new(), files);
+    let mut session = Session::with_config(
+        "/p",
+        providers,
+        WatchFilter::new("/p"),
+        CompilerConfig::new(),
+    );
+    session.add_project_files([
+        std::path::PathBuf::from("/p/main.cpp"),
+        std::path::PathBuf::from("/p/math.cppm"),
+    ]);
+    session.did_open("/p/main.cpp", source);
+    session.index_everything();
+    let view = session
+        .view_of_the_rendering_now(Path::new("/p/main.cpp"))
+        .expect("a view");
+    let in_the_file = source.find("math").expect("the module name");
+    let reading = view
+        .reading_offset_of(file::coordinates::FileOffset::new(in_the_file))
+        .expect("the import is in the rendering");
+    let target = session
+        .module_unit_at(&view, reading)
+        .expect("the import names its interface unit");
+    assert!(target.file.ends_with("math.cppm"), "{target:?}");
+    assert_eq!(target.name, "math");
+}
+
 /// **A module whose interface the index already names still gets its program read.**
 ///
 /// An external wrapper interface (`export module m; #include <m.hpp>`) can be in the project list — a compile database

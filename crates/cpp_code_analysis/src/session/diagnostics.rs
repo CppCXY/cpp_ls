@@ -194,17 +194,18 @@ impl<F: FileProvider + Clone> Session<F> {
     /// resolved when the file was read by the same scanner that resolves an `import`. This maps the *position* to
     /// its entry, which is the half the summary cannot keep — it stores paths, not where each one was written.
     ///
-    /// `in_the_file` is an offset in the file's own text (an import is not in the rendering — it is resolved),
-    /// the same coordinate [`Session::header_at`] takes.
+    /// `offset` is in the rendering the view holds — the same coordinates [`ModuleInfo::from_tree`] read their
+    /// `import` ranges in. The file's own offset is **not** the same number once comments and blank lines before
+    /// the import are removed, which made a jump on `import math;` land on nothing in a file with a comment above it.
     pub fn module_unit_at(
         &self,
         view: &FileView,
-        in_the_file: FileOffset,
+        offset: ReadingOffset,
     ) -> Option<ModuleUnitTarget> {
         let summary = self.store.index().summary(&view.path)?;
         let info = ModuleInfo::from_tree(&view.root);
         let (position, import) = info.imports.iter().enumerate().find(|(_, import)| {
-            let at = in_the_file.get();
+            let at = offset.get();
             import.range.start_offset <= at && at < import.range.end_offset()
         })?;
 
