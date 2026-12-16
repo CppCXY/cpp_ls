@@ -180,14 +180,20 @@ fn push_names(builder: &mut Builder<'_>, names: &[Name]) {
 ///
 /// The tokens come from the file's **own** token stream rather than from the rendered text: a keyword inside a
 /// macro body is not in this file, and one written here is not in the rendering.
-fn push_keywords(builder: &mut Builder<'_>, view: Option<&FileView>) {
+fn push_keywords(
+    builder: &mut Builder<'_>,
+    view: Option<&FileView>,
+    written_tokens: Option<&[cpp_parser::CppTokenData]>,
+) {
     let Some(view) = view else {
         return;
     };
 
     let written = view.written_text().unwrap_or(&view.source);
     let lexed;
-    let tokens = if view.written_text().is_some() {
+    let tokens = if let Some(tokens) = written_tokens {
+        tokens
+    } else if view.written_text().is_some() {
         lexed = lex(written, &LexerConfig::default()).0;
         lexed.as_slice()
     } else {
@@ -360,6 +366,7 @@ fn push_module_declarations(builder: &mut Builder<'_>, view: Option<&FileView>) 
 /// `view` is the file being drawn, and `None` means **names only** — which is what a caller with no parse in hand
 /// has, and what the tests of the walk itself use. Keywords come from the view's own token stream, so a caller
 /// without one sends classified names and nothing else, which is what this handler did before keywords were sent.
+#[cfg(test)]
 pub fn encode(
     file: &VfsFile,
     view: Option<&FileView>,
@@ -368,9 +375,32 @@ pub fn encode(
     multi_line_support: bool,
     formats: &[format::FormatLiteral],
 ) -> Vec<SemanticToken> {
+    encode_with_written(
+        file,
+        view,
+        names,
+        drawable,
+        multi_line_support,
+        formats,
+        None,
+    )
+}
+
+/// [`encode`] with the file's **cached written token stream** when the caller already has it. The keyword pass
+/// otherwise lexes the whole file on every semantic-token request; the session's token cache is the same stream,
+/// and a large file paid that lex again each edit.
+fn encode_with_written(
+    file: &VfsFile,
+    view: Option<&FileView>,
+    names: &[Name],
+    drawable: &Option<Vec<SemanticTokenType>>,
+    multi_line_support: bool,
+    formats: &[format::FormatLiteral],
+    written_tokens: Option<&[cpp_parser::CppTokenData]>,
+) -> Vec<SemanticToken> {
     let mut builder = Builder::new(file, drawable.as_deref(), multi_line_support);
     push_names(&mut builder, names);
-    push_keywords(&mut builder, view);
+    push_keywords(&mut builder, view, written_tokens);
     push_module_declarations(&mut builder, view);
     push_doc_commands(&mut builder, view);
     // **Last, and that is the whole ordering rule.** Every piece is inside a string literal, where no name, keyword
@@ -748,12 +778,27 @@ pub async fn on_semantic_tokens(
         // `classified_names` already answers in the file's coordinates (its rendered names are mapped, and the
         // written-token supplement is authored there); mapping them a second time shifted every name after a macro.
         let names: Vec<Name> = session.classified_names(&view);
+        let written = session.written_file(&view.path);
+        let written_tokens = written
+            .as_ref()
+            .map(|written| written.tokens.tokens.as_ref());
 
         // **The format strings of the file**, read from its own text — and only when a project has not turned every
         // family off, which is the one state in which the pass costs nothing at all.
         let formats = {
             let Some(config) = handlers::format::config_for(session) else {
-                return Some(SemanticTokensResult::Tokens(SemanticTokens { result_id: None, data: encode(held, Some(&view), &names, &drawable, multi_line, &[]) }));
+                return Some(SemanticTokensResult::Tokens(SemanticTokens {
+                    result_id: None,
+                    data: encode_with_written(
+                        held,
+                        Some(&view),
+                        &names,
+                        &drawable,
+                        multi_line,
+                        &[],
+                        written_tokens,
+                    ),
+                }));
             };
             if config.is_off() {
                 Vec::new()
@@ -762,7 +807,15 @@ pub async fn on_semantic_tokens(
             }
         };
 
-        let data = encode(held, Some(&view), &names, &drawable, multi_line, &formats);
+        let data = encode_with_written(
+            held,
+            Some(&view),
+            &names,
+            &drawable,
+            multi_line,
+            &formats,
+            written_tokens,
+        );
         Some(SemanticTokensResult::Tokens(SemanticTokens {
             result_id: None,
             data,
@@ -1181,6 +1234,66 @@ int f() { return SHOW(1); }
                 "the expansion does not claim part of the invocation: {tokens:?}"
             );
         }
+    }
+
+    /// **A predefined macro named in a comment is still a comment.** Searching the file's text for `__LINE__` and
+    /// friends and translating the hit back through the rendering put a macro token over the function defined below
+    /// the comment — the gradient a reader saw on `predefined`. The written token stream knows a comment from an
+    /// identifier, and the body use still gets its macro token at its own spelling.
+    #[test]
+    fn a_predefined_macro_in_a_comment_does_not_colour_the_function_below() {
+        let text = "\
+// The predefined macros: `__LINE__`, `__FILE__`, `__DATE__`, `__TIME__`.
+int predefined() { return __LINE__; }
+";
+        let (session, path) = a_held_file(text);
+        let view = session.view_of_the_rendering_now(&path).expect("a view");
+        let file = session.files().held(&path).expect("the file is held");
+        let names = session.classified_names(&view);
+        let tokens = encode(file, Some(&view), &names, &None, false, &[]);
+        let at_type = by_offset(text, &tokens);
+        let function = text.find("int predefined").expect("the function") + "int ".len();
+
+        assert_eq!(
+            at_type.get(&function),
+            Some(&index_of(TypeKind::Function)),
+            "the function definition is a function, not a macro"
+        );
+        for inside in function + 1..function + "predefined".len() {
+            assert_eq!(
+                at_type.get(&inside),
+                None,
+                "no comment macro token overlaps the function: {tokens:?}"
+            );
+        }
+        let use_at = text.rfind("__LINE__").expect("the body use");
+        assert_eq!(
+            at_type.get(&use_at),
+            Some(&index_of(TypeKind::Macro)),
+            "the use in the body is still a macro"
+        );
+    }
+
+    /// **The keyword pass can use the session's cached written tokens** instead of lexing the file again, and sends
+    /// exactly the same token stream.
+    #[test]
+    fn the_cached_written_tokens_produce_the_same_keyword_tokens() {
+        let text = "int value = 0;\n";
+        let (session, path) = a_held_file(text);
+        let view = session.view_of_the_rendering_now(&path).expect("a view");
+        let file = session.files().held(&path).expect("the file is held");
+        let names = session.classified_names(&view);
+        let written = session.written_file(&path).expect("the written tokens");
+        let cached = encode_with_written(
+            file,
+            Some(&view),
+            &names,
+            &None,
+            false,
+            &[],
+            Some(written.tokens.tokens.as_ref()),
+        );
+        assert_eq!(cached, encode(file, Some(&view), &names, &None, false, &[]));
     }
 
     /// **Both `template`s of a template template parameter are keywords**, and the first version sent neither.

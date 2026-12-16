@@ -629,12 +629,14 @@ impl FileView {
         }
         let mut bounds: Option<(usize, usize)> = None;
         let mut any = false;
-        for span in self
+        let mut index = self
             .reading
-            .iter()
-            .skip_while(|span| span.cooked.end_offset() <= in_the_reading.start_offset)
-            .take_while(|span| span.cooked.start_offset < in_the_reading.end_offset())
-        {
+            .partition_point(|span| span.cooked.end_offset() <= in_the_reading.start_offset);
+        while let Some(span) = self.reading.get(index) {
+            if span.cooked.start_offset >= in_the_reading.end_offset() {
+                break;
+            }
+            index += 1;
             any = true;
             let written = span.written?;
             let from = in_the_reading.start_offset.max(span.cooked.start_offset);

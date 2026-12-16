@@ -80,51 +80,6 @@ impl<F: FileProvider + Clone> Session<F> {
             });
         }
 
-        // **The names the cook expanded away.** `__LINE__` is a number in the rendering, so the loop above cannot see
-        // the name it was written as — and the name is what an editor colours. They are five spellings and they cannot
-        // appear except as themselves, so the file's own text is where they are found: a word boundary search over a
-        // text that is already in hand, once per file, and only for names nothing has claimed yet.
-        if let Some(written) = view.written_text() {
-            for name in [
-                "__LINE__",
-                "__FILE__",
-                "__DATE__",
-                "__TIME__",
-                "__COUNTER__",
-            ] {
-                let mut from = 0usize;
-                while let Some(found) = written[from..].find(name) {
-                    let at = from + found;
-                    let end = at + name.len();
-                    from = end;
-                    let a_word_starts_here = at == 0
-                        || !written.as_bytes()[at - 1].is_ascii_alphanumeric()
-                            && written.as_bytes()[at - 1] != b'_';
-                    let a_word_ends_here = end == written.len()
-                        || !written.as_bytes()[end].is_ascii_alphanumeric()
-                            && written.as_bytes()[end] != b'_';
-                    if !a_word_starts_here || !a_word_ends_here {
-                        continue;
-                    }
-                    // **Back into the rendering's coordinates**, because the loop after this one moves every range out
-                    // of the rendering and into the file; a range already in the file would be mapped a second time.
-                    let Some(reading) = view.reading_offset_of(FileOffset::new(at)) else {
-                        continue;
-                    };
-                    let at = reading.get();
-                    if !claimed.insert(at) {
-                        continue;
-                    }
-                    names.push(semantic::Name {
-                        range: SourceRange::new(at, name.len()),
-                        kind: semantic::NameKind::Macro,
-                        declaration: false,
-                        modifiers: Vec::new(),
-                        provenance: semantic::Provenance::Macro,
-                    });
-                }
-            }
-        }
         // **The ranges are moved out of the rendering and into the file, and only ranges this file wrote survive.**
         //
         // The semantic-tokens consumer places every range over `file.text[range]`. Mapping a token of a macro body
@@ -197,7 +152,15 @@ impl<F: FileProvider + Clone> Session<F> {
                         || view
                             .reading_offset_of(FileOffset::new(token.range.start_offset))
                             .is_none();
-                    if included_macros.contains(text) && expanded_here {
+                    // **A predefined macro is a macro at its written token too.** These names expand in the
+                    // rendering, so the rendered walk cannot see them; reading them from the written token stream
+                    // (rather than searching the text) also keeps `__LINE__` in a comment from painting the
+                    // function name below it.
+                    let is_predefined = text.starts_with('_')
+                        && (the_standards_own_macro(text, &language).is_some()
+                            || a_macro_whose_value_depends_on_the_use(text)
+                            || self.predefined_macro(text, &view.path).is_some());
+                    if (included_macros.contains(text) && expanded_here) || is_predefined {
                         let name = semantic::Name {
                             range: token.range,
                             kind: semantic::NameKind::Macro,
