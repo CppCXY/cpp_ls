@@ -2033,6 +2033,11 @@ fn the_interface_unit_of_an_imported_module_can_be_queued_instead_of_read() {
         1,
         "the open file's `import std;` names one interface unit"
     );
+    assert_eq!(
+        session.queue_the_modules_the_open_files_import(),
+        0,
+        "an already-queued unit is not queued again, so the pump can reach its program-read step"
+    );
     assert!(
         session.pending_work() > 0,
         "queued rather than read: the unit is work for the pump, not a write hold taken here"

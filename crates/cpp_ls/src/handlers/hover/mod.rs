@@ -385,6 +385,12 @@ pub fn hover(
         return Some(found);
     }
 
+    // **An imported module name is not a declaration in any scope.** `import math;` names the interface unit
+    // `math.cppm`, which can be shown without pretending the name is a type or a namespace.
+    if let Some(found) = timed!("module import", module_import_hover(session, view, offset)) {
+        return Some(found);
+    }
+
     // **A macro the build defined with `-D`.** It has no `#define` to jump to and no fact, so every query above
     // answered nothing; the compilation that reads this file is where it comes from.
     if let Some(card) = hover_of_a_compiler_macro(session, view, in_the_file) {
@@ -1956,6 +1962,38 @@ pub(crate) fn markdown(value: String) -> Hover {
         }),
         range: None,
     }
+}
+
+/// **The module an `import` under the cursor names**, as a card rather than a declaration.
+///
+/// A module name is not a C++ declaration: `import math;` names the interface unit `math.cppm`, not a namespace or
+/// a type. The hover query above therefore finds nothing, and without this an editor showed no popup at all on
+/// every `import` line — the one place a reader expects to see where the module comes from.
+fn module_import_hover<F: FileProvider + Clone>(
+    session: &Session<F>,
+    view: &FileView,
+    offset: file::coordinates::ReadingOffset,
+) -> Option<Hover> {
+    let at = offset.get();
+    // **Only an import can be hovered as a module name.** The ancestor test is a few nodes and keeps every other
+    // failed hover from walking the whole file looking for `ImportDecl`s.
+    let token = token_at(&view.root, at)?;
+    if !token
+        .parent_ancestors()
+        .any(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::ImportDecl)
+    {
+        return None;
+    }
+    let import = session
+        .module_imports_of(view)
+        .into_iter()
+        .find(|import| import.range.start_offset <= at && at <= import.range.end_offset())?;
+    let mut card = format!("`{}` — an imported module", import.name);
+    match &import.resolved {
+        Some(path) => card.push_str(&format!("\n\nInterface unit: `{}`", path.display())),
+        None => card.push_str("\n\nNo interface unit was found for this module."),
+    }
+    Some(markdown(card))
 }
 
 /// **What a hover says when the cursor is inside a region this configuration does not compile**, and what every card
@@ -3920,6 +3958,40 @@ mod tests {
             .expect("a view");
         let offset = shifted.find(" A").expect("the fixture") + 1;
         assert_eq!(enumerator_value(&view, offset), None);
+    }
+
+    /// **Hovering an imported module names its interface unit.** A module name is not a declaration, so the ordinary
+    /// program hover returns nothing; without this card every `import math;` had no popup at all.
+    #[test]
+    fn an_import_names_its_module_interface() {
+        let source = "import math;\n";
+        let files = MemoryFiles::new().with_file("/p/a.cpp", source).with_file(
+            "/p/math.cppm",
+            "export module math;\nexport int answer();\n",
+        );
+        let mut session = Session::with_config(
+            "/p",
+            SessionFiles::new(OpenDocuments::new(), files),
+            WatchFilter::new("/p"),
+            CompilerConfig::default(),
+        );
+        session.add_project_files([
+            std::path::PathBuf::from("/p/a.cpp"),
+            std::path::PathBuf::from("/p/math.cppm"),
+        ]);
+        session.load("/p/a.cpp");
+        session.index_everything();
+        let view = session
+            .view_of_the_rendering_now(std::path::Path::new("/p/a.cpp"))
+            .expect("a view");
+        let at = source.find("math").expect("the module name");
+        let card = module_import_hover(&session, &view, file::coordinates::ReadingOffset::new(at))
+            .expect("the import names its interface");
+        let HoverContents::Markup(markup) = card.contents else {
+            panic!("the module card is markdown");
+        };
+        assert!(markup.value.contains("math"), "{}", markup.value);
+        assert!(markup.value.contains("math.cppm"), "{}", markup.value);
     }
 
     /// **A return type read as a macro's name is corrected from the names that are not macros.**

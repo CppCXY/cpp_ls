@@ -1909,7 +1909,9 @@ impl<F: FileProvider + Clone> Session<F> {
     /// include closure — nothing in the project includes it, so nothing would ever read it on its own.
     ///
     /// Returns how many units were queued, so the caller can go round the loop again instead of publishing an answer
-    /// computed before they were read.
+    /// computed before they were read. A unit already in [`Session::programs_wanted`] is **not newly queued** and is
+    /// not counted: returning it again made the pump's "go round again" branch spin forever without ever reaching the
+    /// program-read step that consumes it.
     pub fn queue_the_modules_the_open_files_import(&mut self) -> usize {
         let mut queued = 0;
         for path in self.documents.paths() {
@@ -1919,6 +1921,10 @@ impl<F: FileProvider + Clone> Session<F> {
             }
 
             for unit in units {
+                let key = queue_key(&unit);
+                if self.programs_wanted.contains(&key) {
+                    continue;
+                }
                 // **Cooked as well as read**: the names a module exports are in its *rendering* — `bits/std.cc`
                 // opens with `#include <bits/stdc++.h>` — and a summary of the raw text is the reading without a
                 // macro expansion, which for a module source is the reading without most of the names.
@@ -1928,7 +1934,7 @@ impl<F: FileProvider + Clone> Session<F> {
                 // quickly; the *program* read is what makes them **right**, because it renders every header in the
                 // closure inside this unit's environment. Recorded rather than run: the pump reads a unit at its own
                 // budget (`the_next_unit_to_read`).
-                self.programs_wanted.insert(queue_key(&unit));
+                self.programs_wanted.insert(key);
                 self.want_cooked_reading(&unit);
                 queued += 1;
             }
