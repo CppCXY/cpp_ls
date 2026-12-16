@@ -1244,19 +1244,27 @@ impl ScopeWalker<'_> {
     /// invisible to `Next`.
     fn template_parameters(&mut self, list: &CppSyntaxNode, scope: ScopeId) {
         for parameter in list.children() {
-            if !CppTemplateParam::can_cast(parameter.kind().into()) {
+            let Some(parameter) = CppTemplateParam::cast(parameter) else {
                 continue;
-            }
+            };
 
-            if let Some((name, name_range)) = declared_name(&parameter) {
-                self.bind(
-                    scope,
-                    name,
-                    BindingKind::TemplateParameter,
-                    &parameter,
-                    name_range,
-                );
-            }
+            // **The parameter's own name, not the first name in its specifier sequence.** `template <Number T>`
+            // writes `Number` (the constraint) before `T` (the declared parameter); the generic declarator walk
+            // returned the first name, so `Number` was bound as the template parameter and `T` was not bound at
+            // all. `CppTemplateParam::get_name` is the typed reader that knows the constrained spelling.
+            let Some(token) = parameter.get_name() else {
+                continue;
+            };
+            let Some(name) = name_from_text(token.get_name_text(), parameter.syntax()) else {
+                continue;
+            };
+            self.bind(
+                scope,
+                name,
+                BindingKind::TemplateParameter,
+                parameter.syntax(),
+                source_range(token.get_range()),
+            );
         }
     }
 

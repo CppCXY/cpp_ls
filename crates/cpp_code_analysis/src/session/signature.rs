@@ -36,6 +36,8 @@ use std::path::{Path, PathBuf};
 use crate::index;
 use cpp_parser::CppParam;
 use cpp_parser::CppParamList;
+use cpp_parser::CppParser;
+use cpp_parser::ParserConfig;
 use cpp_parser::token_at;
 use cpp_parser::{
     CppAstNode, CppDocComment, CppSyntaxElement, CppSyntaxKind, CppSyntaxNode, CppTokenKind,
@@ -109,7 +111,6 @@ where
     if let Some(signature) = a_macro_signature(index, written, &view.path, offset, &mut view_of) {
         return vec![signature];
     }
-
     // **Direct initialization is a constructor call the grammar does not spell as one.** `LuaParser p(file, tokens);`
     // parses as a *declaration* whose declarator holds a parameter list, so `call_around` finds no call and the popup
     // was empty on the most ordinary line of C++ there is — measured on a real project (`CodeFormat.cpp:72`,
@@ -133,7 +134,7 @@ where
     // **One request's memo and declaration table** — the signature question asks one call's candidates, and the
     // callee resolution inside it is the only place a table is needed.
     let memo = index::project::TypeMemo::default();
-    let Known::Yes(candidates) = callees_of_a_call(
+    let candidates = callees_of_a_call(
         &memo,
         index,
         &mut view_of,
@@ -141,7 +142,8 @@ where
         &view.root,
         &view.path,
         &call,
-    ) else {
+    );
+    let Known::Yes(candidates) = candidates else {
         return Vec::new();
     };
 
@@ -172,21 +174,40 @@ where
     for candidate in candidates {
         // The file being edited is already parsed; every other file is parsed once and kept for the rest of this
         // answer. A file that cannot be read contributes no signature rather than an empty one.
-        let declared_in: &FileView = if candidate.file == view.path {
-            view
+        let declared_in: Option<&FileView> = if candidate.file == view.path {
+            Some(view)
         } else {
             let held = parsed
                 .entry(candidate.file.clone())
                 .or_insert_with(|| view_of(&candidate.file));
-            let Some(held) = held.as_ref() else {
-                // **The declaration's rendering is not built.** `view_of` already tried the file's own parsed
-                // tree as a second source; if neither exists there is no CST to read, so this candidate contributes
-                // nothing rather than parsing a stored parameter-list string.
-                // **No synthetic fact fallback.** A file with neither a rendering nor its own parsed tree has no
-                // signature; this branch is reached only when the session has no source for the declaration.
-                continue;
-            };
-            held
+            held.as_ref()
+        };
+
+        // **A module interface's facts can carry the offsets of the program reading that built them**, while the
+        // view this query can obtain for the declaring file is the file's own rendering. The tree lookup is then
+        // `None` even though the fact already holds the parameter list — measured on a real `import std;` project,
+        // where `std::println(`, `std::format(` and even `math::add(` all answered nothing because every candidate
+        // was dropped at `parameter_list_of`. The fact's list needs no file view, so it is the fallback here.
+        let list_here =
+            declared_in.and_then(|declared| parameter_list_of(declared, candidate.name_offset));
+        if list_here.is_none()
+            && let Some(parameters) = candidate.parameters.as_deref()
+            && let Some((label, parameters, plain, variadic)) =
+                a_stored_parameter_list(spelling, parameters)
+        {
+            signatures.push(CallSignature {
+                label,
+                parameters,
+                active_parameter: active,
+                declared_in: candidate.file.clone(),
+                declared_at: candidate.name_offset,
+                documentation: None,
+            });
+            rankable.push((plain, Vec::new(), variadic));
+            continue;
+        }
+        let Some(declared_in) = declared_in else {
+            continue;
         };
 
         // **What this candidate contributes signatures from.** A declaration with a parameter list is its own
@@ -197,7 +218,7 @@ where
         // constructor call resolves to the class, `parameter_list_of` answered `None`, and the popup was empty on
         // the most ordinary line of code there is. See `tests/signature.rs::a_constructor_call_offers_its_parameters`.
 
-        let sources: Vec<Callee> = match parameter_list_of(declared_in, candidate.name_offset) {
+        let sources: Vec<Callee> = match list_here {
             Some(_) => vec![candidate.clone()],
             None => constructors_of(declared_in, candidate.name_offset),
         };
@@ -227,44 +248,7 @@ where
             let Some(list) = parameter_list_of(declared_in, source.name_offset) else {
                 continue;
             };
-
-            // **The label is one line, and the spans follow it.** The declaration's list is laid out for a reader of the
-            // file (MSVC wraps three of `basic_string::append`'s nine overloads), and a popup label with a newline in it
-            // is a popup with a broken signature — so the same tidying the fact's `parameter_list` gets is applied here,
-            // *with its byte map*, because the spans a client bolds are offsets into this label.
-            // **Label and spans from the CST parameter nodes.** No text layout pass: each parameter's own source
-            // span is what a client bolds, and its text is collapsed only at this display boundary.
-            let mut label = format!("{spelling}(");
-            let mut parameters: Vec<(Range<usize>, String)> = Vec::new();
-            // **The structured parameter types, from the same nodes the label is made of.** A parameter this layer
-            // cannot shape keeps its written form as the type's *name* — `type_of_declaration`'s own honest reading —
-            // so its arity is still counted and its ranking is `Unranked` rather than wrong.
-            let mut plain: Vec<ComputedType> = Vec::new();
-            for (at, (parameter, _)) in parameters_of(&list).into_iter().enumerate() {
-                let mut text = parameter.text().to_string();
-                text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-                if at > 0 {
-                    label.push_str(", ");
-                }
-                let start = label.len();
-                label.push_str(&text);
-                parameters.push((start..label.len(), text.clone()));
-                let written = CppParam::cast(parameter)
-                    .and_then(|parameter| sema::types::type_of_a_parameter(&parameter));
-                plain.push(written.unwrap_or_else(|| ComputedType::named(text, Vec::new())));
-            }
-            // **The list's own `...` is a token of the list, not a parameter node**, so the loop above cannot see
-            // it: `void f(int, ...)` has one `CppParam` and the marker beside it, and `void f(...)` has none. It is
-            // appended to the label here — the one place a display spelling is written — and travels to the ranking
-            // as a flag rather than as a suffix of this label.
-            let variadic = CppParamList::cast(list.clone()).is_some_and(|list| list.is_variadic());
-            if variadic {
-                if !parameters.is_empty() {
-                    label.push_str(", ");
-                }
-                label.push_str("...");
-            }
-            label.push(')');
+            let (label, parameters, plain, variadic) = label_and_parameters(spelling, &list);
 
             // The declaration's own parameter types, and the template header it owns — the last read
             // from the text before the declaration, which is a heuristic and is stated as one below.
@@ -352,6 +336,67 @@ where
         }
     }
     signatures
+}
+
+/// **The label, client spans, parameter types and variadic bit of one parameter list.**
+///
+/// The declaration's list is laid out for a reader of the file (MSVC wraps three of `basic_string::append`'s nine
+/// overloads), and a popup label with a newline in it is a popup with a broken signature, so each parameter's own
+/// source span is what a client bolds and its text is collapsed only at this display boundary. The structured types
+/// come from the same parameter nodes; one this layer cannot shape keeps its written form as the type's name, so its
+/// arity is still counted and its ranking is `Unranked` rather than wrong.
+fn label_and_parameters(
+    spelling: &str,
+    list: &CppSyntaxNode,
+) -> (String, Vec<(Range<usize>, String)>, Vec<ComputedType>, bool) {
+    let mut label = format!("{spelling}(");
+    let mut parameters: Vec<(Range<usize>, String)> = Vec::new();
+    let mut plain: Vec<ComputedType> = Vec::new();
+    for (at, (parameter, _)) in parameters_of(list).into_iter().enumerate() {
+        let mut text = parameter.text().to_string();
+        text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if at > 0 {
+            label.push_str(", ");
+        }
+        let start = label.len();
+        label.push_str(&text);
+        parameters.push((start..label.len(), text.clone()));
+        let written = CppParam::cast(parameter)
+            .and_then(|parameter| sema::types::type_of_a_parameter(&parameter));
+        plain.push(written.unwrap_or_else(|| ComputedType::named(text, Vec::new())));
+    }
+    // **The list's own `...` is a token of the list, not a parameter node**, so the loop above cannot see it:
+    // `void f(int, ...)` has one `CppParam` and the marker beside it, and `void f(...)` has none. It is appended to
+    // the label here — the one place a display spelling is written — and travels to the ranking as a flag rather
+    // than as a suffix of this label.
+    let variadic = CppParamList::cast(list.clone()).is_some_and(|list| list.is_variadic());
+    if variadic {
+        if !parameters.is_empty() {
+            label.push_str(", ");
+        }
+        label.push_str("...");
+    }
+    label.push(')');
+    (label, parameters, plain, variadic)
+}
+
+/// **Read a parameter list the index already stored**, for a declaration whose file the query cannot inspect at the
+/// fact's offset.
+///
+/// The stored spelling is the parser's own `(...)` text; one synthetic declaration is enough to recover the parameter
+/// spans and types a client bolds. It needs no file view, which is what makes it useful when a module interface's
+/// facts carry a different rendering's offsets from the one the query can build.
+fn a_stored_parameter_list(
+    spelling: &str,
+    parameters: &str,
+) -> Option<(String, Vec<(Range<usize>, String)>, Vec<ComputedType>, bool)> {
+    let source = format!("void __cppls{parameters};\n");
+    let tree = CppParser::parse(&source, ParserConfig::default());
+    let list = tree
+        .get_red_root()
+        .descendants()
+        .find_map(CppParamList::cast)?;
+    Some(label_and_parameters(spelling, list.syntax()))
 }
 
 /// **The constructors of the class a call is constructing** — every member named after the class.
@@ -861,5 +906,31 @@ fn directly_initialized_at(root: &CppSyntaxNode, offset: usize) -> Option<(Strin
             return Some((class, child));
         }
         node = child;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// **A fact's stored parameter list is enough to build the popup** — the fallback a module interface's
+    /// mismatched rendering offsets need. The label and the spans come from one synthetic declaration.
+    #[test]
+    fn a_stored_parameter_list_builds_the_label_and_its_spans() {
+        let (label, parameters, plain, variadic) =
+            a_stored_parameter_list("math::add", "(T lhs, T rhs)").expect("the list parses");
+        assert_eq!(label, "math::add(T lhs, T rhs)");
+        assert_eq!(plain.len(), 2);
+        assert!(!variadic);
+        let spans: Vec<&str> = parameters
+            .iter()
+            .map(|(range, _)| &label[range.clone()])
+            .collect();
+        assert_eq!(spans, ["T lhs", "T rhs"]);
+
+        let (label, _, _, variadic) =
+            a_stored_parameter_list("f", "(int, ...)").expect("the list parses");
+        assert_eq!(label, "f(int, ...)");
+        assert!(variadic);
     }
 }

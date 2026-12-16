@@ -1386,7 +1386,11 @@ impl<F: FileProvider + Clone> Session<F> {
             .index()
             .summary(&view.path)
             .and_then(|summary| summary.modules.module.clone());
-        let written = view.written_text().unwrap_or(&view.source);
+        // **The ranges below are from `view.root`, so the text they index must be the rendering too.** Using the
+        // file's own text here read the byte before a rendering offset; with a comment above the import that was
+        // not the `:` of `export import :area`, the partition stayed `area`, and the hover card said
+        // "No interface unit was found for this module" for an import the jump itself resolved.
+        let written: &str = &view.source;
 
         for node in view.root.descendants() {
             if CppSyntaxKind::from(node.kind()) != CppSyntaxKind::ImportDecl {

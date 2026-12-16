@@ -39,6 +39,7 @@ use cpp_code_analysis::FileProvider;
 use cpp_code_analysis::HeaderTarget;
 use cpp_code_analysis::IncludeForm;
 use cpp_code_analysis::MacroFact;
+use cpp_code_analysis::ModuleInfo;
 use cpp_code_analysis::ProjectDefinitions;
 use cpp_code_analysis::ProjectIndex;
 use cpp_code_analysis::ProjectMember;
@@ -362,6 +363,13 @@ pub fn hover(
     // name, and the *declaration* the attribute is attached to is not the subject either.
     if let Some(found) = timed!("attribute", the_attribute_at(view, offset)) {
         return Some(markdown(found));
+    }
+
+    // **A module declaration's name is not a declaration in any C++ scope.** It has no declaration fact for the
+    // program query to reach, so `export module geometry:shapes;` had no hover at all. The module itself is the
+    // subject here, and the comment above its declaration is the text that documents it.
+    if let Some(found) = timed!("module declaration", module_declaration_hover(view, offset)) {
+        return Some(found);
     }
 
     if let Some(found) = timed!(
@@ -1994,6 +2002,108 @@ fn module_import_hover<F: FileProvider + Clone>(
         None => card.push_str("\n\nNo interface unit was found for this module."),
     }
     Some(markdown(card))
+}
+
+/// **The module a `module` declaration names**, with the comment block above it as its documentation.
+///
+/// `export module geometry:shapes;` writes a module name that is not a declaration in any C++ scope: the program
+/// query finds nothing, and without this the name had no hover at all. A module declaration has a natural place for
+/// a file's header comment to attach — the declaration itself — so the comment above it is what the card shows,
+/// falling back to the file's leading comment when a global module fragment (`module;` plus its `#include`s) stands
+/// between that header and `export module`.
+fn module_declaration_hover(
+    view: &FileView,
+    offset: file::coordinates::ReadingOffset,
+) -> Option<Hover> {
+    let token = token_at(&view.root, offset.get())?;
+    let in_the_name = token.parent_ancestors().any(|node| {
+        matches!(
+            CppSyntaxKind::from(node.kind()),
+            CppSyntaxKind::ModuleName | CppSyntaxKind::ModulePartition
+        )
+    });
+    if !in_the_name {
+        return None;
+    }
+    let declaration = token
+        .parent_ancestors()
+        .find(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::ModuleDecl)?;
+    let info = ModuleInfo::from_tree(&view.root);
+    let name = info.qualified_name()?;
+    let unit = info.unit?;
+    let description = match (unit.is_interface(), unit.is_partition()) {
+        (true, true) => "a module interface partition",
+        (true, false) => "a module interface unit",
+        (false, true) => "a module implementation partition",
+        (false, false) => "a module implementation unit",
+    };
+    let mut card = format!("`{name}` — {description}");
+    let unit_line = if unit.is_interface() {
+        format!("\n\nInterface unit: `{}`", view.path.display())
+    } else {
+        format!("\n\nImplementation unit: `{}`", view.path.display())
+    };
+    card.push_str(&unit_line);
+
+    let start = usize::from(declaration.text_range().start());
+    let in_the_file = view
+        .file_offset_of(file::coordinates::ReadingOffset::new(start))?
+        .get();
+    let written = view.written_text().unwrap_or(&view.source);
+    if let Some(comment) = module_declaration_comment(written, in_the_file) {
+        card.push_str("\n\n");
+        card.push_str(&render_documentation(&comment));
+    }
+    Some(markdown(card))
+}
+
+/// The comment that documents a module declaration: the block directly above it, or the file's leading block when
+/// the global module fragment separates the two.
+fn module_declaration_comment(text: &str, declaration_start: usize) -> Option<String> {
+    file::view::doc_comment_before(text, declaration_start)
+        .or_else(|| comments_immediately_above(text, declaration_start))
+        .or_else(|| leading_comment_block(text))
+}
+
+/// A run of plain `//` lines directly above `offset`, with its markers stripped.
+fn comments_immediately_above(text: &str, offset: usize) -> Option<String> {
+    let before = text.get(..offset.min(text.len()))?;
+    let mut lines: Vec<&str> = before.lines().collect();
+    // The declaration's own line is not part of the comment.
+    lines.pop();
+    let mut collected: Vec<&str> = Vec::new();
+    for line in lines.iter().rev() {
+        let trimmed = line.trim_start();
+        let Some(rest) = trimmed
+            .strip_prefix("///")
+            .or_else(|| trimmed.strip_prefix("//"))
+        else {
+            break;
+        };
+        collected.push(rest.trim_start());
+    }
+    let comment = collected.into_iter().rev().collect::<Vec<_>>().join("\n");
+    (!comment.trim().is_empty()).then_some(comment)
+}
+
+/// The first plain `//` block at the start of a file, skipping leading blank lines.
+fn leading_comment_block(text: &str) -> Option<String> {
+    let mut collected: Vec<&str> = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.is_empty() && collected.is_empty() {
+            continue;
+        }
+        let Some(rest) = trimmed
+            .strip_prefix("///")
+            .or_else(|| trimmed.strip_prefix("//"))
+        else {
+            break;
+        };
+        collected.push(rest.trim_start());
+    }
+    let comment = collected.join("\n");
+    (!comment.trim().is_empty()).then_some(comment)
 }
 
 /// **What a hover says when the cursor is inside a region this configuration does not compile**, and what every card
@@ -3992,6 +4102,100 @@ mod tests {
         };
         assert!(markup.value.contains("math"), "{}", markup.value);
         assert!(markup.value.contains("math.cppm"), "{}", markup.value);
+    }
+
+    /// **A module declaration's hover is the module, not a declaration lookup.** `export module
+    /// geometry:shapes;` declares no C++ name the program query can reach; the card names the module, its unit
+    /// kind and its file, and attaches the comment above the declaration as its documentation.
+    #[test]
+    fn a_module_declaration_shows_the_comment_above_it() {
+        let source = "\
+// Geometry shapes: the rectangle this partition exports.
+export module geometry:shapes;
+";
+        let files = MemoryFiles::new().with_file("/p/geometry_shapes.cppm", source);
+        let mut session = Session::with_config(
+            "/p",
+            SessionFiles::new(OpenDocuments::new(), files),
+            WatchFilter::new("/p"),
+            CompilerConfig::default(),
+        );
+        session.add_project_files([std::path::PathBuf::from("/p/geometry_shapes.cppm")]);
+        session.load("/p/geometry_shapes.cppm");
+        session.index_everything();
+        let view = session
+            .view_of_the_rendering_now(std::path::Path::new("/p/geometry_shapes.cppm"))
+            .expect("a view");
+        let in_the_file = source.find("geometry:shapes").expect("the module name");
+        let at = view
+            .reading_offset_of(file::coordinates::FileOffset::new(in_the_file))
+            .expect("the declaration is in the rendering");
+        let card = module_declaration_hover(&view, at).expect("the declaration names its module");
+        let HoverContents::Markup(markup) = card.contents else {
+            panic!("the module card is markdown");
+        };
+        assert!(markup.value.contains("geometry:shapes"), "{}", markup.value);
+        assert!(
+            markup.value.contains("interface partition"),
+            "{}",
+            markup.value
+        );
+        assert!(
+            markup.value.contains("Geometry shapes: the rectangle"),
+            "{}",
+            markup.value
+        );
+        assert!(
+            markup.value.contains("geometry_shapes.cppm"),
+            "{}",
+            markup.value
+        );
+    }
+
+    /// **A partition import's hover reads the rendering's colon.** The name node is `area`; its `:` is one byte
+    /// before the range, and taking that byte from the file's own text instead of the rendering missed it whenever
+    /// a comment stood above the import — the card said `area` with no interface unit, for an import the jump itself
+    /// resolved to `geometry_area.cppm`.
+    #[test]
+    fn a_partition_import_names_its_module_interface() {
+        let source =
+            "// a comment the rendering drops\n\nexport module geometry;\nexport import :area;\n";
+        let files = MemoryFiles::new()
+            .with_file("/p/geometry.cppm", source)
+            .with_file(
+                "/p/geometry_area.cppm",
+                "export module geometry:area;\nexport double rect_area();\n",
+            );
+        let mut session = Session::with_config(
+            "/p",
+            SessionFiles::new(OpenDocuments::new(), files),
+            WatchFilter::new("/p"),
+            CompilerConfig::default(),
+        );
+        session.add_project_files([
+            std::path::PathBuf::from("/p/geometry.cppm"),
+            std::path::PathBuf::from("/p/geometry_area.cppm"),
+        ]);
+        session.load("/p/geometry.cppm");
+        session.index_everything();
+        let view = session
+            .view_of_the_rendering_now(std::path::Path::new("/p/geometry.cppm"))
+            .expect("a view");
+        let in_the_file = source.find("area").expect("the partition name");
+        let at = view
+            .reading_offset_of(file::coordinates::FileOffset::new(in_the_file))
+            .expect("the import is in the rendering");
+        let card =
+            module_import_hover(&session, &view, at).expect("the partition names its interface");
+        let HoverContents::Markup(markup) = card.contents else {
+            panic!("the module card is markdown");
+        };
+        assert!(markup.value.contains("geometry:area"), "{}", markup.value);
+        assert!(
+            markup.value.contains("geometry_area.cppm"),
+            "{}",
+            markup.value
+        );
     }
 
     /// **A return type read as a macro's name is corrected from the names that are not macros.**

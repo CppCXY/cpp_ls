@@ -334,7 +334,9 @@ mod tests {
     /// adjacent lines. The two imports are spelled alike; the difference is the name each carries.
     #[test]
     fn every_partition_import_becomes_a_link() {
-        let text = "export module geometry;\nexport import :shapes;\nexport import :area;\n";
+        // **The rendering offsets are not the file's.** A comment above the module shifts every import; the
+        // partition marker is read from the rendering, the same text the ranges come from.
+        let text = "// a comment the rendering drops\n\nexport module geometry;\nexport import :shapes;\nexport import :area;\n";
         let files = MemoryFiles::new()
             .with_file("/p/geometry.cppm", text)
             .with_file(

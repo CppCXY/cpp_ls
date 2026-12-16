@@ -300,6 +300,23 @@ fn a_template_parameter_is_its_own_kind() {
     assert_eq!(kind_of(source, "T"), Some(NameKind::TypeParameter));
 }
 
+/// **A constrained template parameter is the parameter, not the concept in front of it.** `template <Number T>`
+/// writes two names; the generic declarator walk bound `Number` as the template parameter and left `T` unbound, so
+/// every `T` in the signature was drawn as a plain identifier.
+#[test]
+fn a_constrained_template_parameter_is_named_by_the_parameter() {
+    let source = "\
+template <class C> concept Number = true;
+template <Number T> T add(T value) { return value; }
+";
+    let ts = all_of(source, "T");
+    assert!(!ts.is_empty(), "the parameter's uses are classified");
+    assert!(
+        ts.iter().all(|(kind, _)| *kind == NameKind::TypeParameter),
+        "T is the template parameter: {ts:?}"
+    );
+}
+
 /// The classifications are in source order, never overlap, and are never empty — the three properties the
 /// protocol's delta encoding needs, checked on a file that has all of the kinds in it.
 #[test]
