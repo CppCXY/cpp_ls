@@ -2083,6 +2083,40 @@ fn the_interface_unit_of_an_imported_module_can_be_queued_instead_of_read() {
     let _ = DiskFiles;
 }
 
+/// **Only the modules an open file imports are queued.** The project-wide fallback that finds an interface whose
+/// summary has not been read yet must not run once the importing file has a summary: it queued every `.cppm` in the
+/// project for every open file, and opening `json_demo.cpp` in `test_module` started a whole-program read for each
+/// of the project's unrelated module interfaces.
+#[test]
+fn an_unimported_project_module_is_not_queued_for_an_open_file() {
+    use cpp_code_analysis::{OpenDocuments, SessionFiles, WatchFilter};
+
+    let files = MemoryFiles::new()
+        .with_file("/p/main.cpp", "import a;\nint use() { return 0; }\n")
+        .with_file("/p/a.cppm", "export module a;\nexport int a_value();\n")
+        .with_file("/p/b.cppm", "export module b;\nexport int b_value();\n");
+    let providers = SessionFiles::new(OpenDocuments::new(), files);
+    let mut session = Session::with_config(
+        "/p",
+        providers,
+        WatchFilter::new("/p"),
+        CompilerConfig::new(),
+    );
+    session.add_project_files([
+        std::path::PathBuf::from("/p/main.cpp"),
+        std::path::PathBuf::from("/p/a.cppm"),
+        std::path::PathBuf::from("/p/b.cppm"),
+    ]);
+    session.did_open("/p/main.cpp", "import a;\nint use() { return 0; }\n");
+    session.index_everything();
+
+    assert_eq!(
+        session.queue_the_modules_the_open_files_import(),
+        1,
+        "only the imported module is a program the open file needs"
+    );
+}
+
 /// **A module whose interface the index already names still gets its program read.**
 ///
 /// An external wrapper interface (`export module m; #include <m.hpp>`) can be in the project list — a compile database

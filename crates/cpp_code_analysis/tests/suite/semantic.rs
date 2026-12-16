@@ -1732,6 +1732,66 @@ fn a_modifier_is_read_from_the_declarations_own_specifiers() {
     );
 }
 
+/// **A use of a `const` object carries the declaration's modifier.** `const std::string text` was drawn readonly
+/// at its declaration and as a plain variable at every use, which made the two positions of one object disagree.
+#[test]
+fn a_use_carries_the_readonly_modifier_of_its_declaration() {
+    use cpp_code_analysis::semantic::NameModifier;
+
+    let source = "\
+void f() {
+    const int value = 3;
+    int copy = value;
+}
+";
+    let session = session_with(&[("/p/a.cpp", source)]);
+    let view = session.view("/p/a.cpp").expect("the file is held");
+    let names = session.classified_names(&view);
+    let uses: Vec<_> = names
+        .iter()
+        .filter(|name| &source[name.range.start_offset..name.range.end_offset()] == "value")
+        .collect();
+    assert_eq!(uses.len(), 2, "one declaration and one use: {uses:?}");
+    assert!(
+        uses.iter()
+            .all(|name| name.modifiers.contains(&NameModifier::ReadOnly)),
+        "the use names the same const object as the declaration: {uses:?}"
+    );
+}
+
+/// **A conditional directive in a class does not erase a `using` alias's target.** The alias's type is its
+/// `TypeId`; the nearest specifier sequence above it is the class's, whose range covers every `#if` in the class.
+/// Reading that sequence made `basic_json::const_reference` lose `const basic_json&` and stopped every
+/// `doc["name"].get<T>()` after it.
+#[test]
+fn a_type_alias_in_a_class_with_a_conditional_keeps_its_target() {
+    let source = "\
+class J {
+  public:
+#if SOMETHING
+    int hidden;
+#endif
+    using value_type = J;
+    using const_reference = const value_type&;
+};
+";
+    let session = session_with(&[("/p/a.cpp", source)]);
+    let summary = session
+        .index()
+        .summary(std::path::Path::new("/p/a.cpp"))
+        .expect("the file is indexed");
+    let const_reference = summary
+        .declarations
+        .iter()
+        .find(|fact| fact.name == "const_reference")
+        .expect("the alias is a fact");
+    assert!(
+        const_reference.has_type_of(),
+        "the alias keeps its target: {:?}",
+        const_reference.type_of
+    );
+}
+
 /// **An `inline constexpr` object is readonly.** The source is the shape `<ranges>` writes for its adaptors:
 /// `inline constexpr __for_each_fn for_each{};`. The modifier reader asks the specifier sequence's keyword kinds,
 /// not a word split of its text.

@@ -514,7 +514,15 @@ use std::path::{Path, PathBuf};
 /// `std::to_string` in libstdc++'s `std::__cxx11`; a summary from before the bit existed answers the qualified name
 /// as undeclared. The byte format is unchanged — the modifier bits already had a slot — so this is the cache-key
 /// bump that makes a warm cache describe the new producer's facts.
-pub const FORMAT_VERSION: u32 = 68;
+///
+/// # Why this moved to 69
+///
+/// **Two fact-producing steps changed.** `#include_next` now resumes after the directory that found the wrapper, so
+/// `<cstdlib>` reaches the C `stdlib.h` and `EXIT_SUCCESS` exists; and a `using` alias in a class with a conditional
+/// directive keeps its target (`basic_json::const_reference` is `const basic_json&` again, which is what lets
+/// `doc["name"].get<T>()` resolve). A warm summary written before these fixes still carries the old include path and
+/// empty alias type, so the cache key must move.
+pub const FORMAT_VERSION: u32 = 69;
 
 /// **The fingerprint of the readers a summary was built by**, in the key.
 ///

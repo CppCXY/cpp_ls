@@ -202,13 +202,16 @@ pub struct Name {
 /// rather than against the language: `readonly` for a `const` object, `static` for one with internal linkage or no
 /// instance, `deprecated` for a declaration that says so.
 ///
-/// # Why only the file's own declarations have one
+/// # Why only the file's own declarations can answer for a use
 ///
-/// Because a modifier is a fact about a **declaration**, and the only declarations this layer can read are the ones
-/// in the file in hand: the specifiers are tokens of a tree that is already parsed. A declaration reached through
-/// the index carries a kind, a scope and a type — and none of those is "is this object `const`" — so a use of a
-/// header's `const` variable is drawn without the modifier rather than with a guess. That is the direction this whole
-/// module fails in: a colour missing is a colour the client's own theme supplies.
+/// Because a modifier is a fact about a **declaration**, and the only declarations whose specifier tokens this
+/// layer can read are the ones in the file in hand. A use that resolves to such a declaration — `const std::string
+/// text`, then `text.empty()` — carries the declaration's modifiers too, because it names the same object; reading
+/// them at the use's own offset would be wrong (the enclosing declaration is not necessarily the one that binds the
+/// name). A declaration reached only through the index carries a kind, a scope and a type — and none of those is
+/// "is this object `const`" — so a use of a header's `const` variable is drawn without the modifier rather than
+/// with a guess. That is the direction this whole module fails in: a colour missing is a colour the client's own
+/// theme supplies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NameModifier {
     /// A `const` object: the declaration's own specifiers say so.
@@ -315,7 +318,7 @@ pub fn classified_names_in_family(
     //
     // The one shape that cannot be cached by spelling is a member access, which is a question about a type — see
     // [`member_kinds`], which answers it and is asked once per access rather than once per spelling.
-    let mut held: HashMap<(&str, usize), NameKind> = HashMap::new();
+    let mut held: HashMap<(&str, usize), (NameKind, Vec<NameModifier>)> = HashMap::new();
     let mut asked: HashMap<String, Option<NameKind>> = HashMap::new();
     // **Every guard question this pass is about to ask, answered by one walk through the file's translation unit.**
     //
@@ -498,7 +501,9 @@ pub fn classified_names_in_family(
                 range,
                 kind: *kind,
                 declaration: false,
-                modifiers: modifiers_of(view, at, *kind, &shapes),
+                // A member reaches its declaration through a type, not this file's scope tree, so there are no
+                // specifiers here to read — the shape table around a use belongs to an enclosing declaration.
+                modifiers: Vec::new(),
                 provenance: Provenance::Found,
             });
             continue;
@@ -520,8 +525,8 @@ pub fn classified_names_in_family(
             // which this scope tree does not bind) had answered `NotHere` and every later one inherited it — and then
             // fell through to the index, which answered some enumeration's member.
             let scope = view.scopes.scope_at(at).map_or(usize::MAX, |id| id.index());
-            let resolved = if let Some(kind) = held.get(&(text, scope)) {
-                Some(*kind)
+            let resolved = if let Some((kind, modifiers)) = held.get(&(text, scope)) {
+                Some((*kind, modifiers.clone()))
             } else {
                 match held_at(view, at) {
                     Held::InThisFile(binding) => {
@@ -532,26 +537,30 @@ pub fn classified_names_in_family(
                             parameters.contains(&binding.name_range.start_offset),
                             &shapes,
                         );
-                        if let Some(kind) = kind
-                            && binding.scope.index() == scope
-                        {
-                            held.insert((text, scope), kind);
-                        }
-                        kind
+                        kind.map(|kind| {
+                            // **A use inherits the declaration's object modifiers.** `const std::string text`
+                            // is drawn `readonly` at its declaration; the uses are the same object, and reading
+                            // them as plain variables made the two positions disagree. The modifiers are read at
+                            // the declaration's own name, never at the use: the shape table around a use belongs
+                            // to whatever declaration encloses it.
+                            let modifiers =
+                                modifiers_of(view, binding.name_range.start_offset, kind, &shapes);
+                            if binding.scope.index() == scope {
+                                held.insert((text, scope), (kind, modifiers.clone()));
+                            }
+                            (kind, modifiers)
+                        })
                     }
                     Held::NotHere => None,
                 }
             };
 
-            if let Some(kind) = resolved {
+            if let Some((kind, modifiers)) = resolved {
                 out.push(Name {
                     range,
                     kind,
                     declaration: false,
-                    // **A use carries no modifiers.** They are properties of a *declaration*, and this position is not
-                    // one — the shape table would answer with whatever declaration happens to enclose the use, which
-                    // is how `x` in `int x = n;` would take `n`'s `const` if `n` were declared in the same statement.
-                    modifiers: Vec::new(),
+                    modifiers,
                     provenance: Provenance::Held,
                 });
                 continue;

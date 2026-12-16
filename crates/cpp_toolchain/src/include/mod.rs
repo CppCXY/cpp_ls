@@ -314,6 +314,38 @@ impl<'a, F: FileProvider> IncludeResolver<'a, F> {
         })
     }
 
+    /// **The search step that most likely found `file`** — what an `#include_next` written inside it must resume
+    /// after.
+    ///
+    /// The walk records [`Resolved::found_in`] for every include it follows, but a summary stores only the
+    /// resolved path. When that summary is read later — or re-validated by the analysis layer — the route is
+    /// gone, and with it the one fact `#include_next` depends on. A file lying under an include directory is
+    /// attributed to that directory;
+    /// anything else is treated as having been found in its including file's directory, which is the other way
+    /// a file reaches a compilation.
+    ///
+    /// This is an attribution, not a re-run of the search: a file under two include directories reached both as
+    /// `<sub/x.h>` from the first and as `<x.h>` from the second cannot be told apart from its path alone. The
+    /// common case — a compiler's own header under exactly one include directory — is exact.
+    pub fn origin_of(&self, file: &Path) -> FoundIn {
+        let normalized_file = normalize_path(file, self.case_insensitive());
+        for (index, include_path) in self.config.include_paths.iter().enumerate() {
+            let directory = self
+                .config
+                .resolve_against_working_directory(&include_path.directory);
+            let normalized_directory = normalize_path(&directory, self.case_insensitive());
+            let prefix = if normalized_directory.ends_with('/') {
+                normalized_directory.clone()
+            } else {
+                format!("{normalized_directory}/")
+            };
+            if normalized_file == normalized_directory || normalized_file.starts_with(&prefix) {
+                return FoundIn::SearchPath(index);
+            }
+        }
+        FoundIn::LocalDirectory
+    }
+
     /// The file at this path, as it should be stored, if it is there.
     ///
     /// Returns the *normalized* path so that the id's stored spelling is the same one comparison uses: a

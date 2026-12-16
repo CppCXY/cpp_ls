@@ -259,6 +259,16 @@ pub fn open(args: &ProjectArgs) -> Result<Opened, String> {
     if args.index {
         let _ = session.index_everything();
     }
+    // **The server's pump reads an imported module's program too**, not only modules the index cannot name. Without
+    // this step a header included from a module preamble (`nlohmann/json.hpp`) has no cooked reading, every member
+    // query falls back to its raw summary, and a use of `basic_json::get` reads the raw `JSON_TRY` block as syntax —
+    // a different answer from the one the running language server gives for the same project.
+    if args.cook || args.index {
+        let _ = session.queue_the_modules_the_open_files_import();
+        while session.pending_units() > 0 {
+            let _ = session.read_a_looked_at_unit();
+        }
+    }
     let indexed = indexed.elapsed();
 
     let view_at = Instant::now();

@@ -373,7 +373,6 @@ impl<'a, F: FileProvider> FileIndexer<'a, F> {
         // **This file's compilation, not the project's** — see `CompilerConfig::for_file`.
         let per_file = self.config.for_file(path);
         let resolver = IncludeResolver::new(self.files, &per_file);
-        let directory = path.parent().unwrap_or(Path::new("."));
 
         let mut scanned = ScannedIncludes::default();
         for spanned in directive::scan_directives(source, &tokens) {
@@ -383,7 +382,7 @@ impl<'a, F: FileProvider> FileIndexer<'a, F> {
             let Some(fact) = include_fact(
                 &spanned.directive,
                 spanned.line,
-                directory,
+                path,
                 &resolver,
                 &mut interner,
                 None,
@@ -871,7 +870,7 @@ impl<'a, F: FileProvider> FileIndexer<'a, F> {
                     include_fact(
                         &spanned.directive,
                         spanned.line,
-                        directory,
+                        path,
                         &resolver,
                         &mut interner,
                         self.scanned,
@@ -1034,7 +1033,6 @@ impl<'a, F: FileProvider> FileIndexer<'a, F> {
         // **This file's compilation, not the project's** — see `CompilerConfig::for_file`.
         let per_file = self.config.for_file(path);
         let resolver = IncludeResolver::new(self.files, &per_file);
-        let directory = path.parent().unwrap_or(Path::new("."));
 
         let (mut macros, mut includes) = {
             let macros: Vec<MacroFact> = preprocessing
@@ -1049,7 +1047,7 @@ impl<'a, F: FileProvider> FileIndexer<'a, F> {
                     include_fact(
                         &spanned.directive,
                         spanned.line,
-                        directory,
+                        path,
                         &resolver,
                         &mut interner,
                         self.scanned,
@@ -1766,7 +1764,7 @@ use crate::preprocess::directive::fold_quoted_header_names;
 fn include_fact<F: FileProvider>(
     directive: &Directive,
     range: SourceRange,
-    including: &Path,
+    file: &Path,
     resolver: &IncludeResolver<'_, F>,
     interner: &mut PathInterner,
     scanned: Option<&ScannedIncludes>,
@@ -1774,6 +1772,8 @@ fn include_fact<F: FileProvider>(
     let Directive::Include(include) = directive else {
         return None;
     };
+    let including = file.parent().unwrap_or(Path::new("."));
+    let origin = include.is_next.then(|| resolver.origin_of(file));
 
     // A search of the include path is a filesystem search: a scan that already made it is believed, but only for
     // the very same directive.
@@ -1781,7 +1781,7 @@ fn include_fact<F: FileProvider>(
         match scanned.and_then(|scanned| scanned.resolved(range.start_offset, include)) {
             Some(resolved) => resolved,
             None => resolver
-                .resolve(include, including, None, interner)
+                .resolve(include, including, origin.as_ref(), interner)
                 .resolved()
                 .map(|resolved| resolved.path.clone()),
         };

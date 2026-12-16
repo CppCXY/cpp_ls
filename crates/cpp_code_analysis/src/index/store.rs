@@ -3360,13 +3360,12 @@ impl<F: FileProvider> SummaryStore<F> {
             return true;
         }
 
-        let directory = path.parent().unwrap_or(Path::new("."));
         let config = self.config.for_file(path);
 
         summary
             .includes
             .iter()
-            .all(|fact| self.where_it_resolves_now(fact, directory, &config) == fact.resolved)
+            .all(|fact| self.where_it_resolves_now(fact, path, &config) == fact.resolved)
     }
 
     /// **Where an `#include` resolves *now*** — the search, remembered for the life of the store.
@@ -3398,9 +3397,14 @@ impl<F: FileProvider> SummaryStore<F> {
     fn where_it_resolves_now(
         &self,
         fact: &IncludeFact,
-        directory: &Path,
+        file: &Path,
         config: &CompilerConfig,
     ) -> Option<PathBuf> {
+        let directory = file.parent().unwrap_or(Path::new("."));
+        let origin = fact
+            .is_next
+            .then(|| include::IncludeResolver::new(&self.files, config).origin_of(file));
+
         // An angled include's search does not look at the including file's directory, so it is not part of the
         // question — and leaving it out is what turns four hundred `<vector>`s into one search.
         let key = (
@@ -3411,6 +3415,10 @@ impl<F: FileProvider> SummaryStore<F> {
                 IncludeForm::Angle => PathBuf::new(),
                 IncludeForm::Quote | IncludeForm::Macro => directory.to_path_buf(),
             },
+            origin
+                .as_ref()
+                .map(|origin| format!("{origin:?}"))
+                .unwrap_or_default(),
         );
         // **The same include spelling can resolve differently for different files**, because a source file's
         // compile command carries include paths a header's does not. The question is therefore the spelling plus the
@@ -3427,7 +3435,12 @@ impl<F: FileProvider> SummaryStore<F> {
         let resolver = include::IncludeResolver::new(&self.files, config);
         let mut interner = file::paths::PathInterner::new(cfg!(windows));
         let resolved = resolver
-            .resolve(&fact.as_include(), directory, None, &mut interner)
+            .resolve(
+                &fact.as_include(),
+                directory,
+                origin.as_ref(),
+                &mut interner,
+            )
             .resolved()
             .map(|found| found.path.clone());
 
@@ -3453,17 +3466,17 @@ impl<F: FileProvider> SummaryStore<F> {
     /// header that moved — see `a_second_session_does_not_trust_a_stored_include_search`.
     fn include_search_key(
         &self,
-        memory: &(IncludeForm, bool, Box<str>, PathBuf),
+        memory: &(IncludeForm, bool, Box<str>, PathBuf, String),
         config: &CompilerConfig,
     ) -> String {
-        let (form, is_next, spelling, directory) = memory;
+        let (form, is_next, spelling, directory, origin) = memory;
         let paths: Vec<String> = config
             .include_paths
             .iter()
             .map(|path| format!("{}:{}", path.directory.to_string_lossy(), path.is_system))
             .collect();
         let folded = format!(
-            "{form:?}|{is_next}|{spelling}|{directory:?}|{paths:?}|{:?}",
+            "{form:?}|{is_next}|{spelling}|{directory:?}|{origin}|{paths:?}|{:?}",
             config.dialect()
         );
         content_hash(&folded).to_string()

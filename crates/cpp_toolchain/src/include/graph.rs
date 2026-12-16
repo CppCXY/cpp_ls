@@ -443,6 +443,7 @@ pub fn walk_scoped<F: FileProvider>(
         &directives,
         root,
         &starting,
+        None,
         &mut graph,
         &mut state,
         files,
@@ -552,6 +553,7 @@ fn visit<F: FileProvider>(
     directives: &Directives,
     file: FileId,
     inherited: &Marked,
+    found_in: Option<FoundIn>,
     graph: &mut FileGraph,
     state: &mut WalkState,
     files: &F,
@@ -648,11 +650,11 @@ fn visit<F: FileProvider>(
             continue;
         };
 
-        // `#include_next` searches from where *this* file was found, and the walk does not record that per
-        // file — a header reached by two routes has two answers. Passing `None` makes `#include_next`
-        // behave as an ordinary include: wrong for a wrapper header, right for every other use. Written
-        // down rather than left implicit, because it is the one part of resolution the walk cannot do.
-        let resolution = resolver.resolve(include, &including, None, interner);
+        // **`#include_next` resumes after the directory that found *this* file.** The origin travels with the
+        // file's visit: without it a wrapper such as libstdc++'s `<cstdlib>` → `<include_next <stdlib.h>>`
+        // resolves to its own sibling, never reaches the C header, and loses `EXIT_SUCCESS` and every other
+        // macro the wrapper exists to forward.
+        let resolution = resolver.resolve(include, &including, found_in.as_ref(), interner);
 
         match resolution {
             Resolution::Unresolved(unresolved) => {
@@ -674,7 +676,7 @@ fn visit<F: FileProvider>(
                     to: resolved.file,
                     name: include.target.clone(),
                     is_angle: include.form == IncludeForm::Angle,
-                    found_in: resolved.found_in,
+                    found_in: resolved.found_in.clone(),
                     visit,
                     range: spanned.range,
                 });
@@ -687,6 +689,7 @@ fn visit<F: FileProvider>(
                         resolved.file,
                         &resolved.path,
                         &reached_with,
+                        Some(resolved.found_in),
                         graph,
                         state,
                         files,
@@ -980,6 +983,7 @@ fn follow<F: FileProvider>(
     file: FileId,
     path: &Path,
     inherited: &Marked,
+    found_in: Option<FoundIn>,
     graph: &mut FileGraph,
     state: &mut WalkState,
     files: &F,
@@ -1022,6 +1026,7 @@ fn follow<F: FileProvider>(
         &directives,
         file,
         inherited,
+        found_in,
         graph,
         state,
         files,
@@ -1595,6 +1600,47 @@ mod tests {
         // The graph's own `analysed` list is in entry order, which is what the tests read.
         graph.analysed.sort_by_key(|file| file.index());
         graph
+    }
+
+    /// **`#include_next` resumes after the directory that found the wrapper, not from the start.** A wrapper
+    /// and the header it shadows both live in the first include directory here; treating `include_next` as an
+    /// ordinary include reads the wrapper's neighbour again and never sees the real header.
+    #[test]
+    fn include_next_resumes_after_the_wrappers_directory() {
+        let files = MemoryFiles::new()
+            .with_file("user/wrapper.h", "#include_next <next.h>\n")
+            .with_file("user/next.h", "#define FROM_USER 1\n")
+            .with_file("system/next.h", "#define FROM_SYSTEM 1\n");
+        let config = CompilerConfig::new()
+            .with_include_path("user")
+            .with_system_include_path("system");
+        let source = "#include <wrapper.h>\n";
+        // The walk reads the root's directives itself; the parser tree is not consulted, and parsing the
+        // un-preprocessed fixture here would only trip the parser's own input contract.
+        let tree = CppParser::parse("", ParserConfig::default());
+        let mut interner = PathInterner::new(false);
+        let graph = walk(
+            source,
+            &tree,
+            Path::new("a.cpp"),
+            &files,
+            &config,
+            &mut interner,
+        );
+        let visited: Vec<String> = graph
+            .files
+            .iter()
+            .filter(|entry| !entry.path.as_os_str().is_empty())
+            .map(|entry| entry.path.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            visited.iter().any(|path| path.ends_with("system/next.h")),
+            "the include_next target is the next search directory: {visited:?}"
+        );
+        assert!(
+            !visited.iter().any(|path| path.ends_with("user/next.h")),
+            "the wrapper's neighbour is skipped: {visited:?}"
+        );
     }
 
     /// **An `#undef` between two includes makes the compiler read the header again**, so the walk must too.

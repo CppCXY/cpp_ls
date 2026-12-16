@@ -5974,6 +5974,38 @@ pub fn split_by_a_directive_with(
     binding: &Binding,
     preprocessing: &FilePreprocessing,
 ) -> bool {
+    let overlaps = |range: SourceRange| {
+        preprocessing.directives.iter().any(|directive| {
+            matches!(
+                directive.directive.kind(),
+                DirectiveKind::If
+                    | DirectiveKind::Ifdef
+                    | DirectiveKind::Ifndef
+                    | DirectiveKind::Elif
+                    | DirectiveKind::Else
+                    | DirectiveKind::Endif
+            ) && directive.range.start_offset < range.end_offset()
+                && directive.range.end_offset() > range.start_offset
+        })
+    };
+
+    // **A `using` alias's type is its `TypeId`, not the nearest specifier sequence.** The nearest one above a
+    // `using` declaration is its enclosing class's — whose range covers the whole class body, and therefore every
+    // `#if` in it. Asking it made every alias in a class with any conditional look "split by a directive" and threw
+    // away its target: nlohmann's `basic_json::const_reference` was one, so `doc["name"].get<T>()` could not follow
+    // it to `const basic_json&`.
+    if binding.kind == BindingKind::Alias {
+        let mut type_range = None;
+        shapes.on_the_path(the_offset_to_descend_by(binding), |shape| {
+            if shape.kind == CppSyntaxKind::UsingDecl
+                && let Some(type_id) = &shape.type_id
+            {
+                type_range = Some(source_range(type_id.text_range()));
+            }
+        });
+        return type_range.is_some_and(overlaps);
+    }
+
     // **Asked of the tree, not of the text.** The first version built the whole specifier sequence with
     // `node.text().to_string()` — one allocation of every specifier of every declaration — to answer a boolean, and
     // the allocation sampler put it at 2 907 of 22 005 samples on a `import std;` read. A conditional directive is a
@@ -5986,19 +6018,7 @@ pub fn split_by_a_directive_with(
     // else. Asking whether *any* directive is present was wrong: a `#pragma warning(push)` between the type and the
     // name answered yes — measured on MSVC`s `<vector>`, whose rendering has every branch resolved and still carried
     // the flag on `emplace_back`, so a hover asked a second reading for a question the first had already answered.
-    let range = source_range(specifiers.text_range());
-    preprocessing.directives.iter().any(|directive| {
-        matches!(
-            directive.directive.kind(),
-            DirectiveKind::If
-                | DirectiveKind::Ifdef
-                | DirectiveKind::Ifndef
-                | DirectiveKind::Elif
-                | DirectiveKind::Else
-                | DirectiveKind::Endif
-        ) && directive.range.start_offset < range.end_offset()
-            && directive.range.end_offset() > range.start_offset
-    })
+    overlaps(source_range(specifiers.text_range()))
 }
 
 #[cfg(test)]
