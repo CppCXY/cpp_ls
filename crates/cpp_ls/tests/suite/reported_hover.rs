@@ -450,14 +450,13 @@ struct Widget {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// **A lambda's closure type has no name, and the card says so instead of printing the body.**
+/// **A lambda has no writable type, so the card shows its signature instead of printing the body.**
 ///
-/// Reported with a screenshot of `auto show_division = [](double a, double b) { … };`: the card read
-/// "the type of `[](double a, double b) { … }` is not known here" over five lines — the initializer's whole text inside
-/// a code span. A lambda's type is unique and cannot be written, so it has its own reason
-/// (`UnknownReason::UnnamedLambda`), which carries no text: there is nothing to shorten.
+/// Reported with a screenshot of `auto show_division = [](double a, double b) { … };`: the card read "a variable of
+/// type `auto`" with the closure explained as unnameable, while the syntax already holds the capture list, parameter
+/// list and return. The body is still never printed; the signature is what a caller needs.
 #[test]
-fn a_lambda_initializer_is_explained_rather_than_printed() {
+fn a_lambda_initializer_is_shown_by_signature_rather_than_printed() {
     let root: PathBuf = std::env::temp_dir().join("cppls-hover-lambda");
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).expect("a project directory");
@@ -494,8 +493,16 @@ fn a_lambda_initializer_is_explained_rather_than_printed() {
         other => format!("{other:?}"),
     };
     assert!(
-        text.contains("lambda") && text.contains("closure type"),
-        "the reason names the lambda and says why it has no type: {text}"
+        text.contains("[](double a, double b)"),
+        "the card carries the lambda's parameter list: {text}"
+    );
+    assert!(
+        text.contains("a lambda"),
+        "the variable is described as the callable it is: {text}"
+    );
+    assert!(
+        !text.contains("of type `auto`"),
+        "the unnameable closure type is not left as the answer: {text}"
     );
     assert!(
         !text.contains("lambda_body_marker"),
@@ -504,6 +511,62 @@ fn a_lambda_initializer_is_explained_rather_than_printed() {
     assert!(
         !text.contains("the type of `[]"),
         "and it is not printed as a type spelling: {text}"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// **A generic lambda and an immediately-invoked lambda get real signatures too.** A variable template whose
+/// initializer is a generic lambda is shown with its template head and parameter list, and the variable holding the
+/// call's result is typed from the lambda's body rather than left as `auto`.
+#[test]
+fn a_generic_and_an_immediately_invoked_lambda_are_typed() {
+    let root: PathBuf = std::env::temp_dir().join("cppls-hover-lambda-generic");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("a project directory");
+    let file = root.join("a.cpp");
+    let source = "template <typename T>\n\
+                  constexpr auto twice = [](T value) { return value + value; };\n\
+                  void f() {\n\
+                      auto immediately_invoked = [](int value) { return value + 1; }(41);\n\
+                      auto use = twice<int>(2);\n\
+                  }\n";
+    std::fs::write(&file, source).expect("the fixture writes");
+
+    let mut session = Session::open(
+        &root,
+        SessionFiles::new(OpenDocuments::new(), DiskFiles),
+        WatchFilter::new(&root),
+    );
+    session.add_project_files([file.clone()]);
+    session.did_open(&file, source);
+    session.catch_up(&file);
+    let _ = session.cook(&file);
+    let _ = session.index_everything();
+
+    let view = session
+        .view_of_the_rendering_now(&file)
+        .expect("the written text");
+    let card_at = |needle: &str| {
+        let at = source.find(needle).expect("the fixture names it") + 1;
+        let hover =
+            handlers::hover::hover(&session, &view, ReadingOffset::new(at), FileOffset::new(at))
+                .expect("the declaration has a card");
+        match hover.contents {
+            lsp_types::HoverContents::Markup(markup) => markup.value,
+            other => format!("{other:?}"),
+        }
+    };
+
+    let generic = card_at("twice =");
+    assert!(
+        generic.contains("template <typename T>") && generic.contains("[](T value)"),
+        "the generic lambda keeps its template head and parameter list: {generic}"
+    );
+    let immediately = card_at("immediately_invoked =");
+    assert!(
+        immediately.contains("int immediately_invoked") && !immediately.contains("of type `auto`"),
+        "the call's result is deduced from the lambda body: {immediately}"
     );
 
     let _ = std::fs::remove_dir_all(&root);

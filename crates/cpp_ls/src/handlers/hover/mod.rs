@@ -56,6 +56,7 @@ use cpp_code_analysis::{
 };
 use cpp_parser::CppDeclaration;
 use cpp_parser::CppDocComment;
+use cpp_parser::CppExpr;
 #[cfg(test)]
 use cpp_parser::CppParser;
 use cpp_parser::CppSyntaxKind;
@@ -2222,6 +2223,49 @@ fn declaration_markdown(
     declaration_markdown_with(session, view, found, None, written)
 }
 
+/// **The signature of a lambda a variable was initialised with** — `[](double a, double b) -> double`.
+///
+/// A closure type is unnamed, so the declaration's written type (`auto`) cannot say how to call it. The syntax does
+/// carry the capture list, parameter list, qualifiers and return type, and for a variable template the template head
+/// stays around it. The body is never copied into the card.
+fn the_lambda_signature(declaration: &CppDeclaration) -> Option<String> {
+    use cpp_parser::CppAstNode as _;
+    let initializer = declaration.get_initializer()?;
+    let CppExpr::LambdaExpr(lambda) = initializer.get_expr()? else {
+        return None;
+    };
+    let syntax = lambda.syntax();
+    let body = lambda.get_body()?;
+    let text = syntax.text().to_string();
+    let start = usize::from(syntax.text_range().start());
+    let body_start = usize::from(body.syntax().text_range().start()).checked_sub(start)?;
+    let mut signature = text.get(..body_start)?.trim_end().to_string();
+    // A lambda with no written parameter list takes none; make the empty list explicit, after the capture list and
+    // any explicit template head, before qualifiers such as `mutable` or `noexcept`.
+    if lambda.get_param_list().is_none()
+        && let Some(captures) = lambda.get_captures()
+    {
+        let capture_end = usize::from(captures.syntax().text_range().end()).checked_sub(start)?;
+        let rest = signature
+            .get(capture_end..)
+            .unwrap_or_default()
+            .trim_start();
+        if !rest.starts_with('<') && !rest.starts_with('(') {
+            signature.insert_str(capture_end, "()");
+        }
+    }
+    // When the lambda did not write a trailing return, the body may still deduce one — for a concrete parameter
+    // list. A generic lambda has no parameter types at this point; leaving the return out is honest, and the
+    // parameter list is still the signature the reader needs.
+    if lambda.get_trailing_return_type().is_none()
+        && let Some(returned) = sema::declarations::a_lambdas_return_type(syntax, &[])
+        && !returned.trim().is_empty()
+    {
+        signature.push_str(&format!(" -> {}", returned.trim()));
+    }
+    Some(signature)
+}
+
 /// The same card, with an **already-substituted fact** when the caller has one.
 ///
 /// A [`ProjectDefinition`] is a reference to the declaration's own arena entry, which is the unsubstituted spelling
@@ -2632,6 +2676,7 @@ fn declaration_markdown_with(
             // typedef of a class rendered as `using T = T;` — the self-alias the ancestor can explain.
             .or_else(|| node.ancestors().find_map(CppDeclaration::cast))
     });
+    let lambda_signature = the_declaration.as_ref().and_then(the_lambda_signature);
     let mut declaration = sema::render::an_item_with(
         fact,
         the_declaration.as_ref(),
@@ -2649,6 +2694,14 @@ fn declaration_markdown_with(
                 .map(|spelled| spelled.to_string())
         },
     );
+    // A variable initialised with a lambda is shown with the lambda's signature: the written type is `auto`, which
+    // answers neither how to call it nor what it accepts. The body is not printed.
+    if matches!(fact.kind, DeclKind::Variable)
+        && let Some(signature) = &lambda_signature
+        && let Some(line) = declaration.last_mut()
+    {
+        *line = format!("{} = {}", line.trim_end(), signature);
+    }
     if !attributes.is_empty() {
         declaration.insert(0, attributes.join(" "));
     }
@@ -2704,7 +2757,12 @@ fn declaration_markdown_with(
             out.push_str(&format!(
                 "\n`{}` — {}\n",
                 qualified,
-                kind_words(fact, written_type.as_deref(), written_returns.as_deref())
+                kind_words(
+                    fact,
+                    written_type.as_deref(),
+                    written_returns.as_deref(),
+                    lambda_signature.is_some(),
+                )
             ));
         }
     }
@@ -2720,6 +2778,7 @@ fn declaration_markdown_with(
             .as_deref()
             .is_none_or(|written| written == "auto")
         && is_the_viewed_file(view, &found_file)
+        && lambda_signature.is_none()
         && let Some(reading) = view.reading_offset_of(file::coordinates::FileOffset::new(
             fact.name_range.start_offset,
         ))
@@ -3276,14 +3335,19 @@ fn kind_words(
     fact: &DeclFact,
     written_type: Option<&str>,
     written_returns: Option<&str>,
+    is_a_lambda: bool,
 ) -> String {
-    let kind = match fact.kind {
-        DeclKind::Type => "a type",
-        DeclKind::Function => "a function",
-        DeclKind::Variable => "a variable",
-        DeclKind::Namespace => "a namespace",
-        DeclKind::MacroLike => "a macro-like declaration",
-        DeclKind::Other => "a declaration",
+    let kind = if is_a_lambda {
+        "a lambda"
+    } else {
+        match fact.kind {
+            DeclKind::Type => "a type",
+            DeclKind::Function => "a function",
+            DeclKind::Variable => "a variable",
+            DeclKind::Namespace => "a namespace",
+            DeclKind::MacroLike => "a macro-like declaration",
+            DeclKind::Other => "a declaration",
+        }
     };
 
     let mut words = kind.to_string();
@@ -3329,6 +3393,7 @@ fn kind_words(
     match (written_type, written_returns) {
         // **A typedef of a class records its own name as its type**, so "a type of type `T`" said nothing that the
         // code block does not say better. The alias's target is only prose when it is a different spelling.
+        (Some(_), _) if is_a_lambda => {}
         (Some(written), _) if written.trim() != fact.name.as_str() => {
             words.push_str(&format!(" of type `{}`", a_prose_type(written)))
         }
