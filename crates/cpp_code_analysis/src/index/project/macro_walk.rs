@@ -2592,11 +2592,62 @@ impl ProjectIndex {
         // last segment (`ns::Widget` is `Widget` declared in `ns`). `matches` then decides between them.
         let bare = name.strip_prefix("::").unwrap_or(name);
         let last = bare.rsplit("::").next().unwrap_or(bare);
-        self.visible_declarations(
+        let direct = self.visible_declarations(
             visible_from,
             |fact| matches(fact, name),
             Narrow::Named(&[bare, last]),
-        )
+        );
+        if !direct.is_empty() {
+            return direct;
+        }
+
+        // **A member of an inline namespace is visible in the namespace that encloses it.** libstdc++ writes
+        // `inline namespace __cxx11 { }` once in `c++config.h`, then reopens `namespace __cxx11 { … }` in
+        // `basic_string.h`; the cooked reading qualifies the reopened declarations as `std::__cxx11::to_string`.
+        // The requested spelling is `std::to_string`, and the namespace declaration carries the `inline` bit.
+        // Only after an exact lookup misses, so a declaration written where the spelling says is never displaced.
+        let mut found = Vec::new();
+        let mut seen: HashSet<String> = HashSet::from([name.to_string()]);
+        let mut pending: Vec<(String, u8)> = vec![(name.to_string(), 0)];
+        while let Some((query, depth)) = pending.pop() {
+            // One omission is the common shape (`std::to_string` for `std::__cxx11::to_string`); a nested inline
+            // namespace can be omitted too, but the search must stay bounded on a name nothing declares.
+            if depth >= 3 {
+                continue;
+            }
+            let query = query.strip_prefix("::").unwrap_or(&query);
+            let segments: Vec<&str> = query.split("::").collect();
+            if segments.len() < 2 {
+                continue;
+            }
+            for take in 1..segments.len() {
+                let prefix = segments[..take].join("::");
+                let rest = segments[take..].join("::");
+                for namespace in self.declarations_in_where(&prefix, visible_from, |fact| {
+                    fact.kind == DeclKind::Namespace
+                        && fact.modifiers.contains(DeclModifiers::INLINE)
+                }) {
+                    if segments.get(take).copied() == Some(namespace.fact.name.as_str()) {
+                        continue;
+                    }
+                    let candidate = format!("{prefix}::{}::{rest}", namespace.fact.name);
+                    if !seen.insert(candidate.clone()) {
+                        continue;
+                    }
+                    let hits = self.visible_declarations(
+                        visible_from,
+                        |fact| matches(fact, &candidate),
+                        Narrow::Named(&[candidate.as_str(), last]),
+                    );
+                    if hits.is_empty() && found.is_empty() {
+                        pending.push((candidate, depth + 1));
+                    } else {
+                        found.extend(hits);
+                    }
+                }
+            }
+        }
+        found
     }
 
     /// Every declaration written **directly in** the scope `scope`, visible from `visible_from`.
@@ -4221,12 +4272,21 @@ impl ProjectIndex {
         // `EmmyLuaCodeStyle`, `TK_ELSEIF` declared in `LuaTokenTypeDetail.h` was filtered out here and the use in
         // `SpaceAnalyzer.cpp` got **no token at all** (`0 classification(s)`, and the editor drew it as
         // `variable.other.unknown`).
+        // A **deduction guide** is filed as a function whose name is the class's (`set(…) -> set<…>;`), and it is not
+        // another meaning of the class's name: `std::set` had a `Type` and several `Function` facts and `kind_of`
+        // answered `Ambiguous`, so the type got no colour. With the class's own `Type` present, the guide is the
+        // declaration shape to drop here.
+        let has_a_type = certain
+            .iter()
+            .any(|found| found.fact.kind == DeclKind::Type);
         let certain: Vec<_> = certain
             .into_iter()
             .filter(|found| {
-                found.fact.scope.is_none()
-                    || found.fact.qualified_name() == name
-                    || IndexedKind::of(&found.fact).enumerator
+                !(has_a_type && is_a_deduction_guide(&found.fact))
+                    && (name.contains("::")
+                        || found.fact.scope.is_none()
+                        || found.fact.qualified_name() == name
+                        || IndexedKind::of(&found.fact).enumerator)
             })
             .collect();
 
@@ -5411,6 +5471,16 @@ impl ProjectIndex {
             Visibility::Active
         }
     }
+}
+
+/// A deduction guide's fact: a function whose return type is the class template it is written for.
+fn is_a_deduction_guide(fact: &DeclFact) -> bool {
+    fact.kind == DeclKind::Function
+        && matches!(
+            fact.returns.as_computed(),
+            Some(ComputedType::Generic(generic))
+                if generic.name.rsplit("::").next() == Some(fact.name.as_str())
+        )
 }
 
 /// What a walk is collecting as it goes: the facts about one name, the visibility of every file it enters, or

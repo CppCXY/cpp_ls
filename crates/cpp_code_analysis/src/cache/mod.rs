@@ -507,7 +507,14 @@ use std::path::{Path, PathBuf};
 /// every summary and rendering written by the old parser describes a file that no longer parses that way; serving one
 /// is serving the old wrong scope. Measured: with a warm cache the fact still said `_Variant_raw_dispatch_table1`
 /// after the parser was fixed, and with a cold one it said file scope, which is the difference this number is for.
-pub const FORMAT_VERSION: u32 = 67;
+///
+/// # Why this moved to 68
+///
+/// **A namespace fact now records that its declaration wrote `inline`.** The index uses that bit to find
+/// `std::to_string` in libstdc++'s `std::__cxx11`; a summary from before the bit existed answers the qualified name
+/// as undeclared. The byte format is unchanged — the modifier bits already had a slot — so this is the cache-key
+/// bump that makes a warm cache describe the new producer's facts.
+pub const FORMAT_VERSION: u32 = 68;
 
 /// **The fingerprint of the readers a summary was built by**, in the key.
 ///

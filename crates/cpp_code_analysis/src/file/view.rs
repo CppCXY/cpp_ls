@@ -529,6 +529,19 @@ impl FileView {
         })
     }
 
+    /// **Every macro invocation the cook actually expanded.** The provenance is on each rendered span, and
+    /// `call_site` is in the file's own coordinates — the exact answer for "was this written name a macro here?",
+    /// which a spelling set ("some header defines `max`") cannot give: `std::max` is a member, not the macro.
+    pub fn macro_invocations(&self) -> impl Iterator<Item = &MacroInvocation> {
+        self.reading
+            .iter()
+            .filter_map(|span| match &span.origin {
+                Origin::Expanded { invocations } => Some(invocations.iter()),
+                _ => None,
+            })
+            .flatten()
+    }
+
     /// **Where in the file a *range's end* is** — the outbound mapping for the far end of a range.
     ///
     /// [`FileView::file_offset_of`] answers with the span **containing** an offset, so an end that falls in

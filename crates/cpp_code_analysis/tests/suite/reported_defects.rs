@@ -14,6 +14,7 @@ use cpp_code_analysis::DeclModifiers;
 use cpp_code_analysis::FileSummary;
 use cpp_code_analysis::Known;
 use cpp_code_analysis::file;
+use cpp_code_analysis::semantic::NameKind;
 use cpp_code_analysis::{
     CompilerConfig, MemoryFiles, OpenDocuments, Session, SessionFiles, WatchFilter,
 };
@@ -955,6 +956,38 @@ fn a_type_name_through_an_inline_namespace_names_the_type() {
             .map(|found| found.type_of.clone()),
         Known::Yes("std::string".to_string()),
         "the alias's name is what the file wrote, even though the index stores it under `__cxx11`"
+    );
+}
+
+/// **An inline namespace that is reopened without the keyword is still the same namespace.** libstdc++ writes
+/// `inline namespace __cxx11 { }` in `c++config.h` and then `namespace __cxx11 { … }` around `basic_string.h`; the
+/// cooked facts are qualified `std::__cxx11::to_string`, while a reader writes `std::to_string`. The index records
+/// the inline declaration and looks through it on the qualified lookup, and the semantic token follows.
+#[test]
+fn a_reopened_inline_namespace_is_still_inline_for_qualified_lookup() {
+    let source = "\
+namespace std { inline namespace __cxx11 { } }
+namespace std { namespace __cxx11 { int to_string(int); } }
+int f() { return std::to_string(1); }
+";
+    let session = session_with(&[("/p/a.cpp", source)]);
+    let path = std::path::Path::new("/p/a.cpp");
+    let kind = session.index().kind_of("std::to_string", path);
+    assert!(
+        matches!(kind, Known::Yes(ref found) if found.kind == DeclKind::Function),
+        "the qualified lookup sees through the inline namespace: {kind:?}"
+    );
+    let view = session.view(path).expect("the file is held");
+    let use_at = source.rfind("to_string").expect("the call");
+    let token = session
+        .classified_names(&view)
+        .into_iter()
+        .find(|name| name.range.start_offset == use_at)
+        .expect("the call's name is classified");
+    assert_eq!(
+        token.kind,
+        NameKind::Method,
+        "a namespace-scoped function is drawn as a function/method: {token:?}"
     );
 }
 

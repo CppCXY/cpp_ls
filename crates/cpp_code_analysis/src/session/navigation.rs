@@ -177,6 +177,10 @@ impl<F: FileProvider + Clone> Session<F> {
             let definitions =
                 semantic::macro_names_in_written(&written.tokens.source, &written.tokens.tokens);
             let included_macros = self.store.index().macro_names_in_force(&view.path);
+            let invoked_macros: HashSet<usize> = view
+                .macro_invocations()
+                .map(|invocation| invocation.call_site.start_offset)
+                .collect();
             let mut at_offset: HashMap<usize, usize> = names
                 .iter()
                 .enumerate()
@@ -193,8 +197,18 @@ impl<F: FileProvider + Clone> Session<F> {
                 else {
                     continue;
                 };
+                if at_offset.contains_key(&token.range.start_offset) {
+                    // The rendered reading already classified this name. A macro name in force is only a
+                    // preprocessor fact about the *spelling*, not proof that this occurrence expanded:
+                    // `std::max` and `list.remove` are members even though some header defines `max`/`remove`.
+                    continue;
+                }
                 let Some(define_ranges) = definitions.get(text) else {
-                    if included_macros.contains(text) {
+                    let expanded_here = invoked_macros.contains(&token.range.start_offset)
+                        || view
+                            .reading_offset_of(FileOffset::new(token.range.start_offset))
+                            .is_none();
+                    if included_macros.contains(text) && expanded_here {
                         let name = semantic::Name {
                             range: token.range,
                             kind: semantic::NameKind::Macro,
@@ -202,13 +216,8 @@ impl<F: FileProvider + Clone> Session<F> {
                             modifiers: Vec::new(),
                             provenance: semantic::Provenance::Macro,
                         };
-                        match at_offset.get(&token.range.start_offset) {
-                            Some(&index) => names[index] = name,
-                            None => {
-                                at_offset.insert(token.range.start_offset, names.len());
-                                names.push(name);
-                            }
-                        }
+                        at_offset.insert(token.range.start_offset, names.len());
+                        names.push(name);
                     }
                     continue;
                 };
@@ -221,13 +230,8 @@ impl<F: FileProvider + Clone> Session<F> {
                     modifiers: Vec::new(),
                     provenance: semantic::Provenance::Macro,
                 };
-                match at_offset.get(&token.range.start_offset) {
-                    Some(&index) => names[index] = name,
-                    None => {
-                        at_offset.insert(token.range.start_offset, names.len());
-                        names.push(name);
-                    }
-                }
+                at_offset.insert(token.range.start_offset, names.len());
+                names.push(name);
             }
         }
 

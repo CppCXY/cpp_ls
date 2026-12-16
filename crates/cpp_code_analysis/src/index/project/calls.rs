@@ -319,6 +319,15 @@ pub(crate) fn type_of_a_call(
         Vec::new()
     };
 
+    // **An immediately invoked lambda** — `auto value = [](int v) { return v + 1; }(41);` — has a call site and no
+    // name to resolve. The lambda's own body gives the result, and the arguments are already typed above for its
+    // `auto` parameters.
+    if CppSyntaxKind::from(callee.kind()) == CppSyntaxKind::LambdaExpr
+        && let Some(returns) = sema::declarations::a_lambdas_return_type(&callee, &argument_types)
+    {
+        return Known::Yes((parse_type_spelling(&returns), path.to_path_buf()));
+    }
+
     // **`std::move` and `std::forward` are the identity on the type a reader can see.**
     //
     // Their return type is `remove_reference_t<T>&&` — a reference to the argument's own class — and every question a

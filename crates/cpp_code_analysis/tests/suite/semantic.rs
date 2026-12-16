@@ -208,6 +208,72 @@ int f() { return ONLY_HERE; }
     assert_eq!(kind_of(source, "ONLY_HERE"), Some(NameKind::Macro));
 }
 
+/// **A header macro's spelling does not colour every occurrence of its name.** `macro_names_in_force` is a set of
+/// names defined somewhere in the translation unit, not proof that a particular token expanded: after `#undef max`,
+/// `std::max(1, 2)` is still the function, and a class member named `remove` is still a member.
+#[test]
+fn a_macro_defined_and_undefed_in_a_header_does_not_colour_a_member_of_the_same_name() {
+    let header = "\
+#define max(a, b) ((a) > (b) ? (a) : (b))
+#define remove(x) (x)
+#undef max
+#undef remove
+";
+    let source = "\
+#include \"macros.h\"
+namespace std {
+int max(int a, int b);
+}
+struct List {
+    int remove(int value);
+};
+int f(List& list) {
+    return std::max(1, 2) + list.remove(1);
+}
+";
+    let session = session_with(&[("/p/a.cpp", source), ("/p/macros.h", header)]);
+    let view = session.view("/p/a.cpp").expect("the file is held");
+    let names = session.classified_names(&view);
+    for spelling in ["max", "remove"] {
+        let found: Vec<&Name> = names
+            .iter()
+            .filter(|name| {
+                source.get(name.range.start_offset..name.range.end_offset()) == Some(spelling)
+            })
+            .collect();
+        assert!(!found.is_empty(), "`{spelling}` is classified");
+        assert!(
+            found.iter().all(|name| name.kind != NameKind::Macro),
+            "`{spelling}` is not the macro: {found:?}"
+        );
+    }
+}
+
+/// **A variable that holds a lambda is a callable, not a plain value.** Its closure type has no spelling, so hover
+/// shows the lambda's signature instead of `auto`; a `variable` colour would hide that the name is called. The
+/// immediately-invoked form holds the lambda's result, so it stays a variable.
+#[test]
+fn a_lambda_held_by_a_variable_is_classified_as_a_function() {
+    let source = "\
+template <typename T>
+constexpr auto kTwice = [](T value) { return value + value; };
+
+void lambdas() {
+    auto by_ref = [&]() { return 1; };
+    auto immediately_invoked = [](int value) { return value + 1; }(41);
+    auto copied = by_ref();
+    auto twice = kTwice<int>(2);
+}
+";
+    assert_eq!(kind_of(source, "by_ref"), Some(NameKind::Function));
+    assert_eq!(kind_of(source, "kTwice"), Some(NameKind::Function));
+    assert_eq!(
+        kind_of(source, "immediately_invoked"),
+        Some(NameKind::Variable),
+        "the call's result is a value, not the closure"
+    );
+}
+
 /// Two declarations of one spelling: both uses are coloured as what the declarations are, and the pass does not
 /// pretend to know which one a given use means — that is a position question, and this pass exists to avoid them.
 #[test]

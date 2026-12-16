@@ -4199,6 +4199,22 @@ fn fact_for(
     let type_of = lower(type_of);
     let returns = lower(returns);
 
+    // **The declaration that writes `inline namespace`** is the one that makes the namespace's members visible
+    // through its enclosing scope. libstdc++ writes `inline namespace __cxx11 { }` in `c++config.h` and reopens
+    // `namespace __cxx11 { … }` in `basic_string.h`; the index uses this bit to look up `std::to_string` as
+    // `std::__cxx11::to_string`.
+    let mut modifiers = declared_modifiers_with(shapes, binding);
+    if binding.kind == BindingKind::Namespace
+        && token_at(root, binding.name_range.start_offset).is_some_and(|token| {
+            token
+                .parent()
+                .and_then(|parent| typed_ancestors::<CppNamespaceDecl>(&parent).next())
+                .is_some_and(|namespace| scopes::begins_an_inline_namespace(namespace.syntax()))
+        })
+    {
+        modifiers = modifiers.union(DeclModifiers::INLINE);
+    }
+
     Some(DeclFact {
         kind: DeclKind::from_binding_kind(binding.kind),
         // **Read off the binding, which is the only layer that knows it** — `DeclKind` folds an enumerator into a
@@ -4206,7 +4222,7 @@ fn fact_for(
         enumerator: binding.kind == BindingKind::Enumerator,
         // **What the declaration writes** — read from the same shape table as everything above, and stored so that a
         // check asking "does this say `override`" does not search the text for it. See [`crate::DeclModifiers`].
-        modifiers: declared_modifiers_with(shapes, binding),
+        modifiers,
         // **The `requires`-clause written after the parameter list**, which is a fact about the declaration and not a
         // modifier: `void f(int) const requires (x > 0)`. The hover card showed neither it nor the `const` — reported
         // from `strings.cpp` as "the card is missing what the declaration says".

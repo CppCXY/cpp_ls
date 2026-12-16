@@ -198,7 +198,7 @@ impl MacroBodies for FileAndIncluded<'_> {
 /// for `export`, which is spelled in front of a declaration for the same reason and lands in the same place.
 /// Trivia is skipped, because `inline` and the declaration it modifies may be separated by a newline or a
 /// comment — a macro body is written across lines more often than not.
-fn begins_an_inline_namespace(node: &CppSyntaxNode) -> bool {
+pub(crate) fn begins_an_inline_namespace(node: &CppSyntaxNode) -> bool {
     let mut previous = node.prev_sibling_or_token();
 
     while let Some(element) = previous {

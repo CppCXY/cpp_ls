@@ -96,6 +96,8 @@ use crate::index::types::ComputedType;
 use crate::preprocess;
 use crate::sema;
 use cpp_parser::CppDeclSpecifierSeq;
+use cpp_parser::CppExpr;
+use cpp_parser::CppInitDeclarator;
 use cpp_parser::CppNameExpr;
 use cpp_parser::CppSyntaxKind;
 use cpp_parser::CppSyntaxNode;
@@ -318,10 +320,6 @@ pub fn classified_names_in_family(
     // [`member_kinds`], which answers it and is asked once per access rather than once per spelling.
     // **Keyed by the spelling and the scope the use is in** — see the note where it is read.
     let mut held: HashMap<(&str, usize), Option<NameKind>> = HashMap::new();
-    // **The file's macro environment, built at most once** — see step 4b and
-    // [`ProjectIndex::macro_names_in_force`]. It used to be a map from spelling to answer, which meant one walk of the
-    // include graph per spelling; on `codeformat.h` that was 526 ms for 521 tokens.
-    let included_macros: std::cell::OnceCell<HashSet<String>> = std::cell::OnceCell::new();
     let mut asked: HashMap<String, Option<NameKind>> = HashMap::new();
     // **Every guard question this pass is about to ask, answered by one walk through the file's translation unit.**
     //
@@ -332,7 +330,6 @@ pub fn classified_names_in_family(
     // each condition. What it does not reach falls back to the per-header walk inside `a_guard_is_taken`.
     // The guard lives until this function returns, which is what makes the answers visible to the filter.
     {
-        let included = included_macros.get_or_init(|| index.macro_names_in_force(&view.path));
         let mut questions: Vec<(String, u32, usize)> = Vec::new();
         let mut asked_about: HashSet<&str> = HashSet::new();
         for token in view.tree.get_tokens() {
@@ -345,7 +342,7 @@ pub fn classified_names_in_family(
             };
             // A token the loop answers from the file itself never reaches the index, and asking the index about it
             // here would be work the loop does not do.
-            if declared.contains_key(&at) || macros.contains_key(text) || included.contains(text) {
+            if declared.contains_key(&at) || macros.contains_key(text) {
                 continue;
             }
             let written = match qualified.get(&at) {
@@ -603,33 +600,6 @@ pub fn classified_names_in_family(
                 declaration: false,
                 modifiers: Vec::new(),
                 provenance: Provenance::Held,
-            });
-            continue;
-        }
-
-        // 3b. **A macro an `#include` brought in.** Asked here — before the index-wide name query below — for the same
-        //     reason step 2 is asked before it: the preprocessor sees text, so a name that is a macro in force **is**
-        //     the macro to a reader, and the declaration sharing its spelling is a different thing that happens to be
-        //     spelled the same way.
-        //
-        //     It used to be asked *after* the index, and that is what made one name two colours: reported from an
-        //     editor, `CP_UTF8` — a `#define` in `<windows.h>` — was described by the hover as *a macro whose `#define`
-        //     is inside a conditional block* while the semantic token said `variable`, because the index held some
-        //     declaration of that spelling and the macro was only consulted when the index had nothing to say. The
-        //     file's own `#define`s never had that problem: step 2 precedes the index for exactly this reason.
-        //
-        //     **One walk for the whole file**, not one per spelling, and it is a `OnceCell` — see
-        //     [`ProjectIndex::macro_names_in_force`] for the measurement (521 tokens took 526 ms when it was per
-        //     spelling). Hoisting it means the walk also happens for a file whose every name the index answers; that is
-        //     one walk of the include closure per file, which is the price of the two layers agreeing.
-        let included = included_macros.get_or_init(|| index.macro_names_in_force(&view.path));
-        if included.contains(text) {
-            out.push(Name {
-                range,
-                kind: NameKind::Macro,
-                declaration: false,
-                modifiers: Vec::new(),
-                provenance: Provenance::Macro,
             });
             continue;
         }
@@ -1178,6 +1148,11 @@ fn kind_of_binding(
             // further out and is still a parameter — measured, asking the chain turned every parameter into a property.
             if is_a_parameter {
                 NameKind::Parameter
+            } else if a_lambda_is_the_initializer(view, binding) {
+                // A variable holding a lambda is callable, and the reader uses it as a function. Its closure type is
+                // unnamed, so the declaration's written type (`auto`) says nothing about how to call it; the syntax
+                // itself carries the signature.
+                NameKind::Function
             } else if view
                 .scopes
                 .scope(binding.scope)
@@ -1222,6 +1197,26 @@ fn kind_of_binding(
         | BindingKind::Label
         | BindingKind::Other => return None,
     })
+}
+
+/// **Is this variable's initializer a lambda expression?** — `auto f = [](int x) { … };`. These are classified as
+/// functions for colouring: the name is called, and its type is an unnamed closure that a `variable` colour misleads
+/// about. Only the *initializer* counts; a variable holding the result of an immediately-invoked lambda is a value.
+fn a_lambda_is_the_initializer(view: &FileView, binding: &Binding) -> bool {
+    let Some(declarator) = sema::types::declarator_declaring(&view.root, binding.name_range) else {
+        return false;
+    };
+    let mut current = Some(declarator);
+    while let Some(node) = current {
+        if let Some(init) = CppInitDeclarator::cast(node.clone()) {
+            return init
+                .get_initializer()
+                .and_then(|initializer| initializer.get_expr())
+                .is_some_and(|expression| matches!(expression, CppExpr::LambdaExpr(_)));
+        }
+        current = node.parent();
+    }
+    false
 }
 
 /// What an indexed declaration of this shape is, for a colour.
