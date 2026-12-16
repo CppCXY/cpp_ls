@@ -1082,3 +1082,75 @@ fn a_command_line_macro_has_a_card() {
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// **Macro uses still show their expansion**, an unnamed-namespace type is hoverable where it is used, and a large
+/// undecided overload set is shortened to its first signature plus the remaining count.
+#[test]
+fn a_macro_expansion_an_unnamed_namespace_and_a_large_overload_set_have_cards() {
+    let root: PathBuf = std::env::temp_dir().join("cppls-hover-macro-namespace-overloads");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("a project directory");
+    let file = root.join("a.cpp");
+    let header = root.join("overloads.h");
+    std::fs::write(
+        &header,
+        "int f(int);\nint f(long);\nint f(double);\nint f(const char*);\n",
+    )
+    .expect("the header writes");
+    let source = "\
+#define TWICE(x) ((x) + (x))
+#include \"overloads.h\"
+namespace {
+struct Value { int data; };
+}
+int apply() {
+    auto v = Value{1};
+    return f(unknown_name) + TWICE(v.data) + v.data;
+}
+";
+    std::fs::write(&file, source).expect("the fixture writes");
+
+    let mut session = Session::open(
+        &root,
+        SessionFiles::new(OpenDocuments::new(), DiskFiles),
+        WatchFilter::new(&root),
+    );
+    session.add_project_files([file.clone(), header]);
+    session.did_open(&file, source);
+    session.catch_up(&file);
+    let _ = session.cook(&file);
+    let _ = session.index_everything();
+    let view = session
+        .view_of_the_rendering_now(&file)
+        .expect("the written text");
+    let card_at = |needle: &str| {
+        let at = source.find(needle).expect("the fixture names it");
+        let reading = view
+            .reading_offset_of(FileOffset::new(at))
+            .expect("the fixture is in the rendering");
+        let hover = handlers::hover::hover(&session, &view, reading, FileOffset::new(at))
+            .expect("the name has a card");
+        match hover.contents {
+            lsp_types::HoverContents::Markup(markup) => markup.value,
+            other => format!("{other:?}"),
+        }
+    };
+
+    let macro_card = card_at("TWICE(v.data)");
+    assert!(
+        macro_card.contains("**Expands to**"),
+        "a macro invocation still carries its expansion: {macro_card}"
+    );
+    let type_card = card_at("Value{1}");
+    assert!(
+        type_card.contains("struct Value"),
+        "a type from the unnamed namespace is the declaration: {type_card}"
+    );
+    let overload_card = card_at("f(unknown_name)");
+    assert!(
+        overload_card.contains("int f(int)") && overload_card.contains("// +3 overloads"),
+        "an undecided overload set prints the first signature and a count: {overload_card}"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}

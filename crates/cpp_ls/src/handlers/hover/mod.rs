@@ -717,7 +717,12 @@ fn hover_of_the_program(
     // needed when the file has no rendering. This is the answer that makes `#if !defined(NAME)` / `<assert.h>` exact
     // rather than a "could be conditional" caveat.
     if let Some(found) = session.macro_invocation_at_a_file_offset(view, in_the_file) {
-        return Some(markdown(macro_invocation_markdown(session, view, &found)));
+        return Some(markdown(macro_invocation_markdown(
+            session,
+            view,
+            &found,
+            in_the_file,
+        )));
     }
 
     // **The macro question, asked in the file's coordinates.** A macro use has no footprint in the rendering — the cook
@@ -1561,6 +1566,7 @@ fn overloads_markdown(
         Some(selected) => selected.clone(),
         None => (0..found.found.len()).collect(),
     };
+    let candidates_before_the_cut = shown.len();
     let hidden = found.found.len().saturating_sub(shown.len().min(MAX_SHOWN));
     shown.truncate(MAX_SHOWN);
 
@@ -1629,6 +1635,26 @@ fn overloads_markdown(
             lines.push_str(&format!("{}{line}\n", if is_the_one { "→ " } else { "  " }));
         }
     }
+    // **Too many overloads to compare in a popup.** When no call chose one, a first signature and a count say
+    // what the name is; the full list is what `go to definition` is for. Small sets keep their lines because the
+    // order of a few declarations is itself useful.
+    let collapsed_overloads = (chosen_index.is_none() && candidates_before_the_cut > 3)
+        .then(|| {
+            let distinct = shown_lines
+                .iter()
+                .map(|line| line.trim_start_matches("→ ").trim_start_matches("  "))
+                .collect::<std::collections::BTreeSet<_>>()
+                .len();
+            (distinct > 3).then_some(candidates_before_the_cut.saturating_sub(1))
+        })
+        .flatten();
+    if let Some(more) = collapsed_overloads {
+        let first = shown_lines
+            .first()
+            .map(|line| line.trim())
+            .unwrap_or_default();
+        lines = format!("{first}\n// +{more} overloads\n");
+    }
 
     // **The file a reader is sent to** is the declaration the card is about: the one the call selects when it selects
     // one, and the first declaration otherwise.
@@ -1644,10 +1670,12 @@ fn overloads_markdown(
         .len();
     let mut out = code_block(lines.trim_end());
 
-    out.push_str(&format!(
-        "\n`{qualified}` — {} declarations. {}\n",
-        found.found.len(),
-        if let Some(selected) = &call_selected {
+    let explanation = if let Some(more) = collapsed_overloads {
+        format!(
+            "The first declaration is shown; +{more} more overloads. `go to definition` lists them all."
+        )
+    } else {
+        String::from(if let Some(selected) = &call_selected {
             if selected.len() == 1 {
                 "The `→` one is what this call means: its parameter list accepts the arguments, and the others cannot. \
                  `go to definition` lists them all."
@@ -1667,7 +1695,12 @@ fn overloads_markdown(
         } else {
             "Which one a call means is decided by the arguments, so they are all here rather than one of them being \
              guessed at."
-        }
+        })
+    };
+    out.push_str(&format!(
+        "\n`{qualified}` — {} declarations. {}\n",
+        found.found.len(),
+        explanation
     ));
 
     if found.conditional > 0 {
@@ -2050,13 +2083,36 @@ fn macro_invocation_markdown(
     session: &Session<DiskFiles>,
     view: &FileView,
     found: &session::MacroInvocationSite,
+    at: file::coordinates::FileOffset,
 ) -> String {
-    format!(
+    let mut out = format!(
         "{}\n\n`{}` — the `#define` this use was expanded from, at {}\n",
         code_block(found.definition.trim()),
         found.name,
         where_clause(session, Some(view), &found.file, found.definition_start),
-    )
+    );
+    if let Some(expansion) = the_macros_expansion_markdown(session, view, at) {
+        out.push_str(&expansion);
+    }
+    out
+}
+
+/// **What the macro invocation at this position expands to**, formatted — the same answer for an invocation whose
+/// `#define` came from the cook's provenance and one found through the index.
+fn the_macros_expansion_markdown(
+    session: &Session<DiskFiles>,
+    view: &FileView,
+    at: file::coordinates::FileOffset,
+) -> Option<String> {
+    let expanded = session.the_expansion_of_a_macro(view, at)?;
+    if expanded.trim().is_empty() {
+        return None;
+    }
+    Some(format!(
+        "\n**Expands to**\n\n{}\n\n*The expansion a compiler makes: `#` and `##` applied, and every macro the \
+         result names expanded again — formatted.*\n",
+        code_block(&the_expansion_as_lines(&expanded))
+    ))
 }
 
 fn macro_markdown(
@@ -2116,14 +2172,9 @@ fn macro_markdown(
     // answer the code block cannot give, because only a use puts arguments in.
     if let Some(at) = at
         && !on_the_definition(view, &found.file, fact, at)
-        && let Some(expanded) = session.the_expansion_of_a_macro(view, at)
-        && !expanded.trim().is_empty()
+        && let Some(expansion) = the_macros_expansion_markdown(session, view, at)
     {
-        out.push_str(&format!(
-            "\n**Expands to**\n\n{}\n\n*The expansion a compiler makes: `#` and `##` applied, and every macro the \
-             result names expanded again — formatted.*\n",
-            code_block(&the_expansion_as_lines(&expanded))
-        ));
+        out.push_str(&expansion);
     }
 
     // **A macro's documentation is a comment above a `#define`**, which the tree's owner accessors do not attach
