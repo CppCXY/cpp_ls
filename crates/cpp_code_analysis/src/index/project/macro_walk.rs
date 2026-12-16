@@ -4312,7 +4312,14 @@ impl ProjectIndex {
                     && (name.contains("::")
                         || found.fact.scope.is_none()
                         || found.fact.qualified_name() == name
-                        || IndexedKind::of(&found.fact).enumerator)
+                        // An **unscoped** enumerator is also visible one scope out; a scoped one is not, and
+                        // including it here is what made `nlohmann::detail::input_format_t::json` answer a bare
+                        // `json` in a file that only imported the type alias.
+                        || (found.fact.enumerator
+                            && !found
+                                .fact
+                                .modifiers
+                                .contains(DeclModifiers::SCOPED_ENUM_MEMBER)))
             })
             .collect();
 

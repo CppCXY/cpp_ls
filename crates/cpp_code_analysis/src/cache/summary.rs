@@ -116,6 +116,10 @@ impl DeclModifiers {
     pub const DEFINED: Self = Self(1 << 18);
     /// **`= 0`** — a pure virtual function, whose body a derived class must supply.
     pub const PURE: Self = Self(1 << 19);
+    /// **An enumerator of a scoped enumeration** — `enum class Format { json };` — which is not visible by its bare
+    /// name. Kept beside the other declaration facts so a query over a project's stored declarations can tell it
+    /// from an unscoped enumerator's member (`enum Color { Red }`) without the declaring file's syntax tree.
+    pub const SCOPED_ENUM_MEMBER: Self = Self(1 << 20);
 
     pub const fn bits(self) -> u32 {
         self.0

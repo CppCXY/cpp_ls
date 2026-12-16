@@ -28,9 +28,11 @@
 //! Because everything a link needs is known when the line is read: the range from the fact and the target from the
 //! resolution. A `resolve` round trip would be a second request to learn what the first answer already held.
 
+use cpp_code_analysis::FileView;
 use cpp_code_analysis::IncludeFact;
 use cpp_code_analysis::ModuleImport;
 use cpp_code_analysis::VfsFile;
+use cpp_code_analysis::file;
 use cpp_parser::SourceRange;
 use lsp_types::{
     ClientCapabilities, DocumentLink, DocumentLinkOptions, DocumentLinkParams, ServerCapabilities,
@@ -71,10 +73,15 @@ pub async fn on_document_link(
         // through the naming convention before that. The link covers the **module name**, not the declaration.
         let modules = session
             .view(&path)
-            .map(|view| session.module_imports_of(&view))
+            .map(|view| {
+                let imports = session.module_imports_of(&view);
+                imports
+                    .into_iter()
+                    .filter_map(|import| module_link_of(held, &view, &import))
+                    .collect::<Vec<_>>()
+            })
             .unwrap_or_default()
-            .into_iter()
-            .filter_map(move |import| module_link_of(held, &import));
+            .into_iter();
 
         Some(headers.chain(modules).collect())
     })
@@ -113,10 +120,22 @@ pub fn document_link_of(
 /// A module name is a reference to a file exactly as a header name is, and the analysis has already resolved it
 /// ([`cpp_code_analysis::Session::module_imports_of`]). Two decisions, the same two: the span is the **name** the
 /// reader wrote, and an import that reached no file gets no link.
-pub fn module_link_of(file: &VfsFile, import: &ModuleImport) -> Option<DocumentLink> {
+pub fn module_link_of(
+    file: &VfsFile,
+    view: &FileView,
+    import: &ModuleImport,
+) -> Option<DocumentLink> {
     let resolved = import.resolved.as_ref()?;
-    let start = position_in_file(file, import.range.start_offset)?;
-    let end = position_in_file(file, import.range.end_offset())?;
+    // `module_imports_of` reports ranges in the **rendering** (`view.root`); a file's own line endings, comments and
+    // blank lines mean those are not the file's offsets. Map through the view before asking for a line and column.
+    let start = view.file_offset_of(file::coordinates::ReadingOffset::new(
+        import.range.start_offset,
+    ))?;
+    let end = view.file_offset_of_end(file::coordinates::ReadingOffset::new(
+        import.range.end_offset(),
+    ))?;
+    let start = position_in_file(file, start.get())?;
+    let end = position_in_file(file, end.get())?;
 
     Some(DocumentLink {
         range: lsp_types::Range { start, end },
@@ -262,7 +281,7 @@ mod tests {
     /// reader's syntax.
     #[test]
     fn an_import_becomes_a_link_that_covers_the_module_name() {
-        let text = "import math;\nint x = 0;\n";
+        let text = "// a comment that the rendering drops\n\nimport math;\nint x = 0;\n";
         let files = MemoryFiles::new().with_file("/p/main.cpp", text).with_file(
             "/p/math.cppm",
             "export module math;\nexport int add(int, int);\n",
@@ -289,11 +308,15 @@ mod tests {
         assert_eq!(imports.len(), 1, "the file imports one module: {imports:?}");
         assert_eq!(imports[0].name, "math");
 
-        let link = module_link_of(file, &imports[0]).expect("a resolved import is a link");
-        assert_eq!(link.range.start, lsp_types::Position::new(0, 7));
+        let link = module_link_of(file, &view, &imports[0]).expect("a resolved import is a link");
+        assert_eq!(
+            link.range.start,
+            lsp_types::Position::new(2, 7),
+            "the link is placed in the file, not in the rendering"
+        );
         assert_eq!(
             link.range.end,
-            lsp_types::Position::new(0, 11),
+            lsp_types::Position::new(2, 11),
             "the link is `math`, not the declaration"
         );
         assert_eq!(link.tooltip.as_deref(), Some("import math"));
@@ -352,7 +375,7 @@ mod tests {
 
         let links: Vec<DocumentLink> = imports
             .iter()
-            .filter_map(|import| module_link_of(file, import))
+            .filter_map(|import| module_link_of(file, &view, import))
             .collect();
         assert_eq!(links.len(), 2, "both partitions name a file: {imports:?}");
         for (link, partition) in links.iter().zip(["shapes", "area"]) {

@@ -1759,6 +1759,73 @@ void f() {
     );
 }
 
+/// **A use of a `using`-declaration has the target's kind.** `using nlohmann::json;` binds a name with no kind of
+/// its own; falling through to the index from the bare spelling let an unrelated scoped enumerator
+/// (`input_format_t::json`) win and drew the imported alias as `enumMember`.
+#[test]
+fn a_use_of_a_using_declaration_takes_the_targets_kind() {
+    let source = "\
+namespace ns { using json = int; }
+using ns::json;
+const json document = 0;
+";
+    let session = session_with(&[("/p/a.cpp", source)]);
+    let view = session.view("/p/a.cpp").expect("the file is held");
+    let names = session.classified_names(&view);
+    let at = source.rfind("json").expect("the use");
+    let use_of = names
+        .iter()
+        .find(|name| name.range.start_offset == at)
+        .unwrap_or_else(|| panic!("the use of `json` is classified: {names:?}"));
+    assert_eq!(
+        use_of.kind,
+        NameKind::Type,
+        "`json` names the alias the using-declaration imported"
+    );
+    assert!(!use_of.declaration);
+}
+
+/// **A scoped enumerator's name is not a bare name candidate.** The index keeps enumerators because an unscoped
+/// enumerator is visible one scope out (`Color::Red` written as `Red`); a scoped one is not. Without the fact's
+/// scoped bit, `enum class input_format_t { json };` in an included header made every bare `json` in a file an
+/// `enumMember`, including uses of the `nlohmann::json` type alias.
+#[test]
+fn a_scoped_enumerators_name_does_not_colour_a_bare_use() {
+    let source = "\
+enum class Scoped { json };
+int x = json;
+";
+    let session = session_with(&[("/p/a.cpp", source)]);
+    let view = session.view("/p/a.cpp").expect("the file is held");
+    let names = session.classified_names(&view);
+    let at = source.rfind("json").expect("the bare use");
+    assert!(
+        names.iter().all(|name| name.range.start_offset != at),
+        "the scoped enumerator is not visible as `json`: {names:?}"
+    );
+}
+
+/// **A qualified type behind a local `using`-declaration is still a type.** `json::parse_error` after
+/// `using nlohmann::json;` is the index's `nlohmann::json::parse_error`; asking for the written name alone left
+/// `parse_error` uncoloured.
+#[test]
+fn a_qualified_name_expands_a_using_declaration_head() {
+    let source = "\
+namespace ns { struct Box { using item = int; }; }
+using ns::Box;
+Box::item value = 0;
+";
+    let session = session_with(&[("/p/a.cpp", source)]);
+    let view = session.view("/p/a.cpp").expect("the file is held");
+    let names = session.classified_names(&view);
+    let at = source.rfind("item").expect("the nested type");
+    let item = names
+        .iter()
+        .find(|name| name.range.start_offset == at)
+        .unwrap_or_else(|| panic!("`item` is classified: {names:?}"));
+    assert_eq!(item.kind, NameKind::Type);
+}
+
 /// **A conditional directive in a class does not erase a `using` alias's target.** The alias's type is its
 /// `TypeId`; the nearest specifier sequence above it is the class's, whose range covers every `#if` in the class.
 /// Reading that sequence made `basic_json::const_reference` lose `const basic_json&` and stopped every

@@ -3938,6 +3938,8 @@ fn fact_for(
     binding: &Binding,
     scope: Option<String>,
     local: bool,
+    // The enumerator is a member of `enum class` / `enum struct`; its bare name is not visible outside the enum.
+    enumerator_is_scoped: bool,
     // **The namespaces the enclosing scope sits in** — see [`enclosing_namespaces_of`]. Passed in rather than asked
     // here because **every binding of one scope has the same answer**, and asking per binding was a scan of every
     // scope in the file per declaration.
@@ -4204,6 +4206,9 @@ fn fact_for(
     // `namespace __cxx11 { … }` in `basic_string.h`; the index uses this bit to look up `std::to_string` as
     // `std::__cxx11::to_string`.
     let mut modifiers = declared_modifiers_with(shapes, binding);
+    if enumerator_is_scoped {
+        modifiers = modifiers.union(DeclModifiers::SCOPED_ENUM_MEMBER);
+    }
     if binding.kind == BindingKind::Namespace
         && token_at(root, binding.name_range.start_offset).is_some_and(|token| {
             token
@@ -4990,6 +4995,7 @@ impl<'a> DeclarationFacts<'a> {
             // in the same namespaces, and asking per binding was a scan of every scope in the file each time — see
             // [`enclosing_namespaces_of`]. `local` is already known here for the same reason.
             let in_namespace = local.then(|| enclosing_namespaces_of(scopes, id)).flatten();
+            let unscoped_enum = scopes.scope(id).is_some_and(|scope| scope.unscoped_enum);
 
             for binding in &scope.bindings {
                 if let Some(fact) = fact_for(
@@ -4998,6 +5004,7 @@ impl<'a> DeclarationFacts<'a> {
                     binding,
                     prefix.clone(),
                     local,
+                    binding.kind == BindingKind::Enumerator && !unscoped_enum,
                     in_namespace.clone(),
                     &declarations,
                     preprocessing,
@@ -5067,6 +5074,7 @@ impl<'a> DeclarationFacts<'a> {
                 &shapes,
                 &binding,
                 Some(scope),
+                false,
                 false,
                 None,
                 &declarations,

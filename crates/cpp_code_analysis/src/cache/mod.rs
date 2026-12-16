@@ -522,7 +522,14 @@ use std::path::{Path, PathBuf};
 /// directive keeps its target (`basic_json::const_reference` is `const basic_json&` again, which is what lets
 /// `doc["name"].get<T>()` resolve). A warm summary written before these fixes still carries the old include path and
 /// empty alias type, so the cache key must move.
-pub const FORMAT_VERSION: u32 = 69;
+///
+/// # Why this moved to 70
+///
+/// **An enumerator now records whether its enumeration is scoped.** `enum class input_format_t { json }` made a bare
+/// `json` classify as an enum member in every file that included the header, even where the name meant the imported
+/// `nlohmann::json` type alias. The fact carries the new bit; a warm summary from before it would keep the false
+/// ambiguity.
+pub const FORMAT_VERSION: u32 = 70;
 
 /// **The fingerprint of the readers a summary was built by**, in the key.
 ///

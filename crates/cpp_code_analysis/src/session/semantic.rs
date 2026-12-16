@@ -606,6 +606,7 @@ pub fn classified_names_in_family(
                     | BindingKind::Typedef
                     | BindingKind::Namespace
                     | BindingKind::TemplateParameter
+                    | BindingKind::UsingDeclaration
             )
             && let Some(kind) = kind_of_binding(index, &binding, view, false, &shapes)
         {
@@ -638,6 +639,17 @@ pub fn classified_names_in_family(
                 .kind_of(&written, &view.path)
                 .value()
                 .and_then(kind_of_index)
+                .or_else(|| {
+                    // **A file-local `using`-declaration can be the head of a qualified spelling.** `json` in
+                    // `json::parse_error` means `nlohmann::json`; the index knows the qualified name, not the local
+                    // synonym. Rewrite the head through the declaration before asking again.
+                    let expanded =
+                        expand_through_a_using_declaration(view, &written, at, text.len())?;
+                    index
+                        .kind_of(&expanded, &view.path)
+                        .value()
+                        .and_then(kind_of_index)
+                })
         });
         if let Some(kind) = answer {
             out.push(Name {
@@ -1206,12 +1218,76 @@ fn kind_of_binding(
                 NameKind::Variable
             }
         }
-        // A `using` declaration, a label, a name this layer could not read: nothing a colour would improve on.
-        BindingKind::UsingDeclaration
-        | BindingKind::UsingDirective
-        | BindingKind::Label
-        | BindingKind::Other => return None,
+        // **A using-declaration introduces the target's name, so a use has the target's kind.** The binding
+        // itself carries no kind; the declaration text does — `using nlohmann::json;` names a type, and without
+        // following it here the index fallback sees a bare `json`, finds scoped enumerators of unrelated
+        // `input_format_t::json` and draws the exported alias as an `enumMember`.
+        BindingKind::UsingDeclaration => kind_of_using_declaration(index, binding, view)?,
+        // A using-directive, a label, a name this layer could not read: nothing a colour would improve on.
+        BindingKind::UsingDirective | BindingKind::Label | BindingKind::Other => return None,
     })
+}
+
+/// **The kind of the declaration a `using`-declaration imports.**
+///
+/// `using nlohmann::json;` binds `json` with [`BindingKind::UsingDeclaration`], which says nothing about what the
+/// name means. The qualified target is written in the same tree, so it is read from the declaration and asked of the
+/// index: the qualified spelling (`nlohmann::json`) is the one the index can answer without the ambiguity a bare
+/// name has across every namespace in the project.
+fn kind_of_using_declaration(
+    index: &ProjectIndex,
+    binding: &Binding,
+    view: &FileView,
+) -> Option<NameKind> {
+    let target = using_declaration_target(view, binding)?;
+    kind_of_index(index.kind_of(&target, &view.path).value()?)
+}
+
+/// The qualified name a `using`-declaration imports — `using nlohmann::json;` answers `nlohmann::json`.
+fn using_declaration_target(view: &FileView, binding: &Binding) -> Option<String> {
+    let name = sema::resolve::name_node_at(&view.root, binding.name_range.start_offset)?;
+    let using = name
+        .ancestors()
+        .find(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::UsingDecl)?;
+    let text = using.text().to_string();
+    let target = text
+        .trim()
+        .strip_prefix("using")?
+        .trim()
+        .strip_suffix(';')?
+        .trim();
+    let target = target
+        .strip_prefix("typename")
+        .map_or(target, str::trim_start);
+    let target = target
+        .strip_prefix("template")
+        .map_or(target, str::trim_start);
+    Some(target.to_string())
+}
+
+/// **Rewrite the head of a qualified spelling through a local `using`-declaration**, when the head is one.
+///
+/// `json::parse_error`, after `using nlohmann::json;`, is the index's `nlohmann::json::parse_error`. The head's
+/// declaration is at a known offset — the spelling's byte length and the current token's length give where it
+/// starts — and its binding is the using-declaration this file's scopes already hold.
+fn expand_through_a_using_declaration(
+    view: &FileView,
+    written: &str,
+    at: usize,
+    token_length: usize,
+) -> Option<String> {
+    let (head, rest) = written.split_once("::")?;
+    if head.is_empty() || head.contains('<') {
+        return None;
+    }
+    let head_start = at.checked_sub(written.len().saturating_sub(token_length))?;
+    let Known::Yes(binding) = definition_at(&view.scopes, &view.root, head_start) else {
+        return None;
+    };
+    (binding.kind == BindingKind::UsingDeclaration)
+        .then(|| using_declaration_target(view, &binding))
+        .flatten()
+        .map(|target| format!("{target}::{rest}"))
 }
 
 /// **Is this variable's initializer a lambda expression?** — `auto f = [](int x) { … };`. These are classified as
