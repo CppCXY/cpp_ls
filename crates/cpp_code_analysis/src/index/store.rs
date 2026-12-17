@@ -2078,6 +2078,20 @@ impl<F: FileProvider> SummaryStore<F> {
         }
     }
 
+    /// **Has a program's per-file record warming already completed?** — the marker that keeps a second session from
+    /// building every closure and rewriting the same rows again.
+    pub fn program_records_are_done(&self, program: u64) -> bool {
+        self.summary_database()
+            .is_some_and(|database| database.program_records_done(program))
+    }
+
+    /// **Remember that a program's per-file records are all on disk.** Written after the final slice commits.
+    pub fn mark_program_records_done(&self, program: u64) {
+        if let Some(database) = self.summary_database() {
+            database.set_program_records_done(program);
+        }
+    }
+
     /// **The per-file cooked reading stored for `path`** — prepare and write in one call, the shape the per-file cook
     /// and every caller that has one file uses.
     pub fn put_the_cooked_reading(&self, path: &Path, reading: &CookedFile) {

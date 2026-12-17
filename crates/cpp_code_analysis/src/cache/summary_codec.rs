@@ -937,6 +937,8 @@ pub enum DecodeError {
     BadDiscriminant,
     /// Bytes remained after the last field.
     TrailingBytes,
+    /// A type was nested deeper than the decoder is willing to recurse.
+    TooDeep,
 }
 
 impl std::fmt::Display for DecodeError {
@@ -948,6 +950,7 @@ impl std::fmt::Display for DecodeError {
             DecodeError::Implausible => "summary declares more data than it contains",
             DecodeError::BadDiscriminant => "summary holds a value outside its vocabulary",
             DecodeError::TrailingBytes => "summary has bytes left over",
+            DecodeError::TooDeep => "summary holds a type nested too deeply",
         };
         f.write_str(text)
     }
@@ -1281,12 +1284,17 @@ fn put_computed_type(out: &mut Vec<u8>, value: &ComputedType) {
 
 /// The deepest a decoded type may nest. A type is a tree read from one source declaration, so this is bounded by
 /// the program that produced it; the limit keeps corrupt bytes from recursing the decoder into a stack overflow.
-const MAX_ENCODED_TYPE_DEPTH: u32 = 64;
+///
+/// **8192, not 64.** libstdc++'s `<ranges>` writes a legitimate `ComputedType` deeper than 64, and its `<complex>`
+/// one deeper than 2048 — their summaries failed to decode, which discarded the std translation unit's stored facts
+/// on every start (65 s to read it again). The limit is a stack-overflow guard, not a claim about what a header may
+/// write. The failure is now a distinct [`DecodeError::TooDeep`] rather than a misleading length error.
+const MAX_ENCODED_TYPE_DEPTH: u32 = 8192;
 
 /// Read one `ComputedType` written by [`put_computed_type`].
 fn get_computed_type(reader: &mut Reader<'_>, depth: u32) -> Result<ComputedType, DecodeError> {
     if depth >= MAX_ENCODED_TYPE_DEPTH {
-        return Err(DecodeError::Implausible);
+        return Err(DecodeError::TooDeep);
     }
     Ok(match reader.u8()? {
         0 => ComputedType::Primary(
@@ -2111,6 +2119,25 @@ mod tests {
         bytes[count_at..count_at + 4].copy_from_slice(&u32::MAX.to_le_bytes());
 
         assert_eq!(decode(&bytes).unwrap_err(), DecodeError::Implausible);
+    }
+
+    #[test]
+    fn a_type_deeper_than_sixty_four_nodes_survives_a_round_trip() {
+        // libstdc++'s `<ranges>` and `<complex>` write legitimate declaration types deeper than the old 64-node
+        // decoder limit. A type one thousand nodes deep is enough to prove the format no longer refuses them.
+        let mut summary = every_field();
+        let mut type_ = ComputedType::Primary(PrimaryType::Int);
+        for _ in 0..1_000 {
+            type_ = ComputedType::Pointer(Arc::new(type_));
+        }
+        summary.declarations[0].type_of = computed(type_);
+
+        let bytes = encode(&summary);
+        let decoded = decode(&bytes).expect("a deep but well-formed type decodes");
+        assert_eq!(
+            decoded.declarations[0].type_of,
+            summary.declarations[0].type_of
+        );
     }
 
     #[test]

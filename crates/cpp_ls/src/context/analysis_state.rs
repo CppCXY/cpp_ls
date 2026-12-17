@@ -817,7 +817,19 @@ impl AnalysisState {
         let prepared = match materials {
             Some(materials) => {
                 self.compute
-                    .run(Priority::Background, move || materials.read_the_program())
+                    .run(Priority::Background, move || {
+                        let prepared = materials.read_the_program();
+                        // **Give back this worker's peak pages without stopping the pump.** The parse and the
+                        // decode of a cached unit allocate the temporary renderings and fact tables on this worker,
+                        // and mimalloc keeps those segments after they are freed. Collecting the worker that did
+                        // the work is enough here and needs no barrier over the whole pool — unlike the first
+                        // load's sweep, a program read can run while the reader is asking completion questions.
+                        #[cfg(feature = "cli")]
+                        unsafe {
+                            libmimalloc_sys2::mi_collect(true);
+                        }
+                        prepared
+                    })
                     .await
             }
             None => None,
@@ -834,6 +846,7 @@ impl AnalysisState {
         // **And the inserts, under the writer.** The root is marked read even when the read declined, so a program
         // that cannot be built is not chosen again on the next wake.
         let committing = Instant::now();
+        let root_for_log = root.clone();
         let read = self
             .update_session("read a program", move |session| {
                 if !session.is_current(&revision) {
@@ -850,8 +863,9 @@ impl AnalysisState {
 
         if read.is_some() || was_read {
             log::info!(
-                "a {priority:?} program read cost: choose {choosing:?}, gather + read {gathered:?}, commit {committed:?} = {:?} \
+                "a {priority:?} program read for {} cost: choose {choosing:?}, gather + read {gathered:?}, commit {committed:?} = {:?} \
                  (its records are written after the load)",
+                root_for_log.display(),
                 started.elapsed()
             );
         }
@@ -861,8 +875,9 @@ impl AnalysisState {
         // all that happened (a program the database already had), which is the cheap case.
         if let Some(reading) = &read {
             log::info!(
-                "read a program as one piece: {} file(s), {} token(s), {} error(s) — their declarations are the \
+                "read a program as one piece for {}: {} file(s), {} token(s), {} error(s) — their declarations are the \
                  compiler's reading now",
+                root_for_log.display(),
                 reading.files,
                 reading.tokens,
                 reading.errors
@@ -893,14 +908,16 @@ impl AnalysisState {
     /// reader's startup path — the reading is already in the index when this runs, and the records are for the *next*
     /// run — so the pump calls this once the load indicator has retired, one slice per iteration.
     ///
-    /// Returns how many records the slice wrote; `0` means the program has no more to write (or its one-entry memo was
-    /// replaced by a later program, in which case the cache loses the difference and the next run rebuilds it).
+    /// Returns how far the caller may advance the program's file cursor, **not** how many records were written:
+    /// records that already exist are inspected and skipped, so a program with all its rows present still advances.
+    /// `0` means the program has no more to write (or its one-entry memo was replaced by a later program, in which
+    /// case the cache loses the difference and the next run rebuilds it).
     pub async fn persist_the_unit_records(&self, program: u64, from: usize, most: usize) -> usize {
         let started = Instant::now();
         // **`spawn_blocking`, not `run_blocking`**: the latter takes one of the permits a request waits for, and this
         // is the background's work on the same terms as the program read it belongs to.
         let inner = self.inner.clone();
-        let prepared = self
+        let (prepared, done, inspected) = self
             .compute
             .run(Priority::Background, move || {
                 let session = inner
@@ -912,20 +929,29 @@ impl AnalysisState {
                     .unwrap_or_default()
             })
             .await;
-        if prepared.is_empty() {
+        if inspected == 0 {
             return 0;
         }
         let written = prepared.len();
         self.update_session("write the program's records", move |session| {
-            session.put_the_unit_records(prepared)
+            let written = session.put_the_unit_records(prepared);
+            if done {
+                session.mark_program_records_done(program);
+            }
+            written
         })
         .await
         .unwrap_or(0);
-        log::info!(
-            "program records: {written} written from {from}, {:?} of the load's path",
-            started.elapsed()
-        );
-        written
+        if written > 0 || done {
+            log::info!(
+                "program records: {written} written from {from}, {} inspected, {:?} of the load's path",
+                inspected,
+                started.elapsed()
+            );
+        }
+        // **A finished program leaves nothing to schedule against.** The marker is already written; returning
+        // `inspected` here would make the pump call once more only to discover that.
+        if done { 0 } else { inspected }
     }
 
     /// Wait for a wake-up, or for `timeout` to pass.

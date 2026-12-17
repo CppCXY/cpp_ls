@@ -1903,22 +1903,51 @@ impl<F: FileProvider> UnitReadMaterials<F> {
         };
 
         let program = cache::content_hash(&stream.text);
-        if let Some(database) = &self.database
-            && let Ok(Some(known)) = database.indexed_unit(program)
-        {
-            return Some(PreparedUnitReading {
-                root: self.root,
-                revision: self.revision,
-                program,
-                indexed: known,
-                walked: stream.walked.clone(),
-            });
+        if let Some(database) = &self.database {
+            match database.indexed_unit(program) {
+                Ok(Some(known)) => {
+                    log::debug!(
+                        "program {} for {}: facts hit in the cache",
+                        program,
+                        self.root.display()
+                    );
+                    return Some(PreparedUnitReading {
+                        root: self.root,
+                        revision: self.revision,
+                        program,
+                        indexed: known,
+                        walked: stream.walked.clone(),
+                    });
+                }
+                Ok(None) => log::debug!(
+                    "program {} for {}: facts miss in the cache",
+                    program,
+                    self.root.display()
+                ),
+                Err(error) => log::debug!(
+                    "program {} for {}: facts lookup failed: {error}",
+                    program,
+                    self.root.display()
+                ),
+            }
         }
 
         let indexer = FileIndexer::new(&self.files, &self.config);
         let indexed = indexer.index_unit_rendering(&self.root, &stream, self.key);
         if let Some(database) = &self.database {
-            let _ = database.put_indexed_unit(program, &indexed);
+            if let Err(error) = database.put_indexed_unit(program, &indexed) {
+                log::warn!(
+                    "program {} for {}: facts were not stored: {error}",
+                    program,
+                    self.root.display()
+                );
+            } else {
+                log::debug!(
+                    "program {} for {}: facts stored",
+                    program,
+                    self.root.display()
+                );
+            }
         }
 
         Some(PreparedUnitReading {

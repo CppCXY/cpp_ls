@@ -126,6 +126,13 @@ const SUMMARIES: TableDefinition<(u64, u64, u64), &[u8]> = TableDefinition::new(
 /// file, under one compilation context and one macro environment. See `summary_codec::encode_the_cooked_reading`.
 const COOKED_READINGS: TableDefinition<(u64, u64, u64), &[u8]> =
     TableDefinition::new("cooked_readings");
+/// **Which programs have had their per-file records written**, by the program's own hash.
+///
+/// A program read's per-file records are for the next session. Writing them costs a closure walk per file — a
+/// measured **24 s of CPU for `import std;`'s 358 files** — so a later session must not repeat it when the rows are
+/// already there. The marker is keyed by the program hash, which changes whenever the rendering does, so a changed
+/// program is written again. It is written only after the final slice of records commits.
+const PROGRAM_RECORDS: TableDefinition<u64, u64> = TableDefinition::new("program_records");
 const RENDERINGS: TableDefinition<(u64, u64), &[u8]> = TableDefinition::new("renderings");
 const ENVIRONMENTS: TableDefinition<u64, &[u8]> = TableDefinition::new("environments");
 const MACROS: TableDefinition<u64, &[u8]> = TableDefinition::new("macros");
@@ -427,6 +434,8 @@ impl CacheDb {
             write.open_table(UNITS)?;
             write.open_table(UNIT_INDICES)?;
             write.open_table(CONTRIBUTIONS)?;
+            write.open_table(COOKED_READINGS)?;
+            write.open_table(PROGRAM_RECORDS)?;
         }
         write.commit()?;
 
@@ -638,6 +647,26 @@ impl CacheDb {
         Ok(())
     }
 
+    /// **Has a program's per-file record warming already completed?** — see [`PROGRAM_RECORDS`].
+    pub fn program_records_done(&self, program: u64) -> Result<bool> {
+        let _timed = Timed::read();
+        let read = self.database.begin_read()?;
+        let records = read.open_table(PROGRAM_RECORDS)?;
+        Ok(records.get(program)?.is_some())
+    }
+
+    /// **Record that every per-file record of a program is on disk.** Written after the final slice commits.
+    pub fn set_program_records_done(&self, program: u64) -> Result<()> {
+        let _timed = Timed::write();
+        let write = self.database.begin_write()?;
+        {
+            let mut records = write.open_table(PROGRAM_RECORDS)?;
+            records.insert(program, 1u64)?;
+        }
+        write.commit()?;
+        Ok(())
+    }
+
     pub fn put_rendering(&self, content: u64, env: u64, text: &str) -> Result<()> {
         let packed = compress(text.as_bytes());
         let write = self.database.begin_write()?;
@@ -765,7 +794,13 @@ impl CacheDb {
             return Ok(None);
         };
         let bytes = decompress(value.value())?;
-        Ok(unit_codec::decode_indexed_unit(&bytes).ok())
+        match unit_codec::decode_indexed_unit(&bytes) {
+            Ok(unit) => Ok(Some(unit)),
+            Err(error) => {
+                log::warn!("program {program}: its stored facts could not be decoded: {error:?}");
+                Ok(None)
+            }
+        }
     }
 
     pub fn put_indexed_unit(&self, program: u64, unit: &IndexedUnit) -> Result<()> {
@@ -1070,6 +1105,18 @@ impl SummaryCache {
     pub fn put_cooked_reading(&self, key: CacheKey, bytes: &[u8]) {
         if let Err(error) = self.database.put_cooked_reading(key, bytes) {
             log::debug!("a cooked reading was not stored: {error}");
+        }
+    }
+
+    /// **Has a program's per-file record warming completed?** — see [`CacheDb::program_records_done`].
+    pub fn program_records_done(&self, program: u64) -> bool {
+        self.database.program_records_done(program).unwrap_or(false)
+    }
+
+    /// **Mark a program's per-file records complete** — see [`CacheDb::set_program_records_done`].
+    pub fn set_program_records_done(&self, program: u64) {
+        if let Err(error) = self.database.set_program_records_done(program) {
+            log::debug!("program record completion was not stored: {error}");
         }
     }
 
@@ -1504,6 +1551,25 @@ mod tests {
             2
         );
 
+        drop(database);
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn a_program_record_marker_survives_a_reopen() {
+        let directory = scratch("program-records");
+        {
+            let database = CacheDb::open(&directory, 42).expect("opens");
+            assert!(!database.program_records_done(9).unwrap());
+            database.set_program_records_done(9).unwrap();
+            assert!(database.program_records_done(9).unwrap());
+        }
+
+        let database = CacheDb::open(&directory, 42).expect("reopens");
+        assert!(
+            database.program_records_done(9).unwrap(),
+            "the marker must survive a reopened cache"
+        );
         drop(database);
         let _ = std::fs::remove_dir_all(&directory);
     }

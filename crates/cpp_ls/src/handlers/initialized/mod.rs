@@ -1170,11 +1170,11 @@ async fn index_in_background(context: ServerContextSnapshot, version: i64, load:
                 // renderings put the peak back at 1.4 GiB. Sixteen costs nothing extra in time because
                 // `prepare_the_records` fans out over sixteen.
                 const RECORDS_A_ROUND: usize = 16;
-                let written = context
+                let advanced = context
                     .analysis()
                     .persist_the_unit_records(program, from, RECORDS_A_ROUND)
                     .await;
-                records_owed = (written > 0).then_some((program, from + written));
+                records_owed = (advanced > 0).then_some((program, from + advanced));
                 tokio::task::yield_now().await;
                 continue;
             }

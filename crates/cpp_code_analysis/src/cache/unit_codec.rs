@@ -473,8 +473,16 @@ pub fn decode_indexed_unit(bytes: &[u8]) -> Result<IndexedUnit, DecodeError> {
     let mut files: Vec<(PathBuf, CookedFile)> = Vec::with_capacity(file_count);
     for _ in 0..file_count {
         let path = reader.path()?;
-        let summary =
-            summary_codec::decode(&reader.bytes(MAX_TEXT)?).map_err(|_| DecodeError::Truncated)?;
+        let summary = match summary_codec::decode(&reader.bytes(MAX_TEXT)?) {
+            Ok(summary) => summary,
+            Err(error) => {
+                log::warn!(
+                    "indexed unit file {}: embedded summary could not be decoded: {error}",
+                    path.display()
+                );
+                return Err(DecodeError::Truncated);
+            }
+        };
         let unplaced = reader.u32()? as usize;
         let diagnostic_count = reader.count(MAX_SPANS)?;
         let mut diagnostics: Vec<CookedDiagnostic> = Vec::with_capacity(diagnostic_count);

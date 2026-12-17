@@ -1258,7 +1258,13 @@ impl<F: FileProvider + Clone> Session<F> {
         program: u64,
         from: usize,
         most: usize,
-    ) -> Vec<(cache::cache_db::CacheKey, Vec<u8>)> {
+    ) -> (Vec<(cache::cache_db::CacheKey, Vec<u8>)>, bool, usize) {
+        // **The marker is the whole difference between a warm session and a repeated 24-second cache-warming pass.**
+        // It is keyed by the program's rendering hash, so a changed program is written again while the same program
+        // only pays its closure walks once.
+        if self.store.program_records_are_done(program) {
+            return (Vec::new(), true, 0);
+        }
         // **The `Arc` is cloned under the lock and the lock is dropped** — preparing is seconds of work and the memo
         // is also read by queries. Sharing the clone the commit already paid for is the point of the `Arc`.
         let indexed = self.unit_index.lock().ok().and_then(|memo| {
@@ -1267,12 +1273,13 @@ impl<F: FileProvider + Clone> Session<F> {
                 .map(|(_, cached)| Arc::clone(cached))
         });
         let Some(indexed) = indexed else {
-            return Vec::new();
+            return (Vec::new(), false, 0);
         };
         let files = &indexed.files;
         let start = from.min(files.len());
         let end = files.len().min(start.saturating_add(most));
-        self.prepare_the_records(&files[start..end])
+        let records = self.prepare_the_records(&files[start..end]);
+        (records, end >= files.len(), end - start)
     }
 
     /// **Prepare one slice of a program's records**, the shared body of the two forms above: parallel over the
@@ -1324,6 +1331,17 @@ impl<F: FileProvider + Clone> Session<F> {
             self.store.put_a_cooked_record(key, &bytes);
         }
         written
+    }
+
+    /// **Has this program's per-file record warming already completed?** — see
+    /// [`SummaryStore::program_records_are_done`].
+    pub fn program_records_are_done(&self, program: u64) -> bool {
+        self.store.program_records_are_done(program)
+    }
+
+    /// **Remember that this program's per-file records are all on disk**, after their final slice committed.
+    pub fn mark_program_records_done(&mut self, program: u64) {
+        self.store.mark_program_records_done(program);
     }
 
     pub fn commit_a_unit_reading(
