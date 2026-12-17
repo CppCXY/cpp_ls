@@ -471,7 +471,7 @@ pub(crate) fn a_modules_includes_define_what_a_later_condition_asks() {
         )
         .with_file(
             "/p/detail.h",
-            "namespace std { template <class T> struct vector { void push_back(const T &value); }; }\n",
+            "namespace std { template <class T> struct vector { void push_back(const T &value); }; int hidden_value; }\n",
         )
         .with_file("/p/a.cpp", consumer_text);
     let fixture = Memory::new("a-modules-includes", &files);
@@ -514,6 +514,24 @@ pub(crate) fn a_modules_includes_define_what_a_later_condition_asks() {
             .iter()
             .map(|member| session.index().member_name(member))
             .collect::<Vec<_>>()
+    );
+    assert!(
+        matches!(
+            session
+                .index()
+                .definition("std::vector", Path::new("/p/a.cpp")),
+            Known::Yes(_)
+        ),
+        "the exported `using std::vector;` makes the class name reachable"
+    );
+    assert!(
+        !matches!(
+            session
+                .index()
+                .definition("std::hidden_value", Path::new("/p/a.cpp")),
+            Known::Yes(_)
+        ),
+        "a header included by the interface does not export its own names: `std::hidden_value` is not writable"
     );
 }
 

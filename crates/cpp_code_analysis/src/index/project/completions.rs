@@ -1316,6 +1316,7 @@ pub(crate) fn declarations_in_scope(
                     MAX_COLLECTED_NAMES
                 },
                 Narrow::Nothing,
+                false,
             )
             .into_iter()
             .map(|declaration| {

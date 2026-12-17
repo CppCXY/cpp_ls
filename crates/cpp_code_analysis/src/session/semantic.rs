@@ -400,6 +400,32 @@ pub fn classified_names_in_family(
             heads
         })
         .collect();
+    // **`module` and `import` are contextual keywords whose lexer kind is still `Identifier`.** The tree knows
+    // which token is the keyword of a module or import declaration; those are not names to resolve. Without this,
+    // a file that declares a variable called `import` coloured the `import` keyword of an earlier declaration as
+    // that variable — the tree was right, and the name pass asked a question that did not apply.
+    let module_keywords: HashSet<usize> = view
+        .root
+        .descendants()
+        .filter(|node| {
+            matches!(
+                CppSyntaxKind::from(node.kind()),
+                CppSyntaxKind::ModuleDecl | CppSyntaxKind::ImportDecl
+            )
+        })
+        .flat_map(|node| node.descendants_with_tokens())
+        .filter_map(|element| element.into_token())
+        .filter(|token| {
+            matches!(token.text(), "module" | "import" | "export")
+                && token.parent().is_some_and(|parent| {
+                    matches!(
+                        CppSyntaxKind::from(parent.kind()),
+                        CppSyntaxKind::ModuleDecl | CppSyntaxKind::ImportDecl
+                    )
+                })
+        })
+        .map(|token| usize::from(token.text_range().start()))
+        .collect();
     for token in view.tree.get_tokens() {
         if token.kind != CppTokenKind::Identifier {
             continue;
@@ -413,6 +439,9 @@ pub fn classified_names_in_family(
             continue;
         };
         let at = range.start_offset;
+        if module_keywords.contains(&at) {
+            continue;
+        }
 
         // 1. The declaration's own name. One hash lookup, and it is asked of every identifier in the file.
         // **An invoked macro this file defines is the macro, whatever the tree made of the statement.** The

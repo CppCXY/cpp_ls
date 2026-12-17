@@ -76,17 +76,41 @@ it do not reach an importer. The fragment's start offset is kept in the summary,
 are not marked exported, and files reachable only through the fragment's includes are removed from the
 unit closure an importer receives.
 
-The current walk is deliberately broader than the standard in several places:
+Visibility and reachability are separate. Files included by a module interface, and files in its
+rendered translation-unit closure, remain in the reachable file set so that exported declarations can
+be understood, but their unexported namespace names do not become names an importer can write. A class
+whose name is visible keeps its members available for member lookup even when the header that declares
+them was included by the module. Closure files are marked import-reachable when added, and an
+`#include` in a module's translation unit inherits the same marking unless another route already made
+the file include-visible.
 
-- Files included by a module interface are kept in importer visibility so that exported
-  `using`/namespace declarations can be resolved against them. That makes declarations from those
-  headers visible more widely than the export rules allow.
-- A module's rendered translation-unit closure is treated as visible to its importers. This makes a
-  file seen only inside the module (and a type reached for member information) nameable from the
-  importer.
+The split is currently explicit for class-member reachability; it is not a full model of every
+dependent-name reachability rule.
 
-The remaining approximations are chosen in the direction of offering a name rather than hiding one.
-They are the main reason module completions can occasionally offer names a compiler would reject.
+**Imports are selected by their preprocessor conditions.** A module, partition or header-unit import
+carries its conditional guard and its source offset in the summary. The root walk evaluates it in the
+same source-order stream as macros and includes, so a `#define` before the import decides whether it is
+active; a downstream module edge is evaluated against the walk's macro state before it is followed.
+An import in an inactive branch no longer contributes to visibility.
+
+### Module diagnostics
+
+The module-semantics check reports the structural mistakes a C++ compiler rejects:
+
+- `module-interface-duplicate` — more than one primary interface unit declares a module.
+- `module-import-cycle` — a module interface imports a module that reaches it again.
+- `module-import-implementation` — an import resolves only to an implementation unit, primary or
+  partition.
+- `module-name-mismatch` — a file found by the module naming convention declares a different module.
+- `module-partition-mismatch` — a partition import finds a unit that does not name that partition, or
+  appears where no module is declared.
+- `module-export-misplaced` — `export` in an implementation unit, after `module : private;`, or before
+  the module declaration.
+- `module-header-unit-not-found` — a header-unit import whose header no include search finds.
+
+The scanner supplies import resolutions the index cannot: a file that exists but declares another module
+is a code mistake, while a module nothing in the project declares may live outside the project and is
+still only a note (`module-note`).
 
 ### Program reads
 
@@ -103,7 +127,8 @@ The server currently provides:
 - module-name completion after `import` and `module`;
 - hover on module names, module declarations and import declarations;
 - go-to-definition and document links for module and partition imports;
-- semantic tokens for module/import keywords and module names;
+- semantic tokens for module/import keywords and module names, even when a variable in the file shares
+  the keyword's spelling;
 - a code action that adds an `import` (rather than an `#include`) for a name declared by a module
   interface;
 - information diagnostics for a module or partition the project cannot name, with toolchain-specific
@@ -116,19 +141,10 @@ Module-name/partition **rename** and larger module refactorings are not implemen
 
 ### P0 — module-semantics correctness
 
-Re-export flags are now carried by module, partition and header-unit edges in `ModuleReading`, and the
-visibility walk follows them only across an `export import`. The remaining P0 work is:
-
-1. **Separate visibility from reachability.** A type needed to understand an exported declaration is
-   reachable without every declaration in the file that defines it becoming a name the importer can
-   write. This is required before the included-header/unit-closure approximation can be removed
-   without losing standard-library completions.
-2. **Conditional imports.** An `import` inside a preprocessor condition is currently treated as
-   unconditional. It should be evaluated like a guarded `#include` (or explicitly reported as the
-   approximation it is).
-3. **Module-specific diagnostics.** Add checks for duplicate primary interfaces, import cycles,
-   importing an implementation unit, partition/module-name mismatches, invalid `export` placement
-   (including an `export` in a private module fragment), and unresolved header units.
+Re-export flags are carried by module, partition and header-unit edges in `ModuleReading`; the
+visibility walk follows them only across an `export import`, and visibility and reachability are split
+for imported translation-unit files. Private module fragments, conditional imports and the module
+diagnostics above are implemented. No P0 semantic-correctness item remains open.
 
 ### P1 — build-system and BMI integration
 
@@ -166,6 +182,7 @@ visibility walk follows them only across an `export import`. The remaining P0 wo
 | Summary record and re-export/cached module shape | `crates/cpp_code_analysis/src/cache/summary.rs`, `summary_codec.rs` |
 | Visibility walk and exported-bit filtering | `crates/cpp_code_analysis/src/index/project/macro_walk.rs` |
 | Program reads and module-interface scheduling | `crates/cpp_code_analysis/src/session/units.rs` |
+| Module diagnostics | `crates/cpp_code_analysis/src/sema/check/module_semantics.rs`, `session/diagnostics.rs` |
 | Module LSP queries | `crates/cpp_code_analysis/src/session/queries.rs`, `crates/cpp_ls/src/handlers/` |
 
 ## 5. Tests
@@ -177,6 +194,8 @@ visibility walk follows them only across an `export import`. The remaining P0 wo
 - `crates/cpp_code_analysis/tests/suite/modules.rs` — resolution outcomes, partitions, standard
   modules, module notes and plain-import versus re-export visibility, including after a module
   program read; the implicit-import boundary between primary and partition implementation units; and
-  private module fragment visibility.
+  private module fragment visibility, conditional imports and module diagnostics.
+- `crates/cpp_code_analysis/src/session/tests/closure.rs` and `names.rs` — reachable members of a
+  visible class, while unexported names from a module's included headers stay private.
 - `crates/cpp_ls/tests/suite/module_implementation.rs` and the handshake tests — interface-to-
   implementation navigation and background module reads.

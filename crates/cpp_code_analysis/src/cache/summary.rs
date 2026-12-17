@@ -884,6 +884,17 @@ pub struct ModuleDependency<T> {
     ///
     /// Such an edge is visible to the unit that writes it, but never to an importer of the module.
     pub in_private_fragment: bool,
+    /// The preprocessor condition this import declaration was written under.
+    ///
+    /// An `import` inside `#if 0` names a module the translation unit does not import. The walk stores the region
+    /// rather than its answer because the answer belongs to the compilation's macro state, not to this file's text
+    /// (see [`crate::summary::SummaryGuards`]).
+    pub guard: FactGuard,
+    /// Where the import declaration starts, in rendering offsets.
+    ///
+    /// The guard names a conditional region; this is the position that selects the branch in force for `#elif` and
+    /// answers a diagnostic that points at the import.
+    pub at: u32,
 }
 
 impl<T> ModuleDependency<T> {
@@ -892,11 +903,20 @@ impl<T> ModuleDependency<T> {
             target,
             is_reexport,
             in_private_fragment: false,
+            guard: FactGuard::Unconditional,
+            at: 0,
         }
     }
 
     pub fn with_private_fragment(mut self, in_private_fragment: bool) -> Self {
         self.in_private_fragment = in_private_fragment;
+        self
+    }
+
+    /// Record the preprocessor condition and source offset of the import declaration.
+    pub fn with_condition(mut self, guard: FactGuard, at: usize) -> Self {
+        self.guard = guard;
+        self.at = at as u32;
         self
     }
 }

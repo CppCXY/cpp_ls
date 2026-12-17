@@ -9,6 +9,7 @@ use crate::DeclModifiers;
 use crate::FactGuard;
 use crate::FileId;
 use crate::MacroKind;
+use crate::ModuleDependency;
 use crate::ProjectMember;
 use crate::UnlistedBase;
 use crate::Visibility;
@@ -211,6 +212,7 @@ impl ProjectIndex {
             &|fact| fact.scope.is_none() && !fact.local,
             MAX_COLLECTED_NAMES,
             Narrow::Nothing,
+            false,
         );
         let mut contributors: HashSet<String> = HashSet::new();
         let mut names: Vec<OwnedVisibleDeclaration> = Vec::new();
@@ -2699,6 +2701,27 @@ impl ProjectIndex {
         )
     }
 
+    /// **The declarations in a class scope once the class is reachable.**
+    ///
+    /// Name visibility and type reachability are not the same question. An imported module may export the *name* of a
+    /// class through a using-declaration that lives in its interface while the class and its members were written in a
+    /// header the interface included. The name is visible, and to use the class at all its members are reachable —
+    /// they must not be hidden merely because that header was reached through the import. Namespace-scope names from
+    /// the same header remain invisible; only a scope the caller already resolved to a class is asked this way.
+    pub(crate) fn declarations_in_reachable(
+        &self,
+        scope: &str,
+        visible_from: &Path,
+    ) -> Vec<VisibleDeclaration<'_>> {
+        self.visible_declarations_upto(
+            visible_from,
+            &|fact: &DeclFact| fact.scope.as_deref() == Some(scope),
+            usize::MAX,
+            Narrow::Scoped(scope),
+            true,
+        )
+    }
+
     /// [`ProjectIndex::declarations_in`] with a **second** condition, applied while the facts are still borrowed.
     ///
     /// The second predicate exists for one caller and one reason: a completion has a prefix, and on a file that
@@ -2721,6 +2744,7 @@ impl ProjectIndex {
             &|fact: &DeclFact| fact.scope.as_deref() == Some(scope) && accepts(fact),
             MAX_COLLECTED_IN_A_SCOPE,
             Narrow::Scoped(scope),
+            false,
         )
     }
 
@@ -2736,7 +2760,13 @@ impl ProjectIndex {
         visible_from: &Path,
         accepts: impl Fn(&DeclFact) -> bool,
     ) -> Vec<VisibleDeclaration<'_>> {
-        self.visible_declarations_upto(visible_from, &accepts, MAX_COLLECTED_NAMES, Narrow::Nothing)
+        self.visible_declarations_upto(
+            visible_from,
+            &accepts,
+            MAX_COLLECTED_NAMES,
+            Narrow::Nothing,
+            false,
+        )
     }
 
     /// **Every file `from` reaches through its `#include`s, transitively** — the cheap half of visibility.
@@ -2779,7 +2809,7 @@ impl ProjectIndex {
     /// once and hash lookups after that: measured on a real project, per-name asks were **0.7 s each** on a file whose
     /// closure is large, and the whole set is one walk.
     pub fn visible_names(&self, from: &Path) -> HashSet<String> {
-        self.visible_declarations_upto(from, &|_| true, usize::MAX, Narrow::Nothing)
+        self.visible_declarations_upto(from, &|_| true, usize::MAX, Narrow::Nothing, false)
             .into_iter()
             .map(|declaration| declaration.fact.name.to_string())
             .collect()
@@ -2874,7 +2904,7 @@ impl ProjectIndex {
         accepts: impl Fn(&DeclFact) -> bool,
         narrow: Narrow<'_>,
     ) -> Vec<VisibleDeclaration<'a>> {
-        self.visible_declarations_upto(visible_from, &accepts, usize::MAX, narrow)
+        self.visible_declarations_upto(visible_from, &accepts, usize::MAX, narrow, false)
     }
 
     /// [`ProjectIndex::visible_declarations`] with a **cap** on how many are collected.
@@ -2893,6 +2923,7 @@ impl ProjectIndex {
         accepts: &impl Fn(&DeclFact) -> bool,
         limit: usize,
         narrow: Narrow<'_>,
+        reachable_imports: bool,
     ) -> Vec<VisibleDeclaration<'a>> {
         // **Only the files the cursor's file can see are looked at**, and in insertion order. The walk answers with
         // a handful of hundreds even when the project holds a hundred thousand files, so the cost of the question is
@@ -2989,12 +3020,15 @@ impl ProjectIndex {
             // module interface exported and nothing else, while an `#include` brings the whole file — and a file
             // that is both is include-visible, so this is false for it (see `visible_files_with_modules`).
             //
-            // `DeclFact::exported` is the reading; on a file that declares no module it is `false` throughout, and
-            // the walk never asks a file like that this question because it cannot be in `through_an_import` — only
-            // a module *interface unit* is.
+            // The file can now be a header included by the module as well as its interface unit: the whole
+            // translation unit is reachable, but only exported facts become names. `reachable_imports` is the one
+            // exception for a **class scope** a caller has already resolved (`declarations_in_reachable`): those
+            // members are reachable for using the class even when the header that declares them did not export them
+            // as ambient names.
             let only_what_is_exported = through_an_import.contains(key);
-            let contributes =
-                |fact: &DeclFact| accepts(fact) && (!only_what_is_exported || fact.exported);
+            let contributes = |fact: &DeclFact| {
+                accepts(fact) && (!only_what_is_exported || reachable_imports || fact.exported)
+            };
 
             // **One reading per file, and which one is the asking translation unit's answer.** The file read *on its
             // own* and the file read **inside a program** are not two views of one thing: measured on a real project,
@@ -3372,9 +3406,11 @@ impl ProjectIndex {
         // is what keeps this walk to the files the first one could not reach.
         //
         // **The unit's own closure comes first, for the asking file and for every file the frontier reaches.** A
-        // module is not a header: what an importer sees is the unit's whole translation unit, and walking the
-        // interface's `#include` edges answers a weaker question — each guard evaluated against a state that is not the
-        // unit's, so a header the unit included behind `_HAS_CXX20` is dropped. Measured on the reader's project:
+        // module is not a header: the unit's whole translation unit is what an importer needs to understand the
+        // declarations it exported, and walking the interface's `#include` edges answers a weaker question — each
+        // guard evaluated against a state that is not the unit's, so a header the unit included behind `_HAS_CXX20`
+        // is dropped. The closure is marked import-reachable so its unexported namespace names do not become visible
+        // names; class members remain available through `declarations_in_reachable`. Measured on the reader's project:
         // `report.cppm` importing `std` saw **151 files and no `std::string`**, while `main.cpp` saw 173 only because
         // its own `#include "extra/widget.h"` pulled the same tree in textually. The rendering has already decided
         // every one of those guards, once, for the module — see [`ProjectIndex::unit_closures`].
@@ -3521,10 +3557,10 @@ impl ProjectIndex {
     /// **Everything behind one module edge**: the target's includes, its own module edges, and theirs.
     ///
     /// The second half of [`ProjectIndex::visible_files_with_modules`], and a separate walk because the first one
-    /// carries a macro environment and a macro does not cross an `import`. What crosses is *visibility*: a header
-    /// a module's interface includes is visible to whoever imports the module — measured on the fixture where
-    /// `std.ixx` is `export module std;` plus two `#include`s and a file that writes `import std;` must be offered
-    /// `std::string`.
+    /// carries a macro environment and a macro does not cross an `import`. What crosses is *reachability*: the
+    /// module's translation unit, including the headers its interface includes, is what an importer may need to
+    /// understand the declarations that were exported. Name visibility still requires `exported`; a header unit,
+    /// which exports its whole header, is the exception whose declarations are all public.
     ///
     /// The guards on the includes it crosses are evaluated against the compilation's own environment and the
     /// target's facts, which is the same state the first walk starts from — a module unit's macros are its own, and
@@ -3532,8 +3568,9 @@ impl ProjectIndex {
     ///
     /// **A plain import stops here.** This walk is the frontier behind an import, so its module, partition and
     /// header-unit edges are followed only when they are re-exported; the root file's own imports were already
-    /// handled by the first walk. Includes are still followed unconditionally, which is one of the remaining
-    /// visibility approximations (see `docs/modules.md`).
+    /// handled by the first walk. Includes are followed into the unit's translation unit and marked import-reachable
+    /// (only exported declarations count) unless an include route already made them public; a header unit exports its
+    /// own includes.
     pub(crate) fn walk_the_module_edges(
         &self,
         path: &Path,
@@ -3567,15 +3604,35 @@ impl ProjectIndex {
         }
 
         let mut verdicts: HashMap<(u32, usize), Option<bool>> = HashMap::new();
+        // **Includes of an imported module are part of its implementation, not its interface.** The same question
+        // that applies to the interface's own declarations applies to every header it includes: a fact there is
+        // visible only when the module exported it. A header unit is different — it exports its whole header — and
+        // is not in `through_an_import`, so its includes stay public.
+        let filtered_includes = seen.through_an_import.contains(&path);
 
         for unit in &summary.modules.header_units {
             if !unit.is_reexport || unit.in_private_fragment {
                 continue;
             }
+            let visibility = self.include_visibility(
+                summary,
+                &mut verdicts,
+                state,
+                &mut Collecting::Visibility(&mut *seen),
+                unit.guard,
+                unit.at as usize,
+            );
+            if visibility == Visibility::Inactive {
+                continue;
+            }
+            let step = match visibility {
+                Visibility::Active => IncludeVisibility::Unconditional,
+                Visibility::Unknown => IncludeVisibility::Conditional,
+                Visibility::Inactive => continue,
+            };
             let next = normalize(&unit.target);
-            seen.visibility
-                .entry(next.clone())
-                .or_insert(IncludeVisibility::Unconditional);
+            seen.visibility.entry(next.clone()).or_insert(step);
+            seen.through_an_import.remove(&next);
             if module_seen.insert(next.clone()) {
                 seen.module_work.push(next);
             }
@@ -3584,10 +3641,29 @@ impl ProjectIndex {
             if !unit.is_reexport || unit.in_private_fragment {
                 continue;
             }
+            let visibility = self.include_visibility(
+                summary,
+                &mut verdicts,
+                state,
+                &mut Collecting::Visibility(&mut *seen),
+                unit.guard,
+                unit.at as usize,
+            );
+            if visibility == Visibility::Inactive {
+                continue;
+            }
+            let step = match visibility {
+                Visibility::Active => IncludeVisibility::Unconditional,
+                Visibility::Unknown => IncludeVisibility::Conditional,
+                Visibility::Inactive => continue,
+            };
             let next = normalize(&unit.target);
-            seen.visibility
-                .entry(next.clone())
-                .or_insert(IncludeVisibility::Unconditional);
+            let already_public =
+                seen.visibility.contains_key(&next) && !seen.through_an_import.contains(&next);
+            seen.visibility.entry(next.clone()).or_insert(step);
+            if !already_public {
+                seen.through_an_import.insert(next.clone());
+            }
             if module_seen.insert(next.clone()) {
                 self.walk_the_module_edges(Path::new(&next), seen, state, module_seen);
             }
@@ -3596,13 +3672,31 @@ impl ProjectIndex {
             if !imported.is_reexport || imported.in_private_fragment {
                 continue;
             }
+            let visibility = self.include_visibility(
+                summary,
+                &mut verdicts,
+                state,
+                &mut Collecting::Visibility(&mut *seen),
+                imported.guard,
+                imported.at as usize,
+            );
+            if visibility == Visibility::Inactive {
+                continue;
+            }
+            let step = match visibility {
+                Visibility::Active => IncludeVisibility::Unconditional,
+                Visibility::Unknown => IncludeVisibility::Conditional,
+                Visibility::Inactive => continue,
+            };
             let Some(interface) = self.module_interfaces.get(imported.target.as_ref()) else {
                 continue;
             };
-            seen.visibility
-                .entry(interface.clone())
-                .or_insert(IncludeVisibility::Unconditional);
-            seen.through_an_import.insert(interface.clone());
+            let already_public = seen.visibility.contains_key(interface)
+                && !seen.through_an_import.contains(interface);
+            seen.visibility.entry(interface.clone()).or_insert(step);
+            if !already_public {
+                seen.through_an_import.insert(interface.clone());
+            }
             if module_seen.insert(interface.clone()) {
                 self.walk_the_module_edges(Path::new(interface), seen, state, module_seen);
             }
@@ -3633,6 +3727,8 @@ impl ProjectIndex {
                 continue;
             };
             let next = normalize(target);
+            let already_public =
+                seen.visibility.contains_key(&next) && !seen.through_an_import.contains(&next);
             let step = match visibility {
                 Visibility::Active => IncludeVisibility::Unconditional,
                 Visibility::Unknown => IncludeVisibility::Conditional,
@@ -3645,8 +3741,14 @@ impl ProjectIndex {
                     seen.visibility.insert(next.clone(), step);
                 }
             }
-            // An `#include` makes the whole file visible, however it was reached before.
-            seen.through_an_import.remove(&next);
+            // A header included by a named module is still part of that module's implementation; a header unit's
+            // include is part of the header unit and stays public, as does a file this walk already reached by an
+            // `#include` directly.
+            if filtered_includes && !already_public {
+                seen.through_an_import.insert(next.clone());
+            } else {
+                seen.through_an_import.remove(&next);
+            }
 
             if module_seen.insert(next.clone()) {
                 self.walk_the_module_edges(Path::new(&next), seen, state, module_seen);
@@ -3658,10 +3760,9 @@ impl ProjectIndex {
     ///
     /// The closure is the unit's **rendering** (`RenderedUnit::walked`, recorded by
     /// [`ProjectIndex::remember_the_unit_closure`]): every file that contributed to what an importer compiles. A file
-    /// in it is visible unconditionally and is **not** subject to the exported-bit rule — the module exported it, that
-    /// is what being in the unit's translation unit means — so it is also removed from `through_an_import`. When
-    /// `reexport_only` is true (the file was itself reached through an import), only its re-exported module edges
-    /// contribute closures; a plain import does not travel to the next importer.
+    /// in it is visible optionally through an import, so its declarations obey [`DeclFact::exported`] unless another
+    /// route made it include-visible. When `reexport_only` is true (the file was itself reached through an import),
+    /// only its re-exported module edges contribute closures; a plain import does not travel to the next importer.
     pub(crate) fn add_the_closures_behind_the_imports(
         &self,
         of: &Path,
@@ -3686,16 +3787,23 @@ impl ProjectIndex {
             };
             let private_only = self.private_fragment_only_files(imported.target.as_ref());
             for file in files {
+                let path = normalize(Path::new(file));
                 if private_only
                     .as_ref()
-                    .is_some_and(|files| files.contains(&normalize(Path::new(file))))
+                    .is_some_and(|files| files.contains(&path))
                 {
                     continue;
                 }
+                let already_public =
+                    seen.visibility.contains_key(&path) && !seen.through_an_import.contains(&path);
                 seen.visibility
-                    .entry(file.clone())
+                    .entry(path.clone())
                     .or_insert(IncludeVisibility::Unconditional);
-                seen.through_an_import.remove(file);
+                if already_public {
+                    seen.through_an_import.remove(&path);
+                } else {
+                    seen.through_an_import.insert(path);
+                }
             }
         }
     }
@@ -5190,34 +5298,32 @@ impl ProjectIndex {
             return;
         };
 
-        // **The module edges, before the `#include`s and before the file's own text.** `import m;` is not an
+        // **The module edges join the same source-order stream as macros and includes.** `import m;` is not an
         // `#include` with another spelling: it is not textual (no macro travels along it) and it names a *module*
-        // rather than a file, so the file behind it is found through the module the project declares. All three
-        // paths — a header unit, a partition of this file's own module, and an imported module's interface — are
-        // `Unconditional`, which is the simplification `visible_files_by_asking_each_condition` documents: an
-        // `import` inside an `#if` is recorded like any other, so a module reached only through a condition the
-        // compilation does not satisfy is offered rather than hidden.
+        // rather than a file, so the file behind it is found through the module the project declares. But an import
+        // can be written under `#if`, and then it is selected by the macro state at its own offset — not by the
+        // environment at the start of the file, and not by a final state that has read past it.
         //
-        // **Recorded for a collector that is walking for visibility, and for no other one.** A module edge is not
-        // an `#include`: it brings declarations into view and carries no `#define`, so a walk whose job is a macro
-        // environment must not descend through one — which is what `crossed_a_module` says by queueing the target
-        // for a second pass rather than recursing. See [`Seen::module_work`].
+        // **Recorded for a collector that is walking for visibility, and for no other one.** A module edge carries no
+        // `#define`, so a walk whose job is a macro environment must not descend through one — which is what
+        // `crossed_a_module` says by queueing the target for a second pass rather than recursing. See
+        // [`Seen::module_work`].
+        enum PendingModuleEdge<'a> {
+            HeaderUnit(&'a ModuleDependency<PathBuf>),
+            Partition(&'a ModuleDependency<PathBuf>),
+            Import(&'a ModuleDependency<Box<str>>),
+        }
+        let mut module_edges: Vec<(usize, PendingModuleEdge<'_>)> = Vec::new();
         for unit in &summary.modules.header_units {
-            collecting.crossed_a_module(&normalize(&unit.target));
+            module_edges.push((unit.at as usize, PendingModuleEdge::HeaderUnit(unit)));
         }
         for unit in &summary.modules.partitions {
-            collecting.crossed_a_module(&normalize(&unit.target));
+            module_edges.push((unit.at as usize, PendingModuleEdge::Partition(unit)));
         }
         for imported in &summary.modules.imports {
-            let Some(interface) = self.module_interfaces.get(imported.target.as_ref()) else {
-                // No file in this project declares it: `import std;` and prebuilt modules land here, and the
-                // honest reading is "unknown", never "nothing" — a name that cannot be seen is not a name that
-                // does not exist. Nothing is added, and nothing is claimed.
-                continue;
-            };
-            collecting.crossed(interface, IncludeVisibility::Unconditional, true);
-            collecting.crossed_a_module(&normalize(Path::new(interface)));
+            module_edges.push((imported.at as usize, PendingModuleEdge::Import(imported)));
         }
+        module_edges.sort_by_key(|(at, _)| *at);
 
         // **A module implementation unit implicitly imports its own interface unit** — `module math;` in a file that
         // is not `export module math;` gives that unit every name the interface declares, without an `import`
@@ -5262,16 +5368,33 @@ impl ProjectIndex {
         // preprocessor reads in. A fact and an include can never start at the same offset.
         let mut facts = summary.macros.iter().peekable();
         let mut includes = summary.includes.iter().peekable();
+        let mut module_edges = module_edges.into_iter().peekable();
 
         loop {
             let next_fact = facts.peek().map(|fact| fact.range.start_offset);
             let next_include = includes.peek().map(|include| include.range.start_offset);
+            let next_module = module_edges.peek().map(|(at, _)| *at);
 
-            let (at, take_fact) = match (next_fact, next_include) {
-                (Some(fact), Some(include)) => (fact.min(include), fact <= include),
-                (Some(fact), None) => (fact, true),
-                (None, Some(include)) => (include, false),
-                (None, None) => break,
+            let mut at = usize::MAX;
+            let mut take = None;
+            if let Some(fact) = next_fact {
+                at = fact;
+                take = Some(0);
+            }
+            if let Some(include) = next_include
+                && include <= at
+            {
+                at = include;
+                take = Some(1);
+            }
+            if let Some(module) = next_module
+                && module <= at
+            {
+                at = module;
+                take = Some(2);
+            }
+            let Some(take) = take else {
+                break;
             };
 
             if upto.is_some_and(|upto| at >= upto) {
@@ -5283,7 +5406,7 @@ impl ProjectIndex {
             // every `#ifdef` a colouring pass is about to ask, instead of one 276-file walk per header.
             collecting.due(summary, &path, at, state);
 
-            if take_fact {
+            if take == 0 {
                 let fact = facts.next().expect("peeked");
 
                 let reach = self.fact_reach(
@@ -5305,6 +5428,57 @@ impl ProjectIndex {
                 // *because* the name is not defined yet.
                 apply_fact(state, fact, path_conditional, reach);
 
+                continue;
+            }
+
+            if take == 2 {
+                let (_, edge) = module_edges.next().expect("peeked");
+                let (guard, at) = match &edge {
+                    PendingModuleEdge::HeaderUnit(unit) => (unit.guard, unit.at as usize),
+                    PendingModuleEdge::Partition(unit) => (unit.guard, unit.at as usize),
+                    PendingModuleEdge::Import(imported) => (imported.guard, imported.at as usize),
+                };
+                let visibility = self.include_visibility(
+                    summary,
+                    &mut verdicts,
+                    state,
+                    &mut *collecting,
+                    guard,
+                    at,
+                );
+                if visibility == Visibility::Inactive {
+                    continue;
+                }
+                let step = match visibility {
+                    Visibility::Active => IncludeVisibility::Unconditional,
+                    Visibility::Unknown => IncludeVisibility::Conditional,
+                    Visibility::Inactive => continue,
+                };
+                match edge {
+                    PendingModuleEdge::HeaderUnit(unit) => {
+                        let target = normalize(&unit.target);
+                        collecting.crossed(&target, step, false);
+                        // A header unit exports its whole header, so it is public like an `#include`.
+                        collecting.reached_by_include(&target);
+                        collecting.crossed_a_module(&target);
+                    }
+                    PendingModuleEdge::Partition(unit) => {
+                        let target = normalize(&unit.target);
+                        collecting.crossed(&target, step, true);
+                        collecting.crossed_a_module(&target);
+                    }
+                    PendingModuleEdge::Import(imported) => {
+                        let Some(interface) = self.module_interfaces.get(imported.target.as_ref())
+                        else {
+                            // No file in this project declares it: `import std;` and prebuilt modules land here,
+                            // and the honest reading is "unknown", never "nothing" — a name that cannot be seen is
+                            // not a name that does not exist. Nothing is added, and nothing is claimed.
+                            continue;
+                        };
+                        collecting.crossed(interface, step, true);
+                        collecting.crossed_a_module(&normalize(Path::new(interface)));
+                    }
+                }
                 continue;
             }
 
@@ -5890,6 +6064,10 @@ impl Collecting<'_> {
             return;
         };
 
+        // A file an `#include` already made public stays public: an `import` reached later cannot take the wider
+        // route away. The opposite order is handled by `reached_by_include`.
+        let already_public =
+            seen.visibility.contains_key(target) && !seen.through_an_import.contains(target);
         match seen.visibility.get(target) {
             // Already known, and no worse: unconditional is the strongest answer and nothing improves on it.
             Some(known) if *known <= visibility => {}
@@ -5898,7 +6076,7 @@ impl Collecting<'_> {
             }
         }
 
-        if through_an_import {
+        if through_an_import && !already_public {
             seen.through_an_import.insert(target.to_string());
         }
     }

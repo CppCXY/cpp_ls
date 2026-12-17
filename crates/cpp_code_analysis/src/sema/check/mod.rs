@@ -90,6 +90,8 @@
 //! anything at all on a header it read correctly is wrong, and that is a test that can fail.
 
 use crate::DeclFact;
+use crate::ImportOutcome;
+use crate::ImportTarget;
 use crate::IncludeForm;
 use crate::Known;
 use crate::ScopeTree;
@@ -164,6 +166,7 @@ mod macro_parentheses;
 pub mod macro_redefined;
 mod missing_include;
 pub mod missing_return;
+pub mod module_semantics;
 pub mod override_nonexistent;
 pub mod param_type_check;
 pub mod pure_virtual_not_overridden;
@@ -449,6 +452,14 @@ pub fn fix(written: &str, data: &FixData) -> Option<Fix> {
 /// Deliberately *not* a [`Session`](crate::Session). A check that could ask the session anything would eventually
 /// ask it to parse something, and a diagnostics channel whose cost is "one parse per check per keystroke" is a
 /// channel that gets removed. What is here is a view of **one file** and the index as it stands.
+/// **One unresolved module import as the scanner answered it** — see [`CheckContext::module_imports`].
+#[derive(Debug, Clone)]
+pub struct ModuleImportResolution {
+    pub target: ImportTarget,
+    pub outcome: ImportOutcome,
+    pub range: SourceRange,
+}
+
 pub struct CheckContext<'a> {
     /// The file being checked, as the index spells it — the key to every answer below.
     pub path: &'a Path,
@@ -535,6 +546,13 @@ pub struct CheckContext<'a> {
     /// toolchain header, a module unit read for `import std;` and a vendored tree outside the workspace are all in the
     /// index, and none of them may be suggested — see [`super::missing_include`].
     pub inside: &'a [std::path::PathBuf],
+    /// **What the session's module scanner resolved for this file's imports**, when the session supplied it.
+    ///
+    /// A module import can fail in ways the file's summary cannot describe — the conventional file exists but
+    /// declares another module, or only an implementation unit, or the header of a header unit was not found. The
+    /// scan happens once in the session so that a rule reading it does no I/O and asks one component rather than
+    /// reimplementing the resolver. Empty for a context built by hand, where no scan is available.
+    pub module_imports: &'a [ModuleImportResolution],
     findings: std::cell::RefCell<Vec<Finding>>,
     /// **Every node of this file's own text, walked once.**
     ///
@@ -602,6 +620,7 @@ impl<'a> CheckContext<'a> {
             ascend_c,
             inside,
             visible_from,
+            module_imports: &[],
             findings: std::cell::RefCell::new(Vec::new()),
             nodes: std::cell::OnceCell::new(),
             functions: std::cell::OnceCell::new(),
@@ -2229,6 +2248,7 @@ pub fn run(context: CheckContext<'_>) -> Vec<Finding> {
     //
     // `include_not_found`, `macro_redefined` and `macro_parentheses` are **not** here: they read the file's text rather
     // than the tree, so they run at the top of this function, where a file that did not parse still gets them.
+    run_check::<module_semantics::ModuleSemantics>(&mut context);
     run_check::<unused::Unused>(&mut context);
     // **The style rules**, named after clang-tidy's own — see each module for what it will say and why it is worth saying.
     // They are registered and do nothing yet: a rule with a name, a code and a test is what the next pass fills in.

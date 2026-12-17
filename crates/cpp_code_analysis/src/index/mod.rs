@@ -51,7 +51,6 @@ use crate::preprocess;
 use crate::sema;
 use crate::summary;
 use crate::summary_codec;
-use cpp_parser::CppSyntaxNode;
 use cpp_parser::CppTokenData;
 use cpp_parser::CppTokenKind;
 use cpp_parser::LexerConfig;
@@ -912,6 +911,18 @@ impl<'a, F: FileProvider> FileIndexer<'a, F> {
                     .map(|fact| (&mut fact.guard, fact.range.start_offset)),
             )
             .collect();
+        // **An import can be written inside `#if` too.** Assign its guard with the same sweep as every other fact:
+        // the condition regions and their numbering are this file's, and a second sweep over only the imports would
+        // have to rebuild the same regions to agree with it.
+        let module_info = ModuleInfo::from_tree(&root);
+        let mut import_guards: Vec<FactGuard> =
+            vec![FactGuard::Unconditional; module_info.imports.len()];
+        guarded.extend(
+            import_guards
+                .iter_mut()
+                .zip(module_info.imports.iter())
+                .map(|(guard, declaration)| (guard, declaration.range.start_offset)),
+        );
         guarded.sort_by_key(|(_, at)| *at);
 
         let own_guard = {
@@ -951,6 +962,7 @@ impl<'a, F: FileProvider> FileIndexer<'a, F> {
                     .map(|fact| &mut fact.guard)
                     .chain(macros.iter_mut().map(|fact| &mut fact.guard))
                     .chain(includes.iter_mut().map(|fact| &mut fact.guard))
+                    .chain(import_guards.iter_mut())
                     .collect();
                 deguard_the_files_own_guard(&mut all, region);
             }
@@ -970,7 +982,15 @@ impl<'a, F: FileProvider> FileIndexer<'a, F> {
         // **Header units are resolved in the same stage as includes**, because they are the same filesystem search:
         // `import <vector>;` names a header, and the answer to "which vector" has to be the compiler's answer. See
         // [`modules_of`].
-        let modules = { modules_of(&root, directory, &resolver, &mut interner) };
+        let modules = {
+            modules_of(
+                &module_info,
+                &import_guards,
+                directory,
+                &resolver,
+                &mut interner,
+            )
+        };
         // **Nothing written after `module : private;` is exported.** The private module fragment is not part of the
         // interface, so even an `export` token there (ill-formed, but a buffer in progress can hold one) must not make
         // the declaration visible to importers. The fragment boundary is in rendering offsets, the same coordinates
@@ -1147,13 +1167,12 @@ impl<'a, F: FileProvider> FileIndexer<'a, F> {
 /// re-exported to the module's importers. What is *not* here is the declaration-level reachability that an exported
 /// declaration can create — see [`crate::ModuleReading`].
 fn modules_of<F: FileProvider>(
-    root: &CppSyntaxNode,
+    info: &ModuleInfo,
+    import_guards: &[FactGuard],
     including: &Path,
     resolver: &IncludeResolver<'_, F>,
     interner: &mut PathInterner,
 ) -> ModuleReading {
-    let info = ModuleInfo::from_tree(root);
-
     // **A header unit is a header**, and `import <vector>;` finds it by the same search `#include <vector>` uses —
     // so the same resolver is asked, and a second implementation of "which `vector` did you mean" does not exist to
     // disagree with the compiler. The *resolved path* is what is recorded rather than the spelling: the visibility
@@ -1164,7 +1183,8 @@ fn modules_of<F: FileProvider>(
     let header_units: Vec<ModuleDependency<PathBuf>> = info
         .imports
         .iter()
-        .filter_map(|declaration| match &declaration.target {
+        .zip(import_guards)
+        .filter_map(|(declaration, guard)| match &declaration.target {
             ImportTarget::HeaderUnit { name, is_angle } => {
                 let include = directive::Include {
                     target: name.to_string().into(),
@@ -1184,6 +1204,7 @@ fn modules_of<F: FileProvider>(
                             .with_private_fragment(info.private_fragment_start.is_some_and(
                                 |start| declaration.range.start_offset >= start as usize,
                             ))
+                            .with_condition(*guard, declaration.range.start_offset)
                     })
             }
             _ => None,
@@ -1208,7 +1229,7 @@ fn modules_of<F: FileProvider>(
             let mut scanner = ModuleScanner::new(resolver.files(), resolver.config());
             let mut found = Vec::new();
 
-            for declaration in &info.imports {
+            for (declaration, guard) in info.imports.iter().zip(import_guards) {
                 let Some(name) = declaration.target.partition_name() else {
                     continue;
                 };
@@ -1221,7 +1242,8 @@ fn modules_of<F: FileProvider>(
                         ModuleDependency::new(entry.path.clone(), declaration.is_reexport)
                             .with_private_fragment(info.private_fragment_start.is_some_and(
                                 |start| declaration.range.start_offset >= start as usize,
-                            )),
+                            ))
+                            .with_condition(*guard, declaration.range.start_offset),
                     );
                 }
             }
@@ -1232,8 +1254,8 @@ fn modules_of<F: FileProvider>(
     };
 
     ModuleReading {
-        module: info.module_name,
-        partition: info.partition_name,
+        module: info.module_name.clone(),
+        partition: info.partition_name.clone(),
         // **`is_interface` is `ModuleUnit::is_interface`, not `== InterfaceUnit`.** A partition has two unit kinds
         // and only the interface one is what an `import :part;` reaches — so a reader that asked for the primary
         // interface variant answered `false` for every partition interface unit there is, which is how this was
@@ -1244,7 +1266,8 @@ fn modules_of<F: FileProvider>(
         imports: info
             .imports
             .iter()
-            .filter_map(|declaration| {
+            .zip(import_guards)
+            .filter_map(|(declaration, guard)| {
                 declaration.target.module_name().map(|name| {
                     ModuleDependency::new(Box::from(name), declaration.is_reexport)
                         .with_private_fragment(
@@ -1252,6 +1275,7 @@ fn modules_of<F: FileProvider>(
                                 declaration.range.start_offset >= start as usize
                             }),
                         )
+                        .with_condition(*guard, declaration.range.start_offset)
                 })
             })
             .collect(),

@@ -103,6 +103,20 @@ pub enum DiagnosticCode {
     /// Not a check: nothing is wrong with the file, and the reader is told where a file they named is. It is a code
     /// because it is a diagnostic a client shows, and the point of the enum is that **everything shown has one**.
     ModuleNote,
+    /// **More than one primary module interface unit declares the same module** — see [`super::module_semantics`].
+    ModuleInterfaceDuplicate,
+    /// **The module imports form a cycle** — see [`super::module_semantics`].
+    ModuleImportCycle,
+    /// **An import resolves only to an implementation unit** — see [`super::module_semantics`].
+    ModuleImportImplementation,
+    /// **A file named like a module declares a different module** — see [`super::module_semantics`].
+    ModuleNameMismatch,
+    /// **A partition import does not name a partition of its own module** — see [`super::module_semantics`].
+    ModulePartitionMismatch,
+    /// **An `export` is written where the language does not allow one** — see [`super::module_semantics`].
+    ModuleExportMisplaced,
+    /// **A header unit names a header that could not be found** — see [`super::module_semantics`].
+    ModuleHeaderUnitNotFound,
     /// `if (x)` / `for (…)` / `while (…)` whose body is a single statement — see [`super::braces_around_statements`].
     BracesAroundStatements,
     /// `NULL` where `nullptr` is meant — see [`super::use_nullptr`].
@@ -179,7 +193,7 @@ impl DiagnosticCode {
     /// what it says about types, then what it says about a whole body, then the two that are about the reading
     /// rather than the program. A consumer that shows a settings screen, or a test that asserts every rule has a
     /// name and a module, iterates this.
-    pub const ALL: [DiagnosticCode; 51] = [
+    pub const ALL: [DiagnosticCode; 58] = [
         DiagnosticCode::SyntaxError,
         DiagnosticCode::ParamTypeCheck,
         DiagnosticCode::AssignTypeCheck,
@@ -202,6 +216,13 @@ impl DiagnosticCode {
         DiagnosticCode::MissingReturn,
         DiagnosticCode::AssignmentInCondition,
         DiagnosticCode::ModuleNote,
+        DiagnosticCode::ModuleInterfaceDuplicate,
+        DiagnosticCode::ModuleImportCycle,
+        DiagnosticCode::ModuleImportImplementation,
+        DiagnosticCode::ModuleNameMismatch,
+        DiagnosticCode::ModulePartitionMismatch,
+        DiagnosticCode::ModuleExportMisplaced,
+        DiagnosticCode::ModuleHeaderUnitNotFound,
         DiagnosticCode::BracesAroundStatements,
         DiagnosticCode::UseNullptr,
         DiagnosticCode::UseOverride,
@@ -262,6 +283,13 @@ impl DiagnosticCode {
             DiagnosticCode::MissingReturn => "missing-return",
             DiagnosticCode::AssignmentInCondition => "assignment-in-condition",
             DiagnosticCode::ModuleNote => "module-note",
+            DiagnosticCode::ModuleInterfaceDuplicate => "module-interface-duplicate",
+            DiagnosticCode::ModuleImportCycle => "module-import-cycle",
+            DiagnosticCode::ModuleImportImplementation => "module-import-implementation",
+            DiagnosticCode::ModuleNameMismatch => "module-name-mismatch",
+            DiagnosticCode::ModulePartitionMismatch => "module-partition-mismatch",
+            DiagnosticCode::ModuleExportMisplaced => "module-export-misplaced",
+            DiagnosticCode::ModuleHeaderUnitNotFound => "module-header-unit-not-found",
             DiagnosticCode::BracesAroundStatements => "braces-around-statements",
             DiagnosticCode::UseNullptr => "use-nullptr",
             DiagnosticCode::UseOverride => "use-override",
@@ -381,6 +409,18 @@ impl DiagnosticCode {
             // A judgement rather than a law: an assignment in a condition is deliberate in a great deal of code.
             DiagnosticCode::AssignmentInCondition => RuleSeverity::Warning,
             DiagnosticCode::ModuleNote => RuleSeverity::Information,
+            // **The language's own module rules.** A duplicate primary interface, an import cycle, an import of an
+            // implementation unit, a mismatched module or partition name, and an export in the wrong place all make
+            // the program ill-formed.
+            DiagnosticCode::ModuleInterfaceDuplicate
+            | DiagnosticCode::ModuleImportCycle
+            | DiagnosticCode::ModuleImportImplementation
+            | DiagnosticCode::ModuleNameMismatch
+            | DiagnosticCode::ModulePartitionMismatch
+            | DiagnosticCode::ModuleExportMisplaced => RuleSeverity::Error,
+            // **A header-unit search is ours**, like `include-not-found`: the file may exist where a generator
+            // passes an include path this analysis did not see, so "not found" is a warning.
+            DiagnosticCode::ModuleHeaderUnitNotFound => RuleSeverity::Warning,
             // **The style checks are hints**: none of them is a program that will not build, and the quietest rendering
             // is the one that lets a reader keep them off without losing an error's squiggle.
             DiagnosticCode::BracesAroundStatements => RuleSeverity::Hint,
@@ -465,6 +505,13 @@ impl DiagnosticCode {
                 | DiagnosticCode::ConceptNotSatisfied
                 | DiagnosticCode::DanglingField
                 | DiagnosticCode::ModuleNote
+                | DiagnosticCode::ModuleInterfaceDuplicate
+                | DiagnosticCode::ModuleImportCycle
+                | DiagnosticCode::ModuleImportImplementation
+                | DiagnosticCode::ModuleNameMismatch
+                | DiagnosticCode::ModulePartitionMismatch
+                | DiagnosticCode::ModuleExportMisplaced
+                | DiagnosticCode::ModuleHeaderUnitNotFound
                 | DiagnosticCode::ImplicitBoolConversion
                 | DiagnosticCode::UeNaming
                 | DiagnosticCode::UeGenerateBody

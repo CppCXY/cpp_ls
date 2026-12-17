@@ -32,6 +32,28 @@ fn the_style_codes_are_named_and_round_trip() {
         ("keyword-macro", DiagnosticCode::KeywordMacro),
         ("unresolved-type", DiagnosticCode::UnresolvedType),
         ("unused-include", DiagnosticCode::UnusedInclude),
+        (
+            "module-interface-duplicate",
+            DiagnosticCode::ModuleInterfaceDuplicate,
+        ),
+        ("module-import-cycle", DiagnosticCode::ModuleImportCycle),
+        (
+            "module-import-implementation",
+            DiagnosticCode::ModuleImportImplementation,
+        ),
+        ("module-name-mismatch", DiagnosticCode::ModuleNameMismatch),
+        (
+            "module-partition-mismatch",
+            DiagnosticCode::ModulePartitionMismatch,
+        ),
+        (
+            "module-export-misplaced",
+            DiagnosticCode::ModuleExportMisplaced,
+        ),
+        (
+            "module-header-unit-not-found",
+            DiagnosticCode::ModuleHeaderUnitNotFound,
+        ),
     ];
     for (name, code) in expected {
         assert_eq!(code.name(), name);
@@ -40,7 +62,7 @@ fn the_style_codes_are_named_and_round_trip() {
     }
     assert_eq!(
         DiagnosticCode::ALL.len(),
-        51,
+        58,
         "every code is in the list, `redefinition` and `missing-include` included"
     );
 }

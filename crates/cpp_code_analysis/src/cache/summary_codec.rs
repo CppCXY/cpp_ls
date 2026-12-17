@@ -379,7 +379,10 @@ const MAGIC: &[u8; 8] = b"CPPLSSUM";
 /// 56: each edge also carries whether it was written in the **private module fragment**, and the module reading
 /// carries the fragment's start offset. A record from before it would expose private-fragment declarations and
 /// includes to importers, so it is refused rather than served with the old visibility.
-pub const CODEC_VERSION: u32 = 56;
+/// 57: each edge also carries the **preprocessor guard and source offset** of its import declaration. A record
+/// from before it cannot tell `#if 0 / import m; / #endif` from an unconditional import, so it would expose a module
+/// the translation unit does not import; it is refused rather than served with the old visibility.
+pub const CODEC_VERSION: u32 = 57;
 
 /// **The version of the `ComputedType` grammar written inside a fact or parameter record.**
 ///
@@ -500,18 +503,24 @@ pub fn encode(summary: &FileSummary) -> Vec<u8> {
         put_str(&mut out, &imported.target);
         put_u8(&mut out, u8::from(imported.is_reexport));
         put_u8(&mut out, u8::from(imported.in_private_fragment));
+        put_u32(&mut out, guard_code(imported.guard));
+        put_u32(&mut out, imported.at);
     }
     put_u32(&mut out, summary.modules.header_units.len() as u32);
     for unit in &summary.modules.header_units {
         put_path(&mut out, &unit.target);
         put_u8(&mut out, u8::from(unit.is_reexport));
         put_u8(&mut out, u8::from(unit.in_private_fragment));
+        put_u32(&mut out, guard_code(unit.guard));
+        put_u32(&mut out, unit.at);
     }
     put_u32(&mut out, summary.modules.partitions.len() as u32);
     for unit in &summary.modules.partitions {
         put_path(&mut out, &unit.target);
         put_u8(&mut out, u8::from(unit.is_reexport));
         put_u8(&mut out, u8::from(unit.in_private_fragment));
+        put_u32(&mut out, guard_code(unit.guard));
+        put_u32(&mut out, unit.at);
     }
 
     // **The use filter**, after everything else for the same reason the module reading is: a field written and read
@@ -887,9 +896,12 @@ pub fn decode(bytes: &[u8]) -> Result<FileSummary, DecodeError> {
                 let target = Box::from(reader.string()?.as_str());
                 let is_reexport = reader.u8()? != 0;
                 let in_private_fragment = reader.u8()? != 0;
+                let guard = guard_from(reader.u32()?)?;
+                let at = reader.u32()?;
                 imports.push(
                     ModuleDependency::new(target, is_reexport)
-                        .with_private_fragment(in_private_fragment),
+                        .with_private_fragment(in_private_fragment)
+                        .with_condition(guard, at as usize),
                 );
             }
             imports
@@ -900,9 +912,12 @@ pub fn decode(bytes: &[u8]) -> Result<FileSummary, DecodeError> {
                 let target = reader.path()?;
                 let is_reexport = reader.u8()? != 0;
                 let in_private_fragment = reader.u8()? != 0;
+                let guard = guard_from(reader.u32()?)?;
+                let at = reader.u32()?;
                 units.push(
                     ModuleDependency::new(target, is_reexport)
-                        .with_private_fragment(in_private_fragment),
+                        .with_private_fragment(in_private_fragment)
+                        .with_condition(guard, at as usize),
                 );
             }
             units
@@ -913,9 +928,12 @@ pub fn decode(bytes: &[u8]) -> Result<FileSummary, DecodeError> {
                 let target = reader.path()?;
                 let is_reexport = reader.u8()? != 0;
                 let in_private_fragment = reader.u8()? != 0;
+                let guard = guard_from(reader.u32()?)?;
+                let at = reader.u32()?;
                 units.push(
                     ModuleDependency::new(target, is_reexport)
-                        .with_private_fragment(in_private_fragment),
+                        .with_private_fragment(in_private_fragment)
+                        .with_condition(guard, at as usize),
                 );
             }
             units
@@ -1997,17 +2015,26 @@ mod tests {
                 is_interface: true,
                 private_fragment_start: Some(4096),
                 imports: vec![
-                    ModuleDependency::new("std".into(), false),
-                    ModuleDependency::new("widget.draw".into(), true).with_private_fragment(true),
+                    ModuleDependency::new("std".into(), false)
+                        .with_condition(FactGuard::Region(1), 120),
+                    ModuleDependency::new("widget.draw".into(), true)
+                        .with_private_fragment(true)
+                        .with_condition(FactGuard::Region(2), 4096),
                 ],
-                header_units: vec![ModuleDependency::new(
-                    std::path::PathBuf::from("/usr/include/c++/v1/vector"),
-                    true,
-                )],
-                partitions: vec![ModuleDependency::new(
-                    std::path::PathBuf::from("/p/widget-core-detail.cppm"),
-                    false,
-                )],
+                header_units: vec![
+                    ModuleDependency::new(
+                        std::path::PathBuf::from("/usr/include/c++/v1/vector"),
+                        true,
+                    )
+                    .with_condition(FactGuard::Unconditional, 80),
+                ],
+                partitions: vec![
+                    ModuleDependency::new(
+                        std::path::PathBuf::from("/p/widget-core-detail.cppm"),
+                        false,
+                    )
+                    .with_condition(FactGuard::Region(3), 500),
+                ],
             },
         }
     }

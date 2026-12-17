@@ -1929,7 +1929,7 @@ pub(crate) fn the_classes_a_base_clause_names(
                 .and_then(|found| index.definition_fact(&found))
                 .map_or_else(|| head.clone(), |fact| fact.qualified_name());
             let Some(fact) = index
-                .declarations_in(&scope, path)
+                .declarations_in_reachable(&scope, path)
                 .into_iter()
                 .find(|one| one.fact.name == member.trim())
             else {
@@ -2135,7 +2135,7 @@ pub(crate) fn direct_members(
         );
     }
 
-    let found = index.declarations_in(class, path);
+    let found = index.declarations_in_reachable(class, path);
     if !found.is_empty() {
         // **A partial specialization's members are not the primary template's.** Both write `scope: "std::vector"`
         // into their facts — the scope is the class's *qualified name*, and a specialization of a class template has
@@ -2193,7 +2193,7 @@ pub(crate) fn direct_members(
             .map(|fact| fact.qualified_name())
         && qualified != *class
     {
-        let found = index.declarations_in(&qualified, path);
+        let found = index.declarations_in_reachable(&qualified, path);
         if !found.is_empty() {
             return Known::Yes(
                 found
@@ -2245,7 +2245,7 @@ pub(crate) fn direct_members(
                     })
                     .collect();
                 if let [qualified] = names.iter().collect::<Vec<_>>().as_slice() {
-                    let found = index.declarations_in(qualified, path);
+                    let found = index.declarations_in_reachable(qualified, path);
                     if !found.is_empty() {
                         return Known::Yes(
                             found

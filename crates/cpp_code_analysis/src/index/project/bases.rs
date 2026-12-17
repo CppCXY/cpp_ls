@@ -118,7 +118,7 @@ pub(crate) fn direct_member(
     };
 
     if let Some(found) = index
-        .declarations_in(class, path)
+        .declarations_in_reachable(class, path)
         .into_iter()
         .find(|declaration| {
             declaration.fact.name == member

@@ -122,6 +122,17 @@ pub enum ImportOutcome {
     /// declarations to `m` — so the mismatch is reported instead, and the file that was tried is kept so the
     /// message can name it.
     NotDeclaredHere { name: Box<str>, tried: PathBuf },
+    /// The file found for the name declares it, but not as the interface unit the import needs.
+    ///
+    /// A module import needs a primary interface unit and a partition import a partition interface unit. Finding an
+    /// implementation unit, or a partition interface when the primary one was asked for, would attribute declarations
+    /// to a unit that cannot export them. The distinction from [`ImportOutcome::NotDeclaredHere`] matters to a
+    /// diagnostic: this is the "you found the module, but not the unit you may import" mistake.
+    NotAnInterface {
+        name: Box<str>,
+        tried: PathBuf,
+        unit: ModuleUnit,
+    },
     /// A partition import from a file that is not part of the module.
     ///
     /// `import :part;` means "a partition of *my* module", so it can only appear in a file that declares a
@@ -188,6 +199,11 @@ impl ImportOutcome {
             ImportOutcome::NotDeclaredHere { name, tried } => format!(
                 "`{}` was tried for module `{name}` but does not declare it",
                 tried.display()
+            ),
+            ImportOutcome::NotAnInterface { name, tried, unit } => format!(
+                "`{}` declares `{name}` as a {}, which cannot be imported by that name",
+                tried.display(),
+                unit.describe()
             ),
             ImportOutcome::NoModuleToPartition => {
                 "`import :partition;` in a file that declares no module".to_string()
@@ -453,11 +469,18 @@ impl<'a, F: FileProvider> ModuleScanner<'a, F> {
                 };
             }
 
-            if info.unit != Some(ModuleUnit::InterfaceUnit) {
-                // It declares the module but is not the unit importers see.
+            let Some(unit) = info.unit else {
                 return ImportOutcome::NotDeclaredHere {
                     name: name.into(),
                     tried: candidate,
+                };
+            };
+            if unit != ModuleUnit::InterfaceUnit {
+                // It declares the module but is not the unit importers see.
+                return ImportOutcome::NotAnInterface {
+                    name: name.into(),
+                    tried: candidate,
+                    unit,
                 };
             }
 
@@ -510,6 +533,24 @@ impl<'a, F: FileProvider> ModuleScanner<'a, F> {
                     module: module.into(),
                     partition: partition.into(),
                     tried: candidate,
+                };
+            }
+
+            let Some(unit) = info.unit else {
+                return ImportOutcome::PartitionMismatch {
+                    module: module.into(),
+                    partition: partition.into(),
+                    tried: candidate,
+                };
+            };
+            if !unit.is_interface() {
+                // Matching name and partition, but the implementation unit. `import :part;` asks for the
+                // interface; resolving to the implementation would attribute its private declarations to the
+                // partition's interface.
+                return ImportOutcome::NotAnInterface {
+                    name: format!("{module}:{partition}").into(),
+                    tried: candidate,
+                    unit,
                 };
             }
 

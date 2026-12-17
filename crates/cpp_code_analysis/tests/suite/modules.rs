@@ -239,6 +239,48 @@ fn a_partition_import_resolves_to_the_interface_not_the_implementation() {
     );
 }
 
+/// **A primary import never resolves to an implementation unit**, even when the file is named like the module.
+#[test]
+fn a_primary_import_does_not_resolve_to_an_implementation_unit() {
+    let files = MemoryFiles::new()
+        .with_file("main.cpp", "import m;\n")
+        .with_file("m.cppm", "module m;\nint f();\n");
+
+    let (graph, interner) = scan(&files, "main.cpp");
+    let edge = imports_of(&graph, &interner, "main.cpp")[0].clone();
+
+    assert_eq!(
+        edge.outcome,
+        ImportOutcome::NotAnInterface {
+            name: "m".into(),
+            tried: std::path::PathBuf::from("m.cppm"),
+            unit: ModuleUnit::ImplementationUnit,
+        }
+    );
+    assert!(!edge.outcome.may_provide_names());
+}
+
+/// **A partition import never resolves to its implementation unit either.**
+#[test]
+fn a_partition_import_does_not_resolve_to_an_implementation_unit() {
+    let files = MemoryFiles::new()
+        .with_file("m.cppm", "export module m;\nimport :part;\n")
+        .with_file("m-part.cppm", "module m:part;\nint f();\n");
+
+    let (graph, interner) = scan(&files, "m.cppm");
+    let edge = imports_of(&graph, &interner, "m.cppm")[0].clone();
+
+    assert_eq!(
+        edge.outcome,
+        ImportOutcome::NotAnInterface {
+            name: "m:part".into(),
+            tried: std::path::PathBuf::from("m-part.cppm"),
+            unit: ModuleUnit::PartitionImplementationUnit,
+        }
+    );
+    assert!(!edge.outcome.may_provide_names());
+}
+
 // ============================================================================
 // The reverse edges
 // ============================================================================
@@ -1260,7 +1302,7 @@ fn a_module_whose_interface_unit_is_outside_the_project_is_read_in() {
     let files = MemoryFiles::new()
         .with_file(
             "lib/modules/std.ixx",
-            "export module std;\n#include <string>\n",
+            "export module std;\n#include <string>\nexport namespace std { using std::string; }\n",
         )
         .with_file("lib/include/string", "namespace std { class string {}; }\n")
         .with_file("src/main.cpp", "import std;\nstd::string greeting;\n");
@@ -1299,7 +1341,7 @@ fn a_module_whose_interface_unit_is_outside_the_project_is_read_in() {
         .definition("std::string", Path::new("src/main.cpp"));
     assert!(
         matches!(after, Known::Yes(_)),
-        "`std::string` is declared in the header the interface unit includes: {after:?}"
+        "`std::string` is exported by the interface unit, whose header declares it: {after:?}"
     );
 
     // Idempotent, and that is the property the request-driven design rests on: a query asks on every keystroke, and
@@ -1610,7 +1652,8 @@ fn a_names_imported_from_the_standard_module_are_offered_after_the_scope() {
     let files = MemoryFiles::new()
         .with_file(
             "lib/modules/std.ixx",
-            "export module std;\n#include <string>\n#include <vector>\n",
+            "export module std;\n#include <string>\n#include <vector>\n\
+             export namespace std { using std::string; using std::vector; }\n",
         )
         .with_file("lib/include/string", "namespace std { class string {}; }\n")
         .with_file(
@@ -1648,7 +1691,7 @@ fn a_names_imported_from_the_standard_module_are_offered_after_the_scope() {
     );
     assert!(
         labels.contains(&"string") && labels.contains(&"vector"),
-        "both headers `std.ixx` includes contribute their names: {labels:?}"
+        "both exported using-declarations contribute their names: {labels:?}"
     );
 
     let _ = DiskFiles;
@@ -2353,6 +2396,343 @@ fn a_private_module_fragment_is_not_visible_to_importers() {
             "mp's program read does not expose its private fragment's `{name}`"
         );
     }
+}
+
+/// **An import inside a condition follows the condition in force at its own offset.** A dead branch does not import
+/// the module, a live branch does, and a macro defined earlier in the same file decides which is which — both for
+/// the file's own imports and for an `export import` behind a module.
+#[test]
+fn conditional_imports_are_selected_by_the_condition_in_force() {
+    use cpp_code_analysis::{OpenDocuments, SessionFiles, WatchFilter};
+
+    let files = MemoryFiles::new()
+        .with_file(
+            "hidden.cppm",
+            "export module hidden;\nexport int from_hidden();\n",
+        )
+        .with_file(
+            "bridge_off.cppm",
+            "export module bridge_off;\n#if 0\nexport import hidden;\n#endif\n",
+        )
+        .with_file(
+            "bridge_on.cppm",
+            "export module bridge_on;\n#if 1\nexport import hidden;\n#endif\n",
+        )
+        .with_file("root_off.cpp", "#if 0\nimport hidden;\n#endif\n")
+        .with_file("root_on.cpp", "#if 1\nimport hidden;\n#endif\n")
+        .with_file(
+            "local_off.cpp",
+            "#define USE_HIDDEN 0\n#if USE_HIDDEN\nimport hidden;\n#endif\n",
+        )
+        .with_file(
+            "local_on.cpp",
+            "#define USE_HIDDEN 1\n#if USE_HIDDEN\nimport hidden;\n#endif\n",
+        )
+        .with_file("main_bridge_off.cpp", "import bridge_off;\n")
+        .with_file("main_bridge_on.cpp", "import bridge_on;\n");
+
+    let providers = SessionFiles::new(OpenDocuments::new(), files);
+    let mut session = Session::with_config(
+        ".",
+        providers,
+        WatchFilter::new("."),
+        CompilerConfig::default(),
+    );
+    session.add_project_files(
+        [
+            "hidden.cppm",
+            "bridge_off.cppm",
+            "bridge_on.cppm",
+            "root_off.cpp",
+            "root_on.cpp",
+            "local_off.cpp",
+            "local_on.cpp",
+            "main_bridge_off.cpp",
+            "main_bridge_on.cpp",
+        ]
+        .into_iter()
+        .map(std::path::PathBuf::from),
+    );
+    session.index_everything();
+
+    for (importer, visible) in [
+        ("root_off.cpp", false),
+        ("root_on.cpp", true),
+        ("local_off.cpp", false),
+        ("local_on.cpp", true),
+        ("main_bridge_off.cpp", false),
+        ("main_bridge_on.cpp", true),
+    ] {
+        let found = session
+            .index()
+            .definition("from_hidden", Path::new(importer));
+        assert_eq!(
+            matches!(found, Known::Yes(_)),
+            visible,
+            "`from_hidden` from {importer}: {found:?}"
+        );
+    }
+}
+
+/// **The module rules are diagnostics, not notes.** Each shape here is a module mistake the language rejects —
+/// duplicate interface units, an import cycle, a unit that can only be imported through an implementation,
+/// mismatched module or partition names, a misplaced `export`, and a header unit that names no header.
+#[test]
+fn module_mistakes_are_reported_with_their_own_codes() {
+    use cpp_code_analysis::sema::check::diagnostic_code::DiagnosticCode;
+    use cpp_code_analysis::{OpenDocuments, SessionFiles, WatchFilter};
+
+    fn codes<F: FileProvider + Clone>(session: &Session<F>, path: &str) -> Vec<DiagnosticCode> {
+        session
+            .diagnostics(Path::new(path))
+            .expect("a cooked reading")
+            .checks
+            .into_iter()
+            .map(|finding| finding.code)
+            .collect()
+    }
+
+    // Two primary interface units for one module.
+    let files = MemoryFiles::new()
+        .with_file("a.cppm", "export module duplicate;\n")
+        .with_file("b.cppm", "export module duplicate;\n");
+    let providers = SessionFiles::new(OpenDocuments::new(), files);
+    let mut session = Session::with_config(
+        ".",
+        providers,
+        WatchFilter::new("."),
+        CompilerConfig::default(),
+    );
+    session.add_project_files([
+        std::path::PathBuf::from("a.cppm"),
+        std::path::PathBuf::from("b.cppm"),
+    ]);
+    session.want_cooked_reading(Path::new("a.cppm"));
+    session.index_everything();
+    let found = codes(&session, "a.cppm");
+    assert!(
+        found.contains(&DiagnosticCode::ModuleInterfaceDuplicate),
+        "{found:?}"
+    );
+
+    // A module interface importing another in a cycle.
+    let files = MemoryFiles::new()
+        .with_file("cycle_a.cppm", "export module cycle_a;\nimport cycle_b;\n")
+        .with_file("cycle_b.cppm", "export module cycle_b;\nimport cycle_a;\n");
+    let providers = SessionFiles::new(OpenDocuments::new(), files);
+    let mut session = Session::with_config(
+        ".",
+        providers,
+        WatchFilter::new("."),
+        CompilerConfig::default(),
+    );
+    session.add_project_files([
+        std::path::PathBuf::from("cycle_a.cppm"),
+        std::path::PathBuf::from("cycle_b.cppm"),
+    ]);
+    session.want_cooked_reading(Path::new("cycle_a.cppm"));
+    session.index_everything();
+    let found = codes(&session, "cycle_a.cppm");
+    assert!(
+        found.contains(&DiagnosticCode::ModuleImportCycle),
+        "{found:?}"
+    );
+
+    // An import that can only find an implementation unit.
+    let files = MemoryFiles::new()
+        .with_file("hidden.cppm", "module hidden;\nint value;\n")
+        .with_file("main.cpp", "import hidden;\n");
+    let providers = SessionFiles::new(OpenDocuments::new(), files);
+    let mut session = Session::with_config(
+        ".",
+        providers,
+        WatchFilter::new("."),
+        CompilerConfig::default(),
+    );
+    session.add_project_files([
+        std::path::PathBuf::from("hidden.cppm"),
+        std::path::PathBuf::from("main.cpp"),
+    ]);
+    session.want_cooked_reading(Path::new("main.cpp"));
+    session.index_everything();
+    let found = codes(&session, "main.cpp");
+    assert!(
+        found.contains(&DiagnosticCode::ModuleImportImplementation),
+        "{found:?}"
+    );
+
+    // The same for a partition implementation unit.
+    let files = MemoryFiles::new()
+        .with_file("mp.cppm", "export module mp;\nimport :part;\n")
+        .with_file("mp-part.cppm", "module mp:part;\nint value;\n");
+    let providers = SessionFiles::new(OpenDocuments::new(), files);
+    let mut session = Session::with_config(
+        ".",
+        providers,
+        WatchFilter::new("."),
+        CompilerConfig::default(),
+    );
+    session.add_project_files([
+        std::path::PathBuf::from("mp.cppm"),
+        std::path::PathBuf::from("mp-part.cppm"),
+    ]);
+    session.want_cooked_reading(Path::new("mp.cppm"));
+    session.index_everything();
+    let found = codes(&session, "mp.cppm");
+    assert!(
+        found.contains(&DiagnosticCode::ModuleImportImplementation),
+        "{found:?}"
+    );
+
+    // An implementation unit the naming convention does not propose still exists in the project.
+    let files = MemoryFiles::new()
+        .with_file("located_impl.cppm", "module located;\nint value;\n")
+        .with_file("main.cpp", "import located;\n");
+    let providers = SessionFiles::new(OpenDocuments::new(), files);
+    let mut session = Session::with_config(
+        ".",
+        providers,
+        WatchFilter::new("."),
+        CompilerConfig::default(),
+    );
+    session.add_project_files([
+        std::path::PathBuf::from("located_impl.cppm"),
+        std::path::PathBuf::from("main.cpp"),
+    ]);
+    session.want_cooked_reading(Path::new("main.cpp"));
+    session.index_everything();
+    let found = codes(&session, "main.cpp");
+    assert!(
+        found.contains(&DiagnosticCode::ModuleImportImplementation),
+        "{found:?}"
+    );
+
+    // A conventional module file that declares a different module.
+    let files = MemoryFiles::new()
+        .with_file("wrong.cppm", "export module other;\n")
+        .with_file("main.cpp", "import wrong;\n");
+    let providers = SessionFiles::new(OpenDocuments::new(), files);
+    let mut session = Session::with_config(
+        ".",
+        providers,
+        WatchFilter::new("."),
+        CompilerConfig::default(),
+    );
+    session.add_project_files([
+        std::path::PathBuf::from("wrong.cppm"),
+        std::path::PathBuf::from("main.cpp"),
+    ]);
+    session.want_cooked_reading(Path::new("main.cpp"));
+    session.index_everything();
+    let found = codes(&session, "main.cpp");
+    assert!(
+        found.contains(&DiagnosticCode::ModuleNameMismatch),
+        "{found:?}"
+    );
+
+    // A partition file that declares a different partition.
+    let files = MemoryFiles::new()
+        .with_file("m.cppm", "export module m;\nimport :part;\n")
+        .with_file("m-part.cppm", "export module m:other;\n");
+    let providers = SessionFiles::new(OpenDocuments::new(), files);
+    let mut session = Session::with_config(
+        ".",
+        providers,
+        WatchFilter::new("."),
+        CompilerConfig::default(),
+    );
+    session.add_project_files([
+        std::path::PathBuf::from("m.cppm"),
+        std::path::PathBuf::from("m-part.cppm"),
+    ]);
+    session.want_cooked_reading(Path::new("m.cppm"));
+    session.index_everything();
+    let found = codes(&session, "m.cppm");
+    assert!(
+        found.contains(&DiagnosticCode::ModulePartitionMismatch),
+        "{found:?}"
+    );
+
+    // `export` after the private module fragment, and in an implementation unit.
+    let files = MemoryFiles::new()
+        .with_file(
+            "private_export.cppm",
+            "export module private_export;\nexport int shown();\nmodule : private;\nexport int hidden();\n",
+        )
+        .with_file("impl_export.cppm", "module impl_export;\nexport int value;\n")
+        .with_file(
+            "global_export.cppm",
+            "module;\nexport int early();\nexport module global_export;\n",
+        );
+    let providers = SessionFiles::new(OpenDocuments::new(), files);
+    let mut session = Session::with_config(
+        ".",
+        providers,
+        WatchFilter::new("."),
+        CompilerConfig::default(),
+    );
+    session.add_project_files([
+        std::path::PathBuf::from("private_export.cppm"),
+        std::path::PathBuf::from("impl_export.cppm"),
+        std::path::PathBuf::from("global_export.cppm"),
+    ]);
+    session.want_cooked_reading(Path::new("private_export.cppm"));
+    session.want_cooked_reading(Path::new("impl_export.cppm"));
+    session.want_cooked_reading(Path::new("global_export.cppm"));
+    session.index_everything();
+    for path in [
+        "private_export.cppm",
+        "impl_export.cppm",
+        "global_export.cppm",
+    ] {
+        let found = codes(&session, path);
+        assert!(
+            found.contains(&DiagnosticCode::ModuleExportMisplaced),
+            "{path}: {found:?}"
+        );
+    }
+
+    // A header unit whose header no include search finds.
+    let files =
+        MemoryFiles::new().with_file("main.cpp", "import <definitely_missing_header_unit>;\n");
+    let providers = SessionFiles::new(OpenDocuments::new(), files);
+    let mut session = Session::with_config(
+        ".",
+        providers,
+        WatchFilter::new("."),
+        CompilerConfig::default(),
+    );
+    session.add_project_files([std::path::PathBuf::from("main.cpp")]);
+    session.want_cooked_reading(Path::new("main.cpp"));
+    session.index_everything();
+    let found = codes(&session, "main.cpp");
+    assert!(
+        found.contains(&DiagnosticCode::ModuleHeaderUnitNotFound),
+        "{found:?}"
+    );
+
+    // A header unit that does resolve is not reported.
+    let files = MemoryFiles::new()
+        .with_file("main.cpp", "import \"present.h\";\n")
+        .with_file("present.h", "int value;\n");
+    let providers = SessionFiles::new(OpenDocuments::new(), files);
+    let mut session = Session::with_config(
+        ".",
+        providers,
+        WatchFilter::new("."),
+        CompilerConfig::default(),
+    );
+    session.add_project_files([
+        std::path::PathBuf::from("main.cpp"),
+        std::path::PathBuf::from("present.h"),
+    ]);
+    session.want_cooked_reading(Path::new("main.cpp"));
+    session.index_everything();
+    let found = codes(&session, "main.cpp");
+    assert!(
+        !found.contains(&DiagnosticCode::ModuleHeaderUnitNotFound),
+        "{found:?}"
+    );
 }
 
 /// **GCC's standard module is a source file inside the include tree** — `<c++ include>/bits/std.cc`.

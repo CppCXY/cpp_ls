@@ -10,18 +10,22 @@ use std::path::{Path, PathBuf};
 
 use super::*;
 
-/// **A module's closure is what an importer sees** — the visibility rule `import std;` needed.
+/// **A module's closure is reachable, not a blanket grant of visibility** — the distinction
+/// `import std;` needs.
 ///
 /// A module is not a header: what an importer compiles is the unit's **whole translation unit**, so a file the unit's
-/// rendering entered is visible to the importer even when walking the interface's `#include` edges would drop it (each
-/// guard on those edges is evaluated against a state that is not the unit's). Measured on a real project: `report.cppm`
-/// importing `std` saw **151 files and no `std::string`**, while `main.cpp` saw 173 only because its own `#include`
-/// pulled the same tree in textually.
+/// rendering entered is available for the type and member information that the module exports — even when walking the
+/// interface's `#include` edges would drop it (each guard on those edges is evaluated against a state that is not the
+/// unit's). Measured on a real project: `report.cppm` importing `std` saw **151 files and no `std::string`**, while
+/// `main.cpp` saw 173 only because its own `#include` pulled the same tree in textually.
 ///
-/// The closure is recorded where the rendering is in hand (`ProjectIndex::remember_the_unit_closure`) and consulted by
-/// the visibility walk for the asking file and for every file its imports reach.
+/// **Reachability does not make an unexported name writable.** `Widget` below is declared in a file the rendering
+/// entered, but the interface does not export it; an importer can still not name it. Only a class whose *name* is
+/// visible gets its members through the reachable lookup (`declarations_in_reachable`). The closure is recorded where
+/// the rendering is in hand (`ProjectIndex::remember_the_unit_closure`) and consulted by the visibility walk for the
+/// asking file and for every file its imports reach.
 #[test]
-pub(crate) fn a_modules_closure_is_visible_to_a_file_that_imports_it() {
+pub(crate) fn a_modules_closure_does_not_make_unexported_names_visible() {
     let interface = "export module m;\nexport int given();\n";
     let implementation = "namespace hidden {\n    struct Widget { int weight; };\n}\n";
     let importer = "import m;\nvoid f() {}\n";
@@ -53,17 +57,17 @@ pub(crate) fn a_modules_closure_is_visible_to_a_file_that_imports_it() {
     let after = session.index().visible_files(Path::new("/p/user.cpp"));
     assert!(
         after.iter().any(|(path, _)| path.ends_with("hidden.cpp")),
-        "a file the unit was rendered from is visible to its importer: {after:?}"
+        "the closure file remains in the reachable set: {after:?}"
     );
-    // **And its declarations answer**, which is the point of being visible.
+    // **But its unexported declarations do not become names the importer can write.**
     assert!(
-        matches!(
+        !matches!(
             session
                 .index()
                 .definition("Widget", Path::new("/p/user.cpp")),
             Known::Yes(_)
         ),
-        "the class the unit saw is nameable from the importer"
+        "the class the unit saw is not exported, so the importer cannot name it"
     );
 }
 

@@ -8,7 +8,10 @@ use crate::FileSummary;
 use crate::FileView;
 use crate::ImportTarget;
 use crate::ModuleInfo;
+use crate::ModuleScanner;
+use crate::PathInterner;
 use crate::cache;
+use crate::paths;
 use crate::sema;
 use cpp_parser::CppTokenKind;
 
@@ -451,6 +454,75 @@ impl<F: FileProvider + Clone> Session<F> {
         findings
     }
 
+    /// **The scanner's answer for the imports the index did not resolve** — what the module-semantics check reads.
+    ///
+    /// Only imports the project index could not resolve are asked about. A resolved module, partition or header unit
+    /// already has a summary edge, and asking the scanner again would be a slower second answer to the same question.
+    /// A name the project does not know is resolved here so a diagnostic can tell "the conventional file exists but
+    /// declares something else" from "nothing declares this name": the former is a mistake in the code, the latter
+    /// may be a module the compiler keeps outside the project.
+    fn module_import_resolutions(
+        &self,
+        view: &FileView,
+        summary: &FileSummary,
+    ) -> Vec<sema::check::ModuleImportResolution> {
+        let info = ModuleInfo::from_tree(&view.root);
+        if info.imports.is_empty() {
+            return Vec::new();
+        }
+
+        let directory = paths::parent_normalized(&view.path, self.files.is_case_insensitive());
+        let mut interner = PathInterner::new(self.files.is_case_insensitive());
+        let mut scanner = None;
+        let index = self.store.index();
+        let own_module = info.module_name.as_deref();
+        let mut found = Vec::new();
+
+        for declaration in &info.imports {
+            let at = declaration.range.start_offset;
+            let at_in_file = view
+                .file_offset_of(ReadingOffset::new(at))
+                .map_or(at, |at| at.get());
+            let already_resolved = match &declaration.target {
+                ImportTarget::Module(name) => index.interface_unit_of(name).is_some(),
+                ImportTarget::Partition(_) => summary
+                    .modules
+                    .partitions
+                    .iter()
+                    .any(|unit| unit.at as usize == at_in_file),
+                ImportTarget::HeaderUnit { .. } => summary
+                    .modules
+                    .header_units
+                    .iter()
+                    .any(|unit| unit.at as usize == at_in_file),
+            };
+            if already_resolved {
+                continue;
+            }
+
+            let scanner =
+                scanner.get_or_insert_with(|| ModuleScanner::new(&self.files, &self.config));
+            let outcome = match &declaration.target {
+                ImportTarget::Module(name) => {
+                    scanner.resolve_module(name, &directory, &mut interner)
+                }
+                ImportTarget::Partition(partition) => {
+                    scanner.resolve_partition(own_module, partition, &directory, &mut interner)
+                }
+                ImportTarget::HeaderUnit { name, is_angle } => {
+                    scanner.resolve_header_unit(name, *is_angle, &directory, &mut interner)
+                }
+            };
+            found.push(sema::check::ModuleImportResolution {
+                target: declaration.target.clone(),
+                outcome,
+                range: declaration.range,
+            });
+        }
+
+        found
+    }
+
     /// **Build the check context once**, for a diagnostics pull.
     ///
     /// Kept as one place so the two callers cannot disagree about the file's configuration, its cooked declarations,
@@ -501,7 +573,8 @@ impl<F: FileProvider + Clone> Session<F> {
         let visible_from = self
             .the_unit_that_reads(key)
             .unwrap_or_else(|| key.to_path_buf());
-        let context = sema::check::CheckContext::new(
+        let module_imports = self.module_import_resolutions(view, summary);
+        let mut context = sema::check::CheckContext::new(
             key,
             summary,
             cooked,
@@ -543,6 +616,7 @@ impl<F: FileProvider + Clone> Session<F> {
             &inside,
             &visible_from,
         );
+        context.module_imports = &module_imports;
         Some(run(context))
     }
 
