@@ -44,7 +44,7 @@ use std::collections::HashSet;
 use tokio_util::sync::CancellationToken;
 
 use super::RegisterCapabilities;
-use super::module::scaffold::{
+use super::command::scaffold::{
     MODULE_INTERFACE_EXTENSIONS, create_implementation_unit, extension_of,
 };
 use crate::context::{RequestOutcome, ServerContextSnapshot, snapshot_query};

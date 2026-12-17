@@ -1,5 +1,5 @@
 //!
-//! **The server command that turns an open header into a module interface wrapper.**
+//! **`cppls.createModuleInterface`**: the command that turns an open header into a module interface wrapper.
 //!
 //! ```text
 //! workspace/executeCommand
@@ -7,13 +7,11 @@
 //!   arguments: [ { "uri": "file:///src/widget.h" } ]   (or a bare URI string)
 //! ```
 //!
-//! The edit is applied through the standard `workspace/applyEdit` request. The command is advertised in
-//! `executeCommandProvider`, so an editor extension can offer it as a palette/menu command without a client-side
-//! edit to build.
+//! The edit is applied through the standard `workspace/applyEdit` request. The command is routed and advertised by
+//! [`super::on_execute_command`] and [`super::CommandCapabilities`].
 
 use lsp_types::{
-    ApplyWorkspaceEditParams, ClientCapabilities, ExecuteCommandOptions, ExecuteCommandParams,
-    MessageType, ServerCapabilities, ShowMessageParams, Uri,
+    ApplyWorkspaceEditParams, ExecuteCommandParams, MessageType, ShowMessageParams, Uri,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -21,37 +19,16 @@ use tokio_util::sync::CancellationToken;
 
 use super::scaffold::{CreatedModuleFile, create_module_interface};
 use crate::context::{RequestOutcome, ServerContextSnapshot, snapshot_query};
-use crate::handlers::{DocumentOrUri, RegisterCapabilities};
+use crate::handlers::DocumentOrUri;
 use crate::util::{path_to_uri, uri_to_file_path};
 
-/// The one command this server currently implements.
-pub const CREATE_MODULE_INTERFACE: &str = "cppls.createModuleInterface";
-
-/// **The command list is the capability**, and the client uses it to decide what the palette can call.
-pub struct ModuleCommandCapabilities;
-
-impl RegisterCapabilities for ModuleCommandCapabilities {
-    fn register_capabilities(server: &mut ServerCapabilities, _client: &ClientCapabilities) {
-        server.execute_command_provider = Some(ExecuteCommandOptions {
-            commands: vec![CREATE_MODULE_INTERFACE.to_string()],
-            work_done_progress_options: Default::default(),
-        });
-    }
-}
-
-/// **Dispatch a workspace command.** Unknown command ids answer `null`: the capability list is the contract, and a
-/// client that sends one this server did not advertise is asking a question it cannot answer, not a request that
-/// should fail the session.
-pub async fn on_execute_command(
+/// **The create-module-interface command's handler.** The command id has already been matched by
+/// [`super::on_execute_command`].
+pub(super) async fn on_create_module_interface(
     context: ServerContextSnapshot,
     params: ExecuteCommandParams,
     cancel_token: CancellationToken,
 ) -> RequestOutcome<Option<Value>> {
-    if params.command != CREATE_MODULE_INTERFACE {
-        log::debug!("ignoring unknown workspace command `{}`", params.command);
-        return RequestOutcome::Ready(None);
-    }
-
     let Some(uri) = document_uri(&params.arguments) else {
         let message =
             "cppls.createModuleInterface needs a document URI as its first argument".to_string();

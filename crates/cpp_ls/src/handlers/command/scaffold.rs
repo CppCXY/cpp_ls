@@ -1,5 +1,5 @@
 //!
-//! **File-creating module scaffolding**, shared by the server command [`super::command`] and the
+//! **File-creating module scaffolding**, shared by the server command [`super::create_module_interface`] and the
 //! implementation-unit code action. A module interface is created only by the command; a missing implementation unit
 //! is still offered as a `refactor.rewrite` action beside the interface.
 

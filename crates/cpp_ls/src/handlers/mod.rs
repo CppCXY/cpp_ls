@@ -72,6 +72,7 @@ impl DocumentOrUri {
 pub mod call_hierarchy;
 mod code_action;
 mod code_lens;
+mod command;
 mod completion;
 mod configuration;
 mod definition;
@@ -92,7 +93,6 @@ pub mod inactive_regions;
 mod initialized;
 mod inlay_hint;
 mod memory_report;
-mod module;
 mod notification_handler;
 pub mod references;
 mod rename;
@@ -159,6 +159,7 @@ capabilities!(modules: {
     call_hierarchy => CallHierarchyCapabilities,
     code_action => CodeActionCapabilities,
     code_lens => CodeLensCapabilities,
+    command => CommandCapabilities,
     completion => CompletionCapabilities,
     document_highlight => DocumentHighlightCapabilities,
     file_context => FileContextCapabilities,
@@ -177,7 +178,6 @@ signature_help => SignatureHelpCapabilities,
 semantic_token => SemanticTokenCapabilities,
     switch_header_context => SwitchHeaderContextCapabilities,
     switch_source_header => SwitchSourceHeaderCapabilities,
-    module => ModuleCommandCapabilities,
     workspace_symbol => WorkspaceSymbolCapabilities,
     diagnostic => DiagnosticCapabilities,
     configuration => ConfigurationCapabilities,
