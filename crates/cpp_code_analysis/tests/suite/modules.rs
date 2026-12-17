@@ -2186,6 +2186,175 @@ fn a_plain_partition_import_does_not_reach_another_modules_importer() {
     );
 }
 
+/// **Only a primary implementation unit gets the implicit interface import.**
+///
+/// [module.unit]/8: a module-declaration with neither `export` nor a module-partition implicitly imports the
+/// primary interface. A partition implementation unit (`module m:part;`) has a module-partition, so it does not
+/// implicitly import either the primary interface or its partition interface; it has to write `import :part;`.
+#[test]
+fn only_a_primary_implementation_unit_gets_an_implicit_import() {
+    use cpp_code_analysis::{OpenDocuments, SessionFiles, WatchFilter};
+
+    let files = MemoryFiles::new()
+        .with_file(
+            "m.cppm",
+            "export module m;\nexport int from_primary();\n",
+        )
+        .with_file(
+            "m-part.cppm",
+            "export module m:part;\nexport int from_part();\n",
+        )
+        .with_file(
+            "m-impl.cpp",
+            "module m;\nint use_primary = from_primary();\n",
+        )
+        .with_file(
+            "m-part-impl.cpp",
+            "module m:part;\nint use_without_import = from_part();\nint no_primary_either = from_primary();\n",
+        )
+        .with_file(
+            "m-other.cppm",
+            "export module m:other;\nexport int from_other();\n",
+        )
+        .with_file(
+            "m-other-impl.cpp",
+            "module m:other;\nimport :other;\nint use_with_import = from_other();\n",
+        );
+
+    let providers = SessionFiles::new(OpenDocuments::new(), files);
+    let mut session = Session::with_config(
+        ".",
+        providers,
+        WatchFilter::new("."),
+        CompilerConfig::default(),
+    );
+    session.add_project_files([
+        std::path::PathBuf::from("m.cppm"),
+        std::path::PathBuf::from("m-part.cppm"),
+        std::path::PathBuf::from("m-impl.cpp"),
+        std::path::PathBuf::from("m-part-impl.cpp"),
+        std::path::PathBuf::from("m-other.cppm"),
+        std::path::PathBuf::from("m-other-impl.cpp"),
+    ]);
+    session.index_everything();
+
+    assert!(
+        matches!(
+            session
+                .index()
+                .definition("from_primary", Path::new("m-impl.cpp")),
+            Known::Yes(_)
+        ),
+        "a primary implementation unit implicitly sees the primary interface"
+    );
+    for name in ["from_part", "from_primary"] {
+        assert!(
+            !matches!(
+                session
+                    .index()
+                    .definition(name, Path::new("m-part-impl.cpp")),
+                Known::Yes(_)
+            ),
+            "a partition implementation unit has no implicit import of `{name}`"
+        );
+    }
+    assert!(
+        matches!(
+            session
+                .index()
+                .definition("from_other", Path::new("m-other-impl.cpp")),
+            Known::Yes(_)
+        ),
+        "an explicit `import :other;` supplies the partition interface's name"
+    );
+}
+
+/// **A private module fragment is not part of the interface.** An importer cannot name what is declared after
+/// `module : private;`, whether it was written plainly, with an `export` token (ill-formed while editing), or
+/// brought in by an include or import written in the fragment.
+#[test]
+fn a_private_module_fragment_is_not_visible_to_importers() {
+    use cpp_code_analysis::{OpenDocuments, SessionFiles, WatchFilter};
+
+    let files = MemoryFiles::new()
+        .with_file(
+            "m.cppm",
+            "export module m;\nexport int shown();\nmodule : private;\nint hidden();\nexport int wrongly_exported();\n",
+        )
+        .with_file(
+            "main_m.cpp",
+            "import m;\nint a = shown();\nint b = hidden();\nint c = wrongly_exported();\n",
+        )
+        .with_file(
+            "b.cppm",
+            "export module b;\nexport int from_b();\n",
+        )
+        .with_file(
+            "mp.cppm",
+            "export module mp;\nmodule : private;\nimport b;\n#include \"private.h\"\n",
+        )
+        .with_file("private.h", "int hidden_header();\n")
+        .with_file("main_mp.cpp", "import mp;\nint y = hidden_header();\n");
+
+    let providers = SessionFiles::new(OpenDocuments::new(), files);
+    let mut session = Session::with_config(
+        ".",
+        providers,
+        WatchFilter::new("."),
+        CompilerConfig::default(),
+    );
+    session.add_project_files([
+        std::path::PathBuf::from("m.cppm"),
+        std::path::PathBuf::from("main_m.cpp"),
+        std::path::PathBuf::from("b.cppm"),
+        std::path::PathBuf::from("mp.cppm"),
+        std::path::PathBuf::from("private.h"),
+        std::path::PathBuf::from("main_mp.cpp"),
+    ]);
+    session.index_everything();
+
+    assert!(
+        matches!(
+            session.index().definition("shown", Path::new("main_m.cpp")),
+            Known::Yes(_)
+        ),
+        "the declaration before the fragment remains exported"
+    );
+    for name in ["hidden", "wrongly_exported", "hidden_header", "from_b"] {
+        let importer = if name == "hidden" || name == "wrongly_exported" {
+            "main_m.cpp"
+        } else {
+            "main_mp.cpp"
+        };
+        assert!(
+            !matches!(
+                session.index().definition(name, Path::new(importer)),
+                Known::Yes(_)
+            ),
+            "a private module fragment does not export `{name}`"
+        );
+    }
+
+    // The module's program read must not put the fragment's header into the importer's view through its closure.
+    session.did_open("main_mp.cpp", "import mp;\nint y = hidden_header();\n");
+    assert!(
+        session.queue_the_modules_the_open_files_import() > 0,
+        "the open file queues mp for its program read"
+    );
+    session
+        .read_a_looked_at_unit()
+        .expect("mp is read as a program");
+    for name in ["hidden_header", "from_b"] {
+        assert!(
+            !matches!(
+                session.index().definition(name, Path::new("main_mp.cpp")),
+                Known::Yes(_)
+            ),
+            "mp's program read does not expose its private fragment's `{name}`"
+        );
+    }
+}
+
 /// **GCC's standard module is a source file inside the include tree** — `<c++ include>/bits/std.cc`.
 ///
 /// MSVC ships `modules/std.ixx` beside its include directory; libstdc++ ships the module *source* as

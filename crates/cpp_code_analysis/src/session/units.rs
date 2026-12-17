@@ -2330,10 +2330,12 @@ impl<F: FileProvider + Clone> Session<F> {
                 }
             }
 
-            // **A module implementation unit implicitly imports its own interface unit**, so `module math;` alone is
-            // a reason to read `math.cppm` — the visibility walk crosses the same edge. Without this the file is
-            // never read in, because it imports nothing: measured on `test_module/src/math.cpp`, whose every name
-            // resolved to nothing until the interface unit was in the index.
+            // **A primary module implementation unit implicitly imports the primary interface**, so `module math;`
+            // alone is a reason to read `math.cppm` — the visibility walk crosses the same edge. It is only the
+            // primary implementation unit: a partition implementation unit (`module m:part;`) has a module-partition
+            // and therefore no implicit import ([module.unit]/8); it must write `import :part;`. Without the primary
+            // rule the file was never read in, because it imports nothing: measured on `test_module/src/math.cpp`,
+            // whose every name resolved to nothing until the interface unit was in the index.
             if !summary.modules.is_interface
                 && summary.modules.partition.is_none()
                 && let Some(module) = &summary.modules.module

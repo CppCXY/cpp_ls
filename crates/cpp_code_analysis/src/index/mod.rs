@@ -971,6 +971,17 @@ impl<'a, F: FileProvider> FileIndexer<'a, F> {
         // `import <vector>;` names a header, and the answer to "which vector" has to be the compiler's answer. See
         // [`modules_of`].
         let modules = { modules_of(&root, directory, &resolver, &mut interner) };
+        // **Nothing written after `module : private;` is exported.** The private module fragment is not part of the
+        // interface, so even an `export` token there (ill-formed, but a buffer in progress can hold one) must not make
+        // the declaration visible to importers. The fragment boundary is in rendering offsets, the same coordinates
+        // every declaration fact uses.
+        if let Some(start) = modules.private_fragment_start {
+            for fact in &mut declarations {
+                if fact.range.start_offset >= start as usize {
+                    fact.exported = false;
+                }
+            }
+        }
 
         FileSummary {
             path: path.to_path_buf(),
@@ -1170,6 +1181,9 @@ fn modules_of<F: FileProvider>(
                     .resolved()
                     .map(|resolved| {
                         ModuleDependency::new(resolved.path.clone(), declaration.is_reexport)
+                            .with_private_fragment(info.private_fragment_start.is_some_and(
+                                |start| declaration.range.start_offset >= start as usize,
+                            ))
                     })
             }
             _ => None,
@@ -1203,10 +1217,12 @@ fn modules_of<F: FileProvider>(
                     scanner.resolve_partition(Some(module), name, including, interner)
                     && let Some(entry) = scanner.units().iter().find(|entry| entry.file == unit)
                 {
-                    found.push(ModuleDependency::new(
-                        entry.path.clone(),
-                        declaration.is_reexport,
-                    ));
+                    found.push(
+                        ModuleDependency::new(entry.path.clone(), declaration.is_reexport)
+                            .with_private_fragment(info.private_fragment_start.is_some_and(
+                                |start| declaration.range.start_offset >= start as usize,
+                            )),
+                    );
                 }
             }
 
@@ -1224,14 +1240,19 @@ fn modules_of<F: FileProvider>(
         // written first. `ModuleUnit` already states the rule (and `exports_to_importers` states the *different*
         // question a module name asks); this is the caller that has to use it.
         is_interface: info.unit.is_some_and(ModuleUnit::is_interface),
+        private_fragment_start: info.private_fragment_start,
         imports: info
             .imports
             .iter()
             .filter_map(|declaration| {
-                declaration
-                    .target
-                    .module_name()
-                    .map(|name| ModuleDependency::new(Box::from(name), declaration.is_reexport))
+                declaration.target.module_name().map(|name| {
+                    ModuleDependency::new(Box::from(name), declaration.is_reexport)
+                        .with_private_fragment(
+                            info.private_fragment_start.is_some_and(|start| {
+                                declaration.range.start_offset >= start as usize
+                            }),
+                        )
+                })
             })
             .collect(),
         header_units,

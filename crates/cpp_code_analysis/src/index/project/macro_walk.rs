@@ -3569,7 +3569,7 @@ impl ProjectIndex {
         let mut verdicts: HashMap<(u32, usize), Option<bool>> = HashMap::new();
 
         for unit in &summary.modules.header_units {
-            if !unit.is_reexport {
+            if !unit.is_reexport || unit.in_private_fragment {
                 continue;
             }
             let next = normalize(&unit.target);
@@ -3581,7 +3581,7 @@ impl ProjectIndex {
             }
         }
         for unit in &summary.modules.partitions {
-            if !unit.is_reexport {
+            if !unit.is_reexport || unit.in_private_fragment {
                 continue;
             }
             let next = normalize(&unit.target);
@@ -3593,7 +3593,7 @@ impl ProjectIndex {
             }
         }
         for imported in &summary.modules.imports {
-            if !imported.is_reexport {
+            if !imported.is_reexport || imported.in_private_fragment {
                 continue;
             }
             let Some(interface) = self.module_interfaces.get(imported.target.as_ref()) else {
@@ -3610,6 +3610,13 @@ impl ProjectIndex {
 
         // The includes, each edge's own guard decided against the state the module unit reached it with.
         for include in &summary.includes {
+            if summary
+                .modules
+                .private_fragment_start
+                .is_some_and(|start| include.range.start_offset >= start as usize)
+            {
+                continue;
+            }
             let visibility = self.include_visibility(
                 summary,
                 &mut verdicts,
@@ -3671,19 +3678,80 @@ impl ProjectIndex {
             return;
         };
         for imported in &summary.modules.imports {
-            if reexport_only && !imported.is_reexport {
+            if reexport_only && (!imported.is_reexport || imported.in_private_fragment) {
                 continue;
             }
             let Some(files) = closures.get(imported.target.as_ref()) else {
                 continue;
             };
+            let private_only = self.private_fragment_only_files(imported.target.as_ref());
             for file in files {
+                if private_only
+                    .as_ref()
+                    .is_some_and(|files| files.contains(&normalize(Path::new(file))))
+                {
+                    continue;
+                }
                 seen.visibility
                     .entry(file.clone())
                     .or_insert(IncludeVisibility::Unconditional);
                 seen.through_an_import.remove(file);
             }
         }
+    }
+
+    /// **The files an interface's rendering entered only through its private module fragment's includes.**
+    ///
+    /// The unit closure is the actual rendering, so it replaced evaluating guards on the module's include edges. That
+    /// leaves one exception: an `#include` after `module : private;` contributes declarations an importer cannot see.
+    /// This subtracts the files reachable from public includes from those reachable from private includes; a header
+    /// included in both stays. The include walk here is guard-blind, which can only keep a file it might have dropped
+    /// — it never removes a file a public route reached.
+    fn private_fragment_only_files(&self, module: &str) -> Option<HashSet<String>> {
+        let interface = self.module_interfaces.get(module)?;
+        let summary = self.summaries.get(interface)?;
+        let start = summary.modules.private_fragment_start? as usize;
+        let mut public_roots = Vec::new();
+        let mut private_roots = Vec::new();
+        for include in &summary.includes {
+            let Some(target) = &include.resolved else {
+                continue;
+            };
+            if include.range.start_offset >= start {
+                private_roots.push(target.clone());
+            } else {
+                public_roots.push(target.clone());
+            }
+        }
+        let public = self.include_closure_from(public_roots);
+        let private = self.include_closure_from(private_roots);
+        Some(
+            private
+                .into_iter()
+                .filter(|file| !public.contains(file))
+                .collect(),
+        )
+    }
+
+    /// Every file reachable from `roots` by following `#include` edges in the summaries, normalized.
+    fn include_closure_from(&self, roots: Vec<PathBuf>) -> HashSet<String> {
+        let mut seen = HashSet::new();
+        let mut pending = roots;
+        while let Some(path) = pending.pop() {
+            let path = normalize(&path);
+            if !seen.insert(path.clone()) {
+                continue;
+            }
+            let Some(summary) = self.summaries.get(&path) else {
+                continue;
+            };
+            for include in &summary.includes {
+                if let Some(target) = &include.resolved {
+                    pending.push(target.clone());
+                }
+            }
+        }
+        seen
     }
 
     /// [`ProjectIndex::visible_files`] the way this query computed it **before** the walk carried its state.
@@ -3727,7 +3795,7 @@ impl ProjectIndex {
             // next importer. The path was resolved when the file was read (the walk can search nothing), and one that
             // could not be resolved is simply absent.
             for unit in &summary.modules.header_units {
-                if via_import && !unit.is_reexport {
+                if via_import && (!unit.is_reexport || unit.in_private_fragment) {
                     continue;
                 }
                 let next = normalize(&unit.target);
@@ -3751,7 +3819,7 @@ impl ProjectIndex {
             // module unit, because the module's interface has to be known in full before anything is compiled against
             // it.
             for unit in &summary.modules.partitions {
-                if via_import && !unit.is_reexport {
+                if via_import && (!unit.is_reexport || unit.in_private_fragment) {
                     continue;
                 }
                 let next = normalize(&unit.target);
@@ -3777,7 +3845,7 @@ impl ProjectIndex {
             // guards); making imports as careful needs the same per-condition machinery and is registered rather
             // than guessed at — see `plan-units.md` §35.
             for imported in &summary.modules.imports {
-                if via_import && !imported.is_reexport {
+                if via_import && (!imported.is_reexport || imported.in_private_fragment) {
                     continue;
                 }
                 let Some(interface) = self.module_interfaces.get(imported.target.as_ref()) else {
@@ -3803,6 +3871,14 @@ impl ProjectIndex {
             }
 
             for include in &summary.includes {
+                if via_import
+                    && summary
+                        .modules
+                        .private_fragment_start
+                        .is_some_and(|start| include.range.start_offset >= start as usize)
+                {
+                    continue;
+                }
                 let Some(resolved) = &include.resolved else {
                     continue;
                 };
@@ -5152,8 +5228,10 @@ impl ProjectIndex {
         // nothing, the hover was empty, and the completion inside a member function listed 200 names — every one of
         // them a macro or a function from the headers `math.cpp` includes, and not one member of `Vec2`.
         //
-        // Only the *primary* module is crossed into: a partition implementation unit (`module m:part;`) is a
-        // different question with its own rules, and `partition.is_none()` keeps this from answering it wrongly.
+        // Only a module-declaration with **neither** `export` **nor** a module-partition implicitly imports the
+        // primary interface ([module.unit]/8). A partition implementation unit (`module m:part;`) has a partition
+        // and therefore no implicit import at all — it writes `import :part;` to see its partition interface. The
+        // `partition.is_none()` below is that rule, not an omission.
         if !summary.modules.is_interface
             && summary.modules.partition.is_none()
             && let Some(module) = &summary.modules.module

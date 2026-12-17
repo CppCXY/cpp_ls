@@ -65,9 +65,16 @@ fragment retains include semantics above the module declaration. This distinctio
 The visibility walk follows the imports a unit writes and applies the `exported` flag to declarations
 that are in view through an import. When it crosses into another module, it follows that module's
 module, partition and header-unit edges only when they are `export import`; a plain `import` stays
-with the unit that writes it. Module implementation units implicitly see the primary interface unit.
-Partitions and implementation units are kept distinct so that an `import m;` never resolves to an
-implementation unit or a partition.
+with the unit that writes it. A primary module implementation unit (`module m;`) implicitly sees the
+primary interface unit; a partition implementation unit (`module m:part;`) has a partition and therefore
+no implicit import — it must write `import :part;` for its partition interface. Partitions and
+implementation units are kept distinct so that an `import m;` never resolves to an implementation unit
+or a partition.
+
+A private module fragment (`module : private;`) is a boundary: declarations, imports and includes after
+it do not reach an importer. The fragment's start offset is kept in the summary, declarations after it
+are not marked exported, and files reachable only through the fragment's includes are removed from the
+unit closure an importer receives.
 
 The current walk is deliberately broader than the standard in several places:
 
@@ -116,19 +123,12 @@ visibility walk follows them only across an `export import`. The remaining P0 wo
    reachable without every declaration in the file that defines it becoming a name the importer can
    write. This is required before the included-header/unit-closure approximation can be removed
    without losing standard-library completions.
-2. **Enforce private module fragments.** `module : private;` is recorded as a flag but is not a
-   boundary in the summary or in visibility. Declarations after it must not be exported to importers,
-   and an `export` inside it should be diagnosed.
-3. **Partition implementation units.** Add the implicit import from a partition implementation unit
-   to its partition interface unit. The current implicit import covers only the primary module
-   interface. See
-   [`crates/cpp_code_analysis/src/index/project/macro_walk.rs`](../crates/cpp_code_analysis/src/index/project/macro_walk.rs).
-4. **Conditional imports.** An `import` inside a preprocessor condition is currently treated as
+2. **Conditional imports.** An `import` inside a preprocessor condition is currently treated as
    unconditional. It should be evaluated like a guarded `#include` (or explicitly reported as the
    approximation it is).
-5. **Module-specific diagnostics.** Add checks for duplicate primary interfaces, import cycles,
-   importing an implementation unit, partition/module-name mismatches, invalid `export` placement,
-   and unresolved header units.
+3. **Module-specific diagnostics.** Add checks for duplicate primary interfaces, import cycles,
+   importing an implementation unit, partition/module-name mismatches, invalid `export` placement
+   (including an `export` in a private module fragment), and unresolved header units.
 
 ### P1 — build-system and BMI integration
 
@@ -176,6 +176,7 @@ visibility walk follows them only across an `export import`. The remaining P0 wo
   graph-level re-export edges.
 - `crates/cpp_code_analysis/tests/suite/modules.rs` — resolution outcomes, partitions, standard
   modules, module notes and plain-import versus re-export visibility, including after a module
-  program read.
+  program read; the implicit-import boundary between primary and partition implementation units; and
+  private module fragment visibility.
 - `crates/cpp_ls/tests/suite/module_implementation.rs` and the handshake tests — interface-to-
   implementation navigation and background module reads.

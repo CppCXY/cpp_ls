@@ -831,6 +831,12 @@ pub struct ModuleReading {
     /// declares the module and is not what an importer gets, so resolving to one would attribute its declarations
     /// to a module that never exported them.
     pub is_interface: bool,
+    /// Where `module : private;` starts in this unit, when it has a private module fragment.
+    ///
+    /// A declaration at or after this offset is not visible to importers, and an include at or after it does not
+    /// carry its headers into an importer's view. The rendering offset is recorded here because the visibility walk
+    /// holds summaries and no tree to find the boundary again.
+    pub private_fragment_start: Option<u32>,
     /// The **modules** this file imports, in source order, each with whether it is re-exported. Partitions
     /// (`import :part;`) and header units (`import <vector>;`) are deliberately not here: a partition belongs to the
     /// importing file's own module, and a header unit is a header — it is already reachable through the `#include`
@@ -874,6 +880,10 @@ pub struct ModuleReading {
 pub struct ModuleDependency<T> {
     pub target: T,
     pub is_reexport: bool,
+    /// Whether this edge was written in the private module fragment.
+    ///
+    /// Such an edge is visible to the unit that writes it, but never to an importer of the module.
+    pub in_private_fragment: bool,
 }
 
 impl<T> ModuleDependency<T> {
@@ -881,7 +891,13 @@ impl<T> ModuleDependency<T> {
         Self {
             target,
             is_reexport,
+            in_private_fragment: false,
         }
+    }
+
+    pub fn with_private_fragment(mut self, in_private_fragment: bool) -> Self {
+        self.in_private_fragment = in_private_fragment;
+        self
     }
 }
 ///

@@ -197,6 +197,12 @@ pub struct ModuleInfo {
     /// Declarations after it are not visible to importers. A consumer answering "is this name exported"
     /// has to know where the fragment starts.
     pub has_private_fragment: bool,
+    /// Where the private module fragment's `module : private;` header starts, in rendering offsets.
+    ///
+    /// `has_private_fragment` is the yes/no question; this is the boundary a visibility walk needs. The
+    /// first fragment wins for the same reason the first module declaration does: a second one is either a
+    /// mistake or a half-typed edit.
+    pub private_fragment_start: Option<u32>,
     /// The imports, in source order — including duplicates, because the order and the repetition are both
     /// facts about the file and a consumer can deduplicate if it wants to.
     pub imports: Vec<ImportDeclaration>,
@@ -220,7 +226,13 @@ impl ModuleInfo {
         for node in root.descendants() {
             match CppSyntaxKind::from(node.kind()) {
                 CppSyntaxKind::GlobalModuleFragment => info.has_global_fragment = true,
-                CppSyntaxKind::PrivateModuleFragment => info.has_private_fragment = true,
+                CppSyntaxKind::PrivateModuleFragment => {
+                    info.has_private_fragment = true;
+                    if info.private_fragment_start.is_none() {
+                        info.private_fragment_start =
+                            Some(source_range(node.text_range()).start_offset as u32);
+                    }
+                }
                 CppSyntaxKind::ModuleDecl => {
                     // The *first* module declaration wins. A file may only have one, and a second one is
                     // either a mistake or a half-typed edit; taking the first keeps the answer stable while

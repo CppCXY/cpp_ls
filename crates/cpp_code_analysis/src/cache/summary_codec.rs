@@ -376,7 +376,10 @@ const MAGIC: &[u8; 8] = b"CPPLSSUM";
 /// 55: each module reading now carries the **re-export flag** on its module, header-unit and partition edges. A
 /// summary written before it cannot distinguish `import m;` from `export import m;`, so it would expose names the
 /// importer cannot write; the record is refused instead of being served with the difference lost.
-pub const CODEC_VERSION: u32 = 55;
+/// 56: each edge also carries whether it was written in the **private module fragment**, and the module reading
+/// carries the fragment's start offset. A record from before it would expose private-fragment declarations and
+/// includes to importers, so it is refused rather than served with the old visibility.
+pub const CODEC_VERSION: u32 = 56;
 
 /// **The version of the `ComputedType` grammar written inside a fact or parameter record.**
 ///
@@ -488,20 +491,27 @@ pub fn encode(summary: &FileSummary) -> Vec<u8> {
     put_opt_str(&mut out, summary.modules.module.as_deref());
     put_opt_str(&mut out, summary.modules.partition.as_deref());
     put_u8(&mut out, u8::from(summary.modules.is_interface));
+    put_u32(
+        &mut out,
+        summary.modules.private_fragment_start.unwrap_or(u32::MAX),
+    );
     put_u32(&mut out, summary.modules.imports.len() as u32);
     for imported in &summary.modules.imports {
         put_str(&mut out, &imported.target);
         put_u8(&mut out, u8::from(imported.is_reexport));
+        put_u8(&mut out, u8::from(imported.in_private_fragment));
     }
     put_u32(&mut out, summary.modules.header_units.len() as u32);
     for unit in &summary.modules.header_units {
         put_path(&mut out, &unit.target);
         put_u8(&mut out, u8::from(unit.is_reexport));
+        put_u8(&mut out, u8::from(unit.in_private_fragment));
     }
     put_u32(&mut out, summary.modules.partitions.len() as u32);
     for unit in &summary.modules.partitions {
         put_path(&mut out, &unit.target);
         put_u8(&mut out, u8::from(unit.is_reexport));
+        put_u8(&mut out, u8::from(unit.in_private_fragment));
     }
 
     // **The use filter**, after everything else for the same reason the module reading is: a field written and read
@@ -867,11 +877,20 @@ pub fn decode(bytes: &[u8]) -> Result<FileSummary, DecodeError> {
         module: reader.optional_string()?.map(Box::from),
         partition: reader.optional_string()?.map(Box::from),
         is_interface: reader.u8()? != 0,
+        private_fragment_start: match reader.u32()? {
+            u32::MAX => None,
+            start => Some(start),
+        },
         imports: {
             let mut imports = Vec::new();
             for _ in 0..reader.count()? {
                 let target = Box::from(reader.string()?.as_str());
-                imports.push(ModuleDependency::new(target, reader.u8()? != 0));
+                let is_reexport = reader.u8()? != 0;
+                let in_private_fragment = reader.u8()? != 0;
+                imports.push(
+                    ModuleDependency::new(target, is_reexport)
+                        .with_private_fragment(in_private_fragment),
+                );
             }
             imports
         },
@@ -879,7 +898,12 @@ pub fn decode(bytes: &[u8]) -> Result<FileSummary, DecodeError> {
             let mut units = Vec::new();
             for _ in 0..reader.count()? {
                 let target = reader.path()?;
-                units.push(ModuleDependency::new(target, reader.u8()? != 0));
+                let is_reexport = reader.u8()? != 0;
+                let in_private_fragment = reader.u8()? != 0;
+                units.push(
+                    ModuleDependency::new(target, is_reexport)
+                        .with_private_fragment(in_private_fragment),
+                );
             }
             units
         },
@@ -887,7 +911,12 @@ pub fn decode(bytes: &[u8]) -> Result<FileSummary, DecodeError> {
             let mut units = Vec::new();
             for _ in 0..reader.count()? {
                 let target = reader.path()?;
-                units.push(ModuleDependency::new(target, reader.u8()? != 0));
+                let is_reexport = reader.u8()? != 0;
+                let in_private_fragment = reader.u8()? != 0;
+                units.push(
+                    ModuleDependency::new(target, is_reexport)
+                        .with_private_fragment(in_private_fragment),
+                );
             }
             units
         },
@@ -1966,9 +1995,10 @@ mod tests {
                 module: Some("widget.core".into()),
                 partition: Some("detail".into()),
                 is_interface: true,
+                private_fragment_start: Some(4096),
                 imports: vec![
                     ModuleDependency::new("std".into(), false),
-                    ModuleDependency::new("widget.draw".into(), true),
+                    ModuleDependency::new("widget.draw".into(), true).with_private_fragment(true),
                 ],
                 header_units: vec![ModuleDependency::new(
                     std::path::PathBuf::from("/usr/include/c++/v1/vector"),
