@@ -140,7 +140,7 @@ pins the syntax.
 | `#include` | angle and quote forms; search paths from the database, the configuration or the toolchain; a header is resolved against the C++ list, with tail matching as the fallback |
 | `#define` / `#undef` | object-like and function-like, variadic, `#`, `##`, `__VA_OPT__`; `#undef` is part of the history |
 | Conditionals | `#if`/`#elif`/`#else`/`#endif`, `#ifdef`/`#ifndef`, C++23's `#elifdef`/`#elifndef`; expressions are evaluated as integer constants |
-| Modules | `module`, `import`, `export` and `export module` are parsed and indexed as declarations; a unit is identified by the `export module` a file declares, and `import std;` is resolved to the implementation's own module source — libstdc++'s `bits/std.cc`, MSVC's `modules/std.ixx`, and libc++'s `std.cppm` as named by its `libc++.modules.json` manifest |
+| Modules | `module`, `import`, `export` and `export module` are parsed and indexed as declarations; a unit is identified by the `export module` a file declares, and `import std;` is resolved to the implementation's own module source — libstdc++'s `bits/std.cc`, MSVC's `modules/std.ixx`, and libc++'s `std.cppm` as named by its `libc++.modules.json` manifest. See [`modules.md`](modules.md) for the support statement and roadmap |
 | Predefined macros | `__cplusplus` follows the selected standard; the toolchain's markers (`_MSC_VER`, `_WIN32`, `__GNUC__`, `__clang__`) follow the compiler |
 | Macro environment | the set of macros visible at each position is recorded, and hover, completion, references and rename ask it rather than searching the text |
 

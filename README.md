@@ -280,6 +280,7 @@ inspect facts    --fixture "a.cpp=struct S { int x; };" --file a.cpp
 
 - [`docs/cpp-support.md`](docs/cpp-support.md) — what the analysis reads, answers and reports for C++, with the
   diagnostic registry and each rule's severity
+- [`docs/modules.md`](docs/modules.md) — C++20 module support, current boundaries and the roadmap
 - [`docs/c-support.md`](docs/c-support.md) — the same for C
 - [`docs/configuration.md`](docs/configuration.md) — `.cppls.toml`, the compilation database, include paths and
   standards
