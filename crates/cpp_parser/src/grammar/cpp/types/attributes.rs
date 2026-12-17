@@ -3,6 +3,7 @@
 //! Moved here from `types.rs` without a change.
 
 use super::super::decls;
+use super::super::exprs;
 use super::*;
 
 /// Is an attribute written at the cursor — in any of the three spellings?
@@ -221,6 +222,29 @@ pub fn parse_attribute_specifier(p: &mut CppParser) -> ParseResult {
 
     expect_token(p, CppTokenKind::LeftBracket)?;
     expect_token(p, CppTokenKind::LeftBracket)?;
+
+    // **C++26 annotations** — `[[= constant-expression, = constant-expression]]`. The list is no longer a token
+    // group: `= widget_annotation` names a value, and a reader must be able to resolve that name. Parsing the
+    // operands as expressions is what puts expression nodes inside the list; leaving them flat is why hovering the
+    // operand of `[[= widget_annotation]]` answered nothing and why the semantic pass drew it as a plain attribute.
+    //
+    // Every item starts with `=`, and an annotation and an ordinary attribute cannot be mixed in one specifier. A
+    // non-`=` first token keeps the balancing reader below, because `[[nodiscard("why")]]` and `[[gnu::...]]` are
+    // still token groups that no grammar here reads into.
+    if p.current_token() == CppTokenKind::Assign {
+        p.bump(); // the first `=`
+        loop {
+            exprs::parse_assignment_expr(p)?;
+            if p.current_token() != CppTokenKind::Comma {
+                break;
+            }
+            p.bump(); // `,`
+            expect_token(p, CppTokenKind::Assign)?;
+        }
+        expect_token(p, CppTokenKind::RightBracket)?;
+        expect_token(p, CppTokenKind::RightBracket)?;
+        return Ok(m.complete(p));
+    }
 
     // `depth` counts the `]` still owed for the two `[` consumed above, so it starts at two and each
     // unmatched `[` inside the attribute list adds one. It must not start lower: one bracket short makes the

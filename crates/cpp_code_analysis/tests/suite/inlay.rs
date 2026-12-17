@@ -929,17 +929,10 @@ void f() {
     let session = session_with(&[("/p/a.cpp", source)]);
     let view = session.view("/p/a.cpp").expect("the file is held");
     let whole = SourceRange::new(0, view.source.len());
-    // **The offsets are the rendering's; the fixture is the file's.** A cook replaces each line break with a space,
-    // so the indentation disappears and every later offset moves left — the map back is `file_offset_of`.
     let hints: Vec<(usize, String)> = session
         .conversion_hints(&view, whole)
         .into_iter()
-        .map(|hint| {
-            let at = view
-                .file_offset_of(file::coordinates::ReadingOffset::new(hint.offset))
-                .map_or(hint.offset, |placed| placed.get());
-            (at, hint.label)
-        })
+        .map(|hint| (hint.offset, hint.label))
         .collect();
 
     let after = |written: &str| source.find(written).expect("the fixture") + written.len();
@@ -990,12 +983,7 @@ int exact() { return 2; }
     let hints: Vec<(usize, String)> = session
         .conversion_hints(&view, whole)
         .into_iter()
-        .map(|hint| {
-            let at = view
-                .file_offset_of(file::coordinates::ReadingOffset::new(hint.offset))
-                .map_or(hint.offset, |placed| placed.get());
-            (at, hint.label)
-        })
+        .map(|hint| (hint.offset, hint.label))
         .collect();
 
     let after = source.find("1.5").expect("the fixture") + "1.5".len();

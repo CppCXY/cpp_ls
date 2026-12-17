@@ -56,6 +56,8 @@ use cpp_code_analysis::{
     DeclFact, DeclKind, DeclaredType, DiskFiles, FactGuard, FileView, Known, ProjectDefinition,
     ProjectMacro, Session, UnknownReason,
 };
+use cpp_parser::CppAstNode;
+use cpp_parser::CppAttributeList;
 use cpp_parser::CppDeclaration;
 use cpp_parser::CppDocComment;
 use cpp_parser::CppExpr;
@@ -668,6 +670,13 @@ fn the_attribute_at(view: &FileView, offset: file::coordinates::ReadingOffset) -
     while let Some(current) = node {
         match CppSyntaxKind::from(current.kind()) {
             CppSyntaxKind::AttributeList => {
+                // A C++26 annotation is not an attribute with a name: its operands are expressions in the
+                // program (`[[= widget_annotation]]` names a variable). Returning the attribute vocabulary here
+                // would shadow the program's answer; the label is not a word with a fixed meaning.
+                if CppAttributeList::cast(current.clone()).is_some_and(|list| list.is_annotation())
+                {
+                    return None;
+                }
                 return vocabulary::attribute_hover(token.text());
             }
             CppSyntaxKind::Declaration

@@ -1059,6 +1059,39 @@ int f() {
     );
 }
 
+/// **A scoped enumeration's members are completion items after its name.** The reflection example uses
+/// `Channel::read` as the place a reader asks the editor to fill the enumeration in; the names have to be there
+/// independently of the reflection library being involved.
+#[test]
+fn a_scoped_enumerations_members_are_offered_after_its_scope() {
+    const FIXTURE: &str = "\
+enum class Channel { read, write, read_write };
+void open() {
+    Channel c = Channel::read;
+}
+";
+    let memory = MemoryFiles::new().with_file("/p/a.cpp", FIXTURE);
+    let providers = SessionFiles::new(OpenDocuments::new(), memory);
+    let mut session = Session::with_config(
+        "/p",
+        providers,
+        WatchFilter::new("/p"),
+        CompilerConfig::default(),
+    );
+    session.load("/p/a.cpp");
+
+    let view = cooked_view(&mut session, "/p/a.cpp");
+    let cursor = FIXTURE.find("Channel::read").expect("the fixture") + "Channel::".len();
+    let found = session.completions(&view, file::coordinates::FileOffset::new(cursor));
+    let labels: Vec<&str> = found.items.iter().map(|item| item.label.as_str()).collect();
+    for member in ["read", "write", "read_write"] {
+        assert!(
+            labels.contains(&member),
+            "`{member}` is offered: {labels:?}"
+        );
+    }
+}
+
 /// **`::` lists one scope**, and what it lists is *that* scope's names rather than everything in sight.
 #[test]
 fn a_qualified_name_lists_that_scope_only() {

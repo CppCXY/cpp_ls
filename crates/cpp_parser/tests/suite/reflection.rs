@@ -22,7 +22,7 @@
 //!   unambiguous without a lookup.
 
 use crate::common;
-use cpp_parser::CppSyntaxNode;
+use cpp_parser::{CppAstNode, CppAttributeList, CppSyntaxNode};
 use cpp_parser::{CppSyntaxKind, ParserConfig};
 
 fn tree(source: &str) -> CppSyntaxNode {
@@ -232,4 +232,57 @@ fn a_reflection_of_the_global_scope_is_a_reflection() {
     parses("constexpr auto g = ^^::;\n");
     // …and a global name keeps working, because `::` followed by a name is that name.
     parses("constexpr auto g = ^^::Widget;\n");
+}
+
+/// **A C++26 annotation's operands are expressions, not attribute names.** `[[= widget_annotation]]` names a
+/// value, so the tree has to hold the expression for hover, definition and semantic colouring to find it. The
+/// attribute list is still an `AttributeList`, so the name question has to refuse it rather than report the
+/// variable as an attribute.
+#[test]
+fn an_annotation_list_parses_its_operands_as_expressions() {
+    let source = "\
+constexpr auto widget_annotation = ^^Widget;
+struct [[= widget_annotation]] Marked {
+    [[= widget_annotation, = 1 + 2]] int member;
+};
+[[= 42, = 42]] int both;
+";
+    parses(source);
+
+    let root = tree(source);
+    let lists: Vec<CppAttributeList> = root
+        .descendants()
+        .filter_map(CppAttributeList::cast)
+        .collect();
+    assert_eq!(lists.len(), 3, "three annotation specifiers");
+    for list in &lists {
+        assert!(
+            list.is_annotation(),
+            "the `[[= …]]` spelling is an annotation"
+        );
+        assert!(
+            list.get_names().is_empty(),
+            "an annotation operand is not an attribute name: {:?}",
+            list.get_names()
+        );
+        assert!(
+            list.syntax().descendants().any(|node| matches!(
+                CppSyntaxKind::from(node.kind()),
+                CppSyntaxKind::IdentifierExpr
+                    | CppSyntaxKind::LiteralExpr
+                    | CppSyntaxKind::BinaryExpr
+            )),
+            "the operands are expression nodes: {}",
+            list.syntax().text()
+        );
+    }
+
+    // The ordinary attribute spelling is still a name-bearing attribute.
+    let ordinary = tree("[[nodiscard]] int f();\n");
+    let list = ordinary
+        .descendants()
+        .find_map(CppAttributeList::cast)
+        .expect("the attribute is in the tree");
+    assert!(!list.is_annotation());
+    assert_eq!(list.get_names(), vec!["nodiscard".to_string()]);
 }

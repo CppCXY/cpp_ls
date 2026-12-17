@@ -75,6 +75,7 @@ features this server reads are treated differently, because their tokens are not
 | `d.[: r :]`, `p->[: r :]` | a member splice; it has **no written name**, so member lookup and the undefined-field check ask nothing about it |
 | `[: r :](…)` | a splice used as a callee; it is decided by its delimiters before the lambda shape check, which would otherwise take `[:` for a malformed capture list |
 | `template for (constexpr auto e : r) …` | the **expansion statement** (P1306): its node is `ExpansionStat`, and the loop inside it is the ordinary `RangeForStat` |
+| `[[= r ]]`, `[[= r, = expression]]` | an annotation list: every operand is parsed as an expression, so its names resolve and colour; the list is refused as an attribute name |
 | `^^::` | a reflection of the global namespace — the form libstdc++'s own `<meta>` writes |
 | `^^` as a token | one token, not two `^`: the language has no unary `^` to pair them with, and `^` alone is still a Clang block literal |
 
@@ -82,7 +83,8 @@ The type of every reflection expression is `std::meta::info`, whichever operand 
 language whose type does not depend on what it names. What is **not** there is the library and the evaluation:
 `std::meta`'s metafunctions (`members_of`, `type_of`, …) are ordinary undeclared names unless a project supplies a
 `<meta>` header, and a splice's *type* is the entity the reflection names, which this layer does not compute — so
-`auto x = [: r :];` leaves `x`'s type unknown rather than guessing. [`crates/cpp_parser/tests/suite/reflection.rs`](../crates/cpp_parser/tests/suite/reflection.rs)
+`auto x = [: r :];` leaves `x`'s type unknown rather than guessing. An annotation's operands are expressions and
+resolve like any other names; the annotation values themselves are not evaluated. [`crates/cpp_parser/tests/suite/reflection.rs`](../crates/cpp_parser/tests/suite/reflection.rs)
 pins the syntax and [`crates/cpp_code_analysis/tests/suite/reflection.rs`](../crates/cpp_code_analysis/tests/suite/reflection.rs)
 pins the absence of false diagnostics.
 
@@ -119,6 +121,8 @@ reflection helper `std::is_string_literal` (in `std`, not `std::meta`, behind `#
 does not appear in the program index in that measurement. The earlier failure of the whole namespace was a parser
 defect: `constant_wrapper<_Left::value->*(_Right::value)>` stopped its template argument at `_Left::value`, so the rest
 of `<bits/utility.h>` was read inside `_CwOperators` and its `namespace std` leaked into every following header.
+On the same toolchain, `std::define_static_array(std::meta::enumerators_of(^^E))` materializes an enumeration's members;
+storing the returned vector itself in a `constexpr` variable still fails at `operator new`.
 
 GCC also confirms the one type this analysis answers: `static_assert(std::is_same_v<decltype(^^Widget), std::meta::info>)`
 compiles, so "a reflection has type `std::meta::info`" is the implementation's own statement and not a reading of the

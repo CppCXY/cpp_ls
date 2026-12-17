@@ -1027,6 +1027,19 @@ impl<F: FileProvider + Clone> Session<F> {
                 _ => None,
             },
         ));
+
+        // **The range going in is the rendering's; the offsets coming out are the file's**, exactly as in
+        // [`Session::inlay_hints`] and [`Session::type_hints`]. This loop used to be missing here, so a conversion
+        // hint kept its rendering offset and was placed at that byte of the file instead: measured on
+        // `02_splices.cpp`, the `→ Widget&` call-argument hint on line 88 was drawn **inside the `return` keyword**
+        // of the function on line 82. A hint the file cannot place is left as it was, as the other two loops do.
+        for hint in &mut hints {
+            let Some(placed) = view.file_offset_of(ReadingOffset::new(hint.offset)) else {
+                continue;
+            };
+            hint.offset = placed.get();
+        }
+
         hints
     }
 

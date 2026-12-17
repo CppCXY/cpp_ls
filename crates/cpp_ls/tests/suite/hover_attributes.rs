@@ -49,6 +49,35 @@ fn the_card(source: &str, needle: &str) -> String {
     text
 }
 
+/// The card at `needle` shifted by `shift` bytes into a one-file project, or `None` when nothing answers.
+fn the_card_at(source: &str, needle: &str, shift: usize) -> Option<String> {
+    let root: PathBuf = common::a_temp_directory("hover-attributes");
+    let file = root.join("a.cpp");
+    std::fs::write(&file, source).expect("the fixture writes");
+
+    let mut session = Session::open(
+        &root,
+        SessionFiles::new(OpenDocuments::new(), DiskFiles),
+        WatchFilter::new(&root),
+    );
+    session.add_project_files([file.clone()]);
+    session.did_open(&file, source);
+    session.catch_up(&file);
+    let _ = session.cook(&file);
+    let _ = session.index_everything();
+
+    let view = session
+        .view_of_the_rendering_now(&file)
+        .expect("the written text");
+    let at_in_file = source.find(needle).expect("the fixture writes the needle") + shift;
+    let at = view
+        .reading_offset_of(FileOffset::new(at_in_file))
+        .expect("the needle is in the rendering");
+    let text = handlers::hover::hover_text(&session, &view, at, FileOffset::new(at_in_file));
+    let _ = std::fs::remove_dir_all(&root);
+    text
+}
+
 /// **A GNU attribute is drawn above the declaration**, the way a compiler's diagnostics draw it.
 #[test]
 fn a_leading_attribute_is_drawn_above_the_declaration() {
@@ -130,6 +159,24 @@ fn a_declaration_without_attributes_has_one_line() {
     assert!(
         card.contains("```cpp\nint plain(int x)\n```"),
         "the block is the declaration and nothing else: {card}"
+    );
+}
+
+/// **The operand of a C++26 annotation is a variable use, not an attribute name.** `[[= maybe_unused]]` names a
+/// variable of that spelling; the attribute card must not shadow the program's answer, and the operand has to be in
+/// the tree as an expression for the program's answer to exist at all.
+#[test]
+fn the_operand_of_an_annotation_is_hovered_as_the_variable() {
+    let card = the_card_at(
+        "constexpr int maybe_unused = 7;\n\
+         struct Annotated { [[= maybe_unused]] int member; };\n",
+        "[[= maybe_unused]]",
+        4,
+    )
+    .expect("the operand has a card");
+    assert!(
+        card.contains("maybe_unused") && card.contains("variable"),
+        "the operand names the variable, not the attribute: {card}"
     );
 }
 

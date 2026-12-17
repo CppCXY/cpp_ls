@@ -9,6 +9,7 @@
 //! [P2996R13]: https://isocpp.org/files/papers/P2996R13.html
 //! [P3687]: https://open-std.org/jtc1/sc22/WG21/docs/papers/2025/p3687r0.html
 
+use cpp_code_analysis::semantic::NameKind;
 use cpp_code_analysis::{
     CompilerConfig, Known, MemoryFiles, OpenDocuments, Session, SessionFiles, WatchFilter,
     file::coordinates::FileOffset,
@@ -31,7 +32,11 @@ int main() {
 ";
 
 fn session() -> Session<MemoryFiles> {
-    let files = MemoryFiles::new().with_file("/p/a.cpp", REFLECTION);
+    session_with(REFLECTION)
+}
+
+fn session_with(source: &str) -> Session<MemoryFiles> {
+    let files = MemoryFiles::new().with_file("/p/a.cpp", source);
     let providers = SessionFiles::new(OpenDocuments::new(), files);
     let mut session = Session::with_config(
         "/p",
@@ -43,6 +48,40 @@ fn session() -> Session<MemoryFiles> {
     session.want_cooked_reading(std::path::Path::new("/p/a.cpp"));
     session.index_everything();
     session
+}
+
+/// **The operand of `[[= widget_annotation]]` is a name in the program.** The annotation shares the attribute
+/// spelling, but its operands are expressions: the semantic pass has to classify the operand as the variable it
+/// names, not as an attribute token with no colour.
+#[test]
+fn an_annotations_operand_is_a_variable_use() {
+    let source = "\
+struct Widget {};
+constexpr auto widget_annotation = ^^Widget;
+struct Annotated {
+    [[= widget_annotation]] int member;
+};
+";
+    let session = session_with(source);
+    let view = session.view("/p/a.cpp").expect("the file is cooked");
+    let uses: Vec<_> = session
+        .classified_names(&view)
+        .into_iter()
+        .filter(|name| {
+            source.get(name.range.start_offset..name.range.end_offset())
+                == Some("widget_annotation")
+        })
+        .collect();
+    assert_eq!(
+        uses.len(),
+        2,
+        "the declaration and the annotation operand: {uses:?}"
+    );
+    assert!(
+        uses.iter()
+            .any(|name| !name.declaration && name.kind == NameKind::Variable),
+        "the operand is a use of the variable: {uses:?}"
+    );
 }
 
 /// **The file is read, not refused**: no syntax errors at all, in the cooked reading as well as its own text.

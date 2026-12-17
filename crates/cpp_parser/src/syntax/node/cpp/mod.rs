@@ -1466,11 +1466,39 @@ impl CppAstNode for CppAttributeList {
 }
 
 impl CppAttributeList {
+    /// **Is this the C++26 annotation list** — `[[= expression, = expression]]`?
+    ///
+    /// Annotations share the `[[…]]` spelling and therefore this node, but they are not attributes with names:
+    /// each item is an expression. The first three non-trivia tokens are what tells the two apart, and every
+    /// consumer that asks "which attribute is this" has to ask this question before reading names.
+    pub fn is_annotation(&self) -> bool {
+        let mut tokens = self
+            .syntax()
+            .children_with_tokens()
+            .filter_map(|element| element.into_token())
+            .filter(|token| !syntax::node::traits::is_trivia(token.kind().into()))
+            .map(|token| CppTokenKind::from(token.kind()));
+        matches!(
+            (tokens.next(), tokens.next(), tokens.next()),
+            (
+                Some(CppTokenKind::LeftBracket),
+                Some(CppTokenKind::LeftBracket),
+                Some(CppTokenKind::Assign),
+            )
+        )
+    }
+
     /// Every name the list writes — `maybe_unused` for `[[maybe_unused]]`, and both halves of `[[gnu::always_inline]]`.
     ///
     /// The identifiers are the list's own tokens; a namespace prefix (`gnu::`) is a name of its own, which is what a caller
     /// matching a whole attribute spelling needs to see.
     pub fn get_names(&self) -> Vec<String> {
+        // An annotation's operands are names in the program, not attribute names. `[[= maybe_unused]]` names a
+        // variable, and `has_attribute("maybe_unused")` must not decorate the declaration as if it wrote the
+        // attribute.
+        if self.is_annotation() {
+            return Vec::new();
+        }
         self.syntax()
             .descendants_with_tokens()
             .filter_map(|element| element.into_token())

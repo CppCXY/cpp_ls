@@ -540,7 +540,14 @@ use std::path::{Path, PathBuf};
 /// rest of `<bits/utility.h>` inside `_CwOperators`, and its open `namespace std` leaked into every later header —
 /// which put `<meta>`'s declarations under `std::std::meta` and made all of `std::meta` invisible. A warm summary
 /// still holds the old tree, so the cache key moves.
-pub const FORMAT_VERSION: u32 = 71;
+///
+/// # Why this moved to 72
+///
+/// **A C++26 annotation's operand is an expression.** `[[= widget_annotation]]` used to be a flat token group, so a
+/// warm summary written before expressions were parsed holds no name use for the operand — hovering it, defining it,
+/// and colouring it all read the use from that tree. The annotation list and its expressions are now part of the
+/// reading, so the cache key moves.
+pub const FORMAT_VERSION: u32 = 72;
 
 /// **The fingerprint of the readers a summary was built by**, in the key.
 ///
