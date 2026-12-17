@@ -112,14 +112,13 @@ layer define `__cpp_impl_reflection 202603L`, and the header's reflection half i
 body is a condition the analysis cannot decide, so it is kept out — `std::meta` then has no declaration to hover,
 which reads as "the analysis cannot find std::meta" rather than "reflection is off".
 
-**Known limit on the measured toolchain.** With GCC 16.2's current libstdc++ and `-freflection`, the flag defines the
-macro and the reflection half of `<meta>` is parsed, but its names still do **not** resolve in the analysis:
-`std::meta::info`, `std::is_string_literal`, `std::meta::is_type` and the rest have no hover, definition or
-completion, and completion after `std::meta::` is empty. The program index files the header's facts under a doubled
-`std::std::meta` scope and keeps only one of its 368 declarations; a lookup for `std::meta` therefore finds only the
-other headers' `std`. This is a defect in the name index (the C++26 header closure now parses without a syntax error
-after pack indexing and subscript template arguments were read), not a missing reflection operator; it is what makes
-the compiler's metafunctions unavailable to the editor today.
+**Measured after the header closure parses.** On the same GCC 16.2 libstdc++ with `-freflection`, the `std::meta`
+names exercised by these cases — `info`, `is_type`, `nonstatic_data_members_of`, `access_context`, `substitute`,
+`annotations_of` — resolve for hover and go-to-definition, and completion after `std::meta::` lists 241 names. The
+reflection helper `std::is_string_literal` (in `std`, not `std::meta`, behind `#if __has_builtin(…)` in `<meta>`) still
+does not appear in the program index in that measurement. The earlier failure of the whole namespace was a parser
+defect: `constant_wrapper<_Left::value->*(_Right::value)>` stopped its template argument at `_Left::value`, so the rest
+of `<bits/utility.h>` was read inside `_CwOperators` and its `namespace std` leaked into every following header.
 
 GCC also confirms the one type this analysis answers: `static_assert(std::is_same_v<decltype(^^Widget), std::meta::info>)`
 compiles, so "a reflection has type `std::meta::info`" is the implementation's own statement and not a reading of the

@@ -529,7 +529,18 @@ use std::path::{Path, PathBuf};
 /// `json` classify as an enum member in every file that included the header, even where the name meant the imported
 /// `nlohmann::json` type alias. The fact carries the new bit; a warm summary from before it would keep the false
 /// ambiguity.
-pub const FORMAT_VERSION: u32 = 70;
+///
+/// # Why this moved to 71
+///
+/// **The grammar learned the rest of the C++26 reflection closure, and one member-pointer operator stopped
+/// swallowing a header.** `[: r :](…)` is no longer read as a lambda, `typename` bases reach the type-id rule,
+/// template arguments that continue with `[` are expressions, pack indexing has its own node, and `.*`/`->*`
+/// count as expression continuations. The last one matters most for the standard library: without it
+/// `constant_wrapper<_Left::value->*(_Right::value)>` cut the argument at `_Left::value`, the parser swallowed the
+/// rest of `<bits/utility.h>` inside `_CwOperators`, and its open `namespace std` leaked into every later header —
+/// which put `<meta>`'s declarations under `std::std::meta` and made all of `std::meta` invisible. A warm summary
+/// still holds the old tree, so the cache key moves.
+pub const FORMAT_VERSION: u32 = 71;
 
 /// **The fingerprint of the readers a summary was built by**, in the key.
 ///

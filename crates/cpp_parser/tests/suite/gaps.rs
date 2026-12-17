@@ -7065,3 +7065,58 @@ fn a_member_initializer_that_stops_inside_an_element_keeps_the_class_closed() {
         "the declaration written after the class is a sibling of it"
     );
 }
+
+/// **A member-pointer operator inside a template argument is expression continuation.**
+///
+/// This is the shape libstdc++'s C++26 `<bits/utility.h>` writes: `constant_wrapper<_Left::value->*(_Right::value)>`.
+/// The template-argument reader took `_Left::value` as a complete type argument and stopped at `->*`; the rest of
+/// `_CwOperators` was then read inside its last declaration, swallowing the class's closing `};` and leaving its
+/// enclosing `namespace std` open. `.*` is the same token family. The declaration after the class must be a sibling.
+#[test]
+fn a_member_pointer_operator_in_a_template_argument_keeps_the_class_closed() {
+    for (source, class_name) in [
+        (
+            "template<class> struct W {};\n\
+             struct C {\n\
+               template<class L, class R>\n\
+               friend constexpr auto operator->*(L, R) noexcept\n\
+                 -> W<L::value->*(R::value)>\n\
+               { return {}; }\n\
+             };\n\
+             int after;\n",
+            "struct C",
+        ),
+        (
+            "template<class> struct W {};\n\
+             template<class L, class R>\n\
+             struct C { using X = W<L::value.*(R::value)>; };\n\
+             int after;\n",
+            "struct C",
+        ),
+    ] {
+        let tree = common::parse_with_directives(source, ParserConfig::default());
+        assert_eq!(tree.get_errors(), [], "{source:?} parses cleanly");
+        assert_eq!(tree.to_source_text(), source, "the parse stays lossless");
+
+        let root = tree.get_red_root();
+        let class = root
+            .children()
+            .find(|child| {
+                CppSyntaxKind::from(child.kind()) == CppSyntaxKind::Declaration
+                    && child.text().to_string().contains(class_name)
+            })
+            .expect("the class is a file-scope declaration");
+        assert!(
+            !class.text().to_string().contains("after"),
+            "the class ends at its own `}};`: {}",
+            class.text()
+        );
+        assert!(
+            root.children().any(|child| {
+                CppSyntaxKind::from(child.kind()) == CppSyntaxKind::Declaration
+                    && child.text().to_string().contains("int after")
+            }),
+            "the declaration written after the class is a sibling of it"
+        );
+    }
+}

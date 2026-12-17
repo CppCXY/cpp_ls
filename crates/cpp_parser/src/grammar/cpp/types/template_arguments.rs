@@ -425,6 +425,12 @@ pub(crate) fn continues_an_expression(kind: CppTokenKind) -> bool {
             | CppTokenKind::Question
             | CppTokenKind::Dot
             | CppTokenKind::Arrow
+            // The two member-pointer operators are expressions for the same reason `.` and `->` are: no type-id
+            // spells either token. GCC 16.2's C++26 `<bits/utility.h>` writes
+            // `constant_wrapper<_Left::value->*(_Right::value)>`, and without them the trailing return type's
+            // template argument stopped at `_Left::value` and swallowed the rest of `_CwOperators`.
+            | CppTokenKind::DotStar
+            | CppTokenKind::ArrowStar
             // A **subscription** is likewise never part of a type-id where the type reading can stop. `C<value[0]>`
             // is a non-type argument and the type reading stopped at `value`; without this the list wanted `,` or
             // `>` at `[`. The C++26 libstdc++ `<meta>` closure writes exactly this shape in
