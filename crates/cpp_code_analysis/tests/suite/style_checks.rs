@@ -54,6 +54,10 @@ fn the_style_codes_are_named_and_round_trip() {
             "module-header-unit-not-found",
             DiagnosticCode::ModuleHeaderUnitNotFound,
         ),
+        (
+            "module-header-unit-is-module",
+            DiagnosticCode::ModuleHeaderUnitIsModule,
+        ),
     ];
     for (name, code) in expected {
         assert_eq!(code.name(), name);
@@ -62,7 +66,7 @@ fn the_style_codes_are_named_and_round_trip() {
     }
     assert_eq!(
         DiagnosticCode::ALL.len(),
-        58,
+        59,
         "every code is in the list, `redefinition` and `missing-include` included"
     );
 }

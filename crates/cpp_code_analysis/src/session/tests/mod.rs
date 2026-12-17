@@ -9,6 +9,7 @@ mod config;
 mod cooked;
 mod disk;
 mod fixtures;
+mod module_graph;
 mod names;
 mod programs;
 mod reconcile;

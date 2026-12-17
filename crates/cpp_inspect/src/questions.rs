@@ -13,7 +13,8 @@ use cpp_code_analysis::READING_FINGERPRINT;
 use cpp_code_analysis::TypeHintKind;
 use cpp_code_analysis::file::coordinates::{FileOffset, ReadingOffset};
 use cpp_code_analysis::{
-    DeclFact, DeclKind, DiskFiles, Known, ProjectDefinition, ProjectMember, Session,
+    DeclFact, DeclKind, DiskFiles, FactGuard, Known, ModuleGraphReport, ModuleGraphTarget,
+    ProjectDefinition, ProjectMember, Session,
 };
 use cpp_ls::handlers;
 use cpp_parser::SourceRange;
@@ -1119,4 +1120,189 @@ pub fn the_rendering(opened: &mut Opened, at: Option<usize>, limit: usize) -> An
         "text": slice,
     });
     Answer::new(slice.to_string(), value)
+}
+
+/// **The project's module graph as the index's summaries hold it** — every module unit, every file that imports a
+/// module or header unit, and each import's resolved file where the index has one.
+///
+/// It is a breadth question: no file is cooked, and an edge stays unresolved when the summary cannot name a file
+/// (`import std;` with no `std.cppm` in the project). `pending_*` says whether indexing was still running when the
+/// report was taken.
+pub fn the_modules(opened: &mut Opened, including: Option<&str>) -> Answer {
+    modules_answer(&opened.session.module_graph(), including)
+}
+
+fn modules_answer(report: &ModuleGraphReport, including: Option<&str>) -> Answer {
+    let wanted = including.map(|text| text.replace('/', std::path::MAIN_SEPARATOR_STR));
+    let matches = |path: &std::path::Path| match &wanted {
+        Some(wanted) => path
+            .to_string_lossy()
+            .replace('/', std::path::MAIN_SEPARATOR_STR)
+            .contains(wanted),
+        None => true,
+    };
+    let files: Vec<Value> = report
+        .files
+        .iter()
+        .filter(|file| matches(&file.file))
+        .map(|file| {
+            let imports: Vec<Value> = file
+                .dependencies
+                .iter()
+                .map(|dependency| {
+                    let mut edge = match &dependency.target {
+                        ModuleGraphTarget::Module { name, resolved } => json!({
+                            "kind": "module",
+                            "module": name.as_ref(),
+                            "resolved": resolved.as_ref().map(|path| path.display().to_string()),
+                        }),
+                        ModuleGraphTarget::Partition { resolved } => json!({
+                            "kind": "partition",
+                            "resolved": resolved.display().to_string(),
+                        }),
+                        ModuleGraphTarget::HeaderUnit { resolved } => json!({
+                            "kind": "header-unit",
+                            "resolved": resolved.display().to_string(),
+                        }),
+                    };
+                    edge["reexport"] = json!(dependency.is_reexport);
+                    edge["private"] = json!(dependency.in_private_fragment);
+                    edge["conditional"] =
+                        json!(!matches!(&dependency.guard, FactGuard::Unconditional));
+                    edge["at"] = json!(dependency.at);
+                    edge
+                })
+                .collect();
+            json!({
+                "file": file.file.display().to_string(),
+                "module": file.module.as_deref(),
+                "partition": file.partition.as_deref(),
+                "interface": file.is_interface,
+                "private_fragment": file.has_private_fragment,
+                "imports": imports,
+            })
+        })
+        .collect();
+
+    let mut text = String::new();
+    if !report.is_complete() {
+        text.push_str(&format!(
+            "index incomplete: {} file(s) and {} unit(s) still pending\n",
+            report.pending_files, report.pending_units
+        ));
+    }
+    let mut listed = 0usize;
+    for file in report.files.iter().filter(|file| matches(&file.file)) {
+        listed += 1;
+        match (&file.module, file.is_interface) {
+            (Some(module), true) => text.push_str(&format!(
+                "module {module} interface {}\n",
+                file.file.display()
+            )),
+            (Some(module), false) => text.push_str(&format!(
+                "module {module} implementation {}\n",
+                file.file.display()
+            )),
+            (None, _) => text.push_str(&format!("file {}\n", file.file.display())),
+        }
+        if let Some(partition) = file.partition.as_deref() {
+            text.push_str(&format!("  partition {partition}\n"));
+        }
+        for dependency in &file.dependencies {
+            let (subject, resolved) = match &dependency.target {
+                ModuleGraphTarget::Module { name, resolved } => (
+                    format!("module {name}"),
+                    resolved.as_ref().map(|path| path.display().to_string()),
+                ),
+                ModuleGraphTarget::Partition { resolved } => (
+                    "partition".to_string(),
+                    Some(resolved.display().to_string()),
+                ),
+                ModuleGraphTarget::HeaderUnit { resolved } => (
+                    "header unit".to_string(),
+                    Some(resolved.display().to_string()),
+                ),
+            };
+            let mut qualifiers = Vec::new();
+            if dependency.is_reexport {
+                qualifiers.push("reexport");
+            }
+            if dependency.in_private_fragment {
+                qualifiers.push("private");
+            }
+            if !matches!(&dependency.guard, FactGuard::Unconditional) {
+                qualifiers.push("conditional");
+            }
+            let qualifiers = if qualifiers.is_empty() {
+                String::new()
+            } else {
+                format!(" [{}]", qualifiers.join(", "))
+            };
+            text.push_str(&format!(
+                "  import {subject}{qualifiers} -> {}\n",
+                resolved.as_deref().unwrap_or("(unresolved)")
+            ));
+        }
+    }
+    if listed == 0 {
+        text.push_str("no module units or module imports\n");
+    }
+
+    Answer::new(
+        text,
+        json!({
+            "complete": report.is_complete(),
+            "pending_files": report.pending_files,
+            "pending_units": report.pending_units,
+            "files": files,
+        }),
+    )
+}
+
+#[cfg(test)]
+mod modules_report_tests {
+    use super::*;
+    use cpp_code_analysis::{ModuleGraphDependency, ModuleGraphFile};
+    use std::path::PathBuf;
+
+    #[test]
+    fn the_modules_answer_carries_the_graph_and_the_text_rendering() {
+        let report = ModuleGraphReport {
+            pending_files: 0,
+            pending_units: 0,
+            files: vec![ModuleGraphFile {
+                file: PathBuf::from("/p/use.cpp"),
+                module: None,
+                partition: None,
+                is_interface: false,
+                has_private_fragment: false,
+                dependencies: vec![ModuleGraphDependency {
+                    target: ModuleGraphTarget::Module {
+                        name: "m".into(),
+                        resolved: Some(PathBuf::from("/p/m.cppm")),
+                    },
+                    is_reexport: true,
+                    in_private_fragment: false,
+                    guard: FactGuard::Unconditional,
+                    at: 7,
+                }],
+            }],
+        };
+        let answer = modules_answer(&report, None);
+        assert_eq!(answer.value["complete"], true);
+        assert_eq!(answer.value["files"][0]["file"], "/p/use.cpp");
+        assert_eq!(answer.value["files"][0]["imports"][0]["kind"], "module");
+        assert_eq!(answer.value["files"][0]["imports"][0]["module"], "m");
+        assert_eq!(answer.value["files"][0]["imports"][0]["reexport"], true);
+        assert!(
+            answer
+                .text
+                .contains("import module m [reexport] -> /p/m.cppm"),
+            "{}",
+            answer.text
+        );
+        let filtered = modules_answer(&report, Some("nomatch"));
+        assert_eq!(filtered.value["files"].as_array().map(Vec::len), Some(0));
+        assert!(filtered.text.contains("no module units"));
+    }
 }

@@ -7,6 +7,7 @@ command, and many questions can be asked in one process.
 ```text
 cpp_inspect --project C:\src\test_cpp --file src/templates.cpp type --needle "Pair<int, int>{1, 2}.sum" --shift 20
 cpp_inspect --fixture "a.cpp=struct Widget { int size() const { return 1; } };" --needle size hover
+cpp_inspect --project C:\work\modules modules --text
 cpp_inspect caps
 printf '%s\n' '{"command":"hover","needle":"w.size()"}' '{"command":"members","class":"Widget"}' | cpp_inspect --fixture "a.cpp=…" batch
 ```

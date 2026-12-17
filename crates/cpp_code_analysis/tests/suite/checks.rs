@@ -3315,6 +3315,7 @@ fn the_cpp_only_rules_are_known_by_name() {
             DiagnosticCode::ModulePartitionMismatch,
             DiagnosticCode::ModuleExportMisplaced,
             DiagnosticCode::ModuleHeaderUnitNotFound,
+            DiagnosticCode::ModuleHeaderUnitIsModule,
             DiagnosticCode::UseNullptr,
             DiagnosticCode::UseOverride,
             DiagnosticCode::CStyleCast,

@@ -117,6 +117,8 @@ pub enum DiagnosticCode {
     ModuleExportMisplaced,
     /// **A header unit names a header that could not be found** — see [`super::module_semantics`].
     ModuleHeaderUnitNotFound,
+    /// **A header unit names a file that is really a module unit** — see [`super::module_semantics`].
+    ModuleHeaderUnitIsModule,
     /// `if (x)` / `for (…)` / `while (…)` whose body is a single statement — see [`super::braces_around_statements`].
     BracesAroundStatements,
     /// `NULL` where `nullptr` is meant — see [`super::use_nullptr`].
@@ -193,7 +195,7 @@ impl DiagnosticCode {
     /// what it says about types, then what it says about a whole body, then the two that are about the reading
     /// rather than the program. A consumer that shows a settings screen, or a test that asserts every rule has a
     /// name and a module, iterates this.
-    pub const ALL: [DiagnosticCode; 58] = [
+    pub const ALL: [DiagnosticCode; 59] = [
         DiagnosticCode::SyntaxError,
         DiagnosticCode::ParamTypeCheck,
         DiagnosticCode::AssignTypeCheck,
@@ -223,6 +225,7 @@ impl DiagnosticCode {
         DiagnosticCode::ModulePartitionMismatch,
         DiagnosticCode::ModuleExportMisplaced,
         DiagnosticCode::ModuleHeaderUnitNotFound,
+        DiagnosticCode::ModuleHeaderUnitIsModule,
         DiagnosticCode::BracesAroundStatements,
         DiagnosticCode::UseNullptr,
         DiagnosticCode::UseOverride,
@@ -290,6 +293,7 @@ impl DiagnosticCode {
             DiagnosticCode::ModulePartitionMismatch => "module-partition-mismatch",
             DiagnosticCode::ModuleExportMisplaced => "module-export-misplaced",
             DiagnosticCode::ModuleHeaderUnitNotFound => "module-header-unit-not-found",
+            DiagnosticCode::ModuleHeaderUnitIsModule => "module-header-unit-is-module",
             DiagnosticCode::BracesAroundStatements => "braces-around-statements",
             DiagnosticCode::UseNullptr => "use-nullptr",
             DiagnosticCode::UseOverride => "use-override",
@@ -421,6 +425,7 @@ impl DiagnosticCode {
             // **A header-unit search is ours**, like `include-not-found`: the file may exist where a generator
             // passes an include path this analysis did not see, so "not found" is a warning.
             DiagnosticCode::ModuleHeaderUnitNotFound => RuleSeverity::Warning,
+            DiagnosticCode::ModuleHeaderUnitIsModule => RuleSeverity::Error,
             // **The style checks are hints**: none of them is a program that will not build, and the quietest rendering
             // is the one that lets a reader keep them off without losing an error's squiggle.
             DiagnosticCode::BracesAroundStatements => RuleSeverity::Hint,
@@ -512,6 +517,7 @@ impl DiagnosticCode {
                 | DiagnosticCode::ModulePartitionMismatch
                 | DiagnosticCode::ModuleExportMisplaced
                 | DiagnosticCode::ModuleHeaderUnitNotFound
+                | DiagnosticCode::ModuleHeaderUnitIsModule
                 | DiagnosticCode::ImplicitBoolConversion
                 | DiagnosticCode::UeNaming
                 | DiagnosticCode::UeGenerateBody

@@ -1,10 +1,17 @@
 //! # `textDocument/rename` and `textDocument/prepareRename` — renaming a macro, and **refusing** everything else
 //!
-//! # What can be renamed, and why the answer is "macros" rather than "names"
+//! # What can be renamed, and why each is textual
 //!
 //! A macro's name is a **textual** thing: there is one table in the preprocessor, and a name in it is replaced
 //! wherever it appears. So "every place this name is used" is answerable — that is what
 //! [`crate::handlers::references`] does — and an edit at each of those places is exact.
+//!
+//! A module or partition name is textual in a smaller, project-wide sense: every unit that declares it and every
+//! import that writes it has to change together, and those occurrences can be found by parsing each project file's
+//! written text. [`modules`] masks preprocessor directives before parsing, so an import in an inactive branch is
+//! updated too, while preserving the file's own byte offsets. The edit is source text only: a module rename does not
+//! rename files, build paths or BMIs, and it refuses a name another unit already claims. Partition edits are limited
+//! to units of the same module; module edits leave partition names alone.
 //!
 //! An ordinary name is not answerable that way: whether two occurrences are the same `Widget` is a question about
 //! scopes, and answering it means parsing every candidate file. So this handler **refuses** an ordinary name
@@ -14,14 +21,19 @@
 //!
 //! # Four ways to refuse, and each one is a real state
 //!
-//! * the cursor is not on a macro's name (`prepareRename` says so too, so a client does not even offer the box);
-//! * the new name is not a single identifier — checked by **lexing** it with the same lexer that reads the files,
-//!   because "is this a name" is the lexer's question and a hand-rolled character test would be a second, worse
-//!   answer to it;
+//! * the cursor is not on a macro's name or a module/partition name (`prepareRename` says so too, so a client does
+//!   not even offer the box);
+//! * the new name is not a single identifier (a macro) or a valid dotted module/partition name — checked by
+//!   **lexing** it with the same lexer that reads the files, because "is this a name" is the lexer's question and a
+//!   hand-rolled character test would be a second, worse answer to it;
 //! * the search was **incomplete**: the budget stopped before some candidates, or a candidate could not be read.
 //!   A partial list of a macro's uses is exactly the half-rename above, so it is refused with the same finality;
 //! * a file with an edit in it has no line index — a file deleted between the index and the query. Its edits
 //!   cannot be spelled as ranges, and dropping them silently would be the partial rename again.
+//!
+//! Module and partition renames add their own refusal states: indexing is still pending, a project candidate cannot
+//! be read or is not held, the candidate is outside the project root, or the destination module/partition is already
+//! declared. These are refusals rather than partial edits for the same reason.
 //!
 //! # What is *not* refused: an uncertain reference
 //!
@@ -55,6 +67,8 @@ use super::RegisterCapabilities;
 use crate::context::{RequestOutcome, ServerContextSnapshot, snapshot_query};
 use crate::util::{path_to_uri, position_in_file, uri_to_file_path};
 
+mod modules;
+
 fn file_range_of(view: &FileView, range: SourceRange) -> Option<SourceRange> {
     let start = view.file_offset_of(file::coordinates::ReadingOffset::new(range.start_offset))?;
     let end = view.file_offset_of_end(file::coordinates::ReadingOffset::new(range.end_offset()))?;
@@ -66,7 +80,8 @@ fn file_range_of(view: &FileView, range: SourceRange) -> Option<SourceRange> {
 
 /// `textDocument/prepareRename` — the name a client may put a rename box around.
 ///
-/// The range is the macro name itself, which is what the box starts with. `None` is "nothing here can be renamed",
+/// The range is the macro name itself or the full module/partition name, which is what the box starts with.
+/// `None` is "nothing here can be renamed",
 /// and the client is expected to hide the feature for that cursor — which is why this answer is the same cheap one
 /// the rename itself starts from.
 pub async fn on_prepare_rename(
@@ -99,6 +114,18 @@ pub async fn on_prepare_rename(
         let path = uri_to_file_path(&uri)?;
         let written = session.written_file(&path)?;
         let in_the_file = util::file_offset_at_position_in_written(&written.tokens, position)?;
+        // **A module or partition name first.** `module` and `import` are contextual, so their names are not C++
+        // declarations a symbol search can see; the module scan is the only layer that knows what they name.
+        if let Some(module) = modules::occurrence_at(session, &path, in_the_file) {
+            let held = session.files().held(&path)?;
+            return Some(PrepareRenameResponse::RangeWithPlaceholder {
+                range: lsp_types::Range::new(
+                    position_in_file(held, module.range.start_offset)?,
+                    position_in_file(held, module.range.end_offset())?,
+                ),
+                placeholder: module.name,
+            });
+        }
         // **A macro first, then a symbol.** The two paths ask the same question of different layers: a macro lives in
         // the preprocessor's table, a symbol in the index. A cursor is on one or the other, never both, so the order
         // does not change an answer; it only decides which layer is asked first.
@@ -137,6 +164,14 @@ pub async fn on_rename(
         let path = uri_to_file_path(&uri)?;
         let written = session.written_file(&path)?;
         let in_the_file = util::file_offset_at_position_in_written(&written.tokens, position)?;
+        if let Some(module) = modules::occurrence_at(session, &path, in_the_file) {
+            return modules::workspace_edit_of_renaming_a_module(
+                session,
+                &path,
+                module.target,
+                &new_name,
+            );
+        }
         if let Some(edit) =
             workspace_edit_of_renaming_a_macro(session, &written.tokens, in_the_file, &new_name)
         {

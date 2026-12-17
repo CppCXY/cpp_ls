@@ -28,7 +28,7 @@ use super::{Check, CheckContext, DiagnosticCode};
 
 /// **`module-interface-duplicate`, `module-import-cycle`, `module-import-implementation`,
 /// `module-name-mismatch`, `module-partition-mismatch`, `module-export-misplaced` and
-/// `module-header-unit-not-found`** — see the module documentation.
+/// `module-header-unit-not-found` / `module-header-unit-is-module`** — see the module documentation.
 pub struct ModuleSemantics;
 
 impl Check for ModuleSemantics {
@@ -40,6 +40,7 @@ impl Check for ModuleSemantics {
         DiagnosticCode::ModulePartitionMismatch,
         DiagnosticCode::ModuleExportMisplaced,
         DiagnosticCode::ModuleHeaderUnitNotFound,
+        DiagnosticCode::ModuleHeaderUnitIsModule,
     ];
 
     fn check(context: &mut CheckContext<'_>) {
@@ -171,7 +172,43 @@ fn import_resolutions(context: &CheckContext<'_>, info: &ModuleInfo, index: &cra
     let own_module = info.module_name.as_deref();
     for resolution in context.module_imports {
         match &resolution.outcome {
-            ImportOutcome::Resolved(_) => {}
+            ImportOutcome::Resolved(file) => {
+                let ImportTarget::HeaderUnit { name, is_angle } = &resolution.target else {
+                    continue;
+                };
+                let Some(path) = index.path_of(*file) else {
+                    continue;
+                };
+                let Some(target) = index.summary(path) else {
+                    continue;
+                };
+                let Some(module) = target.modules.module.as_deref() else {
+                    continue;
+                };
+                let kind = match (
+                    target.modules.is_interface,
+                    target.modules.partition.is_some(),
+                ) {
+                    (true, true) => "a module partition interface unit",
+                    (true, false) => "a module interface unit",
+                    (false, true) => "a module partition implementation unit",
+                    (false, false) => "a module implementation unit",
+                };
+                let spelling = if *is_angle {
+                    format!("<{name}>")
+                } else {
+                    format!("\"{name}\"")
+                };
+                context.add(
+                    DiagnosticCode::ModuleHeaderUnitIsModule,
+                    resolution.range,
+                    name.to_string(),
+                    format!(
+                        "`import {spelling};` names `{}`, {kind} of module `{module}`, not a header — import the module by name or `#include` the file",
+                        path.display()
+                    ),
+                );
+            }
             ImportOutcome::UnknownModule { name } => {
                 // The index already knows whether an interface exists; the scanner reached the same conclusion
                 // through the naming convention. If it found nothing but an implementation unit in the project
@@ -274,10 +311,20 @@ fn import_resolutions(context: &CheckContext<'_>, info: &ModuleInfo, index: &cra
                         "cannot build a header unit for `{name}`: no include directories are configured to search"
                     )
                 } else {
-                    format!(
-                        "cannot find a header for unit `{name}` (looked in {} place(s))",
-                        searched.len()
-                    )
+                    let shown = searched
+                        .iter()
+                        .take(4)
+                        .map(|path| format!("`{}`", path.display()))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let more = searched.len().saturating_sub(4);
+                    if more > 0 {
+                        format!(
+                            "cannot find a header for unit `{name}` (looked in {shown}, and {more} more place(s))"
+                        )
+                    } else {
+                        format!("cannot find a header for unit `{name}` (looked in {shown})")
+                    }
                 };
                 context.add(
                     DiagnosticCode::ModuleHeaderUnitNotFound,

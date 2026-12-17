@@ -107,6 +107,13 @@ enum Command {
     Diagnostics,
     /// The summary's key, includes and counts.
     Summary,
+    /// The project's module graph: module units, their partitions, and the imports their summaries resolve.
+    #[command(alias = "module-graph")]
+    Modules {
+        /// Only files whose path contains this.
+        #[arg(long)]
+        including: Option<String>,
+    },
     /// The syntax tree at the position, innermost node first.
     Tree {
         /// How many ancestors to print; 0 is all of them.
@@ -191,7 +198,13 @@ fn run(mut cli: Cli) -> Result<(), String> {
     // **A sweep is about the project**, so the two flags that make the session hold the whole project are implied:
     // a sweep of one file is what `diagnostics` already is, and a caller that has to remember `--index --all-files`
     // for the one command whose meaning is "all of them" is a caller the protocol failed.
-    if matches!(
+    let modules = matches!(cli.command, Command::Modules { .. });
+    if modules {
+        // **A graph is about the project**: every file seeded and indexed, and a file chosen only because opening
+        // the session asks for one.
+        cli.project.all_files = true;
+        cli.project.index = true;
+    } else if matches!(
         cli.command,
         Command::Sweep { .. } | Command::Rendering { .. }
     ) || cli.project.cook
@@ -203,6 +216,9 @@ fn run(mut cli: Cli) -> Result<(), String> {
         // `CHECK_THROWS_WITH_AS(…, json::out_of_range&)` stayed unexpanded and ten syntax errors appeared per test
         // file, where `diagnostics --cook` on the same file answered none.
         cli.project.all_files = true;
+    }
+    if modules {
+        a_file_for_the_project(&mut cli.project)?;
     }
     // **A debug build answers the same questions, minutes later.** The analysis is tree walks and inference; optimised
     // out, a project whose closure reaches the standard library takes minutes instead of a second — measured: `type` on
@@ -231,6 +247,29 @@ fn run(mut cli: Cli) -> Result<(), String> {
     let mut opened = project::open(&cli.project)?;
     let answer = answer_for(&mut opened, &cli.command, &cli.place)?;
     print_answer(&answer, cli.text, command_name(&cli.command))
+}
+
+/// **A project question has no one file to be about**: when the caller names no `--file` (and no fixture supplies
+/// one), choose the first source file so the session can still be opened. The file is used only as the session's
+/// entry point; the module graph itself is read from every summary in the project.
+fn a_file_for_the_project(args: &mut ProjectArgs) -> Result<(), String> {
+    if args.file.is_some() || !args.fixtures.is_empty() {
+        return Ok(());
+    }
+    let Some(root) = args.project.as_ref() else {
+        return Ok(());
+    };
+    let root = root
+        .canonicalize()
+        .map_err(|error| format!("--project {} is not a directory: {error}", root.display()))?;
+    let Some(file) = project::source_files(&root).into_iter().next() else {
+        return Err(format!(
+            "--project {} has no source files to inspect",
+            root.display()
+        ));
+    };
+    args.file = Some(file);
+    Ok(())
 }
 
 /// **The answer to one command** — the one place the dispatch lives, so a single question and a batched one cannot
@@ -264,6 +303,7 @@ fn answer_for(
         Command::Inlay => questions::the_inlay(&*opened),
         Command::Diagnostics => questions::the_diagnostics(&*opened),
         Command::Summary => questions::the_summary(&*opened),
+        Command::Modules { including } => Ok(questions::the_modules(opened, including.as_deref())),
         Command::Tree { limit } => questions::the_tree(&*opened, place, *limit),
         Command::Grep { pattern, limit } => questions::the_grep(&*opened, pattern, *limit),
         Command::Inactive => questions::the_inactive(opened),
@@ -307,6 +347,7 @@ fn command_name(command: &Command) -> &'static str {
         Command::Format => "format",
         Command::Stats => "stats",
         Command::Rendering { .. } => "rendering",
+        Command::Modules { .. } => "modules",
         Command::Sweep { .. } => "sweep",
         Command::Caps => "caps",
         Command::Batch => "batch",
@@ -379,7 +420,7 @@ fn batch(cli: &Cli) -> Result<(), String> {
             println!("{}", failure("the request has no `command` string"));
             continue;
         };
-        let parsed =
+        let mut parsed =
             match Cli::try_parse_from(std::iter::once("cpp_inspect".to_string()).chain(argv)) {
                 Ok(parsed) => parsed,
                 Err(error) => {
@@ -403,6 +444,14 @@ fn batch(cli: &Cli) -> Result<(), String> {
                 .map_err(|error| error.to_string())?
             );
             continue;
+        }
+        if matches!(parsed.command, Command::Modules { .. }) {
+            parsed.project.all_files = true;
+            parsed.project.index = true;
+            if let Err(error) = a_file_for_the_project(&mut parsed.project) {
+                println!("{}", failure(&error));
+                continue;
+            }
         }
         let setup = project::Setup::of(&parsed.project);
         if opened.as_ref().is_none_or(|(known, _)| known != &setup) {

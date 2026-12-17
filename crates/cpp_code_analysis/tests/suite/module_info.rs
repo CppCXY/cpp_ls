@@ -6,8 +6,9 @@
 //! implementation unit — it is a plain translation unit, which is what most files are.
 
 use crate::parse_with_directives;
-use cpp_code_analysis::{ImportTarget, ModuleInfo, ModuleUnit};
+use cpp_code_analysis::{ImportTarget, ModuleInfo, ModuleUnit, module_name_occurrences};
 use cpp_parser::ParserConfig;
+use cpp_parser::SourceRange;
 
 /// Read the module shape of a source string.
 fn info(source: &str) -> ModuleInfo {
@@ -311,5 +312,71 @@ fn unit_kinds_describe_themselves() {
     assert_eq!(
         ModuleUnit::InterfaceUnit.describe(),
         "module interface unit"
+    );
+}
+
+fn written(source: &str, range: Option<SourceRange>) -> Option<&str> {
+    let range = range?;
+    source.get(range.start_offset..range.end_offset())
+}
+
+/// **Every module and partition name has its own range**, including the owner a partition-only import inherits
+/// from the file's module declaration.
+#[test]
+fn module_names_keep_the_ranges_a_rename_has_to_edit() {
+    let source = "\
+export module top.part:area;
+import top.part;
+import :area;
+#include \"ignored.h\"
+";
+    let found = module_name_occurrences(source);
+    assert_eq!(found.len(), 3, "{found:?}");
+
+    let declaration = &found[0];
+    assert_eq!(declaration.module.as_ref(), "top.part");
+    assert_eq!(written(source, declaration.module_range), Some("top.part"));
+    assert_eq!(declaration.partition.as_deref(), Some("area"));
+    assert_eq!(written(source, declaration.partition_range), Some("area"));
+    assert!(declaration.is_declaration);
+
+    let import = &found[1];
+    assert_eq!(import.module.as_ref(), "top.part");
+    assert_eq!(written(source, import.module_range), Some("top.part"));
+    assert_eq!(import.partition, None);
+    assert!(!import.is_declaration);
+
+    let partition_import = &found[2];
+    assert_eq!(partition_import.module.as_ref(), "top.part");
+    assert_eq!(partition_import.module_range, None);
+    assert_eq!(partition_import.partition.as_deref(), Some("area"));
+    assert_eq!(
+        written(source, partition_import.partition_range),
+        Some("area")
+    );
+    assert!(!partition_import.is_declaration);
+}
+
+/// **A rename scans the text, not the active preprocessor branch alone**: an import behind `#if 0` is still an
+/// occurrence to rewrite when its module is renamed. A variable called `import` is not a module name.
+#[test]
+fn module_name_occurrences_include_inactive_branches_and_skip_ordinary_names() {
+    let source = "\
+export module m;
+#if 0
+import hidden;
+#endif
+int import = 1;
+import m;
+";
+    let found = module_name_occurrences(source);
+    let modules: Vec<(&str, Option<&str>)> = found
+        .iter()
+        .map(|occurrence| (occurrence.module.as_ref(), occurrence.partition.as_deref()))
+        .collect();
+    assert_eq!(
+        modules,
+        [("m", None), ("hidden", None), ("m", None),],
+        "the inactive import is kept and the variable named `import` is not a module name"
     );
 }

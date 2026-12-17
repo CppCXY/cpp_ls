@@ -69,6 +69,7 @@ added to the binary and not to `caps` is a command an agent cannot find.
 | `format` | `{format_version, reading_fingerprint}` | — |
 | `stats` | `{text}` — the session's counters | — |
 | `sweep` | `{files_answered, findings, codes:[{code,count}], by_file:[{file,findings:[…]}]}` | — (`--code`, `--including`) |
+| `modules` (alias `module-graph`) | `{complete, pending_files, pending_units, files:[{file, module, partition, interface, private_fragment, imports:[{kind, module?, resolved, reexport, private, conditional, at}]}]}` | — (`--including`) |
 | `caps` | the command list | — |
 | `batch` | one envelope per input line | — |
 
@@ -97,7 +98,8 @@ and a series of questions about one file should pay it once. A line that fails t
 ## 5. A project, or a fixture
 
 * `--project DIR --file PATH` — a real project: the file is read as part of it, and its index is what cross-file
-  questions see.
+  questions see. `modules` is about the whole project and may omit `--file`; it picks a source file only to
+  open the session.
 * `--index` — index every project file (slower; what questions about the project's *breadth* need).
 * `--all-files` — with `--index`, take every source file under the root.
 * `--cook` — build the cooked reading (macros expanded, untaken branches gone). `diagnostics` needs it; a hover on a
@@ -137,3 +139,24 @@ platform's fault and must be named as such rather than counted as defects.
 The answer is the same `Session::diagnostics` the server answers a pull with, so a number here and a squiggle there are
 the same claim; what the sweep adds is that a **project** is measured rather than a file. On redis 8.x it answers 222
 files and 1 429 findings in **74 s** — the same work the probe did in 77 s, without a second client.
+
+## 6.6 `modules` — the module/import graph
+
+`modules` reads the summaries of the whole project and prints the files that declare a module or write a
+module/partition/header-unit import, together with the imports each file writes:
+
+```text
+cpp_inspect --project E:\work\modules modules
+cpp_inspect --project E:\work\modules modules --including src/geometry --text
+```
+
+The command implies `--index --all-files`; `--file` may be omitted, in which case a source file is chosen
+only so the session can be opened. `--text` prints the human rendering and `--including` filters the
+files by path substring.
+
+Each edge carries `kind` (`module`, `partition` or `header-unit`), `resolved` when the index or the
+summary can name a file, and `reexport`, `private`, `conditional` and `at` (the import's rendering
+offset). A named module is resolved through the project's interface table; partitions and header units
+are resolved in the summary when the file was read. `complete`, `pending_files` and `pending_units` report
+whether indexing was still running; an unresolved header unit is absent from the graph and remains a
+diagnostic.

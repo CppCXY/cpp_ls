@@ -12,22 +12,32 @@
 //!   insert_at            the one edit most fixes are: insert text at a position
 //! providers     one function each, offered in the order below
 //!   include_fix          `source.include` — the header that declares an unresolved name
+//!   module_conversions   `#include` ↔ module/header-unit `import`
+//!   module_scaffolding   create a module interface wrapper or an implementation unit
 //! ```
 //!
-//! Adding a provider is one function and one line in [`fixes_of`]; nothing about the protocol, the capability or the
-//! dispatch changes. That is the whole point of the shape.
+//! Adding a provider is one function and one line in the builder (`fixes_of_named_at`); nothing about the protocol,
+//! the capability or the dispatch changes. That is the whole point of the shape.
 
 use crate::handlers;
 use crate::util;
 use cpp_code_analysis::DeclKind;
+use cpp_code_analysis::FileProvider;
+use cpp_code_analysis::HeaderTarget;
+use cpp_code_analysis::ImportTarget;
+use cpp_code_analysis::IncludeForm;
 use cpp_code_analysis::check;
 use cpp_code_analysis::check::{FixData, FixEdit};
 use cpp_code_analysis::file;
 use cpp_code_analysis::include;
-use cpp_code_analysis::{FileProvider, FileView, Known, Session, VfsFile};
+use cpp_code_analysis::module_name_occurrences;
+use cpp_code_analysis::normalize_path;
+use cpp_code_analysis::{FileView, Known, Session, VfsFile};
+use cpp_parser::SourceRange;
 use lsp_types::{
     ClientCapabilities, CodeAction, CodeActionKind, CodeActionOrCommand, CodeActionParams,
-    CodeActionProviderCapability, Diagnostic, Position, Range, ServerCapabilities, TextEdit, Uri,
+    CodeActionProviderCapability, CreateFile, CreateFileOptions, Diagnostic,
+    DocumentChangeOperation, Position, Range, ResourceOp, ServerCapabilities, TextEdit, Uri,
     WorkspaceEdit,
 };
 use std::collections::HashSet;
@@ -68,7 +78,11 @@ pub async fn on_code_action(
             view.reading_offset_of(file::coordinates::FileOffset::new(in_the_file.get()))?;
 
         let mut fixes = fixes_from_diagnostics(&diagnostics, held, &uri, only.as_deref());
-        fixes.extend(fixes_of_named(session, &view, offset, &wanted));
+        let mut requested = fixes_of_named_at(session, &view, offset, Some(in_the_file), &wanted);
+        if let Some(kinds) = only.as_deref().filter(|kinds| !kinds.is_empty()) {
+            requested.retain(|action| action_is_requested(action, kinds));
+        }
+        fixes.extend(requested);
 
         Some(
             fixes
@@ -78,6 +92,26 @@ pub async fn on_code_action(
         )
     })
     .await
+}
+
+/// **Does a request-driven action have a kind the client asked for?** `refactor` accepts
+/// `refactor.rewrite`, while `quickfix` does not accept a `refactor.*` action.
+fn action_is_requested(action: &CodeAction, kinds: &[CodeActionKind]) -> bool {
+    if kinds.is_empty() {
+        return true;
+    }
+    let Some(kind) = action.kind.as_ref() else {
+        return true;
+    };
+    let kind = kind.as_str();
+    kinds.iter().any(|wanted| {
+        let wanted = wanted.as_str();
+        wanted.is_empty()
+            || kind == wanted
+            || kind
+                .strip_prefix(wanted)
+                .is_some_and(|rest| rest.starts_with('.'))
+    })
 }
 
 /// **The quick fixes carried by the diagnostics the client sent**, plus one `source.fixAll` when there is more than
@@ -247,9 +281,16 @@ pub struct FixContext<'a, F: FileProvider + Clone> {
     pub session: &'a Session<F>,
     pub view: &'a FileView,
     pub offset: file::coordinates::ReadingOffset,
+    /// The same position in the file the reader wrote. Raw text — includes and imports — lives at these offsets.
+    pub file_offset: Option<file::coordinates::FileOffset>,
 }
 
 impl<F: FileProvider + Clone> FixContext<'_, F> {
+    /// The file's written text, read through the session's overlay.
+    pub fn raw_source(&self) -> Option<String> {
+        self.session.text(&self.view.path)
+    }
+
     /// The identifier at the cursor, read off the text around it — `None` on punctuation and whitespace.
     ///
     /// From the text rather than from a token because the cursor may sit **between** two characters: a client sends the
@@ -375,6 +416,482 @@ impl<F: FileProvider + Clone> FixContext<'_, F> {
     }
 }
 
+const MODULE_INTERFACE_EXTENSIONS: &[&str] = &["cppm", "ixx", "mpp", "ccm", "cxxm"];
+const HEADER_EXTENSIONS: &[&str] = &["h", "hh", "hpp", "hxx", "h++", "inl", "ipp", "tcc"];
+
+/// **`source.include`'s module siblings**: replace an include with the import that makes it a module, convert a
+/// resolved header to a header-unit import (and back), and let a header become a module interface with a wrapper
+/// file.
+fn module_conversions<F: FileProvider + Clone>(context: &FixContext<'_, F>) -> Vec<CodeAction> {
+    let Some(file_offset) = context.file_offset else {
+        return Vec::new();
+    };
+    let Some(source) = context.raw_source() else {
+        return Vec::new();
+    };
+    if let Known::Yes(header) = context.session.header_at(context.view, file_offset) {
+        include_to_import(context, &source, &header)
+    } else {
+        header_unit_import_to_include(context, &source, file_offset.get())
+    }
+}
+
+/// **`#include` at the cursor → an import.**
+///
+/// A module interface that is the included file itself (or that includes it) gives the import its module name. With
+/// no module in the picture the conversion is the header-unit import the same header name can be imported as. A
+/// conditional include is refused by [`Session::header_at`] — placing an import inside the branch is a different
+/// edit, not this one.
+fn include_to_import<F: FileProvider + Clone>(
+    context: &FixContext<'_, F>,
+    source: &str,
+    header: &HeaderTarget,
+) -> Vec<CodeAction> {
+    let index = context.session.index();
+    let current_module = index
+        .summary(&context.view.path)
+        .and_then(|summary| summary.modules.module.as_deref());
+    let target_summary = index.summary(&header.resolved);
+    let moduleish = target_summary.is_some_and(|summary| summary.modules.module.is_some())
+        || extension_of(&header.resolved)
+            .is_some_and(|extension| MODULE_INTERFACE_EXTENSIONS.contains(&extension.as_str()));
+    let mut module_targets: Vec<(String, Option<String>)> = Vec::new();
+    if let Some(summary) = target_summary {
+        if summary.modules.is_interface {
+            if let Some(module) = summary.modules.module.as_deref() {
+                module_targets.push((
+                    module.to_string(),
+                    summary.modules.partition.as_deref().map(str::to_string),
+                ));
+            }
+        } else if summary.modules.module.is_some() {
+            // The file is an implementation unit; including it is not fixed by a primary import.
+            return Vec::new();
+        }
+    }
+
+    if !moduleish {
+        let case_insensitive = context.session.files().provider().is_case_insensitive();
+        let current = normalize_path(&context.view.path, case_insensitive);
+        let mut pending = index.includers_of(&header.resolved);
+        let mut seen: HashSet<std::path::PathBuf> = HashSet::new();
+        while let Some(includer) = pending.pop() {
+            if !seen.insert(includer.clone()) {
+                continue;
+            }
+            if let Some(summary) = index.summary(&includer)
+                && summary.modules.is_interface
+                && normalize_path(&summary.path, case_insensitive) != current
+                && let Some(module) = summary.modules.module.as_deref()
+            {
+                module_targets.push((
+                    module.to_string(),
+                    summary.modules.partition.as_deref().map(str::to_string),
+                ));
+            }
+            pending.extend(index.includers_of(&includer));
+        }
+        module_targets.sort();
+        module_targets.dedup();
+    }
+
+    let mut actions = Vec::new();
+    let had_module_candidates = moduleish || !module_targets.is_empty();
+    for (module, partition) in module_targets {
+        let import = match partition {
+            Some(partition) if current_module == Some(module.as_str()) => {
+                format!("import :{partition};")
+            }
+            Some(_) => continue,
+            None if current_module == Some(module.as_str()) => continue,
+            None => format!("import {module};"),
+        };
+        if let Some(action) = replace_include(context, source, header, &import) {
+            actions.push(action);
+        }
+    }
+
+    if !had_module_candidates {
+        let import = match header.form {
+            IncludeForm::Angle => format!("import <{}>;", header.spelling),
+            IncludeForm::Quote => format!("import \"{}\";", header.spelling),
+            IncludeForm::Macro => String::new(),
+        };
+        if !import.is_empty()
+            && let Some(action) = replace_include(context, source, header, &import)
+        {
+            actions.push(action);
+        }
+    }
+    actions
+}
+
+/// Replace one include directive with `import`, placing a module import after the module declaration when the
+/// include was in the global module fragment.
+fn replace_include<F: FileProvider + Clone>(
+    context: &FixContext<'_, F>,
+    source: &str,
+    header: &HeaderTarget,
+    import: &str,
+) -> Option<CodeAction> {
+    let module_declared = module_name_occurrences(source)
+        .iter()
+        .any(|occurrence| occurrence.is_declaration);
+    let edits = if module_declared {
+        let insertion = module_import_insertion(source)?;
+        if header.range.start_offset == insertion {
+            vec![(header.range, import.to_string())]
+        } else {
+            vec![
+                (header.range, String::new()),
+                (
+                    SourceRange::new(insertion, 0),
+                    line_at(source, insertion, import),
+                ),
+            ]
+        }
+    } else {
+        vec![(header.range, import.to_string())]
+    };
+    action_with_edits(
+        context,
+        format!("Convert this `#include` to `{import}`"),
+        CodeActionKind::REFACTOR_REWRITE,
+        edits,
+    )
+}
+
+/// **A header-unit import under the cursor → `#include`**, the reverse of [`include_to_import`] for a header with
+/// no module interface. A re-export is refused: `#include` cannot re-export a header, so the conversion would drop
+/// a promise the module made to its importers.
+fn header_unit_import_to_include<F: FileProvider + Clone>(
+    context: &FixContext<'_, F>,
+    source: &str,
+    at: usize,
+) -> Vec<CodeAction> {
+    let Some(import) = cpp_code_analysis::import_declarations_in_source(source)
+        .into_iter()
+        .find(|declaration| {
+            declaration.range.start_offset <= at && at < declaration.range.end_offset()
+        })
+    else {
+        return Vec::new();
+    };
+    if import.is_reexport {
+        return Vec::new();
+    }
+    let ImportTarget::HeaderUnit { name, is_angle } = &import.target else {
+        return Vec::new();
+    };
+    let include = if *is_angle {
+        format!("#include <{name}>")
+    } else {
+        format!("#include \"{name}\"")
+    };
+
+    let module_declared = module_name_occurrences(source)
+        .iter()
+        .any(|occurrence| occurrence.is_declaration);
+    let edits = if module_declared {
+        match include_insertion_for_module(source) {
+            Some(insertion) => vec![
+                (import.range, String::new()),
+                (
+                    SourceRange::new(insertion, 0),
+                    line_at(source, insertion, &include),
+                ),
+            ],
+            // A module unit with no global fragment: the include needs one, so the conversion adds it.
+            None => vec![
+                (import.range, String::new()),
+                (SourceRange::new(0, 0), format!("module;\n{include}\n")),
+            ],
+        }
+    } else {
+        vec![(import.range, include.clone())]
+    };
+    action_with_edits(
+        context,
+        format!("Replace this header-unit import with `{include}`"),
+        CodeActionKind::REFACTOR_REWRITE,
+        edits,
+    )
+    .into_iter()
+    .collect()
+}
+
+/// **Where an import goes in a module file** — the start of the line after the module declaration.
+fn module_import_insertion(source: &str) -> Option<usize> {
+    let declaration = module_name_occurrences(source)
+        .into_iter()
+        .find(|occurrence| occurrence.is_declaration)?;
+    let name_end = declaration
+        .module_range
+        .or(declaration.partition_range)?
+        .end_offset();
+    let semicolon = name_end + source.get(name_end..)?.find(';')? + 1;
+    Some(end_of_line(source, semicolon))
+}
+
+/// **Where an `#include` goes in a module file**: after the file's last global-fragment include, or after `module;`
+/// when it has none. `None` when the file has no global module fragment.
+fn include_insertion_for_module(source: &str) -> Option<usize> {
+    let declaration = module_name_occurrences(source)
+        .into_iter()
+        .find(|occurrence| occurrence.is_declaration)?;
+    let name_start = declaration
+        .module_range
+        .or(declaration.partition_range)?
+        .start_offset;
+    let declaration_line = source[..name_start]
+        .rfind('\n')
+        .map_or(0, |newline| newline + 1);
+    let mut after_fragment = None;
+    let mut last_include = None;
+    let mut offset = 0;
+    for line in source.split_inclusive('\n') {
+        let end = offset + line.len();
+        if offset >= declaration_line {
+            break;
+        }
+        let code = line.trim().split("//").next().unwrap_or("").trim_end();
+        let compact = code
+            .chars()
+            .filter(|character| !character.is_whitespace())
+            .collect::<String>();
+        if compact == "module;" {
+            after_fragment = Some(end);
+            last_include = None;
+        } else if after_fragment.is_some()
+            && code
+                .strip_prefix('#')
+                .is_some_and(|rest| rest.trim_start().starts_with("include"))
+        {
+            last_include = Some(end);
+        }
+        offset = end;
+    }
+    after_fragment.map(|after| last_include.unwrap_or(after))
+}
+
+fn end_of_line(source: &str, at: usize) -> usize {
+    source
+        .get(at..)
+        .and_then(|rest| rest.find('\n'))
+        .map_or(source.len(), |newline| at + newline + 1)
+}
+
+/// A line to insert at `at`, with a leading newline when `at` is in the middle of an existing line.
+fn line_at(source: &str, at: usize, text: &str) -> String {
+    let mut out = String::new();
+    if at > 0 && !source[..at].ends_with('\n') {
+        out.push('\n');
+    }
+    out.push_str(text);
+    out.push('\n');
+    out
+}
+
+/// **The action's own edit**, placed through the file's line index.
+fn action_with_edits<F: FileProvider + Clone>(
+    context: &FixContext<'_, F>,
+    title: String,
+    kind: CodeActionKind,
+    edits: Vec<(SourceRange, String)>,
+) -> Option<CodeAction> {
+    let held = context.session.files().held(&context.view.path)?;
+    let uri = util::path_to_uri(&context.view.path)?;
+    let mut placed = Vec::with_capacity(edits.len());
+    for (range, new_text) in edits {
+        placed.push(TextEdit {
+            range: Range::new(
+                util::position_in_file(held, range.start_offset)?,
+                util::position_in_file(held, range.end_offset())?,
+            ),
+            new_text,
+        });
+    }
+    Some(CodeAction {
+        title,
+        kind: Some(kind),
+        diagnostics: None,
+        edit: Some(workspace_edit(&uri, placed)),
+        command: None,
+        is_preferred: Some(false),
+        disabled: None,
+        data: None,
+    })
+}
+
+/// **`refactor.rewrite`: create a companion module file** — a module implementation unit, or a wrapper interface
+/// for a header. The edit creates the file and fills it; the build file that must add the unit is outside this
+/// server's reach.
+fn module_scaffolding<F: FileProvider + Clone>(context: &FixContext<'_, F>) -> Vec<CodeAction> {
+    let path = &context.view.path;
+    let Some(summary) = context.session.index().summary(path) else {
+        return Vec::new();
+    };
+    if !util::is_inside(path, context.session.root()) {
+        return Vec::new();
+    }
+    let mut actions = Vec::new();
+
+    if summary.modules.is_interface
+        && extension_of(path)
+            .is_some_and(|extension| MODULE_INTERFACE_EXTENSIONS.contains(&extension.as_str()))
+        && let Some(module) = summary.modules.module.as_deref()
+        && !context.session.index().summaries().any(|other| {
+            other.modules.module.as_deref() == Some(module)
+                && other.modules.partition.as_deref() == summary.modules.partition.as_deref()
+                && !other.modules.is_interface
+        })
+        && let Some(counterpart) =
+            handlers::switch_source_header::the_counterpart_of(context.session, path)
+        && !file_exists(context.session, &counterpart)
+    {
+        let content = match summary.modules.partition.as_deref() {
+            Some(partition) => format!("module {module}:{partition};\nimport :{partition};\n"),
+            None => format!("module {module};\n"),
+        };
+        let name = counterpart
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| counterpart.display().to_string());
+        if let Some(action) = create_file_action(
+            format!("Create implementation unit `{name}` for module `{module}`"),
+            &counterpart,
+            content,
+        ) {
+            actions.push(action);
+        }
+    }
+
+    if summary.modules.module.is_none()
+        && extension_of(path)
+            .is_some_and(|extension| HEADER_EXTENSIONS.contains(&extension.as_str()))
+        && let Some(module) = module_name_for_header(path)
+        && !interface_file_exists(context.session, path, &module)
+    {
+        let header = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let new_path = path.with_file_name(format!("{module}.cppm"));
+        let content = format!(
+            "module;\n#include \"{header}\"\nexport module {module};\n\n// Add export declarations or move declarations here to export them.\n"
+        );
+        if let Some(action) = create_file_action(
+            format!("Create module interface `{module}` for `{header}`"),
+            &new_path,
+            content,
+        ) {
+            actions.push(action);
+        }
+    }
+    actions
+}
+
+fn create_file_action(
+    title: String,
+    path: &std::path::Path,
+    content: String,
+) -> Option<CodeAction> {
+    let uri = util::path_to_uri(path)?;
+    let create = DocumentChangeOperation::Op(ResourceOp::Create(CreateFile {
+        uri: uri.clone(),
+        options: Some(CreateFileOptions {
+            overwrite: Some(false),
+            ignore_if_exists: Some(false),
+        }),
+        annotation_id: None,
+    }));
+    let edit = DocumentChangeOperation::Edit(lsp_types::TextDocumentEdit {
+        text_document: lsp_types::OptionalVersionedTextDocumentIdentifier { uri, version: None },
+        edits: vec![lsp_types::OneOf3::Left(TextEdit {
+            range: Range::new(
+                Position {
+                    line: 0,
+                    character: 0,
+                },
+                Position {
+                    line: 0,
+                    character: 0,
+                },
+            ),
+            new_text: content,
+        })],
+    });
+    Some(CodeAction {
+        title,
+        kind: Some(CodeActionKind::REFACTOR_REWRITE),
+        diagnostics: None,
+        edit: Some(WorkspaceEdit {
+            changes: None,
+            document_changes: Some(lsp_types::DocumentChanges::Operations(vec![create, edit])),
+            change_annotations: None,
+        }),
+        command: None,
+        is_preferred: Some(false),
+        disabled: None,
+        data: None,
+    })
+}
+
+fn file_exists<F: FileProvider + Clone>(session: &Session<F>, path: &std::path::Path) -> bool {
+    path.exists()
+        || session.index().summary(path).is_some()
+        || session.files().provider().read(path).is_some()
+}
+
+fn extension_of(path: &std::path::Path) -> Option<String> {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .map(str::to_ascii_lowercase)
+}
+
+/// A header's stem made into a module name: separators and characters an identifier cannot carry become `_`, and
+/// a leading digit gets one too.
+fn module_name_for_header(path: &std::path::Path) -> Option<String> {
+    let stem = path.file_stem()?.to_str()?;
+    let mut parts = Vec::new();
+    for part in stem.split('.') {
+        let mut name = String::new();
+        for character in part.chars() {
+            if character.is_ascii_alphanumeric() || character == '_' {
+                name.push(character);
+            } else {
+                name.push('_');
+            }
+        }
+        if name.is_empty() {
+            name.push('_');
+        }
+        if name
+            .chars()
+            .next()
+            .is_some_and(|character| character.is_ascii_digit())
+        {
+            name.insert(0, '_');
+        }
+        parts.push(name);
+    }
+    let name = parts.join(".");
+    util::is_module_name(&name).then_some(name)
+}
+
+fn interface_file_exists<F: FileProvider + Clone>(
+    session: &Session<F>,
+    path: &std::path::Path,
+    module: &str,
+) -> bool {
+    let Some(directory) = path.parent() else {
+        return true;
+    };
+    MODULE_INTERFACE_EXTENSIONS
+        .iter()
+        .any(|extension| file_exists(session, &directory.join(format!("{module}.{extension}"))))
+}
+
 /// **Every fix this server offers at a cursor**, in the order a client may show them.
 ///
 /// Only the tests call this now — the server asks [`fixes_of_named`] with the names a diagnostic named — so
@@ -392,21 +909,39 @@ pub fn fixes_of<F: FileProvider + Clone>(
 /// Two sources decide "which name is this about", and neither is enough alone: a cursor in the middle of a declaration
 /// is not on the name, and a client may send no diagnostics at all (a lightbulb with no squiggle in view). A name from
 /// either is a name to offer an include for.
+#[cfg(test)]
 pub fn fixes_of_named<F: FileProvider + Clone>(
     session: &Session<F>,
     view: &FileView,
     offset: file::coordinates::ReadingOffset,
     wanted: &[String],
 ) -> Vec<CodeAction> {
+    let file_offset = view.file_offset_of(offset);
+    fixes_of_named_at(session, view, offset, file_offset, wanted)
+}
+
+/// [`fixes_of_named`] with the cursor's position in the **written** file, which the caller may know more
+/// accurately than the rendering's span table — a cursor on an `#include` line has no token of its own in the
+/// rendering.
+fn fixes_of_named_at<F: FileProvider + Clone>(
+    session: &Session<F>,
+    view: &FileView,
+    offset: file::coordinates::ReadingOffset,
+    file_offset: Option<file::coordinates::FileOffset>,
+    wanted: &[String],
+) -> Vec<CodeAction> {
     let context = FixContext {
         session,
         view,
         offset,
+        file_offset,
     };
     let mut fixes = Vec::new();
     fixes.extend(include_fix(&context, wanted));
     fixes.extend(create_definition(&context));
     fixes.extend(implement_pure_virtuals(&context));
+    fixes.extend(module_conversions(&context));
+    fixes.extend(module_scaffolding(&context));
     // The next provider is one line: `fixes.extend(expand_macro_fix(&context));`
     fixes
 }
@@ -855,6 +1390,22 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn request_only_filters_request_driven_actions_by_kind() {
+        let action = CodeAction {
+            title: "rewrite".to_string(),
+            kind: Some(CodeActionKind::REFACTOR_REWRITE),
+            ..Default::default()
+        };
+        assert!(action_is_requested(&action, &[CodeActionKind::REFACTOR]));
+        assert!(action_is_requested(
+            &action,
+            &[CodeActionKind::REFACTOR_REWRITE]
+        ));
+        assert!(!action_is_requested(&action, &[CodeActionKind::QUICKFIX]));
+        assert!(action_is_requested(&action, &[]));
+    }
 
     fn a_project(use_cpp: &str) -> Session<MemoryFiles> {
         let files = MemoryFiles::new()
@@ -1409,5 +1960,238 @@ void f(int count) {
         }
         session.index_everything();
         session
+    }
+
+    fn actions_at<F: FileProvider + Clone>(
+        session: &Session<F>,
+        path: &std::path::Path,
+        at: usize,
+    ) -> Vec<CodeAction> {
+        let view = session
+            .view_of_the_rendering_now(path)
+            .expect("the file has a rendering");
+        let context = FixContext {
+            session,
+            view: &view,
+            offset: file::coordinates::ReadingOffset::new(0),
+            file_offset: Some(file::coordinates::FileOffset::new(at)),
+        };
+        let mut actions = module_conversions(&context);
+        actions.extend(module_scaffolding(&context));
+        actions
+    }
+
+    fn a_text_edit(action: &CodeAction) -> Option<&TextEdit> {
+        let lsp_types::DocumentChanges::Edits(documents) =
+            action.edit.as_ref()?.document_changes.as_ref()?
+        else {
+            return None;
+        };
+        let lsp_types::OneOf3::Left(edit) = documents.first()?.edits.first()? else {
+            return None;
+        };
+        Some(edit)
+    }
+
+    fn a_created_file(action: &CodeAction) -> Option<(String, String)> {
+        let lsp_types::DocumentChanges::Operations(operations) =
+            action.edit.as_ref()?.document_changes.as_ref()?
+        else {
+            return None;
+        };
+        let mut uri = None;
+        let mut text = None;
+        for operation in operations {
+            match operation {
+                DocumentChangeOperation::Op(ResourceOp::Create(create)) => {
+                    uri = Some(create.uri.as_str().to_string());
+                }
+                DocumentChangeOperation::Edit(edit) => {
+                    if let Some(lsp_types::OneOf3::Left(edit)) = edit.edits.first() {
+                        text = Some(edit.new_text.clone());
+                    }
+                }
+                _ => {}
+            }
+        }
+        Some((uri?, text?))
+    }
+
+    /// **An include of a header a module interface includes becomes that module's import.**
+    #[test]
+    fn an_include_of_a_module_wrapper_header_becomes_an_import() {
+        let source = "#include \"widget.h\"\nint use = 1;\n";
+        let files = MemoryFiles::new()
+            .with_file("/p/widget.h", "struct Widget { int size; };\n")
+            .with_file(
+                "/p/widget.cppm",
+                "export module widget;\n#include \"widget.h\"\n",
+            )
+            .with_file("/p/use.cpp", source);
+        let session = a_session(files, ["/p/widget.h", "/p/widget.cppm", "/p/use.cpp"]);
+        let path = PathBuf::from("/p/use.cpp");
+        let at = source.find("widget.h").expect("the include names it");
+        let view = session
+            .view_of_the_rendering_now(&path)
+            .expect("the rendering exists");
+        assert!(
+            view.reading_offset_of(file::coordinates::FileOffset::new(at))
+                .is_some(),
+            "a client cursor on the include line maps into the rendering"
+        );
+        let actions = actions_at(&session, &path, at);
+        let action = actions
+            .iter()
+            .find(|action| action.title.contains("import widget;"))
+            .unwrap_or_else(|| panic!("a module import is offered: {actions:?}"));
+        let edit = a_text_edit(action).expect("a text edit");
+        assert_eq!(edit.new_text, "import widget;");
+    }
+
+    /// **A header with no module interface becomes a header-unit import** — and that import can be converted back.
+    #[test]
+    fn a_header_without_a_module_converts_to_a_header_unit_import_and_back() {
+        let include = "#include \"plain.h\"\nint use = 1;\n";
+        let files = MemoryFiles::new()
+            .with_file("/p/plain.h", "int plain();\n")
+            .with_file("/p/use.cpp", include);
+        let session = a_session(files, ["/p/plain.h", "/p/use.cpp"]);
+        let path = PathBuf::from("/p/use.cpp");
+        let at = include.find("plain.h").expect("the include names it");
+        let actions = actions_at(&session, &path, at);
+        let action = actions
+            .iter()
+            .find(|action| action.title.contains("import \"plain.h\";"))
+            .unwrap_or_else(|| panic!("a header-unit import is offered: {actions:?}"));
+        assert_eq!(
+            a_text_edit(action).expect("a text edit").new_text,
+            "import \"plain.h\";"
+        );
+
+        let source = "import \"plain.h\";\nint use = 1;\n";
+        let files = MemoryFiles::new()
+            .with_file("/p/plain.h", "int plain();\n")
+            .with_file("/p/use.cpp", source);
+        let session = a_session(files, ["/p/plain.h", "/p/use.cpp"]);
+        let at = source.find("plain.h").expect("the import names it");
+        let actions = actions_at(&session, &path, at);
+        let action = actions
+            .iter()
+            .find(|action| action.title.contains("#include \"plain.h\""))
+            .unwrap_or_else(|| panic!("a `#include` is offered: {actions:?}"));
+        assert_eq!(
+            a_text_edit(action).expect("a text edit").new_text,
+            "#include \"plain.h\""
+        );
+    }
+
+    #[test]
+    fn a_module_files_include_conversion_is_placed_after_the_module_declaration() {
+        let source = "export module m;\nint before;\n#include \"plain.h\"\n";
+        let files = MemoryFiles::new()
+            .with_file("/p/plain.h", "int plain();\n")
+            .with_file("/p/m.cppm", source);
+        let session = a_session(files, ["/p/plain.h", "/p/m.cppm"]);
+        let at = source.find("plain.h").expect("the include names it");
+        let actions = actions_at(&session, std::path::Path::new("/p/m.cppm"), at);
+        let action = actions
+            .iter()
+            .find(|action| action.title.contains("import \"plain.h\";"))
+            .unwrap_or_else(|| panic!("a header-unit import is offered: {actions:?}"));
+        let lsp_types::DocumentChanges::Edits(documents) = action
+            .edit
+            .as_ref()
+            .and_then(|edit| edit.document_changes.as_ref())
+            .expect("the action replaces and inserts")
+        else {
+            panic!("expected text edits");
+        };
+        let edits = &documents[0].edits;
+        assert_eq!(
+            edits.len(),
+            2,
+            "the include is removed and the import inserted"
+        );
+        assert!(
+            edits.iter().any(|edit| matches!(
+                edit,
+                lsp_types::OneOf3::Left(edit)
+                    if edit.new_text == "import \"plain.h\";\n"
+                        && edit.range.start.line == 1
+                        && edit.range.start.character == 0
+            )),
+            "the import goes after the module declaration: {edits:?}"
+        );
+    }
+
+    /// **A header becomes a module interface file**: the wrapper keeps the include in the global module fragment
+    /// and declares the module named after the header's stem.
+    #[test]
+    fn a_header_offers_a_module_interface_file() {
+        let files = MemoryFiles::new()
+            .with_file("/p/widget.h", "struct Widget { int size; };\n")
+            .with_file("/p/other.cpp", "int other;\n");
+        let session = a_session(files, ["/p/widget.h", "/p/other.cpp"]);
+        let actions = actions_at(&session, std::path::Path::new("/p/widget.h"), 0);
+        let action = actions
+            .iter()
+            .find(|action| action.title.contains("Create module interface `widget`"))
+            .unwrap_or_else(|| panic!("a module interface is offered: {actions:?}"));
+        let (uri, text) = a_created_file(action).expect("the file is created with its text");
+        assert!(uri.ends_with("/p/widget.cppm"), "{uri}");
+        assert_eq!(
+            text,
+            "module;\n#include \"widget.h\"\nexport module widget;\n\n// Add export declarations or move declarations here to export them.\n"
+        );
+    }
+
+    /// **A module interface offers the implementation unit it lacks**, including the explicit partition import a
+    /// partition implementation needs because it has no implicit import of its interface.
+    #[test]
+    fn an_interface_offers_an_implementation_unit() {
+        let files = MemoryFiles::new().with_file(
+            "/p/widget.cppm",
+            "export module widget;\nexport int value();\n",
+        );
+        let session = a_session(files, ["/p/widget.cppm"]);
+        let actions = actions_at(&session, std::path::Path::new("/p/widget.cppm"), 0);
+        let action = actions
+            .iter()
+            .find(|action| {
+                action
+                    .title
+                    .contains("Create implementation unit `widget.cpp`")
+            })
+            .unwrap_or_else(|| panic!("an implementation unit is offered: {actions:?}"));
+        let (uri, text) = a_created_file(action).expect("the file is created with its text");
+        assert!(uri.ends_with("/p/widget.cpp"), "{uri}");
+        assert_eq!(text, "module widget;\n");
+
+        // An implementation unit with another file name is still an implementation of this module.
+        let files = MemoryFiles::new()
+            .with_file("/p/widget.cppm", "export module widget;\n")
+            .with_file("/p/widget_impl.cpp", "module widget;\n");
+        let session = a_session(files, ["/p/widget.cppm", "/p/widget_impl.cpp"]);
+        let actions = actions_at(&session, std::path::Path::new("/p/widget.cppm"), 0);
+        assert!(
+            !actions
+                .iter()
+                .any(|action| action.title.contains("Create implementation unit")),
+            "a module that already has an implementation is not given a second: {actions:?}"
+        );
+
+        let files = MemoryFiles::new().with_file(
+            "/p/widget-part.cppm",
+            "export module widget:part;\nexport int part();\n",
+        );
+        let session = a_session(files, ["/p/widget-part.cppm"]);
+        let actions = actions_at(&session, std::path::Path::new("/p/widget-part.cppm"), 0);
+        let action = actions
+            .iter()
+            .find(|action| action.title.contains("Create implementation unit"))
+            .unwrap_or_else(|| panic!("a partition implementation is offered: {actions:?}"));
+        let (uri, text) = a_created_file(action).expect("the file is created with its text");
+        assert!(uri.ends_with("/p/widget-part.cpp"), "{uri}");
+        assert_eq!(text, "module widget:part;\nimport :part;\n");
     }
 }

@@ -226,7 +226,10 @@ pub use index::{
     name_completions_at, outcome_of, summarize, symbol_references,
 };
 pub use macros::{MacroBody, MacroDef, MacroTable, Parameter, ParameterKind};
-pub use module_info::{ImportDeclaration, ImportTarget, ModuleInfo, ModuleUnit};
+pub use module_info::{
+    ImportDeclaration, ImportTarget, ModuleInfo, ModuleNameOccurrence, ModuleUnit,
+    import_declarations_in_source, module_name_occurrences,
+};
 pub use modules::{
     ImportEdge, ImportOutcome, MAX_IMPORT_DEPTH, ModuleGraph, ModuleScanner, ModuleUnitEntry,
     scan_imports,
@@ -256,7 +259,8 @@ pub use inlay::{ClosingBraceHint, ParameterHint, ParameterStyle, TypeHint, TypeH
 pub use session::{
     CUDA_SOURCE_EXTENSIONS, CookedReading, DiagnosticReading, ExpressionType, FileContext,
     FileContextCompiler, FileContextHeader, FileContextIncludePath, FileDiagnostic,
-    FileDiagnostics, HeaderContextOrigin, HeaderContextSite, ModuleImport, ModuleNote,
+    FileDiagnostics, HeaderContextOrigin, HeaderContextSite, ModuleGraphDependency,
+    ModuleGraphFile, ModuleGraphReport, ModuleGraphTarget, ModuleImport, ModuleNote,
     ModuleUnitTarget, OpenDocuments, Session, SessionFiles, UnitStats, WrittenAttribute,
     ascend_source_extensions, cuda_source_extensions, source_extensions,
 };

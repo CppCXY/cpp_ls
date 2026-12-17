@@ -1079,3 +1079,145 @@ fn a_client_can_walk_the_class_hierarchy() {
         "`Base`'s subtypes name the class that derives from it: {subtypes}"
     );
 }
+
+/// **A module rename edits the declaring units and every import; a partition rename edits only its own
+/// partition and its imports.** The fixture has one primary interface that re-exports a partition and one
+/// plain importer, so the two renames must touch different ranges in the same files.
+#[test]
+fn module_and_partition_names_are_renamed_across_units_and_imports() {
+    let project = Project::new("rename-modules");
+    let interface = "export module m;\nexport import :part;\nexport int value();\n";
+    let partition = "export module m:part;\nexport int area();\n";
+    let main = "import m;\nint use = 1;\n";
+    project.write("m.cppm", interface);
+    project.write("m-part.cppm", partition);
+    project.write("main.cpp", main);
+
+    let mut server = Server::start(project.root());
+    let interface_uri = uri_of(&project.root().join("m.cppm"));
+    let partition_uri = uri_of(&project.root().join("m-part.cppm"));
+    let main_uri = uri_of(&project.root().join("main.cpp"));
+    server.request(
+        1,
+        "initialize",
+        json!({
+            "processId": std::process::id(),
+            "rootUri": uri_of(project.root()),
+            "capabilities": {},
+        }),
+    );
+    server.notify("initialized", json!({}));
+    for (uri, text) in [
+        (interface_uri.clone(), interface),
+        (partition_uri.clone(), partition),
+        (main_uri.clone(), main),
+    ] {
+        server.notify(
+            "textDocument/didOpen",
+            json!({
+                "textDocument": {
+                    "uri": uri,
+                    "languageId": "cpp",
+                    "version": 1,
+                    "text": text,
+                }
+            }),
+        );
+    }
+
+    let (line, character) = position_of(main, " m");
+    let prepared = server.ask_until(100, |id| {
+        json!({
+            "id": id,
+            "method": "textDocument/prepareRename",
+            "params": {
+                "textDocument": { "uri": main_uri },
+                "position": { "line": line, "character": character },
+            },
+        })
+    });
+    assert_eq!(
+        prepared["result"]["placeholder"], "m",
+        "the box starts with the module name: {prepared}"
+    );
+    assert_eq!(
+        prepared["result"]["range"]["end"],
+        json!({ "line": line, "character": character }),
+        "{prepared}"
+    );
+
+    let renamed = server.ask_until(200, |id| {
+        json!({
+            "id": id,
+            "method": "textDocument/rename",
+            "params": {
+                "textDocument": { "uri": main_uri },
+                "position": { "line": line, "character": character },
+                "newName": "geometry",
+            },
+        })
+    });
+    let changes = renamed["result"]["changes"]
+        .as_object()
+        .unwrap_or_else(|| panic!("a workspace edit was expected: {renamed}"));
+    assert_eq!(changes.len(), 3, "all three units are edited: {renamed}");
+    let edits: Vec<&Value> = changes
+        .values()
+        .flat_map(|edits| edits.as_array().into_iter().flatten())
+        .collect();
+    assert_eq!(
+        edits.len(),
+        3,
+        "one module-name edit in each file: {renamed}"
+    );
+    assert!(
+        edits
+            .iter()
+            .all(|edit| edit["newText"] == json!("geometry")),
+        "every edit writes the module name: {renamed}"
+    );
+
+    let (line, character) = position_of(partition, ":part");
+    let prepared = server.ask_until(300, |id| {
+        json!({
+            "id": id,
+            "method": "textDocument/prepareRename",
+            "params": {
+                "textDocument": { "uri": partition_uri },
+                "position": { "line": line, "character": character },
+            },
+        })
+    });
+    assert_eq!(
+        prepared["result"]["placeholder"], "part",
+        "the box starts with the partition name: {prepared}"
+    );
+
+    let renamed = server.ask_until(400, |id| {
+        json!({
+            "id": id,
+            "method": "textDocument/rename",
+            "params": {
+                "textDocument": { "uri": partition_uri },
+                "position": { "line": line, "character": character },
+                "newName": "segment",
+            },
+        })
+    });
+    let changes = renamed["result"]["changes"]
+        .as_object()
+        .unwrap_or_else(|| panic!("a workspace edit was expected: {renamed}"));
+    assert_eq!(
+        changes.len(),
+        2,
+        "the partition declaration and its re-export are edited, not the plain importer: {renamed}"
+    );
+    let edits: Vec<&Value> = changes
+        .values()
+        .flat_map(|edits| edits.as_array().into_iter().flatten())
+        .collect();
+    assert!(
+        edits.iter().all(|edit| edit["newText"] == json!("segment")),
+        "every edit writes the partition name: {renamed}"
+    );
+}

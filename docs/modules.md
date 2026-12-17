@@ -107,10 +107,14 @@ The module-semantics check reports the structural mistakes a C++ compiler reject
 - `module-export-misplaced` — `export` in an implementation unit, after `module : private;`, or before
   the module declaration.
 - `module-header-unit-not-found` — a header-unit import whose header no include search finds.
+- `module-header-unit-is-module` — a header-unit import resolves to a file that is really a module
+  interface or implementation unit. The message names the module and points at the module import or
+  `#include` replacement.
 
 The scanner supplies import resolutions the index cannot: a file that exists but declares another module
 is a code mistake, while a module nothing in the project declares may live outside the project and is
-still only a note (`module-note`).
+still only a note (`module-note`). An unresolved header unit reports the places it searched instead of
+only a count.
 
 ### Program reads
 
@@ -133,9 +137,78 @@ The server currently provides:
   interface;
 - information diagnostics for a module or partition the project cannot name, with toolchain-specific
   guidance where the compiler was identified;
-- references and code-lens counts that include files importing a module interface.
+- references and code-lens counts that include files importing a module interface;
+- rename of a module or partition name in declarations and imports across the project;
+- code actions that replace an `#include` with the named-module import a module interface provides, or
+  with a header-unit import when no module provides it, and that convert a plain header-unit import back
+  to `#include`;
+- code actions that create a module interface wrapper from a header and generate an implementation unit
+  for a module interface or partition;
+- `cpp_inspect modules` (alias `module-graph`) to print the project's module/import graph.
 
-Module-name/partition **rename** and larger module refactorings are not implemented yet.
+### Module and partition rename
+
+Rename edits the written source of every module unit and import that names the module or partition. The
+search reads the raw files with preprocessor directives masked, so imports in an inactive branch are
+updated too; module and partition name ranges are kept separate, so renaming a module leaves partition
+names and renaming a partition leaves module names alone. A partition rename is limited to units of the
+same module.
+
+The edit is **source text only**. It does not rename files, include paths, build-system entries or BMIs,
+and it does not add or remove files. A rename is refused while indexing is pending, when a project file
+cannot be read or is not held, when a file is outside the project root, for an invalid dotted name, or
+when the new module/partition is already claimed by another unit. Putting the declaration in a file
+whose name no longer matches the module naming convention is a build configuration change this server
+does not make.
+
+### Include/import conversion and module scaffolding
+
+An include conversion is offered at a resolved, unconditional `#include`:
+
+- if the included file is a module interface, or a module interface includes it, the action offers
+  `import module;` (or `import :partition;` from within the same module);
+- otherwise the action offers a header-unit import in the same angle or quoted spelling.
+
+For a module file, a conversion places the import after the module declaration and removes the include
+from wherever it was (a directive that starts exactly at that insertion point is replaced in place). The
+reverse header-unit conversion removes a plain header-unit import and restores `#include`; it is refused
+for `export import`, because an include cannot carry the re-export. In a module file the include is placed
+in the global module fragment, with `module;` added when the file has no fragment yet. Conditional
+includes are left alone by the conversion.
+
+The header wrapper action creates `<module>.cppm` beside the header, named from the sanitized header
+stem, with the header in the global module fragment:
+
+```cpp
+module;
+#include "widget.h"
+export module widget;
+
+// Add export declarations or move declarations here to export them.
+```
+
+An implementation-unit action creates the missing companion source file (never overwriting an existing
+one, and not offering a second implementation when a unit with another file name already declares the
+same module/partition). A primary interface produces `module m;`; a partition interface produces
+`module m:part;` followed by `import :part;`, because a partition implementation unit has no implicit
+import. The interface action deliberately does not guess export declarations for the wrapper:
+declarations still need `export` or `export using` declarations. Neither action edits the build system,
+and file creation needs a client that supports `workspace.workspaceEdit.resourceOperations` with
+`documentChanges`.
+
+### Module graph inspector
+
+`cpp_inspect modules` prints a JSON answer with `complete`, `pending_files`, `pending_units` and one
+`files` entry per module unit or file with module imports. Each entry has its module/partition,
+interface flag, private-fragment flag, and imports with kind (`module`, `partition`, `header-unit`),
+resolved file when known, re-export/private/conditional flags and the import's position. A named
+module's resolved file comes from the project index's interface table; partitions and header units use
+the resolved paths in their summaries. The command implies `--index --all-files` and may omit `--file`;
+`--text` prints a line-oriented view and `--including <substring>` filters files.
+
+The graph is built from summaries, so unresolved header units are absent (they remain diagnostics) and a
+non-zero `pending_*` count means indexing was still in progress. It is a navigation/report view, not a
+compiler's semantic module graph.
 
 ## 2. Known gaps and roadmap
 
@@ -158,13 +231,19 @@ diagnostics above are implemented. No P0 semantic-correctness item remains open.
   walks the include graph's reverse edges. Module interface and partition changes should have an
   explicit invalidation path.
 
+These three items were investigated in
+[`module-p1-feasibility.md`](module-p1-feasibility.md). All three are feasible; the report records the
+data-model choices, risk points and a suggested first slice for each. No P1 implementation is part of
+this change.
+
 ### P2 — editor workflows
 
-- Rename a module or partition and update its imports.
-- Convert `#include` to `import` (and back when a header is not importable), create a module interface
-  from a header, and generate an implementation unit.
-- Add header-unit diagnostics to the same quality as named-module diagnostics.
-- Expose the module/import graph as a navigable view or an inspector command.
+All four P2 workflows are implemented: module/partition rename, include/import conversion with header
+wrapper and implementation-unit scaffolding, the header-unit-is-module diagnostic with search-detail
+messages, and the summary-based module graph in `cpp_inspect modules`. The limits of each workflow are
+stated under "Editor features" above; the main gaps are that renames are source-only, generated files
+need build-system registration, and the inspector shows resolved edges rather than diagnosing every
+missing edge.
 
 ## 3. Non-goals
 
@@ -184,6 +263,11 @@ diagnostics above are implemented. No P0 semantic-correctness item remains open.
 | Program reads and module-interface scheduling | `crates/cpp_code_analysis/src/session/units.rs` |
 | Module diagnostics | `crates/cpp_code_analysis/src/sema/check/module_semantics.rs`, `session/diagnostics.rs` |
 | Module LSP queries | `crates/cpp_code_analysis/src/session/queries.rs`, `crates/cpp_ls/src/handlers/` |
+| Module/partition occurrence ranges and raw import parsing | `crates/cpp_code_analysis/src/sema/module_info.rs` |
+| Module/partition rename | `crates/cpp_ls/src/handlers/rename/modules.rs`, `rename/mod.rs` |
+| Include/import conversion and module scaffolding | `crates/cpp_ls/src/handlers/code_action/mod.rs` |
+| Summary-based module graph | `crates/cpp_code_analysis/src/session/module_graph.rs` |
+| Module graph inspector | `crates/cpp_inspect/src/{main,questions,caps}.rs` |
 
 ## 5. Tests
 
@@ -198,4 +282,11 @@ diagnostics above are implemented. No P0 semantic-correctness item remains open.
 - `crates/cpp_code_analysis/src/session/tests/closure.rs` and `names.rs` — reachable members of a
   visible class, while unexported names from a module's included headers stay private.
 - `crates/cpp_ls/tests/suite/module_implementation.rs` and the handshake tests — interface-to-
-  implementation navigation and background module reads.
+  implementation navigation and background module reads; the navigation handshake also covers module and
+  partition rename across units and imports.
+- `crates/cpp_code_analysis/src/session/tests/module_graph.rs` — module units, resolved module,
+  partition and header-unit edges from summaries.
+- `crates/cpp_ls/src/handlers/rename/modules.rs` — module and partition rename, validation, collision
+  refusal and partition-owner inference.
+- `crates/cpp_ls/src/handlers/code_action/mod.rs` — include-to-module/header-unit conversion and back,
+  wrapper interface creation, implementation-unit creation for primary and partition interfaces.

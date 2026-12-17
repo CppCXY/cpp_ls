@@ -2016,6 +2016,7 @@ mod indexing;
 pub mod inlay;
 mod lifecycle;
 mod memory;
+mod module_graph;
 mod navigation;
 mod pump;
 mod queries;
@@ -2031,6 +2032,9 @@ pub use file_context::{
     HeaderContextOrigin,
 };
 pub use header_context::HeaderContextSite;
+pub use module_graph::{
+    ModuleGraphDependency, ModuleGraphFile, ModuleGraphReport, ModuleGraphTarget,
+};
 pub use queries::{MacroInvocationSite, WrittenAttribute};
 
 /// Which reading answered a file's diagnostics — see [`Session::diagnostics`].

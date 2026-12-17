@@ -53,3 +53,37 @@ pub fn is_inside(path: &std::path::Path, root: &std::path::Path) -> bool {
     let root = flatten(root);
     path == root || path.starts_with(&format!("{root}/"))
 }
+
+/// **A module or partition name is one or more identifiers separated by dots.**
+///
+/// Checked by the same lexer that reads source: keywords, operators, whitespace and comments in the middle of a
+/// name are refused because a replacement carrying them would not be the name the client is being shown.
+pub(crate) fn is_module_name(name: &str) -> bool {
+    if name.is_empty() {
+        return false;
+    }
+    let (tokens, _) = cpp_parser::lex(name, &cpp_parser::LexerConfig::default());
+    let mut identifiers = 0usize;
+    let mut expecting_identifier = true;
+    for token in tokens {
+        if token.kind == cpp_parser::CppTokenKind::Eof {
+            continue;
+        }
+        if cpp_parser::is_trivia(token.kind) {
+            return false;
+        }
+        if expecting_identifier {
+            if token.kind != cpp_parser::CppTokenKind::Identifier {
+                return false;
+            }
+            identifiers += 1;
+            expecting_identifier = false;
+        } else {
+            if token.kind != cpp_parser::CppTokenKind::Dot {
+                return false;
+            }
+            expecting_identifier = true;
+        }
+    }
+    identifiers > 0 && !expecting_identifier
+}

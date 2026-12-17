@@ -354,7 +354,7 @@ pub(crate) fn is_a_source_file(path: &Path) -> bool {
         })
 }
 
-fn source_files(root: &Path) -> Vec<PathBuf> {
+pub(crate) fn source_files(root: &Path) -> Vec<PathBuf> {
     const EXTENSIONS: &[&str] = &[
         "c", "cc", "cpp", "cxx", "c++", "h", "hh", "hpp", "hxx", "h++", "ipp", "inl", "tcc",
         "cppm", "ixx", "cu", "cuh",

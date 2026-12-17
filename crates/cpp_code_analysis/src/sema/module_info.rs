@@ -45,6 +45,7 @@
 
 use cpp_parser::SourceRange;
 use cpp_parser::source_range;
+use cpp_parser::{CppAstNode, CppModulePartition, CppParser, ParserConfig};
 use cpp_parser::{CppSyntaxKind, CppSyntaxNode, CppTokenKind};
 
 use crate::token::tokens_of;
@@ -171,6 +172,139 @@ pub struct ImportDeclaration {
     pub is_reexport: bool,
     /// Where the declaration is, so a diagnostic can point at it.
     pub range: SourceRange,
+}
+
+/// **One module or partition name a file writes**, with the range of each name component.
+///
+/// A module declaration names both its module and, when written, its partition; an import may name only the
+/// partition because it belongs to the file's own module. Keeping the two ranges separate is what lets a
+/// module rename leave a partition's name alone, and a partition rename leave the module's name alone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModuleNameOccurrence {
+    /// The module name without any partition.
+    pub module: Box<str>,
+    /// The range of the module name, when the file writes it. A partition-only import does not.
+    pub module_range: Option<SourceRange>,
+    /// The partition name, when one is written.
+    pub partition: Option<Box<str>>,
+    /// The range of the partition name (without the colon), when one is written.
+    pub partition_range: Option<SourceRange>,
+    /// Whether this occurrence is part of a module declaration rather than an import.
+    pub is_declaration: bool,
+}
+
+/// **Every module and partition name a file's own source writes**, in source order.
+///
+/// The text is parsed with its preprocessor directives masked rather than cooked: a module rename must update
+/// the declaration and imports in every branch, not only the one this configuration currently compiles. Masking
+/// preserves every byte offset, so the returned ranges are ranges in the source that was passed in.
+pub fn module_name_occurrences(source: &str) -> Vec<ModuleNameOccurrence> {
+    let parser_text = crate::file::view::mask_preprocessor_directives(source);
+    let tree = CppParser::parse(&parser_text, ParserConfig::default());
+    let root = tree.get_red_root();
+    let declared_module = ModuleInfo::from_tree(&root).module_name;
+    let mut occurrences = Vec::new();
+
+    for node in root.descendants() {
+        match CppSyntaxKind::from(node.kind()) {
+            CppSyntaxKind::ModuleDecl => {
+                let (module, partition) = module_parts_with_ranges(&node);
+                if let Some((module, module_range)) = module {
+                    let (partition, partition_range) = match partition {
+                        Some((partition, range)) => (Some(partition), Some(range)),
+                        None => (None, None),
+                    };
+                    occurrences.push(ModuleNameOccurrence {
+                        module,
+                        module_range: Some(module_range),
+                        partition,
+                        partition_range,
+                        is_declaration: true,
+                    });
+                }
+            }
+            CppSyntaxKind::ImportDecl => {
+                let module = node
+                    .children()
+                    .find(|child| CppSyntaxKind::from(child.kind()) == CppSyntaxKind::ModuleName)
+                    .map(|child| (read_dotted_name(&child), source_range(child.text_range())));
+                let partition = node
+                    .children()
+                    .find(|child| CppModulePartition::can_cast(child.kind().into()))
+                    .and_then(|part| {
+                        part.children()
+                            .find(|inner| {
+                                CppSyntaxKind::from(inner.kind()) == CppSyntaxKind::ModuleName
+                            })
+                            .map(|inner| {
+                                (read_dotted_name(&inner), source_range(inner.text_range()))
+                            })
+                    });
+                match (module, partition) {
+                    (Some((module, module_range)), partition) => {
+                        occurrences.push(ModuleNameOccurrence {
+                            module,
+                            module_range: Some(module_range),
+                            partition: partition.as_ref().map(|(name, _)| name.clone()),
+                            partition_range: partition.map(|(_, range)| range),
+                            is_declaration: false,
+                        });
+                    }
+                    (None, Some((partition, partition_range))) => {
+                        if let Some(module) = declared_module.clone() {
+                            occurrences.push(ModuleNameOccurrence {
+                                module,
+                                module_range: None,
+                                partition: Some(partition),
+                                partition_range: Some(partition_range),
+                                is_declaration: false,
+                            });
+                        }
+                    }
+                    (None, None) => {}
+                }
+            }
+            _ => {}
+        }
+    }
+
+    occurrences
+}
+
+/// **Every import declaration a file's own source writes**, in source order.
+///
+/// The parsing rule is the same as [`module_name_occurrences`]: directives are masked so the offsets stay the
+/// file's, and every branch is read so a conversion or a diagnostic does not stop at the active configuration.
+pub fn import_declarations_in_source(source: &str) -> Vec<ImportDeclaration> {
+    let parser_text = crate::file::view::mask_preprocessor_directives(source);
+    let tree = CppParser::parse(&parser_text, ParserConfig::default());
+    ModuleInfo::from_tree(&tree.get_red_root()).imports
+}
+
+/// The module and partition names of a declaration, each with the range of its `ModuleName` child.
+fn module_parts_with_ranges(
+    node: &CppSyntaxNode,
+) -> (
+    Option<(Box<str>, SourceRange)>,
+    Option<(Box<str>, SourceRange)>,
+) {
+    let mut module = None;
+    let mut partition = None;
+    for child in node.children() {
+        match CppSyntaxKind::from(child.kind()) {
+            CppSyntaxKind::ModuleName if module.is_none() => {
+                module = Some((read_dotted_name(&child), source_range(child.text_range())));
+            }
+            CppSyntaxKind::ModulePartition => {
+                partition = child
+                    .children()
+                    .find(|inner| CppSyntaxKind::from(inner.kind()) == CppSyntaxKind::ModuleName)
+                    .map(|inner| (read_dotted_name(&inner), source_range(inner.text_range())));
+            }
+            _ => {}
+        }
+    }
+    (module, partition)
 }
 
 /// What a file declares about modules.

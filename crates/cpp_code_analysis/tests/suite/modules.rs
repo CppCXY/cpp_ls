@@ -2733,6 +2733,29 @@ fn module_mistakes_are_reported_with_their_own_codes() {
         !found.contains(&DiagnosticCode::ModuleHeaderUnitNotFound),
         "{found:?}"
     );
+
+    // A header-unit import that names a module interface is not importing a header unit at all.
+    let files = MemoryFiles::new()
+        .with_file("m.cppm", "export module m;\nexport int value();\n")
+        .with_file("main.cpp", "import \"m.cppm\";\n");
+    let providers = SessionFiles::new(OpenDocuments::new(), files);
+    let mut session = Session::with_config(
+        ".",
+        providers,
+        WatchFilter::new("."),
+        CompilerConfig::default(),
+    );
+    session.add_project_files([
+        std::path::PathBuf::from("m.cppm"),
+        std::path::PathBuf::from("main.cpp"),
+    ]);
+    session.want_cooked_reading(Path::new("main.cpp"));
+    session.index_everything();
+    let found = codes(&session, "main.cpp");
+    assert!(
+        found.contains(&DiagnosticCode::ModuleHeaderUnitIsModule),
+        "{found:?}"
+    );
 }
 
 /// **GCC's standard module is a source file inside the include tree** — `<c++ include>/bits/std.cc`.

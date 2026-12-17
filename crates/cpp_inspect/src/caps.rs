@@ -240,6 +240,17 @@ const COMMANDS: &[Command] = &[
         ],
     ),
     command(
+        "modules",
+        "The project's module graph: module units, their partitions, and every module, partition and header-unit import the summaries resolve. `--index --all-files` are implied, and `--file` may be omitted.",
+        false,
+        &[argument(
+            "including",
+            "string",
+            "Only files whose path contains this.",
+            false,
+        )],
+    ),
+    command(
         "batch",
         "Read newline-delimited JSON requests on stdin and answer each on one line of stdout.",
         false,

@@ -6,6 +6,7 @@
 use super::*;
 use crate::FileSummary;
 use crate::FileView;
+use crate::ImportOutcome;
 use crate::ImportTarget;
 use crate::ModuleInfo;
 use crate::ModuleScanner;
@@ -483,6 +484,24 @@ impl<F: FileProvider + Clone> Session<F> {
             let at_in_file = view
                 .file_offset_of(ReadingOffset::new(at))
                 .map_or(at, |at| at.get());
+            // **A resolved header unit is still interesting to the check**: it can name a module unit, which is
+            // not a header at all. Give the check the target file id here rather than losing the edge because the
+            // index already answered where it goes.
+            if matches!(declaration.target, ImportTarget::HeaderUnit { .. })
+                && let Some(unit) = summary
+                    .modules
+                    .header_units
+                    .iter()
+                    .find(|unit| unit.at as usize == at_in_file)
+                && let Some(file) = index.file_id_of(&unit.target)
+            {
+                found.push(sema::check::ModuleImportResolution {
+                    target: declaration.target.clone(),
+                    outcome: ImportOutcome::Resolved(file),
+                    range: declaration.range,
+                });
+                continue;
+            }
             let already_resolved = match &declaration.target {
                 ImportTarget::Module(name) => index.interface_unit_of(name).is_some(),
                 ImportTarget::Partition(_) => summary

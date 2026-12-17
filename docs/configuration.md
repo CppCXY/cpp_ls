@@ -42,7 +42,8 @@ build_database.json     { "sets": [ { "translation-units": [ { "source": "src/a.
   `work-directory`, which is how CMake writes it.
 * **What is not read (yet):** the module metadata a build database carries — `provides`/`requires`, BMI paths,
   `visible-sets`. Modules are resolved from their **interface sources** instead, which needs no build output; see
-  [`cpp-support.md`](cpp-support.md).
+  [`cpp-support.md`](cpp-support.md). The feasibility and proposed data model are in
+  [`module-p1-feasibility.md`](module-p1-feasibility.md).
 * **Response files are followed** either way: CMake writes a target's include paths into
   `@CMakeFiles/<target>.dir/includes_CXX.rsp` and names that file in the command, so a reader that did not expand them
   would see a project with no include paths at all.
