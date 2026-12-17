@@ -20,6 +20,7 @@
 //! When one of these starts working, the test that pins it fails, and the fix is to move the line from the
 //! second list to the first. That is the whole mechanism, and it is deliberately the cheapest one available.
 
+use crate::common;
 use cpp_parser::CppKind;
 use cpp_parser::CppSyntaxNode;
 use cpp_parser::set_locale;
@@ -42,7 +43,7 @@ enum Where {
 #[test]
 fn a_variable_template_partial_specialization_is_parsed() {
     let source = "template<typename _Range>\ninline constexpr bool enable_borrowed_range<View<_Range>> = enable_borrowed_range<_Range>;\n";
-    let tree = crate::common::parse_with_directives(source, ParserConfig::default());
+    let tree = common::parse_with_directives(source, ParserConfig::default());
     assert!(
         tree.get_errors().is_empty(),
         "a variable template partial specialization is valid: {:?}",
@@ -53,7 +54,7 @@ fn a_variable_template_partial_specialization_is_parsed() {
 #[test]
 fn a_gnu_extension_using_declaration_is_parsed() {
     let source = "void f() { __extension__ using uint128 = unsigned __int128; }\n";
-    let tree = crate::common::parse_with_directives(source, ParserConfig::default());
+    let tree = common::parse_with_directives(source, ParserConfig::default());
     assert!(
         tree.get_errors().is_empty(),
         "GCC's `__extension__ using` is a valid extension: {:?}",
@@ -64,7 +65,7 @@ fn a_gnu_extension_using_declaration_is_parsed() {
 #[test]
 fn a_gnu_extension_template_declaration_is_parsed() {
     let source = "__extension__ template<> struct S<int> { static const int value = 1; };\n";
-    let tree = crate::common::parse_with_directives(source, ParserConfig::default());
+    let tree = common::parse_with_directives(source, ParserConfig::default());
     assert!(
         tree.get_errors().is_empty(),
         "GCC's `__extension__ template` is a valid extension: {:?}",
@@ -75,7 +76,7 @@ fn a_gnu_extension_template_declaration_is_parsed() {
 #[test]
 fn an_extern_cpp_linkage_block_is_parsed() {
     let source = "extern \"C++\" { namespace std { struct S { }; } }\ntemplate<typename T> concept C = true;\n";
-    let tree = crate::common::parse_with_directives(source, ParserConfig::default());
+    let tree = common::parse_with_directives(source, ParserConfig::default());
     assert!(
         tree.get_errors().is_empty(),
         "GCC's language-linkage block is valid: {:?}",
@@ -86,7 +87,7 @@ fn an_extern_cpp_linkage_block_is_parsed() {
 #[test]
 fn a_memcmp_ordered_with_declaration_does_not_poison_the_next_concept() {
     let source = "namespace std {\ntemplate<typename _Tp, bool _TreatAsBytes = __is_byte<_Tp>::__value > struct __is_memcmp_ordered { static const bool __value = _Tp(-1) > _Tp(1); };\ntemplate<typename _Tp> struct __is_memcmp_ordered<_Tp, false> { static const bool __value = false; };\ntemplate<typename _Tp, typename _Up, bool = sizeof(_Tp) == sizeof(_Up)> struct __is_memcmp_ordered_with { static const bool __value = __is_memcmp_ordered<_Tp>::__value && __is_memcmp_ordered<_Up>::__value; };\n}\ntemplate<typename T> concept C = true;\n";
-    let tree = crate::common::parse_with_directives(source, ParserConfig::default());
+    let tree = common::parse_with_directives(source, ParserConfig::default());
     assert!(
         tree.get_errors().is_empty(),
         "the three memcmp declarations must not poison the concept: {:?}",
@@ -97,7 +98,7 @@ fn a_memcmp_ordered_with_declaration_does_not_poison_the_next_concept() {
 #[test]
 fn a_concept_after_an_attributed_function_is_parsed() {
     let source = "template<typename _II1, typename _II2, typename _Compare>\n[[__nodiscard__]] constexpr inline bool lexicographical_compare(_II1 __first1, _II1 __last1, _II2 __first2, _II2 __last2, _Compare __comp) { ; ; return std::__lexicographical_compare_impl(__first1, __last1, __first2, __last2, __gnu_cxx::__ops::__iter_comp_iter(__comp)); }\ntemplate<typename _Iter1, typename _Iter2>\nconcept _memcmp_ordered_with = (__is_memcmp_ordered_with<iter_value_t<_Iter1>, iter_value_t<_Iter2>>::__value) && contiguous_iterator<_Iter1> && contiguous_iterator<_Iter2>;\n";
-    let tree = crate::common::parse_with_directives(source, ParserConfig::default());
+    let tree = common::parse_with_directives(source, ParserConfig::default());
     assert!(
         tree.get_errors().is_empty(),
         "the concept follows an attributed function: {:?}",
@@ -115,7 +116,7 @@ fn a_concept_after_an_attributed_function_with_a_file_boundary_is_parsed() {
         second,
         second + "contiguous_iterator<_Iter2>".len(),
     ] {
-        let tree = crate::common::parse_with_directives(
+        let tree = common::parse_with_directives(
             source,
             ParserConfig::default().with_file_boundaries(vec![boundary]),
         );
@@ -130,7 +131,7 @@ fn a_concept_after_an_attributed_function_with_a_file_boundary_is_parsed() {
 #[test]
 fn a_parenthesised_template_id_followed_by_a_concept_id_is_not_a_cast() {
     let source = "template<typename A, typename B> struct X { static const bool v = true; };\ntemplate<typename A, typename B> concept C = (X<A, B>::v) && Z<A>;\n";
-    let tree = crate::common::parse_with_directives(source, ParserConfig::default());
+    let tree = common::parse_with_directives(source, ParserConfig::default());
     assert!(
         tree.get_errors().is_empty(),
         "`(X<A, B>::v) && Z<A>` is a logical expression, not a cast: {:?}",
@@ -141,7 +142,7 @@ fn a_parenthesised_template_id_followed_by_a_concept_id_is_not_a_cast() {
 #[test]
 fn a_cast_to_a_builtin_character_type_is_parsed() {
     let source = "constexpr unsigned f() { return ((wchar_t)1 << 2); }\n";
-    let tree = crate::common::parse_with_directives(source, ParserConfig::default());
+    let tree = common::parse_with_directives(source, ParserConfig::default());
     assert!(
         tree.get_errors().is_empty(),
         "`(wchar_t)1` is a cast, not a parenthesised name: {:?}",
@@ -152,7 +153,7 @@ fn a_cast_to_a_builtin_character_type_is_parsed() {
 #[test]
 fn a_cast_to_gnu_int128_is_parsed() {
     let source = "constexpr int f() { return ((__int128)1 < 0); }\n";
-    let tree = crate::common::parse_with_directives(source, ParserConfig::default());
+    let tree = common::parse_with_directives(source, ParserConfig::default());
     assert!(
         tree.get_errors().is_empty(),
         "`(__int128)1` is a GNU builtin cast: {:?}",
@@ -163,7 +164,7 @@ fn a_cast_to_gnu_int128_is_parsed() {
 #[test]
 fn a_variable_template_partial_specialization_with_nested_angles_is_parsed() {
     let source = "template<typename A, typename B> inline constexpr bool F<X<Y<A, B>>> = true;\ntemplate<typename A> inline constexpr bool F<Z<A>> = false;\n";
-    let tree = crate::common::parse_with_directives(source, ParserConfig::default());
+    let tree = common::parse_with_directives(source, ParserConfig::default());
     assert!(
         tree.get_errors().is_empty(),
         "nested template-id specializations are valid: {:?}",
@@ -174,7 +175,7 @@ fn a_variable_template_partial_specialization_with_nested_angles_is_parsed() {
 #[test]
 fn the_enable_borrowed_range_specialization_is_parsed() {
     let source = "namespace ranges {\nusing std::enable_borrowed_range;\ntemplate<typename _To, typename _Range> inline constexpr bool enable_borrowed_range<std::__unicode::_Utf_view<_To, _Range>> = enable_borrowed_range<_Range>;\ntemplate<typename _To, typename _Range> inline constexpr bool enable_borrowed_range<std::__unicode::_Grapheme_cluster_view<_Range>> = enable_borrowed_range<_Range>;\n}\n";
-    let tree = crate::common::parse_with_directives(source, ParserConfig::default());
+    let tree = common::parse_with_directives(source, ParserConfig::default());
     assert!(
         tree.get_errors().is_empty(),
         "the Unicode view specializations are valid: {:?}",
@@ -185,7 +186,7 @@ fn the_enable_borrowed_range_specialization_is_parsed() {
 #[test]
 fn a_qualified_type_parameter_does_not_declare_its_first_segment() {
     let source = "template<typename CharT, typename std::enable_if<std::is_pointer<CharT>::value && !std::is_array<CharT>::value, int>::type = 0> void f(CharT);\n";
-    let tree = crate::common::parse_with_directives(source, ParserConfig::default());
+    let tree = common::parse_with_directives(source, ParserConfig::default());
     assert!(
         tree.get_errors().is_empty(),
         "std is not a template parameter: {:?}",
@@ -199,7 +200,7 @@ fn a_dependent_member_comparison_in_a_base_clause_is_parsed() {
         "template<typename A> struct X : Y<A::num < 1> { };\n",
         "template<typename A, typename B> struct X : Y<bool, A::num < B::num> { };\n",
     ] {
-        let tree = crate::common::parse_with_directives(source, ParserConfig::default());
+        let tree = common::parse_with_directives(source, ParserConfig::default());
         assert!(
             tree.get_errors().is_empty(),
             "{source:?} is a dependent comparison, not a template-id: {:?}",
@@ -216,7 +217,7 @@ fn reads(fragment: &str, place: Where) -> Result<(), String> {
         Where::Class => format!("struct Probe {{ {fragment} }};"),
     };
 
-    let tree = crate::common::parse_with_directives(&source, ParserConfig::default());
+    let tree = common::parse_with_directives(&source, ParserConfig::default());
     report(&source, &tree)
 }
 
@@ -228,7 +229,7 @@ fn reads(fragment: &str, place: Where) -> Result<(), String> {
 /// condition's shape and not about which form it is.
 fn condition_is_a_declaration(fragment: &str) -> bool {
     let source = format!("void probe() {{ {fragment} }}");
-    let tree = crate::common::parse_with_directives(&source, ParserConfig::default());
+    let tree = common::parse_with_directives(&source, ParserConfig::default());
 
     tree.get_red_root()
         .descendants()
@@ -487,7 +488,7 @@ fn a_class_head_may_be_written_in_pieces() {
 
 /// Is there a class-like definition named `name` in the fragment?
 fn contains_a_class_named(source: &str, name: &str) -> bool {
-    let tree = crate::common::parse_with_directives(source, ParserConfig::default());
+    let tree = common::parse_with_directives(source, ParserConfig::default());
     let root = tree.get_red_root();
 
     root.descendants().any(|node| {
@@ -542,7 +543,7 @@ fn a_functional_conversion_may_have_no_arguments() {
 
     // A conversion is a cast; a call is a name.
     let kinds = |source: &str| {
-        let tree = crate::common::parse_with_directives(
+        let tree = common::parse_with_directives(
             &format!("void probe() {{ {source} }}"),
             ParserConfig::default(),
         );
@@ -615,7 +616,7 @@ fn a_template_argument_read_as_an_expression_stops_at_the_comma() {
     // The shape, because the silent half of the defect is a *count*: `S<3, 4>` was one argument holding a
     // comma-expression, and nothing about the parse said so.
     let arguments = |source: &str| {
-        crate::common::parse_with_directives(source, ParserConfig::default())
+        common::parse_with_directives(source, ParserConfig::default())
             .get_red_root()
             .descendants()
             .filter(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::TemplateArgument)
@@ -635,7 +636,7 @@ fn a_template_argument_read_as_an_expression_stops_at_the_comma() {
 
     // …and the second argument is really an argument: it has its own node rather than a comma-expression's right
     // operand.
-    let tree = crate::common::parse_with_directives("S<3, 4> x;", ParserConfig::default());
+    let tree = common::parse_with_directives("S<3, 4> x;", ParserConfig::default());
     assert!(
         tree.get_red_root()
             .descendants()
@@ -692,7 +693,7 @@ fn a_conditional_may_decide_a_functions_qualifier() {
     // `ErrorNode` and no `MissingNode` — it was two declarations, with `{ }` as the second one's initialiser — so
     // `assert_reads` alone would have called it correct.
     let source = "struct Probe { void f()\n#if A\n  noexcept(true)\n#else\n  noexcept(false)\n#endif\n  { } };";
-    let tree = crate::common::parse_with_directives(source, ParserConfig::default());
+    let tree = common::parse_with_directives(source, ParserConfig::default());
     let body = tree
         .get_red_root()
         .descendants()
@@ -787,7 +788,7 @@ fn a_braced_conversion_is_a_value_not_a_type() {
     // `BinaryExpr` before the fix — `(X < int{}) > m` as an `ExpressionStat` — so `assert_reads` would have called
     // it correct, and a declaration read as a comparison is exactly the wrong-tree defect this file opens
     // with.
-    let tree = crate::common::parse_with_directives("X<int{}> m;", ParserConfig::default());
+    let tree = common::parse_with_directives("X<int{}> m;", ParserConfig::default());
     let root = tree.get_red_root();
     assert!(
         root.descendants()
@@ -817,7 +818,7 @@ fn a_braced_conversion_is_a_value_not_a_type() {
 
     // The class head: the arguments belong to the name, and there is a body.
     let source = "template<typename T> struct Q<T, int{}> : B { };";
-    let tree = crate::common::parse_with_directives(source, ParserConfig::default());
+    let tree = common::parse_with_directives(source, ParserConfig::default());
     assert!(
         contains(source, CppSyntaxKind::ClassBody),
         "the head has a body, so the `{{` was not taken for a braced-init-list"
@@ -932,7 +933,7 @@ fn a_typedef_may_carry_an_attribute() {
     // The shape: the attribute is the declaration's own node, and the name the typedef introduces is usable as a
     // type afterwards — which is the property the declaration rule exists for.
     let source = "typedef int v4 [[deprecated]];";
-    let tree = crate::common::parse_with_directives(source, ParserConfig::default());
+    let tree = common::parse_with_directives(source, ParserConfig::default());
     let typedef = tree
         .get_red_root()
         .descendants()
@@ -1002,7 +1003,7 @@ fn a_conditional_may_decide_an_attribute() {
     // declaration — not the bare tokens the failing reading left behind.
     let source = "template<typename _Ex>\n# if ! __cpp_rtti\n  [[__gnu__::__always_inline__]]\n#endif\n  \
                   inline void\n  rethrow_if_nested(const _Ex& __ex)\n  { }";
-    let tree = crate::common::parse_with_directives(source, ParserConfig::default());
+    let tree = common::parse_with_directives(source, ParserConfig::default());
     let declaration = tree
         .get_red_root()
         .descendants()
@@ -1070,8 +1071,7 @@ fn a_type_may_be_spelled_by_the_compiler() {
 
     // **The shape**: a `BuiltinType` specifier whose text is the spelling, and a declarator that is the name
     // written after it — not a variable named `__int128` with a macro suffix.
-    let tree =
-        crate::common::parse_with_directives("unsigned __int128 x;", ParserConfig::default());
+    let tree = common::parse_with_directives("unsigned __int128 x;", ParserConfig::default());
     let root = tree.get_red_root();
     let builtin = root
         .descendants()
@@ -1103,10 +1103,7 @@ fn a_type_may_be_spelled_by_the_compiler() {
     // **MSVC**: `__int64` and friends are types there, and `__int128` is not — which is how a header that
     // typedefs it reads.
     let msvc = |source: &str| {
-        crate::common::parse_with_directives(
-            source,
-            ParserConfig::default().with_dialect(Dialect::Msvc),
-        )
+        common::parse_with_directives(source, ParserConfig::default().with_dialect(Dialect::Msvc))
     };
     assert!(
         msvc("__int64 big;").get_errors().is_empty(),
@@ -1130,7 +1127,7 @@ fn a_type_may_be_spelled_by_the_compiler() {
     // …and the same source under GNU keeps the other reading: `__int64` is a *name* there, because MinGW's
     // `#define __int64 long long` is what makes it a type in that configuration.
     assert!(
-        crate::common::parse_with_directives("typedef int __int64;", ParserConfig::default())
+        common::parse_with_directives("typedef int __int64;", ParserConfig::default())
             .get_errors()
             .is_empty(),
         "under GNU `__int64` is an ordinary name, so a typedef of it declares one"
@@ -1141,7 +1138,7 @@ fn a_type_may_be_spelled_by_the_compiler() {
         (Dialect::ClangCl, "__int128"),
         (Dialect::ClangCl, "__int64"),
     ] {
-        let tree = crate::common::parse_with_directives(
+        let tree = common::parse_with_directives(
             &format!("{spelling} value;"),
             ParserConfig::default().with_dialect(dialect),
         );
@@ -1220,7 +1217,7 @@ fn a_body_settles_whether_the_group_was_a_parameter_list() {
     // The shape, both ways round: a definition has a **parameter list** and a body, a variable has an
     // **initializer** and no parameter list.
     let parts = |source: &str| {
-        let tree = crate::common::parse_with_directives(source, ParserConfig::default());
+        let tree = common::parse_with_directives(source, ParserConfig::default());
         let root = tree.get_red_root();
         let has = |kind| {
             root.descendants()
@@ -1299,7 +1296,7 @@ fn a_cast_of_a_cast_is_still_a_cast() {
     // **The shape**, because both readings parse: a cast of a cast is two `CastExpr`s, a call through
     // parentheses is a `CallExpr` over a `ParenExpr`, and a chain is two `CallExpr`s.
     let counts = |source: &str| {
-        let tree = crate::common::parse_with_directives(
+        let tree = common::parse_with_directives(
             &format!("void probe() {{ {source} }}"),
             ParserConfig::default(),
         );
@@ -1382,7 +1379,7 @@ fn a_deduction_guide_is_a_declarator_with_a_trailing_return_type() {
     // The shape: the group is a **parameter list** and the `->` its trailing return type, with no initializer in
     // sight — and the member-access expression keeps its own reading.
     let parts = |source: &str| {
-        let tree = crate::common::parse_with_directives(source, ParserConfig::default());
+        let tree = common::parse_with_directives(source, ParserConfig::default());
         let root = tree.get_red_root();
         let count = |kind| {
             root.descendants()
@@ -1451,7 +1448,7 @@ fn an_asm_statement_keeps_its_payload_as_tokens() {
     );
 
     // The shape: one node holding the tokens in order — including the ones no rule could read.
-    let tree = crate::common::parse_with_directives(
+    let tree = common::parse_with_directives(
         "void f() { __asm__ volatile (\"pconfig\\n\\t\" : \"=a\" (retval) : \"a\" (leaf) : \"cc\"); }",
         ParserConfig::default(),
     );
@@ -1483,7 +1480,7 @@ fn an_asm_statement_keeps_its_payload_as_tokens() {
     // through the preprocessor, where `asm(1)` under that definition *is* `g(1)` and this question never arises. On
     // raw text the spelling wins, and saying so here is what keeps the next reader from "fixing" it by looking the
     // name up again.
-    let tree = crate::common::parse_with_directives(
+    let tree = common::parse_with_directives(
         "#define asm(x) g(x)\nvoid f() { asm(1); }",
         ParserConfig::default(),
     );
@@ -1547,7 +1544,7 @@ fn a_group_holding_a_call_is_an_expression_not_a_cast() {
 
     // **Which of the two readings came out**, and that the failed attempt left nothing behind.
     let kinds = |source: &str| {
-        let tree = crate::common::parse_with_directives(
+        let tree = common::parse_with_directives(
             &format!("void probe() {{ {source} }}"),
             ParserConfig::default(),
         );
@@ -1582,7 +1579,7 @@ fn a_group_holding_a_call_is_an_expression_not_a_cast() {
     // The **diagnostics** of the abandoned attempt are gone with it: a problem with a reading nobody kept is a
     // problem the file does not have.
     assert!(
-        crate::common::parse_with_directives(
+        common::parse_with_directives(
             "void probe() { auto r = (T(2) * c); }",
             ParserConfig::default()
         )
@@ -1644,7 +1641,7 @@ fn a_macros_arguments_that_are_not_expressions_stay_tokens() {
     // the one that did read has no such node, because its arguments are the expressions they were written as.
     let arguments_are_tokens = |statement: &str| {
         let source = format!("void probe() {{ {statement} }}");
-        let tree = crate::common::parse_with_directives(&source, ParserConfig::default());
+        let tree = common::parse_with_directives(&source, ParserConfig::default());
         assert!(
             tree.get_errors().is_empty(),
             "`{statement}` is reported: {:?}",
@@ -1735,7 +1732,7 @@ fn a_using_enum_declaration_and_the_register_specifier_read() {
     // **Which reading came out**, in both halves. A `RegisterSpec` inside the specifier sequence — and the
     // `using enum` is a `UsingDecl` whose name is the enum's, not a declaration of `enum` as a name.
     let specifier = |source: &str, kind: CppSyntaxKind| {
-        let tree = crate::common::parse_with_directives(source, ParserConfig::default());
+        let tree = common::parse_with_directives(source, ParserConfig::default());
         assert!(
             tree.get_errors().is_empty(),
             "`{source}` is reported: {:?}",
@@ -1772,7 +1769,7 @@ fn a_using_enum_declaration_and_the_register_specifier_read() {
     );
 
     // The asm label, as tokens under the macro reading (see the test's documentation).
-    let label = crate::common::parse_with_directives(
+    let label = common::parse_with_directives(
         "register unsigned int r0 __asm__(\"r0\") = code;",
         ParserConfig::default(),
     );
@@ -1866,7 +1863,7 @@ fn a_macro_may_stand_between_the_type_and_the_declarator() {
     // and the declarator is the *second* name — for the macro-between-type-and-declarator shape; and for the
     // suffix shape the exact opposite on all three counts.
     let shape = |source: &str| {
-        let tree = crate::common::parse_with_directives(source, ParserConfig::default());
+        let tree = common::parse_with_directives(source, ParserConfig::default());
         assert!(
             tree.get_errors().is_empty(),
             "`{source}` is reported: {:?}",
@@ -1915,7 +1912,7 @@ fn a_macro_may_stand_between_the_type_and_the_declarator() {
     // argument list kept as tokens. Read the other way round, the file would declare a function called
     // `WINOLEAPI_` and `CoFreeLibrary` would be rubble.
     let declared = |source: &str| {
-        let tree = crate::common::parse_with_directives(source, ParserConfig::default());
+        let tree = common::parse_with_directives(source, ParserConfig::default());
         assert!(
             tree.get_errors().is_empty(),
             "`{source}` is reported: {:?}",
@@ -1998,7 +1995,7 @@ fn a_macro_shaped_name_inside_a_type_id_and_a_parenthesised_declarator() {
     // half claims when another `(` follows, so this is where a mis-claim would show: the parameter's name must be
     // `__pred` and the group must still be a `ParameterList`.
     let parameter_list = |source: &str| {
-        let tree = crate::common::parse_with_directives(source, ParserConfig::default());
+        let tree = common::parse_with_directives(source, ParserConfig::default());
         assert!(
             tree.get_errors().is_empty(),
             "`{source}` is reported: {:?}",
@@ -2040,7 +2037,7 @@ fn a_macro_shaped_name_inside_a_type_id_and_a_parenthesised_declarator() {
     // followed by the parameter list that belongs to that declarator, which is the follower that told the two
     // shapes apart in the first place.
     let declared = |source: &str| {
-        let tree = crate::common::parse_with_directives(source, ParserConfig::default());
+        let tree = common::parse_with_directives(source, ParserConfig::default());
         assert!(
             tree.get_errors().is_empty(),
             "`{source}` is reported: {:?}",
@@ -2122,7 +2119,7 @@ fn a_name_after_an_anonymous_class_definition_is_the_declarator() {
     // initializer, which used to be reported, and for the silent one, which used to be accepted with the name
     // swallowed into the type. `MY_DECL_SUFFIX` after it must stay out of the way of both.
     let declarator = |source: &str| {
-        let tree = crate::common::parse_with_directives(source, ParserConfig::default());
+        let tree = common::parse_with_directives(source, ParserConfig::default());
         assert!(
             tree.get_errors().is_empty(),
             "`{source}` is reported: {:?}",
@@ -2154,7 +2151,7 @@ fn a_name_after_an_anonymous_class_definition_is_the_declarator() {
     );
 
     // The type half: the definition is in the specifier sequence and the name is **not**.
-    let tree = crate::common::parse_with_directives(
+    let tree = common::parse_with_directives(
         "void probe() { union { int a; } u = { 1 }; }",
         ParserConfig::default(),
     );
@@ -2221,7 +2218,7 @@ fn a_macro_from_a_header_can_be_a_statement_of_its_own() {
     // **The boundaries.** A call with its `;` missing is still a call when the name is not reserved, and a block
     // after a call is still the mistake it was.
     let reported = |source: &str| {
-        let tree = crate::common::parse_with_directives(source, ParserConfig::default());
+        let tree = common::parse_with_directives(source, ParserConfig::default());
         !tree.get_errors().is_empty()
     };
     assert!(
@@ -2239,7 +2236,7 @@ fn a_macro_from_a_header_can_be_a_statement_of_its_own() {
 
     // **The macro-headed declaration is untouched**, which is the ordering this rule had to learn: the macro is
     // the declaration's *specifier* there, not a statement of its own.
-    let tree = crate::common::parse_with_directives(
+    let tree = common::parse_with_directives(
         "WINOLEAPI_(void) CoFreeLibrary (HINSTANCE hInst);",
         ParserConfig::default(),
     );
@@ -2287,7 +2284,7 @@ fn a_directive_may_stand_between_enumerators() {
     // **Which enumerators the enum has**, because a seam that swallowed one would leave a clean tree with a member
     // missing — the defect the comma rule already cost this rule once.
     let enumerators = |source: &str| {
-        let tree = crate::common::parse_with_directives(source, ParserConfig::default());
+        let tree = common::parse_with_directives(source, ParserConfig::default());
         assert!(
             tree.get_errors().is_empty(),
             "`{source}` is reported: {:?}",
@@ -2346,7 +2343,7 @@ fn a_compound_requirement_may_hold_a_braced_temporary() {
 
     // **Which reading came out.** The braced temporary is an `InitListExpr` inside the requirement, and the
     // constrained function's body is a `CompoundStat` — not part of an initializer and not part of the constraint.
-    let tree = crate::common::parse_with_directives(
+    let tree = common::parse_with_directives(
         "struct Fn { template<class T> int operator()(T) const; };\ninline constexpr Fn _Begin{};\ntemplate<class T> concept B = true;\ntemplate<class T> concept R = requires(T& t) { { _Begin{}(t) } -> B; };",
         ParserConfig::default(),
     );
@@ -2365,7 +2362,7 @@ fn a_compound_requirement_may_hold_a_braced_temporary() {
         "…inside the requirement"
     );
 
-    let constrained = crate::common::parse_with_directives(
+    let constrained = common::parse_with_directives(
         "template<class T> concept C = true;\ntemplate<class T> void f(T t) requires C<T> { }",
         ParserConfig::default(),
     );
@@ -2380,7 +2377,7 @@ fn a_compound_requirement_may_hold_a_braced_temporary() {
     // **Not weakened: the class head still has no room for a clause.** `struct S requires C<T> { };` is refused,
     // which is what keeps the body from being detached (see `tests/concepts.rs`).
     assert!(
-        !crate::common::parse_with_directives(
+        !common::parse_with_directives(
             "template<class T> concept C = true;\ntemplate<class T> struct S requires C<T> { int member; };",
             ParserConfig::default()
         )
@@ -2430,7 +2427,7 @@ fn a_base_may_be_a_decltype_and_an_argument_list_holds_directives() {
 
     // **What the base holds, and how many arguments there are.** A directive that swallowed an argument would
     // leave a clean tree with a member missing — the same defect the comma rule cost this list once already.
-    let tree = crate::common::parse_with_directives(
+    let tree = common::parse_with_directives(
         "namespace d { template<class T> int f(int); }\nstruct O : decltype(d::f<int>(0)) { };",
         ParserConfig::default(),
     );
@@ -2445,7 +2442,7 @@ fn a_base_may_be_a_decltype_and_an_argument_list_holds_directives() {
         "the base specifier holds a type-id — `decltype(d::f<int>(0))` — rather than a bare name"
     );
 
-    let list = crate::common::parse_with_directives(
+    let list = common::parse_with_directives(
         "template<class T> struct O { };\ntemplate<class T> using A = O<\n  int\n#if X\n  , long\n#endif\n>;",
         ParserConfig::default(),
     );
@@ -2490,7 +2487,7 @@ fn a_placement_new_initialiser_may_hold_an_expression() {
 
     // **What the type is, and that the parentheses became the initializer.** A `FunctionType` here would be the
     // mis-reading: the type of the allocation is `T`, and `(…)` initialises it.
-    let tree = crate::common::parse_with_directives(
+    let tree = common::parse_with_directives(
         "struct T { T(int); };\nstruct A { int c(); };\nvoid f(void* p, A& a) { ::new (p) T(a.c()); }",
         ParserConfig::default(),
     );
@@ -2591,7 +2588,7 @@ fn a_construct_the_grammar_refuses_does_not_take_the_rest_with_it() {
         let source = format!(
             "namespace outer {{\n{shape}\n}}\nnamespace inner {{\nstruct Inside {{ int y; }};\n}}\n"
         );
-        let tree = crate::common::parse_with_directives(&source, ParserConfig::default());
+        let tree = common::parse_with_directives(&source, ParserConfig::default());
         let errors = tree.get_errors().len();
 
         // **`Inside` is inside `inner`, and `inner` is not inside `outer`.** The second half is the assertion a
@@ -2692,7 +2689,7 @@ enum Presence {
 /// The statement is picked out by **kind**, not by "has children": a `return;` is two tokens and no child nodes
 /// at all, so a filter on having children skips it and answers with the function declaration that encloses it.
 fn statement_kind(source: &str) -> Option<CppSyntaxKind> {
-    let tree = crate::common::parse_with_directives(source, ParserConfig::default());
+    let tree = common::parse_with_directives(source, ParserConfig::default());
     let root = tree.get_red_root();
 
     /// The kinds a fragment is allowed to be read as. Tokens are `None`, which is what filters the trivia out.
@@ -2735,7 +2732,7 @@ fn statement_kind(source: &str) -> Option<CppSyntaxKind> {
 
 /// Is there a node of this kind anywhere in the parsed fragment?
 fn contains(source: &str, kind: CppSyntaxKind) -> bool {
-    crate::common::parse_with_directives(source, ParserConfig::default())
+    common::parse_with_directives(source, ParserConfig::default())
         .get_red_root()
         .descendants()
         .any(|node| CppSyntaxKind::from(node.kind()) == kind)
@@ -2743,7 +2740,7 @@ fn contains(source: &str, kind: CppSyntaxKind) -> bool {
 
 /// How many nodes of this kind the parsed fragment has — for the assertions where the *count* is the claim.
 fn count_of(source: &str, kind: CppSyntaxKind) -> usize {
-    crate::common::parse_with_directives(source, ParserConfig::default())
+    common::parse_with_directives(source, ParserConfig::default())
         .get_red_root()
         .descendants()
         .filter(|node| CppSyntaxKind::from(node.kind()) == kind)
@@ -2784,7 +2781,7 @@ fn a_macro_from_a_header_can_stand_where_a_declaration_goes() {
         "and it still opens a body — the macro is between the name and the brace, not instead of either"
     );
     assert!(
-        crate::common::parse_with_directives(header, ParserConfig::default())
+        common::parse_with_directives(header, ParserConfig::default())
             .get_errors()
             .is_empty(),
         "and the head no longer costs the whole file"
@@ -2794,7 +2791,7 @@ fn a_macro_from_a_header_can_stand_where_a_declaration_goes() {
     let bare = "_GLIBCXX_BEGIN_NAMESPACE_VERSION\ntemplate <typename T> struct S { T x; };\n";
     assert!(contains(bare, CppSyntaxKind::MacroCall));
     assert!(
-        crate::common::parse_with_directives(bare, ParserConfig::default())
+        common::parse_with_directives(bare, ParserConfig::default())
             .get_errors()
             .is_empty(),
         "and what follows it is read as the declaration it is"
@@ -2815,7 +2812,7 @@ fn a_macro_from_a_header_can_stand_where_a_declaration_goes() {
         "the macro is still a macro inside a linkage block"
     );
     assert!(
-        crate::common::parse_with_directives(in_a_linkage_block, ParserConfig::default())
+        common::parse_with_directives(in_a_linkage_block, ParserConfig::default())
             .get_errors()
             .is_empty(),
         "and the declaration behind it is read as one"
@@ -2856,7 +2853,7 @@ fn a_macro_from_a_header_can_stand_where_a_declaration_goes() {
 fn shape_body_of_the_file_reads(source: &str) -> Vec<String> {
     let config = ParserConfig::default();
 
-    let tree = crate::common::parse_with_directives(source, config);
+    let tree = common::parse_with_directives(source, config);
     assert_eq!(tree.to_source_text(), source, "losslessness");
     assert_eq!(tree.get_errors(), [], "and no diagnostics: {source:?}");
 
@@ -2889,7 +2886,7 @@ fn shape_body_of_the_file_reads(source: &str) -> Vec<String> {
 #[test]
 fn the_compilers_attribute_spellings_are_attributes() {
     let parses = |source: &str| {
-        let tree = crate::common::parse_with_directives(source, ParserConfig::default());
+        let tree = common::parse_with_directives(source, ParserConfig::default());
         assert_eq!(tree.get_errors(), [], "this must parse cleanly: {source:?}");
         tree
     };
@@ -2958,7 +2955,7 @@ fn the_compilers_attribute_spellings_are_attributes() {
 #[test]
 fn a_macro_can_stand_among_a_declarators_suffixes() {
     let parses = |source: &str| {
-        let tree = crate::common::parse_with_directives(source, ParserConfig::default());
+        let tree = common::parse_with_directives(source, ParserConfig::default());
         assert_eq!(tree.get_errors(), [], "this must parse cleanly: {source:?}");
         tree
     };
@@ -3082,7 +3079,7 @@ fn has_a_member_containing(source: &str, needle: &str) -> bool {
 
 /// The first `ClassBody` of a parsed fragment, if it has one.
 fn class_body(source: &str) -> Option<CppSyntaxNode> {
-    crate::common::parse_with_directives(source, ParserConfig::default())
+    common::parse_with_directives(source, ParserConfig::default())
         .get_red_root()
         .descendants()
         .find(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::ClassBody)
@@ -3323,7 +3320,7 @@ fn a_statement_the_parser_gives_up_on_keeps_the_block_after_it() {
 #[test]
 fn a_member_access_without_a_name_keeps_the_block_after_it() {
     let source = "void f() {\n  Widget w;\n  w.\n}\nint after;\nvoid g() { }\n";
-    let tree = crate::common::parse_with_directives(source, ParserConfig::default());
+    let tree = common::parse_with_directives(source, ParserConfig::default());
 
     // The error is still reported: the absence is a fact about the text, and an editor has to be able to say so.
     assert!(
@@ -3379,7 +3376,7 @@ fn a_rolled_back_reading_takes_its_diagnostics_with_it() {
     ];
 
     for source in valid {
-        let tree = crate::common::parse_with_directives(source, ParserConfig::default());
+        let tree = common::parse_with_directives(source, ParserConfig::default());
         assert!(
             tree.get_errors().is_empty(),
             "{source:?} is valid and must read without diagnostics, got {:?}",
@@ -3506,7 +3503,7 @@ typedef WCHAR *PWCHAR, *LPWCH;
 PWCHAR p;
 LPWCH q;
 ";
-    let tree = crate::common::parse_with_directives(source, ParserConfig::default());
+    let tree = common::parse_with_directives(source, ParserConfig::default());
 
     assert!(
         tree.get_errors().is_empty(),
@@ -3547,7 +3544,7 @@ typedef struct DECLSPEC_ALIGN (8) _XSAVE_AREA_HEADER {
 } XSAVE_AREA_HEADER, *PXSAVE_AREA_HEADER;
 XSAVE_AREA_HEADER h;
 ";
-    let tree = crate::common::parse_with_directives(source, ParserConfig::default());
+    let tree = common::parse_with_directives(source, ParserConfig::default());
 
     assert!(
         tree.get_errors().is_empty(),
@@ -3585,7 +3582,7 @@ XSAVE_AREA_HEADER h;
 #[test]
 fn an_operator_name_is_a_name_in_an_expression_too() {
     let parses = |source: &str| {
-        let tree = crate::common::parse_with_directives(source, ParserConfig::default());
+        let tree = common::parse_with_directives(source, ParserConfig::default());
         assert_eq!(tree.get_errors(), [], "this must parse cleanly: {source:?}");
         tree
     };
@@ -4561,7 +4558,7 @@ fn a_function_try_block_stays_one_function_definition() {
         "struct S { operator int() try { return 1; } catch (...) { return 0; } };",
         "S::S() try : value(1) { } catch (...) { }",
     ] {
-        let tree = crate::common::parse_with_directives(source, ParserConfig::default());
+        let tree = common::parse_with_directives(source, ParserConfig::default());
         assert!(
             tree.get_errors().is_empty(),
             "{source}\n{:?}",
@@ -4600,7 +4597,7 @@ fn a_function_try_block_stays_one_function_definition() {
     }
 
     assert!(
-        !crate::common::parse_with_directives(
+        !common::parse_with_directives(
             "int value try { } catch (...) { }",
             ParserConfig::default()
         )
@@ -4826,7 +4823,7 @@ fn constructs_are_read_as_the_right_node() {
     // different functions when the type has its own `operator new`, so a tree that dropped the qualification
     // would be lossless, well formed, diagnostic-free and wrong.
     let source = "void probe() { ::new (buf) Widget(); }";
-    let allocation = crate::common::parse_with_directives(source, ParserConfig::default())
+    let allocation = common::parse_with_directives(source, ParserConfig::default())
         .get_red_root()
         .descendants()
         .find(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::NewExpr)
@@ -5075,7 +5072,7 @@ fn modern_constructs_produce_the_right_nodes() {
     // Exactly one parameter: the silent version produced zero here and a phantom member beside it.
     let source = "struct Probe { void f(this S& self); };";
     assert_eq!(
-        crate::common::parse_with_directives(source, ParserConfig::default())
+        common::parse_with_directives(source, ParserConfig::default())
             .get_red_root()
             .descendants()
             .filter(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::Parameter)
@@ -5088,7 +5085,7 @@ fn modern_constructs_produce_the_right_nodes() {
     // read by whatever follows, which is well formed and wrong. See `concepts.rs`.
     let source = "template <typename T> requires C<T> && C2<T> void f(T t);";
     assert_eq!(
-        crate::common::parse_with_directives(source, ParserConfig::default())
+        common::parse_with_directives(source, ParserConfig::default())
             .get_red_root()
             .descendants()
             .filter(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::RequiresClause)
@@ -5123,7 +5120,7 @@ fn modern_constructs_produce_the_right_nodes() {
     // one that swallowed the other's closer.
     let source = "void f(const std::map<int, int, std::less<>> &m);";
     assert_eq!(
-        crate::common::parse_with_directives(source, ParserConfig::default())
+        common::parse_with_directives(source, ParserConfig::default())
             .get_red_root()
             .descendants()
             .filter(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::TemplateArgumentList)
@@ -5138,7 +5135,7 @@ fn modern_constructs_produce_the_right_nodes() {
     // one asking for its declarator got nothing. The text of the specifier sequence is what tells the two apart,
     // and it is the only assertion here that sees it.
     let source = "int C::*p;";
-    let specifiers = crate::common::parse_with_directives(source, ParserConfig::default())
+    let specifiers = common::parse_with_directives(source, ParserConfig::default())
         .get_red_root()
         .descendants()
         .find(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::DeclSpecifierSeq)
@@ -5155,7 +5152,7 @@ fn modern_constructs_produce_the_right_nodes() {
     // reader of a test file needs (the body of a `TEST(...)` is where the code is), and the body being attached is
     // what `TEST(A, B) { int x = 1; }` failing used to cost.
     let source = "TEST(FormatPerformance, 1k_row) { int x = 1; }";
-    let parsed = crate::common::parse_with_directives(source, ParserConfig::default());
+    let parsed = common::parse_with_directives(source, ParserConfig::default());
     let body = parsed
         .get_red_root()
         .descendants()
@@ -5179,7 +5176,7 @@ fn modern_constructs_produce_the_right_nodes() {
     // answers with the class's own name — the class is what the declaration is *about* — and the question here is
     // whether the declarator exists at all. The defect was that it did not: the name had joined the type.
     let source = "static const struct { int a; } priority[] = { { 1 } };";
-    let named = crate::common::parse_with_directives(source, ParserConfig::default())
+    let named = common::parse_with_directives(source, ParserConfig::default())
         .get_red_root()
         .descendants()
         .filter(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::InitDeclarator)
@@ -5226,7 +5223,7 @@ fn modern_constructs_produce_the_right_nodes() {
         ("enum E { A = 0 };", 1),
     ] {
         assert_eq!(
-            crate::common::parse_with_directives(source, ParserConfig::default())
+            common::parse_with_directives(source, ParserConfig::default())
                 .get_red_root()
                 .descendants()
                 .filter(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::EnumeratorDecl)
@@ -5943,7 +5940,7 @@ fn an_annotation_may_follow_a_specifier_the_loop_mistook_for_a_type() {
     // `_Post_equal_to_(x) int f(T x) { return x; }` — see `ParserConfig`. What is pinned here is the raw-text
     // reading, so that the day someone wires a macro table back in, this is the test that says what it bought.
     let source = "template <class T> _NODISCARD _Post_equal_to_(x) int f(T x) { return x; }\n";
-    let tree = crate::common::parse_with_directives(source, ParserConfig::default());
+    let tree = common::parse_with_directives(source, ParserConfig::default());
     assert_eq!(tree.to_source_text(), source, "losslessness");
     assert!(
         !tree.get_errors().is_empty(),
@@ -5953,7 +5950,7 @@ fn an_annotation_may_follow_a_specifier_the_loop_mistook_for_a_type() {
     // The neighbour that never needed the evidence still reads.
     {
         let source = "template <class T> _Post_equal_to_(x) int f(T x) { return x; }\n";
-        let tree = crate::common::parse_with_directives(source, ParserConfig::default());
+        let tree = common::parse_with_directives(source, ParserConfig::default());
         assert_eq!(tree.get_errors(), [], "{source:?}");
     }
 
@@ -5987,7 +5984,7 @@ fn a_form_feed_is_whitespace_and_not_a_character_error() {
         "int f(int a, \u{c}\nint b);\n",
         "int \u{b} y;\n",
     ] {
-        let tree = crate::common::parse_with_directives(source, ParserConfig::default());
+        let tree = common::parse_with_directives(source, ParserConfig::default());
         assert_eq!(tree.to_source_text(), source, "losslessness: {source:?}");
         assert_eq!(
             tree.get_errors(),
@@ -6147,7 +6144,7 @@ fn a_literal_operator_may_be_spelled_with_a_space_before_its_suffix() {
     // …and it is read as a **name**: the suffix belongs to the operator, not to whatever comes after it. Asserted
     // on the shape rather than on the error count because a tolerant reader can accept this construct in two ways
     // and only one of them puts `_km` where a declaration's name goes.
-    let tree = crate::common::parse_with_directives(spaced, ParserConfig::default());
+    let tree = common::parse_with_directives(spaced, ParserConfig::default());
     let named: Vec<String> = tree
         .get_red_root()
         .descendants()
@@ -6394,7 +6391,7 @@ fn a_pointer_operator_may_carry_an_unexpanded_macro_before_the_name() {
     );
 
     let names = |source: &str| -> Vec<String> {
-        let tree = crate::common::parse_with_directives(source, ParserConfig::default());
+        let tree = common::parse_with_directives(source, ParserConfig::default());
         tree.get_red_root()
             .descendants()
             .filter(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::NameExpr)
@@ -6497,7 +6494,7 @@ fn a_pointer_before_a_parenthesised_declarator_ends_at_its_semicolon() {
         "int *(*allocate)(size_t);",
     ] {
         let source = format!("{declaration}\nint after;\n");
-        let tree = crate::common::parse_with_directives(&source, ParserConfig::default());
+        let tree = common::parse_with_directives(&source, ParserConfig::default());
         let root = tree.get_red_root();
 
         let top: Vec<CppSyntaxKind> = root
@@ -6560,7 +6557,7 @@ fn a_pointer_before_a_parenthesised_declarator_ends_at_its_semicolon() {
 #[test]
 fn a_macro_after_a_parameter_keeps_the_function_a_declaration() {
     let source = "void ex_argdedupe(exarg_T *eap FUNC_ATTR_UNUSED) {\n  for (int i = 0; i < 2; i++) { }\n}\nint after;\n";
-    let tree = crate::common::parse_with_directives(source, ParserConfig::default());
+    let tree = common::parse_with_directives(source, ParserConfig::default());
     let root = tree.get_red_root();
 
     let top: Vec<CppSyntaxKind> = root
@@ -6742,7 +6739,7 @@ fn a_parse_error_follows_the_locale() {
     let source = "int f() { return 1 }\n";
     let errors = |locale: &str| {
         set_locale(locale);
-        let tree = crate::common::parse_with_directives(source, ParserConfig::default());
+        let tree = common::parse_with_directives(source, ParserConfig::default());
         tree.get_errors()
             .iter()
             .map(|error| error.message.clone())
@@ -6785,7 +6782,7 @@ fn a_nested_namespace_definition_may_spell_inline_on_an_inner_segment() {
         ("namespace a::b::c { }", "a::b::c"),
         ("inline namespace a::b { }", "a::b"),
     ] {
-        let tree = crate::common::parse_with_directives(source, ParserConfig::default());
+        let tree = common::parse_with_directives(source, ParserConfig::default());
         assert!(
             tree.get_errors().is_empty(),
             "{source}: {:?}",
@@ -6833,7 +6830,7 @@ fn a_templated_base_is_one_base_specifier() {
         ("struct D : virtual public B { };", 1),
         ("struct D { };", 0),
     ] {
-        let tree = crate::common::parse_with_directives(source, ParserConfig::default());
+        let tree = common::parse_with_directives(source, ParserConfig::default());
         assert!(
             tree.get_errors().is_empty(),
             "{source}: {:?}",
@@ -6865,7 +6862,7 @@ string_view identifier_of(info);
 int count = 1;
 string_view held(count);
 ";
-    let parsed = crate::common::parse_with_directives(source, ParserConfig::default());
+    let parsed = common::parse_with_directives(source, ParserConfig::default());
     assert_eq!(parsed.get_errors(), [], "the fixture parses cleanly");
     let root = parsed.get_red_root();
     let shapes = |needle: &str| -> Vec<CppSyntaxKind> {
@@ -6903,7 +6900,7 @@ EXTERN colnr_T dollar_vcol INIT( = -1);
 EXTERN int Rows INIT( = 24);
 int after_this;
 ";
-    let parsed = crate::common::parse_with_directives(source, ParserConfig::default());
+    let parsed = common::parse_with_directives(source, ParserConfig::default());
     assert_eq!(
         parsed.get_errors(),
         [],
@@ -6938,7 +6935,7 @@ fn a_using_alias_with_a_long_template_argument_list_parses() {
         arguments.join(", ")
     );
 
-    let tree = crate::common::parse_with_directives(&source, ParserConfig::default());
+    let tree = common::parse_with_directives(&source, ParserConfig::default());
     assert_eq!(tree.get_errors(), [], "it parses: {:?}", tree.get_errors());
 }
 
@@ -6952,7 +6949,7 @@ fn a_cast_with_a_long_template_argument_list_parses() {
         arguments.join(", ")
     );
 
-    let tree = crate::common::parse_with_directives(&source, ParserConfig::default());
+    let tree = common::parse_with_directives(&source, ParserConfig::default());
     assert_eq!(tree.get_errors(), [], "it parses: {:?}", tree.get_errors());
 }
 
@@ -7029,7 +7026,7 @@ fn parse_tokens_refuses_a_stream_that_does_not_describe_its_text() {
 #[test]
 fn a_member_initializer_that_stops_inside_an_element_keeps_the_class_closed() {
     let source = "struct s {\n    static constexpr int a[] = { &_STD v<int>, &_STD w<0, int>... };\n};\ntemplate <class T> constexpr bool after() { return true; }\n";
-    let tree = crate::common::parse_with_directives(source, ParserConfig::default());
+    let tree = common::parse_with_directives(source, ParserConfig::default());
 
     assert_eq!(
         tree.to_source_text(),

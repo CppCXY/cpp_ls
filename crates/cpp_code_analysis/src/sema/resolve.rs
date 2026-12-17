@@ -1577,13 +1577,14 @@ mod tests {
     };
     use crate::Binding;
     use crate::NoMacroBodies;
+    use crate::parse_with_directives;
     use crate::sema::scopes::build_scopes;
     use crate::sema::symbol::{BindingKind, Known, UnknownReason};
     use cpp_parser::CppSyntaxTree;
     use cpp_parser::ParserConfig;
 
     fn tree(source: &str) -> CppSyntaxTree {
-        let tree = crate::parse_with_directives(source, ParserConfig::default());
+        let tree = parse_with_directives(source, ParserConfig::default());
         assert_eq!(
             tree.get_errors(),
             [],
@@ -1676,7 +1677,7 @@ mod tests {
         // client sends for "the end of the line that ends in `.`" is past the brace, and no reading of the text can
         // call that a member access. A fixture has to put the cursor where the shape it is testing actually is.
         let source = "#include <string>\nint main() {\n    std::string full;\n    full. \n;\n}\n";
-        let parsed = crate::parse_with_directives(source, ParserConfig::default());
+        let parsed = parse_with_directives(source, ParserConfig::default());
         let errors = parsed.get_errors();
         let root = parsed.get_red_root();
 

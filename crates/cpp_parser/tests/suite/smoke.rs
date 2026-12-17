@@ -1,5 +1,6 @@
 //! End-to-end smoke test: the public entry point really does produce a tree.
 
+use crate::common;
 use cpp_parser::{CppSyntaxKind, ParserConfig};
 
 #[test]
@@ -19,7 +20,7 @@ fn parses_a_file_end_to_end() {
         "}\n",
     );
 
-    let tree = crate::common::parse_with_directives(source, ParserConfig::default());
+    let tree = common::parse_with_directives(source, ParserConfig::default());
 
     assert_eq!(tree.root_kind(), CppSyntaxKind::TranslationUnit);
     assert_eq!(tree.to_source_text(), source);

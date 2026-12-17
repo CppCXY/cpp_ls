@@ -33,6 +33,7 @@
 //!   an unqualified name position means, and the closing `>` is the client's business.
 
 use crate::doc;
+use crate::preprocess;
 use cpp_parser::CppTokenKind;
 use cpp_parser::DocCommandArgs;
 use cpp_parser::DocCommandKind;
@@ -684,7 +685,7 @@ fn member_access_from_the_text(root: &CppSyntaxNode, offset: usize) -> Option<Me
 /// without asking the C++ parser to recognise a `#` line.
 fn directive_line(text: &str, offset: usize) -> Option<(String, usize, usize)> {
     let (tokens, _) = lex(text, &LexerConfig::default());
-    let directives = crate::preprocess::directive::scan_directives(text, &tokens);
+    let directives = preprocess::directive::scan_directives(text, &tokens);
     let directive = directives.iter().find(|directive| {
         let start = directive.line.start_offset;
         // The scanner's `line` ends at the last real token; a cursor after the trailing space of `#include ` is
@@ -1034,6 +1035,7 @@ fn condition_argument(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::parse_with_directives;
 
     use cpp_parser::CppTokenKind;
     use cpp_parser::ParserConfig;
@@ -1044,7 +1046,7 @@ mod tests {
     fn context_in(source: &str) -> (CompletionContext, usize, String) {
         let offset = source.find('|').expect("the fixture marks the cursor");
         let text = source.replace('|', "");
-        let root = crate::parse_with_directives(&text, ParserConfig::default()).get_red_root();
+        let root = parse_with_directives(&text, ParserConfig::default()).get_red_root();
 
         (context_at(&root, &text, offset), offset, text)
     }
@@ -1247,7 +1249,7 @@ mod tests {
         // the byte after it. Measured on a live server, the completion at the byte *after* the operator answered
         // `Name` — the names in scope — which is what this test is here to keep from happening.
         let source = "#include <string>\nint main() {\n    std::string full;\n    full.\n;\n}\n";
-        let root = crate::parse_with_directives(source, ParserConfig::default()).get_red_root();
+        let root = parse_with_directives(source, ParserConfig::default()).get_red_root();
 
         let dot = source.find("full.").expect("the fixture") + "full".len();
         assert_eq!(&source[dot..dot + 1], ".", "the fixture's operator");

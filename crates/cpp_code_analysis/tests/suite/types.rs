@@ -8,6 +8,7 @@
 //! The type is always the **written** spelling — `const int&` is those three tokens — which is the same boundary
 //! every other query in this crate has; what is new here is that the spelling is *computed* rather than copied.
 
+use crate::parse_with_directives;
 use cpp_code_analysis::FileView;
 use cpp_code_analysis::Known;
 use cpp_code_analysis::file;
@@ -2951,13 +2952,13 @@ fn the_constraint_evaluator_decides_the_fundamental_traits() {
 
     /// The condition of an `enable_if` return type, through the production entry point.
     fn an_enable_ifs_condition(declaration: &str) -> CppSyntaxNode {
-        let tree = crate::parse_with_directives(declaration, ParserConfig::default());
+        let tree = parse_with_directives(declaration, ParserConfig::default());
         the_condition_of_node(&tree.get_red_root()).expect("the declaration carries a condition")
     }
 
     /// The condition a `requires` clause states, through the production entry point.
     fn a_requires_conditions(declaration: &str) -> CppSyntaxNode {
-        let tree = crate::parse_with_directives(declaration, ParserConfig::default());
+        let tree = parse_with_directives(declaration, ParserConfig::default());
         let clause = tree
             .get_red_root()
             .descendants()
@@ -3250,12 +3251,12 @@ fn the_constraint_evaluator_decides_the_fundamental_traits() {
         "`is_class` is a symbol-table question"
     );
 
-    let plain = crate::parse_with_directives("void plain(int value);\n", ParserConfig::default());
+    let plain = parse_with_directives("void plain(int value);\n", ParserConfig::default());
     assert!(
         the_condition_of_node(&plain.get_red_root()).is_none(),
         "an ordinary function carries no condition"
     );
-    let requires_expression = crate::parse_with_directives(
+    let requires_expression = parse_with_directives(
         "template <typename T> requires requires(T t) { t.f(); } void f(T value);\n",
         ParserConfig::default(),
     );

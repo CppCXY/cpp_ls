@@ -21,10 +21,11 @@
 //! spelling conventions that stand in for evidence where a shape has no other reading. Each test below says which
 //! of the two it is pinning.
 
+use crate::common;
 use cpp_parser::{CppSyntaxKind, CppSyntaxTree, ParserConfig};
 
 fn tree(source: &str) -> CppSyntaxTree {
-    crate::common::parse_with_directives(source, ParserConfig::default())
+    common::parse_with_directives(source, ParserConfig::default())
 }
 
 /// Parse, and require that the result is clean in **both** senses.

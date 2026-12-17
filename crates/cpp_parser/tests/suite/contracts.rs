@@ -13,13 +13,14 @@
 //!
 //! No compiler here has contracts (GCC's is experimental and behind `-fcontracts`), so these pin the *syntax*.
 
+use crate::common;
 use cpp_parser::CppDeclaration;
 use cpp_parser::CppSyntaxNode;
 use cpp_parser::features;
 use cpp_parser::{CppSyntaxKind, ParserConfig, features::LanguageConfig};
 
 fn parsed(source: &str) -> CppSyntaxNode {
-    let tree = crate::common::parse_with_directives(source, ParserConfig::default());
+    let tree = common::parse_with_directives(source, ParserConfig::default());
     assert_eq!(
         tree.get_errors(),
         [],
@@ -35,7 +36,7 @@ fn parsed(source: &str) -> CppSyntaxNode {
 fn parsed_as_cpp23(source: &str) -> CppSyntaxNode {
     let config = ParserConfig::default()
         .with_language(LanguageConfig::new().with_standard(features::Standard::Cpp23));
-    let tree = crate::common::parse_with_directives(source, config);
+    let tree = common::parse_with_directives(source, config);
     assert_eq!(
         tree.get_errors(),
         [],
@@ -47,7 +48,7 @@ fn parsed_as_cpp23(source: &str) -> CppSyntaxNode {
 
 /// **C++26**, where `contract_assert` is a keyword.
 fn parsed_as_cpp26(source: &str) -> CppSyntaxNode {
-    let tree = crate::common::parse_with_directives(
+    let tree = common::parse_with_directives(
         source,
         ParserConfig::default().with_language(LanguageConfig::cpp26()),
     );

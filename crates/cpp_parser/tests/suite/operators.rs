@@ -12,10 +12,11 @@
 //! The tests below pin which reading each spelling gets, because in both cases the wrong answer is a
 //! well-formed tree rather than an error.
 
+use crate::common;
 use cpp_parser::{CppSyntaxKind, ParserConfig};
 
 fn kinds(source: &str) -> Vec<CppSyntaxKind> {
-    crate::common::parse_with_directives(source, ParserConfig::default())
+    common::parse_with_directives(source, ParserConfig::default())
         .get_red_root()
         .descendants()
         .map(|node| CppSyntaxKind::from(node.kind()))
@@ -27,7 +28,7 @@ fn count(source: &str, kind: CppSyntaxKind) -> usize {
 }
 
 fn parses(source: &str) {
-    let tree = crate::common::parse_with_directives(source, ParserConfig::default());
+    let tree = common::parse_with_directives(source, ParserConfig::default());
     assert_eq!(
         tree.get_errors(),
         [],

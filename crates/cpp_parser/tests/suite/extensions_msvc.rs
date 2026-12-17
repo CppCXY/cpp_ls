@@ -1,5 +1,6 @@
 //! **MSVC extensions** — what `cl.exe` accepts and a Windows project's headers are written with.
 
+use crate::common;
 use crate::common::assert_all_parse;
 use cpp_parser::CppDeclaration;
 use cpp_parser::ParserConfig;
@@ -48,7 +49,7 @@ fn every_msvc_extension_parses_without_an_error() {
 fn msvc_asm_forms_are_statements() {
     use cpp_parser::{CppSyntaxKind, Dialect, ParserConfig};
 
-    let tree = crate::common::parse_with_directives(
+    let tree = common::parse_with_directives(
         "void f() { __asm { mov eax, 1 } __asm mov eax, 1; }\n",
         ParserConfig::default().with_dialect(Dialect::Msvc),
     );
@@ -109,7 +110,7 @@ fn a_definition_whose_head_is_globally_qualified_keeps_its_parameter_list() {
     use cpp_parser::CppAstNode;
 
     let text = "inline bool ::Platform::Guid::Equals(::Platform::Guid g) { return true; }\n";
-    let tree = crate::common::parse_with_directives(text, ParserConfig::default());
+    let tree = common::parse_with_directives(text, ParserConfig::default());
     assert!(
         tree.get_errors().is_empty(),
         "the definition parses: {:?}",
@@ -136,7 +137,7 @@ fn a_template_id_qualified_definition_keeps_its_declarator() {
     use cpp_parser::CppAstNode;
 
     let text = "template <typename T>\nstd::size_t Widget<T>::compute(const T* p) { return 0; }\n";
-    let tree = crate::common::parse_with_directives(text, ParserConfig::default());
+    let tree = common::parse_with_directives(text, ParserConfig::default());
     assert!(
         tree.get_errors().is_empty(),
         "the definition parses: {:?}",

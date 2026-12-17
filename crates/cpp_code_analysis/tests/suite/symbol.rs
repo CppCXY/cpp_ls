@@ -9,6 +9,7 @@
 //! * **A name is not a string.** A constructor, a destructor, and a conversion function have to stay
 //!   distinguishable, because whether ordinary lookup finds them is decided by that difference.
 
+use crate::parse_with_directives;
 use cpp_code_analysis::{
     Binding, BindingKind, BindingOrigin, DeclName, FileId, HeaderName, Known, Name, NameKind,
     PathInterner, QualifiedName, ScopeId, ScopeKind, ScopeTree, UnknownReason,
@@ -24,7 +25,7 @@ use std::path::Path;
 /// means — an offset into a file — and keeps it from depending on a parser type it should not name.
 fn range(start: usize, length: usize) -> SourceRange {
     let whole = source_range(
-        crate::parse_with_directives(&" ".repeat(start + length), ParserConfig::default())
+        parse_with_directives(&" ".repeat(start + length), ParserConfig::default())
             .get_red_root()
             .text_range(),
     );

@@ -6,6 +6,7 @@
 //! whatever is declared there, in the file being edited and in another one, and the cheap check that keeps a
 //! question about a header from parsing the whole header.
 
+use crate::parse_with_directives;
 use cpp_code_analysis::file::view::{documentation_at, might_be_documented};
 use cpp_code_analysis::{
     CompilerConfig, MemoryFiles, OpenDocuments, Session, SessionFiles, WatchFilter,
@@ -226,7 +227,7 @@ fn the_check_never_rejects_a_comment_the_parser_finds() {
 
     for (source, declaration) in cases {
         let offset = source.find(declaration).expect("the fixture declares it");
-        let tree = crate::parse_with_directives(source, ParserConfig::default());
+        let tree = parse_with_directives(source, ParserConfig::default());
         let found = documentation_at(&tree.get_red_root(), offset);
 
         assert!(
@@ -300,7 +301,7 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
     );
     assert_eq!(
         documentation_at(
-            &crate::parse_with_directives(text, ParserConfig::default()).get_red_root(),
+            &parse_with_directives(text, ParserConfig::default()).get_red_root(),
             at
         )
         .map(|comment| comment.get_comment_text().to_string()),

@@ -3,6 +3,7 @@
 //! Three of the fourteen do not parse today; they are in the ignored test at the bottom, so the table above stays a
 //! statement of what does, and the gaps are a statement of what does not.
 
+use crate::common;
 use crate::common::assert_all_parse;
 use cpp_parser::CppDeclaration;
 use cpp_parser::CppSyntaxNode;
@@ -218,7 +219,7 @@ struct bits {
         if let Some(language) = language {
             config = config.with_language(language);
         }
-        let tree = crate::common::parse_with_directives(BITS, config);
+        let tree = common::parse_with_directives(BITS, config);
         assert!(
             tree.get_errors().is_empty(),
             "{name}: the struct did not parse: {:?}",
@@ -245,7 +246,7 @@ struct bits {
 #[test]
 fn dump_a_function_pointer_declaration() {
     let source = "void f() {\n    int (*fp)(int) = negate;\n}\n";
-    let tree = crate::common::parse_with_directives(source, ParserConfig::default());
+    let tree = common::parse_with_directives(source, ParserConfig::default());
     fn walk(node: &CppSyntaxNode, depth: usize) {
         eprintln!(
             "{}{:?} {:?}",
@@ -285,7 +286,7 @@ fn the_complex_operators_do_not_swallow_the_rest_of_the_class() {
     use cpp_parser::CppAstNode;
 
     let text = "struct C {\n    float real() const { return __real__ 1; }\n    float imag() const { return __imag__ 1; }\n    void next();\n};\n";
-    let tree = crate::common::parse_with_directives(text, ParserConfig::default());
+    let tree = common::parse_with_directives(text, ParserConfig::default());
     let names: Vec<String> = tree
         .get_red_root()
         .descendants()
@@ -311,7 +312,7 @@ fn a_nested_function_is_a_declaration_inside_a_body() {
     let language = LanguageConfig::new()
         .with_standard(Standard::C11)
         .with_vendor(Vendor::Gnu);
-    let tree = crate::common::parse_with_directives(
+    let tree = common::parse_with_directives(
         "void outer(void) { int inner(int x) { return x + 1; } (void)inner(1); }\n",
         ParserConfig::default().with_language(language),
     );
@@ -349,10 +350,8 @@ void f() { __typeof_unqual__(1) n = 1; int a = __alignof__(int); }
 _Decimal64 d; _Float32x x; __float80 g;
 _Complex double z; double _Complex w; __complex__ float c;
 ";
-    let tree = crate::common::parse_with_directives(
-        source,
-        ParserConfig::default().with_language(language),
-    );
+    let tree =
+        common::parse_with_directives(source, ParserConfig::default().with_language(language));
 
     assert!(tree.get_errors().is_empty(), "{:?}", tree.get_errors());
     let root = tree.get_red_root();

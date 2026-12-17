@@ -37,6 +37,7 @@
 //! [`ImportOutcome`] for the one case where the distinction is subtler than it looks.
 
 use crate::directive;
+use crate::file;
 use crate::paths;
 use cpp_parser::CppParser;
 use cpp_parser::ParserConfig;
@@ -437,7 +438,7 @@ impl<'a, F: FileProvider> ModuleScanner<'a, F> {
                 continue;
             };
 
-            let parser_text = crate::file::view::mask_preprocessor_directives(&source);
+            let parser_text = file::view::mask_preprocessor_directives(&source);
             let tree = CppParser::parse(&parser_text, ParserConfig::default());
             let info = ModuleInfo::from_tree(&tree.get_red_root());
 
@@ -497,7 +498,7 @@ impl<'a, F: FileProvider> ModuleScanner<'a, F> {
                 continue;
             };
 
-            let parser_text = crate::file::view::mask_preprocessor_directives(&source);
+            let parser_text = file::view::mask_preprocessor_directives(&source);
             let tree = CppParser::parse(&parser_text, ParserConfig::default());
             let info = ModuleInfo::from_tree(&tree.get_red_root());
 
@@ -981,7 +982,7 @@ fn follow_imports<F: FileProvider>(
             continue;
         };
 
-        let parser_text = crate::file::view::mask_preprocessor_directives(&target_source);
+        let parser_text = file::view::mask_preprocessor_directives(&target_source);
         let target_tree = CppParser::parse(&parser_text, ParserConfig::default());
         let target_info = scanner.add_file(target, &target_path, &target_tree);
 

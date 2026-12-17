@@ -21,13 +21,14 @@
 //! cargo test --release -p cpp_parser --test suite declarator_shapes -- --nocapture
 //! ```
 
+use crate::common;
 use cpp_parser::CppDeclarator;
 use cpp_parser::CppTranslationUnit;
 use cpp_parser::{CppAstNode, CppDeclaration, CppSyntaxKind, CppSyntaxNode, ParserConfig};
 
 /// Parse one declaration and hand back its typed node.
 fn declaration(source: &str) -> CppDeclaration {
-    let tree = crate::common::parse_with_directives(source, ParserConfig::default());
+    let tree = common::parse_with_directives(source, ParserConfig::default());
     let root =
         CppTranslationUnit::cast(tree.get_red_root()).expect("the root is a translation unit");
     root.descendants::<CppDeclaration>()
@@ -298,7 +299,7 @@ fn debug_initialised_variable() {
 fn a_typedef_in_one_function_is_not_a_type_name_in_its_sibling() {
     let text = "void first()\n{\n    typedef long Leaked;\n}\n\nvoid second()\n{\n    auto Leaked = [] {};\n    \
                 Leaked();\n}\n";
-    let tree = crate::common::parse_with_directives(text, ParserConfig::default());
+    let tree = common::parse_with_directives(text, ParserConfig::default());
     assert!(tree.get_errors().is_empty(), "{:?}", tree.get_errors());
 
     let calls = tree
@@ -314,7 +315,7 @@ fn a_typedef_in_one_function_is_not_a_type_name_in_its_sibling() {
 #[test]
 fn a_type_declared_at_file_scope_is_still_a_type_inside_a_later_body() {
     let text = "struct Widget { Widget(int, int); };\nvoid f()\n{\n    Widget w(1, 2);\n}\n";
-    let tree = crate::common::parse_with_directives(text, ParserConfig::default());
+    let tree = common::parse_with_directives(text, ParserConfig::default());
     assert!(tree.get_errors().is_empty(), "{:?}", tree.get_errors());
     let names: Vec<String> = tree
         .get_red_root()
@@ -351,7 +352,7 @@ fn an_attribute_group_inside_a_declarator_has_a_reading() {
         "typedef struct S { int a; } S, *PS;",
     ];
     for source in cases {
-        let tree = crate::common::parse_with_directives(source, ParserConfig::default());
+        let tree = common::parse_with_directives(source, ParserConfig::default());
         assert!(
             tree.get_errors().is_empty(),
             "{source} parsed with {:?}",
@@ -377,7 +378,7 @@ fn the_inline_spellings_are_specifiers() {
         "extern __forceinline__ int g(void) { return 0; }",
     ];
     for source in cases {
-        let tree = crate::common::parse_with_directives(source, ParserConfig::default());
+        let tree = common::parse_with_directives(source, ParserConfig::default());
         assert!(
             tree.get_errors().is_empty(),
             "{source} parsed with {:?}",

@@ -13,6 +13,7 @@
 //!   question a hover or a signature help asks and which has no answer for a comment that documents
 //!   nothing.
 
+use crate::common;
 use cpp_parser::CppClassBody;
 use cpp_parser::CppTranslationUnit;
 use cpp_parser::{
@@ -21,7 +22,7 @@ use cpp_parser::{
 };
 
 fn parse(source: &str) -> CppSyntaxTree {
-    crate::common::parse_with_directives(source, ParserConfig::default())
+    common::parse_with_directives(source, ParserConfig::default())
 }
 
 /// Every documentation comment in the tree, outermost first.

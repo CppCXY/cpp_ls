@@ -3,6 +3,7 @@
 //! The point of these tests is the one the enum could not express: a project is a **combination** of a standard and the
 //! vendor whose compiler built it, and a parser that models the standard alone refuses the project's own headers.
 
+use crate::common;
 use cpp_parser::CppDeclaration;
 use cpp_parser::CppTokenKind;
 use cpp_parser::features::{Feature, LanguageConfig, STANDARDS, Standard, Vendor};
@@ -678,7 +679,7 @@ fn clang_dialects_keep_clang_only_syntax() {
         let config = ParserConfig::new(CppLanguageLevel::Cpp20, None)
             .with_language(strict)
             .with_dialect(dialect);
-        let tree = crate::common::parse_with_directives(source, config);
+        let tree = common::parse_with_directives(source, config);
         assert!(
             tree.get_errors().is_empty(),
             "{dialect:?} must retain Clang block syntax: {:?}",
@@ -690,7 +691,7 @@ fn clang_dialects_keep_clang_only_syntax() {
         .with_language(strict)
         .with_dialect(Dialect::Gnu);
     assert!(
-        !crate::common::parse_with_directives(source, gcc)
+        !common::parse_with_directives(source, gcc)
             .get_errors()
             .is_empty(),
         "a GCC parse must not acquire Clang-only syntax"
@@ -711,7 +712,7 @@ fn the_same_source_parses_differently_under_two_configurations() {
     let gnu = ParserConfig::new(CppLanguageLevel::Cpp23, None)
         .with_language(LanguageConfig::from_flag("-std=gnu++20").expect("a flag"));
     assert_eq!(
-        crate::common::parse_with_directives(source, gnu).get_errors(),
+        common::parse_with_directives(source, gnu).get_errors(),
         [],
         "a GNU parse reads `typeof` as the keyword it is"
     );
@@ -719,7 +720,7 @@ fn the_same_source_parses_differently_under_two_configurations() {
     let strict = ParserConfig::new(CppLanguageLevel::Cpp23, None)
         .with_language(LanguageConfig::from_flag("-std=c++20").expect("a flag"));
     assert!(
-        !crate::common::parse_with_directives(source, strict)
+        !common::parse_with_directives(source, strict)
             .get_errors()
             .is_empty(),
         "a strict C++20 parse reads `typeof` as a name, and the declaration does not parse"
@@ -729,7 +730,7 @@ fn the_same_source_parses_differently_under_two_configurations() {
     let c23 = ParserConfig::new(CppLanguageLevel::Cpp23, None)
         .with_language(LanguageConfig::from_flag("-std=c23").expect("a flag"));
     assert_eq!(
-        crate::common::parse_with_directives(source, c23).get_errors(),
+        common::parse_with_directives(source, c23).get_errors(),
         [],
         "`typeof` is C23 as well as GNU"
     );
@@ -748,21 +749,21 @@ fn binary_literals_are_a_feature_not_a_level() {
     };
 
     assert_eq!(
-        crate::common::errors_with_directives(source, with(Standard::Cpp14)),
+        common::errors_with_directives(source, with(Standard::Cpp14)),
         [],
         "C++14 has binary literals"
     );
     assert_eq!(
-        crate::common::errors_with_directives(source, with(Standard::Cpp23)),
+        common::errors_with_directives(source, with(Standard::Cpp23)),
         [],
         "…and a later standard covers it"
     );
     assert!(
-        !crate::common::errors_with_directives(source, with(Standard::Cpp11)).is_empty(),
+        !common::errors_with_directives(source, with(Standard::Cpp11)).is_empty(),
         "C++11 does not"
     );
     assert!(
-        !crate::common::errors_with_directives(source, with(Standard::C11)).is_empty(),
+        !common::errors_with_directives(source, with(Standard::C11)).is_empty(),
         "and C11 has never had them — the level could not say this, and the config can"
     );
 }
@@ -959,10 +960,7 @@ fn a_strict_standard_refuses_the_vendor_spellings() {
 
     // `__try { } __finally { }` is MSVC's, so a strict C++23 parse has no `TryStat` for it — and reports an error, which
     // is what a compiler without the extension does.
-    let seh = crate::common::parse_with_directives(
-        "void f() { __try { } __finally { } }\n",
-        strict_cpp23,
-    );
+    let seh = common::parse_with_directives("void f() { __try { } __finally { } }\n", strict_cpp23);
     assert!(
         !seh.get_red_root()
             .descendants()
@@ -972,7 +970,7 @@ fn a_strict_standard_refuses_the_vendor_spellings() {
     assert!(seh.has_syntax_errors(), "and the spelling is an error");
 
     // The same text with the dialect named is the SEH statement, because `Dialect::Msvc` is the feature.
-    let msvc = crate::common::parse_with_directives(
+    let msvc = common::parse_with_directives(
         "void f() { __try { } __finally { } }\n",
         ParserConfig::default().with_dialect(Dialect::Msvc),
     );
@@ -983,7 +981,7 @@ fn a_strict_standard_refuses_the_vendor_spellings() {
     );
 
     // A block literal is Clang's.
-    let block = crate::common::parse_with_directives(
+    let block = common::parse_with_directives(
         "auto b = ^(int v) { return v; };\n",
         ParserConfig::default().with_language(LanguageConfig::new().with_standard(Standard::Cpp23)),
     );
@@ -1070,7 +1068,7 @@ fn a_strict_standard_refuses_every_vendor_extension() {
     let mut wrong: Vec<String> = Vec::new();
     for (what, source, vendor) in rows {
         // The accepting configuration must read it, or the row says nothing about the gate.
-        let accepted = crate::common::parse_with_directives(
+        let accepted = common::parse_with_directives(
             source,
             ParserConfig::default().with_language(with(vendor)),
         );
@@ -1083,10 +1081,8 @@ fn a_strict_standard_refuses_every_vendor_extension() {
 
         // And the strict standard must refuse it: an error, or - for a construct whose tokens are legal as something
         // else - no node of its own. An error is what a compiler without the extension reports.
-        let refused = crate::common::parse_with_directives(
-            source,
-            ParserConfig::default().with_language(strict),
-        );
+        let refused =
+            common::parse_with_directives(source, ParserConfig::default().with_language(strict));
         if !refused.has_syntax_errors() {
             wrong.push(format!(
                 "  {what}: a strict C++23 parse accepted it, and no configuration was asked"
@@ -1114,7 +1110,7 @@ fn gnu_restrict_is_a_qualifier_when_the_dialect_is_named() {
     use cpp_parser::{Dialect, ParserConfig};
 
     let source = "void f(int* __restrict__ p) { }\n";
-    let parsed = crate::common::parse_with_directives(
+    let parsed = common::parse_with_directives(
         source,
         ParserConfig::default()
             .with_dialect(Dialect::Gnu)
@@ -1148,7 +1144,7 @@ fn an_unnamed_gnu_restrict_parameter_is_a_qualifier() {
     use cpp_parser::{Dialect, ParserConfig};
 
     let source = "void f(FILE * __restrict__ , const char * __restrict__ );\n";
-    let parsed = crate::common::parse_with_directives(
+    let parsed = common::parse_with_directives(
         source,
         ParserConfig::default()
             .with_dialect(Dialect::Gnu)

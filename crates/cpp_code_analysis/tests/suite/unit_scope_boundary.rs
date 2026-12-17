@@ -12,6 +12,7 @@
 //! is here, in the parse, and the test is a two-file rendering rather than a program read because a program read takes
 //! minutes and this takes microseconds.
 
+use crate::parse_with_directives;
 use cpp_parser::CppNamespaceDecl;
 use cpp_parser::CppSyntaxNode;
 use cpp_parser::source_range;
@@ -57,7 +58,7 @@ fn an_unclosed_namespace_does_not_hold_the_next_file() {
     // `RenderedUnit::file_boundaries` reports.
     let boundary = text.find("a_global_intrinsic").expect("the fixture") - "int ".len();
 
-    let tree = crate::parse_with_directives(
+    let tree = parse_with_directives(
         &text,
         ParserConfig::default().with_file_boundaries(vec![boundary]),
     );

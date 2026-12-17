@@ -28,11 +28,12 @@
 //!   `@` is not in it; a `DocCommandBody` starts at whatever the command's arguments did not take,
 //!   which for a description on the same line as its command is the whole description.
 
+use crate::common;
 use cpp_parser::CppSyntaxNode;
 use cpp_parser::{CppKind, CppSyntaxKind, CppSyntaxTree, CppTokenKind, ParserConfig};
 
 fn parse(source: &str) -> CppSyntaxTree {
-    crate::common::parse_with_directives(source, ParserConfig::default())
+    common::parse_with_directives(source, ParserConfig::default())
 }
 
 /// The node kinds and token text of a subtree, as one line.

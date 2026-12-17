@@ -8,6 +8,7 @@
 //! it went unnoticed: the window that reads a qualified name as **one** name matched, and then the `;` it expected was
 //! a `...`.
 
+use crate::common;
 use cpp_parser::CppSyntaxTree;
 use cpp_parser::{CppSyntaxKind, ParserConfig};
 
@@ -35,7 +36,7 @@ int probe() {
     return value;
 }
 ";
-    let tree = crate::common::parse_with_directives(source, ParserConfig::default());
+    let tree = common::parse_with_directives(source, ParserConfig::default());
 
     assert_eq!(
         tree.to_source_text(),
@@ -67,7 +68,7 @@ int probe() {
     return value;
 }
 ";
-    let tree = crate::common::parse_with_directives(source, ParserConfig::default());
+    let tree = common::parse_with_directives(source, ParserConfig::default());
 
     let probe = tree
         .get_red_root()

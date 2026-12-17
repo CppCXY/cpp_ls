@@ -14,11 +14,12 @@
 //! The second case below is the whole of the fix; the others are the shapes that already worked, kept so that a
 //! later change to the loop is a visible change to this list.
 
+use crate::common;
 use cpp_parser::ParserConfig;
 
 /// Parse `source` as C++ and assert it produces no error.
 fn parses(source: &str) {
-    let tree = crate::common::parse_with_directives(source, ParserConfig::default());
+    let tree = common::parse_with_directives(source, ParserConfig::default());
     assert!(
         tree.get_errors().is_empty(),
         "{source:?} must parse: {:?}",
@@ -45,7 +46,7 @@ fn a_designator_list_names_a_subobject_two_levels_down() {
 #[test]
 fn a_designated_initializer_stays_one_node() {
     let source = "typedef struct { int type; struct { int integer; } data; } Object;\nvoid f(int i) { Object o = (Object){ .type = 1, .data.integer = i }; }\n";
-    let tree = crate::common::parse_with_directives(source, ParserConfig::default());
+    let tree = common::parse_with_directives(source, ParserConfig::default());
     assert_eq!(tree.to_source_text(), source, "the parse stays lossless");
     let designators = tree
         .get_red_root()

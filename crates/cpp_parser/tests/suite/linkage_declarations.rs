@@ -11,12 +11,13 @@
 //! a declaration. Both spellings are tested here, with and without `export`, because a language-linkage declaration with
 //! no block is a *declaration*, not a statement.
 
+use crate::common;
 use cpp_parser::CppSyntaxTree;
 use cpp_parser::source_range;
 use cpp_parser::{CppAstNode, CppNamespaceDecl, ParserConfig};
 
 fn parse(text: &str) -> CppSyntaxTree {
-    crate::common::parse_with_directives(text, ParserConfig::default())
+    common::parse_with_directives(text, ParserConfig::default())
 }
 
 /// Is `name` written at file scope — no namespace above it?

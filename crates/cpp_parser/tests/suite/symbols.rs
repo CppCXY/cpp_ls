@@ -15,6 +15,7 @@
 //! * **the interface is usable from outside the crate**: built by hand, shared as a trait object, and passed
 //!   through `ParserConfig`.
 
+use crate::common;
 use cpp_parser::MacroBody;
 use cpp_parser::{
     CppSyntaxKind, CppSyntaxTree, NoSymbols, ParserConfig, SymbolKind, SymbolMap, SymbolTable,
@@ -28,7 +29,7 @@ fn shape(
     source: &str,
     config: ParserConfig<'_>,
 ) -> (Vec<(CppSyntaxKind, usize, usize)>, Vec<String>, String) {
-    let tree = crate::common::parse_with_directives(source, config);
+    let tree = common::parse_with_directives(source, config);
     let nodes = tree
         .get_red_root()
         .descendants()
@@ -134,7 +135,7 @@ fn a_hostile_table_cannot_break_the_tree() {
             &EverythingIsAMacro as &dyn SymbolTable,
             &EverythingIsAType as &dyn SymbolTable,
         ] {
-            let tree: CppSyntaxTree = crate::common::parse_with_directives(
+            let tree: CppSyntaxTree = common::parse_with_directives(
                 &source,
                 ParserConfig::default().with_symbol_table(table),
             );
@@ -179,10 +180,8 @@ fn a_table_described_type_settles_the_declaration_question() {
     // `Widget` is a type, so this is a declaration with a direct initialiser — even where the file declares no
     // `Widget` and the arguments are bare names the shapes could read either way.
     let source = "Widget w(a, b);\n";
-    let tree = crate::common::parse_with_directives(
-        source,
-        ParserConfig::default().with_symbol_table(&symbols),
-    );
+    let tree =
+        common::parse_with_directives(source, ParserConfig::default().with_symbol_table(&symbols));
     assert_eq!(tree.get_errors(), []);
     assert_eq!(
         tree.get_red_root()
@@ -195,10 +194,8 @@ fn a_table_described_type_settles_the_declaration_question() {
 
     // `g` is a **function** — the answer the local table can never give — so the same shape is a call.
     let source = "g(a, b);\n";
-    let tree = crate::common::parse_with_directives(
-        source,
-        ParserConfig::default().with_symbol_table(&symbols),
-    );
+    let tree =
+        common::parse_with_directives(source, ParserConfig::default().with_symbol_table(&symbols));
     assert_eq!(tree.get_errors(), []);
     assert_eq!(
         tree.get_red_root()
@@ -211,10 +208,8 @@ fn a_table_described_type_settles_the_declaration_question() {
 
     // A template name is a type for this purpose too, and the cast rule hears the same evidence.
     let source = "void f(void* p) { auto x = (Widget)p; }\n";
-    let tree = crate::common::parse_with_directives(
-        source,
-        ParserConfig::default().with_symbol_table(&symbols),
-    );
+    let tree =
+        common::parse_with_directives(source, ParserConfig::default().with_symbol_table(&symbols));
     assert_eq!(
         tree.get_red_root()
             .descendants()

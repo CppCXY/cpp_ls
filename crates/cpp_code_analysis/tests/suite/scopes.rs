@@ -7,6 +7,7 @@
 //!
 //! Scope is what these tests are about, so the renderings show scopes and the names in them, and nothing else.
 
+use crate::parse_with_directives;
 use cpp_code_analysis::NoMacroBodies;
 use cpp_code_analysis::ScopeId;
 use cpp_code_analysis::{BindingKind, ScopeKind, ScopeTree, build_scopes};
@@ -17,7 +18,7 @@ use cpp_parser::{CppSyntaxKind, ParserConfig};
 
 /// Parse, check the parse is sound, and build the scopes.
 fn scopes(source: &str) -> ScopeTree {
-    let tree = crate::parse_with_directives(source, ParserConfig::default());
+    let tree = parse_with_directives(source, ParserConfig::default());
 
     assert_eq!(
         tree.to_source_text(),
@@ -597,7 +598,7 @@ fn direct_initialisation_declares_a_variable() {
         "void f() { char c('x'); }\n",
         "void f() { unsigned int u(1); }\n",
     ] {
-        let tree = crate::parse_with_directives(source, ParserConfig::default());
+        let tree = parse_with_directives(source, ParserConfig::default());
 
         assert_eq!(
             tree.get_errors(),
@@ -639,7 +640,7 @@ fn a_call_keeps_its_argument_list() {
         // A file-scope call is not valid C++, but the reading must still not invent a variable out of it.
         "Max(a, 1);\n",
     ] {
-        let tree = crate::parse_with_directives(source, ParserConfig::default());
+        let tree = parse_with_directives(source, ParserConfig::default());
 
         assert_eq!(
             tree.get_errors(),
@@ -683,7 +684,7 @@ fn direct_initialisation_of_a_user_type_declares_a_variable() {
         "struct Outer { struct Inner {}; void m() { Inner i(1); } };\n",
         "struct Widget {};\nWidget make();\n",
     ] {
-        let tree = crate::parse_with_directives(source, ParserConfig::default());
+        let tree = parse_with_directives(source, ParserConfig::default());
 
         assert_eq!(
             tree.get_errors(),
@@ -720,7 +721,7 @@ fn direct_initialisation_of_a_user_type_declares_a_variable() {
 #[test]
 fn a_user_type_declared_later_is_still_a_declaration() {
     let source = "void f() { Widget w(1, 2); }\nstruct Widget {};\n";
-    let tree = crate::parse_with_directives(source, ParserConfig::default());
+    let tree = parse_with_directives(source, ParserConfig::default());
 
     assert!(
         tree.get_red_root()
@@ -744,7 +745,7 @@ fn an_undeclared_type_name_is_still_a_declaration() {
         "void f() { std::string s(\"x\"); }\n",
         "void f() { Foo bar(1); }\n",
     ] {
-        let tree = crate::parse_with_directives(source, ParserConfig::default());
+        let tree = parse_with_directives(source, ParserConfig::default());
 
         assert!(
             tree.get_red_root()
@@ -768,7 +769,7 @@ fn sizeof_a_builtin_type_parses() {
         "void f() { sizeof(int); }\n",
         "void f() { sizeof(unsigned char); }\n",
     ] {
-        let tree = crate::parse_with_directives(source, ParserConfig::default());
+        let tree = parse_with_directives(source, ParserConfig::default());
 
         assert!(
             tree.get_errors().is_empty(),
@@ -784,7 +785,7 @@ fn sizeof_a_builtin_type_parses() {
         "void f() { sizeof(Foo); }\n",
         "void f() { sizeof x; }\n",
     ] {
-        let tree = crate::parse_with_directives(source, ParserConfig::default());
+        let tree = parse_with_directives(source, ParserConfig::default());
         assert_eq!(tree.get_errors(), [], "{source:?} parses");
     }
 }
@@ -823,7 +824,7 @@ fn assignment_operators_parse() {
         "x = y + z * w;",
     ] {
         let source = format!("void f() {{ {body} }}\n");
-        let tree = crate::parse_with_directives(&source, ParserConfig::default());
+        let tree = parse_with_directives(&source, ParserConfig::default());
 
         assert_eq!(
             tree.get_errors(),
@@ -848,7 +849,7 @@ fn assignment_operators_parse() {
 #[test]
 fn assignment_is_right_associative() {
     let source = "void f() { *p = *q = 5; }\n";
-    let tree = crate::parse_with_directives(source, ParserConfig::default());
+    let tree = parse_with_directives(source, ParserConfig::default());
 
     assert_eq!(tree.get_errors(), [], "must parse cleanly");
 
@@ -1287,7 +1288,7 @@ fn a_static_assert_declares_nothing() {
 #[test]
 fn a_static_assert_with_a_comparison_parses() {
     let source = "static_assert(sizeof(int) > 0);\n";
-    let tree = crate::parse_with_directives(source, ParserConfig::default());
+    let tree = parse_with_directives(source, ParserConfig::default());
 
     assert!(
         tree.get_errors().is_empty(),
@@ -1922,7 +1923,7 @@ _STD_END
 int at_file_scope;
 ";
 
-    let tree = crate::parse_with_directives(FORMAT, ParserConfig::default());
+    let tree = parse_with_directives(FORMAT, ParserConfig::default());
     let scopes = build_scopes(&tree.get_red_root(), &environment);
 
     let readings: Vec<(&str, Option<Vec<smol_str::SmolStr>>)> = scopes
@@ -1976,7 +1977,7 @@ int at_file_scope;
 /// declarations around it.
 #[test]
 fn a_recovered_parse_still_declares_what_it_can() {
-    let tree = crate::parse_with_directives(
+    let tree = parse_with_directives(
         "int before;\nstruct { ; \nint after;\n",
         ParserConfig::default(),
     );
@@ -2071,7 +2072,7 @@ fn building_scopes_never_panics() {
     ];
 
     for source in sources {
-        let tree = crate::parse_with_directives(source, ParserConfig::default());
+        let tree = parse_with_directives(source, ParserConfig::default());
         assert_eq!(
             tree.to_source_text(),
             source,
@@ -2475,7 +2476,7 @@ fn a_local_whose_extent_is_a_macro_is_placed() {
         "void f() {\n    int more[4];\n    (void)more;\n}\n",
         "#define N 4\nvoid f() {\n    int more[N];\n    (void)more;\n}\n",
     ] {
-        let tree = crate::parse_with_directives(source, ParserConfig::default());
+        let tree = parse_with_directives(source, ParserConfig::default());
         let root = tree.get_red_root();
         let table = build_scopes(&root, &NoMacroBodies);
         let locals = local_references_of(&table, &root);
@@ -2525,7 +2526,7 @@ fn a_nested_class_ends_where_its_brace_ends() {
         // constructors with member-initializer lists, and a macro before them.
         "class C {\n    struct Inner : Base // TODO check __is_final\n    {\n#if __cplusplus < 201103L\n\tInner(pointer __dat, const Alloc& __a = Alloc())\n\t: Base(__a), _M_p(__dat) { }\n#else\n\tCONSTEXPR\n\tInner(pointer __dat, const Alloc& __a)\n\t: Base(__a), _M_p(__dat) { }\n\n\tCONSTEXPR\n\tInner(pointer __dat, Alloc&& __a = Alloc())\n\t: Base(std::move(__a)), _M_p(__dat) { }\n#endif\n\n\tpointer _M_p; // The actual data.\n    };\n    int size() const;\n};\n",
     ] {
-        let tree = crate::parse_with_directives(source, ParserConfig::default());
+        let tree = parse_with_directives(source, ParserConfig::default());
         let table = build_scopes(&tree.get_red_root(), &NoMacroBodies);
         let shape = shape(&table);
         println!("{source}\n→ {shape}\n");
@@ -2725,7 +2726,7 @@ fn a_member_whose_initializer_ends_in_a_pack_expansion_keeps_the_class_closed() 
     // looks like: `_STD` is a macro invocation the parser cannot expand, so two "expected primary expression" errors
     // are the honest answer. What must hold is that the recovery keeps the file's structure.
     let source = "struct s {\n    using D = int (*)(int&&, int&&) noexcept(true);\n    static constexpr D a[] = { &_STD v<int, int>, &_STD w<0, int, int>... };\n};\ntemplate <class T> constexpr bool after() { return true; }\n";
-    let tree = crate::parse_with_directives(source, ParserConfig::default());
+    let tree = parse_with_directives(source, ParserConfig::default());
     assert_eq!(tree.to_source_text(), source, "the parse stays lossless");
     let table = build_scopes(&tree.get_red_root(), &NoMacroBodies);
 

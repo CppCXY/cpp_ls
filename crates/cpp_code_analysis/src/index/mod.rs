@@ -43,6 +43,7 @@ use crate::ModuleScanner;
 use crate::ModuleUnit;
 use crate::RenderedUnit;
 use crate::directive;
+use crate::file;
 use crate::guards;
 use crate::index::params::{ParamsId, ParamsStore};
 use crate::preprocess;
@@ -331,7 +332,7 @@ impl<'a, F: FileProvider> FileIndexer<'a, F> {
         if let Some(facts) = self.macro_facts {
             config = config.with_macros_from_includes(facts);
         }
-        let parser_text = crate::file::view::mask_preprocessor_directives(source);
+        let parser_text = file::view::mask_preprocessor_directives(source);
         let tree = { CppParser::parse(&parser_text, config) };
         let summary = { self.index_tree(path, source, &tree, key, true) };
         // **Destroying the tree is work**, and it is timed because it is not free and not obvious: a file's tree is
@@ -452,7 +453,7 @@ impl<'a, F: FileProvider> FileIndexer<'a, F> {
             .with_dialect(self.config.dialect())
             .with_language_family(self.config.language())
             .with_language(self.config.language_for(path));
-        let parser_text = crate::file::view::mask_preprocessor_directives(&rendered.text);
+        let parser_text = file::view::mask_preprocessor_directives(&rendered.text);
         let tree = CppParser::parse(&parser_text, config);
         let mut summary = self.index_tree(path, &rendered.text, &tree, key, true);
         let report = summary.map_into_the_file(rendered);
@@ -665,7 +666,7 @@ impl<'a, F: FileProvider> FileIndexer<'a, F> {
         // to see which file's text a wrong scope came from — the rendering has no file markers in it, and the
         // boundaries are what say where one file stops.
 
-        let parser_text = crate::file::view::mask_preprocessor_directives(&stream.text);
+        let parser_text = file::view::mask_preprocessor_directives(&stream.text);
         let tree = {
             // **And where one file's text ends and the next begins**, which is the parser's half of "a scope may not
             // cross a file boundary". `stream` has known it all along — [`crate::RenderedUnit::file_boundaries`] is

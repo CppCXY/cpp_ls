@@ -13,6 +13,7 @@
 //! The two are kept in one file because they are one feature, and a reader asking "what does a `.` offer" should
 //! find the query that lists the members and the layer that decides the list is wanted in the same place.
 
+use crate::parse_with_directives;
 use cpp_code_analysis::CompletionSet;
 use cpp_code_analysis::FileView;
 use cpp_code_analysis::completion;
@@ -2683,7 +2684,7 @@ void f() {
 #[test]
 fn an_arrow_is_read_as_an_arrow() {
     let text = "void f(Widget* p, Widget v) {\n    p->\n    v.member\n}\n";
-    let tree = crate::parse_with_directives(text, ParserConfig::default());
+    let tree = parse_with_directives(text, ParserConfig::default());
     let root = tree.get_red_root();
 
     let arrow = completion::context_at(&root, text, text.find("p->").expect("fixture") + 3);

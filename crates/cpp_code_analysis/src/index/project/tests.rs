@@ -35,6 +35,7 @@ use crate::build_scopes;
 use crate::cache;
 use crate::cache::SummaryKey;
 use crate::index::summarize;
+use crate::parse_with_directives;
 use crate::preprocess;
 use crate::symbol::{Known, UnknownReason};
 use cpp_parser::CppSyntaxTree;
@@ -1253,7 +1254,7 @@ fn analysed_while_typing(
 ) -> (ProjectIndex, CppSyntaxTree) {
     let mut index = index(files);
 
-    let tree = crate::parse_with_directives(source, ParserConfig::default());
+    let tree = parse_with_directives(source, ParserConfig::default());
 
     let mut summary = summarize(Path::new(from), source, SummaryKey::new(0, 0));
     for include in &mut summary.includes {
@@ -3105,7 +3106,7 @@ fn a_member_added_to_a_base_appears_without_reindexing_the_derived_class() {
         ("/p/b.h", before),
     ]);
 
-    let tree = crate::parse_with_directives(main, ParserConfig::default());
+    let tree = parse_with_directives(main, ParserConfig::default());
     let root = tree.get_red_root();
     let scopes = build_scopes(&root, &NoMacroBodies);
 
@@ -4745,7 +4746,7 @@ fn declaration_accounting_separates_boxed_details() {
 #[test]
 fn a_view_facts_parameters_resolve_through_the_synthetic_arena() {
     let source = "struct Widget {\n    void resize(int width, int height);\n};\n";
-    let tree = crate::parse_with_directives(source, ParserConfig::default());
+    let tree = parse_with_directives(source, ParserConfig::default());
     let root = tree.get_red_root();
     let scopes = build_scopes(&root, &NoMacroBodies);
     let index = ProjectIndex::new();
@@ -4801,7 +4802,7 @@ struct Widget {
     void fixed(int value);
 };
 ";
-    let tree = crate::parse_with_directives(source, ParserConfig::default());
+    let tree = parse_with_directives(source, ParserConfig::default());
     let root = tree.get_red_root();
     let scopes = build_scopes(&root, &NoMacroBodies);
     let index = ProjectIndex::new();

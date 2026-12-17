@@ -6,6 +6,7 @@
 //! all** — so the class body is closed early by recovery, and every later member is a declaration the class does not
 //! own. This fixture is that shape, and it asserts the later member still belongs to the class.
 
+use crate::parse_with_directives;
 use cpp_code_analysis::file::coordinates::{FileOffset, ReadingOffset};
 use cpp_code_analysis::sema;
 use cpp_code_analysis::{
@@ -208,7 +209,7 @@ void probe(bool check_parents) {
     }));
 }
 ";
-    let tree = crate::parse_with_directives(source, ParserConfig::default());
+    let tree = parse_with_directives(source, ParserConfig::default());
     let errors = tree.get_errors();
     println!("{} error(s)", errors.len());
     for error in errors {

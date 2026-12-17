@@ -5,12 +5,13 @@
 //! still cannot be imported by name, and a file with **no** module declaration is not a module
 //! implementation unit — it is a plain translation unit, which is what most files are.
 
+use crate::parse_with_directives;
 use cpp_code_analysis::{ImportTarget, ModuleInfo, ModuleUnit};
 use cpp_parser::ParserConfig;
 
 /// Read the module shape of a source string.
 fn info(source: &str) -> ModuleInfo {
-    let tree = crate::parse_with_directives(source, ParserConfig::default());
+    let tree = parse_with_directives(source, ParserConfig::default());
     assert_eq!(
         tree.to_source_text(),
         source,

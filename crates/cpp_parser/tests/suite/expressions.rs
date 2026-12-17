@@ -9,13 +9,14 @@
 //! a `ParenExpr` that keeps its parentheses, a `TernaryExpr` with three parts, and a `LambdaExpr` whose capture
 //! list is its own node.
 
+use crate::common;
 use cpp_parser::CppCallExpr;
 use cpp_parser::CppDeclaration;
 use cpp_parser::typed_descendants;
 use cpp_parser::{CppSyntaxKind, ParserConfig};
 
 fn parses(source: &str) {
-    let tree = crate::common::parse_with_directives(source, ParserConfig::default());
+    let tree = common::parse_with_directives(source, ParserConfig::default());
     assert_eq!(
         tree.get_errors(),
         [],
@@ -26,7 +27,7 @@ fn parses(source: &str) {
 }
 
 fn count(source: &str, kind: CppSyntaxKind) -> usize {
-    let tree = crate::common::parse_with_directives(source, ParserConfig::default());
+    let tree = common::parse_with_directives(source, ParserConfig::default());
     tree.get_red_root()
         .descendants()
         .filter(|node| CppSyntaxKind::from(node.kind()) == kind)
@@ -113,7 +114,7 @@ fn sizeof_reads_an_operand_that_is_not_a_bare_name() {
 
     // A truncated operand is still reported: the fallback is the expression rule, not silence.
     assert!(
-        !crate::common::parse_with_directives(
+        !common::parse_with_directives(
             "void f() { auto n = sizeof(a +); }\n",
             ParserConfig::default()
         )
@@ -190,7 +191,7 @@ fn an_array_type_is_read_as_a_type_and_an_index_as_an_expression() {
         1
     );
     let new_expr = "void f() { auto p = new int[4]; }\n";
-    let tree = crate::common::parse_with_directives(new_expr, ParserConfig::default());
+    let tree = common::parse_with_directives(new_expr, ParserConfig::default());
     let type_id = tree
         .get_red_root()
         .descendants()
@@ -254,12 +255,9 @@ fn adjacent_string_literals_are_one_literal() {
 
     // Nothing else concatenates: two literals of other kinds in a row is a syntax error, as it should be.
     assert!(
-        !crate::common::parse_with_directives(
-            "void f() { auto x = 1 2; }\n",
-            ParserConfig::default()
-        )
-        .get_errors()
-        .is_empty(),
+        !common::parse_with_directives("void f() { auto x = 1 2; }\n", ParserConfig::default())
+            .get_errors()
+            .is_empty(),
         "`1 2` is not a literal run"
     );
 }
@@ -362,10 +360,8 @@ fn an_assignment_containing_a_conditional_is_an_expression() {
     // before it is not part of the condition — `x = a ? b : c` is `x = (a ? b : c)`. Pinning that is what keeps
     // the front end from reading `(x = a) ? b : c`, which made `assign-type-check` compare `a`'s type against
     // `x`'s.
-    let tree = crate::common::parse_with_directives(
-        "void f() { x = a ? b : c; }\n",
-        ParserConfig::default(),
-    );
+    let tree =
+        common::parse_with_directives("void f() { x = a ? b : c; }\n", ParserConfig::default());
     let root = tree.get_red_root();
     let assignment = root
         .descendants()
@@ -683,7 +679,7 @@ fn a_declarator_name_is_never_a_bare_template_id() {
 #[test]
 fn a_class_definition_without_its_semicolon_is_reported() {
     let errors = |source: &str| -> Vec<String> {
-        let tree = crate::common::parse_with_directives(source, ParserConfig::default());
+        let tree = common::parse_with_directives(source, ParserConfig::default());
         tree.get_errors()
             .iter()
             .map(|error| error.message.clone())
@@ -742,7 +738,7 @@ fn a_comma_expression_inside_a_parenthesised_initializer_parses() {
         "void f() { static T n(a, std::g<int>(1).p); }\n",
         "void f() { const T n = (a, std::g<int>(1).p); }\n",
     ] {
-        let tree = crate::common::parse_with_directives(text, ParserConfig::default());
+        let tree = common::parse_with_directives(text, ParserConfig::default());
         let errors = tree.get_errors();
         assert!(errors.is_empty(), "{text}: {errors:?}");
     }
@@ -762,7 +758,7 @@ fn a_comma_expression_inside_a_parenthesised_initializer_parses() {
 fn a_member_name_is_not_on_the_next_line() {
     let source =
         "struct Widget { int size; };\nvoid f()\n{\nWidget * p;\np->\n\nWidget w;\nw.size;\n}\n";
-    let tree = crate::common::parse_with_directives(source, ParserConfig::default());
+    let tree = common::parse_with_directives(source, ParserConfig::default());
     let body = tree
         .get_red_root()
         .descendants()
@@ -807,7 +803,7 @@ fn a_member_name_is_not_on_the_next_line() {
 /// (or a functional cast).
 #[test]
 fn a_qualified_name_that_names_two_different_things_is_a_call() {
-    let tree = crate::common::parse_with_directives(
+    let tree = common::parse_with_directives(
         "void f() { std::println(\"x {}\u{3000}\u{9762}\u{79ef}\", 1.0); }\n",
         ParserConfig::default(),
     );
@@ -821,7 +817,7 @@ fn a_qualified_name_that_names_two_different_things_is_a_call() {
         "struct A { ~A(); };\nA::~A() {}\n", // and a destructor
         "namespace n { struct B {}; }\nn::B value(1);\n", // a variable of a qualified type
     ] {
-        let tree = crate::common::parse_with_directives(declaration, ParserConfig::default());
+        let tree = common::parse_with_directives(declaration, ParserConfig::default());
         assert_eq!(
             tree.get_errors(),
             [],
@@ -842,7 +838,7 @@ fn a_qualified_name_that_names_two_different_things_is_a_call() {
 /// constructor — so the answer is the last segment against the segment before it, at any length.
 #[test]
 fn a_qualified_name_is_judged_at_the_end_of_its_chain() {
-    let tree = crate::common::parse_with_directives(
+    let tree = common::parse_with_directives(
         "namespace std { namespace ranges { void find_if(); } }\n\
          void f(int items) { std::ranges::find_if(items, 1); }\n",
         ParserConfig::default(),
@@ -856,7 +852,7 @@ fn a_qualified_name_is_judged_at_the_end_of_its_chain() {
 
     // **A three-segment constructor and destructor are declarations**, and the call above is the only difference.
     let declarations = "namespace a { struct B { B(); ~B(); }; }\na::B::B() {}\na::B::~B() {}\n";
-    let tree = crate::common::parse_with_directives(declarations, ParserConfig::default());
+    let tree = common::parse_with_directives(declarations, ParserConfig::default());
     assert_eq!(tree.get_errors(), [], "both are declarations");
     assert_eq!(
         typed_descendants::<CppCallExpr>(&tree.get_red_root()).count(),

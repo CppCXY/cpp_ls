@@ -4,6 +4,7 @@
 //! the modules are not independent: a `#define`'s meaning depends on which `#if` branch it is in, and
 //! both depend on the tokens the parser produced.
 
+use crate::parse_with_directives;
 use cpp_code_analysis::MacroDef;
 use cpp_code_analysis::condition;
 use cpp_code_analysis::{
@@ -140,7 +141,7 @@ fn a_truncated_directive_is_read_as_far_as_it_goes() {
         "#pragma\n",
         "#error\n",
     ] {
-        let tree = crate::parse_with_directives(text, ParserConfig::default());
+        let tree = parse_with_directives(text, ParserConfig::default());
         assert_eq!(tree.to_source_text(), text, "{text:?}");
         let (tokens, _) = lex(text, &LexerConfig::default());
         let _ = preprocess(text, &tokens);

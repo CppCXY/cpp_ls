@@ -19,6 +19,7 @@
 //! agreement on a file whose closure says everything the prefix would, so the approximation is not in play; the
 //! census is where the difference is measured.
 
+use crate::parse_with_directives;
 use cpp_code_analysis::FileMacros;
 use cpp_code_analysis::ParsedDefinitions;
 use cpp_code_analysis::ProjectIndex;
@@ -781,7 +782,7 @@ fn the_unit_cooks_as_one_stream_in_include_order() {
 
     // **It is a program**: `Cfg` is a type the stream declared one file earlier, `API` came from a header and
     // expanded to a value `config.h` defines, and the whole thing parses.
-    let tree = crate::parse_with_directives(&stitched.text, ParserConfig::default());
+    let tree = parse_with_directives(&stitched.text, ParserConfig::default());
     assert!(
         tree.get_errors().is_empty(),
         "the stitched unit has errors: {:?} in {}",
@@ -898,7 +899,7 @@ fn a_declaration_starts_in_the_file_it_stands_in() {
         stream.text
     );
 
-    let tree = crate::parse_with_directives(&stream.text, ParserConfig::default());
+    let tree = parse_with_directives(&stream.text, ParserConfig::default());
     let widget = tree
         .get_red_root()
         .descendants()
@@ -1018,7 +1019,7 @@ fn taking_a_file_out_of_the_stream_keeps_the_offsets() {
     );
 
     // …and the program without it still parses.
-    let tree = crate::parse_with_directives(&without.text, ParserConfig::default());
+    let tree = parse_with_directives(&without.text, ParserConfig::default());
     assert!(tree.get_errors().is_empty(), "{:?}", tree.get_errors());
 }
 

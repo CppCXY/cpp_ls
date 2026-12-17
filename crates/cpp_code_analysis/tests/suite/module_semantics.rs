@@ -12,6 +12,7 @@
 //! test here asserts a *difference* between the two mechanisms on the same pair of files, rather than
 //! asserting the module graph's behaviour alone: the contrast is the fact being pinned.
 
+use crate::parse_with_directives;
 use cpp_code_analysis::FileGraph;
 use cpp_code_analysis::ImportEdge;
 use cpp_code_analysis::ModuleGraph;
@@ -23,14 +24,14 @@ use std::path::Path;
 
 /// Parse a source string and read its module shape.
 fn info(source: &str) -> ModuleInfo {
-    let tree = crate::parse_with_directives(source, ParserConfig::default());
+    let tree = parse_with_directives(source, ParserConfig::default());
     ModuleInfo::from_tree(&tree.get_red_root())
 }
 
 /// Walk `#include`s from a root, returning the graph and interner.
 fn include_walk(files: &MemoryFiles, root: &str) -> (FileGraph, PathInterner) {
     let source = files.read(Path::new(root)).expect("the root");
-    let tree = crate::parse_with_directives(&source, ParserConfig::default());
+    let tree = parse_with_directives(&source, ParserConfig::default());
 
     let mut interner = PathInterner::new(files.is_case_insensitive());
     let graph = walk(
@@ -48,7 +49,7 @@ fn include_walk(files: &MemoryFiles, root: &str) -> (FileGraph, PathInterner) {
 /// Scan `import`s from a root, returning the graph and interner.
 fn import_scan(files: &MemoryFiles, root: &str) -> (ModuleGraph, PathInterner) {
     let source = files.read(Path::new(root)).expect("the root");
-    let tree = crate::parse_with_directives(&source, ParserConfig::default());
+    let tree = parse_with_directives(&source, ParserConfig::default());
 
     let mut interner = PathInterner::new(files.is_case_insensitive());
     let graph = scan_imports(

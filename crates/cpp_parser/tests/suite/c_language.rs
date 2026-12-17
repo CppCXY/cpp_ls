@@ -10,6 +10,7 @@
 //! The language comes from the compile database (`-std=gnu11`) or, when there is none, from the extension — see
 //! `CompilerConfig::language_for`.
 
+use crate::common;
 use cpp_parser::CppKind;
 use cpp_parser::features::{LanguageConfig, Standard};
 use cpp_parser::{
@@ -17,10 +18,8 @@ use cpp_parser::{
 };
 
 fn errors_in(source: &str, language: LanguageConfig) -> Vec<String> {
-    let tree = crate::common::parse_with_directives(
-        source,
-        ParserConfig::default().with_language(language),
-    );
+    let tree =
+        common::parse_with_directives(source, ParserConfig::default().with_language(language));
     tree.get_errors()
         .iter()
         .map(|error| format!("{error:?}"))
@@ -120,10 +119,8 @@ fn a_parenthesised_declarator_names_what_it_holds() {
         ),
     ];
     for (what, source, declared) in declarations {
-        let tree = crate::common::parse_with_directives(
-            source,
-            ParserConfig::default().with_language(c11()),
-        );
+        let tree =
+            common::parse_with_directives(source, ParserConfig::default().with_language(c11()));
         assert_eq!(
             tree.get_errors(),
             [],
@@ -152,8 +149,7 @@ fn a_parenthesised_declarator_names_what_it_holds() {
 #[test]
 fn a_parenthesised_parameter_names_what_it_holds() {
     let source = "static void createcat (int (catf) (int)) { }";
-    let tree =
-        crate::common::parse_with_directives(source, ParserConfig::default().with_language(c11()));
+    let tree = common::parse_with_directives(source, ParserConfig::default().with_language(c11()));
     assert_eq!(tree.get_errors(), [], "{source} does not parse");
     let root = CppTranslationUnit::cast(tree.get_red_root()).expect("a translation unit");
     let declaration = root
@@ -182,8 +178,7 @@ fn a_parenthesised_parameter_names_what_it_holds() {
 fn a_product_is_not_a_parenthesised_declarator() {
     // `a` is a variable, so `a * (b);` is a multiplication whose result is discarded — not a declaration of `b`.
     let source = "int b; void f(int a) { a * (b); }";
-    let tree =
-        crate::common::parse_with_directives(source, ParserConfig::default().with_language(c11()));
+    let tree = common::parse_with_directives(source, ParserConfig::default().with_language(c11()));
     assert_eq!(tree.get_errors(), [], "{source} does not parse");
     let root = CppTranslationUnit::cast(tree.get_red_root()).expect("a translation unit");
     let declarations: Vec<String> = root
@@ -201,8 +196,7 @@ fn a_product_is_not_a_parenthesised_declarator() {
     // **An assignment through a pointer is not a declaration either**, and it is the shape the `=` case would
     // otherwise claim: `*(p) = q;` has the group, the operator and the `=`, and no type position at all.
     let source = "void f(int *p, int q) { *(p) = q; }";
-    let tree =
-        crate::common::parse_with_directives(source, ParserConfig::default().with_language(c11()));
+    let tree = common::parse_with_directives(source, ParserConfig::default().with_language(c11()));
     assert_eq!(tree.get_errors(), [], "{source} does not parse");
     let root = CppTranslationUnit::cast(tree.get_red_root()).expect("a translation unit");
     let declared: Vec<String> = root
@@ -242,10 +236,8 @@ fn an_extern_c_block_in_c_does_not_hide_what_follows_it() {
         "extern \"C\" {\nint f(void);\n}\nint g(void);\n",
         "extern \"C\" {\nint f(void);\n}\nstruct S { int x; };\nint g(void);\n",
     ] {
-        let tree = crate::common::parse_with_directives(
-            source,
-            ParserConfig::default().with_language(c11()),
-        );
+        let tree =
+            common::parse_with_directives(source, ParserConfig::default().with_language(c11()));
         let root = CppTranslationUnit::cast(tree.get_red_root()).expect("a translation unit");
         let declared: Vec<String> = root
             .syntax()
@@ -290,8 +282,7 @@ typedef enum {
 } uv_errno_t;
 int uv_translate_sys_error(int sys_errno);
 ";
-    let tree =
-        crate::common::parse_with_directives(source, ParserConfig::default().with_language(c11()));
+    let tree = common::parse_with_directives(source, ParserConfig::default().with_language(c11()));
     assert_eq!(tree.get_errors(), [], "{source} parses");
     let root = CppTranslationUnit::cast(tree.get_red_root()).expect("a translation unit");
     let declared: Vec<String> = root
@@ -333,8 +324,7 @@ void f(void) {
     Widget w(g());
 }
 ";
-    let tree =
-        crate::common::parse_with_directives(source, ParserConfig::default().with_language(c11()));
+    let tree = common::parse_with_directives(source, ParserConfig::default().with_language(c11()));
     assert_eq!(tree.get_errors(), [], "{source} parses");
     let root = CppTranslationUnit::cast(tree.get_red_root()).expect("a translation unit");
     let declared: Vec<String> = root

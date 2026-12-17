@@ -8,6 +8,7 @@
 //! what is asserted is what a client is shown: the run, the codes, and the two filters a finding passes on its way
 //! out (the config, and the model's three-valued answers).
 
+use crate::parse_with_directives;
 use cpp_code_analysis::DiskFiles;
 use cpp_code_analysis::Known;
 use cpp_code_analysis::sema::check::{RuleSeverity, RuleTag};
@@ -395,7 +396,7 @@ fn a_finding_after_a_comment_lands_on_the_line_the_reader_wrote() {
     // `rendering_at` and read against the file as **line 0**. The two numbers are asserted to differ, so this test
     // fails if the crossing is ever removed.
     let file_at = source.find("never_used").expect("the fixture writes it");
-    let rendering = crate::parse_with_directives(
+    let rendering = parse_with_directives(
         "int main() { int never_used = 1; return 0; }\n",
         ParserConfig::default(),
     );

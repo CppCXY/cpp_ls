@@ -6,6 +6,7 @@
 //! there". The second is that the **reverse edge is the point**: a change to a module interface unit has to
 //! name the files that must be re-analysed without re-scanning the project.
 
+use crate::parse_with_directives;
 use cpp_code_analysis::IncludePath;
 use cpp_code_analysis::Known;
 use cpp_code_analysis::file;
@@ -29,7 +30,7 @@ fn scan_with(
     config: &CompilerConfig,
 ) -> (ModuleGraph, PathInterner) {
     let source = files.read(Path::new(root)).expect("the root exists");
-    let tree = crate::parse_with_directives(&source, ParserConfig::default());
+    let tree = parse_with_directives(&source, ParserConfig::default());
 
     let mut interner = PathInterner::new(files.is_case_insensitive());
     let graph = scan_imports(&tree, Path::new(root), files, config, &mut interner);
@@ -259,7 +260,7 @@ fn importers_of_is_the_reverse_edge() {
 
     for unit in ["one.cpp", "two.cpp", "three.cpp"] {
         let source = files.read(Path::new(unit)).expect("the unit");
-        let tree = crate::parse_with_directives(&source, ParserConfig::default());
+        let tree = parse_with_directives(&source, ParserConfig::default());
         graphs.push(scan_imports(
             &tree,
             Path::new(unit),
@@ -918,7 +919,7 @@ fn the_scan_never_panics() {
     for files in cases {
         let mut interner = PathInterner::new(false);
         let source = files.read(Path::new("a.cppm")).unwrap_or_default();
-        let tree = crate::parse_with_directives(&source, ParserConfig::default());
+        let tree = parse_with_directives(&source, ParserConfig::default());
 
         let graph = scan_imports(
             &tree,

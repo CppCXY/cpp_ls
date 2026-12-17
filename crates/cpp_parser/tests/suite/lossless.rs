@@ -9,11 +9,12 @@
 //! 19 987 out, zero syntax errors) and the cause: the linkage block's loop did not emit the trivia a declaration's `;`
 //! stops before, so the comment was at its cursor when the next iteration began.
 
+use crate::common;
 use cpp_parser::ParserConfig;
 
 /// Parse and give the text back, asserting the round trip.
 fn round_trip(source: &str) {
-    let tree = crate::common::parse_with_directives(source, ParserConfig::default());
+    let tree = common::parse_with_directives(source, ParserConfig::default());
     assert_eq!(
         tree.to_source_text(),
         source,

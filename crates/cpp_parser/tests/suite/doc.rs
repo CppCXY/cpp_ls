@@ -13,6 +13,7 @@
 //! * **The event stream stays balanced.** The doc layer emits into the C++ stream, so an unpaired
 //!   marker in either layer re-parents a subtree.
 
+use crate::common;
 use cpp_parser::CppSyntaxNode;
 use cpp_parser::CppTokenKind;
 use cpp_parser::SourceRange;
@@ -21,7 +22,7 @@ use cpp_parser::doc_references;
 use cpp_parser::{CppSyntaxKind, CppSyntaxTree, DocCommandKind, ParserConfig, command_kind};
 
 fn parse(source: &str) -> CppSyntaxTree {
-    crate::common::parse_with_directives(source, ParserConfig::default())
+    common::parse_with_directives(source, ParserConfig::default())
 }
 
 /// Every `DocComment` node in the tree, outermost first.
@@ -407,8 +408,7 @@ fn a_comment_does_not_swallow_the_declaration() {
 #[test]
 fn the_event_stream_stays_balanced_with_comments() {
     for source in LOSS_CORPUS {
-        let (_, audit) =
-            crate::common::parse_with_audit_directives(source, ParserConfig::default());
+        let (_, audit) = common::parse_with_audit_directives(source, ParserConfig::default());
         assert!(
             audit.is_balanced(),
             "{source:?} left the event stream unbalanced: {audit:?}"
@@ -516,8 +516,7 @@ fn half_typed_comments_do_not_break_anything() {
             );
         }
 
-        let (_, audit) =
-            crate::common::parse_with_audit_directives(source, ParserConfig::default());
+        let (_, audit) = common::parse_with_audit_directives(source, ParserConfig::default());
         assert!(audit.is_balanced(), "{source:?}: {audit:?}");
     }
 }

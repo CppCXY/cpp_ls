@@ -30,6 +30,7 @@
 //! binding that cannot be placed is dropped, and the resulting gap is visible to a consumer — which is better
 //! than a binding in the wrong scope, and much better than a panic in an editor.
 
+use crate::condition;
 use crate::{paths, symbol};
 use cpp_parser::BodyShape;
 use cpp_parser::CppClassBody;
@@ -163,7 +164,7 @@ impl<'a> FileAndIncluded<'a> {
 
 impl MacroBodies for FileAndIncluded<'_> {
     fn body_at(&self, name: &str, at: usize) -> Option<std::borrow::Cow<'_, str>> {
-        if let crate::condition::Lookup::Defined(definition) =
+        if let condition::Lookup::Defined(definition) =
             self.preprocessing.macros_at(at).lookup(name)
             && definition.params.is_none()
         {

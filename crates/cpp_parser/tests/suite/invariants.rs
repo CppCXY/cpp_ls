@@ -15,6 +15,7 @@
 //! These are checked against a corpus that deliberately includes broken, truncated and
 //! macro-heavy C++ — the inputs an editor actually sees.
 
+use crate::common;
 use cpp_parser::LineIndex;
 use cpp_parser::MarkEvent;
 use cpp_parser::token_at;
@@ -140,7 +141,7 @@ fn assert_well_formed(tree: &CppSyntaxTree) {
 /// I4: any input parses to a translation unit, and every byte of it ends up in the tree.
 #[track_caller]
 fn assert_parses(source: &str) -> CppSyntaxTree {
-    let tree = crate::common::parse_with_directives(source, ParserConfig::default());
+    let tree = common::parse_with_directives(source, ParserConfig::default());
     assert_eq!(
         tree.root_kind(),
         CppSyntaxKind::TranslationUnit,
@@ -515,7 +516,7 @@ fn every_prefix_of_every_sample_is_parseable() {
     for (name, source) in CORPUS {
         for (end, _) in source.char_indices() {
             let prefix = &source[..end];
-            let tree = crate::common::parse_with_directives(prefix, ParserConfig::default());
+            let tree = common::parse_with_directives(prefix, ParserConfig::default());
 
             assert_eq!(
                 tree.to_source_text(),
@@ -536,7 +537,7 @@ fn single_character_deletions_are_parseable() {
             mutated.push_str(&source[..offset]);
             mutated.push_str(&source[offset + ch.len_utf8()..]);
 
-            let tree = crate::common::parse_with_directives(&mutated, ParserConfig::default());
+            let tree = common::parse_with_directives(&mutated, ParserConfig::default());
             assert_eq!(
                 tree.to_source_text(),
                 mutated,
@@ -554,11 +555,11 @@ fn parsing_is_deterministic() {
     for (name, source) in CORPUS {
         let first = format!(
             "{:#?}",
-            crate::common::parse_with_directives(source, ParserConfig::default()).get_red_root()
+            common::parse_with_directives(source, ParserConfig::default()).get_red_root()
         );
         let second = format!(
             "{:#?}",
-            crate::common::parse_with_directives(source, ParserConfig::default()).get_red_root()
+            common::parse_with_directives(source, ParserConfig::default()).get_red_root()
         );
         assert_eq!(first, second, "{name}: parse is not deterministic");
     }
@@ -587,8 +588,7 @@ fn trivia_is_preserved() {
 #[test]
 fn recovery_leaves_the_event_stream_balanced() {
     for (name, source) in CORPUS {
-        let (_, audit) =
-            crate::common::parse_with_audit_directives(source, ParserConfig::default());
+        let (_, audit) = common::parse_with_audit_directives(source, ParserConfig::default());
 
         assert_eq!(
             audit.min_depth, 0,
@@ -609,8 +609,7 @@ fn recovery_leaves_the_event_stream_balanced() {
         // `unclosed` only catches starts without ends. The mirror-image defect — an end without a
         // start, which the tree builder pairs against an unrelated ancestor — is just as damaging
         // and just as invisible, so the raw stream is counted too.
-        let (_, events) =
-            crate::common::parse_with_events_directives(source, ParserConfig::default());
+        let (_, events) = common::parse_with_events_directives(source, ParserConfig::default());
         let mut starts = 0isize;
         let mut ends = 0isize;
         for event in &events {
@@ -747,7 +746,7 @@ fn valid_code_parses_cleanly() {
             continue;
         }
 
-        let tree = crate::common::parse_with_directives(source, ParserConfig::default());
+        let tree = common::parse_with_directives(source, ParserConfig::default());
         assert!(
             tree.get_errors().is_empty(),
             "{name}: valid code must parse cleanly, got {:?}",
@@ -763,8 +762,8 @@ fn malformed_code_is_never_silently_accepted() {
             continue;
         }
 
-        let tree = crate::common::parse_with_directives(source, ParserConfig::default());
-        if !crate::common::errors_with_directives(source, ParserConfig::default()).is_empty() {
+        let tree = common::parse_with_directives(source, ParserConfig::default());
+        if !common::errors_with_directives(source, ParserConfig::default()).is_empty() {
             continue;
         }
 
@@ -797,7 +796,7 @@ fn known_silent_acceptance_set_is_accurate() {
             continue;
         }
 
-        let tree = crate::common::parse_with_directives(source, ParserConfig::default());
+        let tree = common::parse_with_directives(source, ParserConfig::default());
         assert!(
             tree.get_errors().is_empty(),
             "{name}: this input is now reported ({:?}); move it from KNOWN_SILENT_ACCEPTANCE to \
@@ -824,7 +823,7 @@ fn known_unparsed() -> [(&'static str, &'static str, &'static str); 0] {
 #[test]
 fn known_unparsed_set_is_accurate() {
     for (name, source, reason) in known_unparsed() {
-        let tree = crate::common::parse_with_directives(source, ParserConfig::default());
+        let tree = common::parse_with_directives(source, ParserConfig::default());
 
         // The invariant tests cover these too; re-assert the minimum here so a change that makes
         // them parse *validly* is caught and the entry removed.
@@ -851,7 +850,7 @@ fn known_unparsed_set_is_accurate() {
 #[test]
 fn a_query_past_the_end_of_the_tree_has_no_token() {
     let text = "int main() { return 0; }\n";
-    let tree = crate::common::parse_with_directives(text, ParserConfig::default());
+    let tree = common::parse_with_directives(text, ParserConfig::default());
     let root = tree.get_red_root();
 
     assert!(token_at(&root, 0).is_some());
@@ -915,8 +914,7 @@ fn a_group_that_is_missing_its_closer_leaves_no_marker_open() {
         "class A { A(; };",
         "void f() { std::sort(a(), b(, [](int i, int j) { return i < j; }); }",
     ] {
-        let (tree, audit) =
-            crate::common::parse_with_audit_directives(source, ParserConfig::default());
+        let (tree, audit) = common::parse_with_audit_directives(source, ParserConfig::default());
         assert_eq!(tree.to_source_text(), source, "I1 violated for {source:?}");
         assert!(
             audit.is_balanced(),

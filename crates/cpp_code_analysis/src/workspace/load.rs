@@ -4,6 +4,7 @@
 //! This type deliberately does not know `Session`, `SummaryStore` or the LSP. Those become the executor's
 //! implementation during the migration; a request handler only ever sees `request` and `run`.
 
+use super::ArtifactKey;
 use super::loader::{ArtifactExecutor, LoadReport, run_ready};
 use super::plan::{LoadPlan, Need, Priority};
 use super::roots_of;
@@ -40,12 +41,12 @@ impl<E: ArtifactExecutor> Workspace<E> {
         program: Option<std::path::PathBuf>,
         priority: Priority,
     ) {
-        let summary = super::ArtifactKey::Summary { file: file.clone() };
+        let summary = ArtifactKey::Summary { file: file.clone() };
         self.plan.add(summary.clone(), priority);
         let Some(program) = program else {
             return;
         };
-        let program_key = super::ArtifactKey::Program {
+        let program_key = ArtifactKey::Program {
             root: program,
             configuration: 0,
         };
@@ -57,9 +58,9 @@ impl<E: ArtifactExecutor> Workspace<E> {
     /// program reading: `Program(json.cppm)` depends on the summaries of its include closure.
     pub fn add(
         &mut self,
-        key: super::ArtifactKey,
+        key: ArtifactKey,
         priority: Priority,
-        dependencies: impl IntoIterator<Item = super::ArtifactKey>,
+        dependencies: impl IntoIterator<Item = ArtifactKey>,
     ) {
         self.plan.add(key.clone(), priority);
         for dependency in dependencies {
@@ -91,6 +92,7 @@ impl<E: ArtifactExecutor> Workspace<E> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::workspace;
     use crate::workspace::{ArtifactExecutor, ArtifactKey, LoadError};
     use std::path::PathBuf;
 
@@ -141,13 +143,13 @@ mod tests {
         assert!(
             workspace.plan().state(&ArtifactKey::Summary {
                 file: PathBuf::from("json_demo.cpp"),
-            }) == Some(&crate::workspace::JobState::Pending)
+            }) == Some(&workspace::JobState::Pending)
         );
         assert!(
             workspace.plan().state(&ArtifactKey::Program {
                 root: PathBuf::from("json.cppm"),
                 configuration: 0,
-            }) == Some(&crate::workspace::JobState::Pending)
+            }) == Some(&workspace::JobState::Pending)
         );
     }
 }

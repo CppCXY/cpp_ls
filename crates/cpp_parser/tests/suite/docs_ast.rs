@@ -10,6 +10,7 @@
 //! node, cast it — rather than building syntax nodes by hand, so a change to how the doc layer is
 //! grafted into the tree fails here rather than in a downstream editor.
 
+use crate::common;
 use cpp_parser::{
     CppAstNode, CppDocCodeBlock, CppDocCommand, CppDocCommandArg, CppDocCommandBody, CppDocComment,
     CppDocCommentBody, CppDocInline, CppDocItem, CppSyntaxKind, CppSyntaxNode, CppSyntaxTree,
@@ -17,7 +18,7 @@ use cpp_parser::{
 };
 
 fn parse(source: &str) -> CppSyntaxTree {
-    crate::common::parse_with_directives(source, ParserConfig::default())
+    common::parse_with_directives(source, ParserConfig::default())
 }
 
 /// The first node of `kind` in `source`, untyped.

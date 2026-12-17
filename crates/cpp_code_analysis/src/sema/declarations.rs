@@ -6034,6 +6034,7 @@ mod tests {
     use super::{build_facts, by_name, template_parameters_for};
     use crate::NoMacroBodies;
     use crate::index;
+    use crate::parse_with_directives;
     use crate::preprocess::preprocess;
     use crate::sema::scopes::build_scopes;
     use crate::summary;
@@ -6100,7 +6101,7 @@ mod tests {
                       };\n\
                       template <class _Ty> void take(_Ty value) { }\n";
 
-        let tree = crate::parse_with_directives(source, ParserConfig::default());
+        let tree = parse_with_directives(source, ParserConfig::default());
         assert_eq!(tree.get_errors(), [], "the input must parse cleanly");
 
         let root = tree.get_red_root();
@@ -6626,7 +6627,7 @@ int Box<int>::Inner::deep = 0;
     }
 
     fn facts(source: &str) -> (Vec<DeclFact>, summary::SummaryGuards) {
-        let tree = crate::parse_with_directives(source, ParserConfig::default());
+        let tree = parse_with_directives(source, ParserConfig::default());
         assert_eq!(tree.get_errors(), [], "the input must parse cleanly");
 
         let root = tree.get_red_root();
@@ -6646,7 +6647,7 @@ int Box<int>::Inner::deep = 0;
     /// The same facts, with the parameter table their `ParamsId`s name — what a test that reads a declaration's
     /// parameters needs.
     fn facts_with_parameters(source: &str) -> (Vec<DeclFact>, index::params::ParamsStore) {
-        let tree = crate::parse_with_directives(source, ParserConfig::default());
+        let tree = parse_with_directives(source, ParserConfig::default());
         assert_eq!(tree.get_errors(), [], "the input must parse cleanly");
 
         let root = tree.get_red_root();
@@ -6847,7 +6848,7 @@ public:
     }
     /// The facts of a file that **does not** parse cleanly, with the diagnostics that say so.
     fn facts_of_a_broken_file(source: &str) -> (Vec<DeclFact>, Vec<SourceRange>) {
-        let tree = crate::parse_with_directives(source, ParserConfig::default());
+        let tree = parse_with_directives(source, ParserConfig::default());
         assert_ne!(
             tree.get_errors(),
             [],
