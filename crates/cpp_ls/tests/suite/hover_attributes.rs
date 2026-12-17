@@ -168,7 +168,8 @@ fn a_declaration_without_attributes_has_one_line() {
 #[test]
 fn the_operand_of_an_annotation_is_hovered_as_the_variable() {
     let card = the_card_at(
-        "constexpr int maybe_unused = 7;\n\
+        "// a comment the rendering drops\n\
+         constexpr int maybe_unused = 7;\n\
          struct Annotated { [[= maybe_unused]] int member; };\n",
         "[[= maybe_unused]]",
         4,
@@ -177,6 +178,10 @@ fn the_operand_of_an_annotation_is_hovered_as_the_variable() {
     assert!(
         card.contains("maybe_unused") && card.contains("variable"),
         "the operand names the variable, not the attribute: {card}"
+    );
+    assert!(
+        card.contains("a.cpp:2:15"),
+        "the card points at the declaration, not the use and not a rendering offset: {card}"
     );
 }
 

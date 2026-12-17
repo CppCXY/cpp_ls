@@ -1745,7 +1745,7 @@ fn overloads_markdown(
         "\nDeclared in {}",
         where_clause(
             session,
-            view,
+            None,
             first_file
                 .as_deref()
                 .unwrap_or_else(|| std::path::Path::new("")),
@@ -2247,7 +2247,7 @@ fn macro_invocation_markdown(
         "{}\n\n`{}` — the `#define` this use was expanded from, at {}\n",
         code_block(found.definition.trim()),
         found.name,
-        where_clause(session, Some(view), &found.file, found.definition_start),
+        where_clause(session, None, &found.file, found.definition_start),
     );
     if let Some(expansion) = the_macros_expansion_markdown(session, view, at) {
         out.push_str(&expansion);
@@ -2285,7 +2285,7 @@ fn macro_markdown(
         return format!(
             "`#undef {}`{}\n\n`{}` is not a macro at this point in the file.",
             fact.name,
-            where_clause(session, Some(view), &found.file, fact.range.start_offset),
+            where_clause(session, None, &found.file, fact.range.start_offset),
             fact.name
         );
     }
@@ -2312,7 +2312,7 @@ fn macro_markdown(
             Some(value) => format!(" whose value is `{value}`"),
             None => String::new(),
         },
-        where_clause(session, Some(view), &found.file, fact.range.start_offset)
+        where_clause(session, None, &found.file, fact.range.start_offset)
     ));
 
     // **What the invocation expands to**, when the cursor is on one. A macro's card otherwise says what the `#define`
@@ -3021,12 +3021,7 @@ fn declaration_markdown_with(
     if found.fact.reading != FactRef::SYNTHETIC_READING {
         out.push_str(&format!(
             "\nDeclared in {}",
-            where_clause(
-                session,
-                Some(view),
-                &found_file,
-                fact.name_range.start_offset
-            )
+            where_clause(session, None, &found_file, fact.name_range.start_offset)
         ));
     }
 
@@ -3886,12 +3881,14 @@ fn where_clause(
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| file.display().to_string());
 
-    // **The file's ruler, after the view's mapping.** A declaration's offsets are the **file's** — the summary is
-    // mapped into the file, and a probe on `test_cpp/src/templates.cpp` shows `name_range` slicing the file's own text.
-    // What a view can add is a *mapping*: a rendering's offsets are not the file's, so they go through
-    // `file_offset_of` first (the identity for a view of the written text). The line index must then be the **declaring
-    // file's**: a plain view of the written text carries `written_text()` of `None` and no line index of its own, and
-    // measuring a file offset against that answered `templates.cpp:6:12` for `Pair::sum`, which is written on line 18.
+    // **A declaration fact's offset is already the declaring file's** — the summary is mapped into the file, and a
+    // probe on `test_cpp/src/templates.cpp` shows `name_range` slicing the file's own text. The only caller whose
+    // offset comes from the cooked reading is the template-parameter card, which passes the view and has its binding
+    // range mapped first. Mapping a fact's offset again through the view is what reported `Declared in` at the
+    // **use** line: `05_annotations.cpp:12:7` for a variable declared at `9:16`.
+    //
+    // The line index must be the **declaring file's**: a plain view of the written text carries `written_text()` of
+    // `None` and no line index of its own.
     let in_the_file = view
         .and_then(|view| view.file_offset_of(file::coordinates::ReadingOffset::new(offset)))
         .map(|at| at.get())
