@@ -39,10 +39,10 @@ use lsp_server::{Request, Response};
 use lsp_types::request::{
     CallHierarchyIncomingCalls, CallHierarchyOutgoingCalls, CallHierarchyPrepare,
     CodeActionRequest, CodeLensRequest, CodeLensResolve, Completion, DocumentDiagnosticRequest,
-    DocumentHighlightRequest, DocumentLinkRequest, DocumentSymbolRequest, FoldingRangeRequest,
-    Formatting, GotoDefinition, GotoImplementation, GotoTypeDefinition, HoverRequest,
-    InlayHintRequest, InlayHintResolveRequest, PrepareRenameRequest, RangeFormatting, References,
-    Rename, Request as LspRequest, ResolveCompletionItem, SelectionRangeRequest,
+    DocumentHighlightRequest, DocumentLinkRequest, DocumentSymbolRequest, ExecuteCommand,
+    FoldingRangeRequest, Formatting, GotoDefinition, GotoImplementation, GotoTypeDefinition,
+    HoverRequest, InlayHintRequest, InlayHintResolveRequest, PrepareRenameRequest, RangeFormatting,
+    References, Rename, Request as LspRequest, ResolveCompletionItem, SelectionRangeRequest,
     SemanticTokensFullRequest, SignatureHelpRequest, TypeHierarchyPrepare, TypeHierarchySubtypes,
     TypeHierarchySupertypes, WillSaveWaitUntil, WorkspaceSymbolRequest,
 };
@@ -66,6 +66,7 @@ use super::{
     implementation::on_goto_implementation,
     inlay_hint::{on_inlay_hint, on_inlay_hint_resolve},
     memory_report::{MemoryReportRequest, on_memory_report},
+    module_command::on_execute_command,
     references::on_references,
     rename::{on_prepare_rename, on_rename},
     selection_range::on_selection_range,
@@ -250,9 +251,8 @@ pub async fn on_request_handler(
     Rename => on_rename,
     WorkspaceSymbolRequest => on_workspace_symbol,
     DocumentDiagnosticRequest => on_pull_document_diagnostic,
-    // **The one command this server offers.** A client invokes it to have the CMake configure that would write a
-    // compile database run — see the module for why it is a command rather than something the server does on its
-    // own, and why it is not shaped per client.
+    // **`cppls.createModuleInterface`** — see `module_command` for the argument shape and the edit it applies.
+    ExecuteCommand => on_execute_command,
     });
     log::debug!("dispatch: returned");
 

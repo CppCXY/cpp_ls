@@ -92,6 +92,8 @@ pub mod inactive_regions;
 mod initialized;
 mod inlay_hint;
 mod memory_report;
+mod module_command;
+mod module_scaffold;
 mod notification_handler;
 pub mod references;
 mod rename;
@@ -176,6 +178,7 @@ signature_help => SignatureHelpCapabilities,
 semantic_token => SemanticTokenCapabilities,
     switch_header_context => SwitchHeaderContextCapabilities,
     switch_source_header => SwitchSourceHeaderCapabilities,
+    module_command => ModuleCommandCapabilities,
     workspace_symbol => WorkspaceSymbolCapabilities,
     diagnostic => DiagnosticCapabilities,
     configuration => ConfigurationCapabilities,

@@ -13,7 +13,7 @@
 //! providers     one function each, offered in the order below
 //!   include_fix          `source.include` — the header that declares an unresolved name
 //!   module_conversions   `#include` ↔ module/header-unit `import`
-//!   module_scaffolding   create a module interface wrapper or an implementation unit
+//!   module_implementation   create an implementation unit for a module interface
 //! ```
 //!
 //! Adding a provider is one function and one line in the builder (`fixes_of_named_at`); nothing about the protocol,
@@ -36,14 +36,16 @@ use cpp_code_analysis::{FileView, Known, Session, VfsFile};
 use cpp_parser::SourceRange;
 use lsp_types::{
     ClientCapabilities, CodeAction, CodeActionKind, CodeActionOrCommand, CodeActionParams,
-    CodeActionProviderCapability, CreateFile, CreateFileOptions, Diagnostic,
-    DocumentChangeOperation, Position, Range, ResourceOp, ServerCapabilities, TextEdit, Uri,
+    CodeActionProviderCapability, Diagnostic, Position, Range, ServerCapabilities, TextEdit, Uri,
     WorkspaceEdit,
 };
 use std::collections::HashSet;
 use tokio_util::sync::CancellationToken;
 
 use super::RegisterCapabilities;
+use super::module_scaffold::{
+    MODULE_INTERFACE_EXTENSIONS, create_implementation_unit, extension_of,
+};
 use crate::context::{RequestOutcome, ServerContextSnapshot, snapshot_query};
 use crate::util::uri_to_file_path;
 
@@ -416,12 +418,8 @@ impl<F: FileProvider + Clone> FixContext<'_, F> {
     }
 }
 
-const MODULE_INTERFACE_EXTENSIONS: &[&str] = &["cppm", "ixx", "mpp", "ccm", "cxxm"];
-const HEADER_EXTENSIONS: &[&str] = &["h", "hh", "hpp", "hxx", "h++", "inl", "ipp", "tcc"];
-
 /// **`source.include`'s module siblings**: replace an include with the import that makes it a module, convert a
-/// resolved header to a header-unit import (and back), and let a header become a module interface with a wrapper
-/// file.
+/// resolved header to a header-unit import (and back).
 fn module_conversions<F: FileProvider + Clone>(context: &FixContext<'_, F>) -> Vec<CodeAction> {
     let Some(file_offset) = context.file_offset else {
         return Vec::new();
@@ -723,173 +721,22 @@ fn action_with_edits<F: FileProvider + Clone>(
     })
 }
 
-/// **`refactor.rewrite`: create a companion module file** — a module implementation unit, or a wrapper interface
-/// for a header. The edit creates the file and fills it; the build file that must add the unit is outside this
-/// server's reach.
-fn module_scaffolding<F: FileProvider + Clone>(context: &FixContext<'_, F>) -> Vec<CodeAction> {
-    let path = &context.view.path;
-    let Some(summary) = context.session.index().summary(path) else {
-        return Vec::new();
-    };
-    if !util::is_inside(path, context.session.root()) {
-        return Vec::new();
-    }
-    let mut actions = Vec::new();
-
-    if summary.modules.is_interface
-        && extension_of(path)
-            .is_some_and(|extension| MODULE_INTERFACE_EXTENSIONS.contains(&extension.as_str()))
-        && let Some(module) = summary.modules.module.as_deref()
-        && !context.session.index().summaries().any(|other| {
-            other.modules.module.as_deref() == Some(module)
-                && other.modules.partition.as_deref() == summary.modules.partition.as_deref()
-                && !other.modules.is_interface
-        })
-        && let Some(counterpart) =
-            handlers::switch_source_header::the_counterpart_of(context.session, path)
-        && !file_exists(context.session, &counterpart)
-    {
-        let content = match summary.modules.partition.as_deref() {
-            Some(partition) => format!("module {module}:{partition};\nimport :{partition};\n"),
-            None => format!("module {module};\n"),
-        };
-        let name = counterpart
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| counterpart.display().to_string());
-        if let Some(action) = create_file_action(
-            format!("Create implementation unit `{name}` for module `{module}`"),
-            &counterpart,
-            content,
-        ) {
-            actions.push(action);
-        }
-    }
-
-    if summary.modules.module.is_none()
-        && extension_of(path)
-            .is_some_and(|extension| HEADER_EXTENSIONS.contains(&extension.as_str()))
-        && let Some(module) = module_name_for_header(path)
-        && !interface_file_exists(context.session, path, &module)
-    {
-        let header = path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let new_path = path.with_file_name(format!("{module}.cppm"));
-        let content = format!(
-            "module;\n#include \"{header}\"\nexport module {module};\n\n// Add export declarations or move declarations here to export them.\n"
-        );
-        if let Some(action) = create_file_action(
-            format!("Create module interface `{module}` for `{header}`"),
-            &new_path,
-            content,
-        ) {
-            actions.push(action);
-        }
-    }
-    actions
-}
-
-fn create_file_action(
-    title: String,
-    path: &std::path::Path,
-    content: String,
+/// **`refactor.rewrite`: create the implementation unit a module interface lacks.** File creation is deliberately
+/// not offered for a header here; that is the `cppls.createModuleInterface` command.
+fn module_implementation<F: FileProvider + Clone>(
+    context: &FixContext<'_, F>,
 ) -> Option<CodeAction> {
-    let uri = util::path_to_uri(path)?;
-    let create = DocumentChangeOperation::Op(ResourceOp::Create(CreateFile {
-        uri: uri.clone(),
-        options: Some(CreateFileOptions {
-            overwrite: Some(false),
-            ignore_if_exists: Some(false),
-        }),
-        annotation_id: None,
-    }));
-    let edit = DocumentChangeOperation::Edit(lsp_types::TextDocumentEdit {
-        text_document: lsp_types::OptionalVersionedTextDocumentIdentifier { uri, version: None },
-        edits: vec![lsp_types::OneOf3::Left(TextEdit {
-            range: Range::new(
-                Position {
-                    line: 0,
-                    character: 0,
-                },
-                Position {
-                    line: 0,
-                    character: 0,
-                },
-            ),
-            new_text: content,
-        })],
-    });
+    let created = create_implementation_unit(context.session, &context.view.path)?;
     Some(CodeAction {
-        title,
+        title: created.title,
         kind: Some(CodeActionKind::REFACTOR_REWRITE),
         diagnostics: None,
-        edit: Some(WorkspaceEdit {
-            changes: None,
-            document_changes: Some(lsp_types::DocumentChanges::Operations(vec![create, edit])),
-            change_annotations: None,
-        }),
+        edit: Some(created.edit),
         command: None,
         is_preferred: Some(false),
         disabled: None,
         data: None,
     })
-}
-
-fn file_exists<F: FileProvider + Clone>(session: &Session<F>, path: &std::path::Path) -> bool {
-    path.exists()
-        || session.index().summary(path).is_some()
-        || session.files().provider().read(path).is_some()
-}
-
-fn extension_of(path: &std::path::Path) -> Option<String> {
-    path.extension()
-        .and_then(|extension| extension.to_str())
-        .map(str::to_ascii_lowercase)
-}
-
-/// A header's stem made into a module name: separators and characters an identifier cannot carry become `_`, and
-/// a leading digit gets one too.
-fn module_name_for_header(path: &std::path::Path) -> Option<String> {
-    let stem = path.file_stem()?.to_str()?;
-    let mut parts = Vec::new();
-    for part in stem.split('.') {
-        let mut name = String::new();
-        for character in part.chars() {
-            if character.is_ascii_alphanumeric() || character == '_' {
-                name.push(character);
-            } else {
-                name.push('_');
-            }
-        }
-        if name.is_empty() {
-            name.push('_');
-        }
-        if name
-            .chars()
-            .next()
-            .is_some_and(|character| character.is_ascii_digit())
-        {
-            name.insert(0, '_');
-        }
-        parts.push(name);
-    }
-    let name = parts.join(".");
-    util::is_module_name(&name).then_some(name)
-}
-
-fn interface_file_exists<F: FileProvider + Clone>(
-    session: &Session<F>,
-    path: &std::path::Path,
-    module: &str,
-) -> bool {
-    let Some(directory) = path.parent() else {
-        return true;
-    };
-    MODULE_INTERFACE_EXTENSIONS
-        .iter()
-        .any(|extension| file_exists(session, &directory.join(format!("{module}.{extension}"))))
 }
 
 /// **Every fix this server offers at a cursor**, in the order a client may show them.
@@ -941,7 +788,7 @@ fn fixes_of_named_at<F: FileProvider + Clone>(
     fixes.extend(create_definition(&context));
     fixes.extend(implement_pure_virtuals(&context));
     fixes.extend(module_conversions(&context));
-    fixes.extend(module_scaffolding(&context));
+    fixes.extend(module_implementation(&context));
     // The next provider is one line: `fixes.extend(expand_macro_fix(&context));`
     fixes
 }
@@ -1383,6 +1230,7 @@ impl RegisterCapabilities for CodeActionCapabilities {
 #[cfg(test)]
 mod tests {
     use cpp_code_analysis::include;
+    use lsp_types::{DocumentChangeOperation, ResourceOp};
     use std::path::PathBuf;
 
     use cpp_code_analysis::{
@@ -1977,7 +1825,7 @@ void f(int count) {
             file_offset: Some(file::coordinates::FileOffset::new(at)),
         };
         let mut actions = module_conversions(&context);
-        actions.extend(module_scaffolding(&context));
+        actions.extend(module_implementation(&context));
         actions
     }
 
@@ -2086,6 +1934,21 @@ void f(int count) {
     }
 
     #[test]
+    fn creating_a_module_interface_is_a_command_not_a_code_action() {
+        let files = MemoryFiles::new()
+            .with_file("/p/widget.h", "struct Widget { int size; };\n")
+            .with_file("/p/other.cpp", "int other;\n");
+        let session = a_session(files, ["/p/widget.h", "/p/other.cpp"]);
+        let actions = actions_at(&session, std::path::Path::new("/p/widget.h"), 0);
+        assert!(
+            !actions
+                .iter()
+                .any(|action| action.title.contains("Create module interface")),
+            "the header wrapper belongs to `cppls.createModuleInterface`: {actions:?}"
+        );
+    }
+
+    #[test]
     fn a_module_files_include_conversion_is_placed_after_the_module_declaration() {
         let source = "export module m;\nint before;\n#include \"plain.h\"\n";
         let files = MemoryFiles::new()
@@ -2121,27 +1984,6 @@ void f(int count) {
                         && edit.range.start.character == 0
             )),
             "the import goes after the module declaration: {edits:?}"
-        );
-    }
-
-    /// **A header becomes a module interface file**: the wrapper keeps the include in the global module fragment
-    /// and declares the module named after the header's stem.
-    #[test]
-    fn a_header_offers_a_module_interface_file() {
-        let files = MemoryFiles::new()
-            .with_file("/p/widget.h", "struct Widget { int size; };\n")
-            .with_file("/p/other.cpp", "int other;\n");
-        let session = a_session(files, ["/p/widget.h", "/p/other.cpp"]);
-        let actions = actions_at(&session, std::path::Path::new("/p/widget.h"), 0);
-        let action = actions
-            .iter()
-            .find(|action| action.title.contains("Create module interface `widget`"))
-            .unwrap_or_else(|| panic!("a module interface is offered: {actions:?}"));
-        let (uri, text) = a_created_file(action).expect("the file is created with its text");
-        assert!(uri.ends_with("/p/widget.cppm"), "{uri}");
-        assert_eq!(
-            text,
-            "module;\n#include \"widget.h\"\nexport module widget;\n\n// Add export declarations or move declarations here to export them.\n"
         );
     }
 

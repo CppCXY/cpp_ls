@@ -7,9 +7,9 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 - **Module editor workflows.** Rename module and partition names across declarations and imports; convert
   `#include` to named-module or header-unit imports and back; create a module interface wrapper from a header
-  and generate a missing implementation unit. Header-unit imports that resolve to a module unit get their own
-  diagnostic, and `cpp_inspect modules` reports the summary-based module/import graph. P2 is complete; the
-  P1 build-database/BMI/invalidation feasibility report is in `docs/module-p1-feasibility.md`.
+  with the `cppls.createModuleInterface` server command; generate a missing implementation unit as a code
+  action. Header-unit imports that resolve to a module unit get their own diagnostic, and `cpp_inspect modules`
+  reports the summary-based module/import graph.
 
 ## [0.6.0]
 

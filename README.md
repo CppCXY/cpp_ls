@@ -94,7 +94,7 @@ pseudo-instantiation; its feature documentation is at
 | Unit of analysis | a file and its compile command, as a Clang AST | a file and its compilation context, as a Clang AST | the preprocessed program: includes inlined, active `#if` branches taken, macros expanded |
 | Language surface | C, C++, CUDA and Objective-C/C++ through Clang | C, C++, CUDA, HIP, OpenCL; Objective-C/C++ for reading | C, C++, CUDA and Ascend C |
 | Language standards | whatever the pinned Clang accepts | whatever the pinned Clang accepts | C++11 through C++26, including static reflection (`^^T`, `[: r :]`) and contracts (`pre`/`post`/`contract_assert`), plus C23 and common GNU/MSVC extensions |
-| C++20 modules | Clang's module support; the build produces the artifacts | builds PCHs/PCMs and caches them on disk | reads module source interfaces, with module rename, include/import conversion, module scaffolding and a module graph inspector; no BMI or PCM to build |
+| C++20 modules | Clang's module support; the build produces the artifacts | builds PCHs/PCMs and caches them on disk | reads module source interfaces, with module rename, include/import conversion, a `cppls.createModuleInterface` command, implementation-unit scaffolding and a module graph inspector; no BMI or PCM to build |
 | Diagnostics | Clang, with clang-tidy integration | Clang and clang-tidy-shaped analysis | its own diagnostic registry, with each rule switchable by name |
 | Templates | Clang instantiation | Clang instantiation plus a DFS pseudo-instantiator | its own instantiation and dependent-name analysis |
 | Execution | one process with worker threads | a master process and isolated worker processes | one Rust server process; no compiler process in the query path |
@@ -280,7 +280,7 @@ inspect facts    --fixture "a.cpp=struct S { int x; };" --file a.cpp
 
 - [`docs/cpp-support.md`](docs/cpp-support.md) — what the analysis reads, answers and reports for C++, with the
   diagnostic registry and each rule's severity
-- [`docs/modules.md`](docs/modules.md) — C++20 module support, current boundaries and the roadmap
+- [`docs/modules.md`](docs/modules.md) — C++20 module support and boundaries
 - [`docs/c-support.md`](docs/c-support.md) — the same for C
 - [`docs/configuration.md`](docs/configuration.md) — `.cppls.toml`, the compilation database, include paths and
   standards

@@ -1221,3 +1221,90 @@ fn module_and_partition_names_are_renamed_across_units_and_imports() {
         "every edit writes the partition name: {renamed}"
     );
 }
+
+/// **`cppls.createModuleInterface` is a server command**: the initialize response advertises it, and executing it
+/// sends the client a `workspace/applyEdit` carrying a `CreateFile` plus the new file's text.
+#[test]
+fn the_create_module_interface_command_is_advertised_and_applies_a_workspace_edit() {
+    let project = Project::new("create-module-interface-command");
+    let header = "struct Widget { int size; };\n";
+    project.write("widget.h", header);
+    let header_uri = uri_of(&project.root().join("widget.h"));
+
+    let mut server = Server::start(project.root());
+    let initialized = server.request(
+        1,
+        "initialize",
+        json!({
+            "processId": std::process::id(),
+            "rootUri": uri_of(project.root()),
+            "capabilities": {},
+        }),
+    );
+    let commands = initialized["result"]["capabilities"]["executeCommandProvider"]["commands"]
+        .as_array()
+        .unwrap_or_else(|| panic!("the command provider is advertised: {initialized}"));
+    assert!(
+        commands
+            .iter()
+            .any(|command| command == "cppls.createModuleInterface"),
+        "the interface command is in the provider list: {initialized}"
+    );
+    server.notify("initialized", json!({}));
+    server.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": header_uri,
+                "languageId": "cpp",
+                "version": 1,
+                "text": header,
+            }
+        }),
+    );
+
+    let response = server.request(
+        2,
+        "workspace/executeCommand",
+        json!({
+            "command": "cppls.createModuleInterface",
+            "arguments": [{ "uri": header_uri }],
+        }),
+    );
+    assert!(
+        response["result"]["uri"]
+            .as_str()
+            .is_some_and(|uri| uri.ends_with("widget.cppm")),
+        "the command answers the created file: {response}"
+    );
+    let applied = server
+        .server_requests
+        .iter()
+        .rev()
+        .find(|request| request["method"] == "workspace/applyEdit")
+        .unwrap_or_else(|| panic!("the command applies its edit: {:?}", server.server_requests));
+    let operations = applied["params"]["edit"]["documentChanges"]
+        .as_array()
+        .unwrap_or_else(|| panic!("the edit creates and fills a file: {applied}"));
+    assert!(
+        operations.iter().any(|operation| {
+            operation["kind"] == "create"
+                && operation["uri"]
+                    .as_str()
+                    .is_some_and(|uri| uri.ends_with("widget.cppm"))
+        }),
+        "the client is asked to create the interface: {applied}"
+    );
+    assert!(
+        operations.iter().any(|operation| {
+            operation["edits"].as_array().is_some_and(|edits| {
+                edits.iter().any(|edit| {
+                    edit["newText"]
+                        .as_str()
+                        .is_some_and(|text| text.contains("export module widget;"))
+                })
+            })
+        }),
+        "the created file declares the module: {applied}"
+    );
+}
