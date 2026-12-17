@@ -3,6 +3,7 @@
 //! implementation-unit code action. A module interface is created only by the command; a missing implementation unit
 //! is still offered as a `refactor.rewrite` action beside the interface.
 
+use super::switch_source_header;
 use std::path::{Path, PathBuf};
 
 use cpp_code_analysis::{FileProvider, Session, module_name_occurrences};
@@ -102,7 +103,7 @@ pub(super) fn create_implementation_unit<F: FileProvider + Clone>(
     }) {
         return None;
     }
-    let counterpart = super::switch_source_header::the_counterpart_of(session, path)?;
+    let counterpart = switch_source_header::the_counterpart_of(session, path)?;
     if file_exists(session, &counterpart) {
         return None;
     }

@@ -11,6 +11,10 @@
 //! equivalents (doc comments, header/source pairing) get their own module when the hover and completion work
 //! starts;
 
+use cpp_parser::CppTokenKind;
+use cpp_parser::LexerConfig;
+use cpp_parser::is_trivia;
+use cpp_parser::lex;
 mod catch_unwind;
 mod kind;
 mod position;
@@ -62,24 +66,24 @@ pub(crate) fn is_module_name(name: &str) -> bool {
     if name.is_empty() {
         return false;
     }
-    let (tokens, _) = cpp_parser::lex(name, &cpp_parser::LexerConfig::default());
+    let (tokens, _) = lex(name, &LexerConfig::default());
     let mut identifiers = 0usize;
     let mut expecting_identifier = true;
     for token in tokens {
-        if token.kind == cpp_parser::CppTokenKind::Eof {
+        if token.kind == CppTokenKind::Eof {
             continue;
         }
-        if cpp_parser::is_trivia(token.kind) {
+        if is_trivia(token.kind) {
             return false;
         }
         if expecting_identifier {
-            if token.kind != cpp_parser::CppTokenKind::Identifier {
+            if token.kind != CppTokenKind::Identifier {
                 return false;
             }
             identifiers += 1;
             expecting_identifier = false;
         } else {
-            if token.kind != cpp_parser::CppTokenKind::Dot {
+            if token.kind != CppTokenKind::Dot {
                 return false;
             }
             expecting_identifier = true;

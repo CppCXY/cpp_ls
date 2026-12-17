@@ -67,6 +67,9 @@ extern crate rust_i18n;
 // same way, and one call to `cpp_parser::set_locale` switches both: rust-i18n's current locale is process-wide.
 rust_i18n::i18n!("./locales", fallback = "en");
 
+#[cfg(test)]
+use cpp_parser::{CppParser, CppSyntaxTree, ParserConfig, lex};
+
 pub mod cache;
 pub mod compute;
 pub mod file;
@@ -279,12 +282,9 @@ pub use token::Token;
 /// keep the directive tokens as whitespace text (the same shape the parser used to produce before cooking was the
 /// only input).
 #[cfg(test)]
-pub(crate) fn parse_with_directives<'a>(
-    text: &'a str,
-    config: cpp_parser::ParserConfig<'a>,
-) -> cpp_parser::CppSyntaxTree {
+pub(crate) fn parse_with_directives<'a>(text: &'a str, config: ParserConfig<'a>) -> CppSyntaxTree {
     use cpp_parser::{CppTokenData, CppTokenKind};
-    let (tokens, _) = cpp_parser::lex(text, &config.lexer_config());
+    let (tokens, _) = lex(text, &config.lexer_config());
     let mut out = Vec::with_capacity(tokens.len());
     let mut in_a_directive = false;
     for token in tokens {
@@ -302,5 +302,5 @@ pub(crate) fn parse_with_directives<'a>(
             out.push(token);
         }
     }
-    cpp_parser::CppParser::parse_owned_tokens(text, out, config)
+    CppParser::parse_owned_tokens(text, out, config)
 }

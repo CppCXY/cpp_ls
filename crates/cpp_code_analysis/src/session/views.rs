@@ -9,6 +9,7 @@ use crate::cache;
 use crate::file::vfs::VfsFile;
 use crate::preprocess;
 use crate::summary;
+use cpp_parser::CppTokenData;
 use cpp_parser::LexerConfig;
 use cpp_parser::MacroEnvironment;
 use cpp_parser::MacroFacts;
@@ -78,13 +79,13 @@ impl<F: FileProvider + Clone> Session<F> {
         let tokens = match cached {
             Some(tokens) => tokens,
             None => {
-                let tokens: Arc<[cpp_parser::CppTokenData]> =
+                let tokens: Arc<[CppTokenData]> =
                     Arc::from(lex(&file.text, &LexerConfig::default()).0);
                 if let Ok(mut known) = self.written_tokens.lock() {
                     known.insert(
                         file.id,
                         (file.text.clone(), Arc::clone(&tokens)),
-                        tokens.len() * size_of::<cpp_parser::CppTokenData>(),
+                        tokens.len() * size_of::<CppTokenData>(),
                     );
                 }
                 tokens

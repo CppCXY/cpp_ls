@@ -23,6 +23,8 @@
 
 use crate::token;
 use cpp_parser::CppTokenData;
+use cpp_parser::LexerConfig;
+use cpp_parser::lex;
 use cpp_parser::{CppSyntaxKind, CppSyntaxNode, CppSyntaxTree};
 
 use crate::{
@@ -283,7 +285,7 @@ fn declares_something_before(root: &CppSyntaxNode, offset: usize) -> bool {
 
 /// Analyse a parsed file's guards.
 pub fn analyse(source: &str, tree: &CppSyntaxTree) -> GuardAnalysis {
-    let (tokens, _) = cpp_parser::lex(source, &cpp_parser::LexerConfig::default());
+    let (tokens, _) = lex(source, &LexerConfig::default());
     let preprocessing = preprocess(source, &tokens);
     analyse_guards(&preprocessing, &tree.get_red_root())
 }

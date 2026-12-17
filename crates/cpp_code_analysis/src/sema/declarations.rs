@@ -6040,8 +6040,10 @@ mod tests {
     use crate::summary;
     use crate::summary::DeclFact;
     use crate::summary::{DeclKind, FactGuard};
+    use cpp_parser::LexerConfig;
     use cpp_parser::ParserConfig;
     use cpp_parser::SourceRange;
+    use cpp_parser::lex;
     use cpp_parser::source_range;
 
     /// **`export` governs two spellings, and the namespace one is the case that hid a whole library.**
@@ -6108,10 +6110,7 @@ mod tests {
         let scopes = build_scopes(&root, &NoMacroBodies);
         let facts = build_facts(
             &scopes,
-            &preprocess(
-                source,
-                &cpp_parser::lex(source, &cpp_parser::LexerConfig::default()).0,
-            ),
+            &preprocess(source, &lex(source, &LexerConfig::default()).0),
             &root,
             &[],
             true,
@@ -6633,10 +6632,7 @@ int Box<int>::Inner::deep = 0;
         let root = tree.get_red_root();
         let built = build_facts(
             &build_scopes(&root, &NoMacroBodies),
-            &preprocess(
-                source,
-                &cpp_parser::lex(source, &cpp_parser::LexerConfig::default()).0,
-            ),
+            &preprocess(source, &lex(source, &LexerConfig::default()).0),
             &root,
             &[],
             true,
@@ -6653,10 +6649,7 @@ int Box<int>::Inner::deep = 0;
         let root = tree.get_red_root();
         let built = build_facts(
             &build_scopes(&root, &NoMacroBodies),
-            &preprocess(
-                source,
-                &cpp_parser::lex(source, &cpp_parser::LexerConfig::default()).0,
-            ),
+            &preprocess(source, &lex(source, &LexerConfig::default()).0),
             &root,
             &[],
             true,
@@ -6865,10 +6858,7 @@ public:
         (
             build_facts(
                 &build_scopes(&root, &NoMacroBodies),
-                &preprocess(
-                    source,
-                    &cpp_parser::lex(source, &cpp_parser::LexerConfig::default()).0,
-                ),
+                &preprocess(source, &lex(source, &LexerConfig::default()).0),
                 &root,
                 &errors,
                 true,

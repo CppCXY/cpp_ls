@@ -20,7 +20,9 @@
 //! which is deliberately the majority of what an editor needs on a keystroke.
 
 use cpp_parser::CppParser;
+use cpp_parser::LexerConfig;
 use cpp_parser::ParserConfig;
+use cpp_parser::lex;
 use cpp_parser::source_range;
 use cpp_parser::{CppSyntaxNode, CppSyntaxTree, SourceRange};
 
@@ -126,7 +128,7 @@ pub struct FileAnalysis {
 impl FileAnalysis {
     /// Analyse a file.
     pub fn new(source: &str, tree: &CppSyntaxTree) -> Self {
-        let (tokens, _) = cpp_parser::lex(source, &cpp_parser::LexerConfig::default());
+        let (tokens, _) = lex(source, &LexerConfig::default());
         FileAnalysis {
             tokens: FileTokens::from_tree(source, tree),
             preprocessing: preprocess(source, &tokens),

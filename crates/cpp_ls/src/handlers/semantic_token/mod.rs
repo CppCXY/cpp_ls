@@ -47,6 +47,7 @@ use cpp_code_analysis::file;
 use cpp_code_analysis::format;
 use cpp_code_analysis::semantic::{Name, NameKind};
 use cpp_parser::CppSyntaxKind;
+use cpp_parser::CppTokenData;
 use cpp_parser::CppTokenKind;
 use cpp_parser::LexerConfig;
 use cpp_parser::SourceRange;
@@ -183,7 +184,7 @@ fn push_names(builder: &mut Builder<'_>, names: &[Name]) {
 fn push_keywords(
     builder: &mut Builder<'_>,
     view: Option<&FileView>,
-    written_tokens: Option<&[cpp_parser::CppTokenData]>,
+    written_tokens: Option<&[CppTokenData]>,
 ) {
     let Some(view) = view else {
         return;
@@ -396,7 +397,7 @@ fn encode_with_written(
     drawable: &Option<Vec<SemanticTokenType>>,
     multi_line_support: bool,
     formats: &[format::FormatLiteral],
-    written_tokens: Option<&[cpp_parser::CppTokenData]>,
+    written_tokens: Option<&[CppTokenData]>,
 ) -> Vec<SemanticToken> {
     let mut builder = Builder::new(file, drawable.as_deref(), multi_line_support);
     push_names(&mut builder, names);

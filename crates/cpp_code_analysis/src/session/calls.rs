@@ -19,7 +19,9 @@ use crate::sema;
 use cpp_parser::CppDeclaration;
 use cpp_parser::CppSyntaxKind;
 use cpp_parser::CppSyntaxNode;
+use cpp_parser::LexerConfig;
 use cpp_parser::SourceRange;
+use cpp_parser::lex;
 use cpp_parser::source_range;
 use cpp_parser::token_at;
 
@@ -569,7 +571,7 @@ impl<F: FileProvider + Clone> Session<F> {
     ///
     /// One parse and one fact-building pass, the price [`Session::outline`] already pays per request.
     pub fn facts_of_the_view(&self, view: &FileView) -> Vec<DeclFact> {
-        let (tokens, _) = cpp_parser::lex(&view.source, &cpp_parser::LexerConfig::default());
+        let (tokens, _) = lex(&view.source, &LexerConfig::default());
         let preprocessing = preprocess(&view.source, &tokens);
         let errors: Vec<SourceRange> = view
             .tree
@@ -1781,7 +1783,7 @@ impl<F: FileProvider + Clone> Session<F> {
     /// macro-expanded declarations, written views the file's own parse. When the view is rendered, every fact's
     /// ranges are mapped back into file offsets here, because the outline's contract is the file the client shows.
     pub fn outline(&self, view: &FileView) -> Vec<OutlineSymbol> {
-        let (tokens, _) = cpp_parser::lex(&view.source, &cpp_parser::LexerConfig::default());
+        let (tokens, _) = lex(&view.source, &LexerConfig::default());
         let preprocessing = preprocess(&view.source, &tokens);
         let errors: Vec<SourceRange> = view
             .tree

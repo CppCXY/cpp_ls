@@ -27,6 +27,7 @@ use crate::util;
 use cpp_code_analysis::DeclFact;
 use cpp_code_analysis::FileProvider;
 use cpp_code_analysis::FileView;
+use cpp_code_analysis::MacroReferences;
 use cpp_code_analysis::ProjectDefinition;
 use cpp_code_analysis::ProjectDefinitions;
 use cpp_code_analysis::ProjectIndex;
@@ -178,7 +179,7 @@ pub fn locations<F: FileProvider + Clone>(
 
 fn locations_of_macro<F: FileProvider + Clone>(
     session: &Session<F>,
-    found: &cpp_code_analysis::MacroReferences,
+    found: &MacroReferences,
     include_declaration: bool,
 ) -> Option<Vec<Location>> {
     let mut locations = Vec::new();
@@ -230,6 +231,7 @@ impl RegisterCapabilities for ReferencesCapabilities {
 #[cfg(test)]
 mod tests {
     use super::{locations_of_macro, name_level_offsets};
+    use cpp_code_analysis::Known;
     use cpp_code_analysis::file;
 
     /// **The class comes from the declaration, not from where the cursor is.**
@@ -434,9 +436,7 @@ struct Format {
             "the fixture is the state this test is about"
         );
         let partial = match session.macro_references_at_written(&written.tokens, on_the_use) {
-            cpp_code_analysis::Known::Yes(found) => {
-                locations_of_macro(&session, &found, true).unwrap_or_default()
-            }
+            Known::Yes(found) => locations_of_macro(&session, &found, true).unwrap_or_default(),
             _ => Vec::new(),
         };
         assert!(
@@ -447,8 +447,7 @@ struct Format {
         session.index_everything();
         assert_eq!(session.pending(), 0);
 
-        let cpp_code_analysis::Known::Yes(found) =
-            session.macro_references_at_written(&written.tokens, on_the_use)
+        let Known::Yes(found) = session.macro_references_at_written(&written.tokens, on_the_use)
         else {
             panic!("the macro is still answerable");
         };
@@ -462,7 +461,7 @@ struct Format {
         );
         assert_eq!(
             {
-                let cpp_code_analysis::Known::Yes(found) =
+                let Known::Yes(found) =
                     session.macro_references_at_written(&written.tokens, on_the_use)
                 else {
                     panic!("the macro is answerable");

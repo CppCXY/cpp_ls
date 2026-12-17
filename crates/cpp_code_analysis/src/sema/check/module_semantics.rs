@@ -10,6 +10,7 @@
 //! cannot tell "the conventional file exists but declares another module" from "nothing in the project declares
 //! this module" — the first is a mistake, the second may be a module built outside the project.
 
+use crate::ProjectIndex;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -54,11 +55,7 @@ impl Check for ModuleSemantics {
 }
 
 /// **One primary interface per module, with no import cycle returning to the module.**
-fn uniqueness_and_cycles(
-    context: &CheckContext<'_>,
-    info: &ModuleInfo,
-    index: &crate::ProjectIndex,
-) {
+fn uniqueness_and_cycles(context: &CheckContext<'_>, info: &ModuleInfo, index: &ProjectIndex) {
     let Some(module) = info.module_name.as_deref() else {
         return;
     };
@@ -143,7 +140,7 @@ fn uniqueness_and_cycles(
 }
 
 /// **What the scanner found for an import the index could not resolve.**
-fn import_resolutions(context: &CheckContext<'_>, info: &ModuleInfo, index: &crate::ProjectIndex) {
+fn import_resolutions(context: &CheckContext<'_>, info: &ModuleInfo, index: &ProjectIndex) {
     let mut primary_interfaces: HashSet<String> = HashSet::new();
     let mut primary_implementations: HashSet<String> = HashSet::new();
     let mut partition_interfaces: HashSet<(String, String)> = HashSet::new();

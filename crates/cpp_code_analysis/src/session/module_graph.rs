@@ -10,6 +10,8 @@
 //! [`ModuleReading::header_units`](crate::ModuleReading)); they remain diagnostics, not graph edges, until the
 //! project's search answers them.
 
+use crate::FileProvider;
+use crate::Session;
 use std::path::PathBuf;
 
 use crate::FactGuard;
@@ -71,7 +73,7 @@ pub enum ModuleGraphTarget {
     HeaderUnit { resolved: PathBuf },
 }
 
-impl<F: crate::FileProvider + Clone> crate::Session<F> {
+impl<F: FileProvider + Clone> Session<F> {
     /// **The module graph the index currently describes.**
     ///
     /// The report is built from summaries only, so it costs one walk over the index and no file reads. A file that

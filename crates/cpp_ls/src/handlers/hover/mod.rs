@@ -46,6 +46,7 @@ use cpp_code_analysis::ProjectMember;
 use cpp_code_analysis::WrittenAttribute;
 use cpp_code_analysis::doc;
 use cpp_code_analysis::file;
+use cpp_code_analysis::header_at;
 use cpp_code_analysis::index::project::FactRef;
 use cpp_code_analysis::members_of;
 use cpp_code_analysis::normalize_path;
@@ -157,7 +158,7 @@ pub async fn on_hover(
         drop(view_step);
         let in_the_file = file_offset_at_position_in_written(&written_file.tokens, position)?;
         // The include question is about the written text, not the program: answer it before asking for a C++ tree.
-        if let Known::Yes(header) = cpp_code_analysis::header_at(
+        if let Known::Yes(header) = header_at(
             session.index(),
             &written_file.tokens.path,
             in_the_file.get(),

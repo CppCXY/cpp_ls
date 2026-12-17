@@ -29,6 +29,7 @@ use cpp_code_analysis::IncludeForm;
 use cpp_code_analysis::check;
 use cpp_code_analysis::check::{FixData, FixEdit};
 use cpp_code_analysis::file;
+use cpp_code_analysis::import_declarations_in_source;
 use cpp_code_analysis::include;
 use cpp_code_analysis::module_name_occurrences;
 use cpp_code_analysis::normalize_path;
@@ -567,7 +568,7 @@ fn header_unit_import_to_include<F: FileProvider + Clone>(
     source: &str,
     at: usize,
 ) -> Vec<CodeAction> {
-    let Some(import) = cpp_code_analysis::import_declarations_in_source(source)
+    let Some(import) = import_declarations_in_source(source)
         .into_iter()
         .find(|declaration| {
             declaration.range.start_offset <= at && at < declaration.range.end_offset()

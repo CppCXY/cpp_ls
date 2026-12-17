@@ -24,8 +24,10 @@ use crate::sema;
 use cpp_formatter::Style;
 use cpp_formatter::reflow;
 use cpp_parser::CppSyntaxKind;
+use cpp_parser::CppTokenKind;
 use cpp_parser::LexerConfig;
 use cpp_parser::SourceRange;
+use cpp_parser::is_trivia;
 use cpp_parser::lex;
 use cpp_parser::source_range;
 
@@ -1194,7 +1196,7 @@ impl<F: FileProvider + Clone> Session<F> {
         let mut found = Vec::new();
         while let Some((index, token)) = tokens.iter().enumerate().rev().find(|(_, token)| {
             token.range.end_offset() <= boundary
-                && !cpp_parser::is_trivia(token.kind)
+                && !is_trivia(token.kind)
                 && !in_a_directive(token.range.start_offset, token.range.end_offset())
         }) {
             let text = source
@@ -1251,7 +1253,7 @@ impl<F: FileProvider + Clone> Session<F> {
                 let Some(open) = open else { break };
                 let Some(name) = tokens.iter().rev().find(|previous| {
                     previous.range.end_offset() <= open
-                        && !cpp_parser::is_trivia(previous.kind)
+                        && !is_trivia(previous.kind)
                         && !in_a_directive(previous.range.start_offset, previous.range.end_offset())
                 }) else {
                     break;
@@ -1260,7 +1262,7 @@ impl<F: FileProvider + Clone> Session<F> {
                     .get(name.range.start_offset..name.range.end_offset())
                     .unwrap_or_default();
                 let a_builtin_attribute = matches!(name_text, "__attribute__" | "__declspec");
-                if name.kind != cpp_parser::CppTokenKind::Identifier
+                if name.kind != CppTokenKind::Identifier
                     || !(a_builtin_attribute
                         || self
                             .macro_at_written(
@@ -1272,7 +1274,7 @@ impl<F: FileProvider + Clone> Session<F> {
                     break;
                 }
                 (name.range.start_offset, token.range.end_offset())
-            } else if token.kind == cpp_parser::CppTokenKind::Identifier {
+            } else if token.kind == CppTokenKind::Identifier {
                 (token.range.start_offset, token.range.end_offset())
             } else {
                 break;
@@ -1514,7 +1516,7 @@ impl<F: FileProvider + Clone> Session<F> {
     ) -> Known<MacroReferences> {
         let at = offset.get();
         let Some(token) = written.tokens.iter().find(|token| {
-            token.kind == cpp_parser::CppTokenKind::Identifier
+            token.kind == CppTokenKind::Identifier
                 && token.range.start_offset <= at
                 && at < token.range.end_offset()
         }) else {
@@ -1542,7 +1544,7 @@ impl<F: FileProvider + Clone> Session<F> {
     ) -> Option<(String, SourceRange)> {
         let at = offset.get();
         let token = written.tokens.iter().find(|token| {
-            token.kind == cpp_parser::CppTokenKind::Identifier
+            token.kind == CppTokenKind::Identifier
                 && token.range.start_offset <= at
                 && at < token.range.end_offset()
         })?;

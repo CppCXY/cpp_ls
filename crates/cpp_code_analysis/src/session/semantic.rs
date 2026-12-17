@@ -101,7 +101,10 @@ use cpp_parser::CppInitDeclarator;
 use cpp_parser::CppNameExpr;
 use cpp_parser::CppSyntaxKind;
 use cpp_parser::CppSyntaxNode;
+use cpp_parser::CppTokenData;
+use cpp_parser::LexerConfig;
 use cpp_parser::is_trivia;
+use cpp_parser::lex;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
@@ -1000,7 +1003,7 @@ fn parameter_offsets(view: &FileView) -> HashSet<usize> {
 fn macro_names(view: &FileView) -> HashMap<String, Vec<SourceRange>> {
     let lexed;
     let (source, tokens) = if let Some(written) = view.written_text() {
-        lexed = cpp_parser::lex(written, &cpp_parser::LexerConfig::default()).0;
+        lexed = lex(written, &LexerConfig::default()).0;
         (written, lexed.as_slice())
     } else {
         (view.source.as_ref(), view.tree.get_tokens())
@@ -1018,7 +1021,7 @@ fn macro_names(view: &FileView) -> HashMap<String, Vec<SourceRange>> {
 
 pub(crate) fn macro_names_in_written(
     source: &str,
-    tokens: &[cpp_parser::CppTokenData],
+    tokens: &[CppTokenData],
 ) -> HashMap<String, Vec<SourceRange>> {
     let preprocessing = preprocess(source, tokens);
     let mut map = HashMap::new();

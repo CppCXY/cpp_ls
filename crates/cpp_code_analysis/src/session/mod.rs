@@ -88,6 +88,7 @@ use crate::index;
 use crate::index::types::ComputedType;
 use crate::preprocess;
 use crate::sema;
+use cpp_parser::CppTokenData;
 use cpp_parser::MacroEnvironment;
 use cpp_parser::ProjectLanguage;
 use cpp_parser::SourceRange;
@@ -1122,7 +1123,7 @@ pub struct Session<F: FileProvider = DiskFiles> {
     /// costs more than the lex it avoids. The cached value keeps a clone of the source so a freed text's address
     /// cannot be reused while its tokens remain cached.
     written_tokens: std::sync::Mutex<
-        cache::cache_lru::Cache<file::paths::FileId, (Arc<str>, Arc<[cpp_parser::CppTokenData]>)>,
+        cache::cache_lru::Cache<file::paths::FileId, (Arc<str>, Arc<[CppTokenData]>)>,
     >,
     /// **The directive scan of the same text**, also shared: `written_file` asks for it on hover, completion,
     /// references and rename, and scanning a large header per request is the second half of the same waste.

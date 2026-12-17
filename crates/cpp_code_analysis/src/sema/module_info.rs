@@ -43,6 +43,7 @@
 //! [`ModuleUnit::exports_to_importers`] is the predicate a resolver needs and `is_interface` is not enough
 //! on its own: a partition interface unit is an interface *and* not importable by name.
 
+use crate::file;
 use cpp_parser::SourceRange;
 use cpp_parser::source_range;
 use cpp_parser::{CppAstNode, CppModulePartition, CppParser, ParserConfig};
@@ -199,7 +200,7 @@ pub struct ModuleNameOccurrence {
 /// the declaration and imports in every branch, not only the one this configuration currently compiles. Masking
 /// preserves every byte offset, so the returned ranges are ranges in the source that was passed in.
 pub fn module_name_occurrences(source: &str) -> Vec<ModuleNameOccurrence> {
-    let parser_text = crate::file::view::mask_preprocessor_directives(source);
+    let parser_text = file::view::mask_preprocessor_directives(source);
     let tree = CppParser::parse(&parser_text, ParserConfig::default());
     let root = tree.get_red_root();
     let declared_module = ModuleInfo::from_tree(&root).module_name;
@@ -276,7 +277,7 @@ pub fn module_name_occurrences(source: &str) -> Vec<ModuleNameOccurrence> {
 /// The parsing rule is the same as [`module_name_occurrences`]: directives are masked so the offsets stay the
 /// file's, and every branch is read so a conversion or a diagnostic does not stop at the active configuration.
 pub fn import_declarations_in_source(source: &str) -> Vec<ImportDeclaration> {
-    let parser_text = crate::file::view::mask_preprocessor_directives(source);
+    let parser_text = file::view::mask_preprocessor_directives(source);
     let tree = CppParser::parse(&parser_text, ParserConfig::default());
     ModuleInfo::from_tree(&tree.get_red_root()).imports
 }

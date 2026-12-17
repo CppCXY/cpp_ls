@@ -1041,6 +1041,8 @@ mod tests {
     use crate::NoMacroBodies;
     use crate::preprocess;
     use crate::sema;
+    use cpp_parser::LexerConfig;
+    use cpp_parser::lex;
     use cpp_parser::token_at;
     use cpp_parser::{CppParser, ParserConfig};
 
@@ -1052,10 +1054,7 @@ mod tests {
         let scopes = sema::scopes::build_scopes(&root, &NoMacroBodies);
         let built = sema::declarations::build_facts(
             &scopes,
-            &preprocess(
-                source,
-                &cpp_parser::lex(source, &cpp_parser::LexerConfig::default()).0,
-            ),
+            &preprocess(source, &lex(source, &LexerConfig::default()).0),
             &root,
             &[],
             true,
