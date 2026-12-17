@@ -813,12 +813,11 @@ impl Access {
 /// every file a cursor can see on every cross-file question. That walk holds summaries and nothing else — no trees,
 /// no text — so a module edge it cannot read from a summary is an edge it cannot follow at all.
 ///
-/// # What is *not* here yet, and why the omission is in this direction
+/// # What this record does not answer
 ///
-/// `export`: an `export import m;` re-exports `m`'s names, and one without `export` does not. That distinction is
-/// **not** modelled yet, so a name an importer cannot in fact write may be offered — see `plan-units.md` §35 step 3.
-/// The other direction (hiding a name the importer *can* write) is the one this project refuses: a missing answer is
-/// smaller than a wrong one, but a wrong answer here is a completion the reader only discovers by compiling.
+/// The edges carry whether they are re-exported. Reachability through an **exported declaration** is a different
+/// relation and is still approximated by the visibility walk; a header included by an interface unit is also kept
+/// in importer visibility for its exported `using` declarations. See `docs/modules.md`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ModuleReading {
     /// The module this file declares, without any partition: `my.mod` for `module my.mod;` and for
@@ -832,10 +831,11 @@ pub struct ModuleReading {
     /// declares the module and is not what an importer gets, so resolving to one would attribute its declarations
     /// to a module that never exported them.
     pub is_interface: bool,
-    /// The **modules** this file imports, in source order. Partitions (`import :part;`) and header units
-    /// (`import <vector>;`) are deliberately not here: a partition belongs to the importing file's own module, and a
-    /// header unit is a header — it is already reachable through the `#include` machinery, by the same search.
-    pub imports: Vec<Box<str>>,
+    /// The **modules** this file imports, in source order, each with whether it is re-exported. Partitions
+    /// (`import :part;`) and header units (`import <vector>;`) are deliberately not here: a partition belongs to the
+    /// importing file's own module, and a header unit is a header — it is already reachable through the `#include`
+    /// machinery, by the same search.
+    pub imports: Vec<ModuleDependency<Box<str>>>,
     /// **The headers this file imports as header units** — `import <vector>;`, `import "local.h";` — already
     /// **resolved** by the same search an `#include` goes through (`FileIndexer`'s resolver, at the moment the file
     /// is read).
@@ -846,7 +846,9 @@ pub struct ModuleReading {
     ///
     /// The declarations of a header unit are all visible to an importer (a header unit exports what the header
     /// declares), so these are followed exactly like `#include`s and are **not** subject to [`DeclFact::exported`].
-    pub header_units: Vec<std::path::PathBuf>,
+    /// Only a re-exported header unit reaches importers of *this* module; a plain import is visible to this unit
+    /// alone.
+    pub header_units: Vec<ModuleDependency<std::path::PathBuf>>,
     /// **The partitions of this file's own module that it imports** — `export import :area;` — already **resolved**
     /// to the file that declares them.
     ///
@@ -859,8 +861,28 @@ pub struct ModuleReading {
     /// partition declares and `shapes.cppm` re-exports — answered "nothing declares it".
     ///
     /// Resolved rather than spelt, like [`ModuleReading::header_units`] and for the same reason: the walk holds
-    /// summaries and can search nothing.
-    pub partitions: Vec<std::path::PathBuf>,
+    /// summaries and can search nothing. Only a re-exported partition reaches importers of this module.
+    pub partitions: Vec<ModuleDependency<std::path::PathBuf>>,
+}
+
+/// **One edge out of a module unit**, reduced to what a summary can answer after the file is read.
+///
+/// The target is a module name for [`ModuleReading::imports`] and a resolved file for header units and partitions.
+/// `is_reexport` is the difference between `import X;` and `export import X;`: the former is visible to the unit
+/// that writes it and stops there, the latter also reaches the module's importers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModuleDependency<T> {
+    pub target: T,
+    pub is_reexport: bool,
+}
+
+impl<T> ModuleDependency<T> {
+    pub fn new(target: T, is_reexport: bool) -> Self {
+        Self {
+            target,
+            is_reexport,
+        }
+    }
 }
 ///
 /// The one kind of fact in a summary whose evidence is not in the file it describes. MSVC's `<vector>` writes
@@ -1761,10 +1783,10 @@ impl FileSummary {
                 .modules
                 .imports
                 .iter()
-                .map(|name| name.len())
+                .map(|imported| imported.target.len())
                 .sum::<usize>()
-            + (self.modules.header_units.len() + self.modules.partitions.len())
-                * size_of::<std::path::PathBuf>()
+            + self.modules.header_units.len() * size_of::<ModuleDependency<std::path::PathBuf>>()
+            + self.modules.partitions.len() * size_of::<ModuleDependency<std::path::PathBuf>>()
     }
 }
 

@@ -419,12 +419,12 @@ impl<F: FileProvider + Clone> Session<F> {
             let known = self
                 .store
                 .index()
-                .interface_unit_of(name)
+                .interface_unit_of(&name.target)
                 .map(PathBuf::from);
             let beside = || {
                 ["cppm", "ixx", "ccm", "cxxm"]
                     .into_iter()
-                    .map(|extension| directory.join(format!("{name}.{extension}")))
+                    .map(|extension| directory.join(format!("{}.{extension}", name.target)))
                     .find(|file| self.files.exists(file))
             };
             let Some(file) = known.or_else(beside) else {
@@ -439,8 +439,8 @@ impl<F: FileProvider + Clone> Session<F> {
                 .modules
                 .partitions
                 .iter()
-                .filter(|file| self.store.index().summary(file).is_none())
-                .cloned(),
+                .filter(|file| self.store.index().summary(&file.target).is_none())
+                .map(|file| file.target.clone()),
         );
         files
     }

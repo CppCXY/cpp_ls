@@ -1579,7 +1579,13 @@ impl ProjectIndex {
             return Vec::new();
         };
         self.summaries()
-            .filter(|other| other.modules.imports.iter().any(|name| &**name == module))
+            .filter(|other| {
+                other
+                    .modules
+                    .imports
+                    .iter()
+                    .any(|imported| imported.target.as_ref() == module)
+            })
             .map(|other| other.path.clone())
             .collect()
     }
@@ -2131,8 +2137,8 @@ impl ProjectIndex {
     /// `std`, while 2 734 names *were* in scope `std` from the headers some other program had read.
     pub fn the_program_that_read(&self, path: &Path) -> Option<u64> {
         if let Some(summary) = self.summaries.get(&normalize(path)) {
-            for name in &summary.modules.imports {
-                let Some(interface) = self.module_interfaces.get(name.as_ref()) else {
+            for imported in &summary.modules.imports {
+                let Some(interface) = self.module_interfaces.get(imported.target.as_ref()) else {
                     continue;
                 };
                 if let Some(program) = self
@@ -3373,12 +3379,12 @@ impl ProjectIndex {
         // its own `#include "extra/widget.h"` pulled the same tree in textually. The rendering has already decided
         // every one of those guards, once, for the module — see [`ProjectIndex::unit_closures`].
         let mut module_seen: HashSet<String> = HashSet::new();
-        self.add_the_closures_behind_the_imports(Path::new(&from), &mut seen);
+        self.add_the_closures_behind_the_imports(Path::new(&from), &mut seen, false);
         while let Some(reached) = seen.module_work.pop() {
             if !module_seen.insert(reached.clone()) {
                 continue;
             }
-            self.add_the_closures_behind_the_imports(Path::new(&reached), &mut seen);
+            self.add_the_closures_behind_the_imports(Path::new(&reached), &mut seen, true);
 
             let mut state = self.macros.clone();
             self.walk_the_module_edges(
@@ -3523,6 +3529,11 @@ impl ProjectIndex {
     /// The guards on the includes it crosses are evaluated against the compilation's own environment and the
     /// target's facts, which is the same state the first walk starts from — a module unit's macros are its own, and
     /// nothing outside it reaches them.
+    ///
+    /// **A plain import stops here.** This walk is the frontier behind an import, so its module, partition and
+    /// header-unit edges are followed only when they are re-exported; the root file's own imports were already
+    /// handled by the first walk. Includes are still followed unconditionally, which is one of the remaining
+    /// visibility approximations (see `docs/modules.md`).
     pub(crate) fn walk_the_module_edges(
         &self,
         path: &Path,
@@ -3558,7 +3569,10 @@ impl ProjectIndex {
         let mut verdicts: HashMap<(u32, usize), Option<bool>> = HashMap::new();
 
         for unit in &summary.modules.header_units {
-            let next = normalize(unit);
+            if !unit.is_reexport {
+                continue;
+            }
+            let next = normalize(&unit.target);
             seen.visibility
                 .entry(next.clone())
                 .or_insert(IncludeVisibility::Unconditional);
@@ -3567,7 +3581,10 @@ impl ProjectIndex {
             }
         }
         for unit in &summary.modules.partitions {
-            let next = normalize(unit);
+            if !unit.is_reexport {
+                continue;
+            }
+            let next = normalize(&unit.target);
             seen.visibility
                 .entry(next.clone())
                 .or_insert(IncludeVisibility::Unconditional);
@@ -3576,7 +3593,10 @@ impl ProjectIndex {
             }
         }
         for imported in &summary.modules.imports {
-            let Some(interface) = self.module_interfaces.get(imported.as_ref()) else {
+            if !imported.is_reexport {
+                continue;
+            }
+            let Some(interface) = self.module_interfaces.get(imported.target.as_ref()) else {
                 continue;
             };
             seen.visibility
@@ -3632,8 +3652,15 @@ impl ProjectIndex {
     /// The closure is the unit's **rendering** (`RenderedUnit::walked`, recorded by
     /// [`ProjectIndex::remember_the_unit_closure`]): every file that contributed to what an importer compiles. A file
     /// in it is visible unconditionally and is **not** subject to the exported-bit rule — the module exported it, that
-    /// is what being in the unit's translation unit means — so it is also removed from `through_an_import`.
-    pub(crate) fn add_the_closures_behind_the_imports(&self, of: &Path, seen: &mut Seen) {
+    /// is what being in the unit's translation unit means — so it is also removed from `through_an_import`. When
+    /// `reexport_only` is true (the file was itself reached through an import), only its re-exported module edges
+    /// contribute closures; a plain import does not travel to the next importer.
+    pub(crate) fn add_the_closures_behind_the_imports(
+        &self,
+        of: &Path,
+        seen: &mut Seen,
+        reexport_only: bool,
+    ) {
         let Some(summary) = self.summaries.get(&normalize(of)) else {
             return;
         };
@@ -3644,7 +3671,10 @@ impl ProjectIndex {
             return;
         };
         for imported in &summary.modules.imports {
-            let Some(files) = closures.get(imported.as_ref()) else {
+            if reexport_only && !imported.is_reexport {
+                continue;
+            }
+            let Some(files) = closures.get(imported.target.as_ref()) else {
                 continue;
             };
             for file in files {
@@ -3677,12 +3707,12 @@ impl ProjectIndex {
         let mut best: HashMap<String, IncludeVisibility> =
             HashMap::from([(from.clone(), IncludeVisibility::Unconditional)]);
         let mut order: Vec<String> = vec![from.clone()];
-        let mut pending: Vec<(String, IncludeVisibility, usize)> =
-            vec![(from, IncludeVisibility::Unconditional, 0)];
+        let mut pending: Vec<(String, IncludeVisibility, usize, bool)> =
+            vec![(from, IncludeVisibility::Unconditional, 0, false)];
         // The files in view **only** through an `import`, which is where the exported bit applies.
         let mut through_an_import: HashSet<String> = HashSet::new();
 
-        while let Some((current, so_far, depth)) = pending.pop() {
+        while let Some((current, so_far, depth, via_import)) = pending.pop() {
             if depth > MAX_VISIBILITY_DEPTH {
                 continue;
             }
@@ -3691,17 +3721,21 @@ impl ProjectIndex {
                 continue;
             };
 
-            // **Header units are followed exactly like `#include`s** — `import <vector>;` names a header, and a header
-            // unit exports what the header declares, so nothing about the declarations it brings in is restricted. The
-            // path was resolved when the file was read (the walk can search nothing), and one that could not be resolved
-            // is simply absent.
+            // **Header units are followed exactly like `#include`s once they are reached** — `import <vector>;` names a
+            // header, and a header unit exports what the header declares, so nothing about the declarations it brings
+            // in is restricted. Behind an import, however, only an `export import` of the header unit continues to the
+            // next importer. The path was resolved when the file was read (the walk can search nothing), and one that
+            // could not be resolved is simply absent.
             for unit in &summary.modules.header_units {
-                let next = normalize(unit);
+                if via_import && !unit.is_reexport {
+                    continue;
+                }
+                let next = normalize(&unit.target);
 
                 if let std::collections::hash_map::Entry::Vacant(slot) = best.entry(next.clone()) {
                     slot.insert(IncludeVisibility::Unconditional);
                     order.push(next.clone());
-                    pending.push((next, IncludeVisibility::Unconditional, depth + 1));
+                    pending.push((next, IncludeVisibility::Unconditional, depth + 1, true));
                 }
             }
 
@@ -3717,12 +3751,15 @@ impl ProjectIndex {
             // module unit, because the module's interface has to be known in full before anything is compiled against
             // it.
             for unit in &summary.modules.partitions {
-                let next = normalize(unit);
+                if via_import && !unit.is_reexport {
+                    continue;
+                }
+                let next = normalize(&unit.target);
 
                 if let std::collections::hash_map::Entry::Vacant(slot) = best.entry(next.clone()) {
                     slot.insert(IncludeVisibility::Unconditional);
                     order.push(next.clone());
-                    pending.push((next, IncludeVisibility::Unconditional, depth + 1));
+                    pending.push((next, IncludeVisibility::Unconditional, depth + 1, true));
                 }
             }
 
@@ -3731,6 +3768,8 @@ impl ProjectIndex {
             // the file behind it is found through the module the project declares. That is what makes
             // `import mathlib;` bring `mathlib::add` into view — measured on the module fixture, where the answer
             // was `None` from a file that imports `mathlib` and whose sibling `mathlib.ixx` exports it.
+            // A plain import is visible to the unit that writes it and stops there; behind an import, only
+            // `export import` continues.
             //
             // `Unconditional`, and that is a simplification with a direction: an `import` inside an `#if` is
             // recorded here like any other, so a module reached only through a condition the compilation does not
@@ -3738,7 +3777,10 @@ impl ProjectIndex {
             // guards); making imports as careful needs the same per-condition machinery and is registered rather
             // than guessed at — see `plan-units.md` §35.
             for imported in &summary.modules.imports {
-                let Some(interface) = self.module_interfaces.get(imported.as_ref()) else {
+                if via_import && !imported.is_reexport {
+                    continue;
+                }
+                let Some(interface) = self.module_interfaces.get(imported.target.as_ref()) else {
                     // No file in this project declares it: `import std;` and prebuilt modules land here, and the
                     // honest reading is "unknown", never "nothing" — a name that cannot be seen is not a name that
                     // does not exist. Nothing is added, and nothing is claimed.
@@ -3756,6 +3798,7 @@ impl ProjectIndex {
                     interface.clone(),
                     IncludeVisibility::Unconditional,
                     depth + 1,
+                    true,
                 ));
             }
 
@@ -3849,7 +3892,7 @@ impl ProjectIndex {
                 through_an_import.remove(&next);
 
                 best.insert(next.clone(), step);
-                pending.push((next, step, depth + 1));
+                pending.push((next, step, depth + 1, via_import));
             }
         }
 
@@ -5084,13 +5127,13 @@ impl ProjectIndex {
         // environment must not descend through one — which is what `crossed_a_module` says by queueing the target
         // for a second pass rather than recursing. See [`Seen::module_work`].
         for unit in &summary.modules.header_units {
-            collecting.crossed_a_module(&normalize(unit));
+            collecting.crossed_a_module(&normalize(&unit.target));
         }
         for unit in &summary.modules.partitions {
-            collecting.crossed_a_module(&normalize(unit));
+            collecting.crossed_a_module(&normalize(&unit.target));
         }
         for imported in &summary.modules.imports {
-            let Some(interface) = self.module_interfaces.get(imported.as_ref()) else {
+            let Some(interface) = self.module_interfaces.get(imported.target.as_ref()) else {
                 // No file in this project declares it: `import std;` and prebuilt modules land here, and the
                 // honest reading is "unknown", never "nothing" — a name that cannot be seen is not a name that
                 // does not exist. Nothing is added, and nothing is claimed.

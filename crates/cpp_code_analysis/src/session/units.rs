@@ -1871,7 +1871,7 @@ impl<F: FileProvider + Clone> Session<F> {
                     .modules
                     .imports
                     .iter()
-                    .map(ToString::to_string)
+                    .map(|imported| imported.target.to_string())
                     .collect()
             })
             .unwrap_or_default();
@@ -2187,7 +2187,7 @@ impl<F: FileProvider + Clone> Session<F> {
         summary.modules.imports.iter().any(|module| {
             self.store
                 .index()
-                .interface_unit_of(module)
+                .interface_unit_of(&module.target)
                 .is_some_and(|interface| !self.module_interface_was_read(Path::new(interface)))
         })
     }
@@ -2215,7 +2215,7 @@ impl<F: FileProvider + Clone> Session<F> {
         // module interfaces benefit too: their exported `using` declarations can name types from headers.
         if let Some(summary) = self.store.index().summary(path) {
             for module in &summary.modules.imports {
-                if let Some(interface) = self.store.index().interface_unit_of(module) {
+                if let Some(interface) = self.store.index().interface_unit_of(&module.target) {
                     let interface = PathBuf::from(interface);
                     if !self.module_interface_was_read(&interface) {
                         units.push(interface);
@@ -2319,13 +2319,13 @@ impl<F: FileProvider + Clone> Session<F> {
             };
 
             for imported in &summary.modules.imports {
-                if !wanted.iter().any(|held| held == imported.as_ref()) {
-                    wanted.push(imported.to_string());
+                if !wanted.iter().any(|held| held == imported.target.as_ref()) {
+                    wanted.push(imported.target.to_string());
                 }
 
                 // …and the file that module is declared in, when the index knows it: a module brought in by a
                 // module is as much a file nobody has read as one the file wrote itself.
-                if let Some(interface) = self.store.index().interface_unit_of(imported) {
+                if let Some(interface) = self.store.index().interface_unit_of(&imported.target) {
                     pending.push(PathBuf::from(interface));
                 }
             }

@@ -1915,6 +1915,277 @@ fn an_import_makes_the_modules_names_visible() {
     let _ = DiskFiles;
 }
 
+/// **A plain import belongs to the unit that writes it.** `a_plain` imports `b`; `b` imports and re-exports `c`.
+/// A reader of `a_plain` may see `a_plain`'s own export, and `a_plain` itself may see `b`, but neither `b` nor `c`
+/// is part of `a_plain`'s interface. `a_reexport` uses `export import b;`, so its reader sees the same chain.
+#[test]
+fn a_plain_import_does_not_reach_another_modules_importer() {
+    use cpp_code_analysis::{OpenDocuments, SessionFiles, WatchFilter};
+
+    let files = MemoryFiles::new()
+        .with_file("c.cppm", "export module c;\nexport int from_c();\n")
+        .with_file(
+            "b.cppm",
+            "export module b;\nexport import c;\nexport int from_b();\n",
+        )
+        .with_file(
+            "a_plain.cppm",
+            "export module a_plain;\nimport b;\nexport int from_a_plain();\n",
+        )
+        .with_file(
+            "a_reexport.cppm",
+            "export module a_reexport;\nexport import b;\nexport int from_a_reexport();\n",
+        )
+        .with_file("main_plain.cpp", "import a_plain;\nint x = from_c();\n")
+        .with_file(
+            "main_reexport.cpp",
+            "import a_reexport;\nint x = from_c();\n",
+        );
+
+    let providers = SessionFiles::new(OpenDocuments::new(), files);
+    let mut session = Session::with_config(
+        ".",
+        providers,
+        WatchFilter::new("."),
+        CompilerConfig::default(),
+    );
+    session.add_project_files([
+        std::path::PathBuf::from("c.cppm"),
+        std::path::PathBuf::from("b.cppm"),
+        std::path::PathBuf::from("a_plain.cppm"),
+        std::path::PathBuf::from("a_reexport.cppm"),
+        std::path::PathBuf::from("main_plain.cpp"),
+        std::path::PathBuf::from("main_reexport.cpp"),
+    ]);
+    session.index_everything();
+
+    assert!(
+        matches!(
+            session
+                .index()
+                .definition("from_b", Path::new("a_plain.cppm")),
+            Known::Yes(_)
+        ),
+        "the unit that writes `import b;` sees b's exported name"
+    );
+    for name in ["from_b", "from_c"] {
+        assert!(
+            !matches!(
+                session
+                    .index()
+                    .definition(name, Path::new("main_plain.cpp")),
+                Known::Yes(_)
+            ),
+            "`main_plain` imports a_plain, but a_plain's plain import does not re-export `{name}`"
+        );
+    }
+    for name in ["from_b", "from_c"] {
+        assert!(
+            matches!(
+                session
+                    .index()
+                    .definition(name, Path::new("main_reexport.cpp")),
+                Known::Yes(_)
+            ),
+            "a_reexport re-exports b, whose own `export import c;` goes with it: `{name}`"
+        );
+    }
+    assert!(
+        matches!(
+            session
+                .index()
+                .definition("from_a_plain", Path::new("main_plain.cpp")),
+            Known::Yes(_)
+        ),
+        "a_plain's own export is still visible"
+    );
+
+    // **The program read keeps the rule.** `a_plain` is read as a whole unit, and its plain import of b is still
+    // not part of what a_plain's importer may write.
+    session.did_open("main_plain.cpp", "import a_plain;\nint x = from_c();\n");
+    assert!(
+        session.queue_the_modules_the_open_files_import() > 0,
+        "the open file queues a_plain for its program read"
+    );
+    session
+        .read_a_looked_at_unit()
+        .expect("a_plain is read as a program");
+    for name in ["from_b", "from_c"] {
+        assert!(
+            !matches!(
+                session
+                    .index()
+                    .definition(name, Path::new("main_plain.cpp")),
+                Known::Yes(_)
+            ),
+            "the module's program read does not turn its plain import into a re-export: `{name}`"
+        );
+    }
+}
+
+/// **A header-unit import is an import too.** A header unit exports what the header declares, but only an
+/// `export import` of that header unit makes its declarations part of the module's own interface.
+#[test]
+fn a_plain_header_unit_import_does_not_reach_another_modules_importer() {
+    use cpp_code_analysis::{OpenDocuments, SessionFiles, WatchFilter};
+
+    let files = MemoryFiles::new()
+        .with_file("h.h", "int from_header();\n")
+        .with_file(
+            "hp.cppm",
+            "export module hp;\nimport \"h.h\";\nexport int from_hp();\n",
+        )
+        .with_file(
+            "hr.cppm",
+            "export module hr;\nexport import \"h.h\";\nexport int from_hr();\n",
+        )
+        .with_file("main_hp.cpp", "import hp;\nint x = from_header();\n")
+        .with_file("main_hr.cpp", "import hr;\nint x = from_header();\n");
+
+    let providers = SessionFiles::new(OpenDocuments::new(), files);
+    let mut session = Session::with_config(
+        ".",
+        providers,
+        WatchFilter::new("."),
+        CompilerConfig::default(),
+    );
+    session.add_project_files([
+        std::path::PathBuf::from("h.h"),
+        std::path::PathBuf::from("hp.cppm"),
+        std::path::PathBuf::from("hr.cppm"),
+        std::path::PathBuf::from("main_hp.cpp"),
+        std::path::PathBuf::from("main_hr.cpp"),
+    ]);
+    session.index_everything();
+
+    assert!(
+        !matches!(
+            session
+                .index()
+                .definition("from_header", Path::new("main_hp.cpp")),
+            Known::Yes(_)
+        ),
+        "hp imports the header unit plainly, so its importer does not see what the header declares"
+    );
+    assert!(
+        matches!(
+            session
+                .index()
+                .definition("from_header", Path::new("main_hr.cpp")),
+            Known::Yes(_)
+        ),
+        "hr re-exports the header unit, so its importer sees the header's declaration"
+    );
+
+    session.did_open("main_hp.cpp", "import hp;\nint x = from_header();\n");
+    assert!(
+        session.queue_the_modules_the_open_files_import() > 0,
+        "the open file queues hp for its program read"
+    );
+    session
+        .read_a_looked_at_unit()
+        .expect("hp is read as a program");
+    assert!(
+        !matches!(
+            session
+                .index()
+                .definition("from_header", Path::new("main_hp.cpp")),
+            Known::Yes(_)
+        ),
+        "hp's program read does not turn its plain header-unit import into a re-export"
+    );
+}
+
+/// **A partition is not a module, and a plain partition import does not re-export it.** `export import :part;`
+/// is the form that makes a partition's names part of the module's interface.
+#[test]
+fn a_plain_partition_import_does_not_reach_another_modules_importer() {
+    use cpp_code_analysis::{OpenDocuments, SessionFiles, WatchFilter};
+
+    let files = MemoryFiles::new()
+        .with_file(
+            "pp.cppm",
+            "export module pp;\nimport :part;\nexport int from_pp();\n",
+        )
+        .with_file(
+            "pp-part.cppm",
+            "export module pp:part;\nexport int plain_partition_name();\n",
+        )
+        .with_file(
+            "pr.cppm",
+            "export module pr;\nexport import :part;\nexport int from_pr();\n",
+        )
+        .with_file(
+            "pr-part.cppm",
+            "export module pr:part;\nexport int reexported_partition_name();\n",
+        )
+        .with_file(
+            "main_pp.cpp",
+            "import pp;\nint x = plain_partition_name();\n",
+        )
+        .with_file(
+            "main_pr.cpp",
+            "import pr;\nint x = reexported_partition_name();\n",
+        );
+
+    let providers = SessionFiles::new(OpenDocuments::new(), files);
+    let mut session = Session::with_config(
+        ".",
+        providers,
+        WatchFilter::new("."),
+        CompilerConfig::default(),
+    );
+    session.add_project_files([
+        std::path::PathBuf::from("pp.cppm"),
+        std::path::PathBuf::from("pp-part.cppm"),
+        std::path::PathBuf::from("pr.cppm"),
+        std::path::PathBuf::from("pr-part.cppm"),
+        std::path::PathBuf::from("main_pp.cpp"),
+        std::path::PathBuf::from("main_pr.cpp"),
+    ]);
+    session.index_everything();
+
+    assert!(
+        !matches!(
+            session
+                .index()
+                .definition("plain_partition_name", Path::new("main_pp.cpp")),
+            Known::Yes(_)
+        ),
+        "pp imports :part plainly, so pp's importer does not see the partition's export"
+    );
+    assert!(
+        matches!(
+            session
+                .index()
+                .definition("reexported_partition_name", Path::new("main_pr.cpp")),
+            Known::Yes(_)
+        ),
+        "pr re-exports :part, so pr's importer sees the partition's export"
+    );
+
+    session.did_open(
+        "main_pp.cpp",
+        "import pp;\nint x = plain_partition_name();\n",
+    );
+    assert!(
+        session.queue_the_modules_the_open_files_import() > 0,
+        "the open file queues pp for its program read"
+    );
+    session
+        .read_a_looked_at_unit()
+        .expect("pp is read as a program");
+    assert!(
+        !matches!(
+            session
+                .index()
+                .definition("plain_partition_name", Path::new("main_pp.cpp")),
+            Known::Yes(_)
+        ),
+        "pp's program read does not turn its plain partition import into a re-export"
+    );
+}
+
 /// **GCC's standard module is a source file inside the include tree** — `<c++ include>/bits/std.cc`.
 ///
 /// MSVC ships `modules/std.ixx` beside its include directory; libstdc++ ships the module *source* as

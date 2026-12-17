@@ -37,6 +37,7 @@ use crate::ImportTarget;
 use crate::IndexedRendering;
 use crate::IndexedUnit;
 use crate::Marked;
+use crate::ModuleDependency;
 use crate::ModuleInfo;
 use crate::ModuleReading;
 use crate::ModuleScanner;
@@ -1129,10 +1130,11 @@ impl<'a, F: FileProvider> FileIndexer<'a, F> {
 /// the *visibility* walk needs and stored in the summary so that it can be read without a tree — see
 /// [`crate::ModuleReading`].
 ///
-/// All three resolved-file lists are here for the same reason: **the walk holds summaries and can search nothing**,
-/// so a file the walk has to reach has to have been found already. What is *not* here is the edge's direction or its
-/// `export`: an `export import` re-exports and a plain `import` does not, and this model records neither — the
-/// direction of that omission is stated on [`crate::ModuleReading`].
+/// The imports, resolved header units and resolved partitions are here for the same reason: **the walk holds
+/// summaries and can search nothing**, so a file the walk has to reach has to have been found already. Each edge
+/// carries whether it was written `export import`; a plain import is visible to the unit that writes it and is not
+/// re-exported to the module's importers. What is *not* here is the declaration-level reachability that an exported
+/// declaration can create — see [`crate::ModuleReading`].
 fn modules_of<F: FileProvider>(
     root: &CppSyntaxNode,
     including: &Path,
@@ -1148,7 +1150,7 @@ fn modules_of<F: FileProvider>(
     //
     // `None` for a header that cannot be found (no include paths configured, a header outside them) — the walk
     // then knows nothing about that import, which is the honest state and not an empty header unit.
-    let header_units: Vec<PathBuf> = info
+    let header_units: Vec<ModuleDependency<PathBuf>> = info
         .imports
         .iter()
         .filter_map(|declaration| match &declaration.target {
@@ -1166,7 +1168,9 @@ fn modules_of<F: FileProvider>(
                 resolver
                     .resolve(&include, including, None, interner)
                     .resolved()
-                    .map(|resolved| resolved.path.clone())
+                    .map(|resolved| {
+                        ModuleDependency::new(resolved.path.clone(), declaration.is_reexport)
+                    })
             }
             _ => None,
         })
@@ -1185,7 +1189,7 @@ fn modules_of<F: FileProvider>(
     //
     // A partition whose file cannot be found is **absent**, like an unresolved header unit: that is the honest
     // state — nothing is known about it — rather than an empty partition.
-    let partitions: Vec<PathBuf> = match info.module_name.as_deref() {
+    let partitions: Vec<ModuleDependency<PathBuf>> = match info.module_name.as_deref() {
         Some(module) if info.has_an_imported_partition() => {
             let mut scanner = ModuleScanner::new(resolver.files(), resolver.config());
             let mut found = Vec::new();
@@ -1199,7 +1203,10 @@ fn modules_of<F: FileProvider>(
                     scanner.resolve_partition(Some(module), name, including, interner)
                     && let Some(entry) = scanner.units().iter().find(|entry| entry.file == unit)
                 {
-                    found.push(entry.path.clone());
+                    found.push(ModuleDependency::new(
+                        entry.path.clone(),
+                        declaration.is_reexport,
+                    ));
                 }
             }
 
@@ -1220,7 +1227,12 @@ fn modules_of<F: FileProvider>(
         imports: info
             .imports
             .iter()
-            .filter_map(|declaration| declaration.target.module_name().map(Box::from))
+            .filter_map(|declaration| {
+                declaration
+                    .target
+                    .module_name()
+                    .map(|name| ModuleDependency::new(Box::from(name), declaration.is_reexport))
+            })
             .collect(),
         header_units,
         partitions,

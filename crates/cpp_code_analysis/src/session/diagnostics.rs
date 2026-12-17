@@ -217,7 +217,7 @@ impl<F: FileProvider + Clone> Session<F> {
                     .iter()
                     .filter(|earlier| earlier.target.partition_name().is_some())
                     .count();
-                let file = summary.modules.partitions.get(nth)?.clone();
+                let file = summary.modules.partitions.get(nth)?.target.clone();
                 let owner = summary.modules.module.as_deref().unwrap_or_default();
                 Some(ModuleUnitTarget {
                     file,

@@ -243,7 +243,7 @@ pub use project::{
     PROJECT_CONFIG_FILE, ProjectConfig, ProjectDiscovery, Severity, WorkspaceSection,
     find_database, load_config, parse_config,
 };
-pub use summary::ModuleReading;
+pub use summary::{ModuleDependency, ModuleReading};
 // `MacroBodies` is the parser's trait, re-exported here because this crate's public API names it: the seam between
 // "a file's tokens" and "what its includes say the macros mean" is one trait, and a consumer should not have to
 // know which crate defined it.

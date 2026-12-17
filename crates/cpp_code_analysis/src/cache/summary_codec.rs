@@ -47,8 +47,8 @@ use crate::preprocess::directive::IncludeForm;
 use crate::summary::CookedDiagnostic;
 use crate::summary::{
     Access, ConditionalRegion, ConstraintArgument, DeclFact, DeclKind, FactGuard, FileSummary,
-    GuardBranch, IncludeFact, MacroFact, MacroKind, MacroScopeReading, ModuleReading,
-    SummaryGuards, TranslationUnit, TuEvent, TuFrame,
+    GuardBranch, IncludeFact, MacroFact, MacroKind, MacroScopeReading, ModuleDependency,
+    ModuleReading, SummaryGuards, TranslationUnit, TuEvent, TuFrame,
 };
 
 /// The eight bytes a summary file starts with.
@@ -373,7 +373,10 @@ const MAGIC: &[u8; 8] = b"CPPLSSUM";
 /// 54: a qualified declarator whose first segment is a template-id (`A<T>::f`) was read as another word of the
 /// declaration's type, so its summary filed a function named after the return type. A summary written before this has
 /// the wrong name and return type and is refused rather than served.
-pub const CODEC_VERSION: u32 = 54;
+/// 55: each module reading now carries the **re-export flag** on its module, header-unit and partition edges. A
+/// summary written before it cannot distinguish `import m;` from `export import m;`, so it would expose names the
+/// importer cannot write; the record is refused instead of being served with the difference lost.
+pub const CODEC_VERSION: u32 = 55;
 
 /// **The version of the `ComputedType` grammar written inside a fact or parameter record.**
 ///
@@ -487,15 +490,18 @@ pub fn encode(summary: &FileSummary) -> Vec<u8> {
     put_u8(&mut out, u8::from(summary.modules.is_interface));
     put_u32(&mut out, summary.modules.imports.len() as u32);
     for imported in &summary.modules.imports {
-        put_str(&mut out, imported);
+        put_str(&mut out, &imported.target);
+        put_u8(&mut out, u8::from(imported.is_reexport));
     }
     put_u32(&mut out, summary.modules.header_units.len() as u32);
     for unit in &summary.modules.header_units {
-        put_path(&mut out, unit);
+        put_path(&mut out, &unit.target);
+        put_u8(&mut out, u8::from(unit.is_reexport));
     }
     put_u32(&mut out, summary.modules.partitions.len() as u32);
     for unit in &summary.modules.partitions {
-        put_path(&mut out, unit);
+        put_path(&mut out, &unit.target);
+        put_u8(&mut out, u8::from(unit.is_reexport));
     }
 
     // **The use filter**, after everything else for the same reason the module reading is: a field written and read
@@ -864,21 +870,24 @@ pub fn decode(bytes: &[u8]) -> Result<FileSummary, DecodeError> {
         imports: {
             let mut imports = Vec::new();
             for _ in 0..reader.count()? {
-                imports.push(Box::from(reader.string()?.as_str()));
+                let target = Box::from(reader.string()?.as_str());
+                imports.push(ModuleDependency::new(target, reader.u8()? != 0));
             }
             imports
         },
         header_units: {
             let mut units = Vec::new();
             for _ in 0..reader.count()? {
-                units.push(reader.path()?);
+                let target = reader.path()?;
+                units.push(ModuleDependency::new(target, reader.u8()? != 0));
             }
             units
         },
         partitions: {
             let mut units = Vec::new();
             for _ in 0..reader.count()? {
-                units.push(reader.path()?);
+                let target = reader.path()?;
+                units.push(ModuleDependency::new(target, reader.u8()? != 0));
             }
             units
         },
@@ -1642,6 +1651,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::Access;
+    use super::ModuleDependency;
     use super::ModuleReading;
     use super::{CODEC_VERSION, DecodeError, MAGIC, decl_kind_code, decode, encode};
     use crate::ConstraintArgument;
@@ -1950,14 +1960,24 @@ mod tests {
                 },
             ],
             // Every field of the module reading set, so that a round trip covers the edge the visibility walk
-            // follows rather than only its default: an interface unit that imports two modules.
+            // follows rather than only its default: an interface unit that imports two modules, one re-exported,
+            // plus a re-exported header unit and a plain partition import.
             modules: ModuleReading {
                 module: Some("widget.core".into()),
                 partition: Some("detail".into()),
                 is_interface: true,
-                imports: vec!["std".into(), "widget.draw".into()],
-                header_units: vec![std::path::PathBuf::from("/usr/include/c++/v1/vector")],
-                partitions: vec![std::path::PathBuf::from("/p/widget-core-detail.cppm")],
+                imports: vec![
+                    ModuleDependency::new("std".into(), false),
+                    ModuleDependency::new("widget.draw".into(), true),
+                ],
+                header_units: vec![ModuleDependency::new(
+                    std::path::PathBuf::from("/usr/include/c++/v1/vector"),
+                    true,
+                )],
+                partitions: vec![ModuleDependency::new(
+                    std::path::PathBuf::from("/p/widget-core-detail.cppm"),
+                    false,
+                )],
             },
         }
     }

@@ -7,7 +7,7 @@ This is the support statement for C++20 modules. The general language and LSP ta
 The short version: cpp_ls reads module **source** and uses it as a semantic index. It recognises the
 standard unit shapes and import forms, resolves project modules and the standard library's source
 modules, and exposes module names through the editor. It does **not** compile module units, produce
-or consume BMIs, or link modules. Several of the standard's visibility and re-export rules are still
+or consume BMIs, or link modules. Some of the standard's visibility and reachability rules are still
 implemented as approximations; this document names them rather than presenting the current state as
 complete language support.
 
@@ -41,9 +41,10 @@ The following declaration forms are parsed and recorded:
 - `export import <header>;`
 - `import "header";`
 
-`ModuleInfo` and `ModuleGraph` keep the target kind and the re-export flag. Module names are resolved
-from the project index first, then through naming conventions (dotted names as paths, with the usual
-`.cppm`, `.ixx`, `.ccm` and related extensions), and through a manifest when one describes the module.
+`ModuleInfo`, `ModuleGraph` and the summarised `ModuleReading` keep the target kind and the re-export
+flag. Module names are resolved from the project index first, then through naming conventions (dotted
+names as paths, with the usual `.cppm`, `.ixx`, `.ccm` and related extensions), and through a manifest
+when one describes the module.
 Header units use the same include search as `#include`. A miss is reported as one of several explicit
 states (`UnknownModule`, `UnknownPartition`, `UnknownHeaderUnit`, ...), never as an empty module.
 
@@ -61,17 +62,15 @@ fragment retains include semantics above the module declaration. This distinctio
 
 ### Visibility
 
-The visibility walk follows module, partition and header-unit imports, and applies the `exported` flag
-to declarations that are in view through an import. Module implementation units implicitly see the
-primary interface unit. Partitions and implementation units are kept distinct so that an `import m;`
-never resolves to an implementation unit or a partition.
+The visibility walk follows the imports a unit writes and applies the `exported` flag to declarations
+that are in view through an import. When it crosses into another module, it follows that module's
+module, partition and header-unit edges only when they are `export import`; a plain `import` stays
+with the unit that writes it. Module implementation units implicitly see the primary interface unit.
+Partitions and implementation units are kept distinct so that an `import m;` never resolves to an
+implementation unit or a partition.
 
 The current walk is deliberately broader than the standard in several places:
 
-- A `ModuleReading` stored in a summary currently records only the imported names and resolved paths.
-  The re-export flag is not part of that record, so a plain `import` and an `export import` are not
-  distinguished when a module's interface is traversed for an importer. See
-  [`crates/cpp_code_analysis/src/cache/summary.rs`](../crates/cpp_code_analysis/src/cache/summary.rs).
 - Files included by a module interface are kept in importer visibility so that exported
   `using`/namespace declarations can be resolved against them. That makes declarations from those
   headers visible more widely than the export rules allow.
@@ -79,8 +78,8 @@ The current walk is deliberately broader than the standard in several places:
   file seen only inside the module (and a type reached for member information) nameable from the
   importer.
 
-These are approximations chosen in the direction of offering a name rather than hiding one. They are
-the main reason module completions can occasionally offer names a compiler would reject.
+The remaining approximations are chosen in the direction of offering a name rather than hiding one.
+They are the main reason module completions can occasionally offer names a compiler would reject.
 
 ### Program reads
 
@@ -110,25 +109,24 @@ Module-name/partition **rename** and larger module refactorings are not implemen
 
 ### P0 — module-semantics correctness
 
-1. **Preserve and honour re-exports.** Store the import kind and re-export flag in `ModuleReading`,
-   including module, partition and header-unit imports. The visibility walk should follow a plain
-   import only for the importing unit itself; only an `export import` should make that dependency's
-   names visible to importers of the module. This is the first implementation milestone.
-2. **Separate visibility from reachability.** A type needed to understand an exported declaration is
+Re-export flags are now carried by module, partition and header-unit edges in `ModuleReading`, and the
+visibility walk follows them only across an `export import`. The remaining P0 work is:
+
+1. **Separate visibility from reachability.** A type needed to understand an exported declaration is
    reachable without every declaration in the file that defines it becoming a name the importer can
    write. This is required before the included-header/unit-closure approximation can be removed
    without losing standard-library completions.
-3. **Enforce private module fragments.** `module : private;` is recorded as a flag but is not a
+2. **Enforce private module fragments.** `module : private;` is recorded as a flag but is not a
    boundary in the summary or in visibility. Declarations after it must not be exported to importers,
    and an `export` inside it should be diagnosed.
-4. **Partition implementation units.** Add the implicit import from a partition implementation unit
+3. **Partition implementation units.** Add the implicit import from a partition implementation unit
    to its partition interface unit. The current implicit import covers only the primary module
    interface. See
    [`crates/cpp_code_analysis/src/index/project/macro_walk.rs`](../crates/cpp_code_analysis/src/index/project/macro_walk.rs).
-5. **Conditional imports.** An `import` inside a preprocessor condition is currently treated as
+4. **Conditional imports.** An `import` inside a preprocessor condition is currently treated as
    unconditional. It should be evaluated like a guarded `#include` (or explicitly reported as the
    approximation it is).
-6. **Module-specific diagnostics.** Add checks for duplicate primary interfaces, import cycles,
+5. **Module-specific diagnostics.** Add checks for duplicate primary interfaces, import cycles,
    importing an implementation unit, partition/module-name mismatches, invalid `export` placement,
    and unresolved header units.
 
@@ -177,6 +175,7 @@ Module-name/partition **rename** and larger module refactorings are not implemen
 - `crates/cpp_code_analysis/tests/suite/module_semantics.rs` — macro isolation, global fragment,
   graph-level re-export edges.
 - `crates/cpp_code_analysis/tests/suite/modules.rs` — resolution outcomes, partitions, standard
-  modules, visibility and module notes.
+  modules, module notes and plain-import versus re-export visibility, including after a module
+  program read.
 - `crates/cpp_ls/tests/suite/module_implementation.rs` and the handshake tests — interface-to-
   implementation navigation and background module reads.
