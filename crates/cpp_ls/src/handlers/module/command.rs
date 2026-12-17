@@ -19,10 +19,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
-use super::DocumentOrUri;
-use super::RegisterCapabilities;
-use super::module_scaffold::{CreatedModuleFile, create_module_interface};
+use super::scaffold::{CreatedModuleFile, create_module_interface};
 use crate::context::{RequestOutcome, ServerContextSnapshot, snapshot_query};
+use crate::handlers::{DocumentOrUri, RegisterCapabilities};
 use crate::util::{path_to_uri, uri_to_file_path};
 
 /// The one command this server currently implements.

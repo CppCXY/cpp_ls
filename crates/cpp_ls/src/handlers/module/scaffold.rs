@@ -1,9 +1,8 @@
 //!
-//! **File-creating module scaffolding**, shared by the server command [`super::module_command`] and the
+//! **File-creating module scaffolding**, shared by the server command [`super::command`] and the
 //! implementation-unit code action. A module interface is created only by the command; a missing implementation unit
 //! is still offered as a `refactor.rewrite` action beside the interface.
 
-use super::switch_source_header;
 use std::path::{Path, PathBuf};
 
 use cpp_code_analysis::{FileProvider, Session, module_name_occurrences};
@@ -12,23 +11,24 @@ use lsp_types::{
     WorkspaceEdit,
 };
 
+use crate::handlers::switch_source_header;
 use crate::util;
 
 /// The extensions a module interface may use. The same list clangd-style source/header tools use, minus the source
 /// extensions a module interface must not have.
-pub(super) const MODULE_INTERFACE_EXTENSIONS: &[&str] = &["cppm", "ixx", "mpp", "ccm", "cxxm"];
+pub(crate) const MODULE_INTERFACE_EXTENSIONS: &[&str] = &["cppm", "ixx", "mpp", "ccm", "cxxm"];
 const HEADER_EXTENSIONS: &[&str] = &["h", "hh", "hpp", "hxx", "h++", "inl", "ipp", "tcc"];
 
 /// A module file to create, with the edit that creates it and the title both callers can show.
-pub(super) struct CreatedModuleFile {
-    pub(super) title: String,
-    pub(super) edit: WorkspaceEdit,
-    pub(super) path: PathBuf,
+pub(crate) struct CreatedModuleFile {
+    pub(crate) title: String,
+    pub(crate) edit: WorkspaceEdit,
+    pub(crate) path: PathBuf,
 }
 
 /// **Header → module interface wrapper**: `<module>.cppm` beside the header, with the header kept in the global
 /// module fragment. The wrapper exports nothing by itself; the generated comment says so.
-pub(super) fn create_module_interface<F: FileProvider + Clone>(
+pub(crate) fn create_module_interface<F: FileProvider + Clone>(
     session: &Session<F>,
     path: &Path,
 ) -> Option<CreatedModuleFile> {
@@ -81,7 +81,7 @@ pub(super) fn create_module_interface<F: FileProvider + Clone>(
 
 /// **Module interface → implementation unit**: the paired source file, with the module declaration and — for a
 /// partition — the explicit `import :partition;` a partition implementation unit needs.
-pub(super) fn create_implementation_unit<F: FileProvider + Clone>(
+pub(crate) fn create_implementation_unit<F: FileProvider + Clone>(
     session: &Session<F>,
     path: &Path,
 ) -> Option<CreatedModuleFile> {
@@ -161,7 +161,7 @@ fn file_exists<F: FileProvider + Clone>(session: &Session<F>, path: &Path) -> bo
         || session.files().provider().read(path).is_some()
 }
 
-pub(super) fn extension_of(path: &Path) -> Option<String> {
+pub(crate) fn extension_of(path: &Path) -> Option<String> {
     path.extension()
         .and_then(|extension| extension.to_str())
         .map(str::to_ascii_lowercase)

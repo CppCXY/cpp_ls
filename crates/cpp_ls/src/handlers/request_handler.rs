@@ -66,7 +66,7 @@ use super::{
     implementation::on_goto_implementation,
     inlay_hint::{on_inlay_hint, on_inlay_hint_resolve},
     memory_report::{MemoryReportRequest, on_memory_report},
-    module_command::on_execute_command,
+    module::on_execute_command,
     references::on_references,
     rename::{on_prepare_rename, on_rename},
     selection_range::on_selection_range,
@@ -251,7 +251,7 @@ pub async fn on_request_handler(
     Rename => on_rename,
     WorkspaceSymbolRequest => on_workspace_symbol,
     DocumentDiagnosticRequest => on_pull_document_diagnostic,
-    // **`cppls.createModuleInterface`** — see `module_command` for the argument shape and the edit it applies.
+    // **`cppls.createModuleInterface`** — see `module::command` for the argument shape and the edit it applies.
     ExecuteCommand => on_execute_command,
     });
     log::debug!("dispatch: returned");
