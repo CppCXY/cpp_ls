@@ -476,7 +476,13 @@ pub(crate) fn parse_base_clause(p: &mut CppParser) -> ParseResult {
         // — and reading only a name reported `expected a name` against the `:`, which took the whole class head
         // with it. Nothing else about the clause changes: what follows the type is still either a pack expansion
         // or the end of this base.
-        if p.current_token() == CppTokenKind::DecltypeKeyword {
+        // A **type splice as a base** (`: public typename [: r :]`) and any other `typename` base reach the
+        // type-id rule for the same reason `decltype` does: they are not names, and `parse_name` cannot read
+        // them. GCC 16.2 accepts the splice base spelled this way with `-std=c++26 -freflection`.
+        if matches!(
+            p.current_token(),
+            CppTokenKind::DecltypeKeyword | CppTokenKind::TypenameKeyword
+        ) {
             if let Err(err) = parse_type_id(p) {
                 p.close_marks_above(base_marks);
                 return Err(err);

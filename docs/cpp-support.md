@@ -43,13 +43,13 @@ Each construct is a **feature bit** opened by `-std=` or `[compile].standard`.
 | C++17 | structured bindings, `if constexpr`, fold expressions, `inline` variables, class template argument deduction (CTAD), nested namespaces `a::b::c`, `[[maybe_unused]]`/`[[nodiscard]]`/`[[fallthrough]]` |
 | C++20 | concepts and `requires`, modules (`module`/`import`/`export`), coroutines (`co_await`/`co_yield`/`co_return`, `operator co_await`), designated initialisers, the three-way comparison `<=>`, `using enum`, `char8_t`, `consteval`, `constinit` |
 | C++23 | deducing `this` (explicit object parameters), `if consteval`, multidimensional subscript `a[i, j]`, static `operator()`/`operator[]`, `#elifdef`/`#elifndef` |
-| C++26 | static reflection (`^^T`, `[: r :]`, the three splice positions), contracts (`pre(…)`, `post(…)`, `contract_assert(…)`) — below |
+| C++26 | static reflection (`^^T`, `[: r :]`, the three splice positions), pack indexing (`pack...[i]`), contracts (`pre(…)`, `post(…)`, `contract_assert(…)`) — below |
 | GNU extensions | statement expressions, `__typeof__`, `__attribute__`, `__builtin_*`, `asm`, `__restrict__` |
 | Compiler functions | implicit, vendor/target-specific declarations for common GCC, Clang, MSVC and `clang-cl` builtins; their return types and arity participate in inference |
 | MSVC extensions | `__declspec(...)`, `__int64`, `__try`/`__except`/`__finally`, `__cdecl`/`__stdcall`, macro prefixes such as `_STD_BEGIN`/`_STD_END` |
 | CUDA | `__global__`/`__device__`/`__host__`, the `<<<…>>>` launch syntax, built-in vector types such as `float4` and `dim3` |
 
-`#embed` and the C++26 library facilities are **not** supported; both are read as C++23 text. The two C++26 language
+`#embed` and the C++26 library facilities are **not** supported; both are read as C++23 text. The C++26 language
 features this server reads are treated differently, because their tokens are not the same kind of thing:
 
 * **static reflection's** markers (`^^`, `[: r :]`) have no meaning in any earlier standard, so they are read
@@ -58,6 +58,9 @@ features this server reads are treated differently, because their tokens are not
   standard. Making it a keyword everywhere broke a valid C++23 program (`int contract_assert = 1;`), so it is a keyword
   only under `-std=c++26` (or MSVC's `/std:c++latest`, which is the newest standard this server knows). `pre(…)` and
   `post(…)` are context-sensitive and are read wherever they appear in a function declarator's tail.
+* **pack indexing** (`pack...[i]`, P2662) is read because `[` after a `...` has no earlier meaning. GCC 16.2's C++26
+  libstdc++ headers use it in `<bits/utility.h>`; it is a `PackIndexingExpr`, not a pack expansion followed by a
+  subscript.
 
 ### C++26 static reflection (P2996)
 
@@ -68,7 +71,9 @@ features this server reads are treated differently, because their tokens are not
 | `typename [: r :]` | a type splice, in the `TypenameType` node a dependent type-name uses |
 | `typename [: r :]{…}`, `typename [: r :](…)` | the same type splice in **expression** position — a temporary or a functional cast of the reflected type |
 | `typename [: r :]<int>` | a splice specialization: the type splice with template arguments |
+| `typename [: r :]` as a base | a base-specifier read as a type-id — GCC 16.2 accepts `: public typename [: r :]` |
 | `d.[: r :]`, `p->[: r :]` | a member splice; it has **no written name**, so member lookup and the undefined-field check ask nothing about it |
+| `[: r :](…)` | a splice used as a callee; it is decided by its delimiters before the lambda shape check, which would otherwise take `[:` for a malformed capture list |
 | `template for (constexpr auto e : r) …` | the **expansion statement** (P1306): its node is `ExpansionStat`, and the loop inside it is the ordinary `RangeForStat` |
 | `^^::` | a reflection of the global namespace — the form libstdc++'s own `<meta>` writes |
 | `^^` as a token | one token, not two `^`: the language has no unary `^` to pair them with, and `^` alone is still a Clang block literal |
@@ -94,6 +99,8 @@ pins the absence of false diagnostics.
 | `using W = typename [: r :];` | ok | 0 errors |
 | `using B = typename [: r :]<int>;` | ok | 0 errors |
 | `Widget w; w.[: r :]` | ok | 0 errors |
+| `struct D : public typename [: r :] { };` | ok | 0 errors — **added after this check found the parser rejecting a `typename` base** |
+| `constexpr auto r = ^^f; constexpr auto v = [: r :](1);` | ok | 0 errors — **added after this check found the lambda check taking `[:` for a capture list** |
 | `typename [: ^^Widget :]{5}` (a temporary) | ok | 0 errors — **added after this check found the parser rejecting it** |
 | `template for (constexpr auto e : enumerators) { … }` | ok | 0 errors — **added after this check found the `template` token left flat with no error reported** |
 | `^^3` | error: `^^` cannot be applied to this operand | 0 errors (the grammar has no opinion; the analysis does not check operands) |
@@ -101,9 +108,18 @@ pins the absence of false diagnostics.
 **The compiler's own `<meta>` is read only when the configuration says `-freflection`.** libstdc++ wraps the whole
 header in `#if __glibcxx_reflection >= 202603L`, which `bits/version.h` computes from `__cplusplus > 202302L &&
 __cpp_impl_reflection >= 202603L`; a compile database that carries `-freflection` (a CMake build can) makes this
-layer define `__cpp_impl_reflection 202603L`, and the metafunctions become resolvable. Without the flag the header's
+layer define `__cpp_impl_reflection 202603L`, and the header's reflection half is reached. Without the flag the header's
 body is a condition the analysis cannot decide, so it is kept out — `std::meta` then has no declaration to hover,
 which reads as "the analysis cannot find std::meta" rather than "reflection is off".
+
+**Known limit on the measured toolchain.** With GCC 16.2's current libstdc++ and `-freflection`, the flag defines the
+macro and the reflection half of `<meta>` is parsed, but its names still do **not** resolve in the analysis:
+`std::meta::info`, `std::is_string_literal`, `std::meta::is_type` and the rest have no hover, definition or
+completion, and completion after `std::meta::` is empty. The program index files the header's facts under a doubled
+`std::std::meta` scope and keeps only one of its 368 declarations; a lookup for `std::meta` therefore finds only the
+other headers' `std`. This is a defect in the name index (the C++26 header closure now parses without a syntax error
+after pack indexing and subscript template arguments were read), not a missing reflection operator; it is what makes
+the compiler's metafunctions unavailable to the editor today.
 
 GCC also confirms the one type this analysis answers: `static_assert(std::is_same_v<decltype(^^Widget), std::meta::info>)`
 compiles, so "a reflection has type `std::meta::info`" is the implementation's own statement and not a reading of the

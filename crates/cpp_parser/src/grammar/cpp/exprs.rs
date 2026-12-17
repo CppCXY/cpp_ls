@@ -2022,6 +2022,20 @@ fn parse_postfix_expr(p: &mut CppParser, fold_operand: bool) -> ParseResult {
 fn parse_postfix_suffixes(p: &mut CppParser, mut expr: parser::CompleteMarker) -> ParseResult {
     loop {
         match p.current_token() {
+            // **Pack indexing** (C++26, P2662): `pack...[index]`. The ellipsis here is not an expansion of the
+            // expression to its left; it names the pack whose element the brackets select. Read before the
+            // trailing `...` of [`parse_expr_up_to`], which would otherwise consume the ellipsis and leave the
+            // `[` for the caller (the first error in GCC 16.2's `<bits/utility.h>`).
+            CppTokenKind::Ellipsis if p.peek_next_token() == CppTokenKind::LeftBracket => {
+                let m = expr.precede(p, CppSyntaxKind::PackIndexingExpr);
+                p.bump(); // `...`
+                p.bump(); // `[`
+                if p.current_token() != CppTokenKind::RightBracket {
+                    parse_expr(p)?;
+                }
+                expect_token(p, CppTokenKind::RightBracket)?;
+                expr = m.complete(p);
+            }
             CppTokenKind::LeftParen => {
                 // 函数调用
                 let m = expr.precede(p, CppSyntaxKind::CallExpr);
@@ -3061,17 +3075,21 @@ fn parse_primary_expr(p: &mut CppParser, fold_operand: bool) -> ParseResult {
         // and not a second one.
         CppTokenKind::LeftParen => parse_parenthesized_expression(p),
 
+        // **A splice** (C++26, P2996): `[: r :]`, where `r` is a reflection. It stands where an expression stands,
+        // and it is how a reflection becomes the entity it represents — `typename [: r :]` in a type, and
+        // `d.[: ^^Widget::x :]` after a member access.
+        CppTokenKind::LeftBracket if starts_a_splice(p) => parse_splice_expression(p),
+
         // A lambda: `[capture](params) -> type { body }`.
         //
         // Decided by a shape check before anything is consumed, because `[` in an expression is otherwise an
         // index — and the two are told apart by what follows the `]`: a lambda continues with `(`, `{`, or a
         // qualifier, while an index has an expression in front of it and an operator after.
+        //
+        // **Tested after the splice.** A splice may itself be followed by `(`, as in `[: r :](1)`, and the
+        // lambda shape check accepts `:` inside a capture list — so checking the lambda first classified the
+        // splice call as a malformed capture list and reported `expected ], but get :`.
         CppTokenKind::LeftBracket if starts_a_lambda(p) => parse_lambda(p),
-
-        // **A splice** (C++26, P2996): `[: r :]`, where `r` is a reflection. It stands where an expression stands,
-        // and it is how a reflection becomes the entity it represents — `typename [: r :]` in a type, and
-        // `d.[: ^^Widget::x :]` after a member access.
-        CppTokenKind::LeftBracket if starts_a_splice(p) => parse_splice_expression(p),
 
         // **A reflection** (C++26, P2996): `^^T` is a value of type `std::meta::info` that represents `T`. The
         // operand is a *type-id*, a template or concept name, or an id-expression — which is one *type-or-name* to a

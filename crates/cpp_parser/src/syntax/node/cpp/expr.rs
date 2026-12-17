@@ -55,6 +55,8 @@ pub enum CppExpr {
     FoldExpr(CppFoldExpr),
     /// A pack expansion: `args...`.
     PackExpansionExpr(CppPackExpansionExpr),
+    /// **Pack indexing** (C++26): `pack...[index]`.
+    PackIndexingExpr(CppPackIndexingExpr),
     /// A requires-expression: a question about a type.
     RequiresExpr(CppRequiresExpr),
     /// **A reflection** (C++26, P2996): `^^T` — a `std::meta::info` representing `T`.
@@ -90,6 +92,7 @@ impl CppAstNode for CppExpr {
             CppExpr::TypeidExpr(node) => node.syntax(),
             CppExpr::FoldExpr(node) => node.syntax(),
             CppExpr::PackExpansionExpr(node) => node.syntax(),
+            CppExpr::PackIndexingExpr(node) => node.syntax(),
             CppExpr::RequiresExpr(node) => node.syntax(),
             CppExpr::ReflectExpr(node) => node.syntax(),
             CppExpr::SpliceExpr(node) => node.syntax(),
@@ -123,6 +126,7 @@ impl CppAstNode for CppExpr {
                 | CppSyntaxKind::TypeidExpr
                 | CppSyntaxKind::FoldExpr
                 | CppSyntaxKind::PackExpansionExpr
+                | CppSyntaxKind::PackIndexingExpr
                 | CppSyntaxKind::RequiresExpr
                 | CppSyntaxKind::ReflectExpr
                 | CppSyntaxKind::SpliceExpr
@@ -164,6 +168,9 @@ impl CppAstNode for CppExpr {
             CppSyntaxKind::FoldExpr => CppFoldExpr::cast(syntax).map(CppExpr::FoldExpr),
             CppSyntaxKind::PackExpansionExpr => {
                 CppPackExpansionExpr::cast(syntax).map(CppExpr::PackExpansionExpr)
+            }
+            CppSyntaxKind::PackIndexingExpr => {
+                CppPackIndexingExpr::cast(syntax).map(CppExpr::PackIndexingExpr)
             }
             CppSyntaxKind::RequiresExpr => CppRequiresExpr::cast(syntax).map(CppExpr::RequiresExpr),
             CppSyntaxKind::ReflectExpr => CppReflectExpr::cast(syntax).map(CppExpr::ReflectExpr),
@@ -267,6 +274,26 @@ impl CppAstNode for CppPackExpansionExpr {
 
     fn can_cast(kind: CppSyntaxKind) -> bool {
         kind == CppSyntaxKind::PackExpansionExpr
+    }
+
+    fn cast(syntax: CppSyntaxNode) -> Option<Self> {
+        Self::can_cast(syntax.kind().into()).then_some(Self { syntax })
+    }
+}
+
+/// **Pack indexing**: `pack...[index]` (C++26, P2662).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct CppPackIndexingExpr {
+    syntax: CppSyntaxNode,
+}
+
+impl CppAstNode for CppPackIndexingExpr {
+    fn syntax(&self) -> &CppSyntaxNode {
+        &self.syntax
+    }
+
+    fn can_cast(kind: CppSyntaxKind) -> bool {
+        kind == CppSyntaxKind::PackIndexingExpr
     }
 
     fn cast(syntax: CppSyntaxNode) -> Option<Self> {

@@ -425,5 +425,10 @@ pub(crate) fn continues_an_expression(kind: CppTokenKind) -> bool {
             | CppTokenKind::Question
             | CppTokenKind::Dot
             | CppTokenKind::Arrow
+            // A **subscription** is likewise never part of a type-id where the type reading can stop. `C<value[0]>`
+            // is a non-type argument and the type reading stopped at `value`; without this the list wanted `,` or
+            // `>` at `[`. The C++26 libstdc++ `<meta>` closure writes exactly this shape in
+            // `constant_wrapper<value[_Args...::value...]>`.
+            | CppTokenKind::LeftBracket
     )
 }

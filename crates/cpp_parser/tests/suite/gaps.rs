@@ -3797,6 +3797,11 @@ fn constructs_the_parser_reads() {
             "template <typename... Us> using Pack = std::tuple<int, char>;",
             // A pack expansion as a template argument, in a declaration's type rather than in an expression.
             "template <typename... Ts> using All = std::tuple<Ts...>;",
+            // A **subscript is an expression continuation** after a name the type reading accepted. Without it a
+            // non-type argument was cut at the `[`: `C<value[0]>` failed while `C<W[3]>` (W a declared class) read as
+            // an array type. This is the shape GCC 16.2's C++26 `<bits/utility.h>` writes in `constant_wrapper`.
+            "template <class> struct C { }; using X = C<value[0]>;",
+            "template <class> concept Subscripts = requires { typename X<value[0]>; };",
             // A **macro invocation used where a definition goes** — how gtest, Catch2 and every benchmark library
             // write a test. File scope (or a namespace) is what makes it that shape: inside a function body a call
             // followed by a block is a real error, and the rule refuses it there — so this list is the only one it
@@ -3916,6 +3921,11 @@ fn constructs_the_parser_reads() {
             "auto t = std::tuple<Ts...>();",
             "auto t = std::tuple<Ts..., Us...>();",
             "auto s = static_cast<Ts&&>(args)...;",
+            // **Pack indexing** (C++26, P2662): `values...[0]`. The ellipsis names the pack the index selects from;
+            // it is not an expansion, which is why it has its own expression node. GCC 16.2's C++26 libstdc++
+            // writes `_Idx...[__i]` in `<bits/utility.h>`.
+            "auto n = values...[0];",
+            "auto m = values...[i + 1];",
             // Fold expressions: the same binary rule with the `...` read as an operand, in all four spellings.
             "auto n = (ts + ...);",
             "auto n = (... + ts);",

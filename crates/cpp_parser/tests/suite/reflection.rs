@@ -101,6 +101,15 @@ fn a_type_splice_stands_where_a_type_name_stands() {
     parses("template <class T> struct Box {};\nusing S = typename[:^^Box<int>:]<int>;\n");
 }
 
+/// **A type splice is a base class too** — `struct D : public typename [: ^^Base :] {}`. GCC 16.2 accepts it
+/// with `-std=c++26 -freflection`; the base clause read only a name or `decltype`, so this was
+/// `expected a name` at the `typename`.
+#[test]
+fn a_type_splice_stands_where_a_base_name_stands() {
+    parses("struct Base {};\nstruct Derived : public typename [: ^^Base :] {};\n");
+    parses("struct Base {};\nconstexpr auto r = ^^Base;\nstruct Derived : typename [: r :] {};\n");
+}
+
 /// **A member splice follows `.` or `->`**: `d.[: r :]`, the form the proposal's own examples use for a member a
 /// reflection names.
 #[test]
@@ -124,6 +133,28 @@ fn the_splice_is_told_apart_from_its_neighbours() {
         assert!(
             !kinds(source).contains(&CppSyntaxKind::SpliceExpr),
             "{source:?} holds no splice"
+        );
+    }
+}
+
+/// **A splice call is not a lambda.** `[: r :](1)` is a splice followed by a call; the lambda shape check
+/// accepted `:` in its capture scan and took the whole thing for a malformed lambda, reporting
+/// `expected ], but get :`. GCC 16.2 accepts the splice call with `-std=c++26 -freflection`.
+#[test]
+fn a_splice_call_is_not_a_lambda() {
+    for source in [
+        "constexpr int f(int);\nconstexpr auto r = ^^f;\nconstexpr int v = [:r:](1);\n",
+        "constexpr int f(int);\nconstexpr auto r = ^^f;\nvoid g() { auto v = [:r:](1); }\n",
+    ] {
+        parses(source);
+        let kinds = kinds(source);
+        assert!(
+            kinds.contains(&CppSyntaxKind::SpliceExpr),
+            "{source:?} holds a splice node"
+        );
+        assert!(
+            !kinds.contains(&CppSyntaxKind::LambdaExpr),
+            "{source:?} must not be read as a lambda"
         );
     }
 }

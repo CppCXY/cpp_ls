@@ -786,6 +786,20 @@ fn a_pack_expansion_binding_reports_its_name() {
     );
 }
 
+/// **Pack indexing is its own expression** (C++26, P2662): `I...[0]`. It is not a pack expansion followed by a
+/// subscript, and it appears in GCC 16.2's C++26 `<bits/utility.h>`.
+#[test]
+fn pack_indexing_is_its_own_expression() {
+    let (_, tree) = unit("template <typename T, T... I> constexpr T at() { return I...[0]; }\n");
+    assert_eq!(tree.get_errors(), []);
+    assert!(
+        tree.get_red_root()
+            .descendants()
+            .any(|node| { CppSyntaxKind::from(node.kind()) == CppSyntaxKind::PackIndexingExpr }),
+        "the indexing expression is a PackIndexingExpr"
+    );
+}
+
 /// An ordinary declarator is not a structured binding, and says so rather than answering with an
 /// empty pattern.
 #[test]

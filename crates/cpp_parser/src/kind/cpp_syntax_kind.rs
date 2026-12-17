@@ -350,6 +350,13 @@ pub enum CppSyntaxKind {
     /// of the declaration. This is the *use* half, where the pattern is an expression or a type-id.
     PackExpansionExpr,
 
+    /// **Pack indexing** (C++26, P2662): `pack...[index]` — one element of a pack, chosen at compile time.
+    ///
+    /// Its own node rather than an `IndexExpr` over a `PackExpansionExpr`: the ellipsis is not an expansion here,
+    /// and the bracketed operand selects an element instead of indexing an object. GCC 16.2 accepts the form in
+    /// its C++26 libstdc++ headers (`utility.h:509` writes `_Idx...[__i]`).
+    PackIndexingExpr,
+
     /// The `...` operand of a **fold expression** (C++17).
     /// e.g.: the `...` of `(ts + ...)`, `(... && bs)`, `(f(args) + ...)`
     ///
