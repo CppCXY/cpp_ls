@@ -5432,16 +5432,21 @@ fn parse_conversion_operator_declaration(p: &mut CppParser) -> ParseResult {
 /// `S::~S(` all match; `A::B x(1)` and `std::vector<int> v(3)` do not, because what follows the name is another name
 /// rather than a parameter list. A destructor's `~` is allowed only in the **last** segment, where the language puts
 /// it.
-/// Skip a balanced `<…>` argument list starting at `at`, answering the index just past it. `None` when the text
-/// ends first, which is not a qualified name this lookahead can vouch for.
-fn skip_balanced_angles_at(p: &CppParser, at: usize) -> Option<usize> {
-    if p.peek_token_kind_at(at..at + 1).first() != Some(&CppTokenKind::Less) {
-        return Some(at);
+/// Skip a balanced `<…>` argument list at the **absolute** token index `index`, answering the index just past it.
+///
+/// A token that is not `<` is answered unchanged, so the first segment of `Widget<T>::compute` and the plain
+/// `Widget::compute` share this step. `None` when the text ends before the matching `>`.
+fn skip_balanced_angles_at(p: &CppParser, index: usize) -> Option<usize> {
+    let index = p.next_significant_index(index);
+    if p.token_kind_at(index) != CppTokenKind::Less {
+        return Some(index);
     }
     // **The matching `>` was found once, with the token stream.** Walking forward here made the lookahead
     // O(rest of file) per identifier: a standard header writes far more comparisons than template-ids, and each
     // `<` with no `>` behind it scanned to the end. See `CppParser::angle_closes`.
-    p.the_close_of_the_angle_at(at)
+    let close = p.the_close_of_the_angle_at(index)?;
+    // `angle_closes` records the index **just past** the matching `>`, not the `>` itself.
+    Some(p.next_significant_index(close))
 }
 
 pub(crate) fn starts_an_out_of_class_member(p: &CppParser) -> bool {
@@ -5451,13 +5456,13 @@ pub(crate) fn starts_an_out_of_class_member(p: &CppParser) -> bool {
     // declarator named nothing, and the `(` was read as a direct-initialiser, which fails at the parameter's own `::`
     // (`docs/worklog.md`). The shape still has to end at `(`: `::Platform::Guid g;` is a variable whose
     // type is qualified, and it must keep joining the type.
-    let mut at = 1usize;
     let mut scopes = 0usize;
+    let mut index = p.current_token_index();
     match p.current_token() {
         CppTokenKind::Identifier => {
             // The first segment can itself be a template-id, so its `::` is after the arguments.
-            match skip_balanced_angles_at(p, at) {
-                Some(next) => at = next,
+            match skip_balanced_angles_at(p, p.next_significant_index(index + 1)) {
+                Some(next) => index = next,
                 None => return false,
             }
         }
@@ -5465,40 +5470,44 @@ pub(crate) fn starts_an_out_of_class_member(p: &CppParser) -> bool {
             if p.peek_token_kind_at(1..2).first() == Some(&CppTokenKind::Identifier) =>
         {
             // `::` `name` … — the first segment is at 1 and the leading scope counts as one.
-            at = 2;
+            index = p.next_significant_index(index + 1);
+            match skip_balanced_angles_at(p, p.next_significant_index(index + 1)) {
+                Some(next) => index = next,
+                None => return false,
+            }
             scopes = 1;
         }
         _ => return false,
     }
     loop {
-        if p.peek_token_kind_at(at..at + 1).first() != Some(&CppTokenKind::Scope) {
+        if p.token_kind_at(index) != CppTokenKind::Scope {
             break;
         }
         scopes += 1;
-        at += 1;
-        if p.peek_token_kind_at(at..at + 1).first() == Some(&CppTokenKind::Tilde) {
-            at += 1;
+        index = p.next_significant_index(index + 1);
+        if p.token_kind_at(index) == CppTokenKind::Tilde {
+            index = p.next_significant_index(index + 1);
         }
-        match p.peek_token_kind_at(at..at + 1).first() {
-            Some(&CppTokenKind::Identifier) => {
-                at += 1;
+        match p.token_kind_at(index) {
+            CppTokenKind::Identifier => {
+                index = p.next_significant_index(index + 1);
                 // **A template-id is one segment.** `char_traits<_CharT>::length` has its `::` after the
                 // arguments, not after the name, so a walk that stopped at `<` never saw the qualifier and read
                 // the whole qualified name as another type specifier. Skipping the balanced argument list is the
                 // same thing the declarator does with `T::f`.
-                match skip_balanced_angles_at(p, at) {
-                    Some(next) => at = next,
+                match skip_balanced_angles_at(p, index) {
+                    Some(next) => index = next,
                     None => return false,
                 }
             }
             // **An operator name ends a qualified path too** — `bool ::Platform::Guid::operator==(…)`, which
             // `vccorlib.h` writes for every operator of `Guid`. A type can never continue with `operator`, so the
             // qualified name is the declarator; the operator's own tokens are left to the declarator rule.
-            Some(&CppTokenKind::OperatorKeyword) => return true,
+            CppTokenKind::OperatorKeyword => return true,
             _ => return false,
         }
     }
-    scopes > 0 && p.peek_token_kind_at(at..at + 1).first() == Some(&CppTokenKind::LeftParen)
+    scopes > 0 && p.token_kind_at(index) == CppTokenKind::LeftParen
 }
 
 /// **Is this a constructor written with a specifier first?** — `explicit A(int)`, `constexpr A()`, `inline A(A&&)`.

@@ -589,7 +589,7 @@ fn using_directive_at(
 
 /// Where the identifier that the cursor is in or just past ends.
 ///
-/// The cursor may be inside the word (`using nam|espace`); the replacement range has to cover the whole word or
+/// The cursor may be inside the word (`using nam|espace`); the replacement range has to cover the whole word or // spellchecker:disable-line
 /// accepting a completion would leave its tail behind. A byte after the cursor is part of the word only when it is
 /// an identifier character.
 fn word_end(text: &str, offset: usize) -> usize {
