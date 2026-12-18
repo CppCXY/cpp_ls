@@ -60,7 +60,9 @@ reaches an importer.
 Visibility and reachability are separate. Files included by a module interface, and files in its rendered
 translation-unit closure, remain reachable for understanding exported declarations, but their unexported
 namespace names do not become names an importer can write. Class-member reachability is modelled
-explicitly; coverage of every dependent-name reachability rule is not claimed.
+explicitly; coverage of every dependent-name reachability rule is not claimed. An exported
+using-declaration re-exports the declaration it names even when that declaration is written in an
+included header, so type and member queries can follow it; the header's other names remain private.
 
 ## Diagnostics
 

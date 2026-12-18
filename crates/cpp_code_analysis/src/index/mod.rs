@@ -773,6 +773,62 @@ impl<'a, F: FileProvider> FileIndexer<'a, F> {
         }
         let mut files = merged;
         split_the_parameter_tables(&unit_parameters, &mut files);
+        // **An exported using-declaration re-exports its target**, and the target can be a
+        // declaration in an included header. That header is part of the module's translation unit
+        // but its declarations are not exported themselves — after the closure was marked
+        // import-reachable, only facts with `exported` are visible to importers. Mark the exact
+        // declarations the interface's exported using-declarations name, so a type lookup can
+        // follow the synonym to the alias or class and its members, without making the header's
+        // other namespace names writable.
+        let root_key = crate::paths::normalize_path(root, cfg!(windows));
+        let exported_targets: Vec<(String, Option<String>, Option<String>)> = files
+            .iter()
+            .find(|(path, _)| crate::paths::normalize_path(path, cfg!(windows)) == root_key)
+            .map(|(_, cooked)| {
+                cooked
+                    .declarations
+                    .iter()
+                    .filter(|fact| fact.exported)
+                    .filter_map(|fact| {
+                        let target = fact.using_target()?;
+                        let compact: String = target
+                            .chars()
+                            .filter(|character| !character.is_whitespace())
+                            .collect();
+                        let compact = compact.trim_start_matches("::");
+                        let target_scope = compact
+                            .rsplit_once("::")
+                            .map(|(scope, _)| scope.trim_start_matches("::"))
+                            .filter(|scope| !scope.is_empty())
+                            .map(str::to_string);
+                        Some((
+                            fact.name.to_string(),
+                            target_scope,
+                            fact.scope.as_ref().map(ToString::to_string),
+                        ))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !exported_targets.is_empty() {
+            for (_, cooked) in &mut files {
+                for fact in &mut cooked.declarations {
+                    if fact.exported {
+                        continue;
+                    }
+                    if exported_targets
+                        .iter()
+                        .any(|(name, target_scope, using_scope)| {
+                            fact.name.as_str() == name
+                                && (fact.scope.as_deref() == target_scope.as_deref()
+                                    || fact.scope.as_deref() == using_scope.as_deref())
+                        })
+                    {
+                        fact.exported = true;
+                    }
+                }
+            }
+        }
 
         IndexedUnit {
             files,

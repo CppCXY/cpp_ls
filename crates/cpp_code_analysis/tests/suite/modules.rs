@@ -3307,3 +3307,123 @@ fn a_partition_named_with_an_underscore_is_found_and_its_names_are_visible() {
         "the partition file is in the importer's view: {visible:?}"
     );
 }
+
+/// **Exported `using` declarations expose the declarations they stand for, not the whole
+/// header.** `nlohmann/json.cppm` exports `basic_json` and its alias `json` from
+/// `namespace nlohmann { inline namespace <abi> { ... } }` with an `export` in front of a
+/// macro that opens those namespaces. An importer uses the alias as a type, asks for its
+/// members, and asks for the class's static members with `json::`; every one of those queries
+/// needs the target declaration, while the header's other names must stay unwritable.
+#[test]
+fn an_exported_using_declaration_exposes_its_target_and_not_the_whole_header() {
+    use cpp_code_analysis::{OpenDocuments, SessionFiles, WatchFilter};
+
+    let consumer = "import jsonlib;\n\
+                    using nlohmann::json;\n\
+                    void f() {\n\
+                        json value;\n\
+                        value.parse();\n\
+                        json::build();\n\
+                    }\n";
+    let files = MemoryFiles::new()
+        .with_file(
+            "jsonlib.cppm",
+            "module;\n\
+             #include \"defs.h\"\n\
+             export module jsonlib;\n\
+             export\n\
+             OPEN\n\
+             using NAMESPACE::basic_json;\n\
+             using NAMESPACE::json;\n\
+             CLOSE\n",
+        )
+        .with_file(
+            "defs.h",
+            "#define ABI json_abi_v3_12\n\
+             #define NAMESPACE nlohmann::ABI\n\
+             #define OPEN namespace nlohmann { inline namespace ABI {\n\
+             #define CLOSE } }\n\
+             namespace nlohmann { inline namespace ABI {\n\
+             struct basic_json {\n\
+                 void parse();\n\
+                 static void build();\n\
+             };\n\
+             using json = basic_json;\n\
+             int hidden_in_the_header;\n\
+             } }\n",
+        )
+        .with_file("main.cpp", consumer);
+
+    let providers = SessionFiles::new(OpenDocuments::new(), files);
+    let mut session = Session::with_config(
+        ".",
+        providers,
+        WatchFilter::new("."),
+        CompilerConfig::default(),
+    );
+    session.add_project_files([
+        std::path::PathBuf::from("jsonlib.cppm"),
+        std::path::PathBuf::from("defs.h"),
+        std::path::PathBuf::from("main.cpp"),
+    ]);
+    session.did_open("main.cpp", consumer);
+    session.index_everything();
+    let _ = session.queue_the_modules_the_open_files_import();
+    while session.pending_units() > 0 {
+        let _ = session.read_a_looked_at_unit();
+    }
+    session.index_everything();
+    while session.pending_work() > 0 {
+        session.advance(64);
+    }
+
+    for name in ["nlohmann::json", "nlohmann::basic_json"] {
+        assert!(
+            matches!(
+                session.index().definition(name, Path::new("main.cpp")),
+                Known::Yes(_)
+            ),
+            "the exported target `{name}` is visible to an importer"
+        );
+    }
+    assert!(
+        !matches!(
+            session
+                .index()
+                .definition("nlohmann::hidden_in_the_header", Path::new("main.cpp")),
+            Known::Yes(_)
+        ),
+        "a name in the same header that the module did not re-export stays hidden"
+    );
+
+    let view = session
+        .view_of_the_rendering_now(Path::new("main.cpp"))
+        .expect("the consumer has a view");
+    let member_at = consumer.find("value.parse").expect("the fixture") + "value.".len();
+    let member = session.member_completions(&view, file::coordinates::FileOffset::new(member_at));
+    let Known::Yes(member) = member else {
+        panic!("the alias's members must be answered: {member:?}");
+    };
+    let names: Vec<&str> = member
+        .members
+        .members
+        .iter()
+        .map(|member| session.index().member_name(member))
+        .collect();
+    assert!(
+        names.contains(&"parse"),
+        "the class the alias names must supply its member: {names:?}"
+    );
+
+    let static_at = consumer.find("json::build").expect("the fixture") + "json::".len();
+    let offered = session.completions(&view, file::coordinates::FileOffset::new(static_at));
+    let labels: Vec<&str> = offered
+        .items
+        .iter()
+        .map(|item| item.label.as_str())
+        .collect();
+    assert!(
+        labels.contains(&"build"),
+        "`json::` must offer the class's static member: {labels:?}"
+    );
+}

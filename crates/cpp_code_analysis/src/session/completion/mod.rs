@@ -1679,24 +1679,46 @@ fn names(
             path,
             &resolved,
         );
-        Known::Yes(index::project::NameCompletions {
-            scope: resolved.clone(),
-            prefix: position.written.clone(),
-            name_range: position.range,
-            names: index
-                .declarations_in(&resolved, path)
-                .into_iter()
-                .map(|declaration| {
-                    // The walk already carries the exact arena entry, so the row is minted from it rather than
-                    // from a copy of the declaration.
-                    OfferedName::of_a_visible_declaration(
-                        &declaration,
-                        0,
-                        index::project::NameProvenance::Scope,
-                    )
-                })
-                .collect(),
-        })
+        // **A resolved class is a scope whose members are reachable, not exported.** An alias
+        // (`json` → `basic_json`) can have its members in an included header; `declarations_in`
+        // would filter those out. The class path asks `members_of`, while a namespace keeps the
+        // visibility walk. Neither uses `names_in_a_scope`'s own offer list, because that drops
+        // implementation-reserved names before this layer knows what the reader typed; `std::_`
+        // must still be able to bring them back.
+        let names = if index::project::a_spelling_names_a_type(index, &resolved, path) {
+            index::project::names_of_a_class_for_a_typed_prefix(
+                index, scopes, root, path, &resolved,
+            )
+        } else {
+            Known::Yes(
+                index
+                    .declarations_in(&resolved, path)
+                    .into_iter()
+                    .map(|declaration| {
+                        OfferedName::of_a_visible_declaration(
+                            &declaration,
+                            0,
+                            index::project::NameProvenance::Scope,
+                        )
+                    })
+                    .collect(),
+            )
+        };
+        match names {
+            Known::Yes(names) => Known::Yes(index::project::NameCompletions {
+                scope: resolved,
+                prefix: position.written.clone(),
+                name_range: position.range,
+                names,
+            }),
+            Known::Unknown(reason) => Known::Unknown(reason),
+            Known::No => Known::Yes(index::project::NameCompletions {
+                scope: resolved,
+                prefix: position.written.clone(),
+                name_range: position.range,
+                names: Vec::new(),
+            }),
+        }
     } else {
         index::project::name_completions_at(index, scopes, root, path, offset)
     };

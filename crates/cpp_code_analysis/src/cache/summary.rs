@@ -507,6 +507,17 @@ pub struct DeclDetail {
     pub pattern: Option<SmolStr>,
     /// The parameter list as the file spells it, parentheses included.
     pub parameter_list: Option<SmolStr>,
+    /// **The qualified target of a using-declaration** — `std::vector` for `using std::vector;`.
+    ///
+    /// A using-declaration introduces no entity of its own; it is a synonym. A module may export
+    /// one (`export using N::X;`), and an importer must be able to reach the declaration the name
+    /// stands for — the alias or class a type lookup follows, and the members a qualified use
+    /// asks for. Keeping the target here lets the interface's cooked reading expose that
+    /// declaration as reachable instead of leaving only the synonym visible.
+    ///
+    /// `None` for every declaration that is not a using-declaration (and for a using-directive
+    /// or a type alias, which this field does not describe).
+    pub using_target: Option<SmolStr>,
 }
 
 impl DeclDetail {
@@ -534,6 +545,7 @@ impl DeclDetail {
             && self.parameter_defaults.is_empty()
             && self.pattern.is_none()
             && self.parameter_list.is_none()
+            && self.using_target.is_none()
     }
 }
 
@@ -620,6 +632,7 @@ impl DeclDetail {
             + on_the_heap_smol_option(&self.requires_clause)
             + on_the_heap_smol_option(&self.pattern)
             + on_the_heap_smol_option(&self.parameter_list)
+            + on_the_heap_smol_option(&self.using_target)
             + strings_bytes(&self.bases)
             + strings_bytes(&self.parameters)
             + strings_bytes(&self.constraints)
@@ -772,6 +785,12 @@ impl DeclFact {
     pub fn parameter_list(&self) -> Option<&str> {
         self.detail()
             .and_then(|detail| detail.parameter_list.as_deref())
+    }
+
+    /// The qualified target a using-declaration writes — see [`DeclDetail::using_target`].
+    pub fn using_target(&self) -> Option<&str> {
+        self.detail()
+            .and_then(|detail| detail.using_target.as_deref())
     }
 }
 

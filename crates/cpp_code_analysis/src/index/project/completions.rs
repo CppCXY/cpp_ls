@@ -1601,6 +1601,44 @@ pub(crate) fn names_of_a_class(
     }
 }
 
+/// **A resolved class's members for a caller that applies the prefix-aware reservation rule.**
+///
+/// [`names_of_a_class`] runs every row through [`offered`], which drops implementation-reserved names
+/// unconditionally. The session's completion path must keep those rows until it knows what the reader
+/// typed: typing `_` after `std::` is asking for `_Adl_verify_range`, while an empty prefix must not
+/// offer it. This query keeps the members and lets that later filter decide; namespaces continue to
+/// use the visibility walk.
+pub(crate) fn names_of_a_class_for_a_typed_prefix(
+    index: &ProjectIndex,
+    scopes: &ScopeTree,
+    root: &CppSyntaxNode,
+    path: &Path,
+    class: &str,
+) -> Known<Vec<OfferedName>> {
+    match members_of(index, scopes, root, path, class) {
+        Known::Yes(members) => {
+            let mut names = Vec::with_capacity(members.members.len());
+            for member in members.members {
+                let Some(fact) = index.member_fact(&member) else {
+                    continue;
+                };
+                if fact.name.is_empty() {
+                    continue;
+                }
+                names.push(OfferedName {
+                    file: member.fact.file,
+                    fact: member.fact,
+                    depth: member.depth,
+                    from: NameProvenance::Scope,
+                });
+            }
+            Known::Yes(names)
+        }
+        Known::Unknown(reason) => Known::Unknown(reason),
+        Known::No => Known::Unknown(UnknownReason::NotDeclaredHere(Box::from(class))),
+    }
+}
+
 /// Wrap candidates as offers, adding the depth of the scope they were found in and dropping the declarations that
 /// have no name to type — and the names the implementation owns.
 ///

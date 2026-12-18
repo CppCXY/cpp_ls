@@ -382,7 +382,10 @@ const MAGIC: &[u8; 8] = b"CPPLSSUM";
 /// 57: each edge also carries the **preprocessor guard and source offset** of its import declaration. A record
 /// from before it cannot tell `#if 0 / import m; / #endif` from an unconditional import, so it would expose a module
 /// the translation unit does not import; it is refused rather than served with the old visibility.
-pub const CODEC_VERSION: u32 = 57;
+/// 58: a declaration fact carries a using-declaration's **qualified target**. Without it an exported
+/// `using N::X;` has only the synonym visible, while the alias/class it stands for stays hidden in the
+/// module's header; type and member queries then stop one step short of the declaration.
+pub const CODEC_VERSION: u32 = 58;
 
 /// **The version of the `ComputedType` grammar written inside a fact or parameter record.**
 ///
@@ -1819,6 +1822,7 @@ mod tests {
                         // The `Some` branch, which is the one only a **local** ever has — see
                         // [`DeclFact::in_namespace`]. The two facts below cover `None`.
                         in_namespace: Some("std::ranges".into()),
+                        using_target: Some("std::vector".into()),
                     }),
                 },
                 DeclFact {
@@ -2360,6 +2364,9 @@ fn put_declaration(out: &mut Vec<u8>, fact: &DeclFact) {
     // **And whether the parameter list writes `...`** — the list's own token rather than a parameter's pack bit; see
     // [`DeclFact::variadic_parameters`]. Last for the same reason as the two above.
     put_u8(out, u8::from(fact.variadic_parameters));
+    // **And the target a using-declaration names**, so an exported using-declaration's target is
+    // reachable from the same record. Appended after the flags; the version is what guards it.
+    put_opt_str(out, fact.using_target());
 }
 
 /// Write one macro fact — see [`put_declaration`] for why this is shared.
@@ -2459,6 +2466,7 @@ fn get_declaration(reader: &mut Reader<'_>) -> Result<DeclFact, DecodeError> {
     // **The parameter list's own `...`** — see [`DeclFact::variadic_parameters`]. Read after the two flags it was
     // written after; an entry from before this version is refused by the header rather than read here.
     let variadic_parameters = reader.u8()? != 0;
+    let using_target = reader.optional_string()?;
 
     Ok(DeclFact {
         enumerator,
@@ -2492,6 +2500,7 @@ fn get_declaration(reader: &mut Reader<'_>) -> Result<DeclFact, DecodeError> {
             parameter_defaults,
             pattern: pattern.map(Into::into),
             parameter_list: parameter_list.map(Into::into),
+            using_target: using_target.map(Into::into),
         }),
     })
 }
@@ -2604,7 +2613,8 @@ const COOKED_MAGIC: &[u8; 8] = b"CPPLSCKR";
 ///
 /// 17: the cook seed itself is the file's own compilation, not the session's default table. A record written before
 /// it was rendered with the default macros even though the configuration named the right unit.
-const COOKED_VERSION: u32 = 20;
+/// 21: declaration records now carry a using-declaration's target (`CODEC_VERSION` 58).
+const COOKED_VERSION: u32 = 21;
 
 /// **The record has its rendering with it** — see [`COOKED_VERSION`].
 const COOKED_HAS_A_RENDERING: u8 = 1;
@@ -2911,6 +2921,7 @@ fn a_cooked_reading_round_trips() {
                         macro_name: "UPROPERTY".into(),
                         specifiers: vec!["EditAnywhere".into()],
                     }),
+                    using_target: None,
                 }),
             },
             DeclFact {
@@ -2954,6 +2965,7 @@ fn a_cooked_reading_round_trips() {
                     pattern: None,
                     in_namespace: None,
                     reflection: None,
+                    using_target: None,
                 }),
             },
         ],

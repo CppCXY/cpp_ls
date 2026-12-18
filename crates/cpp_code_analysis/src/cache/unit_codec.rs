@@ -85,7 +85,10 @@ const MAGIC: [u8; 4] = *b"UNIT";
 /// decoding it answers zero parameters for every function a program read. The bytes are the same shape, which is
 /// exactly why the version has to move: a decoder cannot tell an empty table from a lost one, and the records must be
 /// rebuilt rather than believed.
-pub const UNIT_CODEC_VERSION: u32 = 14;
+///
+/// 15: the shared declaration records gained a using-declaration's target (`CODEC_VERSION` 58), so
+/// the unit's per-file facts are refused rather than decoded with the target byte read as another field.
+pub const UNIT_CODEC_VERSION: u32 = 15;
 
 #[derive(Debug)]
 pub enum DecodeError {

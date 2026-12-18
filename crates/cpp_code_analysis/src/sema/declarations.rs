@@ -259,6 +259,37 @@ fn using_alias_target(shapes: &DeclarationShapes, name: SourceRange) -> Option<C
     target
 }
 
+/// **The qualified target a using-declaration writes**, read from the name it stands for.
+///
+/// A using-declaration introduces no entity of its own. A module can export one
+/// (`export using N::X;`), and an importer must be able to reach the declaration the synonym
+/// names. The target is the outermost `NameExpr` inside the declaration, which is the whole
+/// qualified name — unlike the binding's own name, which is only its last segment.
+pub(crate) fn using_target_of(root: &CppSyntaxNode, binding: &Binding) -> Option<SmolStr> {
+    if binding.kind != BindingKind::UsingDeclaration {
+        return None;
+    }
+    let token = token_at(root, binding.name_range.start_offset)?;
+    let mut target = None;
+    let mut inside_using = false;
+    for node in token.parent_ancestors() {
+        match CppSyntaxKind::from(node.kind()) {
+            CppSyntaxKind::UsingDecl => {
+                inside_using = true;
+                break;
+            }
+            CppSyntaxKind::NameExpr => target = Some(node),
+            _ => {}
+        }
+    }
+    if !inside_using {
+        return None;
+    }
+    let text = target?.text().to_string();
+    let text = text.trim();
+    (!text.is_empty()).then(|| SmolStr::from(text))
+}
+
 /// Does this declarator's span reach the start of the name it is being read for?
 ///
 /// The **start**, not the whole range, for the reason the types module gives: a declarator's span ends at its own
@@ -4267,6 +4298,7 @@ fn fact_for(
             parameter_defaults: parameter_defaults.into_iter().map(SmolStr::from).collect(),
             pattern: pattern.map(Into::into),
             parameter_list: parameter_list.map(Into::into),
+            using_target: using_target_of(root, binding),
         }),
         access,
         exported,
