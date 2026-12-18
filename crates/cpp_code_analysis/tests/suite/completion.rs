@@ -4114,6 +4114,27 @@ fn a_using_directive_makes_its_namespace_names_completable() {
     }
 }
 
+/// **A qualified name can start with a namespace the directive makes visible.** `using namespace outer;` makes
+/// `inner` writable; typing `inner::` must list `outer::inner`'s names, not nothing. Hover and definition already
+/// followed the directive, while completion resolved a written scope only against the enclosing namespaces and the
+/// global scope — so the fully qualified `outer::inner::` worked and the relative `inner::` did not.
+#[test]
+fn a_qualified_scope_is_resolved_through_a_using_directive() {
+    let header =
+        "namespace outer { namespace inner { struct Widget { int size; }; void gamma(); } }\n";
+    for source in [
+        "#include \"b.h\"\nusing namespace outer;\nvoid f() { inner::Wi }\n",
+        "#include \"b.h\"\nvoid f() {\n    using namespace outer;\n    inner::Wi\n}\n",
+    ] {
+        let at = source.find("Wi").expect("the typed name") + "Wi".len();
+        let labels = completions_in(&[("/p/a.cpp", source), ("/p/b.h", header)], "/p/a.cpp", at);
+        assert!(
+            labels.iter().any(|label| label == "Widget"),
+            "a member of the namespace the directive opens is offered: {source:?}: {labels:?}"
+        );
+    }
+}
+
 /// **The two positions inside a `using namespace` directive have two different answers.** After the keyword, only
 /// namespace names can be written (not a class, not the vocabulary table); while the keyword itself is being typed,
 /// the completion is the using-directive form `namespace name;`, not the definition `namespace name { … }`.

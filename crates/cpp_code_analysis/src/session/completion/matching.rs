@@ -139,7 +139,7 @@ fn is_subsequence(candidate: &[u8], typed: &[u8]) -> bool {
     let mut next = wanted.next();
     for have in candidate {
         let Some(want) = next else { return true };
-        if have.to_ascii_lowercase() == *want {
+        if have.eq_ignore_ascii_case(want) {
             next = wanted.next();
         }
     }
@@ -165,7 +165,7 @@ fn word_quality(candidate: &[u8], typed: &[u8]) -> Option<Quality> {
     let first_word = (0..candidate.len()).find(|index| begins_a_word(candidate, *index))?;
     let starts_the_name = candidate
         .get(first_word)
-        .is_some_and(|have| have.to_ascii_lowercase() == typed[0]);
+        .is_some_and(|have| have.eq_ignore_ascii_case(&typed[0]));
 
     // Every character begins a word, in order.
     if every_character_begins_a_word(candidate, typed, false) {
@@ -203,7 +203,7 @@ fn one_continuation_allowed(candidate: &[u8], typed: &[u8]) -> bool {
                 let Some(follows) = candidate.get(at) else {
                     return false;
                 };
-                if follows.to_ascii_lowercase() != *wanted {
+                if !follows.eq_ignore_ascii_case(wanted) {
                     return false;
                 }
                 continuations += 1;
@@ -218,7 +218,7 @@ fn one_continuation_allowed(candidate: &[u8], typed: &[u8]) -> bool {
 /// The next byte equal to `wanted` (ignoring ASCII case) **that begins a word**, at or after `from`.
 fn next_at_a_word_start(candidate: &[u8], wanted: u8, from: usize) -> Option<usize> {
     (from..candidate.len()).find(|index| {
-        candidate[*index].to_ascii_lowercase() == wanted && begins_a_word(candidate, *index)
+        candidate[*index].eq_ignore_ascii_case(&wanted) && begins_a_word(candidate, *index)
     })
 }
 
@@ -244,7 +244,7 @@ fn every_character_begins_a_word(candidate: &[u8], typed: &[u8], last_is_free: b
         Some(_) => true,
         None if last_is_free => candidate
             .get(at)
-            .is_some_and(|have| have.to_ascii_lowercase() == *last),
+            .is_some_and(|have| have.eq_ignore_ascii_case(last)),
         None => false,
     }
 }
@@ -306,6 +306,24 @@ mod tests {
         // **The ranking, checked at compile time**: the constants are the table beside them, and a reordering that broke
         // it would fail the build rather than a test in a suite nobody runs.
         const _: () = assert!(PREFIX > WORD_START);
+    }
+
+    /// **Typing a capital is typing the same letters.** `STRING` against `string` was folded by the prefix test,
+    /// while the word-start, continuation and subsequence tests compared a lowered candidate against the raw typed
+    /// byte — so `Wi` after `outer::inner::` matched nothing, and the completion popup was empty after the scope
+    /// resolved correctly. This is the same reader keystroke in a different case, and it has to rank the same.
+    #[test]
+    fn case_folding_applies_to_word_and_subsequence_matches_too() {
+        assert_eq!(quality("get_parent_id", "GPID"), WORD_START);
+        assert_eq!(
+            quality("get_parent_id", "GPID"),
+            quality("get_parent_id", "gpid")
+        );
+
+        let upper = quality("outer::inner::Widget", "Wi");
+        let lower = quality("outer::inner::Widget", "wi");
+        assert_eq!(upper, lower, "the two cases grade alike");
+        assert!(upper >= SUBSEQUENCE, "and the name is still offered");
     }
 
     #[test]

@@ -1559,6 +1559,7 @@ const THE_VIEWS_ADAPTORS: &[(&str, bool, &str)] = &[
 fn a_scope_resolved_in_the_enclosing_namespaces(
     index: &ProjectIndex,
     scopes: &ScopeTree,
+    root: &CppSyntaxNode,
     offset: usize,
     path: &Path,
     written: &str,
@@ -1579,6 +1580,16 @@ fn a_scope_resolved_in_the_enclosing_namespaces(
     }
     for prefix in enclosing {
         let candidate = format!("{prefix}::{written}");
+        if !index.declarations_in(&candidate, path).is_empty() {
+            return candidate;
+        }
+    }
+    // **A namespace the file opened by name, not by scope**: after `using namespace reflex;`, `serde::json::`
+    // resolves the first segment through the directive, exactly as a name lookup does. Completion walked only
+    // the enclosing namespaces and the global scope, so a fully qualified `reflex::serde::json::` answered 18
+    // names while the relative spelling answered none.
+    for target in index::project::target_namespaces_of_using_directives(scopes, root, offset) {
+        let candidate = format!("{target}::{written}");
         if !index.declarations_in(&candidate, path).is_empty() {
             return candidate;
         }
@@ -1652,6 +1663,7 @@ fn names(
         let resolved = a_scope_resolved_in_the_enclosing_namespaces(
             index,
             scopes,
+            root,
             offset,
             path,
             &position.scope,

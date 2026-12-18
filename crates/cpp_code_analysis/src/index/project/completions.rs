@@ -750,38 +750,11 @@ fn names_made_visible_by_using_directives(
     depth: usize,
     written: &str,
 ) -> Vec<OfferedName> {
-    let Some(innermost) = scopes.scope_at(offset) else {
-        return Vec::new();
-    };
-
     // **What each visible directive names**, in the spelling the index keys a namespace by. A directive inside a
     // namespace writes a relative name: `using namespace inner;` there means `<the namespace>::inner` when such a
     // nested scope exists, and otherwise the global `inner`. Both spellings are kept, as name lookup would try
     // them; a candidate that names no namespace contributes no names.
-    let mut targets: Vec<String> = Vec::new();
-    for scope in scopes.scopes_visible_from(innermost) {
-        let Some(data) = scopes.scope(scope) else {
-            continue;
-        };
-        for binding in &data.bindings {
-            if binding.kind != BindingKind::UsingDirective
-                || binding.name_range.start_offset > offset
-                || binding.origin.is_some()
-            {
-                continue;
-            }
-            let Some(written_target) = the_namespace_a_using_directive_names(root, binding) else {
-                continue;
-            };
-            for target in
-                the_namespace_spellings_of_a_using_directive(scopes, scope, &written_target)
-            {
-                if !targets.contains(&target) {
-                    targets.push(target);
-                }
-            }
-        }
-    }
+    let targets = target_namespaces_of_using_directives(scopes, root, offset);
     if targets.is_empty() {
         return Vec::new();
     }
@@ -817,6 +790,46 @@ fn names_made_visible_by_using_directives(
         ));
     }
     names
+}
+
+/// **The namespace spellings the `using namespace` directives visible at the cursor name.**
+///
+/// The target is read from each directive's syntax, so a qualified or function-local target is kept whole, and it
+/// is resolved against the namespace that writes it so the index can find a header's namespace by the name it
+/// files it under. Returned spellings are candidates: one that names no namespace contributes no names.
+pub(crate) fn target_namespaces_of_using_directives(
+    scopes: &ScopeTree,
+    root: &CppSyntaxNode,
+    offset: usize,
+) -> Vec<String> {
+    let Some(innermost) = scopes.scope_at(offset) else {
+        return Vec::new();
+    };
+    let mut targets: Vec<String> = Vec::new();
+    for scope in scopes.scopes_visible_from(innermost) {
+        let Some(data) = scopes.scope(scope) else {
+            continue;
+        };
+        for binding in &data.bindings {
+            if binding.kind != BindingKind::UsingDirective
+                || binding.name_range.start_offset > offset
+                || binding.origin.is_some()
+            {
+                continue;
+            }
+            let Some(written_target) = the_namespace_a_using_directive_names(root, binding) else {
+                continue;
+            };
+            for target in
+                the_namespace_spellings_of_a_using_directive(scopes, scope, &written_target)
+            {
+                if !targets.contains(&target) {
+                    targets.push(target);
+                }
+            }
+        }
+    }
+    targets
 }
 
 /// The namespace name a `using namespace` binding writes: `std::meta` for `using namespace std::meta;`.
