@@ -397,16 +397,15 @@ pub struct CompletionSet {
     /// the declaration below the comment.
     pub replace_in_the_file: bool,
     ///
-    /// Distinct from the analysis being incomplete, and the distinction is the protocol's `isIncomplete`: a client
-    /// told "incomplete" asks again as the user types, which is exactly right while a background index is still
-    /// reading files and exactly wrong when the answer was merely capped — the retry would return the same capped
-    /// list for ever.
+    /// The handler reports this through the protocol's `isIncomplete` as well: a client that treats a capped page
+    /// as final filters only the names that page held. The next keystroke asks for the narrower prefix before the
+    /// budget is spent again; re-asking with the **same** prefix would return the same page.
     pub truncated: bool,
     /// **Was the analysis itself incomplete** — a class this answer depends on that could not be read?
     ///
-    /// The protocol's `isIncomplete` means one thing: *ask again later*. `truncated` is a budget, and re-asking
-    /// returns the same list; this is the other kind — a class whose facts the index does not have yet, so the
-    /// members are **missing rather than few**. Measured on a real project: `std::string* message; message->`
+    /// The handler marks this provisional in the protocol's `isIncomplete`, like `truncated`: this is the other
+    /// kind — a class whose facts the index does not have yet, so the members are **missing rather than few**.
+    /// Measured on a real project: `std::string* message; message->`
     /// offered **one** item on the first keystroke (`operator basic_string_view`, the only member the raw reading of
     /// `<xstring>` had at file scope) and **58** once the file was cooked. A list that looks final and holds a
     /// quarter of the truth is worse than an empty one, because the reader believes it.

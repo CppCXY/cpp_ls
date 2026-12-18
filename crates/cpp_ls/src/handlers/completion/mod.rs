@@ -187,8 +187,6 @@ pub async fn on_completion(
         //   that session holds one completion request, at `kvec`. Marked provisional, the empty-prefix answer is
         //   re-asked the moment a character is typed, which is exactly when its answer changes.
         //
-        // `truncated` is deliberately **not** part of this: a capped list is re-asking for the same capped list,
-        // which is the case `CompletionSet::truncated` documents.
         let answers_the_prefix = found.prefix.is_empty()
             || found.items.iter().any(|item| {
                 item.label.starts_with(&found.prefix)
@@ -198,16 +196,15 @@ pub async fn on_completion(
                         .is_some_and(|filter| filter.starts_with(&found.prefix))
             });
         let is_incomplete = found.incomplete
+            || found.truncated
             || found.prefix.is_empty()
             || !answers_the_prefix
             || readiness != Readiness::Ready;
 
         Some(CompletionResponse::List(lsp_types::CompletionList {
-            // **Never ask the client to keep re-querying a list it can filter.** `isIncomplete: true` makes the
-            // frontend treat the answer as a provisional page: it filters/re-requests instead of showing the names
-            // it already has, and on a big file that is every keystroke. The server answers with the names it knows;
-            // the next keystroke is a new request anyway — unless the answer is provisional or about another word,
-            // which is what the computation above distinguishes.
+            // **A capped list is provisional too.** `isIncomplete: true` makes the frontend re-ask as the reader
+            // types, and the next query applies the longer prefix in the index, before the item budget is spent.
+            // The capped list is not the final answer: it may not contain the name the reader is typing.
             is_incomplete,
             items: found
                 .items

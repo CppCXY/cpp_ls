@@ -134,7 +134,7 @@ fn a_definition_whose_head_is_globally_qualified_keeps_its_parameter_list() {
 /// identifier, so a lookahead that stopped at `<` never saw the qualifier and left the whole name in the type.
 #[test]
 fn a_template_id_qualified_definition_keeps_its_declarator() {
-    use cpp_parser::CppAstNode;
+    use cpp_parser::{CppAstNode, CppSyntaxKind};
 
     let text = "template <typename T>\nstd::size_t Widget<T>::compute(const T* p) { return 0; }\n";
     let tree = common::parse_with_directives(text, ParserConfig::default());
@@ -154,5 +154,32 @@ fn a_template_id_qualified_definition_keeps_its_declarator() {
             .iter()
             .any(|text| text.contains("Widget<T>::compute(const T* p)")),
         "the declarator keeps the qualified name and its parameter list: {declarations:?}"
+    );
+    let root = tree.get_red_root();
+    let specifiers: Vec<String> = root
+        .descendants()
+        .filter(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::DeclSpecifierSeq)
+        .map(|node| node.text().to_string())
+        .collect();
+    assert!(
+        specifiers.iter().any(|text| text.trim() == "std::size_t"),
+        "the return type is the whole specifier: {specifiers:?}"
+    );
+    assert!(
+        specifiers
+            .iter()
+            .all(|text| !text.contains("Widget<T>::compute")),
+        "the qualified declarator is not part of the type: {specifiers:?}"
+    );
+    assert!(
+        root.descendants().any(|node| {
+            CppSyntaxKind::from(node.kind()) == CppSyntaxKind::Declarator
+                && node
+                    .text()
+                    .to_string()
+                    .contains("Widget<T>::compute(const T* p)")
+        }),
+        "a Declarator owns the qualified name: {:?}",
+        declarations
     );
 }

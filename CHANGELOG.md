@@ -37,6 +37,11 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **Qualified out-of-class definitions.** Template-id declarators such as `std::size_t Widget<T>::compute(...)`
+  are no longer swallowed into the declaration specifier sequence. That misparse created a phantom `size_t`
+  function fact and made hover on `std::size_t` display the wrong declaration.
+- **Completion budget.** A completion list cut by the 1000-item budget now reports `isIncomplete`, so a client asks
+  again with the typed prefix instead of filtering only the truncated page.
 - **`cpp_inspect` protocol.** `caps` now lists the `rendering` command; batch success answers include the same
   `command` field as single answers, and the protocol description no longer names a `query` field that was never
   emitted. Rendering in batch mode now binds `at` to the cooked rendering rather than the written-file position.
