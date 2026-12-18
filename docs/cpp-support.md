@@ -77,6 +77,7 @@ features this server reads are treated differently, because their tokens are not
 | `template for (constexpr auto e : r) …` | the **expansion statement** (P1306): its node is `ExpansionStat`, and the loop inside it is the ordinary `RangeForStat` |
 | `[[= r ]]`, `[[= r, = expression]]` | an annotation list: every operand is parsed as an expression, so its names resolve and colour; the list is refused as an attribute name |
 | `^^::` | a reflection of the global namespace — the form libstdc++'s own `<meta>` writes |
+| `consteval { … }` | a `ConstevalBlock` declaration: the keyword and its `CompoundStat` body; its contents are walked, and it declares no name of its own |
 | `^^` as a token | one token, not two `^`: the language has no unary `^` to pair them with, and `^` alone is still a Clang block literal |
 
 The type of every reflection expression is `std::meta::info`, whichever operand it takes — the one expression in the
@@ -87,6 +88,13 @@ language whose type does not depend on what it names. What is **not** there is t
 resolve like any other names; the annotation values themselves are not evaluated. [`crates/cpp_parser/tests/suite/reflection.rs`](../crates/cpp_parser/tests/suite/reflection.rs)
 pins the syntax and [`crates/cpp_code_analysis/tests/suite/reflection.rs`](../crates/cpp_code_analysis/tests/suite/reflection.rs)
 pins the absence of false diagnostics.
+
+**A type-splice declaration declares its name even though the type is not computed**: `typename[:r:] stats{};` puts
+`stats` in the enclosing scope, so hover and completion find it; its recorded type is empty rather than the
+reflection variable's own name. A `consteval { … }` block is parsed and its body is walked, so the declarations after
+it are not lost, but its **compile-time effects are not executed**: in particular
+`std::meta::define_aggregate` does not add the members it would generate, so a field such as `stats.Login` is not in
+the member list and its type remains unknown.
 
 **Verified against a compiler.** A MinGW-w64 GCC 16.2 toolchain (`-std=c++26 -freflection`, with libstdc++'s own
 `<meta>`) accepts every form above, and this server's parser accepts the same files with no syntax error:

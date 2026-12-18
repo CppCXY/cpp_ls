@@ -1216,3 +1216,82 @@ int main() {
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// **A type-splice declaration is a variable in the program.** `typename[:schema:] stats{};` used to read `stats` as
+/// part of the type and declare nothing, so hover and completion at its use had no declaration to find. The splice's
+/// reflection value is still not evaluated: the card names the variable and does not invent `schema` as its type.
+#[test]
+fn a_type_splice_variable_is_hovered_and_completed() {
+    let root: PathBuf = std::env::temp_dir().join("cppls-hover-splice-variable");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("a project directory");
+    let file = root.join("a.cpp");
+    let source = "\
+struct EventCounters {};
+constexpr auto schema = ^^EventCounters;
+consteval { }
+int main() {
+    typename[:schema:] stats{};
+    stats.Login;
+    st
+}
+";
+    std::fs::write(&file, source).expect("the fixture writes");
+
+    let mut session = Session::open(
+        &root,
+        SessionFiles::new(OpenDocuments::new(), DiskFiles),
+        WatchFilter::new(&root),
+    );
+    session.add_project_files([file.clone()]);
+    session.did_open(&file, source);
+    session.catch_up(&file);
+    let _ = session.cook(&file);
+    let _ = session.index_everything();
+    let view = session
+        .view_of_the_rendering_now(&file)
+        .expect("the written text");
+
+    let hover_at = source.find("stats{}").expect("the spliced variable's name");
+    let reading = view
+        .reading_offset_of(FileOffset::new(hover_at))
+        .expect("the name is in the rendering");
+    let card = handlers::hover::hover_text(&session, &view, reading, FileOffset::new(hover_at))
+        .expect("the variable has a card");
+    assert!(
+        card.contains("`stats`") && card.contains("variable"),
+        "the declaration is the answer: {card}"
+    );
+    assert!(
+        !card.contains("of type `schema`"),
+        "the reflection variable is not the spliced type: {card}"
+    );
+
+    // **The type splice is still not evaluated**, so a member the reflection would generate cannot be resolved.
+    // The card says the object's type is unknown rather than printing two empty backticks around ``.
+    let member_at = source.find("Login").expect("the generated field's name") + 1;
+    let reading = view
+        .reading_offset_of(FileOffset::new(member_at))
+        .expect("the member is in the rendering");
+    let member_card =
+        handlers::hover::hover_text(&session, &view, reading, FileOffset::new(member_at))
+            .expect("the member has an answer");
+    assert!(
+        member_card.contains("the type of `stats` is not known here"),
+        "an unevaluated type splice has no member list: {member_card}"
+    );
+
+    let completion_at = source.find("    st\n").expect("the partial name") + "    st".len();
+    let labels: Vec<String> = session
+        .completions(&view, FileOffset::new(completion_at))
+        .items
+        .into_iter()
+        .map(|item| item.label)
+        .collect();
+    assert!(
+        labels.iter().any(|label| label == "stats"),
+        "the spliced variable is offered in its function scope: {labels:?}"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}

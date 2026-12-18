@@ -1387,6 +1387,15 @@ fn member_markdown(
         }
     }
     let Some(list) = list else {
+        // **An object with no known type has no class to ask for members.** A type splice that the analysis cannot
+        // evaluate (`typename[:schema:]`) used to be reported as the reflection variable's own name, so this
+        // message had a spelling; now the type is honestly empty, and two empty backticks are not an answer.
+        if written.is_empty() {
+            return format!(
+                "the type of `{object}` is not known here, so `{member}` cannot be resolved as a member",
+                member = access.member
+            );
+        }
         return format!(
             "`{written}` has no member `{}`\n\n`{object}` is a `{written}`, and its members could not be read — the \
              class is out of the index, or a base is.",

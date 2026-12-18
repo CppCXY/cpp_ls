@@ -963,4 +963,13 @@ pub enum CppSyntaxKind {
     /// Declared **last** among the kinds, for the reason [`CppSyntaxKind::AsmStat`] gives: a variant's discriminant
     /// may not move, because the kind table is a `transmute` bounded by the last variant.
     CudaLaunchExpr,
+
+    /// **A consteval block declaration** (C++26, P2996): `consteval compound-statement`.
+    ///
+    /// The block is a declaration whose effect is the compile-time evaluation of its body; it introduces no name.
+    /// Its body is an ordinary `CompoundStat`, so the scope walker enters the locals and statements written inside
+    /// it. The node keeps the `consteval` token beside that body so a consumer can tell it from an ordinary block.
+    ///
+    /// Declared **last** for the discriminant reason [`CppSyntaxKind::AsmStat`] states.
+    ConstevalBlock,
 }

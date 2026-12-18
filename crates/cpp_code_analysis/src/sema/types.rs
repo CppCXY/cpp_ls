@@ -82,6 +82,7 @@ use cpp_parser::CppInitDeclarator;
 use cpp_parser::CppNameExpr;
 use cpp_parser::CppParam;
 use cpp_parser::CppParamList;
+use cpp_parser::CppSpliceExpr;
 use cpp_parser::CppTemplateArg;
 use cpp_parser::CppTemplateParam;
 use cpp_parser::CppTemplateType;
@@ -1570,6 +1571,10 @@ pub(crate) fn read_specifiers_named(
     let mut named: Option<ComputedType> = None;
     // Was a class-like **body** written here without a name in front of it? See the answer below.
     let mut an_unnamed_body = false;
+    // **A type splice names a type only after the compile-time reflection is evaluated.** The identifier inside
+    // `typename [: schema :]` is the reflection variable, not a type name: reading it as one produced the type
+    // `schema` for `typename[:schema:] stats{};`, and every member question then asked `schema` for its fields.
+    let mut a_type_splice = false;
     // Was an **elaborated keyword** (`struct`, `class`, `union`, `enum`) written here? See the `BuiltinType` arm.
     let mut elaborated = false;
     // **Which C record tag**, when the keyword was `struct`/`union` — see [`RecordTag`]. `class` and `enum` are
@@ -1642,6 +1647,13 @@ pub(crate) fn read_specifiers_named(
             | CppSyntaxKind::TemplateType
             | CppSyntaxKind::TypenameType
             | CppSyntaxKind::QualifiedType => {
+                if node
+                    .children()
+                    .any(|child| CppSpliceExpr::can_cast(child.kind().into()))
+                {
+                    a_type_splice = true;
+                    continue;
+                }
                 // **The declarator's own qualified name is not a type.** An out-of-line definition writes it in the
                 // specifier sequence — `std::map<std::string, LuaTokenKind> LuaLexer::LuaReserved = { … }` — and taking
                 // "the last name" as the type recorded `LuaLexer::LuaReserved`. It is recognisable without guessing: the
@@ -1797,7 +1809,7 @@ pub(crate) fn read_specifiers_named(
             },
             None => named,
         }
-    } else if an_unnamed_body || elaborated {
+    } else if an_unnamed_body || elaborated || a_type_splice {
         // **A class body nothing named is a type, and it has no spelling here.** `void` is not "no answer": it is a
         // *different type*, and recording it made `static const struct { … } priority[];` answer `void[]` — measured
         // on the `LuaLexer.cpp` fixture this was written for, and the hover then printed the wrong signature instead
@@ -1807,6 +1819,10 @@ pub(crate) fn read_specifiers_named(
         // **An elaborated keyword with no name after it is the same answer**, and it is the leftover half of the
         // `BuiltinType` note above: `struct` where an unexpanded macro should have named the type. Returning `void`
         // would claim a type the file never wrote.
+        //
+        // **A type splice is the same answer for the same reason**: `typename [: schema :]` names whatever the
+        // reflection variable evaluates to, and this layer does not evaluate it. The identifier inside the splice
+        // must not become the type's spelling, so no type is recorded until a query that can evaluate it exists.
         return ComputedType::builtin("");
     } else {
         ComputedType::builtin("void")

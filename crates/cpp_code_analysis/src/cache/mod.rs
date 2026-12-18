@@ -547,7 +547,15 @@ use std::path::{Path, PathBuf};
 /// warm summary written before expressions were parsed holds no name use for the operand — hovering it, defining it,
 /// and colouring it all read the use from that tree. The annotation list and its expressions are now part of the
 /// reading, so the cache key moves.
-pub const FORMAT_VERSION: u32 = 72;
+///
+/// # Why this moved to 73
+///
+/// **A `typename[:r:] name{};` declaration now declares `name`**, a **`consteval { … }` block no longer stops the
+/// declarations after it**, and **a type-splice declaration no longer records the reflection variable's name as its
+/// type**. Warm summaries written before this hold no variable fact for a spliced declaration, no declaration after
+/// a consteval block, and a spliced declaration whose type was invented. Those are readings of the tree, so the
+/// cache key moves.
+pub const FORMAT_VERSION: u32 = 73;
 
 /// **The fingerprint of the readers a summary was built by**, in the key.
 ///

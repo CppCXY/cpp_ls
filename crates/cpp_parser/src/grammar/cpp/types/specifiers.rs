@@ -907,6 +907,13 @@ pub(crate) fn parse_one_decl_specifier_inner(
                     p.close_marks_above(base);
                     return Err(err);
                 }
+                // **This specifier named a type**, even though it ends on `]` or `>`. The wrapper that updates
+                // `has_type_specifier` after a specifier asks what token the specifier ended on, and `]` is not a
+                // name or a type keyword. Without this, the next identifier — the declarator in
+                // `typename[:r:] stats{};` — looked like a second word of the type and joined the specifier
+                // sequence, leaving the declaration with no name: no variable fact, no hover and no completion
+                // for `stats`.
+                *has_type_specifier = true;
                 return Ok(m.complete(p));
             }
             if !definitely_ends_a_type(p.current_token()) {

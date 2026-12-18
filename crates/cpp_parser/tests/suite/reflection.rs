@@ -101,6 +101,79 @@ fn a_type_splice_stands_where_a_type_name_stands() {
     parses("template <class T> struct Box {};\nusing S = typename[:^^Box<int>:]<int>;\n");
 }
 
+/// **The name after a type splice is the declarator**, not another word of the type.
+///
+/// `typename[:r:] stats{};` used to parse without an error and name nothing: the specifier ended on `]`, the
+/// has-a-type bookkeeping asked for a name-shaped final token, and `stats` therefore joined the type. There was no
+/// variable fact for `stats`, so hover and completion at its use answered nothing. The splice's `]` is a type's end
+/// just as `int`'s last letter is.
+#[test]
+fn a_type_splice_declares_the_name_after_it() {
+    for source in [
+        "constexpr auto r = ^^int;\ntypename[:r:] value{};\n",
+        "template <class T> struct Box {};\n\
+         constexpr auto r = ^^Box<int>;\n\
+         typename[:r:]<int> value{};\n",
+    ] {
+        parses(source);
+        assert_eq!(
+            kinds(source)
+                .iter()
+                .filter(|kind| **kind == CppSyntaxKind::InitDeclarator)
+                .count(),
+            2,
+            "{source:?} declares `value` rather than taking it for part of the type"
+        );
+        assert!(
+            tree(source).descendants().any(|node| {
+                CppSyntaxKind::from(node.kind()) == CppSyntaxKind::InitDeclarator
+                    && node.text().to_string().trim_start().starts_with("value")
+            }),
+            "{source:?} gives `value` its own declarator"
+        );
+    }
+}
+
+/// **A consteval block is a declaration with a compound-statement body** (C++26, P2996).
+///
+/// The language writes it both at namespace scope and inside a function. It has no declarator, so reading it
+/// through the ordinary specifier rule stopped at the `{` with `expected primary expression` and lost the
+/// declarations after it. The node keeps the body walkable and declares no name.
+#[test]
+fn a_consteval_block_is_a_declaration_with_a_body() {
+    let source = "\
+void f();
+consteval { f(); }
+int main() {
+    consteval { f(); }
+    return 0;
+}
+";
+    parses(source);
+    let blocks: Vec<CppSyntaxNode> = tree(source)
+        .descendants()
+        .filter(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::ConstevalBlock)
+        .collect();
+    assert_eq!(
+        blocks.len(),
+        2,
+        "one at namespace scope and one in the body"
+    );
+    for block in blocks {
+        assert!(
+            block.text().to_string().starts_with("consteval {"),
+            "the node covers the keyword and its body: {:?}",
+            block.text().to_string()
+        );
+        assert!(
+            block
+                .descendants()
+                .any(|child| CppSyntaxKind::from(child.kind()) == CppSyntaxKind::CompoundStat),
+            "the block holds its compound statement"
+        );
+    }
+}
+
 /// **A type splice is a base class too** — `struct D : public typename [: ^^Base :] {}`. GCC 16.2 accepts it
 /// with `-std=c++26 -freflection`; the base clause read only a name or `decltype`, so this was
 /// `expected a name` at the `typename`.

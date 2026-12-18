@@ -767,6 +767,14 @@ fn parse_declaration_here(p: &mut CppParser) -> ParseResult {
         CppTokenKind::TypedefKeyword => return parse_typedef_declaration(p),
         CppTokenKind::StaticAssertKeyword => return parse_static_assert(p),
 
+        // **A consteval block** (C++26 reflection, P2996): `consteval compound-statement`. The keyword is a
+        // declaration specifier in `consteval void f()`, so the general declaration rule took it and then had no
+        // type to read when a `{` followed directly. The block declares no name; the node exists so its body is
+        // walked and the declarations after it are not lost.
+        CppTokenKind::ConstevalKeyword if p.peek_next_token() == CppTokenKind::LeftBrace => {
+            return parse_consteval_block(p);
+        }
+
         // `inline namespace v1 { ... }` — an **inline namespace**, which is a namespace whose members are also
         // members of the enclosing one.
         //
@@ -5247,6 +5255,7 @@ pub(super) fn can_begin_a_declaration(kind: CppTokenKind) -> bool {
             | CppTokenKind::ConstKeyword
             | CppTokenKind::VolatileKeyword
             | CppTokenKind::ConstexprKeyword
+            | CppTokenKind::ConstevalKeyword
             | CppTokenKind::StaticKeyword
             | CppTokenKind::InlineKeyword
             | CppTokenKind::VirtualKeyword
@@ -6295,6 +6304,26 @@ pub fn parse_static_assert(p: &mut CppParser) -> ParseResult {
         return Err(err);
     }
 
+    Ok(m.complete(p))
+}
+
+/// **A consteval block** (C++26 reflection, P2996): `consteval compound-statement`.
+///
+/// It is a declaration with a body and no declarator. Keeping the keyword and the body in a node of their own
+/// lets ordinary declaration parsing stop asking where its type is, and lets the statement walker enter the
+/// body. The language evaluates the block at compile time; that evaluation is not this parser's job, but the
+/// code written inside it is still code that hover, completion and diagnostics must be able to walk.
+fn parse_consteval_block(p: &mut CppParser) -> ParseResult {
+    let base = p.open_marks();
+    let m = p.mark(CppSyntaxKind::ConstevalBlock);
+    if let Err(err) = expect_token(p, CppTokenKind::ConstevalKeyword) {
+        p.close_marks_above(base);
+        return Err(err);
+    }
+    if let Err(err) = parse_compound_stat(p) {
+        p.close_marks_above(base);
+        return Err(err);
+    }
     Ok(m.complete(p))
 }
 

@@ -12,7 +12,7 @@
 use cpp_code_analysis::semantic::NameKind;
 use cpp_code_analysis::{
     CompilerConfig, Known, MemoryFiles, OpenDocuments, Session, SessionFiles, WatchFilter,
-    file::coordinates::FileOffset,
+    file::coordinates::{FileOffset, ReadingOffset},
 };
 
 /// The shapes the proposal's own examples write, in one file.
@@ -136,4 +136,42 @@ fn a_member_splice_is_an_expression() {
     // The question that must not panic or crash: the tree's shape is pinned by the parser's own tests; this asks
     // the layer that walks it for an answer at that position.
     let _ = session.type_at(&view, reading);
+}
+
+/// **The name after a type splice is a variable fact.** `typename[:schema:] stats{};` used to put `stats` in the
+/// type's spelling and declare nothing, so every hover and completion at its use had no declaration to find. The
+/// splice's reflection value is still not evaluated — and must not be replaced by the reflection variable's own
+/// name (`schema`) as the type — but the declaration itself is now in scope.
+#[test]
+fn a_type_splice_declares_its_variable() {
+    let source = "\
+struct EventCounters {};
+constexpr auto schema = ^^EventCounters;
+int main() {
+    typename[:schema:] stats{};
+    stats;
+}
+";
+    let session = session_with(source);
+    let view = session.view("/p/a.cpp").expect("the file is cooked");
+    let at = source
+        .find("stats;")
+        .expect("the use of the spliced variable")
+        + 1;
+    let reading = view
+        .reading_offset_of(FileOffset::new(at))
+        .expect("the use is in the rendering");
+    let Known::Yes(found) = session.definition(&view, ReadingOffset::new(reading.get())) else {
+        panic!("`stats` must resolve to its declaration");
+    };
+    let fact = session
+        .index()
+        .definition_fact(&found)
+        .expect("the declaration is a fact");
+    assert_eq!(fact.name, "stats");
+    assert!(
+        fact.type_of.is_none(),
+        "the reflection value is not evaluated, and `schema` is not the type of the splice: {:?}",
+        fact.type_of
+    );
 }
