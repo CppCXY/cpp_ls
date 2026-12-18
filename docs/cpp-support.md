@@ -69,6 +69,7 @@ features this server reads are treated differently, because their tokens are not
 | `^^T`, `^^Widget::x`, `^^std::array` | a `ReflectExpr` — a value of type `std::meta::info` representing the operand (a type-id, a template or concept name, or an id-expression) |
 | `[: r :]` | a `SpliceExpr` in expression position |
 | `typename [: r :]` | a type splice, in the `TypenameType` node a dependent type-name uses |
+| `[: r :]` in a type-only position | a bare type splice — the type after `using T =`, in a type-id, or in a base-specifier. A template argument list is ambiguous and needs the `typename` form |
 | `typename [: r :]{…}`, `typename [: r :](…)` | the same type splice in **expression** position — a temporary or a functional cast of the reflected type |
 | `typename [: r :]<int>` | a splice specialization: the type splice with template arguments |
 | `typename [: r :]` as a base | a base-specifier read as a type-id — GCC 16.2 accepts `: public typename [: r :]` |
@@ -107,6 +108,7 @@ the member list and its type remains unknown.
 | `constexpr auto r = ^^decltype(x);` | ok | 0 errors |
 | `constexpr auto r = ^^::Widget;` | ok | 0 errors |
 | `using W = typename [: r :];` | ok | 0 errors |
+| `using W = [: ^^int :];` (a type-only position) | ok | 0 errors — **added after reflex's `ctp` headers found the bare form** |
 | `using B = typename [: r :]<int>;` | ok | 0 errors |
 | `Widget w; w.[: r :]` | ok | 0 errors |
 | `struct D : public typename [: r :] { };` | ok | 0 errors — **added after this check found the parser rejecting a `typename` base** |

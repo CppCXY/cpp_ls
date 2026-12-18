@@ -928,6 +928,31 @@ pub(crate) fn parse_one_decl_specifier_inner(
             return Ok(m.complete(p));
         }
 
+        // **A bare type splice** (C++26, P2996): `using target = [: condition ? ^^T : … :];`. The disambiguating
+        // `typename` is required where a splice stands in an ambiguous type-or-expression position (a template
+        // argument list), but not where the grammar already knows the splice is a type: an alias-declaration's
+        // type, a type-id, a base specifier. GCC 16.2 accepts both spellings there, and reflex writes the bare
+        // one 16 times in its public headers. The token pair is the same `[:` the expression form uses, so this
+        // is claimed only by the specifier loop, which is only entered where a type is expected.
+        CppTokenKind::LeftBracket if p.peek_next_token() == CppTokenKind::Colon => {
+            let m = p.mark(CppSyntaxKind::TypenameType);
+            *name_allowed = false;
+            if let Err(err) = exprs::parse_splice_expression(p) {
+                p.close_marks_above(base);
+                return Err(err);
+            }
+            // A **splice specialization**: `[: r :]<int>`. The same `<` after `:]` that a written
+            // `typename [: r :]` allows.
+            if p.current_token() == CppTokenKind::Less
+                && let Err(err) = parse_template_argument_list(p)
+            {
+                p.close_marks_above(base);
+                return Err(err);
+            }
+            *has_type_specifier = true;
+            return Ok(m.complete(p));
+        }
+
         kind if is_type_specifier_keyword(kind) => {
             let m = p.mark(CppSyntaxKind::BuiltinType);
             p.bump();

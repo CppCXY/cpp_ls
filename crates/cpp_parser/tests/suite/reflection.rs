@@ -101,6 +101,27 @@ fn a_type_splice_stands_where_a_type_name_stands() {
     parses("template <class T> struct Box {};\nusing S = typename[:^^Box<int>:]<int>;\n");
 }
 
+/// **A bare splice is a type where the grammar already knows the position is a type.**
+///
+/// P3687 requires the disambiguating `typename` where a splice stands between a type and a non-type (a template
+/// argument list), not in a type-only position. GCC 16.2 accepts `using T = [: ^^int :];`, and reflex writes that
+/// form in its public headers (`using target = [: is_structural_type(^^T) ? … :];`). The specifier loop only runs
+/// where a type is expected, so claiming it there does not turn a bare splice in a template argument into a type.
+#[test]
+fn a_bare_type_splice_stands_where_only_a_type_can() {
+    for source in [
+        "constexpr auto r = ^^int;\nusing T = [:r:];\n",
+        "constexpr auto r = ^^int;\nusing T = [:r:]<int>;\n",
+        "template <class T> struct Box {};\nusing S = Box<typename [:^^int:]>;\n",
+    ] {
+        parses(source);
+        assert!(
+            kinds(source).contains(&CppSyntaxKind::TypenameType),
+            "{source:?} reads the splice as a type, not an expression"
+        );
+    }
+}
+
 /// **The name after a type splice is the declarator**, not another word of the type.
 ///
 /// `typename[:r:] stats{};` used to parse without an error and name nothing: the specifier ended on `]`, the
