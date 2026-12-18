@@ -18,11 +18,10 @@
 //!
 //! # Why JSON by default
 //!
-//! The first client is an agent, and an agent parses. A stable envelope (`schema`, `ok`, `command`, `query`, `answer`)
-//! is cheaper to consume than a text format that has to be re-learned per command, and `--text` keeps the old
-//! rendering for a person. `caps` is the machine-readable list of commands — a tool nobody can discover is a tool
-//! nobody uses — and `batch` is what makes a *series* of questions affordable: one process, one index, one answer per
-//! line.
+//! The first client is an agent, and an agent parses. A stable envelope (`schema`, `ok`, `command`, `answer`) is
+//! cheaper to consume than a text format that has to be re-learned per command, and `--text` keeps the old rendering
+//! for a person. `caps` is the machine-readable list of commands — a tool nobody can discover is a tool nobody uses —
+//! and `batch` is what makes a *series* of questions affordable: one process, one index, one answer per line.
 
 mod caps;
 mod place;
@@ -354,7 +353,17 @@ fn command_name(command: &Command) -> &'static str {
     }
 }
 
-/// One answer, as the protocol's envelope: `schema`, `ok`, `command`, `query`, `answer`.
+/// One successful answer, as the protocol's envelope: `schema`, `ok`, `command`, `answer`.
+fn success_envelope(command: &str, answer: &Value) -> Value {
+    json!({
+        "schema": SCHEMA,
+        "ok": true,
+        "command": command,
+        "answer": answer,
+    })
+}
+
+/// One answer, as the protocol's envelope, for a single command.
 fn print_answer(answer: &Answer, text: bool, command: &str) -> Result<(), String> {
     if text {
         print!("{}", answer.text);
@@ -363,12 +372,7 @@ fn print_answer(answer: &Answer, text: bool, command: &str) -> Result<(), String
         }
         return Ok(());
     }
-    let envelope = json!({
-        "schema": SCHEMA,
-        "ok": true,
-        "command": command,
-        "answer": answer.value,
-    });
+    let envelope = success_envelope(command, &answer.value);
     println!(
         "{}",
         serde_json::to_string(&envelope).map_err(|error| error.to_string())?
@@ -433,15 +437,10 @@ fn batch(cli: &Cli) -> Result<(), String> {
             continue;
         }
         if matches!(parsed.command, Command::Caps) {
+            let envelope = success_envelope("caps", &caps::the_capabilities());
             println!(
                 "{}",
-                serde_json::to_string(&json!({
-                    "schema": SCHEMA,
-                    "ok": true,
-                    "command": "caps",
-                    "answer": caps::the_capabilities(),
-                }))
-                .map_err(|error| error.to_string())?
+                serde_json::to_string(&envelope).map_err(|error| error.to_string())?
             );
             continue;
         }
@@ -469,15 +468,10 @@ fn batch(cli: &Cli) -> Result<(), String> {
         };
         match answer_for(session, &parsed.command, &parsed.place) {
             Ok(answer) => {
-                let value = answer.value;
+                let envelope = success_envelope(command_name(&parsed.command), &answer.value);
                 println!(
                     "{}",
-                    serde_json::to_string(&json!({
-                        "schema": SCHEMA,
-                        "ok": true,
-                        "answer": value,
-                    }))
-                    .map_err(|error| error.to_string())?
+                    serde_json::to_string(&envelope).map_err(|error| error.to_string())?
                 );
             }
             Err(error) => println!("{}", failure(&error)),
@@ -523,6 +517,11 @@ fn arguments_of(request: &Value, cli: &Cli) -> Option<Vec<String>> {
         "col",
         "text",
     ] {
+        // `rendering` has its own `--at`, which slices the cooked text rather than the written file. Its value must
+        // be placed after the command so clap binds it to that option instead of the global position.
+        if name == "at" && command == "rendering" {
+            continue;
+        }
         if request.get(name).is_some() {
             global(name, &mut argv);
             continue;
@@ -588,6 +587,12 @@ fn arguments_of(request: &Value, cli: &Cli) -> Option<Vec<String>> {
         "grep" => {
             argv.push(request.get("pattern")?.as_str()?.to_string());
         }
+        "rendering" => {
+            if let Some(at) = request.get("at").and_then(Value::as_u64) {
+                argv.push("--at".to_string());
+                argv.push(at.to_string());
+            }
+        }
         _ => {}
     }
     if let Some(limit) = request.get("limit").and_then(Value::as_u64) {
@@ -601,4 +606,47 @@ fn arguments_of(request: &Value, cli: &Cli) -> Option<Vec<String>> {
         }
     }
     Some(argv)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_success_envelope_names_its_command() {
+        let envelope = success_envelope("hover", &json!({ "answer": true }));
+        assert_eq!(envelope["schema"], SCHEMA);
+        assert_eq!(envelope["ok"], true);
+        assert_eq!(envelope["command"], "hover");
+        assert_eq!(envelope["answer"]["answer"], true);
+    }
+
+    #[test]
+    fn batch_keeps_rendering_at_as_the_command_option() {
+        let cli = Cli::try_parse_from(["cpp_inspect", "rendering"]).expect("the CLI parses");
+        let argv = arguments_of(
+            &json!({ "command": "rendering", "at": 5, "limit": 10 }),
+            &cli,
+        )
+        .expect("the request has a command");
+        let command = argv
+            .iter()
+            .position(|argument| argument == "rendering")
+            .expect("the command is in the rebuilt argv");
+        let expected = vec![
+            "--at".to_string(),
+            "5".to_string(),
+            "--limit".to_string(),
+            "10".to_string(),
+        ];
+        assert_eq!(
+            &argv[command + 1..],
+            expected.as_slice(),
+            "the rendering-specific --at comes after the command: {argv:?}"
+        );
+        assert!(
+            !argv[..command].iter().any(|argument| argument == "--at"),
+            "the global position is not set from rendering's offset: {argv:?}"
+        );
+    }
 }

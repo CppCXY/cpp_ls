@@ -26,7 +26,8 @@ A single-command success is one JSON object:
 ```
 
 A failure has `ok:false` and an `error` object. `--text` prints the human rendering instead of JSON. In batch mode
-each request is answered on its own stdout line; responses omit `command` and follow request order. The tool writes
+each request is answered on its own stdout line, with the command named in every successful response and the
+responses following request order. The tool writes
 its database to `inspect.db` in the project cache, separate from the language server's database, so it can run beside
 an editor.
 

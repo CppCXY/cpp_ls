@@ -200,6 +200,7 @@ path     = "E:/SDK/widgets"      # absolute or relative to the workspace root
 includes = ["include"]           # header directories under path
 modules  = ["src"]               # module interface directories under path
 defines  = ["WIDGETS_STATIC"]
+headers_only = true              # default; false also reads implementation files under path
 
 [[compile.target]]
 name    = "app"
@@ -207,10 +208,11 @@ sources = ["src/**"]
 depends = ["widgets"]
 ```
 
-A library is a dependency outside the workspace. Its headers and module interfaces are indexed; its `.cpp` files are
-not. Its include directories and defines are available only to targets that list it in `depends`. An empty `includes`
-or `modules` list uses the library path itself. The `headers_only` key is accepted; library implementation files are
-never indexed regardless of its value.
+A library is a dependency outside the workspace. By default its headers and module interfaces are indexed; its `.cpp`
+files are not. Set `headers_only = false` to walk the library root and index implementation files as well, using the
+project's source extensions; this can add many files to the index and slow its first read. Its include directories and
+defines are available only to targets that list it in `depends`. An empty `includes` or `modules` list uses the library
+path itself.
 
 ### `[unreal]`
 

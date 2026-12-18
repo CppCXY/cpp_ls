@@ -37,6 +37,11 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **`cpp_inspect` protocol.** `caps` now lists the `rendering` command; batch success answers include the same
+  `command` field as single answers, and the protocol description no longer names a `query` field that was never
+  emitted. Rendering in batch mode now binds `at` to the cooked rendering rather than the written-file position.
+- **Library implementation files.** `[[library]] headers_only` now defaults to true and, when set to false, also
+  indexes implementation files under the library root. Previously the key was accepted but had no effect.
 - **Module navigation.** Import definition, hover and document links resolve through rendered offsets; hover on an
   import names its interface; module declarations show name, unit kind, file and comment. Signature help for a module
   interface can fall back to the stored parameter list when candidate offsets do not match the rendering. Module

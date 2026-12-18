@@ -2767,17 +2767,21 @@ fn the_compilation_is_known(toolchain: Option<&Toolchain>) -> bool {
     toolchain.is_some_and(|found| !found.builtin_macros.is_empty())
 }
 
-/// **The files of every library this project depends on**, restricted to what a dependency is used through.
+/// **The files of every library this project depends on.**
 ///
-/// Headers (`.h`, `.hpp`, `.hxx`, `.h++`, `.inl`, `.ipp`) under each library's include directories, and module
-/// interfaces (`.cppm`) under its module directories. **No `.cpp`**: see `LibrarySection` for what that costs and why
-/// the cost is the right one — a dependency's implementation is not part of what this project compiles, and indexing it
-/// would multiply the index by every dependency's sources on every cold start.
+/// By default a library is read through its exports: headers (`.h`, `.hpp`, `.hxx`, `.h++`, `.inl`, `.ipp`) under
+/// each include directory and module interfaces (`.cppm`) under its module directories. With
+/// `headers_only = false`, the library root is also walked for the project's source extensions, so implementation
+/// files (`.cpp`, and the rest of `SOURCE_EXTENSIONS` plus `extra_extensions`) join the index too.
 ///
 /// A missing directory is skipped rather than reported: a library whose path does not exist is a configuration problem
 /// the discovery layer already reports, and a session built from a provider that cannot list directories (an in-memory
 /// project) has nothing to walk.
-fn library_files_to_read(libraries: &[project::LibrarySection], workspace: &Path) -> Vec<PathBuf> {
+fn library_files_to_read(
+    libraries: &[project::LibrarySection],
+    workspace: &Path,
+    extra_extensions: &[String],
+) -> Vec<PathBuf> {
     const HEADER_EXTENSIONS: &[&str] = &["h", "hpp", "hxx", "h++", "inl", "ipp"];
     /// How deep a dependency's public headers are walked. Deep enough for `include/pkg/detail/x.h`, bounded so that a
     /// library whose path is a whole disk cannot turn a start-up into a walk of it.
@@ -2786,8 +2790,19 @@ fn library_files_to_read(libraries: &[project::LibrarySection], workspace: &Path
 
     let mut found: Vec<PathBuf> = Vec::new();
     for library in libraries {
-        let mut roots: Vec<PathBuf> = library.include_directories(workspace);
-        roots.extend(library.module_directories(workspace));
+        let mut roots: Vec<PathBuf> = if library.headers_only {
+            let mut roots = library.include_directories(workspace);
+            roots.extend(library.module_directories(workspace));
+            roots
+        } else {
+            let mut roots = vec![library.root(workspace)];
+            roots.extend(library.include_directories(workspace));
+            roots.extend(library.module_directories(workspace));
+            roots
+        };
+        // The default `includes`/`modules` both resolve to the library root; walk it once, not once per list.
+        roots.sort();
+        roots.dedup();
         let mut stack: Vec<(PathBuf, usize)> = roots.into_iter().map(|root| (root, 0)).collect();
         while let Some((directory, depth)) = stack.pop() {
             if depth > MAX_DEPTH || found.len() >= MAX_FILES {
@@ -2809,10 +2824,14 @@ fn library_files_to_read(libraries: &[project::LibrarySection], workspace: &Path
                     .extension()
                     .and_then(|extension| extension.to_str())
                     .map(|extension| extension.to_lowercase());
-                let wanted = match extension.as_deref() {
-                    Some("cppm") => true,
-                    Some(other) => HEADER_EXTENSIONS.contains(&other),
-                    None => false,
+                let wanted = if library.headers_only {
+                    match extension.as_deref() {
+                        Some("cppm") => true,
+                        Some(other) => HEADER_EXTENSIONS.contains(&other),
+                        None => false,
+                    }
+                } else {
+                    is_a_source_file(&path, extra_extensions)
                 };
                 if wanted {
                     found.push(path);

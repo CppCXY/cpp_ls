@@ -190,7 +190,8 @@ pub struct ProjectConfig {
     /// ```
     ///
     /// A library is what a target's `depends` selects, and it is the only way a file **outside the workspace** becomes
-    /// part of this project: its headers and `.cppm` are read, its `.cpp` files are not (see [`LibrarySection`]).
+    /// part of this project: its headers and `.cppm` are read by default, and `headers_only = false` also reads
+    /// implementation files (see [`LibrarySection`]).
     pub libraries: Vec<LibrarySection>,
     /// **`[unreal]`** — Unreal Engine's conventions, switched on by the project rather than guessed.
     ///
@@ -426,14 +427,16 @@ pub struct TargetSection {
 /// headers_only = true                  # the default: `.cpp` files of a library are not read
 /// ```
 ///
-/// # Why only headers and modules
+/// # What is read
 ///
-/// A library is used through its **headers** and its **module interfaces**; its implementation files are not part of
-/// what a depending target compiles into an analysis of *its own* code. Reading them would multiply the index by every
-/// dependency's sources for no answer a reader of the depending project can act on — and it would do it on every cold
-/// start. The cost is stated plainly: Go to Definition from a call into a library lands on its declaration (or an inline
-/// body in a header), never in its `.cpp`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+/// A library is used through its **headers** and its **module interfaces**. Its implementation files are not part of
+/// what a depending target compiles into an analysis of *its own* code, and reading them would multiply the index by
+/// every dependency's sources on every cold start. Go to Definition from a call into a library therefore lands on its
+/// declaration (or an inline body in a header), never in its `.cpp`.
+///
+/// `headers_only = false` opts into reading the library's implementation files as well: the library root is walked
+/// for the project's source extensions in addition to its header and module directories.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LibrarySection {
     /// The name `[[target]].depends` refers to.
@@ -451,9 +454,28 @@ pub struct LibrarySection {
     /// Preprocessor definitions a depending target compiles with — `"NAME"` or `"NAME=value"`.
     #[serde(default)]
     pub defines: Vec<String>,
-    /// **Read only headers and module interfaces** — the default, and the reason a library costs what it does.
-    #[serde(default)]
+    /// **Read only headers and module interfaces** — the default, and the reason a library costs what it does. Set
+    /// `false` to also read implementation files under the library root.
+    #[serde(default = "headers_only_by_default")]
     pub headers_only: bool,
+}
+
+/// The default of [`LibrarySection::headers_only`] when the key is omitted.
+fn headers_only_by_default() -> bool {
+    true
+}
+
+impl Default for LibrarySection {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            path: PathBuf::new(),
+            includes: Vec::new(),
+            modules: Vec::new(),
+            defines: Vec::new(),
+            headers_only: headers_only_by_default(),
+        }
+    }
 }
 
 impl LibrarySection {
@@ -1991,6 +2013,22 @@ parameter_name = false
         assert_eq!(report.config, ProjectConfig::default());
         assert!(report.problems.is_empty());
         assert!(report.found());
+    }
+
+    #[test]
+    fn a_library_is_headers_only_unless_it_opts_out() {
+        let default = parse("[[library]]\nname = \"widgets\"\npath = \"/sdk/widgets\"\n");
+        assert!(problems(&default).is_empty(), "{:?}", problems(&default));
+        assert!(
+            default.config.libraries[0].headers_only,
+            "headers_only defaults to true"
+        );
+        assert!(LibrarySection::default().headers_only);
+
+        let opted_out = parse(
+            "[[library]]\nname = \"widgets\"\npath = \"/sdk/widgets\"\nheaders_only = false\n",
+        );
+        assert!(!opted_out.config.libraries[0].headers_only);
     }
 
     #[test]

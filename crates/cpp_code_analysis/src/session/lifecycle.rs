@@ -110,10 +110,11 @@ impl<F: FileProvider + Clone> Session<F> {
                     .map(|extension| (*extension).to_string()),
             );
         }
-        // **A library's headers and module interfaces join the project's file list**, and its `.cpp` files never do —
-        // a dependency is used through what it exports, and reading its implementation would multiply the index by
-        // every dependency's sources for an answer nobody reading *this* project can act on. See `LibrarySection`.
-        let from_libraries = library_files_to_read(&project_config.config.libraries, &root);
+        // **A library's headers and module interfaces join the project's file list** by default; a library that sets
+        // `headers_only = false` also contributes the source files under its root. See `LibrarySection` for the cost
+        // model and why headers-only is the default.
+        let from_libraries =
+            library_files_to_read(&project_config.config.libraries, &root, &extra_extensions);
         let mut project = project_files(
             &files,
             &filter,

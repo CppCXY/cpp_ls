@@ -3,12 +3,12 @@
 //! An agent that has never seen this binary has to be able to find out what it does without reading the source, so
 //! `cpp_inspect caps` prints this list: every command, what it answers, which arguments it takes and whether it needs a
 //! position. The strings here are the **single source of truth** for that answer — a command that is added to
-//! [`crate::Command`] and not here is a command an agent cannot discover, so the two lists are checked against each
-//! other by `main`'s `--help` text and by the README's table.
+//! [`crate::Command`] and not here is a command an agent cannot discover, so the tests below compare this list with
+//! the CLI's subcommands.
 //!
 //! The shape is deliberately flat: `{"commands": [{"name": …, "summary": …, "position": bool, "args": [{…}]}]}`. A
 //! schema-description language would be more expressive and would also be a second thing to keep in step; the questions
-//! are fifteen and the arguments are a handful of strings and numbers.
+//! are a short list and the arguments are a handful of strings and numbers.
 
 use crate::SCHEMA;
 use serde_json::{Value, json};
@@ -209,6 +209,25 @@ const COMMANDS: &[Command] = &[
         &[],
     ),
     command(
+        "rendering",
+        "The cooked text the parser reads: includes inlined, macros expanded, comments and line breaks removed.",
+        false,
+        &[
+            argument(
+                "at",
+                "number",
+                "A byte offset in the cooked text to slice from.",
+                false,
+            ),
+            argument(
+                "limit",
+                "number",
+                "How many bytes to answer; 0 is all of them. Default 0.",
+                false,
+            ),
+        ],
+    ),
+    command(
         "caps",
         "This list. The one command that needs no project and no file.",
         false,
@@ -282,9 +301,9 @@ pub fn the_capabilities() -> Value {
         .collect();
     json!({
         "schema": SCHEMA,
-        "protocol": "JSON on stdout. One object per answer: `schema`, `ok`, `command`, `query`, `answer`; on a \
-                     failure `ok` is false and `error` carries `code` and `message`. `--text` prints the \
-                     human rendering instead.",
+        "protocol": "JSON on stdout. A successful answer has `schema`, `ok`, `command` and `answer`; in batch mode \
+                     each request line gets one such object. A failure has `schema`, `ok` false and `error` carrying \
+                     `code` and `message`. `--text` prints the human rendering instead.",
         "commands": commands,
         "globals": [
             {"name": "project", "type": "path", "summary": "The project root. The index is what cross-file questions see."},
@@ -305,4 +324,46 @@ pub fn the_capabilities() -> Value {
             {"name": "text", "type": "bool", "summary": "The human rendering instead of JSON."},
         ],
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Cli;
+    use clap::CommandFactory;
+
+    #[test]
+    fn every_cli_command_is_listed() {
+        let cli = Cli::command();
+        let mut from_cli: Vec<String> = cli
+            .get_subcommands()
+            .map(|command| command.get_name().to_string())
+            .filter(|name| name != "help")
+            .collect();
+        let mut listed: Vec<String> = COMMANDS
+            .iter()
+            .map(|command| command.name.to_string())
+            .collect();
+        from_cli.sort();
+        listed.sort();
+        assert_eq!(from_cli, listed);
+    }
+
+    #[test]
+    fn rendering_is_listed_with_its_slice_arguments() {
+        let rendering = COMMANDS
+            .iter()
+            .find(|command| command.name == "rendering")
+            .expect("rendering is listed");
+        let arguments: Vec<&str> = rendering
+            .args
+            .iter()
+            .map(|argument| argument.name)
+            .collect();
+        assert_eq!(arguments, vec!["at", "limit"]);
+        assert!(
+            !rendering.position,
+            "rendering does not require a file position"
+        );
+    }
 }

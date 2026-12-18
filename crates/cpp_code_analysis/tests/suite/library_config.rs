@@ -14,7 +14,7 @@
 //!
 //! What the test pins, in the order the feature would fail:
 //!
-//! 1. the library's **headers** are part of the index, and its **`.cpp` files are not**;
+//! 1. the library's **headers** are part of the index, and its **`.cpp` files are not** by default;
 //! 2. a file of the depending target has the library's include directory on its search path;
 //! 3. a type it uses without including the header is reported by `missing-include`, naming the library's header;
 //! 4. after the include is added, the finding is gone.
@@ -177,5 +177,69 @@ fn a_library_is_read_through_its_headers_and_named_by_the_diagnostic() {
             .any(|finding| finding.code == sema::check::DiagnosticCode::MissingInclude),
         "the include the fix would add is enough: {:?}",
         after.checks
+    );
+}
+
+#[test]
+fn headers_only_false_also_reads_the_libraries_implementation_files() {
+    let tree = Tree::new("headers-and-implementation");
+    let header = tree.write(
+        "sdk/widgets/include/widgets/widget.h",
+        "struct WidgetsWidget { int size; };\n",
+    );
+    let implementation = tree.write(
+        "sdk/widgets/src/widget.cpp",
+        "int an_implementation_only_function() { return 1; }\n",
+    );
+    tree.write(
+        "app/.cppls.toml",
+        &format!(
+            "[[library]]\n\
+             name = \"widgets\"\n\
+             path = \"{}\"\n\
+             includes = [\"include\"]\n\
+             headers_only = false\n\
+             \n\
+             [[compile.target]]\n\
+             name = \"app\"\n\
+             sources = [\"src/**\"]\n\
+             depends = [\"widgets\"]\n",
+            tree.library().to_string_lossy().replace('\\', "/")
+        ),
+    );
+    let source = tree.write(
+        "app/src/use.cpp",
+        "void f(WidgetsWidget* widget) { widget->size = 1; }\n",
+    );
+    let text = std::fs::read_to_string(&source).expect("the source reads");
+
+    let mut session = session_over(&tree.project());
+    session.did_open(&source, &text);
+    session.index_everything();
+
+    let indexed: Vec<String> = session
+        .project_files()
+        .iter()
+        .map(|path| path.to_string_lossy().replace('\\', "/"))
+        .collect();
+    assert!(
+        indexed
+            .iter()
+            .any(|path| path.ends_with("widgets/include/widgets/widget.h")),
+        "the library's header is still part of the index: {indexed:?}"
+    );
+    assert!(
+        indexed
+            .iter()
+            .any(|path| path.ends_with("widgets/src/widget.cpp")),
+        "headers_only = false adds the implementation: {indexed:?}"
+    );
+    assert!(
+        session.index().summary(&header).is_some(),
+        "the header is read"
+    );
+    assert!(
+        session.index().summary(&implementation).is_some(),
+        "the implementation is read"
     );
 }

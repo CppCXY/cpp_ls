@@ -456,7 +456,7 @@ impl<F: FileProvider + Clone> Session<F> {
             &extra_extensions,
             config.index.max_files.unwrap_or(MAX_PROJECT_FILES),
         );
-        for file in library_files_to_read(&config.libraries, &self.root) {
+        for file in library_files_to_read(&config.libraries, &self.root, &extra_extensions) {
             if !project.contains(&file) {
                 project.push(file);
             }

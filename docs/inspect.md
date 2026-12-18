@@ -16,7 +16,7 @@ stderr.
 
 ## Output format
 
-A successful single-command answer has this shape:
+A successful answer has this shape:
 
 ```json
 {"schema":1,"ok":true,"command":"hover","answer":{"at":80,"where":"2:31","markdown":"..."}}
@@ -32,7 +32,7 @@ A failure replaces `command` and `answer` with an error:
 | --- | --- |
 | `schema` | Protocol version. It changes when the envelope shape changes, not when a command is added. |
 | `ok` | `true` for an answer, `false` for a failure. |
-| `command` | The command that answered. Present on single-command answers. |
+| `command` | The command that answered. Present on successful answers, including batch responses. |
 | `answer` | The command-specific value. |
 | `error` | On failure, an object with `code` and `message`. |
 
@@ -85,10 +85,10 @@ A position is `--at <byte>`, `--needle <text>` (with `--occurrence`, `--last` an
 
 Each request is parsed by the same command-line grammar as a direct invocation, so argument names, defaults and
 errors are identical. A session is reused while the project, file, mode and database do not change. Requests and
-responses are matched by line order; batch success responses omit `command`:
+responses are matched by line order, and every successful response names its command:
 
 ```json
-{"schema":1,"ok":true,"answer":{...}}
+{"schema":1,"ok":true,"command":"hover","answer":{...}}
 ```
 
 A malformed request returns a failure object for that line and processing continues.
