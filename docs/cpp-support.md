@@ -122,7 +122,9 @@ does not appear in the program index in that measurement. The earlier failure of
 defect: `constant_wrapper<_Left::value->*(_Right::value)>` stopped its template argument at `_Left::value`, so the rest
 of `<bits/utility.h>` was read inside `_CwOperators` and its `namespace std` leaked into every following header.
 On the same toolchain, `std::define_static_array(std::meta::enumerators_of(^^E))` materializes an enumeration's members;
-storing the returned vector itself in a `constexpr` variable still fails at `operator new`.
+storing the returned vector itself in a `constexpr` variable still fails at `operator new`. The materialized result is
+a `std::span<const T>` (the dynamic-extent form for a vector), which is what gives the values `.size()` and
+subscripting.
 
 GCC also confirms the one type this analysis answers: `static_assert(std::is_same_v<decltype(^^Widget), std::meta::info>)`
 compiles, so "a reflection has type `std::meta::info`" is the implementation's own statement and not a reading of the

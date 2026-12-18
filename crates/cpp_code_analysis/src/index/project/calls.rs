@@ -419,17 +419,18 @@ pub(crate) fn type_of_a_call(
         ));
     }
 
-    // **`std::define_static_array(r)`** (C++26, P2996): the elements of a range as a static array — the standard says
-    // `const T(&)[N]`, where `T` is the range's element type. libstdc++'s declaration is
+    // **`std::define_static_array(r)`** (C++26 reflection): the range's elements in static storage, returned as a
+    // `std::span<const T>` whose element type is the range's. libstdc++ 16.2 declares it
     // `template<ranges::input_range R> consteval auto define_static_array(R&& r)` with a body built out of reflection
-    // intrinsics, so **no fact can answer** this one: the return type is `auto` and the returns are arrays made by
+    // intrinsics, so **no fact can answer** this one: the return type is `auto` and the returns are spans made by
     // machinery this layer does not model. Measured on `C:\Users\zc\Desktop\cpp\src\reflect.hpp`, where
     // `auto members = std::define_static_array(…);` had no type at all — and so no inlay hint and a hover that could
     // only say "not known".
     //
-    // The **bound** is the number of elements, which is a value this layer does not compute, so the array is the
-    // unknown-bound one — `const T(&)[]`. That is a type C++ spells, and it is exactly what is known here: a reference
-    // to an array of `T`.
+    // The **bound** is the number of elements, which is a value this layer does not compute. `std::span<const T>` is
+    // the dynamic-extent span, which is the type the implementation returns for a range whose size it cannot state
+    // (a `std::vector`, as in `enumerators_of`); the result has `.size()` and subscripting like the static-extent
+    // form, and it is the honest shape of the element type this layer does know.
     // **The argument is typed first, and that is the whole difference**: the range helper below deliberately answers
     // only for *values*, and the argument here is a call (`std::meta::nonstatic_data_members_of_with(memo.shapes(), …)`), whose type the
     // ordinary expression typer does know. `vector<std::meta::info>` yields the element `std::meta::info`.
@@ -441,22 +442,13 @@ pub(crate) fn type_of_a_call(
         )
         && let Some(element) = range_element_of(as_a_range(&argument))
     {
-        let element = Arc::new(ComputedType::Qualified(Arc::new(
-            index::types::QualifiedType {
-                of: Arc::new(element),
-                is_const: true,
-                is_volatile: false,
-            },
-        )));
-        let array = Arc::new(ComputedType::Array {
-            of: element,
-            extent: index::types::ArrayExtent::Unspecified,
-        });
+        let element = ComputedType::Qualified(Arc::new(index::types::QualifiedType {
+            of: Arc::new(element),
+            is_const: true,
+            is_volatile: false,
+        }));
         return Known::Yes((
-            ComputedType::Reference {
-                to: array,
-                rvalue: false,
-            },
+            ComputedType::named("std::span", vec![element]),
             path.to_path_buf(),
         ));
     }

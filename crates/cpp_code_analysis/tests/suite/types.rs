@@ -4575,16 +4575,17 @@ void f(const std::vector<Other> &diagnostics) {
         "the declaration inside the body is not the loop variable"
     );
 }
-/// **`std::define_static_array(r)` is the static array of the range's elements** — C++26's facility whose return type
-/// no fact can answer.
+/// **`std::define_static_array(r)` is a span of the range's elements** — C++26's facility whose return type no
+/// fact can answer.
 ///
 /// libstdc++ declares it `template<ranges::input_range R> consteval auto define_static_array(R&& r)` with a body built
-/// out of reflection intrinsics, so the fact has no return type at all and every use of it was untyped: in
+/// out of reflection intrinsics and returns `std::span<const T>` (or the static-extent form when the range is
+/// statically sized), so the fact has no return type at all and every use of it was untyped: in
 /// `C:\Users\zc\Desktop\cpp\src\reflect.hpp`, `auto members = std::define_static_array(…);` had no type, no inlay hint
-/// and a hover that could only say "not known". The standard fixes the *shape* — `const T(&)[N]` — and everything but
-/// the bound is answerable from the argument's own type.
+/// and a hover that could only say "not known". The element type is answerable from the argument's own type, and the
+/// result is a span rather than the array reference a previous reading of the facility recorded.
 #[test]
-fn a_define_static_array_call_is_the_static_array_of_its_range() {
+fn a_define_static_array_call_is_a_span_of_its_range() {
     let source = "\
 namespace std {
   namespace meta { struct info {}; }
@@ -4596,8 +4597,8 @@ auto members = std::define_static_array(std::nonstatic_data_members_of(1));
 ";
     assert_eq!(
         type_of_use(source, "members").as_deref(),
-        Some("std::meta::info[]"),
-        "the range is a `vector<std::meta::info>`, so the array's element is `std::meta::info`"
+        Some("std::span<const std::meta::info>"),
+        "the range is a `vector<std::meta::info>`, so the span's element is `const std::meta::info`"
     );
 }
 
