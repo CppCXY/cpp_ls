@@ -1154,3 +1154,65 @@ int apply() {
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// **A function-like macro is not replaced without its `(`.** `Channel::read` names the enumerator; the local
+/// `#define read(...)` is not an invocation, and the compiler sees the enum. The definition on its own directive
+/// line still gets its card.
+#[test]
+fn a_function_like_macro_that_is_not_invoked_does_not_hide_the_enumerator() {
+    let root: PathBuf = std::env::temp_dir().join("cppls-hover-macro-not-invoked");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("a project directory");
+    let file = root.join("a.cpp");
+    let source = "\
+#define read(...) (read(__VA_ARGS__))
+enum class Channel { read, write };
+int main() {
+    return static_cast<int>(Channel::read);
+}
+";
+    std::fs::write(&file, source).expect("the fixture writes");
+
+    let mut session = Session::open(
+        &root,
+        SessionFiles::new(OpenDocuments::new(), DiskFiles),
+        WatchFilter::new(&root),
+    );
+    session.add_project_files([file.clone()]);
+    session.did_open(&file, source);
+    session.catch_up(&file);
+    let _ = session.cook(&file);
+    let _ = session.index_everything();
+    let view = session
+        .view_of_the_rendering_now(&file)
+        .expect("the written text");
+
+    let use_at = source.find("Channel::read").expect("the enum use") + "Channel::".len();
+    let reading = view
+        .reading_offset_of(FileOffset::new(use_at))
+        .expect("the use is in the rendering");
+    let card = handlers::hover::hover_text(&session, &view, reading, FileOffset::new(use_at))
+        .expect("the enumerator has a card");
+    assert!(
+        card.contains("`Channel::read`") && card.contains("variable"),
+        "the enum member is the answer, not the macro: {card}"
+    );
+    assert!(
+        !card.contains("#define") && !card.contains("macro"),
+        "the uninvoked function-like macro stays out of the code use: {card}"
+    );
+
+    let definition_at = source.find("read").expect("the #define name");
+    let reading = view
+        .reading_offset_of(FileOffset::new(definition_at))
+        .expect("the directive is in the rendering");
+    let macro_card =
+        handlers::hover::hover_text(&session, &view, reading, FileOffset::new(definition_at))
+            .expect("the macro definition has a card");
+    assert!(
+        macro_card.contains("#define read"),
+        "the directive itself still shows its definition: {macro_card}"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}

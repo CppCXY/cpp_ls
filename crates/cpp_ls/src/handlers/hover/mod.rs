@@ -308,6 +308,93 @@ fn word_in_the_file(view: &FileView, offset: file::coordinates::FileOffset) -> S
     }
     written.get(start..end).unwrap_or_default().to_string()
 }
+
+/// **Does a C++ declaration resolve at the cursor?** `Ambiguous` counts: the card's next step is the overload list.
+fn a_declaration_resolves_at(
+    session: &Session<DiskFiles>,
+    view: &FileView,
+    offset: file::coordinates::ReadingOffset,
+) -> bool {
+    matches!(
+        session.definition(view, offset),
+        Known::Yes(_) | Known::Unknown(UnknownReason::Ambiguous(_))
+    )
+}
+
+/// **Is the cursor on a preprocessor directive's line?** A macro name there is the directive's subject, not a use.
+fn the_cursor_is_in_a_directive(
+    session: &Session<DiskFiles>,
+    view: &FileView,
+    in_the_file: file::coordinates::FileOffset,
+) -> bool {
+    session
+        .written_file(&view.path)
+        .is_some_and(|written| written.directive_at(in_the_file).is_some())
+}
+
+/// **Is a function-like macro invoked at the cursor?** It is replaced only when the next preprocessing token is `(`;
+/// `Channel::read` names the enumerator and leaves `read` alone. The written token stream answers that on the file's
+/// own coordinates, with whitespace and comments skipped the way the preprocessor does.
+fn a_function_like_macro_is_invoked(
+    session: &Session<DiskFiles>,
+    view: &FileView,
+    in_the_file: file::coordinates::FileOffset,
+) -> bool {
+    let Some(written) = session.written_file(&view.path) else {
+        return false;
+    };
+    let bytes = written.tokens.source.as_bytes();
+    let is_a_word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    let at = in_the_file.get().min(bytes.len());
+    let mut start = at;
+    while start > 0 && is_a_word(bytes[start - 1]) {
+        start -= 1;
+    }
+    let tokens = written.tokens.tokens.as_ref();
+    let Some(index) = tokens
+        .iter()
+        .position(|token| token.range.start_offset == start)
+    else {
+        return false;
+    };
+    let next = tokens[index + 1..]
+        .iter()
+        .find(|token| !is_trivia(token.kind));
+    next.is_some_and(|token| {
+        written
+            .tokens
+            .source
+            .get(token.range.start_offset..token.range.end_offset())
+            == Some("(")
+    })
+}
+
+/// **Does a macro card yield to the declaration the compiler sees?**
+///
+/// A macro that certainly replaces this token keeps its card: an object-like macro does, and a function-like macro
+/// that is invoked does. What does not replace it is a function-like macro with no `(`, or any macro whose condition
+/// the analysis cannot decide — and when a C++ declaration resolves there, that declaration is the answer.
+fn a_macro_card_yields_to_a_declaration(
+    session: &Session<DiskFiles>,
+    view: &FileView,
+    offset: file::coordinates::ReadingOffset,
+    in_the_file: file::coordinates::FileOffset,
+    definition: &ProjectMacro,
+    conditional: bool,
+) -> bool {
+    if the_cursor_is_in_a_directive(session, view, in_the_file) {
+        return false;
+    }
+    let replaces_this_token = if conditional {
+        false
+    } else if definition.fact.function_like {
+        a_function_like_macro_is_invoked(session, view, in_the_file)
+    } else {
+        true
+    };
+    !replaces_this_token && a_declaration_resolves_at(session, view, offset)
+}
+
 /// **The card's markdown**, for a caller that is not speaking the protocol — a tool, a test, a probe.
 ///
 /// [`hover`] answers with `lsp_types::Hover`, which is the right type for the server and the wrong one for a caller that
@@ -763,6 +850,7 @@ fn hover_of_the_program(
         "macro_at_a_file_offset",
         session.macro_at_a_file_offset(view, in_the_file)
     ) && !a_pass_through_macro(&found)
+        && !a_macro_card_yields_to_a_declaration(session, view, offset, in_the_file, &found, false)
     {
         return Some(markdown(macro_markdown(
             session,
@@ -773,12 +861,24 @@ fn hover_of_the_program(
     }
     // …and the rendering's coordinates for a macro written where the cook kept it (a `#define`'s own body, a directive
     // argument), which is what the old path answered.
-    // **A macro whose `#define` is inside a condition this reading cannot decide** is still a macro to the reader —
-    // `<gtest/gtest.h>` writes `#define TEST(a, b) …` behind `#if !GTEST_DONT_DEFINE_TEST`, and the file that uses
-    // `TEST(Format, LocalStatement)` plainly has it. The popup says what the name is and that its existence depends on
-    // the compilation, rather than saying nothing at all (which is what an editor reported: no hover on `TEST`).
+    // **A macro whose `#define` is inside a condition this reading cannot decide** is still a macro to the reader
+    // when no C++ declaration answers there — `<gtest/gtest.h>` writes `#define TEST(a, b) …` behind
+    // `#if !GTEST_DONT_DEFINE_TEST`, and the file that uses `TEST(Format, LocalStatement)` plainly has it. The popup
+    // says what the name is and that its existence depends on the compilation, rather than saying nothing at all
+    // (which is what an editor reported: no hover on `TEST`). A declaration that resolves at the cursor wins over a
+    // conditional candidate — see [`a_macro_card_yields_to_a_declaration`].
     match timed!("macro_definition", session.macro_definition(view, offset)) {
-        Known::Yes(found) if !a_pass_through_macro(&found) => {
+        Known::Yes(found)
+            if !a_pass_through_macro(&found)
+                && !a_macro_card_yields_to_a_declaration(
+                    session,
+                    view,
+                    offset,
+                    in_the_file,
+                    &found,
+                    false,
+                ) =>
+        {
             return Some(markdown(macro_markdown(
                 session,
                 view,
@@ -787,38 +887,52 @@ fn hover_of_the_program(
             )));
         }
         Known::Unknown(UnknownReason::ConditionalCompilation) => {
-            // **A conditional macro does not hide a standard type.** `uint64_t` has a `#define uint64_t uint64_t`
-            // under `__NetBSD__` in `map_defs.h`, but the type a compiler sees comes from `<stdint.h>`; the macro is
-            // conditional and self-identical. The type's name is the honest card, and it is what the reader asked
-            // for. The fixed-width family is the same reading `layout.rs` already sizes by name.
-            if let Some(what) = a_standard_integer_typedef(&word) {
-                return Some(markdown(format!("`{word}` — {what}.")));
-            }
-            // **Show the definition even when the condition is undecided.** `#if !defined(NAME)` /
-            // `#ifndef NAME` is the system-header idiom that defines most Windows macros, and the name is certainly
-            // a macro after it even though which `#define` is in force can depend on an earlier header. The old
-            // answer — "a macro whose #define is inside a conditional block" — told a reader nothing about the
-            // replacement list they pointed at. The card says what the definition says and then names the doubt.
-            if let Some(found) = session.macro_candidate_at_a_file_offset(view, in_the_file)
-                && !a_pass_through_macro(&found)
-            {
-                let mut card = macro_markdown(session, view, &found, Some(in_the_file));
-                card.push_str(
+            let candidate = session.macro_candidate_at_a_file_offset(view, in_the_file);
+            let shadowed = candidate.as_ref().is_some_and(|found| {
+                !a_pass_through_macro(found)
+                    && a_macro_card_yields_to_a_declaration(
+                        session,
+                        view,
+                        offset,
+                        in_the_file,
+                        found,
+                        true,
+                    )
+            });
+            if !shadowed {
+                // **A conditional macro does not hide a standard type.** `uint64_t` has a `#define uint64_t uint64_t`
+                // under `__NetBSD__` in `map_defs.h`, but the type a compiler sees comes from `<stdint.h>`; the macro is
+                // conditional and self-identical. The type's name is the honest card, and it is what the reader asked
+                // for. The fixed-width family is the same reading `layout.rs` already sizes by name.
+                if let Some(what) = a_standard_integer_typedef(&word) {
+                    return Some(markdown(format!("`{word}` — {what}.")));
+                }
+                // **Show the definition even when the condition is undecided.** `#if !defined(NAME)` /
+                // `#ifndef NAME` is the system-header idiom that defines most Windows macros, and the name is certainly
+                // a macro after it even though which `#define` is in force can depend on an earlier header. The old
+                // answer — "a macro whose #define is inside a conditional block" — told a reader nothing about the
+                // replacement list they pointed at. The card says what the definition says and then names the doubt.
+                if let Some(found) = candidate
+                    && !a_pass_through_macro(&found)
+                {
+                    let mut card = macro_markdown(session, view, &found, Some(in_the_file));
+                    card.push_str(
                     "\n\n*This definition is inside a conditional block. The configuration this file is \
                      analysed with has not decided the condition, so an earlier header may have defined the name \
                      instead.*\n",
                 );
-                return Some(markdown(card));
-            }
-            let written = token_at(&view.root, offset.get())
-                .map(|token| token.text().to_string())
-                .unwrap_or_default();
-            if !written.is_empty() {
-                return Some(markdown(format!(
-                    "`{written}` — a macro whose `#define` is inside a conditional block, so whether it exists here \
+                    return Some(markdown(card));
+                }
+                let written = token_at(&view.root, offset.get())
+                    .map(|token| token.text().to_string())
+                    .unwrap_or_default();
+                if !written.is_empty() {
+                    return Some(markdown(format!(
+                        "`{written}` — a macro whose `#define` is inside a conditional block, so whether it exists here \
                      depends on the compilation. The analysis is reporting what the header says, not what a compiler \
-                     concluded."
-                )));
+                    concluded."
+                    )));
+                }
             }
         }
         Known::Yes(_) | Known::Unknown(_) | Known::No => {}
@@ -835,7 +949,13 @@ fn hover_of_the_program(
     if !word.is_empty()
         && let Some(directive) = session.macro_definition_text(&view.path, in_the_file.get(), &word)
     {
-        return Some(markdown(format!("```c\n{directive}\n```")));
+        // A definition found by spelling is a fallback, not a fact about this code position: on `Channel::read`
+        // the local `#define read(...)` is not an invocation, and the enumerator is what the compiler sees. The
+        // directive's own line still gets its card; a code name yields to a declaration that resolves.
+        let in_a_directive = the_cursor_is_in_a_directive(session, view, in_the_file);
+        if in_a_directive || !a_declaration_resolves_at(session, view, offset) {
+            return Some(markdown(format!("```c\n{directive}\n```")));
+        }
     }
     if !word.is_empty()
         && let Some(predefined) = session.predefined_macro(&word, &view.path)
