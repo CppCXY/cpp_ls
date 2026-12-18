@@ -1023,6 +1023,30 @@ fn a_using_directive_is_recorded() {
     );
 }
 
+/// **A qualified `using namespace` is a directive inside a function too.** `using namespace std::meta;` was read as
+/// a qualified name by the declaration-name reader, which refuses qualified names because `int ns::x;` declares
+/// nothing at this scope — so the directive bound nothing, and the names of `std::meta` were never visible through
+/// it. A using-directive's name is its target namespace, not a declared name.
+#[test]
+fn a_qualified_using_directive_inside_a_function_is_recorded() {
+    let table =
+        scopes("namespace std { namespace meta { } }\nvoid f() { using namespace std::meta; }\n");
+
+    let function = table
+        .scopes()
+        .iter()
+        .find(|scope| scope.kind == ScopeKind::Function)
+        .expect("the function has a scope");
+    assert!(
+        function
+            .bindings
+            .iter()
+            .any(|binding| binding.kind == BindingKind::UsingDirective
+                && binding.name.text() == "meta"),
+        "the directive is recorded in the function body as its last namespace segment"
+    );
+}
+
 // ============================================================================
 // Templates
 // ============================================================================

@@ -539,13 +539,43 @@ pub fn completion_with(
             .set
         }
         CompletionContext::Qualified(position) => names(
-            index, scopes, root, path, &position, offset, false, family, language, budget,
+            index, scopes, root, path, &position, offset, false, false, family, language, budget,
             unincluded, None,
         ),
         CompletionContext::Name(position) => names(
-            index, scopes, root, path, &position, offset, true, family, language, budget,
+            index, scopes, root, path, &position, offset, true, false, family, language, budget,
             unincluded, None,
         ),
+        // **Only a namespace is a `using namespace` argument.** Not a class, not a function, not a macro: the
+        // language's grammar for this declaration takes a namespace-name, and a table entry (`namespace`) is not a
+        // name at all. The name list is asked with the table off; the filter is applied to the candidates before
+        // ordering so a thousand classes cannot push the namespace names out of the budget.
+        CompletionContext::UsingDirective(position) => names(
+            index, scopes, root, path, &position, offset, false, true, family, language, budget,
+            unincluded, None,
+        ),
+        // **The word after `using` is the directive, not a definition.** `using nam|` completes to
+        // `namespace name;` so that accepting it gives the semicolon the directive needs; the block snippet
+        // `namespace name { … }` is not offered at all.
+        CompletionContext::UsingDirectiveKeyword { written, range } => {
+            let mut items = Vec::new();
+            if matching::quality("namespace", &written) != matching::NONE {
+                items.push(CompletionItem::snippet(
+                    "namespace",
+                    "a using-directive",
+                    "namespace ${1:name};",
+                ));
+            }
+            CompletionSet {
+                items,
+                scope: String::new(),
+                prefix: written,
+                replace: range,
+                replace_in_the_file: false,
+                truncated: false,
+                incomplete: false,
+            }
+        }
         CompletionContext::DirectiveName { written, range } => directives(&written, range),
         // **A module name is answered by the session, not here**, and the empty set says so rather than guessing:
         // the names are the *project's* (its `.cppm` files and the modules the index can name), which is a question
@@ -563,8 +593,8 @@ pub fn completion_with(
             // what the program already declares. No keywords and no snippets — a macro's name is an identifier, and
             // a control-flow statement is not one — which is why this goes through the name query only.
             names(
-                index, scopes, root, path, &position, offset, false, family, language, budget,
-                unincluded, None,
+                index, scopes, root, path, &position, offset, false, false, family, language,
+                budget, unincluded, None,
             )
         }
         CompletionContext::Include {
@@ -597,8 +627,8 @@ pub fn completion_with(
                     range,
                 };
                 names(
-                    index, scopes, root, path, &position, offset, false, family, language, budget,
-                    unincluded, None,
+                    index, scopes, root, path, &position, offset, false, false, family, language,
+                    budget, unincluded, None,
                 )
             }
         }
@@ -625,7 +655,7 @@ pub fn completion_with(
                 range,
             };
             names(
-                index, scopes, root, path, &position, 0, true, family, language, budget,
+                index, scopes, root, path, &position, 0, true, false, family, language, budget,
                 unincluded, None,
             )
             .in_the_file()
@@ -681,6 +711,7 @@ fn doc_link_names(
         path,
         &position,
         0,
+        false,
         false,
         family,
         language,
@@ -1582,6 +1613,10 @@ fn names(
     position: &sema::resolve::NamePosition,
     offset: usize,
     with_table: bool,
+    // **Only namespaces may be written here.** The argument of `using namespace` is a namespace-name; a type, a
+    // function, a macro or a table word is not one. The filter is applied to the candidates rather than to the final
+    // list so the display budget is spent on names that can be accepted.
+    namespaces_only: bool,
     family: ProjectLanguage,
     language: LanguageConfig,
     budget: usize,
@@ -1686,6 +1721,9 @@ fn names(
                 else {
                     continue;
                 };
+                if namespaces_only && fact.kind != DeclKind::Namespace {
+                    continue;
+                }
                 // **A name the implementation owns is not offered to a reader who is not typing one.** This is what
                 // kept the `std::` list full of `_Adl_verify_range`, `_Add_alloc_size`, `_Allocate_at_least_helper` —
                 // reported with a screenshot from an editor. See [`reserved_for_the_implementation`].
@@ -1739,7 +1777,7 @@ fn names(
     // objects that the summary does not reach — so `numbers | std::views::f` completed nothing at all, on the header whose
     // whole purpose is those names. The set is closed and the names are the standard's, which is the argument
     // `PREDEFINED_MACROS` makes for the compiler's own macros; a name the index also holds is merged by label below.
-    if let Some(adaptors) = the_views_adaptors_a_scope_names(&listed_scope) {
+    if !namespaces_only && let Some(adaptors) = the_views_adaptors_a_scope_names(&listed_scope) {
         for (name, takes_arguments, detail) in adaptors {
             let matched = matching::quality(name, &listed_prefix);
             if matched == matching::NONE {
@@ -1771,7 +1809,7 @@ fn names(
     // The list is the file's own macros and its **direct** includes' (the same `macro_names` the preprocessor
     // positions use), filtered by the typed prefix like every other arm. A macro from an indirect include is reachable
     // only through the macro environment and stays out of this tier.
-    if !inside_a_scope {
+    if !namespaces_only && !inside_a_scope {
         for name in macro_names(index, path) {
             let matched = matching::quality(name, &listed_prefix);
             if matched == matching::NONE {
@@ -1793,7 +1831,7 @@ fn names(
     // **Nothing from the vocabulary table inside a written scope.** A `::` can only be followed by a name that scope
     // declares, so a keyword, a snippet and a built-in type are all wrong there — and the earlier code offered them,
     // which is why the `std::` list started with `case`, `catch`, `class`.
-    if with_table && !inside_a_scope {
+    if with_table && !namespaces_only && !inside_a_scope {
         let statements = true;
         let in_a_class = in_a_class_body(scopes, offset);
         // **What the language has, not only what the project is.** `language` is the file's own `-std=`: a C file is
@@ -1914,7 +1952,7 @@ fn names(
     // **And the names a related header declares but this file cannot see** — offered *with* the include that makes
     // them usable, which is what an accept has to carry. They are added before the label deduplication, so a name the
     // file can already see wins over the same name from a header it does not include.
-    if !unincluded.is_empty() && !inside_a_scope {
+    if !namespaces_only && !unincluded.is_empty() && !inside_a_scope {
         let labels: std::collections::HashSet<String> =
             scored.iter().map(|one| one.item.label.clone()).collect();
         for related in unincluded {

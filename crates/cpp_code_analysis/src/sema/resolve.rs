@@ -1196,7 +1196,7 @@ pub fn definitions_at(
     // The scopes a `using namespace` directive brings into view, resolved **once** before the walk: a directive
     // names a namespace, and finding which scope that namespace is has nothing to do with where the search has
     // got to. Searching per scope would also have to decide what to do when the same directive is seen twice.
-    let mut pending = using_directive_targets(scopes, offset);
+    let mut pending = using_directive_targets(scopes, offset, innermost);
     pending.extend(scopes_to_search(scopes, innermost));
 
     let mut visited = Vec::new();
@@ -1367,18 +1367,19 @@ fn qualified_definitions_at(
 /// where `b` is inside `a` is legal and does bring `a`'s names in, and following it would need a worklist with
 /// its own cycle handling — the recursion here is bounded by the number of scopes because a scope is only ever
 /// added to `pending` once it is found.
-fn using_directive_targets(scopes: &ScopeTree, offset: usize) -> Vec<ScopeId> {
-    // The names the file's `using namespace` directives name — `ns` in `using namespace ns;`. Read from the
-    // bindings rather than from a syntax walk, because the directive is already recorded as a binding of
-    // exactly that name; see [`BindingKind::UsingDirective`].
+fn using_directive_targets(scopes: &ScopeTree, offset: usize, innermost: ScopeId) -> Vec<ScopeId> {
+    // The names the `using namespace` directives visible from this cursor make known — `ns` in
+    // `using namespace ns;`. Read from the bindings rather than from a syntax walk, because the directive is
+    // already recorded as a binding of exactly that name; see [`BindingKind::UsingDirective`].
     //
     // **Only the directives written before the use.** A directive is a declaration like any other: `using namespace A;`
     // written below a use makes nothing visible at that use, and the review's third reproducer —
     // `namespace A { int secret; } void f() { secret; } using namespace A;` — resolved `secret` through the directive
     // below it (`docs/worklog.md` P1-1).
     let named: Vec<String> = scopes
-        .scopes()
-        .iter()
+        .scopes_visible_from(innermost)
+        .into_iter()
+        .filter_map(|scope| scopes.scope(scope))
         .flat_map(|scope| scope.bindings.iter())
         .filter(|binding| binding.kind == BindingKind::UsingDirective)
         .filter(|binding| binding.name_range.start_offset <= offset)
@@ -1394,15 +1395,9 @@ fn using_directive_targets(scopes: &ScopeTree, offset: usize) -> Vec<ScopeId> {
     // keeps the directive's own binding — which is in the enclosing scope and declares nothing — out of the
     // answer.
     //
-    // # What this over-approximates
-    //
-    // Every namespace any directive in the file names, rather than only the ones whose directive is in a scope
-    // the cursor can see. So a `using namespace` inside an unrelated function makes its namespace's names
-    // visible to a search elsewhere in the file. That is deliberate for now and recorded here as a *known*
-    // over-approximation rather than a bug: restricting it means threading the cursor's scope chain into this
-    // function, and the cost of the leniency is one wrong jump in a file that has two directives for different
-    // namespaces — while the cost of getting it wrong the other way is a name that is plainly visible being
-    // reported as undeclared.
+    // **Only directives in the cursor's own scopes are in force.** A `using namespace` written in another function
+    // (or in a sibling block) ends with that scope. Searching every scope in the file made a function-local
+    // directive leak its names to the rest of the file, which is why this walks the visibility chain instead.
     scopes
         .scopes()
         .iter()
@@ -1977,6 +1972,17 @@ mod tests {
             panic!("`using namespace ns` makes `count` visible: {found:?}");
         };
         assert_eq!(binding.name.identifier_text(), Some("count"));
+    }
+
+    #[test]
+    fn a_using_directive_in_another_function_does_not_leak() {
+        let source = "namespace ns {\n  int count = 0;\n}\nvoid one() {\n  using namespace ns;\n}\nvoid two() {\n  count = 1;\n}\n";
+        let found = definition_of(source, "count = 1;");
+
+        assert!(
+            !matches!(found, Known::Yes(_)),
+            "the directive is scoped to `one`; it says nothing about `two`: {found:?}"
+        );
     }
 
     #[test]

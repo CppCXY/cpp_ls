@@ -3763,6 +3763,15 @@ fn a_macro_from_an_included_header_completes_while_a_declaration_is_incomplete()
 
 /// The completion labels at `offset`, from a session that has read and cooked the fixture.
 fn completions_in(files: &[(&str, &str)], path: &str, offset: usize) -> Vec<String> {
+    completion_set_in(files, path, offset)
+        .items
+        .into_iter()
+        .map(|item| item.label)
+        .collect()
+}
+
+/// The completion **set** at `offset`, for the tests that need more than the labels.
+fn completion_set_in(files: &[(&str, &str)], path: &str, offset: usize) -> CompletionSet {
     let mut memory = MemoryFiles::new();
     for (name, text) in files {
         memory = memory.with_file(*name, *text);
@@ -3784,12 +3793,7 @@ fn completions_in(files: &[(&str, &str)], path: &str, offset: usize) -> Vec<Stri
     let view = session
         .view(path)
         .unwrap_or_else(|| panic!("{path} asked for a reading"));
-    session
-        .completions(&view, file::coordinates::FileOffset::new(offset))
-        .items
-        .iter()
-        .map(|item| item.label.clone())
-        .collect()
+    session.completions(&view, file::coordinates::FileOffset::new(offset))
 }
 
 #[test]
@@ -4089,4 +4093,67 @@ void f() {
         labels.iter().any(|label| label == "id"),
         "the base's member is offered after `::`: {labels:?}"
     );
+}
+
+/// **A `using namespace` makes its namespace's names completable**, both from file scope and from a function body.
+/// The namespace here is declared in an included header, which is the case the file's own scope tree does not hold:
+/// the directive's target has to be resolved through the index rather than by looking for a local namespace scope.
+#[test]
+fn a_using_directive_makes_its_namespace_names_completable() {
+    let header = "namespace outer { namespace inner { int beta; void gamma(); } }\n";
+    for source in [
+        "#include \"b.h\"\nusing namespace outer::inner;\nvoid f() { be }\n",
+        "#include \"b.h\"\nvoid f() {\n    using namespace outer::inner;\n    be\n}\n",
+    ] {
+        let at = source.find("be").expect("the typed name") + "be".len();
+        let labels = completions_in(&[("/p/a.cpp", source), ("/p/b.h", header)], "/p/a.cpp", at);
+        assert!(
+            labels.iter().any(|label| label == "beta"),
+            "a member of the namespace the directive names is offered: {source:?}: {labels:?}"
+        );
+    }
+}
+
+/// **The two positions inside a `using namespace` directive have two different answers.** After the keyword, only
+/// namespace names can be written (not a class, not the vocabulary table); while the keyword itself is being typed,
+/// the completion is the using-directive form `namespace name;`, not the definition `namespace name { … }`.
+#[test]
+fn a_using_directive_argument_and_keyword_offer_their_own_forms() {
+    let name_source = "namespace probe {}\nusing namespace pr\n";
+    let at = name_source.find("pr\n").expect("the typed namespace name") + "pr".len();
+    let set = completion_set_in(&[("/p/a.cpp", name_source)], "/p/a.cpp", at);
+    assert!(
+        set.items.iter().any(|item| item.label == "probe"),
+        "the namespace name itself is offered: {set:?}"
+    );
+    assert!(
+        set.items
+            .iter()
+            .all(|item| item.kind == ItemKind::Namespace),
+        "a using-directive's argument names a namespace and nothing else: {set:?}"
+    );
+    assert!(
+        set.items
+            .iter()
+            .filter(|item| item.label == "probe")
+            .all(|item| item.kind == ItemKind::Namespace),
+        "the directive's recorded binding is not offered as a variable: {set:?}"
+    );
+
+    let keyword_source = "namespace probe {}\nusing namespace\n";
+    let at = keyword_source
+        .find("using namespace\n")
+        .expect("the keyword")
+        + "using namespace".len();
+    let set = completion_set_in(&[("/p/a.cpp", keyword_source)], "/p/a.cpp", at);
+    assert_eq!(
+        set.items.len(),
+        1,
+        "one completion, not the namespace-definition snippet beside it: {set:?}"
+    );
+    let snippet = &set.items[0];
+    assert_eq!(snippet.label, "namespace");
+    assert_eq!(snippet.kind, ItemKind::Snippet);
+    assert!(snippet.snippet);
+    assert_eq!(snippet.insert, "namespace ${1:name};");
 }

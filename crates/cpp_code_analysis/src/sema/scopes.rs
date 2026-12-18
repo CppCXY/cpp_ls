@@ -1066,9 +1066,28 @@ impl ScopeWalker<'_> {
     /// "why is `vector` in scope here" needs to find this line — and because the alternative is for the
     /// construct to leave no trace at all.
     fn using_directive(&mut self, node: &CppSyntaxNode, scope: ScopeId) {
-        if let Some((name, name_range)) = declared_name(node) {
-            self.bind(scope, name, BindingKind::UsingDirective, node, name_range);
-        }
+        // **A qualified directive names its namespace, not a name declared here.** `declared_name` refuses any
+        // qualified name because an ordinary declaration `int ns::x;` declares nothing in this scope. A
+        // `using namespace std::meta;` is the opposite: `std::meta` is the namespace it imports, and its last
+        // segment is the name the target lookup matches. Using the declarator reader here dropped every qualified
+        // directive before it was recorded, and a function-local one had no binding at all.
+        let Some(name_node) = find_name_node(node) else {
+            return;
+        };
+        let Some(token) = last_identifier(&name_node) else {
+            return;
+        };
+        let text = token.text().to_string();
+        let Some(name) = name_from_text(&text, node) else {
+            return;
+        };
+        self.bind(
+            scope,
+            name,
+            BindingKind::UsingDirective,
+            node,
+            source_range(token.text_range()),
+        );
     }
 
     /// A `Declaration`: `int count;`, `void f(int a) { ... }`, `class Widget;`, `enum class E { ... }`.

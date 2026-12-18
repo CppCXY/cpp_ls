@@ -669,7 +669,8 @@ fn a_binding_for_a_missing_scope_is_rejected() {
     assert!(table.is_empty(), "nothing was created on the way");
 }
 
-/// A label is only legal in a function or a block, and a namespace only at file or namespace scope.
+/// A label is only legal in a function or a block, a namespace only at file or namespace scope, and a
+/// using-directive in any scope that can hold a declaration except a class, an enum or a template-parameter list.
 ///
 /// Small rules with silent failures: a label added to a namespace would make `goto` completion offer names
 /// that cannot be jumped to, and a namespace added to a function would make `namespace ns { }` inside a body
@@ -681,6 +682,7 @@ fn a_scope_rejects_bindings_it_cannot_hold() {
     let ns = table.create_scope(ScopeKind::Namespace, Some(file), Some(range(10, 100)));
     let function = table.create_scope(ScopeKind::Function, Some(ns), Some(range(20, 80)));
     let block = table.create_scope(ScopeKind::Block, Some(function), Some(range(30, 60)));
+    let class = table.create_scope(ScopeKind::Class, Some(ns), Some(range(70, 90)));
     let parameters = table.create_scope(
         ScopeKind::TemplateParameters,
         Some(file),
@@ -704,7 +706,7 @@ fn a_scope_rejects_bindings_it_cannot_hold() {
         "a namespace cannot hold a label"
     );
 
-    // Namespaces and `using namespace`: legal at file scope and inside a namespace, not in a block.
+    // Namespaces: legal at file scope and inside a namespace, not in a block.
     assert!(table.add_binding(
         file,
         binding(Name::identifier("outer"), BindingKind::Namespace, file, 0)
@@ -720,7 +722,9 @@ fn a_scope_rejects_bindings_it_cannot_hold() {
         ),
         "a block cannot hold a namespace"
     );
-    assert!(!table.add_binding(
+    // `using namespace`: legal in a block and a function body (C++ [namespace.udir] permits namespace and block
+    // scope), not in a class body.
+    assert!(table.add_binding(
         block,
         binding(
             Name::identifier("std"),
@@ -729,6 +733,27 @@ fn a_scope_rejects_bindings_it_cannot_hold() {
             30
         )
     ));
+    assert!(table.add_binding(
+        function,
+        binding(
+            Name::identifier("std"),
+            BindingKind::UsingDirective,
+            function,
+            20
+        )
+    ));
+    assert!(
+        !table.add_binding(
+            class,
+            binding(
+                Name::identifier("std"),
+                BindingKind::UsingDirective,
+                class,
+                70
+            )
+        ),
+        "a class cannot hold a using-directive"
+    );
 
     // A template parameter list holds names, and a variable declared there is not a thing.
     assert!(table.add_binding(

@@ -5,16 +5,21 @@
 
 use super::*;
 use crate::Binding;
+use crate::BindingKind;
 use crate::DeclKind;
 use crate::FileId;
 use crate::FileView;
+use crate::ScopeId;
 use crate::ScopeKind;
 use crate::ScopeTree;
 use crate::completion;
 use crate::sema;
+use cpp_parser::CppAstNode;
+use cpp_parser::CppNameExpr;
 use cpp_parser::CppSyntaxNode;
 use cpp_parser::SourceRange;
 use cpp_parser::source_range;
+use cpp_parser::token_at;
 
 /// What a completion at a member access should offer: the type, its members, and where to put the chosen one.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -698,6 +703,21 @@ pub(crate) fn visible_names(
         }
     }
 
+    // **The names a `using namespace` directive makes visible.** Lookup follows these directives, but completion
+    // walked only the scopes the cursor is written inside, so `using namespace std::meta;` left every name of
+    // `std::meta` out of an unqualified completion list. The target is read from the directive's own name, which is
+    // what reaches a namespace declared in a header: the scope tree holds this file's scopes, not the namespaces of
+    // everything it includes.
+    names.extend(names_made_visible_by_using_directives(
+        index,
+        scopes,
+        root,
+        path,
+        offset,
+        chain.len(),
+        written,
+    ));
+
     // The global name space: the buffer's own file scope, and every file it includes. One step past the chain, so
     // that the depth stays an ordinary count of how far the lookup walked — the file scope is a scope like any
     // other, it is just not one the chain walked through.
@@ -715,6 +735,134 @@ pub(crate) fn visible_names(
     sort_and_hide(index, &mut names);
 
     Known::Yes(names)
+}
+
+/// **Names `using namespace` directives make visible.** The declaration namespaces in this file's own scope tree
+/// are read from their bindings, and the namespaces they name are looked up both there and in the index: a header's
+/// `std::meta` is in the index, not in this file's scopes. The `using` keyword is not a scope of its own, so the
+/// directives in force are the ones bound in the scopes visible from the cursor, anonymous namespaces included.
+fn names_made_visible_by_using_directives(
+    index: &ProjectIndex,
+    scopes: &ScopeTree,
+    root: &CppSyntaxNode,
+    path: &Path,
+    offset: usize,
+    depth: usize,
+    written: &str,
+) -> Vec<OfferedName> {
+    let Some(innermost) = scopes.scope_at(offset) else {
+        return Vec::new();
+    };
+
+    // **What each visible directive names**, in the spelling the index keys a namespace by. A directive inside a
+    // namespace writes a relative name: `using namespace inner;` there means `<the namespace>::inner` when such a
+    // nested scope exists, and otherwise the global `inner`. Both spellings are kept, as name lookup would try
+    // them; a candidate that names no namespace contributes no names.
+    let mut targets: Vec<String> = Vec::new();
+    for scope in scopes.scopes_visible_from(innermost) {
+        let Some(data) = scopes.scope(scope) else {
+            continue;
+        };
+        for binding in &data.bindings {
+            if binding.kind != BindingKind::UsingDirective
+                || binding.name_range.start_offset > offset
+                || binding.origin.is_some()
+            {
+                continue;
+            }
+            let Some(written_target) = the_namespace_a_using_directive_names(root, binding) else {
+                continue;
+            };
+            for target in
+                the_namespace_spellings_of_a_using_directive(scopes, scope, &written_target)
+            {
+                if !targets.contains(&target) {
+                    targets.push(target);
+                }
+            }
+        }
+    }
+    if targets.is_empty() {
+        return Vec::new();
+    }
+
+    let mut names = Vec::new();
+
+    // **The declarations this tree holds** — the ones a buffer has before the index catches up. A namespace
+    // declared in the file is a scope named by its qualified spelling; reopened namespaces are several scopes with
+    // that one spelling, and all of them contribute.
+    for (at, data) in scopes.scopes().iter().enumerate() {
+        if data.kind != ScopeKind::Namespace {
+            continue;
+        }
+        let Some(prefix) = scopes.qualification_prefix_of(ScopeId(at)) else {
+            continue;
+        };
+        if !targets.iter().any(|target| target == &prefix) {
+            continue;
+        }
+        names.extend(offered(
+            index,
+            bindings_of(index, root, path, &data.bindings, None, false, None),
+            depth,
+        ));
+    }
+
+    // **The declarations the project index holds**, which is where a namespace a header declares lives.
+    for target in targets {
+        names.extend(offered(
+            index,
+            declarations_in(&target, index, path, written),
+            depth,
+        ));
+    }
+    names
+}
+
+/// The namespace name a `using namespace` binding writes: `std::meta` for `using namespace std::meta;`.
+///
+/// The binding records only the last identifier, so the directive node itself is read from the tree: the name is
+/// its `NameExpr`, whose own text is the qualified spelling with whitespace removed. The directive is the nearest
+/// one above the binding's name token, so no search over the tree is needed.
+fn the_namespace_a_using_directive_names(
+    root: &CppSyntaxNode,
+    binding: &Binding,
+) -> Option<String> {
+    let token = token_at(root, binding.name_range.start_offset)?;
+    let mut node = token.parent()?;
+    loop {
+        if CppSyntaxKind::from(node.kind()) == CppSyntaxKind::UsingDirective {
+            let name = node.children().find_map(CppNameExpr::cast)?;
+            return Some(name.get_qualified_name());
+        }
+        node = node.parent()?;
+    }
+}
+
+/// The spellings a namespace written in a `using namespace` directive can name from the scope that writes it.
+///
+/// A leading `::` is absolute and has one answer. Otherwise the name is looked up outward: first qualified by the
+/// enclosing namespace, then as the global spelling. C++ would stop at the first scope that declares its first
+/// segment; completion lists both so that an index lookup cannot lose a name that exists only in the other spelling.
+fn the_namespace_spellings_of_a_using_directive(
+    scopes: &ScopeTree,
+    enclosing: ScopeId,
+    written: &str,
+) -> Vec<String> {
+    if let Some(absolute) = written.strip_prefix("::") {
+        return vec![absolute.to_string()];
+    }
+    let mut targets = Vec::new();
+    if let Some(prefix) = scopes
+        .scope_chain(enclosing)
+        .into_iter()
+        .find_map(|scope| scopes.qualification_prefix_of(scope))
+        && !prefix.is_empty()
+    {
+        targets.push(format!("{prefix}::{written}"));
+    }
+    targets.push(written.to_string());
+    targets
 }
 
 /// The names at **file scope**, ready to offer: the buffer's own and every included file's, deduplicated.
@@ -992,7 +1140,7 @@ pub(crate) fn names_in_a_scope_at(
 pub(crate) fn the_target_of_a_namespace_alias(
     root: &CppSyntaxNode,
     scopes: &ScopeTree,
-    id: sema::symbol::ScopeId,
+    id: ScopeId,
 ) -> Option<String> {
     let scope = scopes.scope(id)?;
     if scope.kind != ScopeKind::Namespace {
@@ -1160,6 +1308,10 @@ pub(crate) fn bindings_of(
 
     bindings
         .iter()
+        // **A `using namespace` record is not a name to offer.** The scope stores the directive as a binding so
+        // lookups can find the namespace its argument names, but it introduces no declaration: treating it as
+        // one produced a `probe` offered as a variable inside a file that only wrote `using namespace probe;`.
+        .filter(|binding| binding.kind != BindingKind::UsingDirective)
         .filter_map(|binding| {
             let synthesized = fact_from_binding(root, spelling, binding);
             let mut fact = synthesized.fact;

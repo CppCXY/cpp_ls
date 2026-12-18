@@ -70,6 +70,15 @@ pub enum CompletionContext {
     Qualified(NamePosition),
     /// An ordinary name position, including a cursor where nothing is written yet.
     Name(NamePosition),
+    /// **The namespace named by a `using namespace` directive**: `using namespace std::m|`. The name is written
+    /// where an ordinary name position would be, but only a namespace can be completed here — a class, a function,
+    /// a keyword and the `namespace name { … }` snippet are all the wrong construct. The `NamePosition` carries
+    /// the part typed after `namespace`, and any qualifier before it (`std::`).
+    UsingDirective(NamePosition),
+    /// **The word `namespace` after `using`**: `using nam|`. The completion for this position is the directive
+    /// `namespace name;`, not the declaration snippet `namespace name { … }`, which would write a definition in
+    /// the middle of a using-directive. `written` is the part of the keyword typed and `range` is what it replaces.
+    UsingDirectiveKeyword { written: String, range: SourceRange },
     /// Inside a `#` directive's **name** — `#inc` — where the answer is the directives themselves.
     DirectiveName { written: String, range: SourceRange },
     /// After `#include`, inside the header name.
@@ -233,6 +242,14 @@ pub fn context_at(root: &CppSyntaxNode, text: &str, offset: usize) -> Completion
     // initializer.
     if let Some(designator) = the_designator_at(root, text, offset) {
         return designator;
+    }
+
+    // **A `using` directive is a declaration, but its completion is neither an ordinary name nor the vocabulary
+    // table.** Asked before the name question so `using namespace ` names a namespace and `using nam` offers the
+    // directive rather than a namespace definition. The statement's text, not its tokens, is the evidence: the
+    // directive is incomplete at the keystroke the question exists for.
+    if let Some(using) = using_directive_at(root, text, offset) {
+        return using;
     }
 
     match resolve::name_position_at(root, offset) {
@@ -507,6 +524,84 @@ pub fn module_name_from_the_text(text: &str, offset: usize) -> Option<(String, S
 
     let start = offset.checked_sub(written.len())?;
     Some((written.to_string(), SourceRange::new(start, written.len())))
+}
+
+/// **A `using` directive being written**, read from the text before the cursor.
+///
+/// Two positions need two answers:
+///
+/// ```text
+/// using nam|             the directive's own keyword — `namespace name;` rather than a namespace definition
+/// using namespace std|   the namespace's name — a namespace, and never the vocabulary table
+/// ```
+///
+/// The declaration is incomplete at every keystroke the question is asked for, so the parser may have no node for
+/// it. The text from the last statement boundary is the evidence, and it is enough: a using-directive is only ever
+/// written as `using namespace` followed by a namespace-name. Only a non-empty prefix of `namespace` is claimed at
+/// the first position; after `using ` the ordinary name list still serves `using ns::f;` and `using Alias = T;`.
+fn using_directive_at(
+    root: &CppSyntaxNode,
+    text: &str,
+    offset: usize,
+) -> Option<CompletionContext> {
+    let before = text.get(..offset)?;
+    let statement_start = before.rfind([';', '{', '}']).map_or(0, |at| at + 1);
+    let statement = before.get(statement_start..)?.trim_start();
+    let after_using = statement.strip_prefix("using")?;
+    if !after_using.is_empty() && !after_using.starts_with(char::is_whitespace) {
+        return None;
+    }
+
+    let rest = after_using.trim_start();
+    if rest.is_empty() {
+        return None;
+    }
+    if "namespace".starts_with(rest) {
+        // The keyword is still being typed (or is complete with no space after it). Replacing the whole word is
+        // what lets the snippet write the semicolon: `using nam|` → `using namespace name;`.
+        let start = offset.checked_sub(rest.len())?;
+        let end = word_end(text, offset);
+        return Some(CompletionContext::UsingDirectiveKeyword {
+            written: rest.to_string(),
+            range: SourceRange::new(start, end.saturating_sub(start)),
+        });
+    }
+
+    let after_namespace = rest.strip_prefix("namespace")?;
+    if !after_namespace.starts_with(char::is_whitespace) {
+        return None;
+    }
+
+    // After `namespace` this is an ordinary name position, with the qualifier rule as well: `using namespace
+    // std::m` writes `std` as a qualifier and `m` as the name the cursor is in.
+    let mut position = resolve::name_position_at(root, offset).unwrap_or_else(|| NamePosition {
+        scope: String::new(),
+        written: String::new(),
+        range: SourceRange::new(offset, 0),
+    });
+    if position.scope.is_empty()
+        && let Some(scope) = the_qualifier_written_before(text, position.range.start_offset)
+    {
+        position.scope = scope;
+    }
+    Some(CompletionContext::UsingDirective(position))
+}
+
+/// Where the identifier that the cursor is in or just past ends.
+///
+/// The cursor may be inside the word (`using nam|espace`); the replacement range has to cover the whole word or
+/// accepting a completion would leave its tail behind. A byte after the cursor is part of the word only when it is
+/// an identifier character.
+fn word_end(text: &str, offset: usize) -> usize {
+    let mut end = offset;
+    for character in text.get(offset..).unwrap_or_default().chars() {
+        if character.is_alphanumeric() || character == '_' {
+            end += character.len_utf8();
+        } else {
+            break;
+        }
+    }
+    end
 }
 
 /// **A designator**: the `.` written inside a braced initializer — `DecorSignHighlight conv = { .fl| }`.

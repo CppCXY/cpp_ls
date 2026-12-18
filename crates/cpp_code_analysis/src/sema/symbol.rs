@@ -1242,9 +1242,21 @@ fn accepts_binding(scope: ScopeKind, binding: BindingKind) -> bool {
             scope,
             ScopeKind::Function | ScopeKind::Block | ScopeKind::Lambda
         ),
-        BindingKind::Namespace | BindingKind::UsingDirective => {
+        BindingKind::Namespace => {
             matches!(scope, ScopeKind::TranslationUnit | ScopeKind::Namespace)
         }
+        // A using-directive is allowed in a namespace or a block (a function body, an `if` body, a lambda), but
+        // not in a class or enum body. Treating it like a namespace declaration refused the function-local
+        // directive and lost every name it makes visible: `void f() { using namespace std::meta; ... }` resolved
+        // nothing from `std::meta` and completion had no directive to follow.
+        BindingKind::UsingDirective => matches!(
+            scope,
+            ScopeKind::TranslationUnit
+                | ScopeKind::Namespace
+                | ScopeKind::Function
+                | ScopeKind::Block
+                | ScopeKind::Lambda
+        ),
         BindingKind::TemplateParameter => matches!(scope, ScopeKind::TemplateParameters),
         // A template parameter list is the one scope a declaration cannot appear in: `template <int N, int x;>`
         // is not a thing, and a `Variable` binding there is a sign the extractor misread a default argument.
