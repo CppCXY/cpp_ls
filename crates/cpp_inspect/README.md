@@ -1,24 +1,43 @@
-# `cpp_inspect` — one question about one project, answered as JSON
+# cpp_inspect
 
-A binary for asking the analysis what an editor would see, without an editor. It is built **for programs** — its first
-client is an AI agent working on this analysis — so the answers are JSON on stdout, the command list is itself a
-command, and many questions can be asked in one process.
+[![crates.io](https://img.shields.io/crates/v/cpp_inspect.svg)](https://crates.io/crates/cpp_inspect)
+[![docs.rs](https://img.shields.io/docsrs/cpp_inspect.svg)](https://docs.rs/cpp_inspect)
 
-```text
-cpp_inspect --project C:\src\test_cpp --file src/templates.cpp type --needle "Pair<int, int>{1, 2}.sum" --shift 20
-cpp_inspect --fixture "a.cpp=struct Widget { int size() const { return 1; } };" --needle size hover
-cpp_inspect --project C:\work\modules modules --text
-cpp_inspect caps
-printf '%s\n' '{"command":"hover","needle":"w.size()"}' '{"command":"members","class":"Widget"}' | cpp_inspect --fixture "a.cpp=…" batch
+Ask the C/C++ analysis one question about a project and get a JSON answer, without an editor. The tool is intended
+for scripts, editor integrations and other programs. `caps` lists the available commands, and `batch` answers many
+questions in one process.
+
+```bash
+cargo install cpp_inspect
 ```
 
-The answer is one JSON object: `{"schema":1,"ok":true,"command":"hover","answer":{…}}`, and a failure is the same shape
-with `ok:false` and an `error`. `--text` prints the human rendering instead. `caps` lists every command as JSON, and
-`batch` reads newline-delimited requests on stdin, reusing one session while the project and file stay the same.
+```bash
+cpp_inspect --project path/to/project --file src/main.cpp hover --needle value
+cpp_inspect --project path/to/project --file src/main.cpp --cook diagnostics
+cpp_inspect --project path/to/project modules --text
+cpp_inspect --fixture "a.cpp=struct Widget { int size() const { return 1; } };" --needle size hover
+cpp_inspect caps
+```
 
-The tool writes its own database — `inspect.db` in the project's cache directory — so it is safe beside a running
-editor: two writers over one database would share a `generation`, and a collection on one side evicts rows the other is
-using.
+A single-command success is one JSON object:
 
-**The protocol, the command list and what each answer carries: [`docs/inspect.md`](../../docs/inspect.md).** What the
-tool replaced, and why: [`docs/worklog.md`](../../docs/worklog.md).
+```json
+{"schema":1,"ok":true,"command":"hover","answer":{"at":80,"where":"2:31","markdown":"..."}}
+```
+
+A failure has `ok:false` and an `error` object. `--text` prints the human rendering instead of JSON. In batch mode
+each request is answered on its own stdout line; responses omit `command` and follow request order. The tool writes
+its database to `inspect.db` in the project cache, separate from the language server's database, so it can run beside
+an editor.
+
+The protocol, command list and answer shapes are documented in [`docs/inspect.md`](../../docs/inspect.md).
+
+## Testing
+
+```bash
+cargo test -p cpp_inspect
+```
+
+## License
+
+MIT — see [LICENSE](../../LICENSE).

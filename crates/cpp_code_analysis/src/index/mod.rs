@@ -47,6 +47,7 @@ use crate::directive;
 use crate::file;
 use crate::guards;
 use crate::index::params::{ParamsId, ParamsStore};
+use crate::paths;
 use crate::preprocess;
 use crate::sema;
 use crate::summary;
@@ -780,10 +781,10 @@ impl<'a, F: FileProvider> FileIndexer<'a, F> {
         // declarations the interface's exported using-declarations name, so a type lookup can
         // follow the synonym to the alias or class and its members, without making the header's
         // other namespace names writable.
-        let root_key = crate::paths::normalize_path(root, cfg!(windows));
+        let root_key = paths::normalize_path(root, cfg!(windows));
         let exported_targets: Vec<(String, Option<String>, Option<String>)> = files
             .iter()
-            .find(|(path, _)| crate::paths::normalize_path(path, cfg!(windows)) == root_key)
+            .find(|(path, _)| paths::normalize_path(path, cfg!(windows)) == root_key)
             .map(|(_, cooked)| {
                 cooked
                     .declarations

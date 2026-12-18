@@ -1,123 +1,117 @@
 # C support
 
-What this server understands about C: how a file is identified as C, which language features it reads, what the
-semantic layer can answer, what each LSP feature gives, and which diagnostics exist. Configuration and the limits are in
-[`configuration.md`](configuration.md); the same reference for C++ is [`cpp-support.md`](cpp-support.md).
+C is a first-class language in cpp_ls, not a C++ mode with checks disabled. This page covers file identification,
+language features, preprocessing, semantic analysis, LSP features and diagnostics. Configuration is in
+[`configuration.md`](configuration.md); the C++ reference is [`cpp-support.md`](cpp-support.md).
 
-## 1. Language identification
+## Language identification
 
 | Item | Rule |
 | --- | --- |
-| Extension | `.c` is a C source; `.h` belongs to whichever language **includes** it (the C++ search list is the wider one, so a header read on its own is read as C++) |
-| `-std=` | Wins over the extension: `c89`/`c99`/`c11`/`c17`/`c23`/`gnu17` and so on are C; `c++…` is C++ |
-| Indexed extensions | `c cc cpp cxx c++ h hh hpp hxx h++ ipp inl tpp tcc cppm ixx`, plus anything in `[workspace].source_extensions` (for example `cuh`) |
-| Header extensions | the header family above, plus `def mpp cuh` |
-| Where files come from | `compile_commands.json` → `.cppls.toml` → the project scan; an `#include` no search path can place falls back to matching the tail of its path against the tree |
+| Source extensions | `c`; files with other extensions can still be C when `-std=c...` selects C |
+| Header extensions | `h` and the C/C++ header family; a header follows the language of the file that includes it |
+| `-std=` | Wins over the extension: `c89`, `c99`, `c11`, `c17`, `c23`, `gnu...` are C; `c++...` is C++ |
+| `-std=` values | C89 through C23, plus GNU variants |
+| Files | Compilation database entries and the project scan; `[workspace] exclude` and `source_extensions` adjust the scan |
+| Headers read on their own | Default to C++ because the C++ search list is wider |
+| Extra extensions | `[workspace] source_extensions` adds extensions such as `cuh` for a header |
 
-## 2. Standards and language features
+## Standards and features
 
-Each construct is a **feature bit** opened by `-std=` or `[compile].standard`; a standard such as `c17` does not open the
-C23 bits.
+Each row lists the constructs enabled by the corresponding standard. Standards are cumulative: C17 enables C99 and
+C11 features as well, and C23 enables the earlier standards.
 
-| Standard | Constructs accepted |
+| Standard | Constructs |
 | --- | --- |
-| C89 | the baseline: declarations before statements; no `//` comments, no `long long` |
-| C99 | `//` comments, `long long`, `restrict`, `inline`, `_Bool`, variable-length arrays, flexible array members, compound literals, variadic macros, designated initialisers |
+| C89 | Baseline declarations, functions, structs, unions, enums and preprocessor conditionals |
+| C99 | `//` comments, `long long`, `restrict`, `inline`, `_Bool`, variable-length arrays, flexible array members, compound literals, variadic macros, designated initializers |
 | C11 | `_Generic`, `_Atomic`, `_Static_assert`, `_Alignas`/`_Alignof`, `_Noreturn`, anonymous `struct`/`union`, `_Thread_local` |
-| C17 | no syntax of its own (C11 plus the defect reports); the feature bits exist so the standard can be asked |
-| C23 | `[[attribute]]`, `nullptr`, `constexpr`, `_BitInt(N)`, `auto` type inference, enumerations with a fixed underlying type, the empty initialiser `{}`, `#elifdef`/`#elifndef`, `typeof`/`typeof_unqual` |
-| GNU extensions | statement expressions `({ … })`, label addresses `&&label`, `?:` with the middle operand omitted, `asm` blocks, nested functions, `__typeof__`/`__typeof`, `__attribute__`, `__builtin_*` calls |
-| MSVC extensions | `__try`/`__except`/`__finally`, `__int8`…`__int64`, calling conventions such as `__cdecl`/`__stdcall` |
+| C17 | C11 plus defect-report corrections; no separate syntax of its own |
+| C23 | `[[attribute]]`, `nullptr`, `constexpr`, `_BitInt(N)`, `auto` type inference, enumerations with a fixed underlying type, empty initializer `{}`, `#elifdef`/`#elifndef`, `typeof`/`typeof_unqual` |
+| GNU | statement expressions, label addresses, the omitted middle operand of `?:`, `asm`, nested functions, `__typeof__`/`__typeof`, `__attribute__`, builtin calls |
+| MSVC | `__try`/`__except`/`__finally`, `__int8` through `__int64`, calling conventions such as `__cdecl` and `__stdcall` |
 
-**Not supported**: C23's `#embed`. Every other C23 construct is in the table.
+C23 `#embed` is not supported. `_BitInt(N)` is accepted under every C standard to match common compiler behavior.
 
-**One row is read in every standard**, because the compilers do: `_BitInt(N)` is C23's, and gcc 15 accepts
-`struct bits { unsigned _BitInt(3) three : 3; _BitInt(13) signed_wide : 13; _BitInt(5) plain; };` with `-std=c99`,
-`-std=c11`, `-std=c17` **and** `-std=gnu89` (exit 0, no diagnostic), while clang 18 accepts it in `-std=c++23`. A reader
-that gated it on C23 misread a legal declaration as a call whenever the standard was not detected — no compile database,
-a header opened on its own — and the struct came out with no members at all. The gate is open in every standard the
-server knows; the detector around it still requires a parenthesised width followed by an identifier, so a variable named
-`_BitInt` is untouched.
+## Preprocessing
 
-## 3. Preprocessing
-
-| Ability | What it does |
+| Ability | Support |
 | --- | --- |
-| `#include` | angle and quote forms; search paths from the database, the configuration or the toolchain; a path nothing places falls back to tail matching; each directive records its resolution |
-| `#define` | object-like and function-like, variadic (`...` and `__VA_ARGS__`), `#` stringification, `##` pasting, `__VA_OPT__` |
-| `#undef` | recorded, so the macro environment is tracked point by point |
-| Conditionals | `#if`/`#elif`/`#else`/`#endif`, `#ifdef`/`#ifndef`, C23's `#elifdef`/`#elifndef`; expressions are evaluated as integer constants |
-| `#pragma`, `_Pragma` | recorded and ignored as the standard says |
-| Predefined macros | `__STDC__` and `__STDC_VERSION__` follow the selected standard; the toolchain's own markers (`_MSC_VER`, `_WIN32`, `__GNUC__`, `__clang__`) follow the compiler |
-| Macro environment | **the set of macros visible at each position** is recorded, and hover, completion, references and rename ask it rather than searching the text |
+| `#include` | Angle and quote forms; search paths from the database, configuration and compiler; tail matching as a fallback. |
+| `#define` / `#undef` | Object-like, function-like and variadic macros; `#`, `##`, `__VA_OPT__`; definitions and undefinitions tracked by position. |
+| Conditionals | `#if`/`#elif`/`#else`/`#endif`, `#ifdef`/`#ifndef`, C23 `#elifdef`/`#elifndef`; constant expressions are evaluated. |
+| `#pragma`, `_Pragma` | Recorded and otherwise ignored. |
+| Predefined macros | `__STDC__` and `__STDC_VERSION__` follow the selected standard; compiler markers such as `_MSC_VER`, `_WIN32`, `__GNUC__` and `__clang__` follow the compiler. |
+| Macro environment | The macros in force at each position are recorded and consulted by hover, completion, references and rename. |
 
-## 4. Semantic analysis
+## Semantic analysis
 
-| Ability | What it answers |
+| Ability | Support |
 | --- | --- |
-| Scopes | blocks, function parameters and bodies, `struct`/`union`/`enum` (including C23 fixed underlying types), `typedef` names, `goto` labels, file scope; an anonymous `struct`/`union` member is promoted to the enclosing type |
-| Types | built-in types, pointers, arrays, function pointers, bit-fields, `typedef` chains, qualifiers, compound literals, variable-length arrays |
-| Names | visibility along the scope chain, `extern`/`static` redeclarations, `__typeof__`, names that a macro produced |
-| Members | `struct`/`union` member lists (anonymous members, bit-fields, flexible array members); the right of `.`/`->` is answered from the object's type |
-| Calls | argument count, argument types, variadic functions, return type; a call through a function pointer is answered from the pointer's type |
-| Constants | `#if` expressions, array extents, enumerator values |
-| The index | the cross-file declaration table, the `#include` graph, member-list caches, and the summary cache (`.cppls`) |
+| Scopes | Blocks, function parameters and bodies, `struct`/`union`/`enum` (including C23 fixed underlying types), `typedef` names, `goto` labels and file scope; anonymous aggregate members are promoted. |
+| Types | Built-in types, pointers, arrays, function pointers, bit-fields, `typedef` chains, qualifiers, compound literals and variable-length arrays. |
+| Names | Scope-chain visibility, `extern`/`static` redeclarations, `__typeof__` and macro-generated names. |
+| Members | Aggregate member lists, including anonymous members, bit-fields and flexible arrays; `.` and `->` use the object or pointer type. |
+| Calls | Argument count and types, variadic functions, return types and calls through function pointers. |
+| Constants | `#if` expressions, array extents and enumerator values. |
+| Index | Cross-file declarations, the include graph, member caches and the summary cache. |
 
-## 5. LSP features
+## LSP features
 
-| Feature | What it gives for C |
+Most LSP features are shared with C++. For the complete list, see the table in
+[`cpp-support.md`](cpp-support.md#lsp-features). C-specific behavior is summarized here:
+
+| Feature | C behavior |
 | --- | --- |
-| `textDocument/completion` | names in scope (locals → the file → included headers), `.`/`->` members, macros, keywords, `#include` file names; with the range to replace, a `sortText` that is the analysis's own order, snippets when the client supports them, and `completionItem/resolve` for documentation |
-| `textDocument/hover` | macros first (a `#define` **is** its value), then the declaration (signature/type), then the type of the expression; the comment next to the declaration comes with it, its Doxygen inline commands (`@c`, `@p`) rendered; a struct also says what it costs in memory, and an attribute or a macro written **against** a declaration is drawn above its signature with the macro expanded — a macro that is a statement of its own is not |
-| `textDocument/signatureHelp` | the list of overloads with `activeParameter` — the position of the argument being typed |
-| `textDocument/definition` | the declaration of a macro, type, function or variable, across files through the index |
-| `textDocument/implementation` | a function declaration → its definition, across files |
-| `textDocument/typeDefinition` | a `typedef`/`struct` name → the definition of its type |
-| `textDocument/references` | a macro's uses **exactly** — the macro environment decides each one, including those reached under a conditional `#include` or `#if` (shown, and refused by rename); an ordinary name through the same query the code lens counts, so the number a lens shows and the places a click reveals cannot disagree |
-| `textDocument/rename` + `prepareRename` | a macro's uses, or an ordinary name's — written as one `WorkspaceEdit` over the list Find References answers; refused with the protocol's `null` while the index still has work (half a rename is a broken build) or when the new spelling is not one identifier |
-| `textDocument/documentHighlight` | occurrences of the same name in the current file |
-| `textDocument/documentSymbol` | the file's own declaration tree, **including what `#if 0` removes** (the reader is editing it), with a range for the whole declaration and one for the name |
-| `workspace/symbol` | the declarations the project index holds, by name |
-| `callHierarchy` | incoming and outgoing calls of a function |
-| `textDocument/selectionRange` | the chain of syntax nodes around the cursor |
-| `textDocument/foldingRange` | brace blocks, comments, `#region`, runs of `#include` |
-| `textDocument/documentLink` | the path of an `#include`, as a link to the file |
-| `textDocument/inlayHint` | parameter names; `auto`/range-for types; enumerator values. Categories and label length come from `[inlay]` |
-| `textDocument/codeAction` | `source.include`: an unresolved name → an edit adding the header that declares it |
-| `textDocument/semanticTokens` | the standard types (namespace, type, class, enum, typeParameter, parameter, variable, property, enumMember, function, method, macro, keyword, modifier, operator, decorator) and, inside string literals, `printf`/`scanf` format fields (`formatSpecifier`, `formatArgument`, `formatConversion`, `formatEscape`) |
-| `textDocument/diagnostic` | **pull mode**: syntax errors plus the rules in §6 |
-| `textDocument/formatting`, `rangeFormatting`, `willSaveWaitUntil` | whole-file and range formatting — clang-format from `PATH` by default (`[format] formatter`), or the built-in `cpp_formatter` |
-| `workspace/didChangeConfiguration` | `.cppls.toml` and editor settings — see [`configuration.md`](configuration.md) |
+| Completion | Names in scope, `.`/`->` members, macros, C keywords, `#include` file names; no C++ keywords or constructs. |
+| Hover and signature help | Declarations, types, documentation, struct layout and macro expansion; overloads where applicable. |
+| Definition, references and types | Macros, types, functions, variables and typedefs; macro uses follow the macro environment. |
+| Rename and highlights | Ordinary names and macro uses; rename is refused while indexing is pending or the new spelling is invalid. |
+| Symbols, hierarchy and structure | Document/workspace symbols, call hierarchy, selection and folding ranges, include document links. |
+| Inlay hints and semantic tokens | Parameter names, supported deduced types, enumerator values and the configured hint categories; C semantic tokens, macro tokens and `printf`/`scanf` format fields. |
+| Diagnostics and code actions | C rules listed below, pull or push delivery, and fixes for eligible C checks and `source.include`. |
+| Formatting | `clang-format` or the built-in `cpp_formatter`; whole-file, range and save-time formatting. |
 
-## 6. Diagnostics
+## Diagnostics
 
-The registry is the one [`cpp-support.md`](cpp-support.md) §6 lists. A rule that only means something in C++ — access
-control, `override`/`final`, concepts, contracts, `auto`, the Unreal rules — is **skipped** for a C file rather than
-run and silenced, so it costs nothing and cannot fire. Twenty-one codes can fire in C:
+The following rules can fire for a file known to be C. The full registry, including C++-only rules, is in
+[`cpp-support.md`](cpp-support.md#diagnostics). `[diagnostics].enable` and `disable` select rules by code.
 
-| Code | Severity | Meaning |
-| --- | --- | --- |
-| `syntax-error` | Error | the text does not parse |
-| `param-type-check` | Error | an argument's type cannot go to the parameter |
-| `assign-type-check` | Error | an assignment or initialisation does not fit the type |
-| `undefined-field` | Error | the member is not in the `struct`/`union` |
-| `unresolved-call-or-receiver` | Error | the name is not declared |
-| `redefinition` | Error | the same entity is defined twice in one scope |
-| `argument-count` | Error | the call passes the wrong number of arguments |
-| `return-type-mismatch` | Error | a `return` does not fit the declared type |
-| `missing-return` | Error | a function that promises a value can reach its end |
-| `dangling-return` | Error | a pointer to something that dies when the function returns — a local, or a pointer a local handed out |
-| `use-after-free` | Error | a pointer read after the memory it refers to was released — by `free`/`realloc`, or by a call to a function whose fact says it frees that argument |
-| `macro-redefined` | Warning | the same macro is redefined with a different body |
-| `include-not-found` | Warning | the `#include` was not found — a warning, because the search is ours rather than the compiler's |
-| `missing-include` | Warning | a type is used and no include in this file declares it |
-| `unnecessary-branch` | Warning | a branch that cannot run |
-| `assignment-in-condition` | Warning | an assignment inside a condition |
-| `macro-parentheses` | Warning | a macro body without parentheses of its own |
-| `unused` | Hint | a local nothing reads (`[[maybe_unused]]` and RAII-shaped declarations are not reported) |
-| `braces-around-statements` | Hint | a single-statement branch without braces |
-| `simplify-boolean-expr` | Hint | a boolean expression that can be simplified |
-| `else-after-return` | Hint | an `else` after a `return` |
+### Errors
 
-`[diagnostics].disable` turns one off by name, and the severities are the registry's own — a client that shows only
-errors shows exactly the rows marked Error here.
+| Code | Meaning |
+| --- | --- |
+| `syntax-error` | The file does not parse. |
+| `param-type-check` | An argument cannot convert to the parameter type. |
+| `assign-type-check` | An assignment or initialization type does not match. |
+| `deref-type-check` | `*` applied to something that is not a pointer. |
+| `bitfield-width` | A bit-field is wider than its underlying type. |
+| `undefined-field` | The member is not declared by the type. |
+| `unresolved-call-or-receiver` | The name is not declared. |
+| `redefinition` | The same entity is defined twice in one scope. |
+| `argument-count` | The call passes the wrong number of arguments. |
+| `return-type-mismatch` | The returned value does not convert to the return type. |
+| `unresolved-type` | The type name is not declared. |
+| `missing-return` | A function that must return a value can reach its end. |
+| `dangling-return` | A returned pointer refers to something that dies at return. |
+| `use-after-free` | Memory is read after `free`, `realloc` or a freeing call. |
+
+### Warnings
+
+| Code | Meaning |
+| --- | --- |
+| `unnecessary-branch` | A branch cannot run. |
+| `macro-redefined` | A macro is redefined with a different body. |
+| `include-not-found` | An `#include` cannot be resolved. |
+| `missing-include` | A type is used without including a header that declares it. |
+| `assignment-in-condition` | An assignment appears inside a condition. |
+| `macro-parentheses` | A macro body lacks its own parentheses. |
+
+### Hints
+
+| Code | Meaning |
+| --- | --- |
+| `unused` | A declaration is not read. |
+| `braces-around-statements` | A single-statement branch has no braces. |
+| `simplify-boolean-expr` | A boolean expression can be simplified. |
+| `else-after-return` | An `else` follows a branch that returns. |

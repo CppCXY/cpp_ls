@@ -1,85 +1,81 @@
-# `cpp_inspect` — the protocol
+# `cpp_inspect`
 
-One binary that answers one question about one project, for **programs** rather than people. Its first client is an AI
-agent working on this analysis, so the answers are JSON on stdout, the command list is itself a command, and many
-questions can be asked in one process.
+`cpp_inspect` answers questions about a C or C++ project from the command line and prints one JSON object per answer.
+It is intended for scripts, editor integrations and other tools that need the analysis without an editor session.
 
-```text
-cpp_inspect --project C:\src\test_cpp --file src/templates.cpp type --needle "Pair<int, int>{1, 2}.sum" --shift 20
-cpp_inspect --project C:\src\test_cpp --file src/smart_pointers.cpp hover --needle "node->twin" --text
+```bash
+cpp_inspect --project <root> --file src/main.cpp hover --needle value
+cpp_inspect --project <root> --file src/main.cpp --cook diagnostics
+cpp_inspect --project <root> modules --text
 cpp_inspect --fixture "a.cpp=struct Widget { int size() const { return 1; } };" --needle size hover
 cpp_inspect caps
 ```
 
-The implementation is `crates/cpp_inspect`; its `README.md` is a short version of this file.
+`--text` prints the human rendering instead of JSON. Verbose output never goes to stdout: timing, logs and help go to
+stderr.
 
-## 1. The envelope
+## Output format
 
-One JSON object per answer on stdout:
+A successful single-command answer has this shape:
 
 ```json
-{"schema":1,"ok":true,"command":"hover","answer":{"at":80,"where":"2:31","markdown":"```cpp\nWidget w\n```…"}}
+{"schema":1,"ok":true,"command":"hover","answer":{"at":80,"where":"2:31","markdown":"..."}}
 ```
 
-| key | meaning |
+A failure replaces `command` and `answer` with an error:
+
+```json
+{"schema":1,"ok":false,"error":{"code":"failed","message":"..."}}
+```
+
+| Field | Meaning |
 | --- | --- |
-| `schema` | the protocol's version — `1`. It moves when the **envelope's shape** does, not when a command is added. |
+| `schema` | Protocol version. It changes when the envelope shape changes, not when a command is added. |
 | `ok` | `true` for an answer, `false` for a failure. |
-| `command` | which command answered, so a batch reader can pair each line with its request. |
-| `answer` | the command's own value — the same value `--text` renders for a person. A command's `answer` is described in §3. |
-| `error` | on `ok: false`: `{"code":"failed","message":"…"}`. JSON as well, so a consumer has one shape to parse. |
+| `command` | The command that answered. Present on single-command answers. |
+| `answer` | The command-specific value. |
+| `error` | On failure, an object with `code` and `message`. |
 
-The exit code says the same to a shell: `0` answered, `2` failed, `3` the worker panicked. `--text` prints the human
-rendering instead of the envelope; it is never mixed with JSON, so a pipeline can rely on stdout being one or the other.
+Exit status is `0` when an answer was produced, `2` for a command that could not run, and `3` when the worker thread
+panicked.
 
-**No progress, logs or warnings ever go to stdout.** The debug-build warning and `--time` go to stderr, so a consumer
-that reads stdout line by line is never surprised by a line that is not an envelope.
+## `caps`
 
-## 2. `caps` — the list an agent starts from
+`cpp_inspect caps` prints the command list as JSON: command names, summaries, whether a position is required, argument
+names and types, and the global options. Use it as the discovery entry point for an agent or a script.
 
-`cpp_inspect caps` prints every command as JSON: name, one-sentence summary, whether it needs a position, and each
-argument with its type and whether it is required. It is the **only** place the vocabulary is written down; a command
-added to the binary and not to `caps` is a command an agent cannot find.
+## Commands
 
-```json
-{"schema":1,"ok":true,"command":"caps","answer":{
-  "protocol":"JSON on stdout. …",
-  "commands":[{"name":"type","summary":"The type of the expression at the position, as the analysis spells it.",
-               "position":true,"args":[]}, …],
-  "globals":[{"name":"project","type":"path","summary":"The project root. …"}, …]}}
-```
-
-## 3. The questions
-
-| command | `answer` | needs a position |
+| Command | Answer | Position |
 | --- | --- | --- |
-| `type` | `{at, where, type}` or `{at, where, unknown}` | yes |
-| `hover` | `{at, where, markdown}` | yes |
-| `define` | `{at, where, chosen, declarations:[…]}` | yes |
-| `members` | `{class, count, members:[{name, kind, declared_in, depth, …}]}` | — (`--class`) |
-| `macro` | `{at, where, name, defined_at, body}` | yes |
-| `complete` | `{at, where, items:[…]}` | yes |
-| `facts` | `{file, matched, total, facts:[{name, kind, line, column, scope, type_of, returns, …}]}` | — (filters) |
-| `inlay` | `{file, hints:[{line, column, label, kind}]}` | — |
-| `diagnostics` | `{file, reading, unplaced, findings:[{code, line, column, message}]}` | — |
-| `summary` | `{file, key, includes:[…], counts:{…}}` | — |
-| `tree` | `{at, nodes:[{kind, text, …}]}` (innermost first) | yes |
-| `grep` | `{pattern, matched, nodes:[{kind, text, …}]}` | — (`pattern`) |
-| `inactive` | `{file, regions:[{from, to, line, column}]}` | — |
-| `format` | `{format_version, reading_fingerprint}` | — |
-| `stats` | `{text}` — the session's counters | — |
-| `sweep` | `{files_answered, findings, codes:[{code,count}], by_file:[{file,findings:[…]}]}` | — (`--code`, `--including`) |
-| `modules` (alias `module-graph`) | `{complete, pending_files, pending_units, files:[{file, module, partition, interface, private_fragment, imports:[{kind, module?, resolved, reexport, private, conditional, at}]}]}` | — (`--including`) |
-| `caps` | the command list | — |
-| `batch` | one envelope per input line | — |
+| `type` | `at`, `where`, and either `type` or `unknown` | yes |
+| `hover` | `at`, `where`, `markdown` | yes |
+| `define` | `at`, `where`, the chosen declaration (`picked`) and all candidates (`found`) | yes |
+| `members` | `class`, `count`, `members`, `unlisted` | `--class` |
+| `macro` | the macro in force (name, file, line, function-like) or `unknown` | yes |
+| `complete` | `at`, `where`, `scope`, `prefix`, `count`, `items` | yes |
+| `facts` | `file`, `matched`, `total`, `facts` | — |
+| `inlay` | `file`, `parameters`, `types` | — |
+| `diagnostics` | `file`, `reading`, `unplaced`, `findings`; needs `--cook` | — |
+| `summary` | `file`, `key`, `includes`, `declarations`, `macros`, `cooked_reading` | — |
+| `tree` | `at`, `where`, `ancestors` | yes |
+| `grep` | `pattern`, `nodes` | `PATTERN` |
+| `inactive` | `file`, `exact`, `assumed_undefined`, `regions` | — |
+| `rendering` | `file`, `bytes`, `from`, `to`, `text` | — |
+| `format` | `format_version`, `reading_fingerprint` | — |
+| `stats` | `text` (session counters) | — |
+| `sweep` | `database`, `not_in_the_database`, findings by code and by file | — |
+| `modules` | `complete`, `pending_files`, `pending_units`, `files` with imports | — |
+| `caps` | protocol, commands, globals | — |
+| `batch` | one response per input line | — |
 
-A position is `--at <byte>`, `--needle <text>` (plus `--occurrence`, `--last`, `--shift`), or `--line`/`--col`. Every
-`answer` that used a position carries `at` (the byte) and `where` (`line:column`), so a consumer can echo back what was
-asked without recomputing it.
+A position is `--at <byte>`, `--needle <text>` (with `--occurrence`, `--last` and `--shift`), or `--line`/`--col`.
+`--col` is a 1-based byte column. Answers that use a position also carry `at` and `where` (`line:column`).
+`rendering` accepts `--at` and `--limit` to slice the cooked text.
 
-## 4. `batch` — many questions, one process
+## Batch mode
 
-Newline-delimited JSON requests on stdin, one envelope per line on stdout:
+`cpp_inspect batch` reads newline-delimited JSON requests on stdin and writes one response per line:
 
 ```json
 {"command":"hover","file":"a.cpp","at":80}
@@ -87,76 +83,52 @@ Newline-delimited JSON requests on stdin, one envelope per line on stdout:
 {"command":"diagnostics","file":"a.h","cook":true}
 ```
 
-Each request is turned into **the argument list a person would have typed** and parsed by the same `clap` grammar the
-command line uses, so every flag, default and error message is the command line's — a second parser would be a second
-protocol to keep in step.
+Each request is parsed by the same command-line grammar as a direct invocation, so argument names, defaults and
+errors are identical. A session is reused while the project, file, mode and database do not change. Requests and
+responses are matched by line order; batch success responses omit `command`:
 
-The session is **reused while the project and file do not change**. Opening, indexing and cooking a project is the cost,
-and a series of questions about one file should pay it once. A line that fails to parse, or whose request has no
-`command`, gets an `ok:false` envelope and the run continues.
-
-## 5. A project, or a fixture
-
-* `--project DIR --file PATH` — a real project: the file is read as part of it, and its index is what cross-file
-  questions see. `modules` is about the whole project and may omit `--file`; it picks a source file only to
-  open the session.
-* `--index` — index every project file (slower; what questions about the project's *breadth* need).
-* `--all-files` — with `--index`, take every source file under the root.
-* `--cook` — build the cooked reading (macros expanded, untaken branches gone). `diagnostics` needs it; a hover on a
-  declaration usually does not.
-* `--fixture name=text` or `name=@path` — a temporary project the tool writes, asks about, and removes. `--keep` leaves
-  it and prints its root on stderr.
-* `--time` — the setup's timings, on stderr.
-
-A fixture is written **to disk** rather than read from memory on purpose: an in-memory provider would make the
-fixture's questions go down a different path from the ones a reader asks in an editor.
-
-## 6. Its own database
-
-The tool indexes into **`inspect.db`** in the project's cache directory — `<project>/.cppls/inspect.db`, `--db NAME` to
-change it — and never into the server's `cache.redb`.
-
-That separation is not cosmetic: a summary database carries a `generation` per writer, and a collection on one side
-evicts rows the other is using. A tool indexing the same project an editor has open would be that second writer on every
-run. Two files, one directory, no interference — and the rows are still shared with the checkout, which is where they
-are expensive to rebuild.
-
-## 6.5 `sweep` — a whole project's findings
-
-The question the deleted probe tests answered by hand. Every file the session holds is cooked and diagnosed, and the
-findings are grouped by code with a per-file list under them:
-
-```text
-cpp_inspect --project E:\corpora\redis --file src/dict.c sweep
-cpp_inspect --project E:\corpora\redis --file src/dict.c sweep --code unresolved-call-or-receiver --including "redis\src"
+```json
+{"schema":1,"ok":true,"answer":{...}}
 ```
 
-`--index --all-files` are **implied** — a sweep of one file is what `diagnostics` already is. `--code` keeps just the
-named codes and `--including` keeps just the files whose path contains a substring; the two filters every measurement in
-`docs/worklog.md` needs, because a project measured against a platform it was not written for has classes that are the
-platform's fault and must be named as such rather than counted as defects.
+A malformed request returns a failure object for that line and processing continues.
 
-The answer is the same `Session::diagnostics` the server answers a pull with, so a number here and a squiggle there are
-the same claim; what the sweep adds is that a **project** is measured rather than a file. On redis 8.x it answers 222
-files and 1 429 findings in **74 s** — the same work the probe did in 77 s, without a second client.
+## Project and fixture modes
 
-## 6.6 `modules` — the module/import graph
+- `--project DIR --file PATH` — ask about a file in a project. Cross-file answers use the project index. `modules` can
+  choose a source file itself when `--file` is omitted.
+- `--index` — index every project file. This is slower and is needed only for questions about project-wide breadth.
+- `--all-files` — with `--index`, use every source file under the root rather than only the file named by `--file`.
+- `--cook` — build the cooked reading (includes expanded, inactive branches removed, macros expanded). Diagnostics
+  require it; many declaration questions do not.
+- `--fixture name=text` or `name=@path` — write a temporary project, answer from it and remove it. `--keep` keeps it
+  and prints the root on stderr.
+- `--time` — print stage timings to stderr.
+- `--db NAME` — use a different database name inside the project cache.
 
-`modules` reads the summaries of the whole project and prints the files that declare a module or write a
-module/partition/header-unit import, together with the imports each file writes:
+Fixtures are written to disk so they follow the same reading path as real files.
 
-```text
-cpp_inspect --project E:\work\modules modules
-cpp_inspect --project E:\work\modules modules --including src/geometry --text
+## Database
+
+`cpp_inspect` stores its summaries in `inspect.db` under the project's cache directory, not in the server's
+`cache.redb`. The separate database lets the tool run beside an editor without sharing a cache generation.
+
+## `sweep`
+
+`sweep` cooks and diagnoses the project's source files and groups findings by code. `--file` names the session file.
+The command seeds every project source; `--code` limits the findings to named codes and `--including` limits files by
+a path substring. `--limit` bounds the findings listed per file (default 12).
+
+```bash
+cpp_inspect --project <root> --file src/main.cpp sweep
+cpp_inspect --project <root> --file src/main.cpp sweep --code unresolved-call-or-receiver --including src/
 ```
 
-The command implies `--index --all-files`; `--file` may be omitted, in which case a source file is chosen
-only so the session can be opened. `--text` prints the human rendering and `--including` filters the
-files by path substring.
+## `modules`
 
-Each edge carries `kind` (`module`, `partition` or `header-unit`), `resolved` when the index or the
-summary can name a file, and `reexport`, `private`, `conditional` and `at` (the import's rendering
-offset). A named module is resolved through the project's interface table; partitions and header units
-are resolved in the summary when the file was read. `complete`, `pending_files` and `pending_units` report
-whether indexing was still running; an unresolved header unit is absent from the graph and remains a
-diagnostic.
+`modules` reads project summaries and prints module units, partitions and their module, partition and header-unit
+imports. It implies a full project index. `--file` is optional, and `--including` filters files by path substring.
+
+Each import carries `kind` (`module`, `partition` or `header-unit`), `resolved` when a file is known, `reexport`,
+`private`, `conditional` and `at`. `complete`, `pending_files` and `pending_units` report whether indexing is still in
+progress. Unresolved header units are absent from the graph and remain diagnostics.

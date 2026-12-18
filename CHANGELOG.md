@@ -3,13 +3,129 @@
 All notable changes to `cpp_ls` are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/),
 and the project adheres to [Semantic Versioning](https://semver.org/).
 
-## [0.7.0] unrelease
+## [0.7.0] - 2026-12-18
 
-- **Module editor workflows.** Rename module and partition names across declarations and imports; convert
-  `#include` to named-module or header-unit imports and back; create a module interface wrapper from a header
-  with the `cppls.createModuleInterface` server command; generate a missing implementation unit as a code
-  action. Header-unit imports that resolve to a module unit get their own diagnostic, and `cpp_inspect modules`
-  reports the summary-based module/import graph.
+### Added
+
+- **C++20 module semantics.** Imported modules now expose only exported declarations. Re-exported module, partition
+  and header-unit edges are followed; private module fragments, conditional imports and implicit-import rules are
+  enforced. Visibility and reachability are separate: declarations named by exported using-declarations and members
+  of reachable classes stay reachable for type and member queries, while unexported ambient names in included headers
+  do not become importable names.
+- **Module diagnostics.** Added `module-interface-duplicate`, `module-import-cycle`, `module-import-implementation`,
+  `module-name-mismatch`, `module-partition-mismatch`, `module-export-misplaced`, `module-header-unit-not-found` and
+  `module-header-unit-is-module`.
+- **Module editor workflows.** Rename module and partition names across declarations and imports; convert `#include`
+  to named-module or header-unit imports and back; create a module interface wrapper with the
+  `cppls.createModuleInterface` command; generate a missing implementation unit as a code action. `cpp_inspect modules`
+  reports the summary-based module graph.
+- **Function-try-block parsing.** A function-try-block is represented as one declaration with its handler sequence.
+- **Compiler builtins and clang-cl.** clang-cl is recognized as a toolchain dialect. Implicit declarations for common
+  GCC, Clang, MSVC and clang-cl builtin functions take part in type inference and overload checking.
+- **C++26 reflection parsing.** Added parsing for annotation operands, `consteval` block declarations, spliced
+  declarations and bare type splices in type-only positions.
+- **Workspace load API.** `cpp_code_analysis::workspace` provides an explicit dependency graph for loading summaries,
+  renderings and program units through `Need`, `ArtifactKey`, `LoadPlan` and `Workspace`.
+
+### Changed
+
+- **Reading model.** Preprocessor directives are read from source and masked before parsing; written, directive and
+  cooked readings are separate. Request paths use written tokens and rendered views with mapped ranges, replacing the
+  raw buffer-view pipeline and the parser's own preprocessor-directive grammar.
+- **Workspace loading.** Summary, rendering and program reads are scheduled as artifacts in the dependency graph.
+  Completion loads members through the same graph, and a program records the interface unit it was read for.
+
+### Fixed
+
+- **Module navigation.** Import definition, hover and document links resolve through rendered offsets; hover on an
+  import names its interface; module declarations show name, unit kind, file and comment. Signature help for a module
+  interface can fall back to the stored parameter list when candidate offsets do not match the rendering. Module
+  interfaces are queued before their summaries are indexed, and an already queued interface no longer causes repeated
+  scheduling.
+- **Exported using-declarations.** Declarations named by exported using-declarations are now reachable through their
+  target facts. This restores member and static-member completion through aliases such as `nlohmann::json`; using-alias
+  targets inside conditional class bodies resolve correctly, and `cpp_inspect` reads imported module programs so its
+  answers match the server.
+- **Hover.** Lambda variables show their capture, parameters, qualifiers and return type; macro expansion text is
+  restored and large undecided overload sets are shortened; a resolved declaration wins over an uninvoked function-like
+  or conditional macro. Declaration locations use the declaration file's coordinates, annotation operands resolve,
+  and names in inactive regions are labeled.
+- **Completion.** Qualified names are resolved through using-directives; using-directive arguments offer only
+  namespace names and the directive form is offered as a snippet; the synthetic directive binding is no longer
+  offered as a variable. Case-insensitive prefix matching handles typed uppercase initials, and C files no longer
+  receive C++ keywords.
+- **Inlay hints.** Reference bindings are no longer annotated as conversions; conversion hints are mapped to the
+  correct file positions after rendering.
+- **Parser declarations and templates.** Fixed template declarations in statement blocks, `__extension__` before
+  using-declarations, trailing declarator specifiers on class definitions, casts to builtin character types and GNU
+  `__int128`, template-parameter restoration across rollback, duplicate parameter declarations, qualified
+  template-parameter names, dependent qualified-member comparison, and parenthesized template-id plus concept-id
+  parsing.
+- **Name resolution and inference.** Inline and unnamed namespaces resolve for navigation and inlay hints; constraints
+  are read from the typed AST so qualified constraints such as `n::A<T>` bind their parameter; template deduction
+  strips cv qualifiers; function-type parameter lists keep nested commas; scoped-enumerator membership, lambda-valued
+  variables and immediately invoked lambdas are classified correctly. Constrained template parameters bind their names,
+  semantic-token ranges follow written coordinates, readonly modifiers propagate to uses, and `#include_next` origins
+  are preserved.
+- **C and C++ requests.** Completion, hover, selection and header jumps use the file's own language instead of
+  re-parsing it as C++; completion follows the selected language.
+- **C++26 headers and typing.** Reflection calls, pack indexing and member-pointer template arguments parse in the
+  GCC 16.2 C++26 libstdc++ headers; the `std` namespace from `<bits/utility.h>` is no longer leaked into later
+  headers. `std::define_static_array` produces a `std::span<const T>` result, so `size()` and indexing resolve.
+- **Layout.** A base class with an unresolved layout is no longer treated as empty; the layout is withheld instead of
+  reporting incorrect sizes and alignments.
+- **Preprocessing.** A macro binding remains in force until a later `#undef`, and macro-opened scopes and split
+  declarations are read from the preprocessor's written view.
+
+### Performance
+
+- **Analysis requests.** Requests reuse the file's parse and share one shape table; inlay hints walk the tree once;
+  alias and operator substitutions stay structural; declaration tables are threaded through queries, and a file view
+  owns its syntax analysis.
+- **Cache and module loading.** Deep `ComputedType` trees (up to 8192 nodes) are kept in stored program facts, so the
+  standard module is no longer re-read on every start. Per-file record warming is recorded per program, and allocator
+  pages are returned after program reads. Opening a file queues only the module interfaces it imports rather than
+  every module interface in the project.
+- **Lookup and semantic tokens.** Written token and directive readings are cached; written spans are resolved by
+  binary search; inline-namespace lookup examines candidates for the requested name instead of scanning declarations;
+  semantic tokens reuse cached tokens and classify predefined macros from the token stream.
+
+### Documentation
+
+- Rewrote the README, reference documentation and contributor guides for configuration, C and C++ support, modules,
+  `cpp_check` and `cpp_inspect`; completed the diagnostic and option tables and removed stale links.
+
+## [0.6.1] - 2026-12-11
+
+### Added
+
+- **Include Cleaner.** `unused-include` reports a direct include whose closure contributes nothing this file uses and
+  carries a removal fix. It is enabled with `[diagnostics] include_cleaner = true`.
+- **Fixable style diagnostics.** Style findings carry compact repair recipes and code actions, including
+  `use-nullptr`, `use-override`, `use-auto`, `braces-around-statements`, `simplify-boolean-expr`, `else-after-return`,
+  `unused`, `missing-return`, `cstyle-cast` and `implicit-bool-conversion`.
+- **Localized diagnostics.** Check diagnostics built with format strings and Unreal diagnostics now use the selected
+  locale.
+
+### Changed
+
+- **Analysis executor.** Analysis jobs run on one CPU compute executor instead of a global rayon pool. Cook renders and
+  decodes per file, and the index reuses a worker pool with a wider cold-start wave.
+- **Parser lookahead.** Template-id and qualified-name lookahead are bounded, and angle-bracket matching runs in one
+  pass.
+
+### Fixed
+
+- Static members resolve through a type alias.
+- Hover presents using-declarations as types and stops inventing template aliases.
+- Members of `std::pair` behind a `std::map` iterator are available.
+- A const-removing C-style cast is offered as `const_cast`, and iterator aliases keep their own names.
+- A template-id qualifier keeps its declarator.
+
+### Performance
+
+- The loader reports its stages and returns allocator pages after loading. Parallel indexing and cooking use the
+  shared compute pool.
 
 ## [0.6.0]
 
@@ -217,7 +333,7 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
   is read as a compilation database, next to `compile_commands.json`: same per-file arguments, plus `work-directory`
   resolution and the `baseline-arguments` + `local-arguments` split. A directory that has both is read as
   `compile_commands.json`, which describes the build that ran. See
-  [`docs/configuration.md` §1](docs/configuration.md#the-two-database-formats).
+  [`docs/configuration.md`](docs/configuration.md#build-databases).
 
 ### Fixed
 

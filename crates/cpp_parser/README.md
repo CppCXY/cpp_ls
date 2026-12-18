@@ -3,83 +3,60 @@
 [![crates.io](https://img.shields.io/crates/v/cpp_parser.svg)](https://crates.io/crates/cpp_parser)
 [![docs.rs](https://img.shields.io/docsrs/cpp_parser.svg)](https://docs.rs/cpp_parser)
 
-**A lossless C and C++ parser over preprocessed text** — a [rowan](https://github.com/rust-analyzer/rowan) CST with
-error recovery, the tree every layer above this one reads. No semantic analysis, no name resolution, no opinion about
-what a declaration means: a token in, the same token out.
+A lossless C and C++ parser over preprocessed text. The result is a [rowan](https://github.com/rust-analyzer/rowan)
+CST with error recovery and typed accessors. The parser handles syntax; preprocessing and semantic analysis live in
+the crates above it.
 
 ```rust
-use cpp_parser::{CppParser, ParserConfig, CppTranslationUnit};
+use cpp_parser::{CppParser, ParserConfig};
 
 let tree = CppParser::parse("struct S { int n; };", ParserConfig::default());
-let unit = CppTranslationUnit::cast(tree.get_red_root()).expect("a translation unit");
 assert!(tree.get_errors().is_empty());
+let unit = tree.get_unit();
 ```
 
-## What it reads
+## Scope
 
-| Standard | Constructs |
-| --- | --- |
-| C++11 … C++23 | as the standards define them — concepts, modules, coroutines, deducing `this`, `if consteval`, multidimensional subscript, `<=>`, `using enum`, `#elifdef` |
-| **C++26** | **static reflection** (`^^T`, `[: r :]`, the three splice positions) and **contracts** (`pre(…)`, `post(…)`, `contract_assert(…)`) — parsed without a feature bit, because no earlier standard gives those tokens a meaning |
-| C23 | `typeof`/`typeof_unqual`, `constexpr`, `nullptr`, `#elifdef` |
-| CUDA | `__global__`/`__device__`/`__host__`, `<<<…>>>` launches, built-in vector types |
-| GNU / MSVC / Clang | statement expressions, `__typeof__`, `__attribute__`, `__declspec`, `__try`/`__except`, `_STD_BEGIN`-shaped macro prefixes |
+- C++11 through C++26, C23, CUDA, and common GNU, MSVC and Clang extensions.
+- Static reflection, contracts and pack indexing syntax for C++26.
+- Lossless trees: every token and trivia item appears in order, including syntax errors.
+- Documentation comments (`///`, `//!`, `/**`, `/*!`) have their own token vocabulary.
 
-The construct-by-construct table, with the compiler-verified results, is
-[`docs/cpp-support.md`](../../docs/cpp-support.md) and [`docs/c-support.md`](../../docs/c-support.md).
+The parser does not expand macros, remove inactive branches, resolve names or types, or incrementally reparse a
+tree. It receives preprocessed text; `cpp_toolchain` owns preprocessing, and `cpp_code_analysis` owns meaning.
 
-## What it does *not* do
+The crate ships `cpp_dump` for inspecting a parse:
 
-- **No macro expansion.** The parser is handed text a preprocessor has already produced. `cpp_toolchain` is the
-  preprocessor; a name being a macro is not a question this crate answers, and `--body`/`--macro` were removed from
-  the dump tool for exactly that reason.
-- **No semantics.** `Type`, overloads, members and scopes belong to `cpp_code_analysis`. This crate offers *shapes*:
-  typed nodes over the CST, and predicates about those shapes (`CppDeclarator::get_param_list`, `is_a_pointer`, …).
-- **No incremental reparse.** A tree is of one text. The cache above re-reads a file when it changes.
+```bash
+cargo run -p cpp_parser --bin cpp_dump -- file.cpp --tree
+cargo run -p cpp_parser --bin cpp_dump -- file.cpp --errors-only
+```
 
-## The map
+## Layout
 
 ```text
-lexer         tokens, trivia, and documentation comments (`///`, `//!`, `/**`, `/*!`) as a vocabulary of their own
-parser        the event stream: checkpoints, markers, `complete`/`undo`, and `EventStreamAudit` for the invariants
-grammar       the rules — declarations, declarators, specifiers, expressions, templates, classes, modules, attributes
-syntax        the typed layer over the CST: one node type per construct, and the accessors a reader asks
-symbols       macro bodies and environments by position: what a macro expands to, and where it is in force
-parser_error  the diagnostics a reader sees, with a kind per constructor
-text          `LineIndex`, `Reader`, `SourceRange` — byte offsets and the conversions between them
-kind          the syntax kinds and token kinds: one enum for the tree, one for the lexer
-probes        the tracing switches this crate answers to
+lexer         tokens, trivia and documentation comments
+parser        event stream, checkpoints and recovery
+grammar       C, C++ and extension grammar rules
+syntax        typed nodes and accessors over the CST
+symbols       macro bodies and macro environments by position
+parser_error  parse errors
+text          line indexes, byte offsets and source ranges
+kind          syntax kinds and token kinds
 ```
-
-Every node is typed: `CppDeclaration`, `CppDeclarator`, `CppParamList`, `CppClassDef`, … and each accessor is a
-question about a shape rather than a walk of the text. The two rules those accessors follow are recorded where they
-matter, e.g. [`tests/suite/declarator_shapes.rs`](tests/suite/declarator_shapes.rs) for why a declarator keeps its own
-suffixes.
-
-## Two invariants worth knowing before changing the grammar
-
-1. **Lossless.** Every token the lexer produced appears in the tree, in order, with its text unchanged —
-   `tests/lossless.rs` and `tests/invariants.rs` pin it. A grammar rule that consumes a token without attaching it
-   fails those tests rather than a corpus.
-2. **The version is part of every cache key.** [`VERSION`](src/lib.rs) re-exports `CARGO_PKG_VERSION` in one place,
-   because a summary written by another grammar is a wrong answer, not a missing one.
 
 ## Testing
 
 ```bash
-cargo test -p cpp_parser                 # the suites below
-cargo run -p cpp_parser --bin cpp_dump -- file.cpp --tree     # the tree of a preprocessed file, errors included
+cargo test -p cpp_parser
 ```
 
-```text
-per standard      cpp11 cpp14 cpp17 cpp20 cpp23 reflection contracts
-extensions        extensions_gnu extensions_msvc extensions_clang cuda
-shape             ast declarator_shapes invariants lossless token_range designators direct_init
-the rest          lexer doc doc_lexer doc_shape doc_owner symbols macros parse_cost modern gaps operators features
-```
+The tests are one target (`tests/suite.rs`) over the files in `tests/suite/`. `tests/suite/gaps.rs` lists known
+unsupported constructs. Losslessness and tree invariants are covered by `tests/suite/lossless.rs` and
+`tests/suite/invariants.rs`.
 
-`tests/gaps.rs` is the honest list: constructs the grammar knows it does not read yet, one test per gap, each naming
-the corpus line that found it.
+See [`docs/cpp-support.md`](../../docs/cpp-support.md) and [`docs/c-support.md`](../../docs/c-support.md) for the
+construct-by-construct language reference.
 
 ## License
 
