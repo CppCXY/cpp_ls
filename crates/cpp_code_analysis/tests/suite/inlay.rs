@@ -1010,6 +1010,36 @@ void f() {
     );
 }
 
+/// **A reference binding is not a conversion hint.** `takes_ref(bound)` binds an `int&` to an `int&` parameter and
+/// `takes_value(bound)` passes the same value to `int`; neither changes the type the reader sees. Only the
+/// `takes_long(bound)` call — where `int` actually becomes `long` — draws `→ long`.
+#[test]
+fn a_reference_binding_is_not_a_conversion_hint() {
+    let source = "\
+void takes_ref(int& value);
+void takes_const_ref(const int& value);
+void takes_value(int value);
+void takes_long(long value);
+void f(int& bound) {
+    takes_ref(bound);
+    takes_const_ref(bound);
+    takes_value(bound);
+    takes_long(bound);
+}
+";
+    let session = session_with(&[("/p/a.cpp", source)]);
+    let view = session.view("/p/a.cpp").expect("the file is held");
+    let whole = SourceRange::new(0, view.source.len());
+    let hints: Vec<(usize, String)> = session
+        .conversion_hints(&view, whole)
+        .into_iter()
+        .map(|hint| (hint.offset, hint.label))
+        .collect();
+
+    let at = source.find("takes_long(bound)").expect("the fixture") + "takes_long(bound".len();
+    assert_eq!(hints, vec![(at, "long".to_string())]);
+}
+
 /// **An `initializer_list` constructor takes the whole brace list**, so no element is named: a class declaring both
 /// `V(std::initializer_list<int>)` and `V(int, int, int)` must not label `V v{1, 2, 3}` with the three-parameter
 /// names the language never gives it.

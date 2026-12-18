@@ -1523,7 +1523,25 @@ where
 /// asks, wherever the value stands.
 fn an_implicit_conversion(source: &ComputedType, target: &ComputedType) -> bool {
     source != target
+        && the_type_after_binding(source) != the_type_after_binding(target)
         && sema::convert::conversion_to(source, target, None, |_| None) == Conversion::Implicit
+}
+
+/// **The type a value keeps after a reference binding or a top-level qualifier** — the comparison a conversion hint
+/// must make.
+///
+/// The conversion relation is deliberately broader than a hint: it answers "can this value be used there", and
+/// `Widget` can be used where `Widget&` is expected and `info&` where `info` is. Those are reference bindings, not
+/// conversions whose spelling changed. Reading them as implicit conversions put `Widget → Widget&` after every
+/// reference argument and `info& → info` after `vector::operator[]`. A hint is only useful when the type the reader
+/// sees differs from the type the declaration asks for; references and top-level `const` are what the declaration's
+/// own spelling already says.
+fn the_type_after_binding(type_of: &ComputedType) -> &ComputedType {
+    match type_of {
+        ComputedType::Reference { to, .. } => the_type_after_binding(to),
+        ComputedType::Qualified(qualified) => the_type_after_binding(&qualified.of),
+        other => other,
+    }
 }
 
 /// **The value an `=` introduces** — an expression node, or a bare literal token the parser writes without one.
