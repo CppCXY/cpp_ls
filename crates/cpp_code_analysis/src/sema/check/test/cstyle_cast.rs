@@ -4,8 +4,9 @@
 //! keyword, a functional cast is a call, a parenthesised expression is not a cast at all, and `(void)x` is the
 //! language's way of discarding a value rather than converting it.
 
-use super::{assert_reported, assert_silent_about, codes_of};
+use super::{assert_reported, assert_silent_about, codes_in_family, codes_of};
 use crate::DiagnosticCode;
+use crate::ProjectLanguage;
 
 /// **A C-style cast to a builtin** is the shape the rule exists for: the parentheses name a type, so this is a cast.
 #[test]
@@ -78,5 +79,31 @@ fn parentheses_that_are_not_a_cast_are_silent() {
         &arithmetic,
         DiagnosticCode::CStyleCast,
         "`(a + b)` is an expression, not a type",
+    );
+}
+
+/// **An Ascend C memory-space cast is left to Ascend C.** `(__gm__ float*)p` changes the address space of a pointer;
+/// `static_cast` cannot spell that, so the rule does not ask for it. A plain cast in the same Ascend C file is still
+/// reported.
+#[test]
+fn an_ascend_memory_space_cast_is_not_a_c_style_cast_to_rewrite() {
+    let source = "\
+__aicore__ inline void f(unsigned char* p) {
+    __gm__ float* q = (__gm__ float*)p;
+    int n = (int)q;
+}
+";
+    let codes = codes_in_family(
+        &[("/p/a.cpp", source)],
+        "/p/a.cpp",
+        ProjectLanguage::AscendC,
+    );
+    let reports = codes
+        .iter()
+        .filter(|code| **code == DiagnosticCode::CStyleCast)
+        .count();
+    assert_eq!(
+        reports, 1,
+        "only the plain `(int)` cast is reported, not the `(__gm__ float*)` cast: {codes:?}"
     );
 }

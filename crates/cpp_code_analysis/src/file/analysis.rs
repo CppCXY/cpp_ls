@@ -42,6 +42,10 @@ pub struct SyntaxAnalysis {
     closing: Vec<CppSyntaxNode>,
     /// A call expression — parameter names, template arguments and conversions are asked at these.
     calls: Vec<CppSyntaxNode>,
+    /// **An Ascend C/CUDA kernel launch** — `kernel<<<blockDim, l2ctrl, stream>>>(args)`. The triple-chevron
+    /// configuration and the argument list are its two `ArgumentList` children; `parameter_hints` only looks at
+    /// `CallExpr`, so the launch has its own bucket.
+    launches: Vec<CppSyntaxNode>,
     /// **The concepts this tree declares, by qualified name.** `n::A` is keyed whole, which is how the index files
     /// it; a composed concept therefore resolves without a second walk per name it mentions.
     concepts: HashMap<String, CppSyntaxNode>,
@@ -58,6 +62,7 @@ impl SyntaxAnalysis {
             braced: Vec::new(),
             closing: Vec::new(),
             calls: Vec::new(),
+            launches: Vec::new(),
             concepts: HashMap::new(),
         };
         for node in root.descendants() {
@@ -96,6 +101,9 @@ impl SyntaxAnalysis {
             }
             if matches!(kind, CppSyntaxKind::CallExpr) {
                 analysis.calls.push(node.clone());
+            }
+            if matches!(kind, CppSyntaxKind::CudaLaunchExpr) {
+                analysis.launches.push(node.clone());
             }
             if matches!(kind, CppSyntaxKind::ConceptDecl)
                 && let Some(name) = node.children().find_map(CppNameExpr::cast)
@@ -153,6 +161,18 @@ impl SyntaxAnalysis {
             .collect()
     }
 
+    /// **The kernel launches whose start is inside `range`** — the same containment rule as [`Self::calls_in`].
+    pub fn launches_in(&self, range: SourceRange) -> Vec<CppSyntaxNode> {
+        self.launches
+            .iter()
+            .filter(|launch| {
+                let at = usize::from(launch.text_range().start());
+                at >= range.start_offset && at <= range.end_offset()
+            })
+            .cloned()
+            .collect()
+    }
+
     /// **The `ConceptDecl` a qualified name defines**, found without a walk.
     pub fn concept(&self, name: &str) -> Option<CppSyntaxNode> {
         self.concepts.get(name).cloned()
@@ -168,6 +188,7 @@ impl std::fmt::Debug for SyntaxAnalysis {
             .field("braced", &self.braced.len())
             .field("closing", &self.closing.len())
             .field("calls", &self.calls.len())
+            .field("launches", &self.launches.len())
             .field("concepts", &self.concepts.len())
             .finish()
     }

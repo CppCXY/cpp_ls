@@ -139,7 +139,7 @@ variable. The placement checks `contract-on-virtual-function` and `contract-on-d
 | `textDocument/selectionRange` | Syntax-node chain around the cursor. |
 | `textDocument/foldingRange` | Blocks, comments, `#region` ranges and `#include` runs. |
 | `textDocument/documentLink` | Includes, module and partition imports. |
-| `textDocument/inlayHint` | Parameter names, `auto` and deduced types, template arguments, enum values, conversions and closing-brace labels; configured by `[inlay]`. |
+| `textDocument/inlayHint` | Parameter names, `auto` and deduced types, template arguments, enum values, conversions and closing-brace labels; configured by `[inlay]`. In an Ascend C unit the three `<<<…>>>` launch configuration positions are named `blockDim`, `l2ctrl`, `stream`, and the launch's arguments take the kernel declaration's parameter names. |
 | `textDocument/codeLens` | Reference counts for functions, resolved lazily. |
 | `textDocument/codeAction` | `source.include`, definition generation, pure-virtual implementations, module conversions, implementation-unit scaffolding, style fixes and `source.fixAll`. |
 | `workspace/executeCommand` | `cppls.createModuleInterface`; see [`modules.md`](modules.md). |
@@ -215,7 +215,7 @@ Rule names not recognized by the current build are reported. The C subset is lis
 | `unused-include` | A direct include whose closure contributes nothing; enabled with `[diagnostics] include_cleaner`. |
 | `assignment-in-condition` | An assignment appears inside a condition. |
 | `module-header-unit-not-found` | A header-unit import cannot be resolved. |
-| `cstyle-cast` | A C-style cast is used. |
+| `cstyle-cast` | A C-style cast is used. An Ascend C cast whose type names a memory space (`__gm__`, `__ubuf__`, …) is not reported: `static_cast` cannot change the address space. |
 | `macro-parentheses` | A macro body lacks its own parentheses. |
 | `pure-virtual-not-overridden` | A class implements some pure virtuals but not all. |
 | `ue-macro-scope` | A reflection macro is attached where the build tool does not reflect. (Unreal) |

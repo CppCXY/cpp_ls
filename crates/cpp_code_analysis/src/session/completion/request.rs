@@ -805,6 +805,21 @@ impl<F: FileProvider + Clone> Session<F> {
         // same hint as a call's arguments, and they join the same list before the offsets are moved: a separate
         // category would make the reader ask twice about one line.
         hints.extend(self.braced_hints(view, syntax, range));
+        // **Ascend C's kernel launch has an execution configuration a call does not**: `kernel<<<blockDim, l2ctrl,
+        // stream>>>(args)`. The three positions are named here (`l2ctrl` is reserved); the argument list after the
+        // group is hinted from the kernel declaration like a function call. Only the Ascend C family asks.
+        if self.config_for_file(&view.path).family.is_ascend_c() {
+            hints.extend(inlay::ascend_launch_hints(
+                self.store.index(),
+                view,
+                syntax,
+                range,
+                |path| {
+                    self.view(path)
+                        .or_else(|| self.view_of_the_rendering_now(path))
+                },
+            ));
+        }
 
         // **The range going in is the rendering's; the offsets coming out are the file's.**
         //
@@ -862,7 +877,7 @@ impl<F: FileProvider + Clone> Session<F> {
         // parameters too (`GlobalTensor<T>::SetGlobalBuffer` has `T`), so a hint was printed at every such member
         // call (`xGm.SetGlobalBuffer(..., length)` → `T = …`) though the member is no template at all. Read the
         // callee declaration's own `template <…>` head and hint only when it has one.
-        if !self.the_callee_declares_its_own_template_parameters(&fact_file, fact) {
+        if !self.the_callee_declares_its_own_template_parameters(&fact_file, fact, call) {
             return None;
         }
         // **The inserted summary already has parameter types.** A fact's parameter resolves to the computation layer
@@ -893,10 +908,19 @@ impl<F: FileProvider + Clone> Session<F> {
         &self,
         fact_file: &Path,
         fact: &DeclFact,
+        call: &CppSyntaxNode,
     ) -> bool {
+        // **The answer without a reading of the declaring file.** A member function of a class template carries the
+        // class's parameters in `fact.parameters()` and must not get a hint; a call through a member access is the
+        // shape that would be wrong, so without the declaration to ask, a member call gets no hint (a plain call
+        // keeps the old answer). This is the fallback, not the usual path: the declaration's own template head is
+        // what answers when the view is in hand.
+        let a_member_call = call
+            .children()
+            .next()
+            .is_some_and(|callee| sema::resolve::member_access_of(&callee).is_some());
         let Some(declared_in) = self.view(fact_file) else {
-            // The declaring file's reading is not in hand: keep the old answer rather than drop a real hint.
-            return true;
+            return !a_member_call;
         };
         // **The fact's `name_range` is a file offset; the view is the reading.** A header whose rendering has
         // already expanded includes has different offsets, so try the mapped reading offset first and the raw one
@@ -923,8 +947,8 @@ impl<F: FileProvider + Clone> Session<F> {
             };
             return !index::project::template_parameters_in(&declaration).is_empty();
         }
-        // Not found by offset: keep the old answer rather than silently drop a hint a real template would get.
-        true
+        // Not found by offset: same answer as when the reading was missing.
+        !a_member_call
     }
 
     pub fn type_hints(&self, view: &FileView, range: SourceRange) -> Vec<inlay::TypeHint> {
@@ -1002,7 +1026,19 @@ impl<F: FileProvider + Clone> Session<F> {
             },
         ));
         for hint in &mut hints {
-            let Some(placed) = view.file_offset_of(ReadingOffset::new(hint.offset)) else {
+            // **Most type hints sit after the token they describe** (the end of a name, `]`, callee or argument), so
+            // the far end of the last span is the position — `file_offset_of` walks forward into the next token's
+            // span, which put the last enumerator's `= 18` on the line after `S_MTE3` when no comma followed it.
+            // **A deduced return is the exception**: it is drawn BEFORE a body's `{`, the start of a token, and
+            // maps by the span's start. Sending it through the end mapping put it one byte early (the space before
+            // the brace).
+            let placed = match hint.kind {
+                inlay::TypeHintKind::DeducedReturn => {
+                    view.file_offset_of(ReadingOffset::new(hint.offset))
+                }
+                _ => view.file_offset_of_end(ReadingOffset::new(hint.offset)),
+            };
+            let Some(placed) = placed else {
                 continue;
             };
             hint.offset = placed.get();
@@ -1084,7 +1120,10 @@ impl<F: FileProvider + Clone> Session<F> {
         // `02_splices.cpp`, the `→ Widget&` call-argument hint on line 88 was drawn **inside the `return` keyword**
         // of the function on line 82. A hint the file cannot place is left as it was, as the other two loops do.
         for hint in &mut hints {
-            let Some(placed) = view.file_offset_of(ReadingOffset::new(hint.offset)) else {
+            // **A hint sits after the token it describes** (the name, literal or callee has ended), so the far end of
+            // the last span is the position — `file_offset_of` walks forward into the next token's span, which put
+            // the last enumerator's `= 18` on the line after `S_MTE3` when no comma followed it.
+            let Some(placed) = view.file_offset_of_end(ReadingOffset::new(hint.offset)) else {
                 continue;
             };
             hint.offset = placed.get();

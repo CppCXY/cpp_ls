@@ -68,6 +68,15 @@ impl Check for CStyleCast {
             if written.is_empty() {
                 continue;
             }
+            // **An Ascend C address-space cast is not a C-style cast to rewrite.** `(__gm__ float*)x` is how a
+            // global-memory pointer is made from a `GM_ADDR`/host pointer; `static_cast` does not move a pointer
+            // between address spaces, so the alternative the message would propose does not exist. The rule stays
+            // on for the other casts in the same file (`(int)n` still reports); only a cast whose written type names
+            // an Ascend C memory space — `__gm__`, `__ubuf__`, `__cbuf__`, `__fbuf__`, `__ca__`, `__cb__`, `__cc__` —
+            // is left alone, and only in an Ascend C unit.
+            if context.ascend_c && names_an_ascend_memory_space(written) {
+                continue;
+            }
             let range = context.file_range(source_range(cast.syntax().text_range()));
             let fix = the_cast_data(context, range, written, cast.get_operand());
             let removes_const = matches!(
@@ -253,4 +262,17 @@ fn is_a_simple_numeric_type(written: &str) -> bool {
             | "double"
             | "long double"
     )
+}
+
+/// **Does a cast's written type name an Ascend C memory space?** — the seven address-space qualifiers the parser
+/// knows. Word-wise so `__gm__ float*` and `(__gm__float*)` both answer.
+fn names_an_ascend_memory_space(written: &str) -> bool {
+    written
+        .split(|character: char| !(character.is_alphanumeric() || character == '_'))
+        .any(|word| {
+            matches!(
+                word,
+                "__gm__" | "__ubuf__" | "__cbuf__" | "__fbuf__" | "__ca__" | "__cb__" | "__cc__"
+            )
+        })
 }

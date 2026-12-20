@@ -275,8 +275,9 @@ enable = true
 
 All inlay categories above default to true. `types` covers `auto`, structured bindings and deduced return types;
 `inlay` also shows explicit template arguments, enumerator values, implicit conversions and closing-brace labels.
-`max_length` truncates labels; the full text remains available on resolve. `code_lens` produces reference-count lenses
-for functions.
+`parameter_names` also names an Ascend C kernel launch's `<<<…>>>` configuration (`blockDim`, `l2ctrl`, `stream`)
+and the launch's arguments from the kernel declaration. `max_length` truncates labels; the full text remains
+available on resolve. `code_lens` produces reference-count lenses for functions.
 
 ### `[completion]`
 

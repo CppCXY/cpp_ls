@@ -745,6 +745,109 @@ where
     hints
 }
 
+/// **What an Ascend C kernel launch says** — the names of the `<<<blockDim, l2ctrl, stream>>>` configuration, and
+/// the kernel's own parameter names at the argument list after it.
+///
+/// A launch is not a call: the triple-chevron group is an execution configuration (`kernel<<<blockDim, l2ctrl,
+/// stream>>>(arguments)`), holds three positions that are not declared anywhere a reader can jump to, and the current
+/// parameter-name walk only knows `CallExpr`. The three words are Ascend C's own: `blockDim` is the number of AI Core
+/// blocks the kernel runs on, `l2ctrl` is reserved (`nullptr`) and `stream` is the aclrtStream that orders the work.
+/// The arguments after the group are the kernel call's; their parameter names come from the kernel declaration, the
+/// same question a function call asks when the callee resolves to a parameter list.
+///
+/// Only the Ascend C caller invokes this (CUDA's `<<<grid, block, shared, stream>>>` names differ). The three
+/// configuration hints carry no invented type.
+pub fn ascend_launch_hints<F>(
+    index: &ProjectIndex,
+    view: &FileView,
+    syntax: &SyntaxAnalysis,
+    range: SourceRange,
+    mut view_of: F,
+) -> Vec<ParameterHint>
+where
+    F: FnMut(&Path) -> Option<FileView>,
+{
+    const CONFIGURATION: [&str; 3] = ["blockDim", "l2ctrl", "stream"];
+    let mut hints = Vec::new();
+    let mut declaring: HashMap<PathBuf, FileView> = HashMap::new();
+    let types = index::project::TypeMemo::sharing(view.shapes());
+
+    for launch in syntax.launches_in(range) {
+        // **The launch node's children are `[callee, configuration ArgumentList, arguments…]`.** The parser appends
+        // the call arguments after `>>>` directly to the launch node, without a second ArgumentList wrapper.
+        let mut children = launch.children();
+        let Some(_callee) = children.next() else {
+            continue;
+        };
+        let Some(configuration) = children.next() else {
+            continue;
+        };
+        if CppSyntaxKind::from(configuration.kind()) != CppSyntaxKind::ArgumentList {
+            continue;
+        }
+        for (at, argument) in configuration.children().enumerate() {
+            let Some(name) = CONFIGURATION.get(at) else {
+                break;
+            };
+            let offset = usize::from(argument.text_range().start());
+            if contains(range, offset) {
+                hints.push(ParameterHint {
+                    offset,
+                    name: (*name).to_string(),
+                    type_of: None,
+                    style: ParameterStyle::Named,
+                });
+            }
+        }
+
+        // **The arguments after `>>>` are the kernel call's.** An ArgumentList wrapper is accepted too, for the
+        // shape a parser that groups call arguments could produce.
+        let arguments: Vec<CppSyntaxNode> = match children.next() {
+            Some(child) if CppSyntaxKind::from(child.kind()) == CppSyntaxKind::ArgumentList => {
+                child.children().collect()
+            }
+            Some(child) => std::iter::once(child).chain(children).collect(),
+            None => Vec::new(),
+        };
+        let Some(first) = arguments.first() else {
+            continue;
+        };
+        if !contains(range, first.text_range().start().into()) {
+            continue;
+        }
+        let Known::Yes(callee) = callee_of_a_call(
+            &types,
+            types.shapes(),
+            index,
+            &mut |_: &Path| None,
+            &view.scopes,
+            &view.root,
+            &view.path,
+            &launch,
+        ) else {
+            continue;
+        };
+        let Some(names) = parameter_shapes_for(view, &callee, &mut declaring, &mut view_of) else {
+            continue;
+        };
+        for (argument, shape) in arguments.iter().zip(names.iter()) {
+            let Some((name, type_of)) = shape else {
+                continue;
+            };
+            let offset = usize::from(argument.text_range().start());
+            if contains(range, offset) {
+                hints.push(ParameterHint {
+                    offset,
+                    name: name.clone(),
+                    type_of: type_of.clone(),
+                    style: ParameterStyle::Named,
+                });
+            }
+        }
+    }
+    hints
+}
+
 /// **What a call through an *object* hands its arguments** — the parameter names of the class's `operator()`.
 ///
 /// `std::views::filter(numbers, pred)` calls a function-like object: `filter` is a `std::ranges::views::_Filter`

@@ -8,6 +8,7 @@
 
 use cpp_code_analysis::Known;
 use cpp_code_analysis::ParameterStyle;
+use cpp_code_analysis::ProjectLanguage;
 use cpp_code_analysis::TypeHintKind;
 use cpp_code_analysis::file;
 use cpp_code_analysis::{
@@ -1177,4 +1178,116 @@ void use() {
         vec!["T = int"],
         "only `twice` is a function template; `Box<int>::put` gets no template-argument hint: {hints:?}"
     );
+}
+
+/// **The last enumerator's value hint sits right after its name.** An enumerator written without a trailing comma is
+/// followed by the newline and then the closing brace; the hint must be drawn after `S_MTE3`, not on the brace line.
+#[test]
+fn the_last_enumerators_value_hint_sits_after_its_name() {
+    let source = "enum class HardEvent : int {\n    S_V = 17,\n    S_MTE3\n};\n";
+    let session = session_with(&[("/p/a.cpp", source)]);
+    let view = session.view("/p/a.cpp").expect("the file is held");
+    let hints = session.type_hints(&view, SourceRange::new(0, view.source.len()));
+    let found: Vec<(usize, &str)> = hints
+        .iter()
+        .filter(|hint| hint.kind == TypeHintKind::EnumValue)
+        .map(|hint| (hint.offset, hint.label.as_str()))
+        .collect();
+    let name_end = source.find("S_MTE3").expect("the name") + "S_MTE3".len();
+    assert_eq!(
+        found,
+        vec![(name_end, "= 18")],
+        "the hint sits past the identifier, before the newline: {hints:?}"
+    );
+}
+
+/// A session in the Ascend C family over the given files, all indexed so a callee in another file resolves.
+fn ascend_session_with(files: &[(&str, &str)]) -> Session<MemoryFiles> {
+    let mut memory = MemoryFiles::new();
+    for (path, source) in files {
+        memory = memory.with_file(*path, *source);
+    }
+    let providers = SessionFiles::new(OpenDocuments::new(), memory);
+    let mut session = Session::with_config(
+        "/p",
+        providers,
+        WatchFilter::new("/p"),
+        CompilerConfig::default().with_language_family(ProjectLanguage::AscendC),
+    );
+    session.add_project_files(
+        files
+            .iter()
+            .map(|(path, _)| std::path::PathBuf::from(*path)),
+    );
+    for (path, _) in files {
+        session.want_cooked_reading(std::path::Path::new(path));
+    }
+    session.index_everything();
+    session
+}
+
+/// **An Ascend C kernel launch names its execution configuration and its kernel's parameters.**
+/// `kernel<<<blockDim, l2ctrl, stream>>>(args)` is not a call: the triple-chevron group has no declaration to read
+/// names from, and the argument list after it was not a CallExpr either. The three configuration positions are named
+/// `blockDim`, `l2ctrl` and `stream`; the arguments take their parameter names from the kernel declaration.
+#[test]
+fn an_ascend_c_kernel_launch_names_its_configuration_and_kernel_parameters() {
+    let source = "\
+extern \"C\" __global__ __aicore__ void add_custom(unsigned char* x, unsigned char* y, unsigned char* z);
+void launch(unsigned char* x, unsigned char* y, unsigned char* z, void* stream) {
+    add_custom<<<8, nullptr, stream>>>(x, y, z);
+}
+";
+    let session = ascend_session_with(&[("/p/a.cpp", source)]);
+    let view = session.view("/p/a.cpp").expect("the file is held");
+    let hints = session.inlay_hints(&view, SourceRange::new(0, view.source.len()));
+    let labels: Vec<&str> = hints.iter().map(|hint| hint.name.as_str()).collect();
+    assert_eq!(
+        labels,
+        vec!["blockDim", "l2ctrl", "stream", "x", "y", "z"],
+        "{hints:?}"
+    );
+    assert!(
+        hints.iter().all(|hint| hint.style == ParameterStyle::Named),
+        "all six are name hints: {hints:?}"
+    );
+    // The three configuration labels sit on the arguments they name — not at the start of the line or after the
+    // chevrons.
+    assert_eq!(
+        hints[0].offset,
+        source.find("8, nullptr").expect("the configuration"),
+        "{hints:?}"
+    );
+    assert_eq!(
+        hints[1].offset,
+        source.find("nullptr, stream").expect("l2ctrl"),
+        "{hints:?}"
+    );
+    assert_eq!(
+        hints[2].offset,
+        source.find("stream>>>").expect("stream"),
+        "{hints:?}"
+    );
+    assert_eq!(
+        hints[3].offset,
+        source.find("(x, y, z)").expect("the arguments") + 1,
+        "{hints:?}"
+    );
+}
+
+/// **An Ascend C launch with no arguments still names the configuration.** The argument list is optional; the three
+/// configuration positions are the part this feature is for.
+#[test]
+fn an_ascend_c_kernel_launch_without_arguments_still_names_its_configuration() {
+    let source = "\
+extern \"C\" __global__ __aicore__ void empty();
+void launch(void* stream) {
+    empty<<<4, nullptr, stream>>>();
+}
+";
+    let session = ascend_session_with(&[("/p/a.cpp", source)]);
+    let view = session.view("/p/a.cpp").expect("the file is held");
+    let hints = session.inlay_hints(&view, SourceRange::new(0, view.source.len()));
+    let labels: Vec<&str> = hints.iter().map(|hint| hint.name.as_str()).collect();
+    assert_eq!(labels, vec!["blockDim", "l2ctrl", "stream"], "{hints:?}");
 }

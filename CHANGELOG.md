@@ -26,6 +26,10 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
   declarations and bare type splices in type-only positions.
 - **Workspace load API.** `cpp_code_analysis::workspace` provides an explicit dependency graph for loading summaries,
   renderings and program units through `Need`, `ArtifactKey`, `LoadPlan` and `Workspace`.
+- **Ascend C inlay hints.** `kernel<<<blockDim, l2ctrl, stream>>>(args)` names its three launch-configuration
+  positions and takes the kernel's parameter names from the kernel declaration (the `parameter_names` category).
+- **Ascend C vocabulary.** The SIMD, SIMT, Cube/Vector and launch-bound qualifiers (`__simd_vf__`, `__simt_vf__`,
+  `__mix__`, `__launch_bounds__`, …) now complete and hover in an Ascend C project.
 
 ### Changed
 
@@ -37,6 +41,17 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **Enumerator value hint position.** The hint for an enumerator without a trailing comma was mapped through the
+  rendering by its start and landed on the next line (after the brace); end-position type hints now map with the
+  reading's end, so `S_MTE3` gets `= 22` on its own line.
+- **Template arguments of a class template's member.** Calls such as `xGm.SetGlobalBuffer(...)` and
+  `sumLocal.SetValue(...)` no longer show a deduced `<T = …>` hint: the member is not a function template, and only a
+  declaration's own `template <…>` parameters are deduced.
+- **Ascend C C-style casts.** `cstyle-cast` no longer reports a cast to an Ascend C memory-space type
+  (`(__gm__ float*)x`); `static_cast` cannot change the address space. Other casts still report.
+- **Ascend C qualifiers.** `__simd_vf__`, `__simd_callee__`, `__simt_vf__`, `__simt_callee__`, `__mix__`, `__cube__`,
+  `__vector__`, `__aicpu__`, `__forceinline__`, `__noinline__`, `__launch_bounds__`, `__maxnreg__` and
+  `__schedmode__` were parsed but missing from completion and hover.
 - **Qualified out-of-class definitions.** Template-id declarators such as `std::size_t Widget<T>::compute(...)`
   are no longer swallowed into the declaration specifier sequence. That misparse created a phantom `size_t`
   function fact and made hover on `std::size_t` display the wrong declaration.
