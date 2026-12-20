@@ -108,6 +108,84 @@ pub const QUALIFIERS: &[Word] = &[
         detail: "the L0C cache space: the matrix accumulator",
         hover_key: "ascend.__cc__",
     },
+    Word {
+        name: "__simd_vf__",
+        kind: WordKind::Qualifier,
+        detail: "a SIMD vector function that runs on the AI Core's vector unit; its callees are marked __simd_callee__",
+        hover_key: "ascend.__simd_vf__",
+    },
+    Word {
+        name: "__simd_callee__",
+        kind: WordKind::Qualifier,
+        detail: "a helper called from a __simd_vf__ vector function",
+        hover_key: "ascend.__simd_callee__",
+    },
+    Word {
+        name: "__simt_vf__",
+        kind: WordKind::Qualifier,
+        detail: "a SIMT vector function that runs on the AI Core's SIMT lanes",
+        hover_key: "ascend.__simt_vf__",
+    },
+    Word {
+        name: "__simt_callee__",
+        kind: WordKind::Qualifier,
+        detail: "a helper called from a __simt_vf__ SIMT function",
+        hover_key: "ascend.__simt_callee__",
+    },
+    Word {
+        name: "__mix__",
+        kind: WordKind::Qualifier,
+        detail: "the mixed Cube + Vector kernel qualifier: __mix__(cube, vector) gives both block counts",
+        hover_key: "ascend.__mix__",
+    },
+    Word {
+        name: "__cube__",
+        kind: WordKind::Qualifier,
+        detail: "a function that runs on the Cube (matrix) unit of the AI Core",
+        hover_key: "ascend.__cube__",
+    },
+    Word {
+        name: "__vector__",
+        kind: WordKind::Qualifier,
+        detail: "a function that runs on the Vector unit of the AI Core",
+        hover_key: "ascend.__vector__",
+    },
+    Word {
+        name: "__aicpu__",
+        kind: WordKind::Qualifier,
+        detail: "a function placed on the AI CPU rather than an AI Core",
+        hover_key: "ascend.__aicpu__",
+    },
+    Word {
+        name: "__forceinline__",
+        kind: WordKind::Qualifier,
+        detail: "an always-inlined function qualifier",
+        hover_key: "ascend.__forceinline__",
+    },
+    Word {
+        name: "__noinline__",
+        kind: WordKind::Qualifier,
+        detail: "a qualifier that forbids inlining the function",
+        hover_key: "ascend.__noinline__",
+    },
+    Word {
+        name: "__launch_bounds__",
+        kind: WordKind::Qualifier,
+        detail: "the launch bounds of a SIMT kernel (block size and register use)",
+        hover_key: "ascend.__launch_bounds__",
+    },
+    Word {
+        name: "__maxnreg__",
+        kind: WordKind::Qualifier,
+        detail: "the maximum number of registers a kernel may use",
+        hover_key: "ascend.__maxnreg__",
+    },
+    Word {
+        name: "__schedmode__",
+        kind: WordKind::Qualifier,
+        detail: "the scheduling-mode qualifier of an AI Core function",
+        hover_key: "ascend.__schedmode__",
+    },
 ];
 
 /// The runtime functions a kernel calls, and the toolkit types a kernel is built from. The types live in the

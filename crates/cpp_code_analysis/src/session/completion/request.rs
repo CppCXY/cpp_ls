@@ -23,6 +23,7 @@ use cpp_parser::CppSyntaxKind;
 use cpp_parser::CppSyntaxNode;
 use cpp_parser::SourceRange;
 use cpp_parser::source_range;
+use cpp_parser::token_at;
 
 impl<F: FileProvider + Clone> Session<F> {
     /// What to offer after a member access at `offset`: the object's type, its members, and the edit.
@@ -856,6 +857,14 @@ impl<F: FileProvider + Clone> Session<F> {
         if fact.kind != DeclKind::Function || fact.parameters().is_empty() {
             return None;
         }
+        // **Only the function's own template parameters can be deduced at its call.** `fact.parameters()` is the
+        // whole template context a declaration sits in: a member function of a class template carries the CLASS's
+        // parameters too (`GlobalTensor<T>::SetGlobalBuffer` has `T`), so a hint was printed at every such member
+        // call (`xGm.SetGlobalBuffer(..., length)` → `T = …`) though the member is no template at all. Read the
+        // callee declaration's own `template <…>` head and hint only when it has one.
+        if !self.the_callee_declares_its_own_template_parameters(&fact_file, fact) {
+            return None;
+        }
         // **The inserted summary already has parameter types.** A fact's parameter resolves to the computation layer
         // through [`crate::ProjectIndex::parameter_type`] — a stored handle materialized read-only, so a
         // template-argument hint costs no parse and no write to the type store — and the hint quotes it.
@@ -875,6 +884,47 @@ impl<F: FileProvider + Clone> Session<F> {
             fact.parameters().iter().map(ToString::to_string).collect(),
             parameter_types,
         ))
+    }
+
+    /// **Does the callee declare template parameters of its own?** — see [`Self::template_arguments_of_a_call`].
+    /// `fact.parameters()` includes the parameters of an enclosing class template, which a call cannot deduce; the
+    /// declaration's own `TemplateDecl` is the question a hint is about.
+    fn the_callee_declares_its_own_template_parameters(
+        &self,
+        fact_file: &Path,
+        fact: &DeclFact,
+    ) -> bool {
+        let Some(declared_in) = self.view(fact_file) else {
+            // The declaring file's reading is not in hand: keep the old answer rather than drop a real hint.
+            return true;
+        };
+        // **The fact's `name_range` is a file offset; the view is the reading.** A header whose rendering has
+        // already expanded includes has different offsets, so try the mapped reading offset first and the raw one
+        // after it — the rule `deduced_returns_of_the_member` uses for the same translation.
+        let at = fact.name_range.start_offset;
+        let candidates = [
+            declared_in.reading_offset_of(FileOffset::new(at)),
+            Some(ReadingOffset::new(at)),
+        ];
+        for offset in candidates.into_iter().flatten() {
+            let Some(token) = token_at(&declared_in.root, offset.get()) else {
+                continue;
+            };
+            // **The token has to be the declaration's own name.** A mapped offset that lands in a neighbouring
+            // declaration would read that declaration's template head instead.
+            if token.text() != fact.name.as_str() {
+                continue;
+            }
+            let Some(declaration) = token
+                .parent_ancestors()
+                .find(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::Declaration)
+            else {
+                continue;
+            };
+            return !index::project::template_parameters_in(&declaration).is_empty();
+        }
+        // Not found by offset: keep the old answer rather than silently drop a hint a real template would get.
+        true
     }
 
     pub fn type_hints(&self, view: &FileView, range: SourceRange) -> Vec<inlay::TypeHint> {

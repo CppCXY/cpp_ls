@@ -1143,3 +1143,38 @@ fn a_comment_on_the_brace_needs_no_hint() {
         "the line already says what the brace closes"
     );
 }
+
+/// **A member function of a class template is not a function template.** Calling `Box<int>::put` used to carry the
+/// class's `T` into a template-argument hint (`<T = int>`), though the member declares no template head of its own —
+/// a hint the reader cannot act on. Only a function template's own parameters are deduced at its call.
+#[test]
+fn a_class_templates_member_call_gets_no_template_argument_hint() {
+    let source = "\
+template <typename T>
+struct Box {
+    void put(T value) {}
+};
+
+template <typename T>
+T twice(T value) { return value + value; }
+
+void use() {
+    Box<int> box;
+    box.put(1);
+    (void)twice(2);
+}
+";
+    let session = session_with(&[("/p/a.cpp", source)]);
+    let view = session.view("/p/a.cpp").expect("the file is held");
+    let hints = session.type_hints(&view, SourceRange::new(0, view.source.len()));
+    let labels: Vec<&str> = hints
+        .iter()
+        .filter(|hint| hint.kind == TypeHintKind::TemplateArgument)
+        .map(|hint| hint.label.as_str())
+        .collect();
+    assert_eq!(
+        labels,
+        vec!["T = int"],
+        "only `twice` is a function template; `Box<int>::put` gets no template-argument hint: {hints:?}"
+    );
+}
