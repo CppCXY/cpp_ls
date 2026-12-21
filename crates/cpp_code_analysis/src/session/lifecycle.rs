@@ -286,6 +286,18 @@ impl<F: FileProvider + Clone> Session<F> {
                 .set_cooked_budget(megabytes.saturating_mul(1024 * 1024));
         }
 
+        // **Every root's visibility and macro walks start from that root's own compile command.** The project-wide
+        // table comes from the first database entry and is right only for that entry; a `-D` from a later entry
+        // guards `#include`s and declarations the summary-based name lookups must still be able to see. The
+        // environments are cheap to build once here; installing them before the first query also keeps all memoized
+        // walks and macro states consistent with the same table.
+        let root_macros = session
+            .project
+            .iter()
+            .map(|path| (queue_key(path), session.compilation_macros_for(path)))
+            .collect();
+        session.store.index_mut().install_root_macros(root_macros);
+
         // The scan is the queue's **seed**, not a list to consult later: opening a project is the caller saying
         // "index this", and the order it is indexed in is the whole of what this type is for. Doing it here rather
         // than leaving it to the caller is what keeps `pending()` an honest answer from the first moment.

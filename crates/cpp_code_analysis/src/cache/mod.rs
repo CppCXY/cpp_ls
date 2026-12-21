@@ -91,7 +91,8 @@ use std::path::{Path, PathBuf};
 /// A parser change reaches the key through [`READING_FINGERPRINT`], which carries `cpp_parser`'s version. A change to
 /// *this* crate''s own readings leaves no such trace, so it is this number that is bumped — the same lever a
 /// dependency bump uses. The number is still the blunt instrument: every entry becomes unreachable.
-pub const FORMAT_VERSION: u32 = 75;
+// 76: a translation-unit walk seeds each file from its own compile command, not from the first database entry.
+pub const FORMAT_VERSION: u32 = 76;
 
 /// **The fingerprint of the readers a summary was built by**, in the key.
 ///

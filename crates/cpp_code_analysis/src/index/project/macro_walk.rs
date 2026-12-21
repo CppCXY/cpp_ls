@@ -415,6 +415,54 @@ impl ProjectIndex {
         &self.macros
     }
 
+    /// **Give each translation-unit root its own compile-command macros.** The project-wide table is the first
+    /// database entry's approximation; a per-file `-D` cannot reach a guard walk through that table. The session
+    /// installs one environment per project file before any query runs.
+    pub(crate) fn install_root_macros(&mut self, root_macros: HashMap<String, Marked>) {
+        let normalized = root_macros
+            .into_iter()
+            .map(|(path, macros)| (normalize(Path::new(&path)), macros))
+            .collect();
+        if let Ok(mut known) = self.root_macros.lock() {
+            *known = normalized;
+        }
+        if let Ok(mut walks) = self.visibility.lock() {
+            walks.clear();
+        }
+        if let Ok(mut known) = self.macro_environments.lock() {
+            known.clear();
+        }
+        if let Ok(mut known) = self.macro_states_at.lock() {
+            known.clear();
+        }
+        if let Ok(mut known) = self.macro_names.lock() {
+            known.clear();
+        }
+        self.changed = self.changed.wrapping_add(1);
+    }
+
+    /// The macro environment a walk from `root` starts with — that root's own compilation when the session
+    /// installed one, and the project-wide table otherwise (a hand-built index or a file with no command).
+    pub(crate) fn macros_of_root(&self, root: &str) -> Marked {
+        self.root_macros
+            .lock()
+            .ok()
+            .and_then(|known| known.get(&normalize(Path::new(root))).cloned())
+            .unwrap_or_else(|| self.macros.clone())
+    }
+
+    fn root_macros_name_the_compilation(&self, root: &str, name: &str) -> bool {
+        self.root_macros
+            .lock()
+            .ok()
+            .and_then(|known| {
+                known
+                    .get(&normalize(Path::new(root)))
+                    .map(|macros| macros.names_the_compilation(name))
+            })
+            .unwrap_or(false)
+    }
+
     pub(crate) fn invalidate_visibility_answers(&self, path: &Path, known: bool) {
         let affected = known.then(|| {
             std::iter::once(normalize(path))
@@ -3408,7 +3456,7 @@ impl ProjectIndex {
         // function asks is not a second implementation of the walk — it is the same walk, told to report the files
         // it enters. That is the rule the module keeps being bitten by: one question, one implementation.
         let mut seen = Seen::new(&from);
-        let mut state = self.macros.clone();
+        let mut state = self.macros_of_root(&from);
         let certain = self.certainly_in_the_translation_unit(Path::new(&from));
 
         self.macro_candidates(
@@ -3450,7 +3498,7 @@ impl ProjectIndex {
             }
             self.add_the_closures_behind_the_imports(Path::new(&reached), &mut seen, true);
 
-            let mut state = self.macros.clone();
+            let mut state = self.macros_of_root(&reached);
             self.walk_the_module_edges(
                 Path::new(&reached),
                 &mut seen,
@@ -5038,7 +5086,10 @@ impl ProjectIndex {
         // lies: the answer is "no macro here", which is the same answer the walk would give for an unread file, and the
         // name questions below it still answer. The macro the unread file defines comes back when the index reaches it
         // — the memo is dropped for the file it arrives from.
-        if self.names.definers_of(name).is_empty() && !self.macros.names_the_compilation(name) {
+        if self.names.definers_of(name).is_empty()
+            && !self.macros.names_the_compilation(name)
+            && !self.root_macros_name_the_compilation(&normalize(visible_from), name)
+        {
             return MacroEnvironment {
                 name: name.to_string(),
                 candidates: Vec::new(),
@@ -5066,7 +5117,7 @@ impl ProjectIndex {
             &mut visited,
             &certain,
             &mut Collecting::Name(name, &mut candidates),
-            &mut self.macros.clone(),
+            &mut self.macros_of_root(&normalize(visible_from)),
             None,
         );
 
@@ -5128,7 +5179,7 @@ impl ProjectIndex {
             &mut visited,
             &certain,
             &mut Collecting::Names(&mut names),
-            &mut self.macros.clone(),
+            &mut self.macros_of_root(&normalize(visible_from)),
             None,
         );
 
@@ -5174,7 +5225,7 @@ impl ProjectIndex {
         {
             return cached.state.clone();
         }
-        let mut state = self.macros.clone();
+        let mut state = self.macros_of_root(&key.0);
         let certain = self.certainly_in_the_translation_unit(path);
         let mut visited: HashSet<String> = HashSet::new();
         self.macro_candidates(
@@ -5631,7 +5682,7 @@ impl ProjectIndex {
         }
 
         let certain = self.certainly_in_the_translation_unit(root);
-        let mut state = self.macros.clone();
+        let mut state = self.macros_of_root(&normalize(root));
         let mut contributors: HashSet<String> = HashSet::new();
         self.macro_candidates(
             root,

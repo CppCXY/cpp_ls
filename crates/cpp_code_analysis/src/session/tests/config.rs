@@ -256,8 +256,9 @@ pub(crate) fn the_database_states_the_projects_standard_and_the_seed_carries_it(
 
 /// **A file's own `-D` flags decide which includes its translation-unit walk enters.** The session's project-wide
 /// configuration comes from the first compile database entry; a guarded include in another entry uses that entry's
-/// defines. Before the walk used the per-file compilation, the guard was false during the closure walk, so the
-/// header's macro never entered the environment even though the file's own cook saw the define.
+/// defines. Before both the translation-unit walk and the visibility walk used the per-file compilation, the guard
+/// was false, so the header's macro and declarations never entered the environment even though the file's own cook
+/// saw the define.
 #[test]
 pub(crate) fn a_files_own_defines_shape_the_translation_unit_it_walks() {
     let project = Project::new("per-file-defines-unit");
@@ -270,7 +271,10 @@ pub(crate) fn a_files_own_defines_shape_the_translation_unit_it_walks() {
          int answer() { return FEATURE_NUMBER; }\n\
          #endif\n",
     );
-    project.write("feature.h", "#define FEATURE_NUMBER 42\n");
+    project.write(
+        "feature.h",
+        "struct Feature { int field; };\n#define FEATURE_NUMBER 42\n",
+    );
     project.write(
         "compile_commands.json",
         &format!(
@@ -285,6 +289,14 @@ pub(crate) fn a_files_own_defines_shape_the_translation_unit_it_walks() {
     let mut session = Session::open(&project.root, providers, WatchFilter::new(&project.root));
     let main = project.root.join("main.cpp");
     session.index_everything();
+    assert!(
+        session
+            .index()
+            .visible_files(&main)
+            .iter()
+            .any(|(file, _)| file.ends_with("feature.h")),
+        "a name inside the guarded include is visible from the file whose command defines the guard"
+    );
     assert!(
         session.translation_unit_of(&main).is_some(),
         "the file has a translation unit to walk"
