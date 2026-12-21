@@ -24,7 +24,7 @@ use crate::context::{CancelSource, RequestOutcome, ServerContextSnapshot};
 
 mod process_memory;
 
-use process_memory::{ProcessMemory, current as current_process_memory};
+pub(crate) use process_memory::{ProcessMemory, current as current_process_memory};
 
 /// **The extension method**, in the same shape as `textDocument/switchSourceHeader`.
 pub enum MemoryReportRequest {}

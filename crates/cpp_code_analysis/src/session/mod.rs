@@ -662,9 +662,9 @@ impl std::hash::Hash for EnvironmentId {
 /// What a session is holding — see [`Session::cache_sizes`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CacheSizes {
-    /// Cached renderings, by `(path, content hash)`. **Unbounded** — see [`Session::cache_sizes`].
+    /// Cached renderings, by `(path, content hash)` — a bounded LRU, see [`Session::cache_sizes`].
     pub renderings: usize,
-    /// The text of those renderings, in bytes.
+    /// The cache weight of those renderings: text plus one span per token.
     pub rendering_bytes: usize,
     /// Translation units held (bounded by `MAX_UNITS`).
     pub units: usize,

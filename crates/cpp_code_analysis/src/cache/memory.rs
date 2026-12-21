@@ -23,6 +23,7 @@
 //! renderings     the LRU cache of rendered closures
 //! bookkeeping    dead macros, directive signatures, include searches, units-read keys
 //! walk cache     the process-wide contribution table (a static)
+//! prefetched     summaries and renderings prepared for a wave but not committed yet
 //! ```
 //!
 //! [`MemoryReport`] is a value: it can be printed, compared across two runs, or asserted in a test.
@@ -63,7 +64,7 @@ pub struct MemoryReport {
     pub units: usize,
     pub unit_bytes: usize,
 
-    /// The rendering cache: entry count and the bytes of rendered text.
+    /// The rendering cache: entry count and the bytes it is **bounded by** — rendered text plus one span per token.
     pub renderings: usize,
     pub rendering_bytes: usize,
     /// **The parse trees kept for reuse**: how many views, and their estimated tree bytes.
@@ -169,6 +170,7 @@ impl MemoryReport {
             + self.dead_macro_bytes
             + self.index_table_bytes()
             + self.walks_by_content_bytes
+            + self.prefetched_bytes
             - self.shared_timeline_bytes
     }
 
@@ -192,8 +194,9 @@ impl std::fmt::Display for MemoryReport {
             formatter,
             "vfs {} files {} ({}) | summaries {} ({}) | declarations {} ({}% with detail, {} detail) | \
              cooked {} ({}, budget {}, {} evicted) | definitions {} ({}) | \
-             units {} ({}) | renderings {} ({}) | views {} ({}) | bookkeeping {} dead-macro offsets, {} signatures, \
-             {} searches, {} units-read | walk cache {} ({}) | walks by content {} ({}, {} shared with units)",
+             units {} ({}) | renderings {} ({}) | views {} ({}) | prefetched {} ({}) | bookkeeping {} dead-macro \
+             offsets, {} signatures, {} searches, {} units-read | walk cache {} ({}) | walks by content {} ({}, \
+             {} shared with units)",
             self.vfs_files,
             mb(self.vfs_text_bytes),
             mb(self.vfs_line_index_bytes),
@@ -216,6 +219,8 @@ impl std::fmt::Display for MemoryReport {
             mb(self.rendering_bytes),
             self.views,
             mb(self.view_bytes),
+            self.prefetched,
+            mb(self.prefetched_bytes),
             thousands(self.dead_macro_decisions),
             self.directive_signatures,
             self.include_searches,
@@ -242,5 +247,41 @@ impl std::fmt::Display for MemoryReport {
             self.index_memo_entries,
             mb(self.index_memo_bytes),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MemoryReport;
+
+    #[test]
+    fn the_total_includes_the_prepared_wave() {
+        let mut report = MemoryReport {
+            prefetched: 2,
+            prefetched_bytes: 2 * 1024 * 1024,
+            ..MemoryReport::default()
+        };
+        assert_eq!(report.total(), report.prefetched_bytes);
+        assert!(report.to_string().contains("prefetched 2 (2.0 MB)"));
+
+        // The walk cache is process-wide: it belongs to the with-process total, not the session's own.
+        report.walk_cache_bytes = 1024;
+        assert_eq!(report.total(), report.prefetched_bytes);
+        assert_eq!(
+            report.total_with_the_process(),
+            report.prefetched_bytes + 1024
+        );
+    }
+
+    #[test]
+    fn shared_timelines_are_subtracted_once() {
+        let report = MemoryReport {
+            unit_bytes: 101,
+            walks_by_content_bytes: 202,
+            shared_timeline_bytes: 202,
+            prefetched_bytes: 3,
+            ..MemoryReport::default()
+        };
+        assert_eq!(report.total(), 104);
     }
 }

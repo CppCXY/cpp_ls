@@ -69,7 +69,7 @@ use std::marker::PhantomData;
 use std::mem::transmute;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::pin::Pin;
-use std::sync::{Arc, Barrier, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::task::{Context, Poll, Waker};
 use std::thread::{self, JoinHandle, ThreadId};
 use std::time::{Duration, Instant};
@@ -145,6 +145,44 @@ struct State {
     interactive: VecDeque<Queued>,
     background: VecDeque<Queued>,
     stopping: bool,
+}
+
+/// **The meeting point for `for_each_worker` that a shutdown can release.** A plain `Barrier` waits for every
+/// participant; a shutdown cancels the visits still queued, so waiting for all of them is a permanent wait. The
+/// timeout is only a check on the pool's stopping flag — the normal hand-off still uses the condvar.
+struct WorkerVisitGate {
+    total: usize,
+    arrived: Mutex<usize>,
+    changed: Condvar,
+}
+
+impl WorkerVisitGate {
+    fn new(total: usize) -> Self {
+        WorkerVisitGate {
+            total,
+            arrived: Mutex::new(0),
+            changed: Condvar::new(),
+        }
+    }
+
+    fn arrive_and_wait(&self, pool: &Pool) {
+        let mut arrived = self
+            .arrived
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *arrived += 1;
+        if *arrived >= self.total {
+            self.changed.notify_all();
+            return;
+        }
+        while *arrived < self.total && !pool.is_stopping() {
+            let (next, _) = self
+                .changed
+                .wait_timeout(arrived, Duration::from_millis(20))
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            arrived = next;
+        }
+    }
 }
 
 /// **The threads and the queues.** One mutex, two deques, one condition variable — the work is a flat map over
@@ -247,6 +285,15 @@ impl Compute {
         matches!(&*self.inner, Inner::Inline)
     }
 
+    /// Whether a shutdown has already stopped this pool. A scope waiting for work it still expects checks this:
+    /// after shutdown there is no worker left to take that work.
+    fn is_stopping(&self) -> bool {
+        match &*self.inner {
+            Inner::Inline => false,
+            Inner::Pool(pool) => pool.is_stopping(),
+        }
+    }
+
     /// **Run one job and answer its result** — `Job` is a future; a synchronous caller uses [`Job::wait`].
     ///
     /// A panic inside `job` is resumed in the waiter, not on the worker: the pool survives, which is the property
@@ -345,14 +392,16 @@ impl Compute {
         };
         let f = Arc::new(f);
         if jobs > 0 {
-            let barrier = Arc::new(Barrier::new(jobs));
+            let gate = Arc::new(WorkerVisitGate::new(jobs));
+            let gate_pool = Arc::clone(pool);
             self.scope_with(false, |scope| {
                 for _ in 0..jobs {
-                    let barrier = barrier.clone();
+                    let gate = gate.clone();
+                    let pool = Arc::clone(&gate_pool);
                     let f = f.clone();
                     scope.spawn(move || {
                         let outcome = catch_unwind(AssertUnwindSafe(|| f()));
-                        barrier.wait();
+                        gate.arrive_and_wait(&pool);
                         if let Err(panic) = outcome {
                             resume_unwind(panic);
                         }
@@ -454,6 +503,13 @@ impl Pool {
             .lock()
             .map(|ids| ids.contains(&thread::current().id()))
             .unwrap_or(false)
+    }
+
+    fn is_stopping(&self) -> bool {
+        self.state
+            .lock()
+            .map(|state| state.stopping)
+            .unwrap_or(true)
     }
 
     fn submit(&self, priority: Priority, job: Queued) {
@@ -754,6 +810,20 @@ impl Scope<'_> {
     /// rather than in the pool's.
     fn wait(&self) -> Option<Panic> {
         loop {
+            // **A scope created while the pool is stopping has no workers left to take its queue.** A running job
+            // may open one after `shutdown` has already drained the registered scopes; the queued jobs must be
+            // cancelled here or `pending` can never fall to zero. The cancel callbacks lower `pending` as each
+            // `Queued` drops. (`shutdown` clears the queues of scopes it already knows; this is the late-created
+            // half of the same rule.)
+            if self.compute.is_stopping() {
+                let queued = self
+                    .state
+                    .queue
+                    .lock()
+                    .ok()
+                    .map(|mut queue| queue.drain(..).collect::<Vec<_>>());
+                drop(queued);
+            }
             if self.state.helping && self.compute.is_a_worker_thread() {
                 let job = self
                     .state
@@ -1032,6 +1102,103 @@ mod tests {
             );
         }
         compute.shutdown(Duration::from_secs(2));
+    }
+
+    /// **A shutdown must release a worker gate whose remaining visits were cancelled.** One worker is blocked, so
+    /// one `for_each_worker` visit never starts; shutdown cancels that queued visit. A plain barrier would wait for
+    /// it for ever. The two workers already at the gate and the caller must all come back.
+    #[test]
+    fn shutdown_releases_for_each_worker_with_a_cancelled_visit() {
+        let compute = pool(3);
+        let (blocker_started_tx, blocker_started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let blocker = compute.run(Priority::Interactive, move || {
+            blocker_started_tx.send(()).unwrap();
+            let _ = release_rx.recv();
+        });
+        blocker_started_rx
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap();
+
+        let visits = Arc::new(AtomicUsize::new(0));
+        let visits_in_f = Arc::clone(&visits);
+        let entered = Arc::new((Mutex::new(0usize), Condvar::new()));
+        let entered_in_f = Arc::clone(&entered);
+        let inner = compute.clone();
+        let (done_tx, done_rx) = mpsc::channel();
+        let caller = thread::spawn(move || {
+            inner.for_each_worker(move || {
+                visits_in_f.fetch_add(1, Ordering::Relaxed);
+                let (lock, changed) = &*entered_in_f;
+                let mut n = lock.lock().unwrap();
+                *n += 1;
+                changed.notify_all();
+            });
+            done_tx.send(()).unwrap();
+        });
+
+        // The blocker holds one worker; the other two are at the gate, and the third visit is queued.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let (lock, changed) = &*entered;
+        let mut n = lock.lock().unwrap();
+        while *n < 2 {
+            let left = deadline.saturating_duration_since(Instant::now());
+            assert!(!left.is_zero(), "only {n} worker visit(s) started");
+            let (next, _) = changed.wait_timeout(n, left).unwrap();
+            n = next;
+        }
+        drop(n);
+
+        let (shutdown_started_tx, shutdown_started_rx) = mpsc::channel();
+        let shutting_down = compute.clone();
+        let shutdown = thread::spawn(move || {
+            shutdown_started_tx.send(()).unwrap();
+            shutting_down.shutdown(Duration::from_millis(500));
+        });
+        shutdown_started_rx.recv().unwrap();
+        let finished = done_rx.recv_timeout(Duration::from_secs(2)).is_ok();
+        let _ = release_tx.send(());
+        assert!(
+            finished,
+            "for_each_worker stayed at its gate after shutdown cancelled the queued visit"
+        );
+        shutdown.join().unwrap();
+        caller.join().unwrap();
+        let _ = blocker.wait();
+        assert_eq!(
+            visits.load(Ordering::Relaxed),
+            3,
+            "the two workers that arrived and the caller's own visit ran"
+        );
+    }
+
+    /// **A scope opened by a job after shutdown has no workers left to take its queue.** Its jobs are cancelled
+    /// and the scope returns instead of waiting for a `pending` count no thread can lower.
+    #[test]
+    fn a_scope_opened_after_shutdown_does_not_wait_for_dead_workers() {
+        let compute = pool(2);
+        compute.shutdown(Duration::from_millis(500));
+        let ran = Arc::new(AtomicUsize::new(0));
+        let ran_in_jobs = Arc::clone(&ran);
+        let inner = compute.clone();
+        let (done_tx, done_rx) = mpsc::channel();
+        let caller = thread::spawn(move || {
+            inner.scope(|scope| {
+                for _ in 0..3 {
+                    let ran = Arc::clone(&ran_in_jobs);
+                    scope.spawn(move || {
+                        ran.fetch_add(1, Ordering::Relaxed);
+                    });
+                }
+            });
+            done_tx.send(()).unwrap();
+        });
+        assert!(
+            done_rx.recv_timeout(Duration::from_secs(2)).is_ok(),
+            "a scope opened after shutdown waited for dead workers"
+        );
+        caller.join().unwrap();
+        assert_eq!(ran.load(Ordering::Relaxed), 0);
     }
 
     /// Many jobs, many answers, no lost wake.

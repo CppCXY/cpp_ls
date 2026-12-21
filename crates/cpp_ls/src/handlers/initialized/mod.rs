@@ -26,6 +26,7 @@
 use crate::context;
 use crate::context::LoadIndicator;
 use crate::handlers;
+use crate::handlers::memory_report::current_process_memory;
 use cpp_code_analysis::DEFAULT_FORMATTER;
 use cpp_code_analysis::DiskFiles;
 use cpp_code_analysis::Session;
@@ -1419,6 +1420,17 @@ async fn finish_the_load(context: &ServerContextSnapshot, load: &LoadIndicator) 
             "analysis holds {} MB of tables after the load: {}",
             report.total() / (1024 * 1024),
             report
+        );
+        let process = current_process_memory();
+        let mb = |bytes: Option<u64>| match bytes {
+            Some(bytes) => format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0)),
+            None => "unavailable".to_string(),
+        };
+        log::info!(
+            "process memory after the load: working set {}, private working set {}, private bytes {}",
+            mb(process.working_set_bytes),
+            mb(process.private_working_set_bytes),
+            mb(process.private_bytes),
         );
     }
 }

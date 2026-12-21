@@ -169,9 +169,12 @@ pub async fn on_hover(
             return Some(markdown(header_markdown(&header)));
         }
         let view_step = Step("view", std::time::Instant::now());
-        let view = session
-            .view(&path)
-            .or_else(|| session.view_of_the_rendering_now(&path))?;
+        // **Build the view here rather than ask the pump for it.** `Session::view` answers `None` and queues a
+        // rendering when it is not read yet; the previous `.or_else(view_of_the_rendering_now)` then built it
+        // anyway, leaving that queued request behind. After the hover came back the pump cooked the same file in
+        // the background — on a large project a few hovers over unread files kept a core busy. The synchronous
+        // form is the one this request already paid for on a miss, without the duplicate ask.
+        let view = session.view_of_the_rendering_now(&path)?;
         drop(view_step);
         // Everything below — `definitions`, `type_at`, `members_of`, the doc comment — is a name or type question,
         // so it is asked in the reading. The written offsets for the text questions are already in `in_the_file`.
@@ -2746,7 +2749,7 @@ fn declaration_markdown_with(
         && let Some(the_view) = if found_file == view.path {
             Some(view.clone())
         } else {
-            session.view(&found_file)
+            session.view_of_the_rendering_now(&found_file)
         }
         && let Some(complete) = session
             .facts_of_the_view(&the_view)
@@ -2840,7 +2843,7 @@ fn declaration_markdown_with(
     // the summary would hold, so the card reads them rather than showing a class with no annotation.
     if corrected.reflection().is_none()
         && let Some(facts) = session
-            .view(&found_file)
+            .view_of_the_rendering_now(&found_file)
             .map(|view| session.facts_of_the_view(&view))
         && let Some(the_files) = facts
             .iter()
@@ -2918,7 +2921,7 @@ fn declaration_markdown_with(
     // passing them to the cursor's view found another enumerator's body — neovim's `EVENT_BUFADD` (= 0) was drawn
     // as `= 3` from whatever declaration happened to sit at that offset in `buffer.c`.
     let enumerator = session
-        .view(&found_file)
+        .view_of_the_rendering_now(&found_file)
         .and_then(|declaring_view| enumerator_value(&declaring_view, fact.name_range.start_offset));
     // **The value is folded in the unit where the declaration is read**, not in the file the cursor happens to be
     // in: a header's `UCHAR_MAX` comes from `<climits>`, which the header itself need not include — every `.cpp` that
@@ -2966,7 +2969,7 @@ fn declaration_markdown_with(
     let annotation_offset = node
         .as_ref()
         .and_then(|node| {
-            let view = session.view(&found_file)?;
+            let view = session.view_of_the_rendering_now(&found_file)?;
             view.file_offset_of(file::coordinates::ReadingOffset::new(usize::from(
                 node.text_range().start(),
             )))
@@ -3905,7 +3908,7 @@ fn hover_of_the_headers_unit(
         .into_iter()
         .find(|site| site.includer == unit)?;
     let at = site.at?;
-    let unit_view = session.view(&unit)?;
+    let unit_view = session.view_of_the_rendering_now(&unit)?;
     if let Known::Yes(found) = session.macro_at_a_file_offset(
         &unit_view,
         file::coordinates::FileOffset::new(at.start_offset),

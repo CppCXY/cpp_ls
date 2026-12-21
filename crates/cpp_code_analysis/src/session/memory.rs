@@ -152,7 +152,7 @@ impl<F: FileProvider + Clone> Session<F> {
             .map(|known| {
                 let bytes = known
                     .values()
-                    .map(|rendering| rendering.text.len())
+                    .map(|rendering| rendering.weight())
                     .sum::<usize>();
                 (known.len(), bytes)
             })

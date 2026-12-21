@@ -549,9 +549,10 @@ impl<F: FileProvider + Clone> Session<F> {
     /// anything can be called a leak. Measured shape of the question this answers: a reader edited
     /// `EmmyLuaCodeStyle`'s `LuaSource.cpp` for a few minutes and the server sat at **3.3 GB** and 26% of a core.
     ///
-    /// `rendering_bytes` is the text of every cached rendering, which is the cache with **no cap** — its key is
-    /// `(path, content hash)`, so a keystroke adds an entry and nothing ever removes one. `summaries` and `facts`
-    /// are the index, which is bounded by the project and is the part that is supposed to be large.
+    /// `rendering_bytes` is what every cached rendering is bounded by — its text plus one span per token, which is
+    /// what the LRU's budget weighs. Its key is `(path, content hash)`, so a keystroke adds an entry; the cache is
+    /// bounded, though the budget is much larger than a typical file's rendering. `summaries` and `facts` are the
+    /// index, which is bounded by the project and is the part that is supposed to be large.
     /// **The summary database, when `CPPLS_CACHE_DB` turned it on** — rows and bytes.
     ///
     pub fn summary_database_sizes(&self) -> Option<cache::cache_db::DatabaseSizes> {
@@ -575,7 +576,7 @@ impl<F: FileProvider + Clone> Session<F> {
             .map(|known| {
                 let bytes = known
                     .values()
-                    .map(|rendering| rendering.text.len())
+                    .map(|rendering| rendering.weight())
                     .sum::<usize>();
                 (known.len(), bytes)
             })
