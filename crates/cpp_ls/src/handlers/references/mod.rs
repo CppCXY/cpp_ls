@@ -824,7 +824,7 @@ fn name_level_locations<F: FileProvider + Clone>(
 ///
 /// The VFS holds what has been read into *this* run, and a header the index read from its **disk cache** is not in it
 /// — which is why a member's declaration in its header was missing from every reference list. Reading such a file
-/// here is one `read_to_string` for a list a user asked for, and it is the only way the declaration can be shown.
+/// here is one read for a list a user asked for, and it is the only way the declaration can be shown.
 ///
 /// Split out of the `push` closure so that the disk path is testable on its own: a session over `MemoryFiles` holds
 /// every file it knows, and the case that matters is precisely the file it does not know.
@@ -836,7 +836,7 @@ fn position_of<F: FileProvider + Clone>(
     if let Some(held) = session.files().held(file) {
         return util::position_in(&held.text, &held.line_index, offset);
     }
-    let text = std::fs::read_to_string(file).ok()?;
+    let text = util::read_text(session, file)?;
     let index = LineIndex::parse(&text);
     util::position_in(&text, &index, offset)
 }

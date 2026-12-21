@@ -1369,6 +1369,20 @@ fn a_macro_whose_value_depends_on_the_use(name: &str) -> bool {
         "__LINE__" | "__FILE__" | "__DATE__" | "__TIME__" | "__COUNTER__"
     )
 }
+impl<F: FileProvider> Session<F> {
+    /// **Read a local file through the session's own provider chain** — the buffer when the editor has one, otherwise
+    /// the configured disk provider, including its fallback encoding for files that are not UTF-8.
+    ///
+    /// Request handlers that only need a file's text use this rather than `std::fs::read_to_string`, which would
+    /// bypass both the editor's buffer and the project's encoding configuration.
+    pub fn read_text(&self, path: &Path) -> Option<String> {
+        self.vfs
+            .held(path)
+            .map(|held| held.text.to_string())
+            .or_else(|| self.files.read(path))
+    }
+}
+
 impl Session<DiskFiles> {
     /// Open a project the way a language server does: ask the machine what it compiles with.
     ///
@@ -1417,7 +1431,7 @@ impl Session<DiskFiles> {
     /// everything else proceeds as if no configuration had been given.
     pub fn open_with_config_file(
         root: PathBuf,
-        files: SessionFiles<DiskFiles>,
+        mut files: SessionFiles<DiskFiles>,
         filter: WatchFilter,
         config_file: Option<&Path>,
     ) -> Session<DiskFiles> {
@@ -1426,6 +1440,12 @@ impl Session<DiskFiles> {
         // what flags it is asked about.
         let discovery = project::discover(&files, &root, config_file);
         let project_config = discovery.config.clone();
+        // **The project's local files may not be UTF-8.** The config file itself is TOML (UTF-8); once it has
+        // named a fallback, the provider used for every source and header read gets it. LSP buffers are never
+        // decoded here — they are already `String`s in the overlay in front of this provider.
+        files
+            .fallback
+            .set_fallback_encoding(project_config.config.workspace.fallback_encoding.as_deref());
 
         // **The project's own language wins.** `locale = "zh-CN"` in `.cppls.toml` is a statement about this
         // repository, and the editor's setting (`initialize.locale`) is a statement about the editor — so the file is

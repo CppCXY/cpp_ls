@@ -75,7 +75,7 @@ pub use builtins::{builtin_header_path, builtin_header_sources, target_is_x86};
 pub use hash::{content_hash, fnv1a64};
 pub use paths::{
     CACHE_DIRECTORY, CachedFiles, DiskFiles, FileId, FileProvider, MemoryFiles, OverlayFiles,
-    PathInterner, join_normalized, normalize_path, parent_normalized,
+    PathInterner, join_normalized, normalize_path, parent_normalized, read_local_text,
 };
 pub use token::Token;
 

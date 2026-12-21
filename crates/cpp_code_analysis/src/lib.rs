@@ -239,7 +239,7 @@ pub use modules::{
 };
 pub use paths::{
     CachedFiles, DiskFiles, FileId, FileProvider, MemoryFiles, OverlayFiles, PathInterner,
-    join_normalized, normalize_path, parent_normalized,
+    join_normalized, normalize_path, parent_normalized, read_local_text,
 };
 pub use preprocess::{FilePreprocessing, PositionalMacros, preprocess};
 pub use project::{

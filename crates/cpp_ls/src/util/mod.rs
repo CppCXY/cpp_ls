@@ -11,6 +11,8 @@
 //! equivalents (doc comments, header/source pairing) get their own module when the hover and completion work
 //! starts;
 
+use cpp_code_analysis::FileProvider;
+use cpp_code_analysis::Session;
 use cpp_parser::CppTokenKind;
 use cpp_parser::LexerConfig;
 use cpp_parser::is_trivia;
@@ -56,6 +58,27 @@ pub fn is_inside(path: &std::path::Path, root: &std::path::Path) -> bool {
     let path = flatten(path);
     let root = flatten(root);
     path == root || path.starts_with(&format!("{root}/"))
+}
+
+/// **Read a file a handler needs outside the cursor's view** — the held text, the session's provider, or the local
+/// file decoded with the project's fallback encoding.
+///
+/// The final disk read is deliberate: a file the index read from its disk cache is not in the VFS, and a session
+/// over a memory provider in a test may not have it either. The old code called `std::fs::read_to_string` here; a
+/// non-UTF-8 file now gets the same fallback as every other local read.
+pub(crate) fn read_text<F: FileProvider + Clone>(
+    session: &Session<F>,
+    path: &std::path::Path,
+) -> Option<String> {
+    session.read_text(path).or_else(|| {
+        let fallback = session
+            .project_config()
+            .config
+            .workspace
+            .fallback_encoding
+            .as_deref();
+        cpp_code_analysis::read_local_text(path, fallback).ok()
+    })
 }
 
 /// **A module or partition name is one or more identifiers separated by dots.**

@@ -286,12 +286,12 @@ where
                 };
                 // **The file's own answer wins.** `[](int v) noexcept -> int { … }` states the type; a hint that repeated
                 // it would be noise, and one that disagreed with it would be a lie.
-                let written = node.text().to_string();
-                let before_the_body = written
-                    .find(&body.text().to_string())
-                    .map(|at| &written[..at])
-                    .unwrap_or("");
-                if before_the_body.contains("->") {
+                if node
+                    .descendants_with_tokens()
+                    .filter_map(|element| element.into_token())
+                    .take_while(|token| token.text_range().start() < body.text_range().start())
+                    .any(|token| CppTokenKind::from(token.kind()) == CppTokenKind::Arrow)
+                {
                     continue;
                 }
                 let at = usize::from(body.text_range().start());
@@ -339,14 +339,12 @@ where
                 // hint would print the line twice — the same refusal the lambda branch above makes, with the same test.
                 // Measured on `corpus/findings/templates.cpp`: `auto use_them() -> int` showed the written `-> int`
                 // *and* a second one from the hint.
-                let after_the_parameters = {
-                    let declarator_start = usize::from(declarator.text_range().start());
-                    let list_end = usize::from(list.text_range().end());
-                    let text = declarator.text().to_string();
-                    let from = list_end.saturating_sub(declarator_start).min(text.len());
-                    text[from..].to_string()
-                };
-                if after_the_parameters.contains("->") {
+                if declarator
+                    .descendants_with_tokens()
+                    .filter_map(|element| element.into_token())
+                    .filter(|token| token.text_range().start() >= list.text_range().end())
+                    .any(|token| CppTokenKind::from(token.kind()) == CppTokenKind::Arrow)
+                {
                     continue;
                 }
                 // **After the specifiers, where a trailing return type would go.** `const`, `noexcept` and the ref
@@ -1309,8 +1307,9 @@ pub fn braced_parameter_hints(
             continue;
         }
         // A construction writes a head (`Widget{…}`) and an inner brace list. The inner list is the one whose
-        // elements are hinted; the head is not a list.
-        if !node.text().to_string().trim_start().starts_with('{') {
+        // elements are hinted; the head is not a list. The first token is the question, not the node's whole text:
+        // `to_string` here was copying every token and then discarding them for one `starts_with`.
+        if !begins_with_a_brace(node) {
             continue;
         }
         let Some(list) = CppInitListExpr::cast((*node).clone()) else {
@@ -1430,11 +1429,9 @@ fn the_initializer_target(
             ))
         }
         CppSyntaxKind::InitListExpr => {
-            let written = parent.text().to_string();
             // The construction's own list (`Widget{…}`): the head names the type.
-            if !written.trim_start().starts_with('{') {
-                let head = written.split('{').next()?.trim();
-                return Some(sema::types::parse_type_spelling(head));
+            if !begins_with_a_brace(&parent) {
+                return the_construction_head(&parent, view);
             }
             let outer = the_initializer_target(&parent, index, view)?;
             // A brace list directly under another list is one positional element. Arrays make that element
@@ -1463,22 +1460,58 @@ fn the_initializer_target(
         CppSyntaxKind::DesignatedInitExpr => {
             let enclosing = parent.parent()?;
             let outer = if CppSyntaxKind::from(enclosing.kind()) == CppSyntaxKind::InitListExpr {
-                if !enclosing.text().to_string().trim_start().starts_with('{') {
-                    let written = enclosing.text().to_string();
-                    let head = written.split('{').next()?.trim();
-                    sema::types::parse_type_spelling(head)
+                if !begins_with_a_brace(&enclosing) {
+                    the_construction_head(&enclosing, view)?
                 } else {
                     the_initializer_target(&enclosing, index, view)?
                 }
             } else {
                 return None;
             };
-            let written = parent.text().to_string();
-            let designator = written.split('=').next()?.trim();
+            let start = usize::from(parent.text_range().start());
+            let end = the_assign_offset(&parent)?;
+            let designator = view.source.get(start..end)?.trim();
             apply_designators(outer, designator, index, view)
         }
         _ => None,
     }
+}
+
+/// Is the first non-trivia token of this subtree a `{`? A brace list starts with one; a constructed list
+/// (`Widget{…}`) starts with its type's first token. Reading the token kind avoids copying the whole subtree to
+/// ask a one-character question.
+fn begins_with_a_brace(node: &CppSyntaxNode) -> bool {
+    node.descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .find(|token| !is_trivia(CppTokenKind::from(token.kind())))
+        .is_some_and(|token| CppTokenKind::from(token.kind()) == CppTokenKind::LeftBrace)
+}
+
+/// The type spelling before the brace of a constructed list, sliced from the rendering rather than copied through
+/// the node's whole text. `parent.text().to_string()` here copied every element of `Widget{1, 2}` only to find the
+/// head before `{`.
+fn the_construction_head(node: &CppSyntaxNode, view: &FileView) -> Option<ComputedType> {
+    let brace = node
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .find(|token| CppTokenKind::from(token.kind()) == CppTokenKind::LeftBrace)?
+        .text_range()
+        .start();
+    let start = node.text_range().start();
+    let head = view
+        .source
+        .get(usize::from(start)..usize::from(brace))?
+        .trim();
+    Some(sema::types::parse_type_spelling(head))
+}
+
+/// The byte offset of the `=` that ends a designator (`.field =`, `[index] =`), without copying the initializer's
+/// value or its nested text.
+fn the_assign_offset(node: &CppSyntaxNode) -> Option<usize> {
+    node.descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .find(|token| CppTokenKind::from(token.kind()) == CppTokenKind::Assign)
+        .map(|token| usize::from(token.text_range().start()))
 }
 
 /// **The element type an array carries** — through a qualifier, and only an array, not a pointer.

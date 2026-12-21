@@ -10,7 +10,9 @@ use std::time::Instant;
 
 use clap::Args;
 use cpp_code_analysis::compute::{Compute, DEFAULT_STACK_BYTES, default_workers};
-use cpp_code_analysis::{DiskFiles, FileView, OpenDocuments, Session, SessionFiles, WatchFilter};
+use cpp_code_analysis::{
+    DiskFiles, FileView, OpenDocuments, Session, SessionFiles, WatchFilter, read_local_text,
+};
 
 /// Where the question's project and file are.
 #[derive(Debug, Clone, Args)]
@@ -125,7 +127,14 @@ pub fn open(args: &ProjectArgs) -> Result<Opened, String> {
                 true => named,
                 false => root.join(&named),
             };
-            let text = std::fs::read_to_string(&file)
+            // **A local file may be in the fallback encoding, not UTF-8.** The target is read before the session
+            // because it is also the place the question is aimed at; loading the project's configuration here
+            // supplies the same fallback the session will use for every header.
+            let fallback = cpp_code_analysis::project::load_config(&DiskFiles, &root, None)
+                .config
+                .workspace
+                .fallback_encoding;
+            let text = read_local_text(&file, fallback.as_deref())
                 .map_err(|error| format!("cannot read {}: {error}", file.display()))?;
             (root, file, text, None, Vec::new())
         }

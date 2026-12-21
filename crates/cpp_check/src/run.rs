@@ -66,9 +66,9 @@ pub fn check_files(
         }
 
         let text_started = Instant::now();
-        let text = match std::fs::read_to_string(file) {
-            Ok(text) => text,
-            Err(_) => {
+        let text = match session.read_text(file) {
+            Some(text) => text,
+            None => {
                 run.unreadable.push(file.clone());
                 run.tally.unreadable += 1;
                 continue;

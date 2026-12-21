@@ -89,16 +89,85 @@ pub trait FileProvider: Sync {
 }
 
 /// The real filesystem.
+///
+/// `DiskFiles` as a value is the UTF-8-only provider, so existing callers keep working. A session whose
+/// configuration names a fallback encoding replaces it with [`DiskFiles::with_fallback_encoding`].
 #[derive(Debug, Clone, Default)]
-pub struct DiskFiles;
+pub struct DiskFiles {
+    fallback_encoding: Option<String>,
+}
+
+/// The UTF-8-only real-filesystem provider — the value spelling existing callers use.
+#[allow(non_upper_case_globals)]
+pub const DiskFiles: DiskFiles = DiskFiles {
+    fallback_encoding: None,
+};
+
+impl DiskFiles {
+    /// A real-filesystem provider that decodes non-UTF-8 files with `fallback_encoding`.
+    pub fn with_fallback_encoding(fallback_encoding: Option<&str>) -> Self {
+        let mut files = DiskFiles::default();
+        files.set_fallback_encoding(fallback_encoding);
+        files
+    }
+
+    /// Replace the fallback encoding; `None` or blank keeps the UTF-8-only reading.
+    pub fn set_fallback_encoding(&mut self, fallback_encoding: Option<&str>) {
+        self.fallback_encoding = fallback_encoding
+            .map(str::trim)
+            .filter(|label| !label.is_empty())
+            .map(str::to_owned);
+    }
+
+    /// The fallback encoding this provider was configured with.
+    pub fn fallback_encoding(&self) -> Option<&str> {
+        self.fallback_encoding.as_deref()
+    }
+}
 
 impl FileProvider for DiskFiles {
     fn read(&self, path: &Path) -> Option<String> {
-        std::fs::read_to_string(path).ok()
+        read_local_text(path, self.fallback_encoding.as_deref()).ok()
     }
 
     fn exists(&self, path: &Path) -> bool {
         path.is_file()
+    }
+}
+
+/// **Read a local file, decoding non-UTF-8 bytes with `fallback_encoding`.**
+///
+/// UTF-8 is tried first and is returned without re-decoding. Only bytes that are not valid UTF-8 are handed to the
+/// named WHATWG encoding (`gbk`, `shift_jis`, `windows-1252`, …); with no fallback the read fails exactly as
+/// `std::fs::read_to_string` did for such a file.
+///
+/// Text sent by an editor over LSP is already `String` and never passes through this function.
+pub fn read_local_text(path: &Path, fallback_encoding: Option<&str>) -> std::io::Result<String> {
+    let bytes = std::fs::read(path)?;
+    match String::from_utf8(bytes) {
+        Ok(text) => Ok(text),
+        Err(error) => {
+            let Some(label) = fallback_encoding
+                .map(str::trim)
+                .filter(|label| !label.is_empty())
+            else {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "the file is not valid UTF-8 and no fallback encoding is configured",
+                ));
+            };
+            let encoding = encoding::label::encoding_from_whatwg_label(label).ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!("unknown fallback encoding {label:?}"),
+                )
+            })?;
+            encoding
+                .decode(error.as_bytes(), encoding::DecoderTrap::Replace)
+                .map_err(|cause| {
+                    std::io::Error::new(std::io::ErrorKind::InvalidData, cause.into_owned())
+                })
+        }
     }
 }
 
@@ -729,6 +798,48 @@ mod tests {
         let overlay = OverlayFiles::new(memory, disk);
 
         assert_eq!(overlay.read(Path::new("b.h")).as_deref(), Some("from disk"));
+    }
+
+    /// **A source file that is not UTF-8 is read with the configured fallback, and only then.** The bytes are the
+    /// GBK spelling of `// 中文`; UTF-8 rejects them, while the fallback produces the two characters.
+    #[test]
+    fn a_local_file_that_is_not_utf8_is_decoded_with_the_fallback_encoding() {
+        let directory = std::env::temp_dir().join(format!(
+            "cppls-local-encoding-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("the clock is after the epoch")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&directory).expect("the fixture directory");
+        let path = directory.join("legacy.cpp");
+        std::fs::write(&path, b"// \xD6\xD0\xCE\xC4\nint value;\n").expect("the fixture writes");
+
+        let decoded = read_local_text(&path, Some("gbk")).expect("the fallback decodes the file");
+        assert!(decoded.contains("中文"), "{decoded:?}");
+        assert!(
+            DiskFiles::with_fallback_encoding(Some("gbk"))
+                .read(&path)
+                .is_some_and(|text| text.contains("中文")),
+            "the provider uses the same fallback"
+        );
+        assert!(
+            read_local_text(&path, None).is_err(),
+            "without a fallback the file stays unreadable, as before"
+        );
+        assert!(
+            read_local_text(&path, Some("not-an-encoding")).is_err(),
+            "an unknown label does not silently become UTF-8"
+        );
+
+        std::fs::write(&path, "const char* text = \"中文\";\n").expect("the fixture writes");
+        assert_eq!(
+            read_local_text(&path, Some("gbk")).expect("valid UTF-8 is read directly"),
+            "const char* text = \"中文\";\n",
+            "UTF-8 wins and the fallback is not applied to valid UTF-8"
+        );
+        let _ = std::fs::remove_dir_all(&directory);
     }
 
     /// **The second asker pays a refcount bump and not a read.**

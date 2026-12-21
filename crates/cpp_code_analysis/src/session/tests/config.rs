@@ -137,6 +137,38 @@ pub(crate) fn a_project_configuration_narrows_the_scan_and_widens_the_source_lis
     assert!(session.project_config().problems.is_empty());
 }
 
+/// **A project's fallback encoding reaches the files the session reads.** The source is GBK, not UTF-8; the config
+/// names `gbk`; the VFS, the index and the cooked reading all receive the decoded `"中文"` text.
+#[test]
+pub(crate) fn a_workspace_fallback_encoding_is_applied_to_local_source_files() {
+    let project = Project::new("fallback-encoding");
+    std::fs::write(
+        project.root.join("legacy.cpp"),
+        b"const char* legacy = \"\xD6\xD0\xCE\xC4\";\n",
+    )
+    .expect("the GBK fixture writes");
+    project.write(".cppls.toml", "[workspace]\nfallback_encoding = \"gbk\"\n");
+
+    let providers = SessionFiles::new(OpenDocuments::new(), DiskFiles);
+    let mut session = Session::open(&project.root, providers, WatchFilter::new(&project.root));
+    let path = project.root.join("legacy.cpp");
+
+    assert!(
+        session
+            .read_text(&path)
+            .is_some_and(|text| text.contains("中文")),
+        "the provider decodes the file through the configured fallback"
+    );
+    session.want_cooked_reading(&path);
+    session.index_everything();
+    let view = session.view(&path).expect("the decoded file is cooked");
+    assert!(
+        view.source.contains("中文"),
+        "the cooked reading holds the decoded string: {:?}",
+        view.source
+    );
+}
+
 #[test]
 pub(crate) fn the_projects_flags_win_over_the_databases_and_extra_args_add_to_the_winner() {
     // The decision `CompileSection::args` records, pinned: `args` wins outright, `extra_args` adds to whatever

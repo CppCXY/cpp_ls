@@ -9,6 +9,7 @@
 //! [workspace]
 //! exclude = ["**/build/**", "third_party/**"]     # what the analysis should not read
 //! source_extensions = ["cuh", "cppm"]             # extensions beyond the engine's own list
+//! fallback_encoding = "gbk"                       # decode local files that are not UTF-8
 //!
 //! [compile.cuda]                                  # a CUDA project: see `CudaSection`
 //! enable = true                                   # read it as CUDA even without an `nvcc` in the database
@@ -117,6 +118,7 @@ use crate::CACHE_DIRECTORY;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use encoding::label::encoding_from_whatwg_label;
 use serde::Deserialize;
 
 use crate::file::paths::FileProvider;
@@ -239,6 +241,14 @@ pub struct WorkspaceSection {
     /// watcher is not started for a client that registered `didChangeWatchedFiles`.
     #[serde(default)]
     pub native_watch: Option<bool>,
+    /// **The encoding to try when a local file is not UTF-8** — a WHATWG label such as `"gbk"`, `"shift_jis"` or
+    /// `"windows-1252"`.
+    ///
+    /// Local files are read as UTF-8 first. Only bytes that are not valid UTF-8 are decoded with this encoding;
+    /// text supplied by an editor over LSP is already UTF-8 and is never decoded here. `None` keeps files that are
+    /// not valid UTF-8 unreadable, as before.
+    #[serde(default)]
+    pub fallback_encoding: Option<String>,
 }
 
 /// `[compile]` — how this project is built, when the discovered answer is not the right one.
@@ -1442,6 +1452,25 @@ fn validate(report: &mut ConfigReport) {
         report.config.index.cooked_budget_mb = None;
     }
 
+    if let Some(written) = report.config.workspace.fallback_encoding.clone() {
+        let label = written.trim();
+        if label.is_empty() {
+            report.problems.push(ConfigProblem::warning(
+                "workspace.fallback_encoding is empty, so files that are not UTF-8 stay unreadable"
+                    .to_string(),
+            ));
+            report.config.workspace.fallback_encoding = None;
+        } else if encoding_from_whatwg_label(label).is_none() {
+            report.problems.push(ConfigProblem::warning(format!(
+                "workspace.fallback_encoding = {written:?} is not an encoding label this server knows, so files that \
+                 are not UTF-8 stay unreadable"
+            )));
+            report.config.workspace.fallback_encoding = None;
+        } else {
+            report.config.workspace.fallback_encoding = Some(label.to_string());
+        }
+    }
+
     // The patterns are compiled by the caller that builds the filter, but a bad one is a *configuration* problem
     // and belongs in the report the user reads — so it is checked here, once, where the file is read.
     //
@@ -2115,6 +2144,32 @@ parameter_name = false
             "an unknown key does not turn the lens off"
         );
         assert_eq!(misspelled.problems.len(), 1, "{:?}", problems(&misspelled));
+    }
+
+    /// **A fallback encoding is a WHATWG label, or it is not configured.** An unknown label is reported and
+    /// dropped so a typo cannot turn into a silently wrong decoding; a known label is kept trimmed.
+    #[test]
+    fn a_workspace_fallback_encoding_must_name_a_known_encoding() {
+        let known = parse("[workspace]\nfallback_encoding = \"  GBK  \"\n");
+        assert_eq!(
+            known.config.workspace.fallback_encoding.as_deref(),
+            Some("GBK")
+        );
+        assert!(known.problems.is_empty(), "{:?}", problems(&known));
+
+        let unknown = parse("[workspace]\nfallback_encoding = \"not-an-encoding\"\n");
+        assert_eq!(unknown.config.workspace.fallback_encoding, None);
+        assert_eq!(unknown.problems.len(), 1, "{:?}", problems(&unknown));
+        assert!(
+            unknown.problems[0].message.contains("fallback_encoding"),
+            "{:?}",
+            problems(&unknown)
+        );
+        assert_eq!(unknown.problems[0].severity, Severity::Warning);
+
+        let empty = parse("[workspace]\nfallback_encoding = \"\"\n");
+        assert_eq!(empty.config.workspace.fallback_encoding, None);
+        assert_eq!(empty.problems.len(), 1, "{:?}", problems(&empty));
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! # `textDocument/formatting`, `textDocument/rangeFormatting`, `textDocument/willSaveWaitUntil`
+//! # `textDocument/formatting`, `textDocument/rangeFormatting`
 //!
 //! **The formatter is whatever `[format] formatter` names**: this repository's own `cpp_formatter` (a library call),
 //! or a program — `clang-format` by default, by name or by path (a child process). [`formatter`] is where that choice
@@ -17,7 +17,6 @@
 //! formatting          the whole file, one edit list
 //! rangeFormatting     the selected lines only: `cpp_formatter::format_range` for the built-in formatter, and
 //!                     `clang-format --lines` for a program — an edit can never reach past the range
-//! willSaveWaitUntil   the same as `formatting`, answered before the client writes the file
 //! ```
 //!
 //! # On-type formatting is not advertised
@@ -238,16 +237,10 @@ pub fn edits_between(old: &str, formatted: &str) -> Vec<TextEdit> {
 /// the fallback for a file that is open but not yet read, which is the state a client that formats right after
 /// `didOpen` can put the server in.
 fn read_text(session: &Session<DiskFiles>, path: &Path) -> Option<String> {
-    if let Some(held) = session.files().held(path) {
-        return Some(held.text.to_string());
-    }
-    std::fs::read_to_string(path).ok()
+    crate::util::read_text(session, path)
 }
 
 /// The capabilities this module advertises: whole-file formatting and the range form of it.
-///
-/// The save-time request is advertised by the document-sync options (`will_save_wait_until`), because that is where the
-/// protocol puts it; this type only has to say that both formatting entry points exist.
 pub struct FormattingCapabilities;
 
 impl RegisterCapabilities for FormattingCapabilities {

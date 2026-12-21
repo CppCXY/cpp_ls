@@ -26,6 +26,7 @@ cpp_parser.workspace = true
 # The project's configuration files (`.cppls.toml`), and the exclusion patterns it states. A file a user hand-writes
 # gets a real parser rather than a subset that silently ignores what it cannot read.
 glob.workspace = true
+encoding.workspace = true
 rust-i18n.workspace = true
 serde.workspace = true
 toml.workspace = true

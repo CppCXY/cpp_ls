@@ -5,6 +5,13 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [0.7.1] - UnRelease
 
+### Added
+
+- **Legacy file encodings.** `[workspace] fallback_encoding` names a WHATWG encoding (`gbk`, `shift_jis`,
+  `windows-1252`, …) for local source files that are not valid UTF-8. Files are still read as UTF-8 first; LSP
+  buffers are always UTF-8 and are not re-decoded. `cpp_inspect` and `cpp_check` read local files through the same
+  fallback.
+
 ### Fixed
 
 - **Unscoped enumerator completion.** An unscoped enumerator declared at file scope, including one in an included
@@ -17,6 +24,11 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
   field type instead of falling back to the names in scope: `Field xs[] = {{ .| }}` lists `Field`'s fields, and
   `.inner = { .| }` lists the type of `inner`.
 - **Not Auto Format On Save**: Code is no longer formatted on autosave; it now depends on your editor settings.
+
+### Performance
+
+- **Inlay hint brace classification.** Nested aggregate hints now inspect the first non-trivia token kind and slice
+  only the type head or designator they need, instead of allocating a node's entire text for `starts_with` checks.
 
 
 ## [0.7.0] - 2026-12-18

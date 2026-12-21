@@ -199,12 +199,7 @@ fn ends_with_a_body<F: FileProvider + Clone>(
     path: &std::path::Path,
     range: SourceRange,
 ) -> bool {
-    let text = session
-        .files()
-        .held(path)
-        .map(|held| held.text.to_string())
-        .or_else(|| std::fs::read_to_string(path).ok());
-    let Some(text) = text else {
+    let Some(text) = crate::util::read_text(session, path) else {
         return false;
     };
     text.get(range.start_offset..range.end_offset())

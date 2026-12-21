@@ -61,6 +61,7 @@ is optional. The snippets below show typical values; defaults are noted in the s
 exclude = ["**/build/**", "third_party/**"]   # globs excluded from the project scan
 source_extensions = ["cuh"]                   # extensions added to the built-in source list
 native_watch = false                          # disable the server's own file watcher
+fallback_encoding = "gbk"                     # decode local files that are not UTF-8
 ```
 
 `source_extensions` is additive. The built-in source list already includes `c`, `cc`, `cpp`, `cxx`, `c++`, `h`, `hh`,
@@ -71,6 +72,12 @@ Exclusions supplied by the client (VS Code's `files.exclude`, or `cppls.exclude`
 list. A file explicitly reached through an include can still be read. `native_watch` only matters when the client
 does not register file watches itself. The server starts its own watcher in that case; set `native_watch = false` to
 turn it off.
+
+`fallback_encoding` is a fallback for **local** files only: a file is read as UTF-8 first, and only bytes that are
+not valid UTF-8 are decoded with the named WHATWG encoding (`gbk`, `gb18030`, `shift_jis`, `windows-1252`, …).
+Text sent by the editor over LSP is already UTF-8 and is never re-decoded. Without this key, files that are not
+valid UTF-8 stay unreadable; an unknown encoding label is reported and ignored. The fallback is also used by
+`cpp_inspect` and `cpp_check` when they read local project files.
 
 ### `[header_context]`
 
