@@ -254,6 +254,56 @@ pub(crate) fn the_database_states_the_projects_standard_and_the_seed_carries_it(
     );
 }
 
+/// **A file's own `-D` flags decide which includes its translation-unit walk enters.** The session's project-wide
+/// configuration comes from the first compile database entry; a guarded include in another entry uses that entry's
+/// defines. Before the walk used the per-file compilation, the guard was false during the closure walk, so the
+/// header's macro never entered the environment even though the file's own cook saw the define.
+#[test]
+pub(crate) fn a_files_own_defines_shape_the_translation_unit_it_walks() {
+    let project = Project::new("per-file-defines-unit");
+    let root = project.root.to_string_lossy().replace('\\', "/");
+    project.write("first.cpp", "int first() { return 0; }\n");
+    project.write(
+        "main.cpp",
+        "#ifdef PER_FILE_FEATURE\n\
+         #include \"feature.h\"\n\
+         int answer() { return FEATURE_NUMBER; }\n\
+         #endif\n",
+    );
+    project.write("feature.h", "#define FEATURE_NUMBER 42\n");
+    project.write(
+        "compile_commands.json",
+        &format!(
+            "[\n  {{\"directory\": \"{root}\", \"file\": \"{root}/first.cpp\", \
+                 \"arguments\": [\"g++\", \"-c\", \"{root}/first.cpp\"]}},\n\
+                {{\"directory\": \"{root}\", \"file\": \"{root}/main.cpp\", \
+                 \"arguments\": [\"g++\", \"-DPER_FILE_FEATURE\", \"-c\", \"{root}/main.cpp\"]}}\n]\n"
+        ),
+    );
+
+    let providers = SessionFiles::new(OpenDocuments::new(), DiskFiles);
+    let mut session = Session::open(&project.root, providers, WatchFilter::new(&project.root));
+    let main = project.root.join("main.cpp");
+    session.index_everything();
+    assert!(
+        session.translation_unit_of(&main).is_some(),
+        "the file has a translation unit to walk"
+    );
+    session.want_cooked_reading(&main);
+    session.index_everything();
+    let view = session.view(&main).expect("the file is cooked");
+    assert!(
+        view.source.contains("42"),
+        "the guarded include and its macro are part of this file's program: {:?}",
+        view.source
+    );
+    assert!(
+        !view.source.contains("FEATURE_NUMBER"),
+        "the include's macro is expanded by the file's own compilation: {:?}",
+        view.source
+    );
+}
+
 #[test]
 pub(crate) fn removing_and_adding_a_flag_is_one_pass_in_that_order() {
     // `remove_args` drops from the list that won, and `extra_args` appends to it — removing *first* is what

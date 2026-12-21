@@ -246,6 +246,13 @@ impl<F: FileProvider + Clone> Session<F> {
                 // and a directive scan, which is cheap but not free, and the project's other ten thousand files have
                 // no claim on it — they are read as text and refined by the second pass.
                 let owned_root;
+                // **The walk's macro seed is this file's compilation, not the project-wide default.** Per-file
+                // `-D`/`-U` flags decide whether an include is even active (`#ifdef FEATURE` around the include or
+                // the declarations inside it); taking the first compile database entry's flags instead omitted
+                // those macros, so the walk never entered the headers and cook left their macros/types unexpanded.
+                let file_config = self.config_for_file(path);
+                let file_macros = self.compilation_macros_for(path);
+                let seed = the_marked_seed_for(&file_config.config, &file_macros, path);
                 let index = self.store.index();
                 let root = match index.summary(path) {
                     Some(summary) => summary,
@@ -308,9 +315,9 @@ impl<F: FileProvider + Clone> Session<F> {
                         let root_key = queue_key(path);
                         // **The predefines as the file's language sees them** — see [	he_seed_for]: the probe is a
                         // C++ source, and a .c program read with __cplusplus takes every C++ branch in every
-                        // system header (measured: 24 xtern "C++" blocks in Lua's ldebug.c stream, and 15
-                        // parse errors after them).
-                        let seed = the_marked_seed_for(&self.config, index.macros(), path);
+                        // system header (measured: 24 extern "C++" blocks in Lua's ldebug.c stream, and 15
+                        // parse errors after them). The seed is the one built above from this file's own
+                        // compilation, including its command-line defines.
                         TranslationUnit::walk(
                             root,
                             |wanted| {
