@@ -1010,6 +1010,7 @@ impl<F: FileProvider + Clone> Session<F> {
         // same definition query a hover uses, and each argument's type from the same `type_at` the other hints use.
         hints.extend(inlay::template_argument_hints(
             syntax,
+            view,
             range,
             |call| self.template_arguments_of_a_call(view, call),
             |argument| match self.type_at_with(
@@ -1084,6 +1085,7 @@ impl<F: FileProvider + Clone> Session<F> {
         let memo = index::project::TypeMemo::sharing(view.shapes());
         let mut hints = inlay::conversion_hints(
             syntax,
+            view,
             range,
             |argument| match self.type_of_the_expression_with(&memo, view, argument) {
                 Known::Yes(found) => found.type_value,

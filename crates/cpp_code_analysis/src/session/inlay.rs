@@ -598,6 +598,18 @@ fn shapes_of_list(list: &CppSyntaxNode) -> Vec<ParameterShape> {
         .collect()
 }
 
+/// **The call was written by the reader, not synthesized by a macro body.**
+///
+/// A hint is drawn in front of a token the reader can see. A call inside a macro's expansion reports at the
+/// invocation, where its argument is not written at all, so its parameter label would land on the macro name or
+/// another token of the call site. The callee is the token whose provenance decides this: an argument the reader
+/// passed into the macro is genuinely theirs, while the callee the body supplies is the expansion's.
+fn a_call_the_reader_wrote(view: &FileView, call: &CppSyntaxNode) -> bool {
+    call.children()
+        .next()
+        .is_some_and(|callee| view.was_written_as_source(source_range(callee.text_range())))
+}
+
 /// **The parameter names for the calls in `range`** — what an editor draws as inlay hints.
 ///
 /// `range` is the visible range a client asked about, in the file's own coordinates. Hints are placed at the
@@ -632,6 +644,9 @@ where
     let types = index::project::TypeMemo::sharing(view.shapes());
 
     for call in syntax.calls_in(range) {
+        if !a_call_the_reader_wrote(view, &call) {
+            continue;
+        }
         // **A call with nothing to hint cannot produce a hint, and resolving it is the expensive part.**
         //
         // The containment test below is the one that decides whether any hint is emitted for an argument — and it ran
@@ -1095,6 +1110,7 @@ fn contains(range: SourceRange, offset: usize) -> bool {
 /// guess, and a call with no binding at all gets no hint.
 pub fn template_argument_hints<C, A>(
     syntax: &SyntaxAnalysis,
+    view: &FileView,
     range: SourceRange,
     mut callee: C,
     mut argument_type: A,
@@ -1105,6 +1121,9 @@ where
 {
     let mut hints = Vec::new();
     for call in syntax.calls_in(range) {
+        if !a_call_the_reader_wrote(view, &call) {
+            continue;
+        }
         let Some((at, names, parameter_types)) = callee(&call) else {
             continue;
         };
@@ -1727,6 +1746,7 @@ fn the_file_end_of(view: &FileView, in_the_reading: usize) -> Option<usize> {
 /// is invisible by definition, and `Unknown`/`Refused` are not this layer's to report.
 pub fn conversion_hints<A, P>(
     syntax: &SyntaxAnalysis,
+    view: &FileView,
     range: SourceRange,
     mut argument_type: A,
     mut parameters: P,
@@ -1737,6 +1757,9 @@ where
 {
     let mut hints = Vec::new();
     for call in syntax.calls_in(range) {
+        if !a_call_the_reader_wrote(view, &call) {
+            continue;
+        }
         let Some(targets) = parameters(&call) else {
             continue;
         };

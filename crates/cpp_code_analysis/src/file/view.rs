@@ -683,6 +683,33 @@ impl FileView {
         }
         any
     }
+
+    /// **Did the reader write this range directly, rather than receive it from a macro expansion?**
+    ///
+    /// [`FileView::was_written_here`] asks whether a spelling is written in this file, which is the right question
+    /// for a diagnostic about a declaration and the wrong one for an inlay hint placed on a call. A macro defined in
+    /// this file still passes `was_written_here` for the tokens its body contributes, while the reader typed only
+    /// the invocation; the call the body contains reports at that invocation, so a parameter label would be drawn
+    /// in front of the wrong source text. Every token of the range must have a written span *and* be an
+    /// [`Origin::Source`] token for a hint to be placed on it.
+    pub fn was_written_as_source(&self, in_the_reading: SourceRange) -> bool {
+        if self.written.is_none() {
+            return true;
+        }
+        let mut covering = self
+            .reading
+            .iter()
+            .skip_while(|span| span.cooked.end_offset() <= in_the_reading.start_offset)
+            .take_while(|span| span.cooked.start_offset < in_the_reading.end_offset());
+        let mut any = false;
+        for span in covering.by_ref() {
+            any = true;
+            if span.written.is_none() || !matches!(span.origin, Origin::Source) {
+                return false;
+            }
+        }
+        any
+    }
     /// **Where in the rendering the file's own offset `in_the_file` is acted on.**
     ///
     /// The other direction, and the one a client's position needs: an editor sends a line and a column in the file,

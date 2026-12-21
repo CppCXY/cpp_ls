@@ -82,6 +82,39 @@ double f() { return scale(3, 0.5); }
     );
 }
 
+/// **A call a macro body writes is not a call the reader wrote.** Its argument's reported position is the macro
+/// invocation, so a parameter hint would be painted in front of the invocation (or on the wrong token) rather than
+/// at an argument. This holds even when the macro is defined in the same file — the origin, not just whether a token
+/// has a range in this file, is what separates a written call from an expansion.
+#[test]
+fn a_call_a_macro_body_writes_is_not_hinted() {
+    let source = "\
+#define REPORT_ONE() report(1)
+void report(int count);
+void use() { REPORT_ONE(); report(2); }
+";
+    let call = source.find("report(2)").expect("the fixture") + "report(".len();
+
+    assert_eq!(
+        hints_of(source),
+        vec![(call, "count".to_string())],
+        "only the call written directly in the source gets the parameter hint"
+    );
+}
+
+/// The common layout is a macro in a header: its body's call reports at the `#include` user's invocation too, and
+/// its callee was written in another file altogether.
+#[test]
+fn a_call_a_header_macro_body_writes_is_not_hinted() {
+    let source = "#include \"macros.h\"\nvoid report(int count);\nvoid use() { REPORT_ONE(); }\n";
+    let header = "#define REPORT_ONE() report(1)\n";
+
+    assert!(
+        hints_in(&[("/p/macros.h", header), ("/p/a.cpp", source)], "/p/a.cpp").is_empty(),
+        "no parameter hint is drawn for a call inside a header macro's expansion"
+    );
+}
+
 /// **A function in an unnamed namespace is a callee like any other.** Its scope is a child of the file scope, not
 /// an ancestor of the call, so the lookup has to follow C++'s implicit using-directive for unnamed namespaces.
 #[test]
