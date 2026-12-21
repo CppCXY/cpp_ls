@@ -3,6 +3,22 @@
 All notable changes to `cpp_ls` are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/),
 and the project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.7.1] - UnRelease
+
+### Fixed
+
+- **Unscoped enumerator completion.** An unscoped enumerator declared at file scope, including one in an included
+  header, is offered by unqualified completion. It was already resolved by hover and definition; completion filed it
+  under its enumeration and looked only at declarations whose scope was the file.
+- **Array and nested aggregate inlay hints.** A declared array's outer braces are the array's elements, not its
+  element type's fields, so `Field xs[] = {{}}` no longer draws `.aaa =` on the inner brace. Explicit nested braces
+  are followed to the element or field type and name that type's fields inside the inner braces.
+- **Nested designator completion.** A `.` inside nested initializer braces resolves the array element or designated
+  field type instead of falling back to the names in scope: `Field xs[] = {{ .| }}` lists `Field`'s fields, and
+  `.inner = { .| }` lists the type of `inner`.
+- **Not Auto Format On Save**: Code is no longer formatted on autosave; it now depends on your editor settings.
+
+
 ## [0.7.0] - 2026-12-18
 
 ### Added

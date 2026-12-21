@@ -73,16 +73,6 @@ pub async fn on_inlay_hint(
 ) -> RequestOutcome<Vec<InlayHint>> {
     let uri = params.text_document.uri;
     let requested = params.range;
-
-    // **The readiness policy for a hint is "provisional, then refresh".** Hints carry no incomplete flag, so this
-    // request does not wait: it answers from the current index, and the pump sends `workspace/inlayHint/refresh` after
-    // a drain. The writer owns the file's text and summary (`didOpen`, the update queue); a request never takes the
-    // write lock, catches a file up or cooks one.
-    //
-    // The old `settle` wait was removed for that reason, and the empty block that replaced it is gone too: it claimed
-    // to prepare the file while doing nothing. A hint whose callee is not read yet is **skipped**, not wrong.
-    let _ = &uri;
-
     snapshot_query(context.analysis(), cancel_token, move |session| {
         let path = uri_to_file_path(&uri)?;
         // The hint APIs take a rendering's range and return file offsets: the visible range is mapped into the

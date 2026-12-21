@@ -73,7 +73,7 @@ use cpp_parser::typed_descendants;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use cpp_parser::{CppSyntaxKind, CppSyntaxNode, SourceRange};
+use cpp_parser::{CppSyntaxKind, CppSyntaxNode, SourceRange, source_range};
 
 use crate::index::project::{Callee, aggregate_fields_of, callee_of_a_call, member_access_class};
 use crate::index::types::ComputedType;
@@ -1308,6 +1308,11 @@ pub fn braced_parameter_hints(
         if CppSyntaxKind::from(node.kind()) != CppSyntaxKind::InitListExpr {
             continue;
         }
+        // A construction writes a head (`Widget{…}`) and an inner brace list. The inner list is the one whose
+        // elements are hinted; the head is not a list.
+        if !node.text().to_string().trim_start().starts_with('{') {
+            continue;
+        }
         let Some(list) = CppInitListExpr::cast((*node).clone()) else {
             continue;
         };
@@ -1315,39 +1320,17 @@ pub fn braced_parameter_hints(
         if list.get_designators().next().is_some() {
             continue;
         }
-        let (class, elements) = if node.text().to_string().trim_start().starts_with('{') {
-            // `W w{…}` / `W w = {…}`: the type is the declaration's, and only a declaration's initializer counts — a
-            // bare `{…}` passed to a call names no class.
-            let Some(declaration) = node
-                .parent()
-                .filter(|parent| CppSyntaxKind::from(parent.kind()) == CppSyntaxKind::Initializer)
-                .and_then(|initializer| initializer.parent())
-                .filter(|parent| {
-                    CppSyntaxKind::from(parent.kind()) == CppSyntaxKind::InitDeclarator
-                })
-                .and_then(|declarator| declarator.parent())
-            else {
-                continue;
-            };
-            let Some(specifiers) = declaration
-                .children()
-                .find(|child| CppSyntaxKind::from(child.kind()) == CppSyntaxKind::DeclSpecifierSeq)
-            else {
-                continue;
-            };
-            (specifiers.text().to_string(), element_starts(node))
-        } else {
-            // `W{…}`: the head is the class, and the elements are the braced list beside it.
-            let Some(inner) = node
-                .children()
-                .find(|child| CppSyntaxKind::from(child.kind()) == CppSyntaxKind::InitListExpr)
-            else {
-                continue;
-            };
-            let written = node.text().to_string();
-            let head = written.split('{').next().unwrap_or_default().to_string();
-            (head, element_starts(&inner))
+        let Some(target) = the_initializer_target(node, index, view) else {
+            continue;
         };
+        // **An array's own braces are element braces, not field braces.** `Field xs[] = {{1, 2}}` has an outer
+        // list that initialises the array: naming Field's fields there put `.aaa =` on the inner `{`. The inner
+        // list is the Field, and it gets its own field hints when the loop reaches it.
+        if the_array_element(&target).is_some() {
+            continue;
+        }
+        let class = target.to_string();
+        let elements = element_starts(node);
         // **A constructor's parameters first, an aggregate's fields after.** A class with a matching constructor is
         // initialised by it. One without a constructor is an aggregate, whose elements go to its data members in
         // declaration order — and those are drawn as `.number =`, the spelling a designated initializer writes, not as
@@ -1410,6 +1393,134 @@ pub fn braced_parameter_hints(
         }
     }
     hints
+}
+
+/// **The type whose braces `node` is** — a declaration's own type, an array's element, a nested field's type, or
+/// the type a designated initializer names.
+///
+/// The target is a structural type rather than a spelling so arrays are followed before a class is looked up:
+/// `Field xs[] = {{1, 2}}` has an array target on the outer list and a `Field` target on the inner one. Resolving
+/// from the declaration's specifier sequence alone cannot tell those apart, and labelled the first array element
+/// as the declared type's first field.
+fn the_initializer_target(
+    node: &CppSyntaxNode,
+    index: &ProjectIndex,
+    view: &FileView,
+) -> Option<ComputedType> {
+    let parent = node.parent()?;
+    match CppSyntaxKind::from(parent.kind()) {
+        CppSyntaxKind::Initializer => {
+            let declarator_holder = parent.parent().filter(|parent| {
+                CppSyntaxKind::from(parent.kind()) == CppSyntaxKind::InitDeclarator
+            })?;
+            let declaration = declarator_holder.parent()?;
+            let specifiers = declaration.children().find(|child| {
+                CppSyntaxKind::from(child.kind()) == CppSyntaxKind::DeclSpecifierSeq
+            })?;
+            let declarator = declarator_holder
+                .descendants()
+                .find(|child| CppSyntaxKind::from(child.kind()) == CppSyntaxKind::Declarator)
+                .and_then(CppDeclarator::cast)?;
+            let name = declarator.get_name()?;
+            Some(sema::types::type_of_declaration(
+                &specifiers,
+                Some(declarator.syntax()),
+                source_range(name.get_range()),
+                true,
+            ))
+        }
+        CppSyntaxKind::InitListExpr => {
+            let written = parent.text().to_string();
+            // The construction's own list (`Widget{…}`): the head names the type.
+            if !written.trim_start().starts_with('{') {
+                let head = written.split('{').next()?.trim();
+                return Some(sema::types::parse_type_spelling(head));
+            }
+            let outer = the_initializer_target(&parent, index, view)?;
+            // A brace list directly under another list is one positional element. Arrays make that element
+            // unambiguous; for an aggregate the positional field is read only through the fields that precede it.
+            if let Some(element) = the_array_element(&outer) {
+                return Some(element);
+            }
+            let class = outer.class_name()?;
+            let fields = aggregate_fields_of(index, &view.scopes, &view.root, &view.path, class)?;
+            let at = usize::from(node.text_range().start());
+            let position = element_starts(&parent)
+                .iter()
+                .position(|start| *start == at)?;
+            // Brace elision makes a position-to-field mapping a guess once an earlier field is itself an array or
+            // aggregate: `Outer{1, 2, 3}` fills the nested aggregate's fields through the outer list. Only the
+            // fields that are scalar in front of this one make the position the field's own.
+            for (_, written) in fields.iter().take(position) {
+                let before = sema::types::parse_type_spelling(written);
+                if the_array_element(&before).is_some() || before.class_name().is_some() {
+                    return None;
+                }
+            }
+            let (_, written) = fields.get(position)?;
+            Some(sema::types::parse_type_spelling(written))
+        }
+        CppSyntaxKind::DesignatedInitExpr => {
+            let enclosing = parent.parent()?;
+            let outer = if CppSyntaxKind::from(enclosing.kind()) == CppSyntaxKind::InitListExpr {
+                if !enclosing.text().to_string().trim_start().starts_with('{') {
+                    let written = enclosing.text().to_string();
+                    let head = written.split('{').next()?.trim();
+                    sema::types::parse_type_spelling(head)
+                } else {
+                    the_initializer_target(&enclosing, index, view)?
+                }
+            } else {
+                return None;
+            };
+            let written = parent.text().to_string();
+            let designator = written.split('=').next()?.trim();
+            apply_designators(outer, designator, index, view)
+        }
+        _ => None,
+    }
+}
+
+/// **The element type an array carries** — through a qualifier, and only an array, not a pointer.
+fn the_array_element(target: &ComputedType) -> Option<ComputedType> {
+    match target {
+        ComputedType::Array { of, .. } => Some((**of).clone()),
+        ComputedType::Qualified(qualified) => the_array_element(&qualified.of),
+        _ => None,
+    }
+}
+
+/// **Follow `.field` and `[index]` steps in a designated initializer to the type of the nested list.**
+fn apply_designators(
+    mut target: ComputedType,
+    designator: &str,
+    index: &ProjectIndex,
+    view: &FileView,
+) -> Option<ComputedType> {
+    let mut rest = designator.trim();
+    while !rest.is_empty() {
+        if let Some(after) = rest.strip_prefix('.') {
+            let name: String = after
+                .chars()
+                .take_while(|character| character.is_alphanumeric() || *character == '_')
+                .collect();
+            if name.is_empty() {
+                return None;
+            }
+            let class = target.class_name()?;
+            let fields = aggregate_fields_of(index, &view.scopes, &view.root, &view.path, class)?;
+            let (_, written) = fields.into_iter().find(|(field, _)| field == &name)?;
+            target = sema::types::parse_type_spelling(&written);
+            rest = after[name.len()..].trim_start();
+        } else if rest.starts_with('[') {
+            let close = rest.find(']')?;
+            target = the_array_element(&target)?;
+            rest = rest[close + 1..].trim_start();
+        } else {
+            return None;
+        }
+    }
+    Some(target)
 }
 
 /// **One start offset per braced element** — the place a name hint is drawn in front of.

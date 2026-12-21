@@ -1092,6 +1092,41 @@ void open() {
     }
 }
 
+/// **An unscoped enumeration's names are ordinary names** — in C every enumerator is one, including an enumerator
+/// written in an included header. Hover resolved `ADDDDD`; the completion did not offer it because the enumerator's
+/// fact is filed under `MyEnum` and the global-name query only looked at `fact.scope == None`.
+#[test]
+fn an_unscoped_enumerator_from_an_included_header_is_offered() {
+    const HEADER: &str = "typedef enum MyEnum { ADDDDD, SUBBBB } MyEnum;\n";
+    const SOURCE: &str = "#include \"corpus.h\"\nvoid f(void) {\n    ADD\n}\n";
+    let memory = MemoryFiles::new()
+        .with_file("/p/bits.c", SOURCE)
+        .with_file("/p/corpus.h", HEADER);
+    let providers = SessionFiles::new(OpenDocuments::new(), memory);
+    let mut session = Session::with_config(
+        "/p",
+        providers,
+        WatchFilter::new("/p"),
+        CompilerConfig::default(),
+    );
+    session.add_project_files([
+        std::path::PathBuf::from("/p/bits.c"),
+        std::path::PathBuf::from("/p/corpus.h"),
+    ]);
+    let view = cooked_view(&mut session, "/p/bits.c");
+    let at = SOURCE.find("ADD").expect("the fixture") + "ADD".len();
+    let offered = session.completions(&view, file::coordinates::FileOffset::new(at));
+    let labels: Vec<&str> = offered
+        .items
+        .iter()
+        .map(|item| item.label.as_str())
+        .collect();
+    assert!(
+        labels.contains(&"ADDDDD"),
+        "the unscoped enumerator from the header is a name in this scope: {labels:?}"
+    );
+}
+
 /// **`::` lists one scope**, and what it lists is *that* scope's names rather than everything in sight.
 #[test]
 fn a_qualified_name_lists_that_scope_only() {
@@ -3651,6 +3686,72 @@ void f(void) {
         found.scope, "DecorSignHighlight",
         "the list names the class it is about"
     );
+}
+
+/// **The inner braces of an array of structs are the struct's fields.** `Field xs[] = { { .| } }`: the outer brace
+/// initialises the array and the inner one a `Field`, so the designator there lists `aaa` and `bbb`. Reading only
+/// the nearest brace would take the declaration as the target of the inner list instead of the element.
+#[test]
+fn a_designator_inside_an_array_elements_braces_offers_that_element() {
+    const FIXTURE: &str = "\
+struct Field { int aaa; int bbb; };
+void test(void) {
+    Field xs[] = { { . } };
+}
+";
+    let memory = MemoryFiles::new().with_file("/p/a.c", FIXTURE);
+    let providers = SessionFiles::new(OpenDocuments::new(), memory);
+    let mut session = Session::with_config(
+        "/p",
+        providers,
+        WatchFilter::new("/p"),
+        CompilerConfig::default(),
+    );
+    session.add_project_files([std::path::PathBuf::from("/p/a.c")]);
+    let view = cooked_view(&mut session, "/p/a.c");
+    let at = FIXTURE.find("{ { .").expect("the fixture") + "{ { .".len();
+    let found = session.completions(&view, file::coordinates::FileOffset::new(at));
+    let labels: Vec<&str> = found.items.iter().map(|item| item.label.as_str()).collect();
+    for field in ["aaa", "bbb"] {
+        assert!(
+            labels.contains(&field),
+            "`{field}` is a field of the array's element type: {labels:?}"
+        );
+    }
+    assert_eq!(found.scope, "Field", "the target is the element type");
+}
+
+/// **A designator inside a designated aggregate field follows that field's type.** `.inner = { .| }` inside an
+/// `Outer` lists `Inner`'s fields, not `Outer`'s and not the whole file's names.
+#[test]
+fn a_designator_inside_a_designated_fields_braces_offers_that_field() {
+    const FIXTURE: &str = "\
+struct Inner { int x; int y; };
+struct Outer { Inner inner; int z; };
+void test(void) {
+    Outer outer = { .inner = { . } };
+}
+";
+    let memory = MemoryFiles::new().with_file("/p/a.c", FIXTURE);
+    let providers = SessionFiles::new(OpenDocuments::new(), memory);
+    let mut session = Session::with_config(
+        "/p",
+        providers,
+        WatchFilter::new("/p"),
+        CompilerConfig::default(),
+    );
+    session.add_project_files([std::path::PathBuf::from("/p/a.c")]);
+    let view = cooked_view(&mut session, "/p/a.c");
+    let at = FIXTURE.find(".inner = { .").expect("the fixture") + ".inner = { .".len();
+    let found = session.completions(&view, file::coordinates::FileOffset::new(at));
+    let labels: Vec<&str> = found.items.iter().map(|item| item.label.as_str()).collect();
+    for field in ["x", "y"] {
+        assert!(
+            labels.contains(&field),
+            "`{field}` is a field of Inner: {labels:?}"
+        );
+    }
+    assert_eq!(found.scope, "Inner", "the designator followed `.inner`");
 }
 
 /// **A `#define`'s replacement list completes a `qualifier::`** — `#define PICK(v) Thing::si` names a class, and the

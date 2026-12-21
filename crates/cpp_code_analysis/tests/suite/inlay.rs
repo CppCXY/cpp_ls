@@ -445,6 +445,78 @@ void f() {
     );
 }
 
+/// **An array's outer braces are not a struct's field list.** `Field xs[] = {{}}` has an array initializer whose
+/// element is an empty `Field`; the element's own braces hold no values, so there is nothing to name. The old
+/// reader took the declaration's `Field` as the type of the *outer* list and drew `.aaa =` on the inner `{`.
+#[test]
+fn an_arrays_braces_are_not_annotated_as_the_declared_structs_fields() {
+    let source = "\
+struct Field { int aaa; int bbb; };
+void test(void) { Field xs[] = {{}}; }
+";
+    assert!(
+        hints_in(&[("/p/a.c", source)], "/p/a.c").is_empty(),
+        "the array's element is empty, so there is no field to hint"
+    );
+}
+
+/// **The inner braces of an array element are a `Field`** — `Field xs[] = {{1, 2}}` names `aaa` and `bbb`
+/// *inside* the element's braces, not `aaa` on the brace itself.
+#[test]
+fn an_array_element_hints_its_fields_inside_its_own_braces() {
+    let source = "\
+struct Field { int aaa; int bbb; };
+void test(void) { Field xs[] = {{1, 2}}; }
+";
+    let first = source.find("{{1").expect("the fixture") + "{{".len();
+    assert_eq!(
+        hints_in(&[("/p/a.c", source)], "/p/a.c"),
+        vec![
+            (first, "aaa".to_string()),
+            (first + "1, ".len(), "bbb".to_string()),
+        ]
+    );
+}
+
+/// **A designated aggregate field's nested braces are that field's type.** `.inner = {1, 2}` names `Inner`'s
+/// fields inside the inner braces; the outer list's names are already written.
+#[test]
+fn a_designated_aggregate_fields_nested_braces_hint_that_fields_members() {
+    let source = "\
+struct Inner { int x; int y; };
+struct Outer { Inner inner; int z; };
+void test(void) { Outer o = { .inner = {1, 2} }; }
+";
+    let first = source.find("{1, 2}").expect("the fixture") + 1;
+    assert_eq!(
+        hints_in(&[("/p/a.c", source)], "/p/a.c"),
+        vec![
+            (first, "x".to_string()),
+            (first + "1, ".len(), "y".to_string()),
+        ]
+    );
+}
+
+/// **A nested aggregate's explicit braces are positionally its field's braces.** `Outer o = {{1, 2}, 3}` has an
+/// inner aggregate for the first field; its values get `x`/`y` inside, while no `.inner =` is guessed at the
+/// outer list because brace elision would make that positional mapping a claim.
+#[test]
+fn a_positional_nested_aggregates_braces_hint_the_inner_fields() {
+    let source = "\
+struct Inner { int x; int y; };
+struct Outer { Inner inner; int z; };
+void test(void) { Outer o = {{1, 2}, 3}; }
+";
+    let first = source.find("{{1").expect("the fixture") + "{{".len();
+    assert_eq!(
+        hints_in(&[("/p/a.c", source)], "/p/a.c"),
+        vec![
+            (first, "x".to_string()),
+            (first + "1, ".len(), "y".to_string()),
+        ]
+    );
+}
+
 /// **An enumerator that writes its value gets no hint** — the value is on the line already, and the hint is for the
 /// one the language supplies.
 #[test]

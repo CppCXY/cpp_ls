@@ -21,6 +21,30 @@ use crate::summary::DeclarationAccounting;
 use cpp_parser::CppSyntaxNode;
 use cpp_parser::Dialect;
 
+/// **An unscoped enumerator visible one scope out** — `enum Color { Red };` makes `Red` a name in the
+/// enumeration's enclosing scope, not only in `Color`.
+///
+/// The index files an enumerator under its enumeration (`fact.scope` is `MyEnum` or `ns::MyEnum`), because that
+/// is where it is written. Name lookup already adds the enclosing-scope step for an unscoped enumeration; a
+/// completion has to make the same step. `enum class` keeps its enumerators inside the enumeration, which is
+/// why the scoped bit is part of the test.
+pub(crate) fn an_unscoped_enumerator_in(fact: &DeclFact, scope: Option<&str>) -> bool {
+    if !fact.enumerator || fact.modifiers.contains(DeclModifiers::SCOPED_ENUM_MEMBER) {
+        return false;
+    }
+    let Some(enumeration) = fact.scope.as_deref() else {
+        return false;
+    };
+    match scope {
+        // The enumerator's enumeration is named at file scope: its parent is the global name space.
+        None => !enumeration.contains("::"),
+        Some(scope) => enumeration
+            .strip_prefix(scope)
+            .and_then(|rest| rest.strip_prefix("::"))
+            .is_some_and(|tail| !tail.contains("::")),
+    }
+}
+
 /// **What one file contributes to a visibility walk**, as a number — see [`ProjectIndex::the_walks_fingerprint`].
 ///
 /// The walk reads three things from a file: which targets its `#include`s resolved to, what its guarded regions ask
@@ -209,7 +233,7 @@ impl ProjectIndex {
 
         let found = self.visible_declarations_upto(
             visible_from,
-            &|fact| fact.scope.is_none() && !fact.local,
+            &|fact| (fact.scope.is_none() || an_unscoped_enumerator_in(fact, None)) && !fact.local,
             MAX_COLLECTED_NAMES,
             Narrow::Nothing,
             false,
@@ -2741,7 +2765,11 @@ impl ProjectIndex {
     ) -> Vec<VisibleDeclaration<'_>> {
         self.visible_declarations_upto(
             visible_from,
-            &|fact: &DeclFact| fact.scope.as_deref() == Some(scope) && accepts(fact),
+            &|fact: &DeclFact| {
+                (fact.scope.as_deref() == Some(scope)
+                    || an_unscoped_enumerator_in(fact, Some(scope)))
+                    && accepts(fact)
+            },
             MAX_COLLECTED_IN_A_SCOPE,
             Narrow::Scoped(scope),
             false,

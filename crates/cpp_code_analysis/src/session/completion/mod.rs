@@ -88,10 +88,11 @@ pub use table::{
     BUILTIN_TYPES, DIRECTIVES, DirectiveName, KEYWORDS, Keyword, KeywordUse, SNIPPETS, Snippet,
 };
 
-use crate::index::types::ComputedType;
+use crate::index::types::{ArrayExtent, ComputedType};
 use crate::sema::symbol::{Known, ScopeKind, ScopeTree};
 use crate::summary::{DeclFact, DeclKind};
 use crate::{ProjectIndex, ProjectMember};
+use context::DesignatorStep;
 
 /// What an item is, in the vocabulary every consumer understands.
 ///
@@ -528,14 +529,30 @@ pub fn completion_with(
         CompletionContext::Member(access) => {
             members(index, scopes, root, path, &access, offset, budget).set
         }
-        // **A designator lists the members of the declared variable's type** — see
-        // [`CompletionContext::Designator`] and `context::the_designator_at`. The type is a spelling the text
-        // gave, so the same member query is asked with it instead of with an object expression.
-        CompletionContext::Designator { of, written, range } => {
-            members_of_a_written_type(
-                index, scopes, root, path, offset, &of, written, range, budget,
-            )
-            .set
+        // **A designator lists the members of the type its brace initialises** — see
+        // [`CompletionContext::Designator`] and `context::the_designator_at`. The type starts as the declared
+        // object's spelling and follows each nested array element and designated field before the member query
+        // runs; a scalar or an array target has no `.field` list, so an empty set is the complete answer.
+        CompletionContext::Designator {
+            of,
+            array_dimensions,
+            path: steps,
+            written,
+            range,
+        } => {
+            match the_designator_target(index, scopes, root, path, &of, array_dimensions, &steps) {
+                Some(target) => {
+                    members_of_a_written_type(
+                        index, scopes, root, path, offset, &target, written, range, budget,
+                    )
+                    .set
+                }
+                None => CompletionSet {
+                    prefix: written,
+                    replace: range,
+                    ..CompletionSet::default()
+                },
+            }
         }
         CompletionContext::Qualified(position) => names(
             index, scopes, root, path, &position, offset, false, false, family, language, budget,
@@ -1031,6 +1048,62 @@ fn leads_to_members(
         index::project::members_of(index, scopes, root, path, name),
         Known::Yes(list) if !list.members.is_empty()
     )
+}
+
+/// **The type the innermost designator brace initialises** — the declaration's type with each nested list's
+/// positional element, `.field` or `[index]` applied in turn.
+///
+/// `Field xs[] = {{ .| }}` starts as `Field[]`; the inner list is one array element, so the completion after `.`
+/// is `Field`'s fields, not the array's (which has none) and not the declaration's first field. A nested aggregate
+/// field follows the same rule: `.inner = { .| }` follows the field's type and lists *its* fields.
+fn the_designator_target(
+    index: &ProjectIndex,
+    scopes: &ScopeTree,
+    root: &CppSyntaxNode,
+    path: &Path,
+    of: &str,
+    array_dimensions: usize,
+    steps: &[DesignatorStep],
+) -> Option<String> {
+    let mut target = sema::types::parse_type_spelling(of);
+    for _ in 0..array_dimensions {
+        target = ComputedType::Array {
+            of: Arc::new(target),
+            extent: ArrayExtent::Unspecified,
+        };
+    }
+    for step in steps {
+        target = match step {
+            DesignatorStep::Element(position) => match an_array_element(&target) {
+                Some(element) => element,
+                None => {
+                    let class = target.class_name()?;
+                    let fields =
+                        index::project::aggregate_fields_of(index, scopes, root, path, class)?;
+                    let (_, written) = fields.get(*position)?;
+                    sema::types::parse_type_spelling(written)
+                }
+            },
+            DesignatorStep::Field(name) => {
+                let class = target.class_name()?;
+                let fields = index::project::aggregate_fields_of(index, scopes, root, path, class)?;
+                let (_, written) = fields.into_iter().find(|(field, _)| field == name)?;
+                sema::types::parse_type_spelling(&written)
+            }
+            DesignatorStep::Index => an_array_element(&target)?,
+        };
+    }
+    target.class_name()?;
+    Some(target.to_string())
+}
+
+/// The element an array carries, through a qualifier and not through a pointer.
+fn an_array_element(target: &ComputedType) -> Option<ComputedType> {
+    match target {
+        ComputedType::Array { of, .. } => Some((**of).clone()),
+        ComputedType::Qualified(qualified) => an_array_element(&qualified.of),
+        _ => None,
+    }
 }
 
 /// **The members of a type the *text* named** — the designator path of [`members`].

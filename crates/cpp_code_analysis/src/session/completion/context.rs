@@ -47,6 +47,17 @@ use cpp_parser::{CppSyntaxKind, CppSyntaxNode, SourceRange};
 
 use crate::sema::resolve::{self, MemberAccess, NamePosition};
 
+/// One step from an outer brace list to a brace list nested inside it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DesignatorStep {
+    /// The positional element at this index of the enclosing list.
+    Element(usize),
+    /// The member a `.field =` designator names.
+    Field(String),
+    /// The element an `[index] =` designator names; only the array element type is needed here.
+    Index,
+}
+
 /// What the cursor is writing.
 ///
 /// Not `PartialEq`: the member variant holds the object expression, which is a syntax node rather than a value.
@@ -57,12 +68,20 @@ pub enum CompletionContext {
     /// After a `.` or `->`: the members of the object's type.
     Member(Box<MemberAccess>),
     /// **A designator in a braced initializer** — `DecorSignHighlight conv = { .fl| }` — where the members are
-    /// the ones of the **declared variable's type**, and there is no object expression to infer it from.
+    /// the ones of the **type the innermost brace initialises** (the declaration's type for the outer brace, or
+    /// the array element/designated field type inside nested braces), and there is no object expression to
+    /// infer it from.
     ///
     /// `of` is the type spelling read from the declaration (`DecorSignHighlight`), which is what the member
     /// query is asked with.
     Designator {
+        /// The declared object's type without its declarator's array brackets.
         of: String,
+        /// How many array dimensions the declaration wrote after the name (`Field xs[]` is one).
+        array_dimensions: usize,
+        /// How this list is nested: the outer list initialises the declaration, and each step names the element or
+        /// member whose list is the next `{`.
+        path: Vec<DesignatorStep>,
         written: String,
         range: SourceRange,
     },
@@ -623,7 +642,9 @@ fn word_end(text: &str, offset: usize) -> usize {
 /// Because the parser has no initializer list here. A file being typed at is a file in recovery: measured on the
 /// same fixture, the tree at the dot was `token "." → CompoundStat → Declaration(f)` — the `{ … }` and the
 /// declarator were not nodes at all. What *is* written is unambiguous: a `.` with no object before it, back to the
-/// nearest unmatched `{`, and before that `{` a declaration's `name =`. The type is the text before the name.
+/// declaration's `name = {`, and the nested braces between that declaration and the dot are a path (positional
+/// elements, `.field =`, `[index] =`). The completion layer resolves that path through the declared type and the
+/// struct definitions, so `.` inside `Field xs[] = {{ .| }}` lists `Field`'s fields rather than the array's.
 fn the_designator_at(root: &CppSyntaxNode, text: &str, offset: usize) -> Option<CompletionContext> {
     let operator = resolve::operator_in(root, offset).or_else(|| {
         offset
@@ -639,41 +660,14 @@ fn the_designator_at(root: &CppSyntaxNode, text: &str, offset: usize) -> Option<
     if resolve::name_ending_before_an_operator(root, dot).is_some() {
         return None;
     }
-    // **The braced initializer around the dot**: the nearest `{` that nothing has closed. A `;` at depth zero
-    // before that means this is not an initializer list at all.
-    let mut depth = 0i32;
-    let mut opened = None;
-    for (at, character) in text[..dot].char_indices().rev() {
-        match character {
-            '}' => depth += 1,
-            '{' if depth > 0 => depth -= 1,
-            '{' => {
-                opened = Some(at);
-                break;
-            }
-            ';' if depth == 0 => return None,
-            _ => {}
-        }
-    }
-    let open = opened?;
-
-    // **The declaration**: `<type> <name> = {`. Everything between the `=` and the statement's start is read
-    // backwards: the name is the last identifier before the `=`, and the type is the text before the name.
-    let before = text[..open].trim_end().strip_suffix('=')?;
-    let before = before.trim_end();
-    let name_start = before
-        .rfind(|character: char| !(character.is_alphanumeric() || character == '_'))
-        .map_or(0, |at| at + 1);
-    if name_start >= before.len() {
-        return None;
-    }
-    let head = before[..name_start].trim_end();
-    let type_start = head.rfind([';', '{', '}']).map_or(0, |at| at + 1);
-    let of = head[type_start..].trim().to_string();
-    // **A spelling this reader will not guess**: a call or an expression is not a declaration's type.
-    if of.is_empty() || of.contains('(') || of.contains(')') || of.contains('=') {
-        return None;
-    }
+    // **The outermost declaration whose initializer holds the dot.** A designator can be nested inside another
+    // list or inside the value of a designator, so finding only the nearest `{` would read `.aaa = {` as the
+    // declaration and take `.aaa` for a type. Walking outward skips those brace lists until the `=` before a
+    // declaration is reached.
+    let (open, of, array_dimensions) = the_initializer_declaration(text, dot)?;
+    // **The path from that outer brace to this list.** Each nested `{` is a positional element, a `.field =`, or
+    // an `[index] =`; the completion layer resolves those steps against the declared type and the struct's fields.
+    let path = the_initializer_path(text, open, dot)?;
 
     // **The member being typed** — the word between the dot and the cursor, which is the prefix the list filters
     // on and the range a client replaces.
@@ -686,9 +680,213 @@ fn the_designator_at(root: &CppSyntaxNode, text: &str, offset: usize) -> Option<
         .collect();
     Some(CompletionContext::Designator {
         of,
+        array_dimensions,
+        path,
         range: SourceRange::new(after, written.len()),
         written,
     })
+}
+
+/// **The declaration whose `{` is `open`** — `<type> <name>[] = {` — as its type spelling and array dimensions.
+fn the_initializer_declaration(text: &str, dot: usize) -> Option<(usize, String, usize)> {
+    let mut depth = 0i32;
+    let mut at = dot;
+    while at > 0 {
+        let character = text[..at].chars().next_back()?;
+        at -= character.len_utf8();
+        match character {
+            '}' => depth += 1,
+            '{' if depth > 0 => depth -= 1,
+            '{' => {
+                if let Some((of, array_dimensions)) = declaration_before_the_initializer(text, at) {
+                    return Some((at, of, array_dimensions));
+                }
+            }
+            ';' if depth == 0 => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// `<type> <name>[] =` immediately before the brace at `open`; see [`the_initializer_declaration`].
+fn declaration_before_the_initializer(text: &str, open: usize) -> Option<(String, usize)> {
+    let before = text[..open].trim_end().strip_suffix('=')?.trim_end();
+    let (declarator, array_dimensions) = without_trailing_arrays(before);
+    let declarator = declarator.trim_end();
+    if !declarator
+        .chars()
+        .next_back()
+        .is_some_and(|character| character.is_alphanumeric() || character == '_')
+    {
+        return None;
+    }
+    let name_start = declarator
+        .char_indices()
+        .rev()
+        .take_while(|(_, character)| character.is_alphanumeric() || *character == '_')
+        .last()
+        .map(|(at, _)| at)?;
+    let type_start = declarator[..name_start]
+        .rfind([';', '{', '}'])
+        .map_or(0, |at| at + 1);
+    let of = declarator[type_start..name_start].trim();
+    // **A spelling this reader will not guess**: a call, a member access or an assignment is not a type. A pointer's
+    // `*` is part of the type and is kept for the structured reader.
+    if of.is_empty()
+        || of.contains('(')
+        || of.contains(')')
+        || of.contains('=')
+        || of.contains('.')
+        || of.contains('-')
+        || of.contains([';', '{', '}'])
+    {
+        return None;
+    }
+    Some((of.to_string(), array_dimensions))
+}
+
+/// `Field xs[2][3]` → `Field xs` and two dimensions; a declarator with no trailing `[...]` comes back unchanged.
+fn without_trailing_arrays(declarator: &str) -> (&str, usize) {
+    let mut end = declarator.len();
+    let mut dimensions = 0;
+    loop {
+        let slice = declarator[..end].trim_end();
+        if !slice.ends_with(']') {
+            break;
+        }
+        let Some(open) = slice.rfind('[') else {
+            break;
+        };
+        dimensions += 1;
+        end = open;
+    }
+    (declarator[..end].trim_end(), dimensions)
+}
+
+/// The element fields of the path from the outer initializer at `open` to the dot.
+fn the_initializer_path(text: &str, open: usize, dot: usize) -> Option<Vec<DesignatorStep>> {
+    struct Frame {
+        element: usize,
+        element_start: usize,
+        parentheses: usize,
+        brackets: usize,
+    }
+
+    let mut stack = vec![Frame {
+        element: 0,
+        element_start: open + 1,
+        parentheses: 0,
+        brackets: 0,
+    }];
+    let mut path = Vec::new();
+    let mut at = open + 1;
+
+    while at < dot {
+        let character = text[at..].chars().next()?;
+        let next = at + character.len_utf8();
+        if matches!(character, '"' | '\'') {
+            at = skip_a_quoted_literal(text, at, dot);
+            continue;
+        }
+        if character == '/' && text[at..].starts_with("//") {
+            at = text[at..dot].find('\n').map_or(dot, |newline| at + newline);
+            continue;
+        }
+        if character == '/' && text[at..].starts_with("/*") {
+            at = text[at..dot]
+                .find("*/")
+                .map_or(dot, |close| at + close + "*/".len());
+            continue;
+        }
+
+        let top = stack.len().saturating_sub(1);
+        let (parentheses, brackets) = (stack[top].parentheses, stack[top].brackets);
+        match character {
+            '(' => stack[top].parentheses += 1,
+            ')' => stack[top].parentheses = stack[top].parentheses.saturating_sub(1),
+            '[' => stack[top].brackets += 1,
+            ']' => stack[top].brackets = stack[top].brackets.saturating_sub(1),
+            ',' if parentheses == 0 && brackets == 0 => {
+                stack[top].element += 1;
+                stack[top].element_start = next;
+            }
+            '{' if parentheses == 0 && brackets == 0 => {
+                let element = stack[top].element;
+                let segment = &text[stack[top].element_start..at];
+                match designator_steps_in(segment) {
+                    Some(steps) => path.extend(steps),
+                    None => path.push(DesignatorStep::Element(element)),
+                }
+                stack.push(Frame {
+                    element: 0,
+                    element_start: next,
+                    parentheses: 0,
+                    brackets: 0,
+                });
+            }
+            '}' if parentheses == 0 && brackets == 0 => {
+                if stack.len() <= 1 {
+                    return None;
+                }
+                stack.pop();
+            }
+            _ => {}
+        }
+        at = next;
+    }
+    Some(path)
+}
+
+/// The `.field` and `[index]` steps an element before a nested `{` writes, or `None` for a positional element.
+fn designator_steps_in(segment: &str) -> Option<Vec<DesignatorStep>> {
+    let before = segment.trim().strip_suffix('=')?.trim_end();
+    let mut rest = before;
+    let mut steps = Vec::new();
+    while !rest.is_empty() {
+        rest = rest.trim_start();
+        if let Some(after) = rest.strip_prefix('.') {
+            let name: String = after
+                .chars()
+                .take_while(|character| character.is_alphanumeric() || *character == '_')
+                .collect();
+            if name.is_empty() {
+                return None;
+            }
+            steps.push(DesignatorStep::Field(name.clone()));
+            rest = &after[name.len()..];
+        } else if rest.starts_with('[') {
+            let close = rest.find(']')?;
+            steps.push(DesignatorStep::Index);
+            rest = &rest[close + 1..];
+        } else {
+            return None;
+        }
+    }
+    (!steps.is_empty()).then_some(steps)
+}
+
+/// Skip a string or character literal beginning at `start`; the cursor's own byte is a hard stop.
+fn skip_a_quoted_literal(text: &str, start: usize, end: usize) -> usize {
+    let Some(quote) = text[start..].chars().next() else {
+        return end;
+    };
+    let mut at = start + quote.len_utf8();
+    let mut escaped = false;
+    while at < end {
+        let Some(character) = text[at..].chars().next() else {
+            break;
+        };
+        at += character.len_utf8();
+        if escaped {
+            escaped = false;
+        } else if character == '\\' {
+            escaped = true;
+        } else if character == quote {
+            break;
+        }
+    }
+    at
 }
 
 /// **The member access the text says is here, when the tree does not.**

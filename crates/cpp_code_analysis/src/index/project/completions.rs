@@ -3,6 +3,7 @@
 //! Moved here from `project/mod.rs` without a change. Both questions are asked on every keystroke, so the candidates
 //! are collected under a budget and ordered stably rather than sorted into a perfect list.
 
+use super::macro_walk::an_unscoped_enumerator_in;
 use super::*;
 use crate::Binding;
 use crate::BindingKind;
@@ -691,6 +692,19 @@ pub(crate) fn visible_names(
             ),
             depth,
         ));
+        names.extend(offered(
+            index,
+            unscoped_enumerators_of(
+                index,
+                root,
+                path,
+                scopes,
+                scope,
+                body,
+                body.then_some(offset),
+            ),
+            depth,
+        ));
 
         // …and for a **namespace**, the names other files write into it. A namespace is reopened by every file
         // that mentions it, so the buffer's list is never the whole answer.
@@ -735,6 +749,42 @@ pub(crate) fn visible_names(
     sort_and_hide(index, &mut names);
 
     Known::Yes(names)
+}
+
+/// **The enumerators an unscoped enumeration makes visible in `scope`** — the in-buffer half of the same step
+/// [`an_unscoped_enumerator_in`] makes for declarations read from the index.
+fn unscoped_enumerators_of(
+    index: &ProjectIndex,
+    root: &CppSyntaxNode,
+    path: &Path,
+    scopes: &ScopeTree,
+    scope: ScopeId,
+    local: bool,
+    above: Option<usize>,
+) -> Vec<Candidate> {
+    let Some(data) = scopes.scope(scope) else {
+        return Vec::new();
+    };
+    let mut names = Vec::new();
+    for child in &data.children {
+        let Some(enumeration) = scopes.scope(*child) else {
+            continue;
+        };
+        if enumeration.kind != ScopeKind::Enum || !enumeration.unscoped_enum {
+            continue;
+        }
+        let spelling = scopes.qualification_prefix_of(*child).unwrap_or_default();
+        names.extend(bindings_of(
+            index,
+            root,
+            path,
+            &enumeration.bindings,
+            (!spelling.is_empty()).then_some(spelling.as_str()),
+            local,
+            above,
+        ));
+    }
+    names
 }
 
 /// **Names `using namespace` directives make visible.** The declaration namespaces in this file's own scope tree
@@ -1362,10 +1412,18 @@ pub(crate) fn global_names(
 ) -> Vec<Candidate> {
     let mut names: Vec<Candidate> = scopes
         .root()
-        .and_then(|root_scope| scopes.scope(root_scope))
         // `false`: this **is** the global name space — the one scope where a name beginning with an underscore is
         // reserved to the implementation, which is why `Session::name_completions` does not offer `_Arg` or `_cprintf`.
-        .map(|data| bindings_of(index, root, path, &data.bindings, None, false, None))
+        .map(|root_scope| {
+            let mut names = scopes
+                .scope(root_scope)
+                .map(|data| bindings_of(index, root, path, &data.bindings, None, false, None))
+                .unwrap_or_default();
+            names.extend(unscoped_enumerators_of(
+                index, root, path, scopes, root_scope, false, None,
+            ));
+            names
+        })
         .unwrap_or_default();
 
     // **The buffer's own file-scope names are the file's**, even though they live in the global name space: the
@@ -1460,7 +1518,7 @@ pub(crate) fn declarations_in_scope(
                 // entry, and the index is what confirms the summary is still the one it was read from — see
                 // [`ProjectIndex::summary_fact_ref`].
                 for (at, fact) in summary.declarations.iter().enumerate() {
-                    if fact.scope.is_none()
+                    if (fact.scope.is_none() || an_unscoped_enumerator_in(fact, None))
                         && !fact.local
                         && accepts(fact)
                         && let Some(reference) = index.summary_fact_ref(&summary.path, at)
@@ -1474,7 +1532,11 @@ pub(crate) fn declarations_in_scope(
         None => index
             .visible_declarations_upto(
                 visible_from,
-                &|fact| accepts(fact) && fact.scope.is_none() && !fact.local,
+                &|fact| {
+                    accepts(fact)
+                        && !fact.local
+                        && (fact.scope.is_none() || an_unscoped_enumerator_in(fact, None))
+                },
                 if in_completion {
                     MAX_COLLECTED_IN_A_SCOPE
                 } else {
