@@ -48,7 +48,7 @@ use lsp_types::request::{
     HoverRequest, InlayHintRequest, InlayHintResolveRequest, PrepareRenameRequest, RangeFormatting,
     References, Rename, Request as LspRequest, ResolveCompletionItem, SelectionRangeRequest,
     SemanticTokensFullRequest, SignatureHelpRequest, TypeHierarchyPrepare, TypeHierarchySubtypes,
-    TypeHierarchySupertypes, WillSaveWaitUntil, WorkspaceSymbolRequest,
+    TypeHierarchySupertypes, WorkspaceSymbolRequest,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -66,7 +66,7 @@ use super::{
     document_symbol::on_document_symbol,
     file_context::{FileContextRequest, on_file_context},
     folding_range::on_folding_range,
-    formatting::{on_formatting, on_range_formatting, on_will_save_wait_until},
+    formatting::{on_formatting, on_range_formatting},
     hover::on_hover,
     implementation::on_goto_implementation,
     inlay_hint::{on_inlay_hint, on_inlay_hint_resolve},
@@ -247,7 +247,6 @@ pub async fn on_request_handler(
         DocumentSymbolRequest => on_document_symbol,
         Formatting => on_formatting,
         RangeFormatting => on_range_formatting,
-        WillSaveWaitUntil => on_will_save_wait_until,
         FoldingRangeRequest => on_folding_range,
         InlayHintRequest => on_inlay_hint,
         InlayHintResolveRequest => on_inlay_hint_resolve,
