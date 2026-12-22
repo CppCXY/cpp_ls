@@ -91,7 +91,10 @@ pub fn symbols<F: FileProvider + Clone>(
     for symbol in found {
         // The declaring file's own line index, the same pair `definition` answers with: a symbol in a header nobody
         // opened is a symbol in a header this session holds.
-        let Some(held) = session.files().held(&symbol.file) else {
+        let Some(held) = session
+            .file_id(&symbol.file)
+            .and_then(|id| session.file(id))
+        else {
             log::warn!(
                 "no symbol search: {} is not held, so its symbols cannot be placed",
                 symbol.file.display()

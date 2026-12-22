@@ -173,7 +173,10 @@ where
         };
         let range = match site.at {
             Some(at) => {
-                let Some(held) = session.files().held(&site.includer) else {
+                let Some(held) = session
+                    .file_id(&site.includer)
+                    .and_then(|id| session.file(id))
+                else {
                     continue;
                 };
                 let Some(start) = position_in_file(held, at.start_offset) else {

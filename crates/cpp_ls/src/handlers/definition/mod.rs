@@ -117,7 +117,7 @@ pub async fn on_goto_definition_handler(
         // The offset and the view are taken **together**, from one reading. Resolving the position through one and
         // querying the other is the mistake this replaces — and it is not hypothetical: a completion fix that did
         // exactly that resolved the same client position to offset 53 before an edit and 26 after it.
-        let view = session.view(&path)?;
+        let view = session.view_of(session.file_id(&path)?)?;
         let offset = offset_at_position(&view, position)?;
         // **The file's own offset for the one query that lives in the file's text**: a header name is a
         // directive's argument, and `Session::header_at` parses the written text to find it. Everything below
@@ -169,7 +169,9 @@ pub async fn on_goto_definition_handler(
         // `header_at` above uses — and the range is the macro's **name**, which is what a reader clicks.
         if let Known::Yes(found) = session.macro_at_a_file_offset(&view, in_the_file) {
             let uri = path_to_uri(&found.file)?;
-            let declaring = session.files().held(&found.file)?;
+            let declaring = session
+                .file_id(&found.file)
+                .and_then(|id| session.file(id))?;
             let range = Range::new(
                 position_in_file(declaring, found.fact.range.start_offset)?,
                 position_in_file(declaring, found.fact.range.end_offset())?,
@@ -279,14 +281,16 @@ fn a_definition_in_the_headers_unit(
         .into_iter()
         .find(|site| site.includer == unit)?;
     let at = site.at?;
-    let unit_view = session.view(&unit)?;
+    let unit_view = session.view_of(session.file_id(&unit)?)?;
     let Known::Yes(found) = session.macro_at_a_file_offset(
         &unit_view,
         file::coordinates::FileOffset::new(at.start_offset),
     ) else {
         return None;
     };
-    let declaring = session.files().held(&found.file)?;
+    let declaring = session
+        .file_id(&found.file)
+        .and_then(|id| session.file(id))?;
     Some(GotoDefinitionResponse::Scalar(Location {
         uri: path_to_uri(&found.file)?,
         range: Range::new(
@@ -337,7 +341,9 @@ fn template_parameter_location(
 /// same "no definition" it had before rather than with a URI it cannot open.
 fn location_of_a_file(session: &Session<DiskFiles>, header: &HeaderTarget) -> Option<Location> {
     let uri = path_to_uri(&header.resolved)?;
-    let file = session.files().held(&header.resolved)?;
+    let file = session
+        .file_id(&header.resolved)
+        .and_then(|id| session.file(id))?;
 
     let end_of_the_first_line = file
         .text
@@ -373,7 +379,7 @@ fn definition_of_a_documentation_link<F: FileProvider + Clone>(
     if let Known::Yes(found) = session.index().definition(spelling, &view.path) {
         let (file, fact) = session.definition_parts(&found)?;
         let uri = path_to_uri(&file)?;
-        let declaring = session.files().held(&file)?;
+        let declaring = session.file_id(&file).and_then(|id| session.file(id))?;
         return Some(Location {
             uri,
             range: Range::new(
@@ -389,7 +395,9 @@ fn definition_of_a_documentation_link<F: FileProvider + Clone>(
         return None;
     };
     let uri = path_to_uri(&found.file)?;
-    let declaring = session.files().held(&found.file)?;
+    let declaring = session
+        .file_id(&found.file)
+        .and_then(|id| session.file(id))?;
     Some(Location {
         uri,
         range: Range::new(
@@ -408,7 +416,7 @@ fn name_range(
     // The declaring file, from the VFS: its text and **its line index**, which is the pair the entry was made with.
     // No parse — a name's line and column do not need a tree — and no second read of a header this session is
     // already holding.
-    let declaring = session.files().held(file)?;
+    let declaring = session.file_id(file).and_then(|id| session.file(id))?;
 
     Some(Range::new(
         position_in_file(declaring, fact.name_range.start_offset)?,

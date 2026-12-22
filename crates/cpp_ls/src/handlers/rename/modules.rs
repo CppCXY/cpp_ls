@@ -196,7 +196,7 @@ pub(crate) fn workspace_edit_of_renaming_a_module<F: FileProvider + Clone>(
 
     let mut changes: HashMap<lsp_types::Uri, Vec<TextEdit>> = HashMap::new();
     for (file, range) in edits {
-        let Some(held) = session.files().held(&file) else {
+        let Some(held) = session.file_id(&file).and_then(|id| session.file(id)) else {
             log::debug!(
                 "refusing a module rename: {} is not held, so its edits cannot be placed",
                 file.display()

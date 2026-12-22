@@ -56,7 +56,8 @@ pub async fn on_signature_help(
         let path = uri_to_file_path(&uri)?;
         // This handler answered `null` for every call site on a real project before the two steps
         // were done in this order.
-        let written = session.tokens_of(&path)?;
+        let id = session.file_id(&path)?;
+        let written = session.tokens_of(id)?;
         let in_the_file = util::file_offset_at_position_in_written(&written, position)?;
 
         // **A function-like macro is a call, and it exists only in the file's own text.** The engine below reads the
@@ -68,7 +69,7 @@ pub async fn on_signature_help(
             return Some(signature_help_of(&[signature]));
         }
 
-        let view = session.view(&path)?;
+        let view = session.view_of(session.file_id(&path)?)?;
         let offset = view.reading_offset_of(
             file::coordinates::FileOffset::new(in_the_file.get()),
         )?;

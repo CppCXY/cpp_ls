@@ -58,7 +58,7 @@ pub fn diagnose_file(session: &Session<DiskFiles>, path: &Path) -> Option<(Uri, 
     let uri = path_to_uri(path)?;
     // Held by the VFS: this is the text — the buffer when the file is open, the disk otherwise — the offsets below
     // are offsets into, and the index that turns them into a line and a column.
-    let held = session.files().held(path)?;
+    let held = session.file_id(path).and_then(|id| session.file(id))?;
 
     let found = session.diagnostics(path)?;
     // **What the answer is made of**, for the case that matters: an answer that is empty or absent right after an

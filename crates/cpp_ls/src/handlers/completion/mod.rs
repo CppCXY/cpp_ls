@@ -134,8 +134,10 @@ pub async fn on_completion(
         let path = uri_to_file_path(&uri)?;
         let written = session.written_file(&path)?;
         let offset = file_offset_at_position_in_written(&written.tokens, position)?;
-        let view = session.view(&path)?;
-        let held = session.files().held(&view.path)?;
+        let view = session.view_of(session.file_id(&path)?)?;
+        let held = session
+            .file_id(&view.path)
+            .and_then(|id| session.file(id))?;
 
         // **Inside a format string the vocabulary is the grammar's, not the language's.**
         //
@@ -522,7 +524,7 @@ pub async fn on_completion_resolve(
         // The view is of the **declaring** file, which is what makes the lookup below one walk for a declaration in
         // the file being edited and one parse for the first name that comes from a header.
         let documentation = session
-            .view(&file)
+            .view_of(session.file_id(&file)?)
             .and_then(|view| session.documentation(&view, &looked_up, at))
             .map(|comment| documentation_text(&comment));
         Some((detail, documentation.flatten()))

@@ -93,7 +93,7 @@ pub async fn on_references(
         // only one that can place a position inside a comment or a directive — and the search is across files, which
         // is why this handler waited for the analysis first. **The list itself is [`places_of`]**, which the code lens
         // asks too: one implementation, so the number a lens shows and the places a click reveals cannot disagree.
-        let view = session.view(&path)?;
+        let view = session.view_of(session.file_id(&path)?)?;
         let offset = view.reading_offset_of(in_the_file)?;
         match session.definitions(&view, offset) {
             Known::Yes(defined) => {
@@ -107,7 +107,7 @@ pub async fn on_references(
                     places
                         .into_iter()
                         .filter_map(|(file, range)| {
-                            let held = session.files().held(&file)?;
+                            let held = session.file_id(&file).and_then(|id| session.file(id))?;
                             let start = position_in_file(held, range.start_offset)?;
                             let end = position_in_file(held, range.end_offset())?;
                             Some(Location {
@@ -183,7 +183,7 @@ fn locations_of_macro<F: FileProvider + Clone>(
 ) -> Option<Vec<Location>> {
     let mut locations = Vec::new();
     for file in &found.files {
-        let Some(held) = session.files().held(&file.file) else {
+        let Some(held) = session.file_id(&file.file).and_then(|id| session.file(id)) else {
             continue;
         };
         for reference in &file.references {

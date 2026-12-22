@@ -73,10 +73,11 @@ pub async fn on_code_action(
 
     snapshot_query(context.analysis(), cancel_token, move |session| {
         let path = uri_to_file_path(&uri)?;
-        let written = session.tokens_of(&path)?;
-        let held = session.files().held(&path)?;
+        let id = session.file_id(&path)?;
+        let written = session.tokens_of(id)?;
+        let held = session.file(id)?;
         let in_the_file = util::file_offset_at_position_in_written(&written, position)?;
-        let view = session.view(&path)?;
+        let view = session.view_of(session.file_id(&path)?)?;
         let offset =
             view.reading_offset_of(file::coordinates::FileOffset::new(in_the_file.get()))?;
 
@@ -698,7 +699,10 @@ fn action_with_edits<F: FileProvider + Clone>(
     kind: CodeActionKind,
     edits: Vec<(SourceRange, String)>,
 ) -> Option<CodeAction> {
-    let held = context.session.files().held(&context.view.path)?;
+    let held = context
+        .session
+        .file_id(&context.view.path)
+        .and_then(|id| context.session.file(id))?;
     let uri = util::path_to_uri(&context.view.path)?;
     let mut placed = Vec::with_capacity(edits.len());
     for (range, new_text) in edits {

@@ -56,8 +56,9 @@ pub async fn on_document_link(
         let path = uri_to_file_path(&uri)?;
         // **The file's own text, not its rendering.** A rendering has the directives resolved, so the `#include`
         // line is gone; links are about the written text and the index's include facts.
-        let written = session.tokens_of(&path)?;
-        let held = session.files().held(&written.path)?;
+        let id = session.file_id(&path)?;
+        let written = session.tokens_of(id)?;
+        let held = session.file(id)?;
         let summary = session.index().summary(&written.path)?;
 
         let headers = summary.includes.iter().filter_map(|include| {
@@ -72,7 +73,7 @@ pub async fn on_document_link(
         // the analysis already knows which one — through the index once the interface unit has been read, and
         // through the naming convention before that. The link covers the **module name**, not the declaration.
         let modules = session
-            .view(&path)
+            .view_of(session.file_id(&path)?)
             .map(|view| {
                 let imports = session.module_imports_of(&view);
                 imports

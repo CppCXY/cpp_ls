@@ -117,7 +117,7 @@ pub async fn on_prepare_rename(
         // **A module or partition name first.** `module` and `import` are contextual, so their names are not C++
         // declarations a symbol search can see; the module scan is the only layer that knows what they name.
         if let Some(module) = modules::occurrence_at(session, &path, in_the_file) {
-            let held = session.files().held(&path)?;
+            let held = session.file_id(&path).and_then(|id| session.file(id))?;
             return Some(PrepareRenameResponse::RangeWithPlaceholder {
                 range: lsp_types::Range::new(
                     position_in_file(held, module.range.start_offset)?,
@@ -138,7 +138,7 @@ pub async fn on_prepare_rename(
                 (name, file_range_of(&view, range)?)
             }
         };
-        let held = session.files().held(&path)?;
+        let held = session.file_id(&path).and_then(|id| session.file(id))?;
 
         Some(PrepareRenameResponse::RangeWithPlaceholder {
             range: lsp_types::Range::new(
@@ -177,7 +177,7 @@ pub async fn on_rename(
         {
             return Some(edit);
         }
-        let view = session.view(&path)?;
+        let view = session.view_of(session.file_id(&path)?)?;
         let offset = view.reading_offset_of(in_the_file)?;
         workspace_edit_of_renaming_a_symbol(session, &view, offset, &new_name)
     })
@@ -282,7 +282,9 @@ pub fn workspace_edit_of_renaming_a_symbol<F: FileProvider + Clone>(
         let mut ranges: Vec<u32> = vec![at_the_cursor.start_offset as u32];
         ranges.extend(uses);
         let mut changes: HashMap<lsp_types::Uri, Vec<TextEdit>> = HashMap::new();
-        let held = session.files().held(&view.path)?;
+        let held = session
+            .file_id(&view.path)
+            .and_then(|id| session.file(id))?;
         let uri = path_to_uri(&view.path)?;
         for at in ranges {
             // The name's own extent at that offset — a local's use is an identifier, and the declaration's range is
@@ -332,7 +334,7 @@ pub fn workspace_edit_of_renaming_a_symbol<F: FileProvider + Clone>(
     // (4) Every file with an edit in it has to be spellable as ranges.
     let mut changes: HashMap<lsp_types::Uri, Vec<TextEdit>> = HashMap::new();
     for (file, range) in found {
-        let Some(held) = session.files().held(&file) else {
+        let Some(held) = session.file_id(&file).and_then(|id| session.file(id)) else {
             log::warn!(
                 "refusing to rename `{name}`: {} is not held, so its edits cannot be placed",
                 file.display()
@@ -432,7 +434,7 @@ pub fn workspace_edit_of_renaming_a_macro<F: FileProvider + Clone>(
     let mut changes: HashMap<lsp_types::Uri, Vec<TextEdit>> = HashMap::new();
 
     for edit in found.rename(new_name) {
-        let Some(held) = session.files().held(&edit.file) else {
+        let Some(held) = session.file_id(&edit.file).and_then(|id| session.file(id)) else {
             log::warn!(
                 "refusing to rename `{}`: {} is not held, so its edits cannot be placed",
                 found.name,

@@ -77,8 +77,10 @@ pub async fn on_inlay_hint(
         let path = uri_to_file_path(&uri)?;
         // The hint APIs take a rendering's range and return file offsets: the visible range is mapped into the
         // reading, and each hint's offset is mapped back by the session before it reaches the client.
-        let view = session.view(&path)?;
-        let held = session.files().held(&view.path)?;
+        let view = session.view_of(session.file_id(&path)?)?;
+        let held = session
+            .file_id(&view.path)
+            .and_then(|id| session.file(id))?;
 
         // **Answered from what is known, rather than withheld until everything is.**
         //

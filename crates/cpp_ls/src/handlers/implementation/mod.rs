@@ -58,7 +58,7 @@ pub async fn on_goto_implementation(
         // `definitions` answered the class rather than the function, and the feature answered `null` — while the same
         // question asked of the written text answered `CodeFormat.cpp:18` first time
         // (`tests/implementation_real.rs`).
-        let view = session.view(&path)?;
+        let view = session.view_of(session.file_id(&path)?)?;
         let offset = offset_at_position(&view, position)?;
 
         // **The name comes from the declaration the cursor is on**, not from the text: the analysis already answered
@@ -147,7 +147,7 @@ pub fn definitions_of<F: FileProvider + Clone>(
         // **Borrow the session's held text when there is one, and read a disk-only file at most once.** The old
         // `ends_with_a_body` helper read and decoded the whole file again for every candidate; even a VFS-held file
         // was copied to a new `String`. The disk fallback stays lazy for files whose facts are all definitions.
-        let held = session.files().held(path);
+        let held = session.file_id(path).and_then(|id| session.file(id));
         for fact in &summary.declarations {
             if fact.kind != DeclKind::Function {
                 continue;
@@ -284,11 +284,14 @@ fn push_location<F: FileProvider + Clone>(
         uri: uri.clone(),
         range: Range::default(),
     };
-    let position = session.files().held(path).and_then(|file| {
-        let start = position_in_file(file, range.start_offset)?;
-        let end = position_in_file(file, range.end_offset())?;
-        Some(Range { start, end })
-    });
+    let position = session
+        .file_id(path)
+        .and_then(|id| session.file(id))
+        .and_then(|file| {
+            let start = position_in_file(file, range.start_offset)?;
+            let end = position_in_file(file, range.end_offset())?;
+            Some(Range { start, end })
+        });
     let location = match position {
         Some(range) => Location { uri, range },
         None => at_the_top,

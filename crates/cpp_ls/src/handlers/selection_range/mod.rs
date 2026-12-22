@@ -45,8 +45,10 @@ pub async fn on_selection_range(
         let path = uri_to_file_path(&uri)?;
         // **The file's own text, for the cursor and for the walk.**
         let written = session.written_file(&path)?;
-        let held = session.files().held(&written.tokens.path)?;
-        let view = session.view(&path)?;
+        let held = session
+            .file_id(&written.tokens.path)
+            .and_then(|id| session.file(id))?;
+        let view = session.view_of(session.file_id(&path)?)?;
 
         let mut answered = Vec::with_capacity(positions.len());
         for position in positions {

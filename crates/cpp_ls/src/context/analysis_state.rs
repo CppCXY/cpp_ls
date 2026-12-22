@@ -421,8 +421,9 @@ impl AnalysisState {
                 }
             }
 
+            let file_id = session.file_id(&path)?;
             let rendered = session
-                .view(&path)
+                .view_of(file_id)
                 // **And when it is not read yet, read it now.** A completion is asked once and its answer is what
                 // the client draws; a provisional list is drawn as nothing, and the reader sits in front of an empty
                 // popup until a later keystroke finds the rendering ready. The cook of an open document measured
@@ -504,7 +505,10 @@ impl AnalysisState {
         // Check the rendering without constructing a parsed view on this path.
         if self
             .with_snapshot(|session| {
-                session.files().held(path).is_some_and(|file| file.open)
+                session
+                    .file_id(path)
+                    .and_then(|id| session.file(id))
+                    .is_some_and(|file| file.open)
                     || session.has_rendering(path)
             })
             .unwrap_or(false)

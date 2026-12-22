@@ -149,7 +149,7 @@ pub fn type_definitions_of<F: FileProvider + Clone>(
     // `rendering_of` builds the rendering from what the session already holds (a summary, a unit, the text) and takes
     // `&self`: it queues no cook and cannot be starved by the rendering cache the way `view` could.
     if let Some(rendered) = session.rendering_of(&view.path)
-        && let Some(held) = session.files().held(&view.path)
+        && let Some(held) = session.file_id(&view.path).and_then(|id| session.file(id))
     {
         let rendering = FileView::parse_rendering(held, &rendered);
         for at in [end, start] {
@@ -271,7 +271,7 @@ fn location_of<F: FileProvider + Clone>(
     range: SourceRange,
 ) -> Option<Location> {
     let uri = path_to_uri(file)?;
-    let held = session.files().held(file)?;
+    let held = session.file_id(file).and_then(|id| session.file(id))?;
     let start = position_in_file(held, range.start_offset)?;
     let end = position_in_file(held, range.end_offset())?;
     Some(Location {

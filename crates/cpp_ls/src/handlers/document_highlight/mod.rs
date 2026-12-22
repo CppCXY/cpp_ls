@@ -50,9 +50,11 @@ pub async fn on_document_highlight(
         // The cursor is a file offset; the scopes are the rendered tree's. A local's offsets are mapped out of the
         // reading once, so both the local highlights and the symbol fallback land in the file the client shows.
         let written = session.written_file(&path)?;
-        let held = session.files().held(&written.tokens.path)?;
+        let held = session
+            .file_id(&written.tokens.path)
+            .and_then(|id| session.file(id))?;
         let in_the_file = file_offset_at_position_in_written(&written.tokens, position)?;
-        let view = session.view(&path)?;
+        let view = session.view_of(session.file_id(&path)?)?;
         let offset = view.reading_offset_of(in_the_file)?;
 
         let locals: Vec<LocalReferences> = local_references_of(&view.scopes, &view.root)
@@ -108,7 +110,7 @@ fn symbol_highlights<F: FileProvider + Clone>(
         if file::paths::normalize_path(&file, cfg!(windows)) != here {
             continue;
         }
-        let Some(held) = session.files().held(&file) else {
+        let Some(held) = session.file_id(&file).and_then(|id| session.file(id)) else {
             continue;
         };
         let (Some(start), Some(end)) = (

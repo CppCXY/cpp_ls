@@ -465,7 +465,8 @@ pub(crate) fn a_view_is_the_buffer_parsed_and_maps_a_position_onto_an_offset() {
 
     // **The position, with no reading at all.** `tokens_of` is of the buffer — `load` was not needed and no cook
     // was waited for — and it says which of the two texts it read, which is what a client's offsets are in.
-    let tokens = session.tokens_of("/p/a.cpp").expect("the buffer is held");
+    let id = session.file_id("/p/a.cpp").expect("the buffer is held");
+    let tokens = session.tokens_of(id).expect("the buffer is held");
     assert!(
         tokens.open,
         "the reading says which of the two texts it read"
@@ -527,7 +528,8 @@ pub(crate) fn a_position_maps_back_onto_the_offset_it_came_from() {
     // nothing a declaration means, so it does not wait for a cook: positions are available the moment the file is
     // held, which is what a fold, a selection and a diagnostic span all rely on. Asking `view` here would now
     // mean asking a semantic question to get an answer about bytes.
-    let view = session.tokens_of("/p/a.cpp").expect("the file reads");
+    let id = session.file_id("/p/a.cpp").expect("the file is held");
+    let view = session.tokens_of(id).expect("the file reads");
     let at = view
         .source
         .find("x = 1")
@@ -552,7 +554,8 @@ pub(crate) fn a_position_maps_back_onto_the_offset_it_came_from() {
     );
 
     // And a CRLF file is one line break, not two: the `\r` is part of line 0, so line 1 starts after it.
-    let crlf = session.tokens_of("/p/crlf.cpp").expect("the file reads");
+    let id = session.file_id("/p/crlf.cpp").expect("the file is held");
+    let crlf = session.tokens_of(id).expect("the file reads");
     let second = crlf
         .source
         .find("int b")

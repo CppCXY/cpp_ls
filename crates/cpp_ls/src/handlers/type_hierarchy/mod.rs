@@ -55,7 +55,7 @@ pub async fn on_prepare_type_hierarchy(
 
     snapshot_query(context.analysis(), cancel_token, move |session| {
         let path = uri_to_file_path(&uri)?;
-        let view = session.view(&path)?;
+        let view = session.view_of(session.file_id(&path)?)?;
         let offset = offset_at_position(&view, position)?;
         let item = item_at(session, &view, offset)?;
         Some(vec![item])
@@ -183,7 +183,7 @@ fn item_of_a_class<F: FileProvider + Clone>(
     fact: &DeclFact,
 ) -> Option<TypeHierarchyItem> {
     let uri: Uri = path_to_uri(file)?;
-    let held = session.files().held(file)?;
+    let held = session.file_id(file).and_then(|id| session.file(id))?;
     let start = position_in_file(held, fact.name_range.start_offset)?;
     let end = position_in_file(held, fact.name_range.end_offset())?;
     let name_range = Range { start, end };

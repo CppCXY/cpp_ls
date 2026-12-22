@@ -156,7 +156,7 @@ fn item_of<F: FileProvider + Clone>(
     fact: &DeclFact,
 ) -> Option<CallHierarchyItem> {
     let uri = path_to_uri(file)?;
-    let held = session.files().held(file)?;
+    let held = session.file_id(file).and_then(|id| session.file(id))?;
     let range = Range::new(
         position_in_file(held, fact.range.start_offset)?,
         position_in_file(held, fact.range.end_offset())?,
@@ -213,7 +213,7 @@ pub fn incoming_calls_of<F: FileProvider + Clone>(
     let mut parsed: HashMap<PathBuf, Option<FileView>> = HashMap::new();
     let mut callers: Vec<(CallHierarchyItem, Vec<Range>)> = Vec::new();
     for (file, range) in references {
-        let Some(held) = session.files().held(&file) else {
+        let Some(held) = session.file_id(&file).and_then(|id| session.file(id)) else {
             continue;
         };
         let parsed_view = parsed
@@ -314,7 +314,7 @@ fn the_caller_of<F: FileProvider + Clone>(
     file: &std::path::Path,
     offset: usize,
 ) -> Option<CallHierarchyItem> {
-    let held = session.files().held(file)?;
+    let held = session.file_id(file).and_then(|id| session.file(id))?;
     let into_the_file = |start: usize, end: usize| -> Option<(usize, usize)> {
         if view.written_text().is_none() {
             return Some((start, end));
@@ -459,7 +459,7 @@ pub fn outgoing_calls_of<F: FileProvider + Clone>(
         let Some(item) = item_of(session, &file, &fact) else {
             continue;
         };
-        let Some(held) = session.files().held(&view.path) else {
+        let Some(held) = session.file_id(&view.path).and_then(|id| session.file(id)) else {
             continue;
         };
         let range = call.text_range();

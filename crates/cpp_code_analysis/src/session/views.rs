@@ -65,8 +65,8 @@ impl<F: FileProvider + Clone> Session<F> {
     /// reader is editing — comments, directives, folds, selections and cursor positions — and it deliberately has no
     /// syntax tree. A caller that needs meaning asks [`Session::view`] and maps its file offset with
     /// [`crate::FileView::reading_offset_of`].
-    pub fn tokens_of(&self, path: impl AsRef<Path>) -> Option<TokensOf> {
-        let file = self.vfs.held(path)?;
+    pub fn tokens_of(&self, id: crate::FileId) -> Option<TokensOf> {
+        let file = self.vfs.get_ref(id)?;
         Some(self.tokens_for(file))
     }
 
@@ -192,22 +192,12 @@ impl<F: FileProvider + Clone> Session<F> {
     /// itself `&mut self` was tried and does not work: `vfs.held(path)` borrows the session immutably for the whole
     /// body, so the mutation cannot sit beside the lookup it depends on.
     pub fn view(&self, path: impl AsRef<Path>) -> Option<FileView> {
-        // **The index's own spelling of the path, not the caller's.** A client sends `C:\…`, the resolver wrote
-        // `c:/…`, and the rendering cache is keyed by *the index's* spelling — so a lookup by the caller's finds
-        // nothing, and the miss is indistinguishable from "this file was never cooked". The same rule
-        // [`Session::diagnostics`] and [`Session::cook`] already apply, for the same reason; it was missing here,
-        // which is why a view could answer `None` for a file whose rendering was in the cache.
-        let requested = path.as_ref();
-        let key = self
-            .store
-            .index()
-            .summary(requested)
-            .map(|summary| summary.path.clone())
-            .unwrap_or_else(|| requested.to_path_buf());
-        // **A miss is otherwise indistinguishable from "never cooked"**, which is what made a file that *had* been
-        // cooked answer `None` for every query about it. See `CPPLS_TRACE_VIEW`.
+        self.view_of(self.file_id(path)?)
+    }
 
-        let file = self.vfs.held(&key)?;
+    /// [`Session::view`] for a caller holding the file's [`FileId`] — no path lookup on the hot query path.
+    pub fn view_of(&self, id: crate::FileId) -> Option<FileView> {
+        let file = self.vfs.get_ref(id)?;
 
         // **The rendering, or a request for it — never the file's own tokens.**
         //

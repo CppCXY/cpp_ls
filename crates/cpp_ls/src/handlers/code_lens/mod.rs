@@ -89,7 +89,7 @@ pub async fn on_code_lens(
         if session.project_config().config.code_lens.enable == Some(false) {
             return Some(Vec::new());
         }
-        let view = session.view(&path)?;
+        let view = session.view_of(session.file_id(&path)?)?;
         anchor_lenses_of(session, &view, &uri)
     })
     .await;
@@ -108,7 +108,9 @@ fn anchor_lenses_of<F: FileProvider + Clone>(
     view: &FileView,
     uri: &Uri,
 ) -> Option<Vec<CodeLens>> {
-    let held = session.files().held(&view.path)?;
+    let held = session
+        .file_id(&view.path)
+        .and_then(|id| session.file(id))?;
     let summary = session.index().summary(&view.path)?;
     let mut lenses = Vec::new();
     for fact in eligible_functions(&summary.declarations) {

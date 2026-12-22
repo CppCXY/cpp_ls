@@ -51,7 +51,7 @@ pub async fn on_document_symbol(
         let path = uri_to_file_path(&uri)?;
         // The outline is the rendered file's declaration tree; its facts are mapped back into file offsets inside
         // `Session::outline`, so the symbols below are drawn in the buffer the client shows.
-        let view = session.view(&path)?;
+        let view = session.view_of(session.file_id(&path)?)?;
         let outline = session.outline(&view);
 
         Some(DocumentSymbolResponse::Nested(symbols(&view, &outline)))
