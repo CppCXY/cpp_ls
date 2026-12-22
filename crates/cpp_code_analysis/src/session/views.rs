@@ -506,11 +506,26 @@ impl<F: FileProvider + Clone> Session<F> {
                 }
             }
         };
-        Some(FileView::parse_rendering_in(
-            &file,
-            &rendered,
-            &self.config_for_file(&file.path).config,
-        ))
+        let config = self.config_for_file(&file.path);
+        let key = ViewKey {
+            path: file.path.clone(),
+            rendering: Some(RenderingId(Arc::clone(&rendered))),
+            // The rendering is the text: no second hash of the same bytes, and no `spans` — an object's identity
+            // covers both.
+            text: 0,
+            id: file.id,
+            family: config.family,
+            language: Some(config.language),
+            open: file.open,
+            // A rendering has no invocations left in it, so its parse takes no macro environment.
+            environment: None,
+        };
+        if let Some(held) = self.a_view_already_parsed(&key) {
+            return Some(held);
+        }
+        let view = FileView::parse_rendering_in(&file, &rendered, &config.config);
+        self.remember_a_view(key, &view);
+        Some(view)
     }
 
     /// The rendering for `text`, **if it is already read** — a hash and a lookup, and nothing else.

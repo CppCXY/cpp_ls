@@ -1302,29 +1302,34 @@ impl<F: FileProvider + Clone> Session<F> {
         // but the store's caches, which are read-mostly; measured on neovim's `ui.c`, 460 records took **17.08 s** of
         // one core while the program read's own six seconds of cook-and-parse had nothing to do with it. The count is
         // the machine's cores, and the chunks are cut to keep the answers in the caller's order.
-        let threads = std::thread::available_parallelism()
-            .map(|cores| cores.get())
-            .unwrap_or(4)
-            .min(files.len().max(1));
-        if threads <= 1 || files.len() < 16 {
+        let workers = self.compute().workers().min(files.len().max(1));
+        if workers <= 1 || files.len() < 16 {
             return files.iter().filter_map(prepare).collect();
         }
-        let chunk = files.len().div_ceil(threads);
+        let chunk = files.len().div_ceil(workers);
+        let pieces = files.len().div_ceil(chunk);
         let mut records = Vec::with_capacity(files.len());
-        std::thread::scope(|scope| {
-            let mut handles = Vec::with_capacity(threads);
-            for piece in files.chunks(chunk) {
-                handles.push(scope.spawn(move || {
-                    piece
+        let (sender, receiver) = std::sync::mpsc::channel();
+        self.compute().scope(|scope| {
+            for (at, piece) in files.chunks(chunk).enumerate() {
+                let sender = sender.clone();
+                scope.spawn(move || {
+                    let batch = piece
                         .iter()
                         .filter_map(|file| self.store.prepare_a_cooked_record(&file.0, &file.1))
-                        .collect::<Vec<_>>()
-                }));
-            }
-            for handle in handles {
-                records.extend(handle.join().unwrap_or_default());
+                        .collect::<Vec<_>>();
+                    let _ = sender.send((at, batch));
+                });
             }
         });
+        drop(sender);
+        let mut batches = vec![Vec::new(); pieces];
+        for (at, batch) in receiver {
+            batches[at] = batch;
+        }
+        for batch in batches {
+            records.extend(batch);
+        }
         records
     }
 

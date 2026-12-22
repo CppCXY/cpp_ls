@@ -1012,7 +1012,73 @@ impl CacheDb {
 /// caller gets the same handle, and therefore the same batch.
 pub struct SummaryCache {
     database: CacheDb,
-    pending: std::sync::Mutex<(Vec<(CacheKey, Vec<u8>)>, Vec<(String, FileRow)>)>,
+    /// **The rows a slice is still holding.** The mutex covers only moving bytes and checking membership, never
+    /// compression or a database transaction: a query for a summary this process wrote must not wait for a disk
+    /// commit. The batch currently being committed stays visible through [`PendingSummaries::flushing`].
+    pending: std::sync::Mutex<PendingSummaries>,
+    /// One compression and redb transaction at a time. It is a different lock from `pending`, so `summary()` can
+    /// still read the in-flight batch while the writer is busy.
+    flush_gate: std::sync::Mutex<()>,
+}
+
+/// The buffered half of [`SummaryCache`] and the batch currently being written by a flush.
+#[derive(Default)]
+struct PendingSummaries {
+    buffered: SummaryBatch,
+    /// **Readable while the database is being written.** `flush` moves a batch here under the pending lock, then
+    /// drops that lock before compressing or committing; a query missing it in `buffered` must still find it here
+    /// rather than fall through to the old database row.
+    flushing: Option<std::sync::Arc<SummaryBatch>>,
+}
+
+#[derive(Default)]
+struct SummaryBatch {
+    summaries: Vec<(CacheKey, Vec<u8>)>,
+    files: Vec<(String, FileRow)>,
+}
+
+impl SummaryBatch {
+    fn is_empty(&self) -> bool {
+        self.summaries.is_empty() && self.files.is_empty()
+    }
+}
+
+impl PendingSummaries {
+    /// The newest summary for `key` among rows this process has written but not yet finished committing.
+    fn summary_bytes(&self, key: CacheKey) -> Option<Vec<u8>> {
+        let from_buffered = self
+            .buffered
+            .summaries
+            .iter()
+            .rev()
+            .find(|(held, _)| *held == key)
+            .map(|(_, bytes)| bytes.clone());
+        from_buffered.or_else(|| {
+            self.flushing.as_ref().and_then(|batch| {
+                batch
+                    .summaries
+                    .iter()
+                    .rev()
+                    .find(|(held, _)| *held == key)
+                    .map(|(_, bytes)| bytes.clone())
+            })
+        })
+    }
+
+    /// Move the buffer into the visible in-flight slot. The caller has `flush_gate`, is about to perform the one
+    /// database transaction, and must call [`PendingSummaries::finish_flush`] afterwards.
+    fn start_flush(&mut self) -> Option<std::sync::Arc<SummaryBatch>> {
+        if self.buffered.is_empty() {
+            return None;
+        }
+        let batch = std::sync::Arc::new(std::mem::take(&mut self.buffered));
+        self.flushing = Some(std::sync::Arc::clone(&batch));
+        Some(batch)
+    }
+
+    fn finish_flush(&mut self) {
+        self.flushing = None;
+    }
 }
 
 /// How many rows one transaction takes — the wave sizes this store writes in are 8–32, and the measured cost of a
@@ -1083,7 +1149,8 @@ impl SummaryCache {
         match CacheDb::open_named(directory, file_name, reading_fingerprint) {
             Ok(database) => Some(SummaryCache {
                 database,
-                pending: std::sync::Mutex::new((Vec::new(), Vec::new())),
+                pending: std::sync::Mutex::new(PendingSummaries::default()),
+                flush_gate: std::sync::Mutex::new(()),
             }),
             Err(error) => {
                 log::warn!("the summary database could not be opened: {error}");
@@ -1136,14 +1203,11 @@ impl SummaryCache {
             config: key.context_hash,
             env: key.env_hash,
         };
-        let buffered = self.pending.lock().ok().and_then(|pending| {
-            pending
-                .0
-                .iter()
-                .rev()
-                .find(|(held, _)| *held == cache_key)
-                .map(|(_, bytes)| bytes.clone())
-        });
+        let buffered = self
+            .pending
+            .lock()
+            .ok()
+            .and_then(|pending| pending.summary_bytes(cache_key));
         let bytes = match buffered {
             Some(bytes) => bytes,
             None => self.database.summary(cache_key).ok().flatten()?,
@@ -1165,12 +1229,15 @@ impl SummaryCache {
             config: key.context_hash,
             env: key.env_hash,
         };
-        let Ok(mut pending) = self.pending.lock() else {
-            return;
+        let full = {
+            let Ok(mut pending) = self.pending.lock() else {
+                return;
+            };
+            pending.buffered.summaries.push((cache_key, bytes));
+            pending.buffered.summaries.len() >= BATCH
         };
-        pending.0.push((cache_key, bytes));
-        if pending.0.len() >= BATCH {
-            flush(&self.database, &mut pending);
+        if full {
+            self.flush();
         }
     }
 
@@ -1196,19 +1263,43 @@ impl SummaryCache {
             size,
             generation,
         };
-        let Ok(mut pending) = self.pending.lock() else {
-            return;
+        let full = {
+            let Ok(mut pending) = self.pending.lock() else {
+                return;
+            };
+            pending
+                .buffered
+                .files
+                .push((path.to_string_lossy().to_string(), row));
+            pending.buffered.summaries.len() + pending.buffered.files.len() >= BATCH
         };
-        pending.1.push((path.to_string_lossy().to_string(), row));
-        if pending.0.len() + pending.1.len() >= BATCH {
-            flush(&self.database, &mut pending);
+        if full {
+            self.flush();
         }
     }
 
     /// Commit whatever the buffer holds — the end of a slice.
     pub fn flush(&self) {
+        // **The gate serializes writers; the pending mutex is only held to move the batch.** Holding pending across
+        // the database transaction would make every `summary()` (including the server's read requests) wait behind
+        // zstd compression and a redb commit. The moved batch stays readable in `flushing` until the commit ends.
+        let Ok(_flushing) = self.flush_gate.lock() else {
+            return;
+        };
+        let batch = {
+            let Ok(mut pending) = self.pending.lock() else {
+                return;
+            };
+            pending.start_flush()
+        };
+        let Some(batch) = batch else {
+            return;
+        };
+        if let Err(error) = self.database.put_rows(&batch.summaries, &batch.files) {
+            log::warn!("a batch of summaries could not be written: {error}");
+        }
         if let Ok(mut pending) = self.pending.lock() {
-            flush(&self.database, &mut pending);
+            pending.finish_flush();
         }
     }
 
@@ -1301,16 +1392,6 @@ impl SummaryCache {
 impl Drop for SummaryCache {
     fn drop(&mut self) {
         self.flush();
-    }
-}
-
-fn flush(database: &CacheDb, pending: &mut (Vec<(CacheKey, Vec<u8>)>, Vec<(String, FileRow)>)) {
-    if pending.0.is_empty() && pending.1.is_empty() {
-        return;
-    }
-    let (summaries, files) = std::mem::take(pending);
-    if let Err(error) = database.put_rows(&summaries, &files) {
-        log::warn!("a batch of summaries could not be written: {error}");
     }
 }
 
@@ -1488,6 +1569,38 @@ mod tests {
 
         drop(database);
         let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    /// **Taking a batch out for a commit must not make it invisible to `summary()`.** The pending lock is released
+    /// before the database write; until that write is acknowledged, readers find the batch in `flushing`. A newer
+    /// buffered summary for the same key still wins.
+    #[test]
+    fn an_in_flight_batch_stays_readable_before_the_database_has_it() {
+        let key = CacheKey {
+            content: 1,
+            config: 2,
+            env: 3,
+        };
+        let mut pending = PendingSummaries::default();
+        pending
+            .buffered
+            .summaries
+            .push((key, b"in-flight".to_vec()));
+
+        let batch = pending.start_flush().expect("a non-empty batch is taken");
+        assert!(pending.buffered.is_empty());
+        assert_eq!(pending.summary_bytes(key), Some(b"in-flight".to_vec()));
+
+        pending.buffered.summaries.push((key, b"newer".to_vec()));
+        assert_eq!(
+            pending.summary_bytes(key),
+            Some(b"newer".to_vec()),
+            "a newer buffered value is read before the older in-flight one"
+        );
+        assert_eq!(batch.summaries.len(), 1);
+
+        pending.finish_flush();
+        assert_eq!(pending.summary_bytes(key), Some(b"newer".to_vec()));
     }
 
     /// **A database written by another schema is deleted, not read.** The cache is recomputable, so the only honest

@@ -1448,29 +1448,34 @@ impl<F: FileProvider + Clone> Session<F> {
 
             Some(((path, cache::content_hash(&text)), Arc::new(reading)))
         };
-        let cores = std::thread::available_parallelism()
-            .map(|cores| cores.get())
-            .unwrap_or(4)
-            .min(environments.len().max(1));
+        let workers = self.compute().workers().min(environments.len().max(1));
         let mut rendered = Vec::new();
-        if cores <= 1 || environments.len() < 8 {
+        if workers <= 1 || environments.len() < 8 {
             rendered.extend(environments.into_iter().filter_map(prepare_environment));
         } else {
-            let chunk = environments.len().div_ceil(cores);
-            std::thread::scope(|scope| {
-                let mut handles = Vec::with_capacity(cores);
-                for piece in environments.chunks(chunk) {
-                    handles.push(scope.spawn(move || {
-                        piece
+            let chunk = environments.len().div_ceil(workers);
+            let pieces = environments.len().div_ceil(chunk);
+            let (sender, receiver) = std::sync::mpsc::channel();
+            self.compute().scope(|scope| {
+                for (at, piece) in environments.chunks(chunk).enumerate() {
+                    let sender = sender.clone();
+                    scope.spawn(move || {
+                        let batch = piece
                             .iter()
                             .filter_map(|path| prepare_environment(path.clone()))
-                            .collect::<Vec<_>>()
-                    }));
-                }
-                for handle in handles {
-                    rendered.extend(handle.join().unwrap_or_default());
+                            .collect::<Vec<_>>();
+                        let _ = sender.send((at, batch));
+                    });
                 }
             });
+            drop(sender);
+            let mut batches = vec![Vec::new(); pieces];
+            for (at, batch) in receiver {
+                batches[at] = batch;
+            }
+            for batch in batches {
+                rendered.extend(batch);
+            }
         }
 
         PreparedDrain {
