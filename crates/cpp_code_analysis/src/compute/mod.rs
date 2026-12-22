@@ -69,6 +69,7 @@ use std::marker::PhantomData;
 use std::mem::transmute;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::task::{Context, Poll, Waker};
 use std::thread::{self, JoinHandle, ThreadId};
@@ -490,7 +491,9 @@ impl Compute {
         };
         if let Ok(state) = pool.state.lock() {
             // Under the mutex, for the reason `Pool::submit` states: the worker checks and waits under it.
-            pool.work.notify_all();
+            // Each scope job calls this once. A woken worker runs work before it sleeps again, so one wakeup per
+            // publication is enough; waking every worker made a five-chunk wave wake all five for every chunk.
+            pool.work.notify_one();
             drop(state);
         }
     }
@@ -719,6 +722,10 @@ struct ScopeState {
     /// Whether the waiting caller may run the queue itself — see [`Compute::for_each_worker`].
     helping: bool,
     pending: Mutex<usize>,
+    /// **A job entered the queue while the waiter was between its empty-queue check and its wait.** Incremented
+    /// under `pending` (the same mutex a waiter holds while checking and entering the condvar), so that check and
+    /// wait cannot miss a publication. Without it the waiter needed a 2 ms timeout to recover a lost notification.
+    published: AtomicU64,
     finished: Condvar,
     panic: Mutex<Option<Panic>>,
 }
@@ -729,6 +736,7 @@ impl ScopeState {
             queue: Mutex::new(VecDeque::new()),
             helping,
             pending: Mutex::new(0),
+            published: AtomicU64::new(0),
             finished: Condvar::new(),
             panic: Mutex::new(None),
         }
@@ -745,6 +753,11 @@ impl ScopeState {
         if let Ok(mut queue) = self.queue.lock() {
             queue.push_back(job);
         }
+        // **After the job is visible and before the waiter can sleep on a stale count.** A waiter that holds
+        // `pending` here will compare `published` after releasing/waiting; one that acquires it after us sees the
+        // changed value before deciding to wait. `finished`'s own notifier is therefore never lost.
+        let _pending = self.pending();
+        self.published.fetch_add(1, Ordering::Relaxed);
         self.finished.notify_all();
     }
 
@@ -809,22 +822,27 @@ impl Scope<'_> {
     /// for. It waits, and the pool's workers do the work — which is also why a scope's jobs live in the scope's queue
     /// rather than in the pool's.
     fn wait(&self) -> Option<Panic> {
+        // **A scope created while the pool is stopping has no workers left to take its queue.** A running job
+        // may open one after `shutdown` has already drained the registered scopes; the queued jobs must be
+        // cancelled here or `pending` can never fall to zero. (`shutdown` clears the queues of scopes it already
+        // knows; this is the late-created half of the same rule.) Body-spawned jobs are all in the queue by the
+        // time `wait` begins, so one check is enough; a shutdown after that drains this registered scope itself.
+        if self.compute.is_stopping() {
+            let queued = self
+                .state
+                .queue
+                .lock()
+                .ok()
+                .map(|mut queue| queue.drain(..).collect::<Vec<_>>());
+            drop(queued);
+        }
+        // **The caller's worker identity cannot change while it is in this function.** It used to take the pool's
+        // worker registry mutex on every 2 ms poll; now just once per waiting scope. The registry stays the
+        // authority (`thread_local!` is forbidden in this crate), but the hot loop no longer touches it.
+        let can_help = self.state.helping && self.compute.is_a_worker_thread();
         loop {
-            // **A scope created while the pool is stopping has no workers left to take its queue.** A running job
-            // may open one after `shutdown` has already drained the registered scopes; the queued jobs must be
-            // cancelled here or `pending` can never fall to zero. The cancel callbacks lower `pending` as each
-            // `Queued` drops. (`shutdown` clears the queues of scopes it already knows; this is the late-created
-            // half of the same rule.)
-            if self.compute.is_stopping() {
-                let queued = self
-                    .state
-                    .queue
-                    .lock()
-                    .ok()
-                    .map(|mut queue| queue.drain(..).collect::<Vec<_>>());
-                drop(queued);
-            }
-            if self.state.helping && self.compute.is_a_worker_thread() {
+            let published = self.state.published.load(Ordering::Relaxed);
+            if can_help {
                 let job = self
                     .state
                     .queue
@@ -842,13 +860,17 @@ impl Scope<'_> {
             if *pending == 0 {
                 break;
             }
-            // **A bounded wait rather than a prediction about who publishes next.** A job can be queued between the
-            // check above and this wait; the publisher notifies, but that notify can arrive before the wait begins.
-            // Two milliseconds is far below a parse and keeps the loop honest without a deadlock.
-            let _ = self
+            // **A publication after the empty-queue check above but before this comparison is visible here**:
+            // `push` increments `published` while holding `pending`. If it is unchanged we can sleep without a
+            // timeout; a later publisher blocks on `pending` until `wait` releases it, then notifies us.
+            if self.state.published.load(Ordering::Relaxed) != published {
+                continue;
+            }
+            let _pending = self
                 .state
                 .finished
-                .wait_timeout(pending, Duration::from_millis(2));
+                .wait(pending)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
         }
         self.state
             .panic

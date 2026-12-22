@@ -455,6 +455,7 @@ impl<F: FileProvider + Clone> Session<F> {
     /// is doing anyway — doing it here is what makes the first answer after an edit the compiler's reading.
     pub fn view_of_the_rendering_now(&self, path: impl AsRef<Path>) -> Option<FileView> {
         let file = self.vfs.held(path.as_ref())?.clone();
+        let mut is_a_rendering = true;
         let rendered = match self.known_rendering_of(&file.path, &file.text) {
             Some(known) => known,
             None => {
@@ -471,6 +472,7 @@ impl<F: FileProvider + Clone> Session<F> {
                     // A summary that has just been dropped after an edit would otherwise leave a completion with no
                     // rendering at all. This is a **local** cook: the buffer's own text over the macros already
                     // known for it, with no include closure. It is not remembered (a later full cook must win).
+                    is_a_rendering = false;
                     let (tokens, _) = lex(&file.text, &LexerConfig::default());
                     let macros = self.known_macros_of(&file.path, &file.text);
                     let configuration = match macros {
@@ -507,12 +509,29 @@ impl<F: FileProvider + Clone> Session<F> {
             }
         };
         let config = self.config_for_file(&file.path);
+        // **An on-demand parse may reuse a rendering view, but must not add to that cache.** The rendering-view LRU
+        // is for full views remembered by `Session::view`; inserting every query's fallback here let twelve cheap
+        // parses evict the expensive unit parse it exists to protect. A newly parsed on-demand view goes in the
+        // buffer cache under the rendered text's hash, so repeating the same hover still avoids a reparse.
+        if is_a_rendering {
+            let rendering_key = ViewKey {
+                path: file.path.clone(),
+                rendering: Some(RenderingId(Arc::clone(&rendered))),
+                text: 0,
+                id: file.id,
+                family: config.family,
+                language: Some(config.language),
+                open: file.open,
+                environment: None,
+            };
+            if let Some(held) = self.a_view_already_parsed(&rendering_key) {
+                return Some(held);
+            }
+        }
         let key = ViewKey {
             path: file.path.clone(),
-            rendering: Some(RenderingId(Arc::clone(&rendered))),
-            // The rendering is the text: no second hash of the same bytes, and no `spans` — an object's identity
-            // covers both.
-            text: 0,
+            rendering: None,
+            text: cache::content_hash(&rendered.text),
             id: file.id,
             family: config.family,
             language: Some(config.language),

@@ -1663,6 +1663,14 @@ pub struct MacroDefinitions {
     /// **The path is shared**, not owned per key: the same header defines hundreds of macros, and a `PathBuf` per
     /// entry was hundreds of copies of the same path — measured at 34 000 entries on a cold start, most of them
     /// pointing into about 400 files.
+    /// **Shared by every walk in the session.** A read hit takes only a read lock; an unknown definition is read
+    /// back and parsed outside all locks, then inserted under the write lock. The session used to hold a mutex over
+    /// the whole translation-unit walk just to give this map `&mut`, serializing every other walk behind it.
+    parsed: std::sync::RwLock<MacroDefinitionCache>,
+}
+
+#[derive(Default)]
+struct MacroDefinitionCache {
     parsed: std::collections::HashMap<(Arc<Path>, usize), Option<Arc<MacroDef>>>,
     /// What the map holds, in the estimate [`MacroDefinitions::accounting`] makes — the number the budget below is
     /// deducted from.
@@ -1852,8 +1860,12 @@ impl MacroDefinitions {
     /// `(path, offset)` — and the key owns the path, so one entry per definition is a path per
     /// definition. It is invalidated per file ([`MacroDefinitions::forget`]), never evicted.
     pub fn accounting(&self) -> (usize, usize) {
+        let parsed = self
+            .parsed
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut bytes = 0usize;
-        for (key, definition) in &self.parsed {
+        for (key, definition) in &parsed.parsed {
             bytes += size_of::<((std::path::PathBuf, usize), Option<Arc<MacroDef>>)>();
             bytes += key.0.as_os_str().len();
             if let Some(definition) = definition {
@@ -1863,7 +1875,7 @@ impl MacroDefinitions {
                 }
             }
         }
-        (self.parsed.len(), bytes)
+        (parsed.parsed.len(), bytes)
     }
 }
 
@@ -1874,37 +1886,42 @@ impl MacroDefinitions {
     /// line, which is the parameter list and the body — and read by the ordinary `#define` reader, so a definition
     /// fed into a condition cannot mean something different from the same line read in the file. The offsets in the
     /// result are relative to that reconstructed line, which is all the evaluator does with them.
-    fn definition_of(
-        &mut self,
-        path: &Path,
-        source: &str,
-        fact: &MacroFact,
-    ) -> Option<Arc<MacroDef>> {
+    fn definition_of(&self, path: &Path, source: &str, fact: &MacroFact) -> Option<Arc<MacroDef>> {
         let key = (Arc::from(path), fact.range.start_offset);
         // **The key allocates, and it stays that way because the measurement said the allocation is
         // 1 s of a 250 s index.** A counter was put here to answer "what fraction of lookups are
         // hits" — five million lookups per index at 98.7%, so the waste is real and the fix is not
         // obvious: a pointer-keyed index would be the cheap answer and the unsafe one, because a
         // path that is replaced could then hand one file's definition to another.
-        if let Some(known) = self.parsed.get(&key) {
+        if let Ok(parsed) = self.parsed.read()
+            && let Some(known) = parsed.parsed.get(&key)
+        {
             return known.clone();
         }
 
         let definition = read_back_a_define(source, fact).map(Arc::new);
+        let mut cache = self
+            .parsed
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        // Another walk may have parsed the same definition while this one was reading it back.
+        if let Some(known) = cache.parsed.get(&key) {
+            return known.clone();
+        }
 
         // **The budget, checked on the way in.** A definition is one `#define` line re-read from a file already in
         // memory, so dropping the whole table costs less than tracking a weight per entry on this path — which is
         // the hottest path in the index (five million lookups per run are hits).
-        if self.bytes > MAX_DEFINITION_BYTES {
-            self.parsed.clear();
-            self.bytes = 0;
+        if cache.bytes > MAX_DEFINITION_BYTES {
+            cache.parsed.clear();
+            cache.bytes = 0;
         }
-        self.bytes += size_of::<((Arc<Path>, usize), Option<Arc<MacroDef>>)>();
-        self.bytes += size_of::<MacroDef>();
+        cache.bytes += size_of::<((Arc<Path>, usize), Option<Arc<MacroDef>>)>();
+        cache.bytes += size_of::<MacroDef>();
         if let Some(definition) = &definition {
-            self.bytes += definition.name.len();
+            cache.bytes += definition.name.len();
         }
-        self.parsed.insert(key, definition.clone());
+        cache.parsed.insert(key, definition.clone());
 
         definition
     }
@@ -1915,31 +1932,38 @@ impl MacroDefinitions {
     /// reached by a *different* fact that happens to start where the old one did — the cache would then hand back a
     /// definition nobody wrote. The whole file's entries go, not only the edited definition's: every offset after
     /// the edit moved.
-    pub fn forget(&mut self, path: &Path) {
-        let before = self.parsed.len();
-        self.parsed.retain(|(held, _), _| held.as_ref() != path);
-        if self.parsed.len() != before {
+    pub fn forget(&self, path: &Path) {
+        let mut parsed = self
+            .parsed
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let before = parsed.parsed.len();
+        parsed.parsed.retain(|(held, _), _| held.as_ref() != path);
+        if parsed.parsed.len() != before {
             // An exact subtraction is not worth a per-entry walk: the estimate is a bound, and the next
             // `definition_of` call checks it anyway.
-            self.bytes = self.parsed.len() * 96;
+            parsed.bytes = parsed.parsed.len() * 96;
         }
     }
 
     /// How many distinct definitions have been read back — the number a caller watches to see the cache work.
     pub fn len(&self) -> usize {
-        self.parsed.len()
+        self.parsed
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .parsed
+            .len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.parsed.is_empty()
+        self.parsed
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .parsed
+            .is_empty()
     }
 
-    fn get_or_read(
-        &mut self,
-        path: &Path,
-        source: &str,
-        fact: &MacroFact,
-    ) -> Option<Arc<MacroDef>> {
+    fn get_or_read(&self, path: &Path, source: &str, fact: &MacroFact) -> Option<Arc<MacroDef>> {
         self.definition_of(path, source, fact)
     }
 }
@@ -2112,7 +2136,7 @@ pub fn macros_from_the_closure_with_bodies<'a>(
     summary: &'a FileSummary,
     look_up: impl FnMut(&Path) -> Option<(&'a FileSummary, &'a str)>,
     seed: &Marked,
-    definitions: &mut MacroDefinitions,
+    definitions: &MacroDefinitions,
 ) -> ClosureEvidence {
     {
         // This path builds no unit (it only collects evidence), so its contributions are never shared: a fresh
@@ -2140,7 +2164,7 @@ pub fn macros_in_force_before_the_include<'a>(
     before: usize,
     look_up: impl FnMut(&Path) -> Option<(&'a FileSummary, &'a str)>,
     seed: &Marked,
-    definitions: &mut MacroDefinitions,
+    definitions: &MacroDefinitions,
 ) -> ClosureEvidence {
     {
         let cache = index::walk_cache::WalkCache::new();
@@ -2182,7 +2206,7 @@ fn walk_the_translation_unit<'a>(
     all_from: Option<usize>,
     mut look_up: impl FnMut(&Path) -> Option<(&'a FileSummary, &'a str)>,
     seed: &Marked,
-    definitions_of: &mut MacroDefinitions,
+    definitions_of: &MacroDefinitions,
     cache: &index::walk_cache::WalkCache,
 ) -> ClosureEvidence {
     let mut walked = Walked::default();
@@ -2490,7 +2514,7 @@ impl TranslationUnit {
         root: &'a FileSummary,
         mut look_up: impl FnMut(&Path) -> Option<(&'a FileSummary, &'a str)>,
         seed: &Marked,
-        definitions_of: &mut MacroDefinitions,
+        definitions_of: &MacroDefinitions,
         share: bool,
         cache: &index::walk_cache::WalkCache,
     ) -> Self {
@@ -4519,7 +4543,7 @@ fn walk_one_file<'a>(
     seen: &mut std::collections::HashSet<&'a Path>,
     look_up: &mut impl FnMut(&Path) -> Option<(&'a FileSummary, &'a str)>,
     seed: &Marked,
-    definitions_of: &mut MacroDefinitions,
+    definitions_of: &MacroDefinitions,
     unit: &mut UnitState,
     walked: &mut Walked<'a>,
     share: bool,

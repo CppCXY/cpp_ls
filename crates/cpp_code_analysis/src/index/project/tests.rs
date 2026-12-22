@@ -96,6 +96,32 @@ fn index(files: &[(&str, &str)]) -> ProjectIndex {
     index
 }
 
+/// **Concurrent cold macro lookups share one walk.** These functions are asked from request and index workers at
+/// the same time; taking a claim per key must return every caller the same answer and must not turn one walker's
+/// panic (or a finished claim) into another walker's permanent wait.
+#[test]
+fn concurrent_cold_macro_lookups_all_answer() {
+    let index = index(&[("/p/main.cpp", "#define FEATURE 1\nint value = FEATURE;\n")]);
+    let path = Path::new("/p/main.cpp");
+    std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for _ in 0..8 {
+            handles.push(scope.spawn(|| {
+                let environment = index.macro_environment("FEATURE", path);
+                assert_eq!(environment.name, "FEATURE");
+                assert!(!environment.candidates.is_empty());
+                let names = index.macro_names_in_force(path);
+                assert!(names.contains("FEATURE"));
+                let state = index.macros_at(path, 18);
+                assert!(state.is_defined("FEATURE"));
+            }));
+        }
+        for handle in handles {
+            handle.join().expect("no walker panics or waits for ever");
+        }
+    });
+}
+
 /// The declaration a definition answer resolves to, through the index that issued it.
 fn the_fact<'a>(index: &'a ProjectIndex, definition: &ProjectDefinition) -> &'a DeclFact {
     index

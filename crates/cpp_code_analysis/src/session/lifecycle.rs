@@ -212,7 +212,7 @@ impl<F: FileProvider + Clone> Session<F> {
             refinement_misses: std::sync::Mutex::new(HashSet::new()),
             refined_readings: std::sync::Mutex::new(HashSet::new()),
             cooking: Cooking::default(),
-            definitions: std::sync::Mutex::new(MacroDefinitions::default()),
+            definitions: MacroDefinitions::default(),
             units: std::sync::Mutex::new(UnitTable::default()),
             walked_by_content: std::sync::Mutex::new(cache::cache_lru::Cache::new(
                 MAX_WALKS_BY_CONTENT_ENTRIES,
@@ -238,7 +238,7 @@ impl<F: FileProvider + Clone> Session<F> {
             prefetched_order: VecDeque::new(),
             headers,
             macro_work: std::sync::Mutex::new(Cooking::default()),
-            parsed_definitions: std::sync::Mutex::new(ParsedDefinitions::new()),
+            parsed_definitions: ParsedDefinitions::new(),
             configurations: std::sync::Mutex::new(HashMap::new()),
             config_for_file: std::sync::Mutex::new(HashMap::new()),
             macro_environments: std::sync::Mutex::new(cache::cache_lru::Cache::macro_environments()),

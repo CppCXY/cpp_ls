@@ -490,7 +490,7 @@ impl<F: FileProvider + Clone> Session<F> {
             }
             // …and the definitions this session read **out of** that file: their keys are offsets in it, so an edit
             // that moved them would leave entries a later fact could reach and never wrote.
-            self.held_definitions().forget(path);
+            self.definitions.forget(path);
             // …and the **translation units**: a unit is a reading of its whole closure, so a file whose *directives*
             // moved anywhere in it makes every unit built over it a reading of a timeline that is no longer there.
             // Cleared whole, for the reason `Session::translation_unit_of` gives: the honest short answer to "did
@@ -617,7 +617,7 @@ impl<F: FileProvider + Clone> Session<F> {
         // missing one. The reading is rebuilt when the queue drains — see [`Session::cooking`].
         self.forget_refinement(path);
         self.store.forget(path);
-        self.held_definitions().forget(path);
+        self.definitions.forget(path);
         // **And the file is askable again**, because the reason it was asked for — its text — has moved; the closure
         // loop must queue it once more, or an edited header would keep a stale reading for the rest of the session.
         if let Ok(mut asked) = self.cooked_or_wanted.lock() {

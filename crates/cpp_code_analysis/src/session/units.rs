@@ -9,7 +9,6 @@ use crate::CookedFile;
 use crate::FileId;
 use crate::FileView;
 use crate::IndexedUnit;
-use crate::MacroDefinitions;
 use crate::ProjectIndex;
 use crate::RenderedUnit;
 use crate::TranslationUnit;
@@ -278,10 +277,11 @@ impl<F: FileProvider + Clone> Session<F> {
                 // `_STD_BEGIN`, whose text is in `yvals_core.h`. One cache per *walk* is one parse per definition
                 // per file, which the census measured at 12.2 s of a 40 s run. Invalidated **per path** when a file
                 // changes, since the keys are offsets in that file.
-                // **Held rather than taken**, for the reason the units table carries: this cache is what made the
-                // unit walk need `&mut self`, and `&mut self` is what put the walk inside the writer. A lock of its
-                // own is enough — the walk is the only thing that ever holds it for long.
-                let mut definitions = self.held_definitions();
+                // **A shared reference to an internally synchronized cache.** A walk no longer takes the session's
+                // definitions mutex: two walks can share the read hits and only block each other for the short
+                // insert of a definition neither has seen. The comment above about `&mut self` and the writer is
+                // why this map moved behind its own locks in the first place.
+                let definitions = &self.definitions;
 
                 // **Has this exact closure been walked already in this run?** A `TranslationUnit` is a function of
                 // its closure's content and the context, so two roots that agree on both have the same timeline and
@@ -331,7 +331,7 @@ impl<F: FileProvider + Clone> Session<F> {
                                 Some((summary, text.as_str()))
                             },
                             &seed,
-                            &mut definitions,
+                            definitions,
                             // **Off, and this is why.** The sharing replays a file's cached contribution at the position
                             // it was recorded at in a *different* walk, and a preprocessor's positions are not portable
                             // between programs: measured on `import std;`, `<limits>` lost its `<cwchar>` and
@@ -790,7 +790,7 @@ impl<F: FileProvider + Clone> Session<F> {
         let root_path = summary.path.clone();
         let root_key = queue_key(&root_path);
         let (closure, by_key) = self.closure_with_text_from(&root_path, Some(summary));
-        let mut definitions = self.held_definitions();
+        let definitions = &self.definitions;
         let index = self.store.index();
         let unit = TranslationUnit::walk(
             summary,
@@ -804,7 +804,7 @@ impl<F: FileProvider + Clone> Session<F> {
                 Some((summary, text.as_str()))
             },
             index.macros(),
-            &mut definitions,
+            definitions,
             false,
             self.store.contributions(),
         );
@@ -840,16 +840,6 @@ impl<F: FileProvider + Clone> Session<F> {
         }
         Some(found)
     }
-    /// The macro definition cache, with the lock taken — same poison rule, see [`Session::held_units`].
-    ///
-    /// It is behind a lock for the same reason the units table is: this cache was what made a unit walk need
-    /// `&mut self`, and `&mut self` put the walk inside the writer where every request waits for it.
-    pub(crate) fn held_definitions(&self) -> std::sync::MutexGuard<'_, MacroDefinitions> {
-        self.definitions
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
     /// **Cook one translation unit into a stream, without indexing it** — the compiler's own reading of the program,
     /// as this session would parse it.
     ///

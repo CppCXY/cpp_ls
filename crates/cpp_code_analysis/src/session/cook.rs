@@ -189,17 +189,11 @@ impl<F: FileProvider + Clone> Session<F> {
         {
             return Some(configuration.clone());
         }
-        let configuration = {
-            let mut parsed = self
-                .parsed_definitions
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            Arc::new(preprocess::cooked::configuration_from_environment_and(
-                &*environment,
-                true,
-                &mut parsed,
-            ))
-        };
+        let configuration = Arc::new(preprocess::cooked::configuration_from_environment_and(
+            &*environment,
+            true,
+            &self.parsed_definitions,
+        ));
         if let Ok(mut cache) = self.configurations.lock() {
             if cache.len() >= 8
                 && !cache.contains_key(&key)

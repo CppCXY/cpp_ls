@@ -799,8 +799,8 @@ pub struct Session<F: FileProvider = DiskFiles> {
     /// text and the same definition is in force for hundreds of files: project-wide cooking turned a per-cook cache
     /// into the difference between 4.5 s and 12.7 s for 255 files (measured; the census's own note records the same
     /// effect at 40 s). Invalidated **per path** when a file changes, since the keys are offsets in that file.
-    /// **The macro definition cache, behind its own lock** — see [`Session::held_definitions`].
-    definitions: std::sync::Mutex<MacroDefinitions>,
+    /// **The macro definition cache, with internal read/write locking** — see [`MacroDefinitions`].
+    definitions: MacroDefinitions,
     /// **The project's translation units that have been read as programs** — see [Session::read_the_unit].
     ///
     /// Cleared wherever [Session::units] is: a unit read is a reading of the same timeline, so anything that
@@ -1035,7 +1035,7 @@ pub struct Session<F: FileProvider = DiskFiles> {
     /// **The run's parsed macro definitions** — see `ParsedDefinitions`: a body parses once per run, not once per
     /// file that sees it. Keyed by the definition's own text, so it needs no invalidation: the same text is the same
     /// definition, and a file that changed contributes a different one.
-    parsed_definitions: std::sync::Mutex<ParsedDefinitions>,
+    parsed_definitions: ParsedDefinitions,
     /// **The `Configuration` a composed cook renders in, cached against the environment it was made from.**
     ///
     /// `cooking_materials` composes an environment from the index and then materialises it as a `Configuration` —

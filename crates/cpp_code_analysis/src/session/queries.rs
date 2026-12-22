@@ -1125,18 +1125,12 @@ impl<F: FileProvider + Clone> Session<F> {
         // because the binding from `lobject.h` sat past the synthetic source's end.
         let environment = self.store.an_environment_of(&view.path)?;
         let seed = MacroTable::from_marked(self.store.index().macros());
-        let configuration = {
-            let mut parsed = self
-                .parsed_definitions
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            preprocess::cooked::configuration_from_environment_as_of(
-                &*environment,
-                offset.get(),
-                true,
-                &mut parsed,
-            )
-        };
+        let configuration = preprocess::cooked::configuration_from_environment_as_of(
+            &*environment,
+            offset.get(),
+            true,
+            &self.parsed_definitions,
+        );
         let start_state = preprocess::cooked::Over::new(&configuration.table, &seed);
         let start_state = expansion_bindings(&start_state, &self.config, &view.path);
         let (tokens, _) = lex(&source, &LexerConfig::default());

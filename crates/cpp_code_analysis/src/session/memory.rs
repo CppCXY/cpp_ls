@@ -139,11 +139,7 @@ impl<F: FileProvider + Clone> Session<F> {
         let (summaries, summary_bytes, cooked_files, cooked_bytes) =
             self.store.index().accounting();
         let declarations = self.store.index().declaration_accounting();
-        let (definitions, definition_bytes) = self
-            .definitions
-            .lock()
-            .map(|definitions| definitions.accounting())
-            .unwrap_or((0, 0));
+        let (definitions, definition_bytes) = self.definitions.accounting();
         // The table keeps its own byte total, so the report does not walk every unit's events on every ask.
         let (units, unit_bytes) = self.held_units().accounting();
         let (renderings, rendering_bytes) = self

@@ -5099,49 +5099,67 @@ impl ProjectIndex {
         // 1.19 s per walk, three identical walks in a row, and every repeated question paid it again — see
         // [`ProjectIndex::macro_environments`] for the numbers and for the invalidation rule.
         let key = (normalize(visible_from), name.to_string());
-        if let Ok(memo) = self.macro_environments.lock()
-            && let Some(cached) = memo.get(&key)
-        {
-            return cached.environment.clone();
-        }
-
-        let mut candidates = Vec::new();
-        let certain = self.certainly_in_the_translation_unit(visible_from);
-        // The walk's own visited set is the contributor list — the same evidence [`ProjectIndex::visibility`] keeps.
-        let mut visited = HashSet::new();
-
-        self.macro_candidates(
-            visible_from,
-            &mut Vec::new(),
-            false,
-            &mut visited,
-            &certain,
-            &mut Collecting::Name(name, &mut candidates),
-            &mut self.macros_of_root(&normalize(visible_from)),
-            None,
-        );
-
-        let environment = MacroEnvironment {
-            name: name.to_string(),
-            candidates,
-        };
-
-        let mut contributors: Vec<String> = visited.into_iter().collect();
-        contributors.sort();
-        if let Ok(mut memo) = self.macro_environments.lock() {
-            if memo.len() >= MAX_CACHED_MACRO_WALKS {
-                memo.clear();
+        loop {
+            if let Ok(memo) = self.macro_environments.lock()
+                && let Some(cached) = memo.get(&key)
+            {
+                return cached.environment.clone();
             }
-            memo.insert(
-                key,
-                CachedMacroWalk {
-                    contributors,
-                    environment: environment.clone(),
-                },
-            );
-        }
+            let claim = format!("macro-environment\0{}\0{}", key.0, key.1);
+            if !self.claim_a_walk(&claim) {
+                self.wait_for_the_walk(&claim);
+                continue;
+            }
+            let _claimed = WalkClaim {
+                index: self,
+                root: claim,
+            };
+            // A builder can have finished between the lookup above and the claim. Re-check before paying the walk.
+            if let Ok(memo) = self.macro_environments.lock()
+                && let Some(cached) = memo.get(&key)
+            {
+                return cached.environment.clone();
+            }
 
-        environment
+            let mut candidates = Vec::new();
+            let certain = self.certainly_in_the_translation_unit(visible_from);
+            // The walk's own visited set is the contributor list — the same evidence [`ProjectIndex::visibility`]
+            // keeps.
+            let mut visited = HashSet::new();
+
+            self.macro_candidates(
+                visible_from,
+                &mut Vec::new(),
+                false,
+                &mut visited,
+                &certain,
+                &mut Collecting::Name(name, &mut candidates),
+                &mut self.macros_of_root(&normalize(visible_from)),
+                None,
+            );
+
+            let environment = MacroEnvironment {
+                name: name.to_string(),
+                candidates,
+            };
+
+            let mut contributors: Vec<String> = visited.into_iter().collect();
+            contributors.sort();
+            if let Ok(mut memo) = self.macro_environments.lock() {
+                if memo.len() >= MAX_CACHED_MACRO_WALKS {
+                    memo.clear();
+                }
+                memo.insert(
+                    key,
+                    CachedMacroWalk {
+                        contributors,
+                        environment: environment.clone(),
+                    },
+                );
+            }
+
+            return environment;
+        }
     }
 
     /// **Every macro name this file's environment defines**, from **one** walk of the include graph.
@@ -5162,43 +5180,59 @@ impl ProjectIndex {
         // The same memo as [`ProjectIndex::macro_environment`], keyed by the file alone: the colouring pass asks for
         // the whole set once per file and it is the one question that needs the closure.
         let key = normalize(visible_from);
-        if let Ok(memo) = self.macro_names.lock()
-            && let Some(cached) = memo.get(&key)
-        {
-            return cached.names.clone();
-        }
-
-        let mut names = HashSet::new();
-        let certain = self.certainly_in_the_translation_unit(visible_from);
-        let mut visited = HashSet::new();
-
-        self.macro_candidates(
-            visible_from,
-            &mut Vec::new(),
-            false,
-            &mut visited,
-            &certain,
-            &mut Collecting::Names(&mut names),
-            &mut self.macros_of_root(&normalize(visible_from)),
-            None,
-        );
-
-        let mut contributors: Vec<String> = visited.into_iter().collect();
-        contributors.sort();
-        if let Ok(mut memo) = self.macro_names.lock() {
-            if memo.len() >= MAX_CACHED_MACRO_WALKS {
-                memo.clear();
+        loop {
+            if let Ok(memo) = self.macro_names.lock()
+                && let Some(cached) = memo.get(&key)
+            {
+                return cached.names.clone();
             }
-            memo.insert(
-                key,
-                CachedMacroNames {
-                    contributors,
-                    names: names.clone(),
-                },
-            );
-        }
+            let claim = format!("macro-names\0{key}");
+            if !self.claim_a_walk(&claim) {
+                self.wait_for_the_walk(&claim);
+                continue;
+            }
+            let _claimed = WalkClaim {
+                index: self,
+                root: claim,
+            };
+            if let Ok(memo) = self.macro_names.lock()
+                && let Some(cached) = memo.get(&key)
+            {
+                return cached.names.clone();
+            }
 
-        names
+            let mut names = HashSet::new();
+            let certain = self.certainly_in_the_translation_unit(visible_from);
+            let mut visited = HashSet::new();
+
+            self.macro_candidates(
+                visible_from,
+                &mut Vec::new(),
+                false,
+                &mut visited,
+                &certain,
+                &mut Collecting::Names(&mut names),
+                &mut self.macros_of_root(&normalize(visible_from)),
+                None,
+            );
+
+            let mut contributors: Vec<String> = visited.into_iter().collect();
+            contributors.sort();
+            if let Ok(mut memo) = self.macro_names.lock() {
+                if memo.len() >= MAX_CACHED_MACRO_WALKS {
+                    memo.clear();
+                }
+                memo.insert(
+                    key,
+                    CachedMacroNames {
+                        contributors,
+                        names: names.clone(),
+                    },
+                );
+            }
+
+            return names;
+        }
     }
 
     /// **The macros in force at one point**, as a walk from that file computes them.
@@ -5220,44 +5254,60 @@ impl ProjectIndex {
         // for the same state — measured on `channel.c`: 18 asks, two distinct offsets, 71 ms each, 1.3 s of a
         // semantic-token request whose classification was 1.3 ms.
         let key = (normalize(path), offset);
-        if let Ok(memo) = self.macro_states_at.lock()
-            && let Some(cached) = memo.get(&key)
-        {
-            return cached.state.clone();
-        }
-        let mut state = self.macros_of_root(&key.0);
-        let certain = self.certainly_in_the_translation_unit(path);
-        let mut visited: HashSet<String> = HashSet::new();
-        self.macro_candidates(
-            path,
-            &mut Vec::new(),
-            false,
-            &mut visited,
-            &certain,
-            &mut Collecting::Nothing,
-            &mut state,
-            Some(offset),
-        );
-        let contributors: Vec<String> = visited.into_iter().collect();
-        if let Ok(mut memo) = self.macro_states_at.lock() {
-            if memo.len() >= MAX_CACHED_MACRO_STATES
-                && let Some(oldest) = memo.keys().next().cloned()
+        loop {
+            if let Ok(memo) = self.macro_states_at.lock()
+                && let Some(cached) = memo.get(&key)
             {
-                // **One entry out, not the whole map.** Emptying on overflow threw away the states the colouring
-                // pass had just paid for: the hint pass asks about offsets of its own, and clearing them here made
-                // the next semantic-token request pay the walks again.
-                memo.remove(&oldest);
+                return cached.state.clone();
             }
-            memo.insert(
-                key,
-                Arc::new(CachedMacroState {
-                    contributors,
-                    state: state.clone(),
-                }),
+            let claim = format!("macro-state\0{}\0{}", key.0, key.1);
+            if !self.claim_a_walk(&claim) {
+                self.wait_for_the_walk(&claim);
+                continue;
+            }
+            let _claimed = WalkClaim {
+                index: self,
+                root: claim,
+            };
+            if let Ok(memo) = self.macro_states_at.lock()
+                && let Some(cached) = memo.get(&key)
+            {
+                return cached.state.clone();
+            }
+            let mut state = self.macros_of_root(&key.0);
+            let certain = self.certainly_in_the_translation_unit(path);
+            let mut visited: HashSet<String> = HashSet::new();
+            self.macro_candidates(
+                path,
+                &mut Vec::new(),
+                false,
+                &mut visited,
+                &certain,
+                &mut Collecting::Nothing,
+                &mut state,
+                Some(offset),
             );
-        }
+            let contributors: Vec<String> = visited.into_iter().collect();
+            if let Ok(mut memo) = self.macro_states_at.lock() {
+                if memo.len() >= MAX_CACHED_MACRO_STATES
+                    && let Some(oldest) = memo.keys().next().cloned()
+                {
+                    // **One entry out, not the whole map.** Emptying on overflow threw away the states the
+                    // colouring pass had just paid for: the hint pass asks about offsets of its own, and clearing
+                    // them here made the next semantic-token request pay the walks again.
+                    memo.remove(&oldest);
+                }
+                memo.insert(
+                    key,
+                    Arc::new(CachedMacroState {
+                        contributors,
+                        state: state.clone(),
+                    }),
+                );
+            }
 
-        state
+            return state;
+        }
     }
 
     /// The files this query reaches through **unguarded includes only** — no `#if` anywhere on the way.

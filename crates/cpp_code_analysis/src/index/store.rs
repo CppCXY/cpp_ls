@@ -1782,35 +1782,56 @@ impl<F: FileProvider> SummaryStore<F> {
             0,
         );
         let witness = self.the_closure_fingerprint_of(path, false, false)?;
-        let tick = self
-            .environment_clock
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let mut hit = None;
-        if let Ok(mut cache) = self.environments.lock()
-            && let Some(entry) = cache.get_mut(&key)
-            && entry.0 == witness
-        {
-            entry.3 = tick;
-            hit = Some((entry.1, entry.2.clone()));
-        }
-        if let Some(hit) = hit {
-            return Some(hit);
-        }
-        let environment = std::sync::Arc::new(self.the_indexed_environment(path)?);
-        let fingerprint = environment.fingerprint();
-        if let Ok(mut cache) = self.environments.lock() {
-            if cache.len() >= 8
-                && !cache.contains_key(&key)
-                && let Some(oldest) = cache
-                    .iter()
-                    .min_by_key(|(_, entry)| entry.3)
-                    .map(|(key, _)| key.clone())
+        loop {
+            let tick = self
+                .environment_clock
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let mut hit = None;
+            if let Ok(mut cache) = self.environments.lock()
+                && let Some(entry) = cache.get_mut(&key)
+                && entry.0 == witness
             {
-                cache.remove(&oldest);
+                entry.3 = tick;
+                hit = Some((entry.1, entry.2.clone()));
             }
-            cache.insert(key, (witness, fingerprint, environment.clone(), tick));
+            if let Some(hit) = hit {
+                return Some(hit);
+            }
+            let claim = format!("environment\0{}\0{}\0{}", key.0, key.1, key.2);
+            if !self.index.claim_a_walk(&claim) {
+                self.index.wait_for_the_walk(&claim);
+                continue;
+            }
+            let _claimed = index::project::WalkClaim {
+                index: &self.index,
+                root: claim,
+            };
+            let tick = self
+                .environment_clock
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if let Ok(mut cache) = self.environments.lock()
+                && let Some(entry) = cache.get_mut(&key)
+                && entry.0 == witness
+            {
+                entry.3 = tick;
+                return Some((entry.1, entry.2.clone()));
+            }
+            let environment = std::sync::Arc::new(self.the_indexed_environment(path)?);
+            let fingerprint = environment.fingerprint();
+            if let Ok(mut cache) = self.environments.lock() {
+                if cache.len() >= 8
+                    && !cache.contains_key(&key)
+                    && let Some(oldest) = cache
+                        .iter()
+                        .min_by_key(|(_, entry)| entry.3)
+                        .map(|(key, _)| key.clone())
+                {
+                    cache.remove(&oldest);
+                }
+                cache.insert(key, (witness, fingerprint, environment.clone(), tick));
+            }
+            return Some((fingerprint, environment));
         }
-        Some((fingerprint, environment))
     }
 
     /// The environment alone, for a caller that does not need its fingerprint.
@@ -1838,31 +1859,53 @@ impl<F: FileProvider> SummaryStore<F> {
             seed.fingerprint(),
         );
         let witness = self.the_closure_fingerprint_of(path, false, false)?;
-        let tick = self
-            .environment_clock
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        if let Ok(mut cache) = self.environments.lock()
-            && let Some(entry) = cache.get_mut(&key)
-            && entry.0 == witness
-        {
-            entry.3 = tick;
-            return Some((entry.1, entry.2.clone()));
-        }
-        let environment = std::sync::Arc::new(self.the_indexed_environment_from(path, Some(seed))?);
-        let fingerprint = environment.fingerprint();
-        if let Ok(mut cache) = self.environments.lock() {
-            if cache.len() >= 8
-                && !cache.contains_key(&key)
-                && let Some(oldest) = cache
-                    .iter()
-                    .min_by_key(|(_, entry)| entry.3)
-                    .map(|(key, _)| key.clone())
+        loop {
+            let tick = self
+                .environment_clock
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if let Ok(mut cache) = self.environments.lock()
+                && let Some(entry) = cache.get_mut(&key)
+                && entry.0 == witness
             {
-                cache.remove(&oldest);
+                entry.3 = tick;
+                return Some((entry.1, entry.2.clone()));
             }
-            cache.insert(key, (witness, fingerprint, environment.clone(), tick));
+            let claim = format!("environment\0{}\0{}\0{}", key.0, key.1, key.2);
+            if !self.index.claim_a_walk(&claim) {
+                self.index.wait_for_the_walk(&claim);
+                continue;
+            }
+            let _claimed = index::project::WalkClaim {
+                index: &self.index,
+                root: claim,
+            };
+            let tick = self
+                .environment_clock
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if let Ok(mut cache) = self.environments.lock()
+                && let Some(entry) = cache.get_mut(&key)
+                && entry.0 == witness
+            {
+                entry.3 = tick;
+                return Some((entry.1, entry.2.clone()));
+            }
+            let environment =
+                std::sync::Arc::new(self.the_indexed_environment_from(path, Some(seed))?);
+            let fingerprint = environment.fingerprint();
+            if let Ok(mut cache) = self.environments.lock() {
+                if cache.len() >= 8
+                    && !cache.contains_key(&key)
+                    && let Some(oldest) = cache
+                        .iter()
+                        .min_by_key(|(_, entry)| entry.3)
+                        .map(|(key, _)| key.clone())
+                {
+                    cache.remove(&oldest);
+                }
+                cache.insert(key, (witness, fingerprint, environment.clone(), tick));
+            }
+            return Some((fingerprint, environment));
         }
-        Some((fingerprint, environment))
     }
 
     /// **The environment half of a cooked record's key**: the macros in force for this file, hashed.
@@ -3077,7 +3120,7 @@ impl<F: FileProvider> SummaryStore<F> {
         // from (`Session::rendering_of`), so the two cannot disagree about what the compilation defines.
         let mut table =
             macros::MacroTable::from_marked(seed.unwrap_or_else(|| self.index.macros()));
-        let mut parsed = cooked::ParsedDefinitions::new();
+        let parsed = cooked::ParsedDefinitions::new();
 
         // **One decision per `(offset, name)`** — the definition a file leaves behind, or `None` for a name it takes
         // away. A file's directives all land at one offset in the rendered file (the `#include` that reached it), so

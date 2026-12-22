@@ -734,7 +734,13 @@ pub struct ParsedDefinitions {
     /// Keyed by what identifies a definition: its name, its parameter list and its body. `Arc<str>` hashes by
     /// its contents, so the key is the text — the same thing [`definition_text`] would have built, without
     /// building it to find out whether it is already known.
-    parsed: std::collections::HashMap<DefinitionKey, Option<std::sync::Arc<MacroDef>>>,
+    /// **Shared by every cook in the run, not behind the session's session-wide lock.** A lookup takes a read
+    /// lock; only a definition not seen before parses (outside the lock) and inserts. The old arrangement held one
+    /// session mutex across the entire configuration build, so two files whose configurations were cold could not
+    /// build in parallel.
+    parsed: std::sync::RwLock<
+        std::collections::HashMap<DefinitionKey, Option<std::sync::Arc<MacroDef>>>,
+    >,
 }
 
 /// What identifies a definition: exactly what [`definition_text`] writes, in the three pieces it writes it from.
@@ -748,11 +754,17 @@ impl ParsedDefinitions {
     /// How many distinct definitions have been parsed — the number that used to be the number of *files* times
     /// the number of definitions, and is now the corpus's own vocabulary.
     pub fn len(&self) -> usize {
-        self.parsed.len()
+        self.parsed
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.parsed.is_empty()
+        self.parsed
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_empty()
     }
 
     /// The definition `name`/`parameters`/`body` spells, parsed on the first ask and remembered afterwards.
@@ -764,7 +776,7 @@ impl ParsedDefinitions {
     /// ([`crate::TranslationUnit::definitions`]): the same cache, one caller that knows the whole timeline
     /// instead of one caller per file.
     pub(crate) fn definition(
-        &mut self,
+        &self,
         name: &str,
         parameters: Option<&std::sync::Arc<str>>,
         body: &std::sync::Arc<str>,
@@ -775,7 +787,9 @@ impl ParsedDefinitions {
             std::sync::Arc::clone(body),
         );
 
-        if let Some(known) = self.parsed.get(&key) {
+        if let Ok(parsed) = self.parsed.read()
+            && let Some(known) = parsed.get(&key)
+        {
             return known.clone();
         }
 
@@ -783,8 +797,12 @@ impl ParsedDefinitions {
             parse_a_definition(&definition_text(name, parameters.map(|list| &**list), body))
                 .map(std::sync::Arc::new);
 
-        self.parsed.insert(key, definition.clone());
-        definition
+        self.parsed
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .entry(key)
+            .or_insert(definition)
+            .clone()
     }
 
     /// **Define one fact in a table** — the step a caller that *composes* an environment needs between "this
@@ -801,7 +819,7 @@ impl ParsedDefinitions {
     /// a definition all the same — a condition that asks `defined(GUARD)` must hear yes. `false` when the text is
     /// not a definition this reader can put back together, which is the caller's to count.
     pub fn define_in(
-        &mut self,
+        &self,
         table: &mut MacroTable,
         name: &str,
         parameters: Option<&str>,
@@ -889,11 +907,7 @@ pub fn configuration_from_environment_with(
 ) -> Configuration {
     // A cache of one file's definitions: what a caller that has no run to share gets, and the honest default for
     // an API whose other entry point takes the cache a run keeps. See `ParsedDefinitions`.
-    configuration_from_environment_and(
-        environment,
-        use_in_force_bodies,
-        &mut ParsedDefinitions::new(),
-    )
+    configuration_from_environment_and(environment, use_in_force_bodies, &ParsedDefinitions::new())
 }
 
 /// [`configuration_from_environment_with`], with the **run's** definition cache.
@@ -905,7 +919,7 @@ pub fn configuration_from_environment_with(
 pub fn configuration_from_environment_and(
     environment: &dyn MacroFacts,
     use_in_force_bodies: bool,
-    parsed: &mut ParsedDefinitions,
+    parsed: &ParsedDefinitions,
 ) -> Configuration {
     the_configuration(environment, None, use_in_force_bodies, parsed)
 }
@@ -930,7 +944,7 @@ pub fn configuration_from_environment_as_of(
     environment: &dyn MacroFacts,
     at: usize,
     use_in_force_bodies: bool,
-    parsed: &mut ParsedDefinitions,
+    parsed: &ParsedDefinitions,
 ) -> Configuration {
     the_configuration(environment, Some(at), use_in_force_bodies, parsed)
 }
@@ -943,7 +957,7 @@ fn the_configuration(
     environment: &dyn MacroFacts,
     as_of: Option<usize>,
     use_in_force_bodies: bool,
-    parsed: &mut ParsedDefinitions,
+    parsed: &ParsedDefinitions,
 ) -> Configuration {
     // A body in force is used **only when the caller said the macro is object-like** — and only when this
     // function was asked for it. One whose parameters are unknown cannot be substituted into (`None` is not
@@ -2718,6 +2732,31 @@ mod tests {
     fn cook(source: &str) -> CookedStream {
         let (tokens, _) = lex(source, &LexerConfig::default());
         cook_with(source, &tokens, &Nothing)
+    }
+
+    /// **One definition table shared by concurrent cooks.** The table is behind an `RwLock` per lookup now, so
+    /// several threads may build configurations from it at once; all of them must see the same parsed definition.
+    #[test]
+    fn parsed_definitions_are_shared_across_threads() {
+        let parsed = ParsedDefinitions::new();
+        let body: std::sync::Arc<str> = std::sync::Arc::from("1");
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    for _ in 0..100 {
+                        let definition = parsed
+                            .definition("SHARED_ACROSS_THREADS", None, &body)
+                            .expect("a valid definition");
+                        assert_eq!(&*definition.name, "SHARED_ACROSS_THREADS");
+                    }
+                });
+            }
+        });
+        assert_eq!(
+            parsed.len(),
+            1,
+            "the race does not parse the same text twice"
+        );
     }
 
     #[test]
