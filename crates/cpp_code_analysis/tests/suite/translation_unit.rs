@@ -554,12 +554,12 @@ fn the_unit_walks_its_files_once() {
             sources.get(wanted).map(String::as_str).unwrap_or(""),
         ))
     };
-    let mut definitions = MacroDefinitions::default();
+    let definitions = MacroDefinitions::default();
     let timeline = TranslationUnit::walk(
         summaries.get(Path::new("/p/main.cpp")).expect("indexed"),
         look_up,
         &seed,
-        &mut definitions,
+        &definitions,
         false,
         &WalkCache::new(),
     );
@@ -644,12 +644,12 @@ fn an_unguarded_header_is_read_again_and_defines_what_its_second_reader_asked_fo
             sources.get(wanted).map(String::as_str).unwrap_or(""),
         ))
     };
-    let mut definitions = MacroDefinitions::default();
+    let definitions = MacroDefinitions::default();
     let timeline = TranslationUnit::walk(
         summaries.get(Path::new("/p/main.cpp")).expect("indexed"),
         look_up,
         &seed,
-        &mut definitions,
+        &definitions,
         false,
         &WalkCache::new(),
     );
@@ -1418,9 +1418,8 @@ fn a_file_cooks_the_same_through_the_unit_as_through_a_table_of_its_own() {
             .unwrap_or_else(|| panic!("the unit reaches {}", path.display()));
 
         // The reading that builds a table for this file…
-        let mut per_file_definitions = ParsedDefinitions::new();
-        let configuration =
-            configuration_from_environment_and(&view, true, &mut per_file_definitions);
+        let per_file_definitions = ParsedDefinitions::new();
+        let configuration = configuration_from_environment_and(&view, true, &per_file_definitions);
 
         // …and the reading that reads the unit once and answers positionally.
         let file_macros = FileMacros::new(&view, &shared, None, true);

@@ -1186,7 +1186,7 @@ mod tests {
         );
         shutdown.join().unwrap();
         caller.join().unwrap();
-        let _ = blocker.wait();
+        blocker.wait();
         assert_eq!(
             visits.load(Ordering::Relaxed),
             3,

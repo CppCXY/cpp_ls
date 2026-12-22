@@ -531,7 +531,7 @@ fn a_declaration_a_macro_makes_is_found_once_the_file_is_cooked() {
     ];
 
     let mut index = ProjectIndex::new();
-    let mut definitions = MacroDefinitions::default();
+    let definitions = MacroDefinitions::default();
     for (path, source) in files {
         let mut summary = summarize(Path::new(path), source, SummaryKey::new(0, 0));
         for include in &mut summary.includes {
@@ -566,7 +566,7 @@ fn a_declaration_a_macro_makes_is_found_once_the_file_is_cooked() {
                 .map(|summary| (summary, text_of(wanted)))
         },
         &Marked::default(),
-        &mut definitions,
+        &definitions,
         false,
         &WalkCache::new(),
     );

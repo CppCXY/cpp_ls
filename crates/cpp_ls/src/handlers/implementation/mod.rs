@@ -26,6 +26,7 @@
 //! guess.
 
 use crate::handlers;
+use crate::util;
 use cpp_code_analysis::DeclKind;
 use cpp_code_analysis::FileView;
 use cpp_code_analysis::file;
@@ -199,7 +200,7 @@ fn ends_with_a_body<F: FileProvider + Clone>(
     path: &std::path::Path,
     range: SourceRange,
 ) -> bool {
-    let Some(text) = crate::util::read_text(session, path) else {
+    let Some(text) = util::read_text(session, path) else {
         return false;
     };
     text.get(range.start_offset..range.end_offset())

@@ -66,7 +66,6 @@ use cpp_parser::CppParamList;
 use cpp_parser::CppSyntaxNode;
 use cpp_parser::source_range;
 use cpp_parser::subtree_text_spaced;
-use std::path::Path;
 
 use super::{Check, CheckContext, DiagnosticCode};
 

@@ -687,7 +687,7 @@ impl<F: FileProvider + Clone> Session<F> {
 
         let summary = self.store.index().summary(path)?;
         let (closure, by_key) = self.closure_with_text(path);
-        let mut definitions = MacroDefinitions::default();
+        let definitions = MacroDefinitions::default();
 
         let evidence = summary::macros_from_the_closure_with_bodies(
             summary,
@@ -697,7 +697,7 @@ impl<F: FileProvider + Clone> Session<F> {
                 Some((self.store.index().summary(defined_in)?, text.as_str()))
             },
             self.store.index().macros(),
-            &mut definitions,
+            &definitions,
         );
 
         let made = Arc::new(

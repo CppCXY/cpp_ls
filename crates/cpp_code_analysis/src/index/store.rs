@@ -694,7 +694,7 @@ impl<F: FileProvider> SummaryStore<F> {
     /// The one caller is a program read: `Session::gather_a_unit_read` gathers what a translation unit needs and
     /// then hands it a handle, because the render, the parse and the sweep — 4.9 s of the 5.09 s measured — are a pure
     /// function of the unit, its texts and the configuration, and must be payable **outside the lock every query and
-    /// every keystroke goes through**. The handle is an `Arc` of a shared database ([`cache::cache_db::shared`]), so
+    /// every keystroke goes through**. The handle is an `Arc` of a shared database ([`cache::cache_db::shared_named`]), so
     /// holding it costs a pointer and gives the reader exactly what the store's own wrappers give it.
     pub fn database(&self) -> Option<std::sync::Arc<cache::cache_db::SummaryCache>> {
         self.summary_database()
@@ -759,7 +759,7 @@ impl<F: FileProvider> SummaryStore<F> {
     ///
     /// A write transaction like any other, so it runs beside a reader and needs no exclusive handle. **Compaction
     /// is not here**, and the reason is worth keeping: it rewrites the file and takes `&mut`, while the handle this
-    /// store holds comes from [`crate::cache_db::shared`] and is shared with every other store in the process. A
+    /// store holds comes from [`cache::cache_db::shared_named`] and is shared with every other store in the process. A
     /// collection is what stops the database growing with rows nothing references; compaction is a separate job for
     /// a moment when nobody else holds the handle.
     pub fn collect_the_cache(&mut self) -> Option<cache::cache_db::Collected> {
@@ -2493,7 +2493,7 @@ impl<F: FileProvider> SummaryStore<F> {
         let mut is_bodied: HashSet<&str> = HashSet::new();
         // The cache the **timeline-less** caller's fallback reads definitions through — one parse per definition
         // rather than one per definition per file. Unused when the caller passes units, which is the session.
-        let mut definitions = summary::MacroDefinitions::default();
+        let definitions = summary::MacroDefinitions::default();
 
         // Scoped to **this loop** and stopped before the pass continues: what follows re-parses files through
         // `FileIndexer::index`, which is already timed as `Parse` + `Sweep`, and a timer that enclosed it would
@@ -2568,7 +2568,7 @@ impl<F: FileProvider> SummaryStore<F> {
                                         ))
                                     },
                                     self.index.macros(),
-                                    &mut definitions,
+                                    &definitions,
                                 );
 
                                 MacroEnvironment::from_included_macros(evidence.macros)
@@ -2979,7 +2979,7 @@ impl<F: FileProvider> SummaryStore<F> {
         sources: &std::collections::HashMap<String, String>,
     ) -> Option<MacroEnvironment> {
         let summary = self.index.summary(path)?;
-        let mut definitions = summary::MacroDefinitions::default();
+        let definitions = summary::MacroDefinitions::default();
 
         let evidence = summary::macros_from_the_closure_with_bodies(
             summary,
@@ -2993,7 +2993,7 @@ impl<F: FileProvider> SummaryStore<F> {
                 ))
             },
             self.index.macros(),
-            &mut definitions,
+            &definitions,
         );
 
         Some(
@@ -3339,7 +3339,7 @@ impl<F: FileProvider> SummaryStore<F> {
         }
 
         // The walk's own definition cache: one parse per `#define` rather than one per file that includes it.
-        let mut definitions = summary::MacroDefinitions::default();
+        let definitions = summary::MacroDefinitions::default();
         let unit = TranslationUnit::walk(
             root,
             |wanted| {
@@ -3349,7 +3349,7 @@ impl<F: FileProvider> SummaryStore<F> {
                 Some((summary, text.as_str()))
             },
             self.index.macros(),
-            &mut definitions,
+            &definitions,
             // **Not shared**: a timeline this walk produces for one file of a re-read slice is not the shared answer
             // for a root, and filing it under the closure's identity would hand it to a caller that asked for the
             // root. The walk's contribution cache is what makes a repeat walk cheap, and that is passed below.

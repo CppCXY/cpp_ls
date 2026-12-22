@@ -33,6 +33,7 @@
 //! answered from a contribution and `fresh` how many were really walked. A probe reports them (`CPPLS_WALK_CENSUS=1`),
 //! and the line is printed on every entry so that "it did not run" is never readable as "it measured zero".
 
+use crate::cache;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -152,7 +153,7 @@ pub(crate) fn projection_of(path: &std::path::Path, source: &str) -> Arc<Vec<(Bo
     let mut held = projections()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    crate::cache::cache_lru::make_room_for_one(&mut held, MAX_PROJECTIONS);
+    cache::cache_lru::make_room_for_one(&mut held, MAX_PROJECTIONS);
     held.insert(path.to_path_buf(), (fingerprint, names.clone()));
     names
 }

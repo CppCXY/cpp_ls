@@ -640,13 +640,13 @@ impl ProjectIndex {
     /// forgotten keeps only the normalized key, and its facts no longer resolve anyway.
     /// **The path is returned owned.** Most cases clone the path from a summary; a view-minted id copies its boxed
     /// path. A copy is the honest and much simpler lifetime than handing a borrow out from behind a mutex.
-    pub fn path_of(&self, file: FileId) -> Option<std::path::PathBuf> {
+    pub fn path_of(&self, file: FileId) -> Option<PathBuf> {
         // **The VFS's own namespace.** Asked first, because a registered id is the truth even when the file was
         // loaded before it was indexed (or after it was forgotten).
         if let Some(key) = self.file_ids.key_of(file) {
             return Some(match self.summaries.get(key) {
                 Some(summary) => summary.path.clone(),
-                None => std::path::PathBuf::from(key),
+                None => PathBuf::from(key),
             });
         }
         // **A file a query synthesized facts for but the index has not read** — see
@@ -661,7 +661,7 @@ impl ProjectIndex {
         let key = self.order.get(&fallback_sequence(file)?)?;
         match self.summaries.get(key) {
             Some(summary) => Some(summary.path.clone()),
-            None => Some(std::path::PathBuf::from(key)),
+            None => Some(PathBuf::from(key)),
         }
     }
 
@@ -951,16 +951,13 @@ impl ProjectIndex {
     }
 
     /// **The file a [`ProjectDefinition`] points into.**
-    pub fn definition_path(&self, definition: &ProjectDefinition) -> Option<std::path::PathBuf> {
+    pub fn definition_path(&self, definition: &ProjectDefinition) -> Option<PathBuf> {
         self.path_of(definition.file)
     }
 
     /// **Both halves at once** — the pair the older owned answer carried, for a consumer that needs the fact and the
     /// path together (a fact's ranges are only meaningful in its own file's coordinates).
-    pub fn definition_parts(
-        &self,
-        definition: &ProjectDefinition,
-    ) -> Option<(DeclFact, std::path::PathBuf)> {
+    pub fn definition_parts(&self, definition: &ProjectDefinition) -> Option<(DeclFact, PathBuf)> {
         Some((
             self.definition_fact(definition)?,
             self.definition_path(definition)?,
@@ -973,7 +970,7 @@ impl ProjectIndex {
     }
 
     /// **The file a member row was declared in**, as the spelling the index files it under.
-    pub fn member_path(&self, member: &ProjectMember) -> Option<std::path::PathBuf> {
+    pub fn member_path(&self, member: &ProjectMember) -> Option<PathBuf> {
         self.path_of(member.fact.file)
     }
 
@@ -984,7 +981,7 @@ impl ProjectIndex {
 
     /// **The file an offered name was written in**, as the spelling the index files it under — the path half of the
     /// `(file, offset)` identity a completion item hands back to the client.
-    pub fn offered_path(&self, name: &OfferedName) -> Option<std::path::PathBuf> {
+    pub fn offered_path(&self, name: &OfferedName) -> Option<PathBuf> {
         self.path_of(name.file)
     }
 

@@ -765,7 +765,7 @@ struct SyntheticFactEntry {
     file: FileId,
     fact: Box<DeclFact>,
     /// Shared with the result of `parameter_facts_of`: the caller gets an `Arc`, never a reference into the arena.
-    parameters: std::sync::Arc<[index::params::ParameterFact]>,
+    parameters: Arc<[index::params::ParameterFact]>,
 }
 
 /// One entry of [`ProjectIndex::member_lists`]: the members, and **what the answer was made of**.

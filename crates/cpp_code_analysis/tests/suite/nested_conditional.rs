@@ -60,7 +60,7 @@ fn unit_of(files: &[(&str, &str)], root: &str) -> TranslationUnit {
                 .map(|summary| (summary, texts.get(wanted).map(String::as_str).unwrap_or("")))
         },
         &include::graph::Marked::default(),
-        &mut MacroDefinitions::default(),
+        &MacroDefinitions::default(),
         false,
         &WalkCache::new(),
     )

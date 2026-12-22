@@ -33,6 +33,7 @@
 //! server, and one child process per hover would be a request the editor never asked for. [`formatter`]'s own docs
 //! say so where the choice is made.
 
+use crate::util;
 use cpp_code_analysis::DiskFiles;
 use cpp_code_analysis::Session;
 use cpp_formatter::config;
@@ -237,7 +238,7 @@ pub fn edits_between(old: &str, formatted: &str) -> Vec<TextEdit> {
 /// the fallback for a file that is open but not yet read, which is the state a client that formats right after
 /// `didOpen` can put the server in.
 fn read_text(session: &Session<DiskFiles>, path: &Path) -> Option<String> {
-    crate::util::read_text(session, path)
+    util::read_text(session, path)
 }
 
 /// The capabilities this module advertises: whole-file formatting and the range form of it.

@@ -1404,7 +1404,7 @@ pub(crate) fn members_of_inner(
             ambiguous: false,
         })
         .collect();
-    own.sort_by(|one, other| index.member_name(one).cmp(&index.member_name(other)));
+    own.sort_by_key(|one| index.member_name(one));
     mark_ambiguity(index, &mut own);
     hidden.extend(recorded_names(index, &own));
     list.members.extend(own);
@@ -1633,7 +1633,7 @@ pub(crate) fn members_of_inner(
             !hidden.contains(&index.member_name(member))
                 || re_exposed.contains(&index.member_name(member))
         });
-        found.sort_by(|one, other| index.member_name(one).cmp(&index.member_name(other)));
+        found.sort_by_key(|one| index.member_name(one));
         mark_ambiguity(index, &mut found);
         hidden.extend(recorded_names(index, &found));
         list.members.extend(found);

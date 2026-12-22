@@ -1121,16 +1121,10 @@ fn open_handles()
     HANDLES.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
 }
 
-/// **The one handle for a cache directory**, opened on first use. `None` when it cannot be opened — the file cache is
-/// still there, so a cache that cannot open is not a session that cannot start.
-pub fn shared(directory: &Path, reading_fingerprint: u64) -> Option<std::sync::Arc<SummaryCache>> {
-    shared_named(directory, DATABASE_FILE, reading_fingerprint)
-}
-
-/// **[`shared`] in a file of the caller's naming** — see [`CacheDb::open_named`].
+/// **The one live handle for a cache file**, opened on first use — see [`CacheDb::open_named`].
 ///
 /// The handle table is keyed by **directory and file**, because two databases can live in one directory and two
-/// handles on one file is the bug [`shared`] exists to prevent.
+/// handles on one file is the bug this function exists to prevent.
 pub fn shared_named(
     directory: &Path,
     file_name: &str,
@@ -1163,13 +1157,7 @@ pub fn shared_named(
 }
 
 impl SummaryCache {
-    /// Open the database next to the file cache it replaces, and answer `None` when it cannot be opened — the file
-    /// cache is still there, so a cache that cannot open is not a session that cannot start.
-    pub fn open(directory: &Path, reading_fingerprint: u64) -> Option<SummaryCache> {
-        SummaryCache::open_named(directory, DATABASE_FILE, reading_fingerprint)
-    }
-
-    /// **[`SummaryCache::open`] in a file of the caller's naming** — see [`CacheDb::open_named`].
+    /// Open the database in a file of the caller's naming — see [`CacheDb::open_named`].
     pub fn open_named(
         directory: &Path,
         file_name: &str,
@@ -1757,6 +1745,22 @@ mod tests {
             assert_eq!(database.cooked_reading(*key).unwrap().as_ref(), Some(bytes));
         }
         drop(database);
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    /// **Two live stores on one cache file share the same `SummaryCache`.** They share the pending-summary buffer;
+    /// separate handles would let one store miss what the other has written but not flushed. Once all strong handles
+    /// are gone the weak table entry is reclaimed and a later caller opens a fresh handle.
+    #[test]
+    fn a_live_cache_handle_is_shared_and_reclaimable() {
+        let directory = scratch("shared-handle");
+        let first = shared_named(&directory, "shared.redb", 42).expect("opens");
+        let second = shared_named(&directory, "shared.redb", 42).expect("reuses the live handle");
+        assert!(std::sync::Arc::ptr_eq(&first, &second));
+        drop(first);
+        drop(second);
+        let reopened = shared_named(&directory, "shared.redb", 42).expect("reopens after release");
+        drop(reopened);
         let _ = std::fs::remove_dir_all(&directory);
     }
 }

@@ -888,7 +888,7 @@ mod tests {
             );
             texts.insert(path, text.to_string());
         }
-        let mut definitions = MacroDefinitions::default();
+        let definitions = MacroDefinitions::default();
         let unit = TranslationUnit::walk(
             summaries
                 .get(Path::new("/p/root.cpp"))
@@ -899,7 +899,7 @@ mod tests {
                     .map(|summary| (summary, texts.get(wanted).map(String::as_str).unwrap_or("")))
             },
             &include::graph::Marked::default(),
-            &mut definitions,
+            &definitions,
             false,
             &WalkCache::new(),
         );

@@ -117,8 +117,8 @@ fn declaration_value(session: &Session<DiskFiles>, definition: &ProjectDefinitio
         "name": fact.name,
         "kind": kind_of(fact.kind),
         "scope": fact.scope,
-        "type_of": session.index().type_spelling_of(fact).map(|spelled| spelled.to_string()),
-        "returns": session.index().returns_spelling_of(fact).map(|spelled| spelled.to_string()),
+        "type_of": session.index().type_spelling_of(&fact).map(|spelled| spelled.to_string()),
+        "returns": session.index().returns_spelling_of(&fact).map(|spelled| spelled.to_string()),
         "parameter_list": fact.parameter_list(),
         "parameters": fact.parameters(),
         "requires_clause": fact.requires_clause(),
@@ -223,7 +223,7 @@ pub fn what_it_names(opened: &Opened, place: &Place) -> Result<Answer, String> {
                 where_a_declaration(session, definition),
                 fact.map_or_else(
                     || "(unresolved)".to_string(),
-                    |fact| a_fact_and_what_it_says(session, fact)
+                    |fact| a_fact_and_what_it_says(session, &fact)
                 )
             ));
         }
@@ -238,7 +238,7 @@ pub fn what_it_names(opened: &Opened, place: &Place) -> Result<Answer, String> {
                     where_a_declaration(session, definition),
                     session.definition_fact(definition).map_or_else(
                         || "(unresolved)".to_string(),
-                        |fact| a_fact_and_what_it_says(session, fact)
+                        |fact| a_fact_and_what_it_says(session, &fact)
                     )
                 ));
             }
@@ -299,15 +299,15 @@ pub fn the_members(opened: &Opened, class: &str, limit: usize) -> Result<Answer,
                     let fact = index.member_fact(member);
                     json!({
                         "name": index.member_name(member),
-                        "kind": fact.map(|fact| kind_of(fact.kind)),
+                        "kind": fact.as_ref().map(|fact| kind_of(fact.kind)),
                         "declared_in": member.declared_in,
                         "depth": member.depth,
                         "file": index.member_path(member).map(|path| path.display().to_string()),
                         "type_of": index.member_type_spelling(member),
                         "returns": index.member_returns_spelling(member),
                         "parameter_list": index.member_parameter_list(member),
-                        "requires_clause": fact.and_then(|fact| fact.requires_clause()),
-                        "modifiers": fact.map(|fact| fact.modifiers.bits()),
+                        "requires_clause": fact.as_ref().and_then(|fact| fact.requires_clause()).map(str::to_string),
+                        "modifiers": fact.as_ref().map(|fact| fact.modifiers.bits()),
                     })
                 }).collect::<Vec<_>>(),
             })
@@ -331,10 +331,12 @@ fn a_member_and_where_it_is(session: &Session<DiskFiles>, member: &ProjectMember
     };
     let path = index.member_path(member);
     let where_is = path
+        .as_ref()
         .and_then(|path| session.text(path))
         .map(|text| at_a_place(&text, fact.name_range.start_offset))
         .unwrap_or_default();
     let name = path
+        .as_ref()
         .and_then(|path| path.file_name())
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
