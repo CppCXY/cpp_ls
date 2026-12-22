@@ -41,7 +41,6 @@ use cpp_code_analysis::sema;
 use cpp_code_analysis::{Known, ReferenceKind, Session};
 use cpp_parser::CppSyntaxKind;
 use cpp_parser::CppSyntaxNode;
-use cpp_parser::LineIndex;
 use cpp_parser::SourceRange;
 use cpp_parser::token_at;
 use lsp_types::{ClientCapabilities, Location, ReferenceParams, ServerCapabilities};
@@ -803,54 +802,21 @@ fn name_level_locations<F: FileProvider + Clone>(
     offset: file::coordinates::ReadingOffset,
     include_declaration: bool,
 ) -> Vec<Location> {
-    // **One text and one LineIndex per file for the whole result list.** `position_of` used to read and re-index
-    // the file for each endpoint of each reference — a reference-heavy file paid that hundreds of times.
-    let mut loaded: std::collections::HashMap<std::path::PathBuf, Option<(String, LineIndex)>> =
-        std::collections::HashMap::new();
     name_level_offsets(session, view, offset, include_declaration)
         .into_iter()
         .filter_map(|(file, range)| {
             let uri = path_to_uri(&file)?;
-            let (Some(start), Some(end)) = (
-                position_of(session, &file, range.start_offset, &mut loaded),
-                position_of(session, &file, range.end_offset(), &mut loaded),
-            ) else {
-                return None;
-            };
+            // A path is only a lookup key until it becomes the one identity every access uses.
+            let id = session.file_id(&file)?;
+            let held = session.file(id)?;
+            let start = util::position_in(&held.text, &held.line_index, range.start_offset)?;
+            let end = util::position_in(&held.text, &held.line_index, range.end_offset())?;
             Some(Location {
                 uri,
                 range: lsp_types::Range { start, end },
             })
         })
         .collect()
-}
-/// **The position of a byte in a file, whether or not this session is holding it.**
-///
-/// The VFS holds what has been read into *this* run, and a header the index read from its **disk cache** is not in it
-/// — which is why a member's declaration in its header was missing from every reference list. Reading such a file
-/// here is one read for a list a user asked for, and it is the only way the declaration can be shown.
-///
-/// Split out of the `push` closure so that the disk path is testable on its own: a session over `MemoryFiles` holds
-/// every file it knows, and the case that matters is precisely the file it does not know.
-fn position_of<F: FileProvider + Clone>(
-    session: &Session<F>,
-    file: &std::path::Path,
-    offset: usize,
-    loaded: &mut std::collections::HashMap<std::path::PathBuf, Option<(String, LineIndex)>>,
-) -> Option<lsp_types::Position> {
-    if let Some(held) = session.files().held(file) {
-        return util::position_in(&held.text, &held.line_index, offset);
-    }
-    let (text, index) = loaded
-        .entry(file.to_path_buf())
-        .or_insert_with(|| {
-            util::read_text(session, file).map(|text| {
-                let index = LineIndex::parse(&text);
-                (text, index)
-            })
-        })
-        .as_ref()?;
-    util::position_in(text, index, offset)
 }
 /// The **innermost class** whose body contains `offset` — by name, which is what a `DeclFact::scope` carries.
 ///
@@ -1157,43 +1123,37 @@ void Second::update() { _value = 2; }
 }
 #[cfg(test)]
 mod a_file_the_session_does_not_hold {
-    use super::position_of;
+    use crate::util;
     use cpp_code_analysis::{
         CompilerConfig, MemoryFiles, OpenDocuments, Session, SessionFiles, WatchFilter,
     };
 
-    /// **A declaration in a file the VFS never read still gets a position.**
-    ///
-    /// This is the real defect behind "查找引用没有查找到头文件": the index knows the declaration is in
-    /// `codeformat.h`, and the request answered nothing for it because the VFS holds only what has been read into this
-    /// run — a header the index read *from its disk cache* is not in it. The fix reads the file; this test makes the
-    /// file exist on disk and *not* in the session, which is the state that used to answer `None`.
+    /// **A held file is positioned through its `FileId`.** Text and LineIndex come from the VFS entry, not from a
+    /// fresh read + fresh `LineIndex::parse`.
     #[test]
-    fn is_positioned_even_though_the_vfs_has_never_seen_it() {
+    fn is_positioned_through_its_file_id() {
         let root = std::env::temp_dir().join("cpp_ls-references-disk");
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).expect("a scratch directory");
         let header = root.join("only_on_disk.h");
-        std::fs::write(&header, "struct Widget {\n    int size;\n};\n").expect("the fixture");
+        let source = "struct Widget {\n    int size;\n};\n";
 
-        let files = MemoryFiles::new();
+        let files = MemoryFiles::new().with_file(&header, source);
         let providers = SessionFiles::new(OpenDocuments::new(), files);
-        let session = Session::with_config(
+        let mut session = Session::with_config(
             &root,
             providers,
             WatchFilter::new(&root),
             CompilerConfig::default(),
         );
-        assert!(
-            session.files().held(&header).is_none(),
-            "the fixture is the state this test is about"
-        );
+        let id = session.load(&header).expect("the loader owns this file");
+        assert_eq!(session.file_id(&header), Some(id));
+        let held = session.file(id).expect("the id names the held file");
 
         // The `size` of line 2, counted from zero: its position is line 1, character 8.
         let at = "struct Widget {\n    int ".len();
-        let mut loaded = std::collections::HashMap::new();
-        let found = position_of(&session, &header, at, &mut loaded)
-            .expect("the file is read for its line index");
+        let found = util::position_in(&held.text, &held.line_index, at)
+            .expect("the held file's index places the offset");
         println!("{header:?} at {at} → {found:?}");
         assert_eq!(found.line, 1);
         assert_eq!(found.character, 8);

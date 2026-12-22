@@ -213,6 +213,12 @@ impl<F: FileProvider> Vfs<F> {
         self.held.get(path.as_ref(), case_insensitive)
     }
 
+    /// **The id of a file that is already held**, without reading or allocating it.
+    pub fn id_of(&self, path: impl AsRef<Path>) -> Option<FileId> {
+        let case_insensitive = self.files.is_case_insensitive();
+        self.held.id_of(path.as_ref(), case_insensitive)
+    }
+
     /// The file with this id, if its slot is not a hole.
     pub fn get(&self, id: FileId) -> Option<VfsFile> {
         self.held.get_ref(id).cloned()

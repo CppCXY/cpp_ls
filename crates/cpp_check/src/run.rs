@@ -66,7 +66,12 @@ pub fn check_files(
         }
 
         let text_started = Instant::now();
-        let text = match session.read_text(file) {
+        let Some(id) = session.load(file) else {
+            run.unreadable.push(file.clone());
+            run.tally.unreadable += 1;
+            continue;
+        };
+        let text = match session.file(id).map(|held| held.text.to_string()) {
             Some(text) => text,
             None => {
                 run.unreadable.push(file.clone());
@@ -77,7 +82,6 @@ pub fn check_files(
         run.stages.text += text_started.elapsed();
         // **`load`, not `did_open`** — see the note above: a document is a file the reader has open, and the session
         // answers that by building it a translation unit.
-        session.load(file);
         let caught = Instant::now();
         session.catch_up(file);
         let catch_up_time = caught.elapsed();

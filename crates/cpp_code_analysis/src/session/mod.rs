@@ -1376,19 +1376,7 @@ fn a_macro_whose_value_depends_on_the_use(name: &str) -> bool {
         "__LINE__" | "__FILE__" | "__DATE__" | "__TIME__" | "__COUNTER__"
     )
 }
-impl<F: FileProvider> Session<F> {
-    /// **Read a local file through the session's own provider chain** — the buffer when the editor has one, otherwise
-    /// the configured disk provider, including its fallback encoding for files that are not UTF-8.
-    ///
-    /// Request handlers that only need a file's text use this rather than `std::fs::read_to_string`, which would
-    /// bypass both the editor's buffer and the project's encoding configuration.
-    pub fn read_text(&self, path: &Path) -> Option<String> {
-        self.vfs
-            .held(path)
-            .map(|held| held.text.to_string())
-            .or_else(|| self.files.read(path))
-    }
-}
+impl<F: FileProvider> Session<F> {}
 
 impl Session<DiskFiles> {
     /// Open a project the way a language server does: ask the machine what it compiles with.

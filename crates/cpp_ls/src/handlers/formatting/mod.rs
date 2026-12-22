@@ -33,7 +33,6 @@
 //! server, and one child process per hover would be a request the editor never asked for. [`formatter`]'s own docs
 //! say so where the choice is made.
 
-use crate::util;
 use cpp_formatter::config;
 use cpp_formatter::format_file;
 use cpp_formatter::format_range;
@@ -92,7 +91,8 @@ async fn format_request(
         let path = uri_to_file_path(&uri)?;
         // **No `session.view` here**: formatting needs the text and the path, not the file's index entry — and a view
         // is exactly what a file that was opened but never parsed does not have yet.
-        let text = util::read_text(session, &path)?;
+        let id = session.file_id(&path)?;
+        let text = session.file(id)?.text.to_string();
         let formatter = Formatter::of(session.project_config().config.format.formatter());
         Some((path, text, formatter))
     })

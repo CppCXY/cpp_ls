@@ -134,6 +134,16 @@ impl<F: FileProvider + Clone> Session<F> {
         &self.vfs
     }
 
+    /// **Resolve a path to the id of a file the VFS already holds**, without reading it.
+    pub fn file_id(&self, path: impl AsRef<Path>) -> Option<FileId> {
+        self.vfs.id_of(path)
+    }
+
+    /// **The file with this id, borrowed from the VFS** — no read and no allocation.
+    pub fn file(&self, id: FileId) -> Option<&crate::VfsFile> {
+        self.vfs.get_ref(id)
+    }
+
     /// **The translation unit `path` belongs to**, walked once and then reused.
     ///
     /// # Why this is the whole point of plan A

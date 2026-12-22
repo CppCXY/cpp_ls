@@ -153,11 +153,14 @@ pub(crate) fn a_workspace_fallback_encoding_is_applied_to_local_source_files() {
     let mut session = Session::open(&project.root, providers, WatchFilter::new(&project.root));
     let path = project.root.join("legacy.cpp");
 
+    let id = session
+        .load(&path)
+        .expect("the session loader decodes the file through the configured fallback");
     assert!(
         session
-            .read_text(&path)
-            .is_some_and(|text| text.contains("中文")),
-        "the provider decodes the file through the configured fallback"
+            .file(id)
+            .is_some_and(|file| file.text.contains("中文")),
+        "the VFS entry has the decoded text"
     );
     session.want_cooked_reading(&path);
     session.index_everything();

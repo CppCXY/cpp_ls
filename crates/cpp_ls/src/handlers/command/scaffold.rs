@@ -156,9 +156,7 @@ fn create_file_edit(path: &Path, content: String) -> Option<WorkspaceEdit> {
 }
 
 fn file_exists<F: FileProvider + Clone>(session: &Session<F>, path: &Path) -> bool {
-    path.exists()
-        || session.index().summary(path).is_some()
-        || session.files().provider().read(path).is_some()
+    path.exists() || session.index().summary(path).is_some() || session.file_id(path).is_some()
 }
 
 pub(crate) fn extension_of(path: &Path) -> Option<String> {
