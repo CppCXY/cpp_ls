@@ -2020,13 +2020,13 @@ pub fn a_class_can_be_built_from(
         let Some(file) = context.index().path_of(reference.file) else {
             continue;
         };
-        let parameters = context.index().parameter_facts_of(file, fact);
+        let parameters = context.index().parameter_facts_of(&file, &fact);
         if parameters.is_empty() {
             continue;
         }
         constructors += 1;
 
-        match parameters_that_could_accept(context.index(), parameters, value) {
+        match parameters_that_could_accept(context.index(), &parameters, value) {
             // One constructor that could take the value is enough for this rule to have nothing to say.
             Some(true) => return Some(true),
             // A parameter written in a way that decides nothing: the class may still be buildable.

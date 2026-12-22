@@ -19,13 +19,13 @@ pub struct DiskExecutor {
 }
 
 /// **Build a unit's closure before reading it.** `read_the_closure_of` schedules the includes; the unit read needs
-/// their summaries, so the executor drains that work before calling `read_the_unit`. This is the one place the new
-/// executor still uses the session's index queue, and it disappears when closure membership becomes graph jobs.
+/// their summaries, so it advances the closure's own rounds before returning. It used to then drain **all** of
+/// `session.pending()`, which could parse every other project file a request merely happened to have queued; the
+/// closure walk already stops when every include reachable from this root has its summary. This is the one place
+/// the new executor still uses the session's index queue, and it disappears when closure membership becomes graph
+/// jobs.
 fn read_program(session: &mut Session<DiskFiles>, root: &Path) -> Result<(), LoadError> {
     session.read_the_closure_of(root);
-    while session.pending() > 0 {
-        session.advance(256);
-    }
     session
         .read_the_unit(root)
         .map(|_| ())

@@ -176,7 +176,7 @@ fn import_resolutions(context: &CheckContext<'_>, info: &ModuleInfo, index: &Pro
                 let Some(path) = index.path_of(*file) else {
                     continue;
                 };
-                let Some(target) = index.summary(path) else {
+                let Some(target) = index.summary(&path) else {
                     continue;
                 };
                 let Some(module) = target.modules.module.as_deref() else {

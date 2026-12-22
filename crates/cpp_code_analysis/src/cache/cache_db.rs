@@ -559,10 +559,13 @@ impl CacheDb {
         if summaries.is_empty() && files.is_empty() {
             return Ok(());
         }
-        let packed: Vec<((u64, u64, u64), Vec<u8>)> = summaries
+        let packed = summaries
             .iter()
-            .map(|(key, bytes)| ((key.content, key.config, key.env), compress(bytes)))
-            .collect();
+            .zip(compress_many(
+                summaries.iter().map(|(_, bytes)| bytes.as_slice()),
+            ))
+            .map(|((key, _), bytes)| ((key.content, key.config, key.env), bytes))
+            .collect::<Vec<_>>();
         let rows: Vec<(String, Vec<u8>)> = files
             .iter()
             .map(|(path, row)| (normalise(Path::new(path)), row.encode()))
@@ -594,10 +597,13 @@ impl CacheDb {
         if rows.is_empty() {
             return Ok(());
         }
-        let packed: Vec<((u64, u64, u64), Vec<u8>)> = rows
+        let packed = rows
             .iter()
-            .map(|(key, bytes)| ((key.content, key.config, key.env), compress(bytes)))
-            .collect();
+            .zip(compress_many(
+                rows.iter().map(|(_, bytes)| bytes.as_slice()),
+            ))
+            .map(|((key, _), bytes)| ((key.content, key.config, key.env), bytes))
+            .collect::<Vec<_>>();
         let write = self.database.begin_write()?;
         {
             let mut summaries = write.open_table(SUMMARIES)?;
@@ -642,6 +648,26 @@ impl CacheDb {
         {
             let mut cooked = write.open_table(COOKED_READINGS)?;
             cooked.insert((key.content, key.config, key.env), &packed[..])?;
+        }
+        write.commit()?;
+        Ok(())
+    }
+
+    /// **Many cooked readings in one transaction.** A program read commits up to hundreds of per-file records; one
+    /// redb commit per record was the dominant cost of persisting them. One `Compressor` is reused across the rows,
+    /// like the summary batches, instead of creating a zstd context per file.
+    pub fn put_cooked_readings(&self, rows: &[(CacheKey, Vec<u8>)]) -> Result<()> {
+        let _timed = Timed::write();
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let packed = compress_many(rows.iter().map(|(_, bytes)| bytes.as_slice()));
+        let write = self.database.begin_write()?;
+        {
+            let mut cooked = write.open_table(COOKED_READINGS)?;
+            for ((key, _), bytes) in rows.iter().zip(&packed) {
+                cooked.insert((key.content, key.config, key.env), &bytes[..])?;
+            }
         }
         write.commit()?;
         Ok(())
@@ -1088,9 +1114,9 @@ const BATCH: usize = 32;
 /// **The handles this process holds, by directory.** See the note on [`SummaryCache`]: two stores over one cache must
 /// be one writer, or a summary written through one is invisible to the other until a flush that may never come.
 fn open_handles()
--> &'static std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<SummaryCache>>> {
+-> &'static std::sync::Mutex<std::collections::HashMap<String, std::sync::Weak<SummaryCache>>> {
     static HANDLES: std::sync::OnceLock<
-        std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<SummaryCache>>>,
+        std::sync::Mutex<std::collections::HashMap<String, std::sync::Weak<SummaryCache>>>,
     > = std::sync::OnceLock::new();
     HANDLES.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
 }
@@ -1121,15 +1147,18 @@ pub fn shared_named(
     let Ok(mut handles) = open_handles().lock() else {
         return None;
     };
-    if let Some(handle) = handles.get(key.as_str()) {
-        return Some(std::sync::Arc::clone(handle));
+    if let Some(handle) = handles.get(key.as_str()).and_then(std::sync::Weak::upgrade) {
+        return Some(handle);
     }
     let opened = std::sync::Arc::new(SummaryCache::open_named(
         directory,
         file_name,
         reading_fingerprint,
     )?);
-    handles.insert(key, std::sync::Arc::clone(&opened));
+    // **A weak entry only deduplicates live stores.** The old table held one strong `Arc` per directory forever,
+    // so closing a project still pinned its redb database and buffers. A live `SummaryStore` keeps its handle;
+    // once none does, the next caller opens the database again and sees the rows the last flush committed.
+    handles.insert(key, std::sync::Arc::downgrade(&opened));
     Some(opened)
 }
 
@@ -1173,6 +1202,11 @@ impl SummaryCache {
         if let Err(error) = self.database.put_cooked_reading(key, bytes) {
             log::debug!("a cooked reading was not stored: {error}");
         }
+    }
+
+    /// **Write many cooked readings in one transaction** — see [`CacheDb::put_cooked_readings`].
+    pub fn put_cooked_readings(&self, rows: &[(CacheKey, Vec<u8>)]) -> Result<()> {
+        self.database.put_cooked_readings(rows)
     }
 
     /// **Has a program's per-file record warming completed?** — see [`CacheDb::program_records_done`].
@@ -1403,6 +1437,20 @@ fn normalise(path: &Path) -> String {
 
 fn compress(bytes: &[u8]) -> Vec<u8> {
     zstd::encode_all(bytes, 3).unwrap_or_else(|_| bytes.to_vec())
+}
+
+/// **One zstd context for a whole batch.** `encode_all` creates and tears down a compressor per row; a summary batch
+/// is tens of rows and a program's cooked records are hundreds. The output format is identical, so existing readers
+/// need no change.
+fn compress_many<'a>(rows: impl Iterator<Item = &'a [u8]>) -> Vec<Vec<u8>> {
+    let mut compressor = zstd::bulk::Compressor::new(3).ok();
+    rows.map(|bytes| {
+        compressor
+            .as_mut()
+            .and_then(|compressor| compressor.compress(bytes).ok())
+            .unwrap_or_else(|| bytes.to_vec())
+    })
+    .collect()
 }
 
 fn decompress(bytes: &[u8]) -> Result<Vec<u8>> {
@@ -1683,6 +1731,31 @@ mod tests {
             database.program_records_done(9).unwrap(),
             "the marker must survive a reopened cache"
         );
+        drop(database);
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    /// **A batch of cooked readings is one transaction and every row still decodes individually.**
+    #[test]
+    fn a_cooked_batch_round_trips() {
+        let directory = scratch("cooked-batch");
+        let database = CacheDb::open(&directory, 42).expect("opens");
+        let rows: Vec<(CacheKey, Vec<u8>)> = (0..64u64)
+            .map(|index| {
+                (
+                    CacheKey {
+                        content: index,
+                        config: 3,
+                        env: 4,
+                    },
+                    vec![index as u8; 2048],
+                )
+            })
+            .collect();
+        database.put_cooked_readings(&rows).expect("batch commits");
+        for (key, bytes) in &rows {
+            assert_eq!(database.cooked_reading(*key).unwrap().as_ref(), Some(bytes));
+        }
         drop(database);
         let _ = std::fs::remove_dir_all(&directory);
     }

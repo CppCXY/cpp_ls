@@ -181,7 +181,7 @@ impl ProjectIndex {
             answers.retain(|_, answer| match answer {
                 Known::Yes(definitions) => definitions.found.iter().all(|declaration| {
                     self.path_of(declaration.file)
-                        .is_none_or(|file| normalize(file) != path)
+                        .is_none_or(|file| normalize(&file) != path)
                 }),
                 _ => true,
             });
@@ -511,11 +511,18 @@ impl ProjectIndex {
     ///   no table, and the last step is the file's own summary entry for the same declaration (same `name` and
     ///   `name_range`) — the two readings are about one declaration.
     /// * **A copy of a summary fact** reaches the same final step, because it is not pointer-identical.
-    pub fn parameter_facts_of(&self, file: &Path, fact: &DeclFact) -> &[ParameterFact] {
+    pub fn parameter_facts_of(&self, file: &Path, fact: &DeclFact) -> Arc<[ParameterFact]> {
         // **A synthesized fact answers from its own entry.** See `ProjectIndex::synthetic_facts` for why the list is
-        // beside the fact rather than in a store.
-        if let Some(parameters) = self.synthetic_parameter_facts(fact) {
-            return parameters;
+        // beside the fact rather than in a store. Cloning the `Arc` is the whole answer; there is no reference into
+        // the arena to invalidate when it grows.
+        if let Ok(arena) = self.synthetic_facts.lock() {
+            let held = arena
+                .iter()
+                .find(|entry| std::ptr::eq(&*entry.fact, fact))
+                .or_else(|| arena.iter().find(|entry| *entry.fact == *fact));
+            if let Some(entry) = held {
+                return Arc::clone(&entry.parameters);
+            }
         }
         let key = normalize(file);
         let summary = self.summaries.get(&key);
@@ -526,7 +533,7 @@ impl ProjectIndex {
         // such declaration does the empty answer stand.
         if fact.parameters.is_none() {
             let Some(summary) = summary else {
-                return &[];
+                return crate::index::params::no_parameters().clone();
             };
             return summary
                 .declarations
@@ -536,7 +543,10 @@ impl ProjectIndex {
                         && candidate.name_range == fact.name_range
                         && candidate.kind == fact.kind
                 })
-                .map_or(&[], |candidate| summary.parameter_facts(candidate));
+                .map_or_else(
+                    || crate::index::params::no_parameters().clone(),
+                    |candidate| summary.parameter_facts(candidate),
+                );
         }
         // **A cooked fact carries a handle into the rendering's own table.** That table is the reading's, so it is
         // asked first and whether or not the file has a summary: a header a program read is often reached before any
@@ -549,14 +559,14 @@ impl ProjectIndex {
                     .declarations
                     .iter()
                     .any(|candidate| std::ptr::eq(candidate, fact))
-                    && let Some(parameters) = reading.parameters.get(fact.parameters)
+                    && let Some(parameters) = reading.parameters.shared(fact.parameters)
                 {
                     return parameters;
                 }
             }
         }
         let Some(summary) = summary else {
-            return &[];
+            return crate::index::params::no_parameters().clone();
         };
         if summary
             .declarations
@@ -571,23 +581,10 @@ impl ProjectIndex {
             .find(|candidate| {
                 candidate.name == fact.name && candidate.name_range == fact.name_range
             })
-            .map_or(&[], |candidate| summary.parameter_facts(candidate))
-    }
-
-    /// **The parameters a synthesized fact's arena entry carries**, when this fact is one of them.
-    ///
-    /// Pointer identity is the precise answer and the one the constructors produce; equality is for a caller holding
-    /// a clone of an interned fact (a display copy). Both answer with a `&'static` slice the arena leaked when it
-    /// filed the fact, so the answer outlives the lock.
-    fn synthetic_parameter_facts(&self, fact: &DeclFact) -> Option<&[ParameterFact]> {
-        let arena = self.synthetic_facts.lock().ok()?;
-        if let Some(entry) = arena.iter().find(|entry| std::ptr::eq(entry.fact, fact)) {
-            return Some(entry.parameters);
-        }
-        arena
-            .iter()
-            .find(|entry| *entry.fact == *fact)
-            .map(|entry| entry.parameters)
+            .map_or_else(
+                || crate::index::params::no_parameters().clone(),
+                |candidate| summary.parameter_facts(candidate),
+            )
     }
 
     /// **Record the session VFS's id for a path** — the one registration edge between the two tables.
@@ -641,28 +638,30 @@ impl ProjectIndex {
     /// The **filed spelling** comes from the summary, not from the normalized key the maps search by — a client was
     /// given the path the project listed, and the two differ by case and separator on Windows. A file that has been
     /// forgotten keeps only the normalized key, and its facts no longer resolve anyway.
-    pub fn path_of(&self, file: FileId) -> Option<&Path> {
+    /// **The path is returned owned.** Most cases clone the path from a summary; a view-minted id copies its boxed
+    /// path. A copy is the honest and much simpler lifetime than handing a borrow out from behind a mutex.
+    pub fn path_of(&self, file: FileId) -> Option<std::path::PathBuf> {
         // **The VFS's own namespace.** Asked first, because a registered id is the truth even when the file was
         // loaded before it was indexed (or after it was forgotten).
         if let Some(key) = self.file_ids.key_of(file) {
             return Some(match self.summaries.get(key) {
-                Some(summary) => summary.path.as_path(),
-                None => Path::new(key),
+                Some(summary) => summary.path.clone(),
+                None => std::path::PathBuf::from(key),
             });
         }
         // **A file a query synthesized facts for but the index has not read** — see
         // [`ProjectIndex::intern_a_view_fact`]. Its id is in the view table, not the summary one.
         let number = file.index() as u32;
         if let Ok(viewed) = self.view_paths.lock()
-            && let Some(path) = viewed.by_id.get(&number).copied()
+            && let Some(path) = viewed.by_id.get(&number)
         {
-            return Some(path);
+            return Some(path.clone());
         }
         // **The index's own fallback numbering**, decoded through the high bit it was minted with.
         let key = self.order.get(&fallback_sequence(file)?)?;
         match self.summaries.get(key) {
-            Some(summary) => Some(summary.path.as_path()),
-            None => Some(Path::new(key.as_str())),
+            Some(summary) => Some(summary.path.clone()),
+            None => Some(std::path::PathBuf::from(key)),
         }
     }
 
@@ -842,35 +841,36 @@ impl ProjectIndex {
         })
     }
 
-    /// **Resolve a `FactRef` to the immutable declaration.** The path is recovered through
+    /// **Resolve a `FactRef` to the immutable declaration, copied out.** The path is recovered through
     /// [`ProjectIndex::path_of`], never from the fact itself — so a reference minted with a VFS id and one minted with
     /// a fallback sequence id resolve through the same edge.
-    pub fn fact(&self, reference: FactRef) -> Option<&DeclFact> {
+    ///
+    /// A declaration is a plain owned value; the returned copy is the simplest lifetime for an arena whose container
+    /// may grow, and it removes the last raw pointer from this resolver.
+    pub fn fact(&self, reference: FactRef) -> Option<DeclFact> {
         // **A synthesized fact belongs to the index, not to a file's reading** — see
-        // [`ProjectIndex::intern_synthetic_fact`]. Its arena holds leaked entries so that the borrow this method
-        // answers with stays valid for as long as the index does; the leak is bounded by the distinct generated
-        // members a project has, not by the number of queries.
+        // [`ProjectIndex::intern_synthetic_fact`]. Clone out of the arena before dropping its lock.
         if reference.reading == FactRef::SYNTHETIC_READING {
-            return self
-                .synthetic_facts
-                .lock()
-                .ok()?
+            let arena = self.synthetic_facts.lock().ok()?;
+            return arena
                 .get(reference.fact.index())
-                .map(|entry| entry.fact);
+                .map(|entry| (*entry.fact).clone());
         }
-        let key = normalize(self.path_of(reference.file)?);
+        let key = normalize(&self.path_of(reference.file)?);
         if reference.reading == 0 {
             return self
                 .summaries
                 .get(&key)?
                 .declarations
-                .get(reference.fact.index());
+                .get(reference.fact.index())
+                .cloned();
         }
         self.cooked
             .get(&key)?
             .reading(reference.reading)?
             .declarations
             .get(reference.fact.index())
+            .cloned()
     }
 
     /// **Intern a fact a query synthesized**, giving it a real [`FactRef`] in the index's synthetic arena.
@@ -892,23 +892,17 @@ impl ProjectIndex {
         let mut arena = self
             .synthetic_facts
             .lock()
-            .expect("the synthetic fact arena is not poisoned");
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let at = match arena.iter().position(|held| {
-            held.file == file && *held.fact == fact && held.parameters == &*parameters
+            held.file == file && *held.fact == fact && held.parameters.as_ref() == &parameters[..]
         }) {
             Some(at) => at,
             None => {
-                // **Leaked on purpose**, and bounded: `fact()` and `parameter_facts_of` answer with borrows, so the
-                // arena has to hand out references that outlive the lock. The alternative — an owned answer for one
-                // arena and a borrowed one for the others — would make every consumer carry a `Cow` for a case only
-                // a generated member reaches. Equal facts are deduplicated above, so this grows with the project's
-                // synthesized declarations, not with its queries.
-                let leaked_fact: &'static DeclFact = Box::leak(Box::new(fact));
-                let leaked_parameters: &'static [ParameterFact] = Box::leak(parameters);
+                let parameters: Arc<[ParameterFact]> = Arc::from(parameters.into_vec());
                 arena.push(SyntheticFactEntry {
                     file,
-                    fact: leaked_fact,
-                    parameters: leaked_parameters,
+                    fact: Box::new(fact),
+                    parameters,
                 });
                 arena.len() - 1
             }
@@ -944,7 +938,7 @@ impl ProjectIndex {
                 let mut paths = self
                     .view_paths
                     .lock()
-                    .expect("the view fact table is not poisoned");
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
                 FileId::new(paths.id_of(path))
             }
         };
@@ -952,18 +946,21 @@ impl ProjectIndex {
     }
 
     /// **The declaration a [`ProjectDefinition`] answers with.**
-    pub fn definition_fact(&self, definition: &ProjectDefinition) -> Option<&DeclFact> {
+    pub fn definition_fact(&self, definition: &ProjectDefinition) -> Option<DeclFact> {
         self.fact(definition.fact)
     }
 
     /// **The file a [`ProjectDefinition`] points into.**
-    pub fn definition_path(&self, definition: &ProjectDefinition) -> Option<&Path> {
+    pub fn definition_path(&self, definition: &ProjectDefinition) -> Option<std::path::PathBuf> {
         self.path_of(definition.file)
     }
 
     /// **Both halves at once** — the pair the older owned answer carried, for a consumer that needs the fact and the
     /// path together (a fact's ranges are only meaningful in its own file's coordinates).
-    pub fn definition_parts(&self, definition: &ProjectDefinition) -> Option<(&DeclFact, &Path)> {
+    pub fn definition_parts(
+        &self,
+        definition: &ProjectDefinition,
+    ) -> Option<(DeclFact, std::path::PathBuf)> {
         Some((
             self.definition_fact(definition)?,
             self.definition_path(definition)?,
@@ -971,31 +968,31 @@ impl ProjectIndex {
     }
 
     /// **The declaration a member row names.** The row stores a [`FactRef`]; this is the one resolver for it.
-    pub fn member_fact(&self, member: &ProjectMember) -> Option<&DeclFact> {
+    pub fn member_fact(&self, member: &ProjectMember) -> Option<DeclFact> {
         self.fact(member.fact)
     }
 
     /// **The file a member row was declared in**, as the spelling the index files it under.
-    pub fn member_path(&self, member: &ProjectMember) -> Option<&Path> {
+    pub fn member_path(&self, member: &ProjectMember) -> Option<std::path::PathBuf> {
         self.path_of(member.fact.file)
     }
 
     /// **The declaration an offered name names.** The row stores a [`FactRef`]; this is its resolver.
-    pub fn offered_fact(&self, name: &OfferedName) -> Option<&DeclFact> {
+    pub fn offered_fact(&self, name: &OfferedName) -> Option<DeclFact> {
         self.fact(name.fact)
     }
 
     /// **The file an offered name was written in**, as the spelling the index files it under — the path half of the
     /// `(file, offset)` identity a completion item hands back to the client.
-    pub fn offered_path(&self, name: &OfferedName) -> Option<&Path> {
+    pub fn offered_path(&self, name: &OfferedName) -> Option<std::path::PathBuf> {
         self.path_of(name.file)
     }
 
     /// **An offered name's spelling**, or `""` for a row the index cannot resolve — a state a constructor that mints
-    /// through the index cannot produce. Borrowed rather than copied: ranking and hiding read it per row.
-    pub fn offered_name<'a>(&'a self, name: &OfferedName) -> &'a str {
+    /// through the index cannot produce.
+    pub fn offered_name(&self, name: &OfferedName) -> String {
         self.offered_fact(name)
-            .map_or("", |fact| fact.name.as_str())
+            .map_or_else(String::new, |fact| fact.name.to_string())
     }
 
     /// **An offered name's kind**, resolved through the index.
@@ -1005,9 +1002,9 @@ impl ProjectIndex {
 
     /// **A member's name**, or `""` for a row whose fact the index cannot resolve — which is a state a constructor
     /// minted from the index cannot produce, so the empty answer is only ever a spelling with no name.
-    pub fn member_name<'a>(&'a self, member: &ProjectMember) -> &'a str {
+    pub fn member_name(&self, member: &ProjectMember) -> String {
         self.member_fact(member)
-            .map_or("", |fact| fact.name.as_str())
+            .map_or_else(String::new, |fact| fact.name.to_string())
     }
 
     /// **A member's kind**, resolved through the index.
@@ -1026,16 +1023,16 @@ impl ProjectIndex {
     /// string. A consumer that needs the *unsubstituted* declaration asks [`ProjectIndex::member_fact`].
     pub fn member_type_spelling(&self, member: &ProjectMember) -> Option<String> {
         let fact = self.member_fact(member)?;
-        let written = self.type_spelling_of(fact)?.to_string();
-        Some(self.substituted_spelling_of(member, fact, &written))
+        let written = self.type_spelling_of(&fact)?.to_string();
+        Some(self.substituted_spelling_of(member, &fact, &written))
     }
 
     /// **A member's written return type, substituted with its instantiation** — see
     /// [`ProjectIndex::member_type_spelling`].
     pub fn member_returns_spelling(&self, member: &ProjectMember) -> Option<String> {
         let fact = self.member_fact(member)?;
-        let written = self.returns_spelling_of(fact)?.to_string();
-        Some(self.substituted_spelling_of(member, fact, &written))
+        let written = self.returns_spelling_of(&fact)?.to_string();
+        Some(self.substituted_spelling_of(member, &fact, &written))
     }
 
     /// **A member's parameter list, substituted with its instantiation** — `(int value)` for `push_back` on a
@@ -1043,7 +1040,7 @@ impl ProjectIndex {
     pub fn member_parameter_list(&self, member: &ProjectMember) -> Option<String> {
         let fact = self.member_fact(member)?;
         let written = fact.parameter_list()?.to_string();
-        Some(self.substituted_spelling_of(member, fact, &written))
+        Some(self.substituted_spelling_of(member, &fact, &written))
     }
 
     /// **[`Self::member_type_spelling`] in the computation layer**: the fact's type — a stored handle materialized,
@@ -1051,7 +1048,7 @@ impl ProjectIndex {
     /// is parsed.
     pub fn member_computed_type(&self, member: &ProjectMember) -> Option<ComputedType> {
         let fact = self.member_fact(member)?;
-        let base = self.computed_type_of(fact)?;
+        let base = self.computed_type_of(&fact)?;
         Some(match &member.substitution {
             Some(substitution) => base.substituted_by_bindings(&substitution.bindings),
             None => base,
@@ -1062,7 +1059,7 @@ impl ProjectIndex {
     /// this row's instantiation applied structurally.
     pub fn member_computed_returns(&self, member: &ProjectMember) -> Option<ComputedType> {
         let fact = self.member_fact(member)?;
-        let base = self.computed_returns_of(fact)?;
+        let base = self.computed_returns_of(&fact)?;
         Some(match &member.substitution {
             Some(substitution) => base.substituted_by_bindings(&substitution.bindings),
             None => base,
@@ -1125,7 +1122,7 @@ impl ProjectIndex {
     /// the same declaration, and the summary's parameters are the answer either way. The synthetic arena is asked for
     /// a file no summary covers (a buffer between an edit and the pump's read), and a cooked reading answers the
     /// declarations only it holds (a name a macro produced, which the file's own reading never sees).
-    pub fn parameter_facts_at(&self, file: &Path, offset: usize) -> &[ParameterFact] {
+    pub fn parameter_facts_at(&self, file: &Path, offset: usize) -> Arc<[ParameterFact]> {
         let key = normalize(file);
         if let Some(summary) = self.summaries.get(&key)
             && let Some(fact) = summary
@@ -1155,7 +1152,7 @@ impl ProjectIndex {
                 ids.contains(&entry.file) && entry.fact.name_range.start_offset == offset
             })
         {
-            return entry.parameters;
+            return Arc::clone(&entry.parameters);
         }
         if let Some(readings) = self.cooked.get(&key) {
             for (_, reading) in readings.every() {
@@ -1163,13 +1160,13 @@ impl ProjectIndex {
                     .declarations
                     .iter()
                     .find(|fact| fact.name_range.start_offset == offset)
-                    && let Some(parameters) = reading.parameters.get(fact.parameters)
+                    && let Some(parameters) = reading.parameters.shared(fact.parameters)
                 {
                     return parameters;
                 }
             }
         }
-        &[]
+        crate::index::params::no_parameters().clone()
     }
 
     /// **The canonical display spelling of a fact's type**, for a display consumer — an owned string produced at
@@ -1345,15 +1342,9 @@ impl ProjectIndex {
                 }
             };
             self.order.insert(sequence, path.clone());
-            // **The key is normalized when it is written**, not when it is asked for. Two readers
-            // arrive at this map with two spellings of the same file: the visibility walk hands
-            // back the *normalized* paths it built the graph from (`e:/p/app.cpp`), and every query
-            // arrives with the path a client or a summary used (`E:/p/app.cpp`). Storing only the
-            // second spelling meant the first was dropped silently — the walk said the file was
-            // visible, `visible_in_order_of` did not find it, and the query answered as if the file
-            // had never been included.
+            // **The key is normalized when it is written**, not when it is asked for. `path` was normalized above,
+            // so one insert is the whole key: a second `normalize(path)` here produced the same String again.
             self.sequence.insert(path.clone(), sequence);
-            self.sequence.insert(normalize(Path::new(&path)), sequence);
 
             // A reading filed before its summary (the contract says it should not be, but `insert_cooked` does not
             // refuse) is findable from the moment the file has a number to be found under — every reading of it,
@@ -1530,9 +1521,7 @@ impl ProjectIndex {
     ) {
         let key = the_type_key(path, expression);
         if let Ok(mut answers) = self.type_answers.lock() {
-            if answers.len() >= MAX_TYPE_ANSWERS {
-                answers.clear();
-            }
+            cache::cache_lru::make_room_for_one(&mut answers, MAX_TYPE_ANSWERS);
             answers.insert(key, answer.clone());
         }
     }
@@ -1586,6 +1575,7 @@ impl ProjectIndex {
         files.sort();
         files.dedup();
         if let Ok(mut closures) = self.unit_closures.lock() {
+            cache::cache_lru::make_room_for_one(&mut closures, 512);
             closures.insert(module.to_string(), files);
         }
         // **And every remembered answer about visibility goes.** The memos were built before this module had a
@@ -2057,7 +2047,7 @@ impl ProjectIndex {
             .map(|answers| {
                 (
                     answers.len(),
-                    answers.len() * (size_of::<(PathBuf, usize, u32)>() + size_of::<Visibility>()),
+                    answers.len() * (size_of::<(String, usize, u32)>() + size_of::<Visibility>()),
                 )
             })
             .unwrap_or_default();
@@ -4381,9 +4371,7 @@ impl ProjectIndex {
         let answer = self.definitions_inner(name, visible_from);
 
         if let Ok(mut memo) = self.definition_answers.lock() {
-            if memo.len() >= MAX_DEFINITION_ANSWERS {
-                memo.clear();
-            }
+            cache::cache_lru::make_room_for_one(&mut memo, MAX_DEFINITION_ANSWERS);
             memo.insert(key, answer.clone());
         }
         answer
@@ -5146,9 +5134,7 @@ impl ProjectIndex {
             let mut contributors: Vec<String> = visited.into_iter().collect();
             contributors.sort();
             if let Ok(mut memo) = self.macro_environments.lock() {
-                if memo.len() >= MAX_CACHED_MACRO_WALKS {
-                    memo.clear();
-                }
+                cache::cache_lru::make_room_for_one(&mut memo, MAX_CACHED_MACRO_WALKS);
                 memo.insert(
                     key,
                     CachedMacroWalk {
@@ -5219,9 +5205,7 @@ impl ProjectIndex {
             let mut contributors: Vec<String> = visited.into_iter().collect();
             contributors.sort();
             if let Ok(mut memo) = self.macro_names.lock() {
-                if memo.len() >= MAX_CACHED_MACRO_WALKS {
-                    memo.clear();
-                }
+                cache::cache_lru::make_room_for_one(&mut memo, MAX_CACHED_MACRO_WALKS);
                 memo.insert(
                     key,
                     CachedMacroNames {
@@ -5289,14 +5273,7 @@ impl ProjectIndex {
             );
             let contributors: Vec<String> = visited.into_iter().collect();
             if let Ok(mut memo) = self.macro_states_at.lock() {
-                if memo.len() >= MAX_CACHED_MACRO_STATES
-                    && let Some(oldest) = memo.keys().next().cloned()
-                {
-                    // **One entry out, not the whole map.** Emptying on overflow threw away the states the
-                    // colouring pass had just paid for: the hint pass asks about offsets of its own, and clearing
-                    // them here made the next semantic-token request pay the walks again.
-                    memo.remove(&oldest);
-                }
+                cache::cache_lru::make_room_for_one(&mut memo, MAX_CACHED_MACRO_STATES);
                 memo.insert(
                     key,
                     Arc::new(CachedMacroState {

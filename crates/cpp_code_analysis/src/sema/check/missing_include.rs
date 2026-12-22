@@ -320,7 +320,7 @@ pub(super) fn types_this_declaration_uses(
     if let Some(returns) = index.returns_spelling_of(fact) {
         spellings.push(returns.to_string());
     }
-    for parameter in index.parameter_facts_of(file, fact) {
+    for parameter in index.parameter_facts_of(file, fact).iter() {
         // **The display spelling, read at this edge.** The check asks what *words* a declaration writes, which is a
         // question about text; the parameter's type itself is structured and is never parsed here.
         if let Some(spelling) = index.parameter_spelling(parameter)

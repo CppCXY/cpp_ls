@@ -2235,7 +2235,7 @@ int main()
                         fact.name,
                         fact.kind,
                         fact.parameter_list(),
-                        session.index().type_spelling_of(fact)
+                        session.index().type_spelling_of(&fact)
                     );
                 }
             }

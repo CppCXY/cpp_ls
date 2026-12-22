@@ -97,7 +97,7 @@ impl Check for PureVirtualNotOverridden {
                 if !overridden
                     && !missing
                         .iter()
-                        .any(|name| name == context.index().member_name(member))
+                        .any(|name| name == &context.index().member_name(member))
                 {
                     missing.push(context.index().member_name(member).to_string());
                 }

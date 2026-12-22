@@ -431,7 +431,7 @@ fn callees_from_the_index(context: &CheckContext<'_>, name: &str) -> Vec<Callee>
         // **The list-level `...` is the fact's own bit**, not a scan of `parameters`. It is a token of the list rather
         // than a parameter, so no `ParameterFact` carries it; `the_callee_in_facts` combines it with each parameter's
         // pack flag.
-        let Some(callee) = the_callee_in_facts(facts, fact.variadic_parameters) else {
+        let Some(callee) = the_callee_in_facts(&facts, fact.variadic_parameters) else {
             continue;
         };
         // **The same signature declared twice is one candidate at the most permissive arity** — see
@@ -568,8 +568,8 @@ fn judge_a_member_call(
             if fact.parameter_list().is_none() {
                 continue;
             }
-            let facts = context.index().parameter_facts_of(file, fact);
-            if let Some(callee) = the_callee_in_facts(facts, fact.variadic_parameters) {
+            let facts = context.index().parameter_facts_of(&file, &fact);
+            if let Some(callee) = the_callee_in_facts(&facts, fact.variadic_parameters) {
                 members.push(callee);
             }
         }
@@ -588,10 +588,10 @@ fn judge_a_member_call(
                 // declaration has no parameter list, so it is not a call candidate.
                 let _ = fact.parameter_list()?;
                 let file = context.index().member_path(member)?;
-                let facts = context.index().parameter_facts_of(file, fact);
+                let facts = context.index().parameter_facts_of(&file, &fact);
                 // **The list's `...` from the fact; a pack from the parameters.** See
                 // [`crate::DeclFact::variadic_parameters`].
-                the_callee_in_facts(facts, fact.variadic_parameters)
+                the_callee_in_facts(&facts, fact.variadic_parameters)
             })
             .collect();
     }

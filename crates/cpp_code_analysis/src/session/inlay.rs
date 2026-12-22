@@ -542,7 +542,7 @@ fn member_call_parameter_shapes(
         return None;
     };
     let parameters = index.parameter_facts_of(&file, &fact);
-    (!parameters.is_empty()).then(|| shapes_of_facts(index, parameters))
+    (!parameters.is_empty()).then(|| shapes_of_facts(index, &parameters))
 }
 
 /// **Is this call written `object.member(…)` / `object->member(…)`?**
@@ -909,7 +909,7 @@ fn callable_object_parameter_shapes(
         }
         let names = shapes_of_facts(
             index,
-            index.parameter_facts_of(index.member_path(member)?, fact),
+            &index.parameter_facts_of(&index.member_path(member)?, &fact),
         );
         if names.is_empty() {
             continue;
@@ -1029,8 +1029,8 @@ fn constructor_parameter_shapes(
         let Some(file) = index.definition_path(declaration) else {
             continue;
         };
-        let parameters = index.parameter_facts_of(file, fact);
-        let names = shapes_of_facts(index, parameters);
+        let parameters = index.parameter_facts_of(&file, &fact);
+        let names = shapes_of_facts(index, &parameters);
         if names.is_empty() {
             continue;
         }

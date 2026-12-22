@@ -113,7 +113,7 @@ pub fn item_at<F: FileProvider + Clone>(
             .is_some_and(|fact| fact.kind == DeclKind::Type)
     })?;
     let (file, fact) = session.definition_parts(definition)?;
-    item_of_a_class(session, &file, fact)
+    item_of_a_class(session, &file, &fact)
 }
 
 /// **The class's own base list, resolved** — `supertypes` of the class `name` written in `file`.
@@ -141,7 +141,7 @@ pub fn supertypes_of<F: FileProvider + Clone>(
         };
         if let Some(resolved) = resolved
             && let Some((file, fact)) = session.definition_parts(&resolved)
-            && let Some(item) = item_of_a_class(session, &file, fact)
+            && let Some(item) = item_of_a_class(session, &file, &fact)
         {
             found.push(item);
         }

@@ -443,7 +443,7 @@ impl OpenDocuments {
         let mut buffers = self
             .buffers
             .write()
-            .expect("the buffer map is not poisoned");
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let key = normalize_path(path.as_ref(), cfg!(windows));
         let text = text.into();
         if buffers.get(&key) != Some(&text) {
@@ -461,7 +461,7 @@ impl OpenDocuments {
         let mut buffers = self
             .buffers
             .write()
-            .expect("the buffer map is not poisoned");
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let removed = buffers
             .remove(&normalize_path(path.as_ref(), cfg!(windows)))
             .is_some();
@@ -480,7 +480,7 @@ impl OpenDocuments {
     pub fn text(&self, path: impl AsRef<Path>) -> Option<String> {
         self.buffers
             .read()
-            .expect("the buffer map is not poisoned")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .get(&normalize_path(path.as_ref(), cfg!(windows)))
             .cloned()
     }
@@ -488,7 +488,7 @@ impl OpenDocuments {
     pub fn is_open(&self, path: impl AsRef<Path>) -> bool {
         self.buffers
             .read()
-            .expect("the buffer map is not poisoned")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .contains_key(&normalize_path(path.as_ref(), cfg!(windows)))
     }
 
@@ -496,7 +496,7 @@ impl OpenDocuments {
     pub fn paths(&self) -> Vec<PathBuf> {
         self.buffers
             .read()
-            .expect("the buffer map is not poisoned")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .keys()
             .map(PathBuf::from)
             .collect()
@@ -505,7 +505,7 @@ impl OpenDocuments {
     pub fn len(&self) -> usize {
         self.buffers
             .read()
-            .expect("the buffer map is not poisoned")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .len()
     }
 

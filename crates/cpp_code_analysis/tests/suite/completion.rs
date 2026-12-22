@@ -361,7 +361,7 @@ fn a_header_s_macro_ranks_after_a_keyword_and_names_its_own_file() {
         .find(|name| session.index().offered_name(name) == "FROM_THE_HEADER")
         .expect("the header's macro is offered");
     assert_eq!(
-        session.index().offered_path(macro_name),
+        session.index().offered_path(macro_name).as_deref(),
         Some(std::path::Path::new("/p/h.h")),
         "a macro's identity is the file that wrote it, or the item resolves against a stranger"
     );
@@ -544,15 +544,18 @@ int f() {
     ) else {
         panic!("a member access is answerable");
     };
-    let names: Vec<&str> = members
+    let names: Vec<String> = members
         .members
         .members
         .iter()
         .map(|member| session.index().member_name(member))
         .collect();
-    assert!(names.contains(&"size"), "the ordinary member: {names:?}");
     assert!(
-        names.contains(&"_mine"),
+        names.iter().any(|name| name == "size"),
+        "the ordinary member: {names:?}"
+    );
+    assert!(
+        names.iter().any(|name| name == "_mine"),
         "and the user's own underscored member: {names:?}"
     );
 }

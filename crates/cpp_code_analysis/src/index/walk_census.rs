@@ -64,6 +64,10 @@ fn projections() -> &'static Mutex<HashMap<std::path::PathBuf, (u64, Arc<Vec<(Bo
     PROJECTIONS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// The census is a diagnostic, but it must not turn a long-lived process into a growing memo of every file it ever
+/// saw: once a transcript fits in the cache, another file replaces an arbitrary quarter instead of adding forever.
+const MAX_PROJECTIONS: usize = 4096;
+
 /// **One file entered** — count it, and print the running totals.
 pub(crate) fn entered(path: &std::path::Path, source: &str, defined: impl Fn(&str) -> bool) {
     if !enabled() {
@@ -145,10 +149,11 @@ pub(crate) fn projection_of(path: &std::path::Path, source: &str) -> Arc<Vec<(Bo
     }
 
     let names = Arc::new(scan(source));
-    projections()
+    let mut held = projections()
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .insert(path.to_path_buf(), (fingerprint, names.clone()));
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    crate::cache::cache_lru::make_room_for_one(&mut held, MAX_PROJECTIONS);
+    held.insert(path.to_path_buf(), (fingerprint, names.clone()));
     names
 }
 

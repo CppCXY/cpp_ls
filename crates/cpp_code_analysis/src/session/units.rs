@@ -373,6 +373,7 @@ impl<F: FileProvider + Clone> Session<F> {
                     self.note_a_unit(Which::Walked);
                     // …and counted **by root**, which the total above cannot say. See [`Session::walks_by_root`].
                     if let Ok(mut walks) = self.walks_by_root.lock() {
+                        cache::cache_lru::make_room_for_one(&mut walks, 16_384);
                         *walks.entry(queue_key(path)).or_insert(0) += 1;
                     }
 
@@ -1329,9 +1330,7 @@ impl<F: FileProvider + Clone> Session<F> {
         records: Vec<(cache::cache_db::CacheKey, Vec<u8>)>,
     ) -> usize {
         let written = records.len();
-        for (key, bytes) in records {
-            self.store.put_a_cooked_record(key, &bytes);
-        }
+        self.store.put_the_cooked_records(&records);
         written
     }
 

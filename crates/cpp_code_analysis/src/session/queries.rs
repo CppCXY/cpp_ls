@@ -258,12 +258,12 @@ impl<F: FileProvider + Clone> Session<F> {
         let index = self.store.index();
         let alias = definitions.found.iter().find(|definition| {
             index.definition_fact(definition).is_some_and(|fact| {
-                fact.kind == DeclKind::Type && index.type_spelling_of(fact).is_some()
+                fact.kind == DeclKind::Type && index.type_spelling_of(&fact).is_some()
             })
         })?;
 
         let alias_fact = index.definition_fact(alias)?;
-        let target = index.type_spelling_of(alias_fact)?;
+        let target = index.type_spelling_of(&alias_fact)?;
         let substituted = sema::types::substituted_spelling_with_defaults::<
             smol_str::SmolStr,
             smol_str::SmolStr,
@@ -334,7 +334,7 @@ impl<F: FileProvider + Clone> Session<F> {
         if let Known::Yes(found) = &found
             && let Some(path) = self.store.index().path_of(found.file)
         {
-            self.want_refinement(path);
+            self.want_refinement(&path);
         }
         // **A qualified name the shape reading does not hold: ask for the declaring file's *rendering*.**
         //
@@ -386,7 +386,7 @@ impl<F: FileProvider + Clone> Session<F> {
         let mut files = vec![found_path.to_path_buf()];
         // `basic_json<>` → `basic_json`, and the target is qualified by the scope the alias was declared in unless it
         // already names one (`using simple = ::ns::basic<>;`).
-        if let Some(target) = index.type_spelling_of(found_fact) {
+        if let Some(target) = index.type_spelling_of(&found_fact) {
             let base = target.split('<').next().unwrap_or(target.as_str()).trim();
             if !base.is_empty() && base != found_fact.name.as_str() {
                 let scope = found_fact.scope.as_deref().unwrap_or("");
@@ -471,7 +471,7 @@ impl<F: FileProvider + Clone> Session<F> {
             return Some(reflection.clone());
         }
         // **The name and its offset**, because an overload set shares the first and not the second.
-        let summary = self.parsed_summary(self.store.index().path_of(definition.file)?)?;
+        let summary = self.parsed_summary(&self.store.index().path_of(definition.file)?)?;
         summary
             .declarations
             .iter()
@@ -492,14 +492,14 @@ impl<F: FileProvider + Clone> Session<F> {
         let path = self.store.index().path_of(file)?;
         Some(
             self.project_paths
-                .get(&queue_key(path))
+                .get(&queue_key(&path))
                 .cloned()
                 .unwrap_or_else(|| path.to_path_buf()),
         )
     }
 
     /// **The path and declaration a definition answer names**, with the project's spelling of the path.
-    pub fn definition_parts(&self, definition: &ProjectDefinition) -> Option<(PathBuf, &DeclFact)> {
+    pub fn definition_parts(&self, definition: &ProjectDefinition) -> Option<(PathBuf, DeclFact)> {
         Some((
             self.path_of_file(definition.file)?,
             self.store.index().definition_fact(definition)?,
@@ -507,7 +507,7 @@ impl<F: FileProvider + Clone> Session<F> {
     }
 
     /// **The declaration a definition answer names.**
-    pub fn definition_fact(&self, definition: &ProjectDefinition) -> Option<&DeclFact> {
+    pub fn definition_fact(&self, definition: &ProjectDefinition) -> Option<DeclFact> {
         self.store.index().definition_fact(definition)
     }
 
@@ -602,7 +602,7 @@ impl<F: FileProvider + Clone> Session<F> {
         let Some((file, fact)) = self.definition_parts(first) else {
             return Known::Unknown(UnknownReason::NotDeclaredHere(Box::from("")));
         };
-        let symbol = SymbolToFind::of(fact, file);
+        let symbol = SymbolToFind::of(&fact, file);
 
         index::references::symbol_references(self.store.index(), &self.files, &symbol, budget)
     }

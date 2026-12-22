@@ -113,7 +113,7 @@ pub(crate) fn the_alias_behind(
         return None;
     }
 
-    let target = index.type_spelling_of(found)?;
+    let target = index.type_spelling_of(&found)?;
     let arguments = sema::builtins::split_arguments(inside);
     let substituted = sema::types::substituted_spelling(&target, found.parameters(), &arguments);
 
@@ -264,7 +264,7 @@ fn substituted_members_with(
         if fact.kind != DeclKind::Type {
             continue;
         }
-        let Some(target) = index.type_spelling_of(fact) else {
+        let Some(target) = index.type_spelling_of(&fact) else {
             continue;
         };
         // **Not the alias itself**: `type_of` is the target, and a member whose target names itself would make
@@ -274,7 +274,7 @@ fn substituted_members_with(
         }
         alias_names.push(fact.name.clone());
         alias_targets.push(SmolStr::new(target));
-        if let Some(target_type) = index.computed_type_of(fact) {
+        if let Some(target_type) = index.computed_type_of(&fact) {
             alias_bindings.push((fact.name.clone(), target_type));
         }
     }
@@ -666,7 +666,7 @@ pub(crate) fn an_element_type_through_the_members(
         else {
             continue;
         };
-        let Some(written) = index.type_spelling_of(fact) else {
+        let Some(written) = index.type_spelling_of(&fact) else {
             continue;
         };
         let substituted = sema::types::substituted_spelling(&written, parameters, arguments);
@@ -688,7 +688,7 @@ pub(crate) fn an_element_type_through_the_members(
         if fact.kind != DeclKind::Type {
             continue;
         }
-        let Some(target) = index.type_spelling_of(fact) else {
+        let Some(target) = index.type_spelling_of(&fact) else {
             continue;
         };
         if base_type_name(&target) == base_type_name(class) {
@@ -850,7 +850,7 @@ pub(crate) fn the_return_the_body_gives_back(
     // took the same sample from **75.6 s to 26.7 s**, the number it had before the deduction existed. A `return` this
     // layer reads is therefore one in the file the cursor is in; a wrapper in a header stays unknown, which is the
     // answer it gave before.
-    if index.definition_path(candidate) != Some(path) {
+    if index.definition_path(candidate).as_deref() != Some(path) {
         return None;
     }
     let the_root = root;

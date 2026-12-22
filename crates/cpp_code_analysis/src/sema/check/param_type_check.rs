@@ -227,10 +227,10 @@ fn member_parameter_lists(
             let fact = index.member_fact(member)?;
             let file = index.member_path(member)?;
             let parameters: Vec<CandidateParameter> = index
-                .parameter_facts_of(file, fact)
+                .parameter_facts_of(&file, &fact)
                 .iter()
                 .filter_map(|parameter| {
-                    CandidateParameter::from_a_member(index, member, fact, parameter)
+                    CandidateParameter::from_a_member(index, member, &fact, parameter)
                 })
                 .collect();
             (!parameters.is_empty()).then_some(parameters)
@@ -489,13 +489,13 @@ fn the_index_declares_one(
     // arena; an index definition's through the file that filed it. Two declarations of one name are compared by their
     // facts, so "the same signature twice" is still one candidate and two different signatures are an overload set.
     let index = context.index();
-    let mut found: Vec<(&Path, &DeclFact)> = context
+    let mut found: Vec<(std::path::PathBuf, DeclFact)> = context
         .summary
         .declarations
         .iter()
         .filter(|fact| fact.kind == DeclKind::Function && fact.name == name)
         .filter(|fact| !index.parameter_facts_of(context.path, fact).is_empty())
-        .map(|fact| (context.path, fact))
+        .map(|fact| (context.path.to_path_buf(), fact.clone()))
         .collect();
     if found.is_empty()
         && let Known::Yes(definitions) = index.definitions(name, context.path)
@@ -510,7 +510,7 @@ fn the_index_declares_one(
             let Some(file) = index.definition_path(definition) else {
                 continue;
             };
-            if index.parameter_facts_of(file, fact).is_empty() {
+            if index.parameter_facts_of(&file, &fact).is_empty() {
                 continue;
             }
             found.push((file, fact));
@@ -518,10 +518,10 @@ fn the_index_declares_one(
     }
     // **One signature, however many declarations state it.** A declaration and its definition name one function, and
     // their facts may be two objects describing the same list.
-    let mut lists: Vec<&[index::params::ParameterFact]> = Vec::new();
+    let mut lists: Vec<std::sync::Arc<[index::params::ParameterFact]>> = Vec::new();
     for (file, fact) in &found {
         let facts = index.parameter_facts_of(file, fact);
-        if !lists.contains(&facts) {
+        if !lists.iter().any(|known| known.as_ref() == facts.as_ref()) {
             lists.push(facts);
         }
     }

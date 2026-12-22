@@ -27,7 +27,7 @@
 //! The map is small (tens of entries, one effect table), the eviction policy is "smallest stamp first" and the whole
 //! point is that the *weight* is a caller's estimate; a dependency for that would be a dependency for twenty lines.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::Hash;
 
 /// How many renderings a session keeps — see [`Cache::renderings`].
@@ -89,6 +89,9 @@ pub const VIEW_BYTES: usize = 64 * 1024 * 1024;
 /// the caller at insert time because only the caller knows what is large: a rendering's text, an environment's names.
 pub struct Cache<K, V> {
     entries: HashMap<K, (V, u64, usize)>,
+    /// The same timestamps in order, so eviction takes `pop_first` instead of scanning all entries for a minimum.
+    /// The previous `min_by_key` made filling the 4 096-effect cache quadratic in the number of evictions.
+    by_use: BTreeMap<u64, K>,
     clock: u64,
     weight: usize,
     max_entries: usize,
@@ -100,6 +103,7 @@ impl<K: Hash + Eq + Clone, V> Cache<K, V> {
     pub fn new(max_entries: usize, max_weight: usize) -> Self {
         Self {
             entries: HashMap::new(),
+            by_use: BTreeMap::new(),
             clock: 0,
             weight: 0,
             max_entries,
@@ -150,9 +154,11 @@ impl<K: Hash + Eq + Clone, V> Cache<K, V> {
     /// The value for `key`, marked as used.
     pub fn get(&mut self, key: &K) -> Option<&V> {
         self.clock += 1;
-        let clock = self.clock;
         let (value, used, _) = self.entries.get_mut(key)?;
-        *used = clock;
+        let old = *used;
+        *used = self.clock;
+        self.by_use.remove(&old);
+        self.by_use.insert(self.clock, key.clone());
         Some(value)
     }
 
@@ -169,10 +175,12 @@ impl<K: Hash + Eq + Clone, V> Cache<K, V> {
     pub fn insert(&mut self, key: K, value: V, weight: usize) {
         self.clock += 1;
         let clock = self.clock;
-        if let Some((_, _, previous)) = self.entries.remove(&key) {
+        if let Some((_, old_used, previous)) = self.entries.remove(&key) {
+            self.by_use.remove(&old_used);
             self.weight = self.weight.saturating_sub(previous);
         }
-        self.entries.insert(key, (value, clock, weight));
+        self.entries.insert(key.clone(), (value, clock, weight));
+        self.by_use.insert(clock, key);
         self.weight = self.weight.saturating_add(weight);
         self.evict();
     }
@@ -184,12 +192,7 @@ impl<K: Hash + Eq + Clone, V> Cache<K, V> {
                 // One entry that is over the byte budget is still the entry a query just asked for: keep it.
                 break;
             }
-            let oldest = self
-                .entries
-                .iter()
-                .min_by_key(|(_, (_, used, _))| *used)
-                .map(|(key, _)| key.clone());
-            let Some(oldest) = oldest else {
+            let Some((_, oldest)) = self.by_use.pop_first() else {
                 break;
             };
             if let Some((_, _, weight)) = self.entries.remove(&oldest) {
@@ -225,7 +228,8 @@ impl<K: Hash + Eq + Clone, V> Cache<K, V> {
 
     /// Forget `key`.
     pub fn remove(&mut self, key: &K) -> Option<V> {
-        let (value, _, weight) = self.entries.remove(key)?;
+        let (value, used, weight) = self.entries.remove(key)?;
+        self.by_use.remove(&used);
         self.weight = self.weight.saturating_sub(weight);
         Some(value)
     }
@@ -246,7 +250,32 @@ impl<K: Hash + Eq + Clone, V> Cache<K, V> {
     /// Forget everything.
     pub fn clear(&mut self) {
         self.entries.clear();
+        self.by_use.clear();
         self.weight = 0;
+    }
+}
+
+/// **Make room for the next entry without clearing a whole memo.** These maps have no LRU timestamp, but dropping
+/// an arbitrary quarter on overflow is still much cheaper than making every caller cold at once (the cliff the
+/// audit describes). Callers hold their cache mutex when invoking this.
+pub(crate) fn make_room_for_one<K: Hash + Eq + Clone, V>(map: &mut HashMap<K, V>, limit: usize) {
+    if map.len() < limit {
+        return;
+    }
+    let victims: Vec<K> = map.keys().take((limit / 4).max(1)).cloned().collect();
+    for victim in victims {
+        map.remove(&victim);
+    }
+}
+
+/// The set version of [`make_room_for_one`], for the path-keyed "asked / missed / refused" memos.
+pub(crate) fn make_room_for_one_set<K: Hash + Eq + Clone>(set: &mut HashSet<K>, limit: usize) {
+    if set.len() < limit {
+        return;
+    }
+    let victims: Vec<K> = set.iter().take((limit / 4).max(1)).cloned().collect();
+    for victim in victims {
+        set.remove(&victim);
     }
 }
 

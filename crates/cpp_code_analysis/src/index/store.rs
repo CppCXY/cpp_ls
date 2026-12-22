@@ -898,9 +898,7 @@ impl<F: FileProvider> SummaryStore<F> {
                 .directive_summary(path, &source),
         );
         if let Ok(mut known) = self.directives.lock() {
-            if known.len() >= MAX_DIRECTIVE_READINGS {
-                known.clear();
-            }
+            cache::cache_lru::make_room_for_one(&mut known, MAX_DIRECTIVE_READINGS);
             known.insert(key, (hash, std::sync::Arc::clone(&summary)));
         }
 
@@ -2118,6 +2116,15 @@ impl<F: FileProvider> SummaryStore<F> {
     pub fn put_a_cooked_record(&self, key: CacheKey, bytes: &[u8]) {
         if let Some(database) = self.summary_database() {
             database.put_cooked_reading(key, bytes);
+        }
+    }
+
+    /// **Write many records [`SummaryStore::prepare_a_cooked_record`] prepared in one transaction.**
+    pub fn put_the_cooked_records(&self, records: &[(CacheKey, Vec<u8>)]) {
+        if let Some(database) = self.summary_database()
+            && let Err(error) = database.put_cooked_readings(records)
+        {
+            log::warn!("a batch of cooked readings could not be written: {error}");
         }
     }
 
@@ -3502,9 +3509,7 @@ impl<F: FileProvider> SummaryStore<F> {
             .map(|found| found.path.clone());
 
         if let Ok(mut searches) = self.include_searches.lock() {
-            if searches.len() >= MAX_INCLUDE_SEARCHES {
-                searches.clear();
-            }
+            cache::cache_lru::make_room_for_one(&mut searches, MAX_INCLUDE_SEARCHES);
             searches.insert(key, resolved.clone());
         }
 

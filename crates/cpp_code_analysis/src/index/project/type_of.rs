@@ -1761,7 +1761,7 @@ pub(crate) fn declared_class(
         && let Known::Yes(found) = index.definition(head.trim(), declaring)
         && let Some(found) = index.definition_fact(&found)
         && found.kind == DeclKind::Type
-        && let Some(target) = index.computed_type_of(found)
+        && let Some(target) = index.computed_type_of(&found)
     {
         // **The arguments are source text and are parsed here, once** — they are what the *use* wrote, not a stored
         // type being turned back into one. The target is the alias's own `ComputedType`, substituted structurally, so
@@ -2440,7 +2440,7 @@ pub(crate) fn operator_returns_of_with_arguments(
     // spelling a fact keeps *for the class* — `reference operator[]`, which a reader with no class cannot resolve —
     // is read here once, at that boundary. Nothing below turns a type back into text.
     let returns = index
-        .computed_returns_of(found_fact)
+        .computed_returns_of(&found_fact)
         .or_else(|| found_fact.returns_in_the_class().and_then(a_type_spelling));
 
     // **An operator inherited from a base answers in the base's spelling.** `template <class T> struct Base { T*
@@ -2457,7 +2457,7 @@ pub(crate) fn operator_returns_of_with_arguments(
     // without a class cannot resolve it.
     if found.declared_in != class
         && let Some(returns) = index
-            .computed_returns_of(found_fact)
+            .computed_returns_of(&found_fact)
             .or_else(|| found_fact.returns_in_the_class().and_then(a_type_spelling))
         && let Some(substituted) = a_base_operators_return(
             shapes,
@@ -2615,7 +2615,7 @@ fn a_member_with_that_arity(
                 && arity.is_none_or(|wanted| {
                     index
                         .member_fact(member)
-                        .is_some_and(|fact| a_facts_parameter_count(fact) == Some(wanted))
+                        .is_some_and(|fact| a_facts_parameter_count(&fact) == Some(wanted))
                 })
         })
         // **The one whose qualifier agrees, and the first one when none does** — `false` sorts before `true`, so an

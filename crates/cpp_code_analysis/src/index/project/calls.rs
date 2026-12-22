@@ -52,7 +52,7 @@ pub(crate) fn declaration_of_expression(
                     // `NamedDeclaration` below reads a spelling. The declaration itself is never rewritten; this is
                     // the display edge's copy of it.
                     index.member_display_fact(&member),
-                    index.member_path(&member).map(Path::to_path_buf),
+                    index.member_path(&member),
                 )
             {
                 return Known::Yes(NamedDeclaration::Indexed(
@@ -763,7 +763,7 @@ pub(crate) fn the_return_the_overloads_agree_on(
             // make_thing(); }` and `auto field(W w) { return w.member; }` have no `returns` at all, and every call to
             // them was untyped. Here the declaring file's own view and scopes are in reach, so the expression is
             // typed with the machinery a use in that file gets. See [`the_return_the_body_gives_back`].
-            let written: String = match index.returns_spelling_of(candidate_fact) {
+            let written: String = match index.returns_spelling_of(&candidate_fact) {
                 Some(written) => written.to_string(),
                 None => match the_return_the_body_gives_back(
                     memo, index, declaring, scopes, root, path, depth, candidate,
@@ -775,15 +775,17 @@ pub(crate) fn the_return_the_overloads_agree_on(
             // **The declaration's parameters, structurally** — or `None` when this reading recorded no list at all
             // (a declaration the fact layer could not reach), which is the one answer that has no vote. The *presence*
             // of the list is the display field's job; its **content** is resolved as types.
-            let file = index.definition_path(candidate).unwrap_or(path);
+            let file = index
+                .definition_path(candidate)
+                .unwrap_or_else(|| path.to_path_buf());
             let parameters = candidate_fact
                 .parameter_list()
                 .is_some()
-                .then(|| index.parameter_types_of(file, candidate_fact));
+                .then(|| index.parameter_types_of(&file, &candidate_fact));
             // **The list-level `...` is the fact's bit, and a pack is a parameter's.** A candidate accepts a variable
             // number of arguments for either reason, so the two are combined here rather than at the ranking, which
             // takes one flag: `void f(int, ...)` writes the first, `void f(T... rest)` the second.
-            let list = index.parameter_facts_of(file, candidate_fact);
+            let list = index.parameter_facts_of(&file, &candidate_fact);
             let variadic =
                 candidate_fact.variadic_parameters || list.iter().any(|parameter| parameter.pack);
             if !a_candidate_that_can_be_called_this_way(
@@ -1235,7 +1237,7 @@ pub(crate) fn declaration_of_a_callee(
         a_member_row_of_the_enclosing_class(index, scopes, root, path, callee, true)
         && let (Some(fact), Some(file)) = (
             index.member_display_fact(&member),
-            index.member_path(&member).map(Path::to_path_buf),
+            index.member_path(&member),
         )
     {
         return Known::Yes(NamedDeclaration::Indexed(
@@ -1530,7 +1532,7 @@ pub(crate) fn the_declaration_the_arguments_pick(
         .iter()
         .filter_map(|definition| {
             let (fact, file) = index.definition_parts(definition)?;
-            Some(CandidateDeclaration::resolved(index, file, fact))
+            Some(CandidateDeclaration::resolved(index, &file, &fact))
         })
         .collect();
     let types = the_types_of_the_arguments(memo, index, declaring, scopes, root, path, call)?;

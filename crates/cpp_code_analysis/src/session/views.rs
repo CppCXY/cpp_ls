@@ -614,7 +614,11 @@ impl<F: FileProvider + Clone> Session<F> {
         if self.documents.is_open(path)
             && let Ok(mut open) = self.open_renderings.lock()
         {
-            open.insert(queue_key(path), (text_hash, Arc::clone(&rendered)));
+            let key = queue_key(path);
+            if !open.contains_key(&key) {
+                cache::cache_lru::make_room_for_one(&mut open, 32);
+            }
+            open.insert(key, (text_hash, Arc::clone(&rendered)));
         }
         let weight = rendered.weight();
         if let Ok(mut known) = self.renderings.lock() {

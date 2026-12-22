@@ -286,7 +286,7 @@ pub(crate) fn a_member_list_is_reached_through_an_alias_written_absolutely() {
     let Known::Yes(completions) = completions else {
         panic!("`s.` must list `basic_string`'s members: {completions:?}");
     };
-    let mut names: Vec<&str> = completions
+    let mut names: Vec<String> = completions
         .members
         .members
         .iter()
@@ -493,7 +493,7 @@ pub(crate) fn a_trait_alias_selects_the_specialization_its_arguments_name() {
     let Known::Yes(completions) = completions else {
         panic!("`{written}` must reach `Item`: {completions:?}");
     };
-    let names: Vec<&str> = completions
+    let names: Vec<String> = completions
         .members
         .members
         .iter()
@@ -765,7 +765,7 @@ pub(crate) fn an_arrow_through_a_member_template_reaches_the_element_type() {
     let Known::Yes(completions) = completions else {
         panic!("`{written}` must list the element's members: {completions:?}");
     };
-    let names: Vec<&str> = completions
+    let names: Vec<String> = completions
         .members
         .members
         .iter()
@@ -834,7 +834,7 @@ pub(crate) fn an_arrow_through_a_base_named_by_a_member_alias_in_another_file() 
     let Known::Yes(completions) = completions else {
         panic!("`{written}` must list the element's members: {completions:?}");
     };
-    let names: Vec<&str> = completions
+    let names: Vec<String> = completions
         .members
         .members
         .iter()
@@ -1029,7 +1029,7 @@ pub(crate) fn a_member_through_an_operator_arrow_is_the_pointees() {
         panic!("`config->` must list the pointee's members: {completions:?}");
     };
     assert_eq!(completions.class, "Config");
-    let names: Vec<&str> = completions
+    let names: Vec<String> = completions
         .members
         .members
         .iter()

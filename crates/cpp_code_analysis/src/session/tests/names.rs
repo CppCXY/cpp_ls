@@ -553,7 +553,7 @@ pub(crate) fn a_name_a_macro_writes_is_in_the_index_once_its_header_was_cooked()
     match editor.definition(&view, ReadingOffset::new(at)) {
         Known::Yes(found) => {
             assert_eq!(
-                editor.index().definition_path(&found),
+                editor.index().definition_path(&found).as_deref(),
                 Some(Path::new("/p/lib.h"))
             );
             assert_eq!(

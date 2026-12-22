@@ -3404,14 +3404,14 @@ fn an_exported_using_declaration_exposes_its_target_and_not_the_whole_header() {
     let Known::Yes(member) = member else {
         panic!("the alias's members must be answered: {member:?}");
     };
-    let names: Vec<&str> = member
+    let names: Vec<String> = member
         .members
         .members
         .iter()
         .map(|member| session.index().member_name(member))
         .collect();
     assert!(
-        names.contains(&"parse"),
+        names.iter().any(|name| name == "parse"),
         "the class the alias names must supply its member: {names:?}"
     );
 

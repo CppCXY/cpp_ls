@@ -995,7 +995,7 @@ fn the_element_type_pointed_at(
     };
     let pointer_like = members.members.iter().any(|member| {
         matches!(
-            index.member_name(member),
+            index.member_name(member).as_str(),
             "element_type" | "operator->" | "operator*"
         )
     });
@@ -1349,7 +1349,7 @@ fn members_of_a_type(
     // its own — `combined.id` names neither — and the spelling that compiles is the qualified one, `combined.First::id`.
     // Offered beside the bare item rather than instead of it: a class that `using`s the name explicitly makes the
     // bare spelling valid too, and only the reader knows which they meant.
-    let mut declared_by: std::collections::HashMap<&str, Vec<&str>> =
+    let mut declared_by: std::collections::HashMap<String, Vec<&str>> =
         std::collections::HashMap::new();
     // **A base is offered once**, however many of its members turn out to be ambiguous.
     let mut offered_bases: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -1373,12 +1373,12 @@ fn members_of_a_type(
     // reading `replace` are one choice offered eleven times. So the member query's list is collapsed by name here,
     // which is the same rule the name query applies and for the same reason. The declarations are not lost: the
     // jump and the hover ask `members_of` / `member_definitions_across_files`, which keep the whole overload set.
-    let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
 
     for member in &members.members {
         // **A name the implementation owns is not offered to a reader who is not typing one.** See
         // [`reserved_for_the_implementation`] for the rule and the screenshot behind it.
-        if reserved_for_the_implementation(index.member_name(member), &prefix) {
+        if reserved_for_the_implementation(&index.member_name(member), &prefix) {
             continue;
         }
         // **A member the reader cannot name is not offered** — and that decision is the *query's*, not this
@@ -1393,7 +1393,7 @@ fn members_of_a_type(
         else {
             continue;
         };
-        let mut item = CompletionItem::declared(fact, file);
+        let mut item = CompletionItem::declared(&fact, &file);
         item.kind = member_kind(index, member, &class);
         item.replace = replace;
 
@@ -1428,7 +1428,7 @@ fn members_of_a_type(
         //
         // The label carries the `::` it inserts, which is also what tells it apart from an **inherited constructor**
         // of the same name — `First` (the constructor) and `First::` (the base) used to read the same.
-        if let Some(bases) = declared_by.get(index.member_name(member))
+        if let Some(bases) = declared_by.get(&index.member_name(member))
             && bases.len() >= 2
         {
             for base in bases {
@@ -1816,7 +1816,7 @@ fn names(
             };
             inside_a_scope |= !listed_scope.is_empty();
 
-            let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
+            let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
 
             for offered in &listed.names {
                 // **The row names a declaration; the index is what resolves it.** Every access below is that one
@@ -1839,11 +1839,11 @@ fn names(
                 // The query hides what an inner scope hides. What it cannot hide is one spelling listed twice by
                 // *two files* — a namespace two headers reopen, a declaration and its redeclaration — and the list
                 // is a list of things to type.
-                if !seen.insert(fact.name.as_str()) {
+                if !seen.insert(fact.name.to_string()) {
                     continue;
                 }
 
-                let mut item = CompletionItem::declared(fact, file);
+                let mut item = CompletionItem::declared(&fact, &file);
                 item.replace = replace;
 
                 // **What is being typed is the tail of the name.** Inside `std::` the reader writes `str` and means
@@ -2199,9 +2199,9 @@ fn doc_comments(
                     .filter(|name| !name.is_empty())
                     .map(ToString::to_string)
                     .collect();
-                if let Some(found) =
-                    sema::call_syntax::parameter_names_of_fact(index.parameter_facts_of(path, fact))
-                {
+                if let Some(found) = sema::call_syntax::parameter_names_of_fact(
+                    &index.parameter_facts_of(path, fact),
+                ) {
                     names.extend(found.into_iter().flatten());
                 }
 

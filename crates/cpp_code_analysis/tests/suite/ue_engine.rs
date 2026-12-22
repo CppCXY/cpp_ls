@@ -284,24 +284,30 @@ public:
     let Known::Yes(list) = session.members_of(&view, "AMyActor") else {
         panic!("`AMyActor` has members");
     };
-    let names: Vec<&str> = list
+    let names: Vec<String> = list
         .members
         .iter()
         .map(|member| session.index().member_name(member))
         .collect();
     for expected in ["bIsReady", "Target", "Names", "StaticClass", "Generated"] {
-        assert!(names.contains(&expected), "{expected} of {names:?}");
+        assert!(
+            names.iter().any(|name| name == expected),
+            "{expected} of {names:?}"
+        );
     }
     // The type came from the generated header, so its own member resolves too.
     let Known::Yes(generated) = session.members_of(&view, "FFromGenerated") else {
         panic!("the generated header's type is indexed");
     };
-    let generated_names: Vec<&str> = generated
+    let generated_names: Vec<String> = generated
         .members
         .iter()
         .map(|member| session.index().member_name(member))
         .collect();
-    assert!(generated_names.contains(&"Value"), "{generated_names:?}");
+    assert!(
+        generated_names.iter().any(|name| name == "Value"),
+        "{generated_names:?}"
+    );
 
     // **The two members the generated code writes that a macro cannot.** `Super` is the class's first base as its
     // declaration spelled it, `ThisClass` is the class itself — derived from the declaration, not invented.
@@ -405,13 +411,16 @@ struct FMyData
     let Known::Yes(list) = session.members_of(&view, "FMyData") else {
         panic!("`FMyData` has members");
     };
-    let names: Vec<&str> = list
+    let names: Vec<String> = list
         .members
         .iter()
         .map(|member| session.index().member_name(member))
         .collect();
-    assert!(names.contains(&"ThisClass"), "{names:?}");
-    assert!(!names.contains(&"Super"), "a struct has no base: {names:?}");
+    assert!(names.iter().any(|name| name == "ThisClass"), "{names:?}");
+    assert!(
+        !names.iter().any(|name| name == "Super"),
+        "a struct has no base: {names:?}"
+    );
 }
 
 /// **The two engine rules run on a project that names an engine**, and the engine's own headers are quiet: the

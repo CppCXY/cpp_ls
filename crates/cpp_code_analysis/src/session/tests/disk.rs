@@ -173,7 +173,7 @@ pub(crate) fn a_class_scoped_by_another_files_macro_body_is_scoped_through_the_s
         panic!("`Widget` is declared behind a macro body written in `open.h`: {found:?}");
     };
     assert_eq!(
-        session.index().definition_path(&found),
+        session.index().definition_path(&found).as_deref(),
         Some(widget.as_path())
     );
     assert_eq!(

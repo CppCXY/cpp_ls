@@ -704,11 +704,7 @@ impl<F: FileProvider + Clone> Session<F> {
                     .members
                     .iter()
                     .find(|member| self.store.index().member_name(member) == access.member)
-                && let Some(file) = self
-                    .store
-                    .index()
-                    .member_path(member)
-                    .map(Path::to_path_buf)
+                && let Some(file) = self.store.index().member_path(member)
                 && let Some(spelled) = self.store.index().member_type_spelling(member)
             {
                 return Known::Yes(ExpressionType {
@@ -877,7 +873,7 @@ impl<F: FileProvider + Clone> Session<F> {
         // parameters too (`GlobalTensor<T>::SetGlobalBuffer` has `T`), so a hint was printed at every such member
         // call (`xGm.SetGlobalBuffer(..., length)` → `T = …`) though the member is no template at all. Read the
         // callee declaration's own `template <…>` head and hint only when it has one.
-        if !self.the_callee_declares_its_own_template_parameters(&fact_file, fact, call) {
+        if !self.the_callee_declares_its_own_template_parameters(&fact_file, &fact, call) {
             return None;
         }
         // **The inserted summary already has parameter types.** A fact's parameter resolves to the computation layer
@@ -886,7 +882,7 @@ impl<F: FileProvider + Clone> Session<F> {
         let parameter_types: Vec<String> = self
             .store
             .index()
-            .parameter_facts_of(&fact_file, fact)
+            .parameter_facts_of(&fact_file, &fact)
             .iter()
             .filter_map(|parameter| self.store.index().parameter_type(parameter))
             .map(|computed| computed.to_string())
@@ -983,7 +979,7 @@ impl<F: FileProvider + Clone> Session<F> {
                         let fact = self.definition_fact(&found)?;
                         self.store
                             .index()
-                            .returns_spelling_of(fact)
+                            .returns_spelling_of(&fact)
                             .map(|spelled| spelled.to_string())
                     })
                     .or_else(|| {
@@ -991,7 +987,7 @@ impl<F: FileProvider + Clone> Session<F> {
                             let fact = self.definition_fact(&found)?;
                             self.store
                                 .index()
-                                .returns_spelling_of(fact)
+                                .returns_spelling_of(&fact)
                                 .map(|spelled| spelled.to_string())
                         })
                     })
@@ -1093,7 +1089,7 @@ impl<F: FileProvider + Clone> Session<F> {
             },
             |call| {
                 let (file, fact) = self.the_callee_fact(view, call)?;
-                let parameters = self.store.index().parameter_facts_of(&file, fact);
+                let parameters = self.store.index().parameter_facts_of(&file, &fact);
                 Some(
                     parameters
                         .iter()
@@ -1140,11 +1136,11 @@ impl<F: FileProvider + Clone> Session<F> {
     /// A definition answer is a *reference*, not the declaration's facts: the fact carried by the reference is the
     /// file's own, and the index's copy is the one with the parameter lists and the deduced return types. The
     /// re-lookup by qualified name prefers the index's fact and falls back to the reference's.
-    fn the_callee_fact<'a>(
-        &'a self,
+    fn the_callee_fact(
+        &self,
         view: &FileView,
         call: &CppSyntaxNode,
-    ) -> Option<(PathBuf, &'a DeclFact)> {
+    ) -> Option<(PathBuf, DeclFact)> {
         let callee = call.children().next()?;
         let end = usize::from(callee.text_range().end());
         let cursor = end.saturating_sub(1);
@@ -1252,9 +1248,9 @@ impl<F: FileProvider + Clone> Session<F> {
                 // **The parameter's own type, structurally.** A member's list is a fact like any other; each
                 // parameter carries its lowered type, and the name a template parameter is compared against is the
                 // type's bare name — no spelling is parsed and no text is split into words.
-                let file = index.member_path(member).unwrap_or(Path::new(""));
+                let file = index.member_path(member).unwrap_or_default();
                 let (parameters, _) = sema::overload::parameters_in_facts(
-                    index.parameter_facts_of(file, fact),
+                    &index.parameter_facts_of(&file, &fact),
                     false,
                 );
                 let Some(parameter) = parameters.get(at) else {
@@ -1278,9 +1274,10 @@ impl<F: FileProvider + Clone> Session<F> {
         }
         // Rule 3: a constraint that cannot be evaluated leaves the choice open, while more than one survives.
         let constrained = |member: &&ProjectMember| {
-            index
-                .member_fact(member)
-                .and_then(|fact| fact.requires_clause())
+            let Some(fact) = index.member_fact(member) else {
+                return false;
+            };
+            fact.requires_clause()
                 .is_some_and(|clause| !clause.trim().is_empty())
         };
         if candidates.len() > 1 && candidates.iter().any(constrained) {
@@ -1309,7 +1306,7 @@ impl<F: FileProvider + Clone> Session<F> {
 
         // Rule 4: the parameter's name, and the body's call of it.
         let name = sema::call_syntax::parameter_names_of_fact(
-            index.parameter_facts_of(&chosen_file, &chosen_fact),
+            &index.parameter_facts_of(&chosen_file, &chosen_fact),
         )?
         .get(at)
         .cloned()

@@ -802,7 +802,7 @@ fn constructors_in_the_index(
         if scope.rsplit("::").next().map(str::trim) != Some(class) {
             continue;
         }
-        let facts = index.parameter_facts_of(file, fact);
+        let facts = index.parameter_facts_of(&file, &fact);
         if facts.is_empty() {
             continue;
         }

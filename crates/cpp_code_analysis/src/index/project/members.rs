@@ -13,6 +13,7 @@ use crate::ScopeId;
 use crate::ScopeKind;
 use crate::ScopeTree;
 use crate::Visibility;
+use crate::cache;
 use crate::index;
 use crate::sema;
 use cpp_parser::CppSyntaxNode;
@@ -229,7 +230,8 @@ pub(crate) fn a_member_row_of_the_enclosing_class(
     // `shared_from_this` is `_Tp`, and the member list does not carry the base's arguments — printing `_Tp (*)()` (which
     // is what a call of it answered) is worse than saying the type is not known. The refusal is the same one every other
     // unreadable spelling gets.
-    let parameters = index.member_fact(member)?.parameters();
+    let found_fact = index.member_fact(member)?;
+    let parameters = found_fact.parameters();
     let names_a_parameter = |written: &str| {
         written
             .split(|character: char| !character.is_alphanumeric() && character != '_')
@@ -344,7 +346,7 @@ pub(crate) fn a_namespace_aliass_target(
         return None;
     }
     let written = index
-        .computed_type_of(found_fact)
+        .computed_type_of(&found_fact)
         .map(|computed| computed.to_string())?;
     if written.contains("::") || written.is_empty() {
         return Some(written);
@@ -594,7 +596,7 @@ pub(crate) fn offerable_members(
     members.members.retain(|member| {
         index
             .member_fact(member)
-            .is_none_or(|fact| !is_reserved_to_the_implementation(fact))
+            .is_none_or(|fact| !is_reserved_to_the_implementation(&fact))
     });
 
     let open_to_the_cursor = classes_the_cursor_is_in(index, scopes, root, path, offset);
@@ -1046,7 +1048,7 @@ impl ProjectIndex {
             let Some(file) = self.path_of(member.fact.file) else {
                 continue;
             };
-            if !contributors.iter().any(|held| held == file) {
+            if !contributors.iter().any(|held| held == &file) {
                 contributors.push(file.to_path_buf());
             }
         }
@@ -1060,9 +1062,7 @@ impl ProjectIndex {
         let read_at = self.summaries.len();
 
         if let Ok(mut known) = self.member_lists.lock() {
-            if known.len() >= MAX_CACHED_MEMBER_LISTS {
-                known.clear();
-            }
+            cache::cache_lru::make_room_for_one(&mut known, MAX_CACHED_MEMBER_LISTS);
             // **And under the empty path when no fact came from the asking file**: that list is the index's alone, so
             // every other file that merely uses the class gets the same answer (see `cached_member_list`).
             if !contributors.iter().any(|file| file == &key.1) {
@@ -1122,7 +1122,7 @@ impl ProjectIndex {
         {
             return *answer != Visibility::Inactive;
         }
-        let key = (file.to_path_buf(), offset, region);
+        let key = (normalize(file), offset, region);
         if let Ok(known) = self.guard_answers.lock()
             && let Some(answer) = known.get(&key)
         {
@@ -1130,9 +1130,7 @@ impl ProjectIndex {
         }
         let visibility = index::environment::visibility_at(self, file, guard, offset);
         if let Ok(mut known) = self.guard_answers.lock() {
-            if known.len() >= MAX_GUARD_ANSWERS {
-                known.clear();
-            }
+            cache::cache_lru::make_room_for_one(&mut known, MAX_GUARD_ANSWERS);
             known.insert(key, visibility);
         }
         visibility != Visibility::Inactive
@@ -1174,7 +1172,7 @@ impl ProjectIndex {
     pub(crate) fn forget_guard_answers(&self, path: &Path) {
         let wanted = normalize(path);
         if let Ok(mut known) = self.guard_answers.lock() {
-            known.retain(|(file, _, _), _| normalize(file) != wanted);
+            known.retain(|(file, _, _), _| *file != wanted);
         }
     }
 
@@ -1406,7 +1404,7 @@ pub(crate) fn members_of_inner(
             ambiguous: false,
         })
         .collect();
-    own.sort_by(|one, other| index.member_name(one).cmp(index.member_name(other)));
+    own.sort_by(|one, other| index.member_name(one).cmp(&index.member_name(other)));
     mark_ambiguity(index, &mut own);
     hidden.extend(recorded_names(index, &own));
     list.members.extend(own);
@@ -1632,10 +1630,10 @@ pub(crate) fn members_of_inner(
         // that compiles. The name a using-declaration writes is therefore **not** a name that hides: what it brings
         // in is exactly the base's declarations, and they are the ones the list is missing.
         found.retain(|member| {
-            !hidden.contains(index.member_name(member))
-                || re_exposed.contains(index.member_name(member))
+            !hidden.contains(&index.member_name(member))
+                || re_exposed.contains(&index.member_name(member))
         });
-        found.sort_by(|one, other| index.member_name(one).cmp(index.member_name(other)));
+        found.sort_by(|one, other| index.member_name(one).cmp(&index.member_name(other)));
         mark_ambiguity(index, &mut found);
         hidden.extend(recorded_names(index, &found));
         list.members.extend(found);
@@ -1795,11 +1793,11 @@ fn the_file_of_a_class_body(index: &ProjectIndex, path: &Path, class: &str) -> O
     types.sort_by_key(|one| {
         let fact = index.definition_fact(one);
         (
-            !fact.is_some_and(|fact| fact.definition),
-            std::cmp::Reverse(fact.map_or(0, |fact| fact.parameters().len())),
+            !fact.as_ref().is_some_and(|fact| fact.definition),
+            std::cmp::Reverse(fact.as_ref().map_or(0, |fact| fact.parameters().len())),
         )
     });
-    index.definition_path(types[0]).map(normalize)
+    index.definition_path(types[0]).map(|path| normalize(&path))
 }
 
 /// [`direct_members`]' answer, **restricted to the class body the spelling names** — see [`the_file_of_a_class_body`].

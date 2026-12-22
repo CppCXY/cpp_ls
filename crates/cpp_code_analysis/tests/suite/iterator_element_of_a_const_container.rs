@@ -208,7 +208,7 @@ fn a_map_pair_member_is_typed_without_a_pair_declaration() {
     let Known::Yes(list) = session.members_of(&view, "std::pair<int, int>") else {
         panic!("the pair lists its two fields without a declaration");
     };
-    let names: Vec<&str> = list
+    let names: Vec<String> = list
         .members
         .iter()
         .map(|member| session.index().member_name(member))

@@ -146,7 +146,7 @@ pub fn item_at<F: FileProvider + Clone>(
             .is_some_and(|fact| fact.kind == DeclKind::Function)
     })?;
     let (file, fact) = session.definition_parts(definition)?;
-    item_of(session, &file, fact)
+    item_of(session, &file, &fact)
 }
 
 /// One fact, as the protocol's item.
@@ -456,7 +456,7 @@ pub fn outgoing_calls_of<F: FileProvider + Clone>(
         let Some((file, fact)) = session.definition_parts(definition) else {
             continue;
         };
-        let Some(item) = item_of(session, &file, fact) else {
+        let Some(item) = item_of(session, &file, &fact) else {
             continue;
         };
         let Some(held) = session.files().held(&view.path) else {

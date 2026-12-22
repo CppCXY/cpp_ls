@@ -36,7 +36,7 @@ pub(crate) fn a_buffer_that_has_never_been_saved_is_a_file_like_any_other() {
         .find("Widget w")
         .expect("the use is in the text");
     assert!(
-        matches!(session.definition(&view, ReadingOffset::new(at)), Known::Yes(found) if session.index().definition_path(&found) == Some(Path::new("/p/widget.h"))),
+        matches!(session.definition(&view, ReadingOffset::new(at)), Known::Yes(found) if session.index().definition_path(&found).as_deref() == Some(Path::new("/p/widget.h"))),
         "a buffer no file has answers as the declaration's file"
     );
 }
@@ -84,7 +84,7 @@ pub(crate) fn an_edit_replaces_what_the_index_knew_and_the_gap_is_visible() {
     let view = session.view("/p/widget.h").expect("the file reads");
     match session.members_of(&view, "Widget") {
         Known::Yes(members) => {
-            let names: Vec<&str> = members
+            let names: Vec<String> = members
                 .own()
                 .map(|member| session.index().member_name(member))
                 .collect();
@@ -136,7 +136,7 @@ pub(crate) fn closing_a_document_goes_back_to_the_file() {
         .expect("the file has been read again");
     match session.members_of(&view, "Widget") {
         Known::Yes(members) => {
-            let names: Vec<&str> = members
+            let names: Vec<String> = members
                 .own()
                 .map(|member| session.index().member_name(member))
                 .collect();
@@ -446,7 +446,7 @@ pub(crate) fn a_name_in_a_file_that_has_not_been_read_is_unknown_and_the_queue_s
 
     assert!(session.is_idle());
     assert!(
-        matches!(session.definition(&view, ReadingOffset::new(at)), Known::Yes(found) if session.index().definition_path(&found) == Some(Path::new("/p/widget.h"))),
+        matches!(session.definition(&view, ReadingOffset::new(at)), Known::Yes(found) if session.index().definition_path(&found).as_deref() == Some(Path::new("/p/widget.h"))),
         "the same question, answered once the file has been read"
     );
 }
@@ -500,7 +500,7 @@ pub(crate) fn a_view_is_the_buffer_parsed_and_maps_a_position_onto_an_offset() {
 
     // And the file's own scope answers the query, with no index involved at all.
     assert!(
-        matches!(session.definition(&view, ReadingOffset::new(at)), Known::Yes(found) if session.index().definition_path(&found) == Some(Path::new("/p/a.cpp"))),
+        matches!(session.definition(&view, ReadingOffset::new(at)), Known::Yes(found) if session.index().definition_path(&found).as_deref() == Some(Path::new("/p/a.cpp"))),
         "a local declaration is resolved by the file's scopes"
     );
 
@@ -598,15 +598,15 @@ pub(crate) fn a_read_files_runtime_id_is_the_vfs_id_and_its_facts_name_it() {
         .id;
     let index = session.index();
     assert_eq!(index.file_id_of(Path::new("/p/a.cpp")), Some(vfs));
-    assert_eq!(index.path_of(vfs), Some(Path::new("/p/a.cpp")));
+    assert_eq!(index.path_of(vfs).as_deref(), Some(Path::new("/p/a.cpp")));
 
     let fact = index
         .summary_fact_ref(Path::new("/p/a.cpp"), 0)
         .expect("the summary has a declaration");
     assert_eq!(fact.file, vfs, "the reference names the VFS's file");
     assert_eq!(
-        index.fact(fact).map(|fact| fact.name.as_str()),
-        Some("A"),
+        index.fact(fact).map(|fact| fact.name.to_string()),
+        Some("A".to_string()),
         "and it resolves through the same table"
     );
 }
@@ -631,7 +631,7 @@ pub(crate) fn an_open_buffer_is_registered_before_the_pump_reads_it() {
         "the buffer's id is known before its summary exists"
     );
     assert_eq!(
-        session.index().path_of(vfs),
+        session.index().path_of(vfs).as_deref(),
         Some(Path::new("/p/unsaved.cpp")),
         "and the path resolves from the VFS table alone"
     );

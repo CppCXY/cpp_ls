@@ -832,7 +832,7 @@ pub(crate) fn alias_target_of(
         Known::Yes(found) => found.found.iter().find_map(|declaration| {
             let fact = index.definition_fact(declaration)?;
             (fact.kind == DeclKind::Type)
-                .then(|| index.computed_type_of(fact))
+                .then(|| index.computed_type_of(&fact))
                 .flatten()
                 .map(|target| {
                     (
@@ -934,7 +934,7 @@ pub(crate) fn through_a_namespace_alias(
             if found_fact.kind != DeclKind::Namespace {
                 continue;
             }
-            let Some(target) = index.type_spelling_of(found_fact) else {
+            let Some(target) = index.type_spelling_of(&found_fact) else {
                 continue;
             };
             if target == prefix {

@@ -627,7 +627,7 @@ pub struct ProjectIndex {
     /// **One verdict per guarded declaration** — see `certain_declarations`. A guard costs a macro walk, and the
     /// same fact is asked again on every pull that names the declaration: measured on the real project, the
     /// uncached filter took a diagnostic pull from **28 ms to 71 ms** (`lsp_status`).
-    guard_answers: std::sync::Mutex<HashMap<(PathBuf, usize, u32), Visibility>>,
+    guard_answers: std::sync::Mutex<HashMap<(String, usize, u32), Visibility>>,
     /// **The macro environment of one `(name, file)`** — [`ProjectIndex::macro_environment`]'s walk, remembered.
     ///
     /// The walk is the expensive half of every macro question and it does not depend on the offset, but it was done
@@ -706,8 +706,9 @@ pub struct ProjectIndex {
     /// table is the summary's. So the list travels **beside the fact**, in this arena, and
     /// [`ProjectIndex::parameter_facts_of`] resolves it by the fact's identity. This is deliberately not a second
     /// `ParamsStore`: there is no id space to collide with the summary's, and nothing is interned beyond the list a
-    /// synthesized declaration already had to build. The parameters are leaked with the fact because `fact()` and
-    /// `parameter_facts_of()` answer with borrows; equal facts are deduplicated, so the arena grows with the
+    /// synthesized declaration already had to build. The fact is boxed in the arena because `fact()` answers with a
+    /// borrow; the parameter list is an `Arc<[ParameterFact]>` so `parameter_facts_of()` returns a refcounted value
+    /// that cannot be invalidated when this Vec grows. Equal facts are deduplicated, so the arena grows with the
     /// project's synthesized declarations, not with the number of queries.
     synthetic_facts: std::sync::Mutex<Vec<SyntheticFactEntry>>,
     /// **Files a query has synthesized facts for but the index has not read** — the buffer a completion is asked
@@ -717,7 +718,8 @@ pub struct ProjectIndex {
     /// than drop its members — which is what "a reference row needs an arena" would otherwise mean — the index mints
     /// an id for it and keeps the path here, so [`ProjectIndex::path_of`] and [`ProjectIndex::member_path`] can name
     /// it. The ids are allocated downward from the top of the range, away from the summary numbering, and the path is
-    /// leaked only so that `path_of` can hand out a borrow; a session has a handful of open buffers, not thousands.
+    /// boxed so `path_of` can hand out a borrow that stays valid across the lookup lock; the index frees it with the
+    /// arena when the session drops.
     view_paths: std::sync::Mutex<ViewFactPaths>,
 }
 
@@ -726,7 +728,7 @@ pub struct ProjectIndex {
 struct ViewFactPaths {
     next: u32,
     by_path: HashMap<String, u32>,
-    by_id: HashMap<u32, &'static Path>,
+    by_id: HashMap<u32, PathBuf>,
 }
 
 impl ViewFactPaths {
@@ -743,9 +745,8 @@ impl ViewFactPaths {
         }
         let id = self.next;
         self.next = id.saturating_sub(1);
-        let leaked: &'static Path = Box::leak(path.to_path_buf().into_boxed_path());
         self.by_path.insert(key, id);
-        self.by_id.insert(id, leaked);
+        self.by_id.insert(id, path.to_path_buf());
         id
     }
 
@@ -762,8 +763,9 @@ impl ViewFactPaths {
 #[derive(Debug)]
 struct SyntheticFactEntry {
     file: FileId,
-    fact: &'static DeclFact,
-    parameters: &'static [index::params::ParameterFact],
+    fact: Box<DeclFact>,
+    /// Shared with the result of `parameter_facts_of`: the caller gets an `Arc`, never a reference into the arena.
+    parameters: std::sync::Arc<[index::params::ParameterFact]>,
 }
 
 /// One entry of [`ProjectIndex::member_lists`]: the members, and **what the answer was made of**.

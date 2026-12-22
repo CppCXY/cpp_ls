@@ -123,14 +123,14 @@ fn concurrent_cold_macro_lookups_all_answer() {
 }
 
 /// The declaration a definition answer resolves to, through the index that issued it.
-fn the_fact<'a>(index: &'a ProjectIndex, definition: &ProjectDefinition) -> &'a DeclFact {
+fn the_fact(index: &ProjectIndex, definition: &ProjectDefinition) -> DeclFact {
     index
         .definition_fact(definition)
         .expect("the answer resolves through the index")
 }
 
 /// The file a definition answer points into, in the index's spelling.
-fn the_file<'a>(index: &'a ProjectIndex, definition: &ProjectDefinition) -> &'a Path {
+fn the_file(index: &ProjectIndex, definition: &ProjectDefinition) -> PathBuf {
     index
         .definition_path(definition)
         .expect("the answer names a file the index holds")
@@ -173,8 +173,11 @@ fn a_registered_vfs_id_and_a_fallback_id_cannot_alias() {
         "a registered VFS id is in the low half, or `register_file_id` refuses it"
     );
 
-    assert_eq!(index.path_of(vfs), Some(Path::new("/p/one.cpp")));
-    assert_eq!(index.path_of(fallback), Some(Path::new("/p/two.cpp")));
+    assert_eq!(index.path_of(vfs).as_deref(), Some(Path::new("/p/one.cpp")));
+    assert_eq!(
+        index.path_of(fallback).as_deref(),
+        Some(Path::new("/p/two.cpp"))
+    );
 
     // Both halves resolve through the one resolver a reference goes through.
     let one = index
@@ -185,15 +188,21 @@ fn a_registered_vfs_id_and_a_fallback_id_cannot_alias() {
         .expect("the first declaration of the file");
     assert_eq!(one.file, vfs);
     assert_eq!(two.file, fallback);
-    assert_eq!(index.fact(one).map(|fact| fact.name.as_str()), Some("One"));
-    assert_eq!(index.fact(two).map(|fact| fact.name.as_str()), Some("Two"));
+    assert_eq!(
+        index.fact(one).map(|fact| fact.name.to_string()),
+        Some("One".to_string())
+    );
+    assert_eq!(
+        index.fact(two).map(|fact| fact.name.to_string()),
+        Some("Two".to_string())
+    );
     // …and the path a reference names is the path `path_of` answers, not the other file's.
     assert_eq!(
-        index.member_path(&member_row(one)),
+        index.member_path(&member_row(one)).as_deref(),
         Some(Path::new("/p/one.cpp"))
     );
     assert_eq!(
-        index.member_path(&member_row(two)),
+        index.member_path(&member_row(two)).as_deref(),
         Some(Path::new("/p/two.cpp"))
     );
 }
@@ -214,7 +223,7 @@ fn a_conflicting_file_id_registration_is_ignored() {
     index.register_file_id(Path::new("/p/two.cpp"), kept);
     assert_eq!(index.file_id_of(Path::new("/p/one.cpp")), Some(kept));
     assert_eq!(
-        index.path_of(kept),
+        index.path_of(kept).as_deref(),
         Some(Path::new("/p/one.cpp")),
         "the id still names the path it was registered for"
     );
@@ -236,7 +245,10 @@ fn a_conflicting_file_id_registration_is_ignored() {
     // Re-registering the pair that won is a no-op, which is what lets the session register on every read.
     index.register_file_id(Path::new("/p/one.cpp"), kept);
     assert_eq!(index.file_id_of(Path::new("/p/one.cpp")), Some(kept));
-    assert_eq!(index.path_of(kept), Some(Path::new("/p/one.cpp")));
+    assert_eq!(
+        index.path_of(kept).as_deref(),
+        Some(Path::new("/p/one.cpp"))
+    );
 
     // **An id in the index's own half is refused even when nothing owns it.** Accepting it would make the two
     // namespaces indistinguishable in `path_of`: the number could be a fallback sequence of another file.
@@ -264,7 +276,7 @@ fn a_vfs_id_registered_before_the_summary_resolves_the_path_and_the_facts() {
 
     assert_eq!(index.file_id_of(Path::new("/p/early.cpp")), Some(vfs));
     assert_eq!(
-        index.path_of(vfs),
+        index.path_of(vfs).as_deref(),
         Some(Path::new("/p/early.cpp")),
         "the VFS table alone can name a file the index has not read"
     );
@@ -290,14 +302,17 @@ fn a_vfs_id_registered_before_the_summary_resolves_the_path_and_the_facts() {
         Some(vfs),
         "the summary arriving does not renumber the file"
     );
-    assert_eq!(index.path_of(vfs), Some(Path::new("/p/early.cpp")));
+    assert_eq!(
+        index.path_of(vfs).as_deref(),
+        Some(Path::new("/p/early.cpp"))
+    );
     let fact = index
         .summary_fact_ref(Path::new("/p/early.cpp"), 0)
         .expect("the inserted summary has a declaration");
     assert_eq!(fact.file, vfs);
     assert_eq!(
-        index.fact(fact).map(|fact| fact.name.as_str()),
-        Some("Early")
+        index.fact(fact).map(|fact| fact.name.to_string()),
+        Some("Early".to_string())
     );
 }
 
@@ -1749,7 +1764,7 @@ fn a_function_pointer_typedef_records_the_whole_type() {
         panic!("the alias is a fact")
     };
     assert_eq!(
-        index.type_spelling_of(the_fact(&index, &fact)).as_deref(),
+        index.type_spelling_of(&the_fact(&index, &fact)).as_deref(),
         Some("void(int)*"),
         "a pointer to a function, not a function returning a pointer"
     );
@@ -1761,7 +1776,7 @@ fn a_function_pointer_typedef_records_the_whole_type() {
         panic!("the alias is a fact")
     };
     assert_eq!(
-        index.type_spelling_of(the_fact(&index, &fact)).as_deref(),
+        index.type_spelling_of(&the_fact(&index, &fact)).as_deref(),
         Some("basic_string<char>")
     );
 
@@ -1780,14 +1795,14 @@ fn a_complex_type_keeps_the_adjective_in_its_spelling() {
         panic!("`z` is a declaration")
     };
     assert_eq!(
-        index.type_spelling_of(the_fact(&index, &z)).as_deref(),
+        index.type_spelling_of(&the_fact(&index, &z)).as_deref(),
         Some("_Complex double")
     );
     let Known::Yes(w) = index.definition("w", Path::new("/p/a.c")) else {
         panic!("`w` is a declaration")
     };
     assert_eq!(
-        index.type_spelling_of(the_fact(&index, &w)).as_deref(),
+        index.type_spelling_of(&the_fact(&index, &w)).as_deref(),
         Some("double _Complex")
     );
 }
@@ -4121,13 +4136,13 @@ fn a_cursor_where_a_name_can_be_written_offers_the_visible_names() {
     let Known::Yes(found) = found else {
         panic!("a name can be written here: {found:?}");
     };
-    let names: Vec<&str> = found
+    let names: Vec<String> = found
         .names
         .iter()
         .map(|offered| index.offered_name(offered))
         .collect();
     assert!(
-        names.contains(&"Widget") && names.contains(&"f"),
+        names.iter().any(|name| name == "Widget") && names.iter().any(|name| name == "f"),
         "the names in scope: {names:?}"
     );
     assert_eq!(found.prefix, "Widget", "what is written filters the list");
@@ -4795,7 +4810,7 @@ fn a_view_facts_parameters_resolve_through_the_synthetic_arena() {
         "a view fact has no summary table to name"
     );
 
-    let parameters = index.parameter_facts_of(path, fact);
+    let parameters = index.parameter_facts_of(path, &fact);
     assert_eq!(parameters.len(), 2, "both parameters came back");
     assert_eq!(parameters[0].name.as_deref(), Some("width"));
     assert_eq!(parameters[1].name.as_deref(), Some("height"));
@@ -4854,7 +4869,7 @@ struct Widget {
         "the view builder reads the same list token the summary builder does"
     );
     assert_eq!(
-        index.parameter_facts_of(path, log).len(),
+        index.parameter_facts_of(path, &log).len(),
         1,
         "and the marker is not one of the parameters"
     );
@@ -4864,7 +4879,7 @@ struct Widget {
         !forwards.variadic_parameters,
         "a pack is the parameter's marker, not the list's"
     );
-    assert!(index.parameter_facts_of(path, forwards)[0].pack);
+    assert!(index.parameter_facts_of(path, &forwards)[0].pack);
 
     assert!(
         !fact("fixed").variadic_parameters,

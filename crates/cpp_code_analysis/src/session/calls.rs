@@ -950,7 +950,7 @@ impl<F: FileProvider + Clone> Session<F> {
                 .or_else(|| {
                     let spelled = index.member_type_spelling(member)?;
                     let expanded = self.the_type_with_its_macros_expanded(
-                        index.member_path(member)?,
+                        &index.member_path(member)?,
                         fact.range.start_offset,
                         &spelled,
                     )?;
@@ -1106,7 +1106,7 @@ impl<F: FileProvider + Clone> Session<F> {
         if alias_fact.kind != DeclKind::Type {
             return None;
         }
-        let target = self.store.index().type_spelling_of(alias_fact)?;
+        let target = self.store.index().type_spelling_of(&alias_fact)?;
         let target = target.trim();
         if target.is_empty() || target == head.trim() {
             return None;
@@ -1441,7 +1441,7 @@ impl<F: FileProvider + Clone> Session<F> {
         // is "not computed". The alias's own fact holds the spelling it expands to.
         if let Known::Yes(aliased) = self.store.index().definition(spelled, &view.path)
             && let Some(aliased_fact) = self.store.index().definition_fact(&aliased)
-            && let Some(target) = self.store.index().type_spelling_of(aliased_fact)
+            && let Some(target) = self.store.index().type_spelling_of(&aliased_fact)
             && target.as_str() != spelled
             && depth <= 8
         {
@@ -1561,7 +1561,7 @@ impl<F: FileProvider + Clone> Session<F> {
     ) -> Option<String> {
         let known = self.store.index().definition(head, path).value()?;
         let known = self.store.index().definition_fact(&known)?;
-        let written = self.store.index().type_spelling_of(known)?;
+        let written = self.store.index().type_spelling_of(&known)?;
         if known.parameters().is_empty() {
             return None;
         }

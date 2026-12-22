@@ -427,14 +427,14 @@ pub(crate) fn an_implementation_unit_sees_its_interface_units_declarations() {
     let at = unit_text.find("sqrt(").expect("the fixture") + "sqrt(".len();
     let members = session.member_completions(&view, file::coordinates::FileOffset::new(at));
     if let Known::Yes(members) = members {
-        let names: Vec<&str> = members
+        let names: Vec<String> = members
             .members
             .members
             .iter()
             .map(|member| session.index().member_name(member))
             .collect();
         assert!(
-            names.contains(&"x_") || names.contains(&"square"),
+            names.iter().any(|name| name == "x_") || names.iter().any(|name| name == "square"),
             "a member of `Vec2` must be offered: {names:?}"
         );
     }

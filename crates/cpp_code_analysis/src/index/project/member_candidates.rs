@@ -121,7 +121,7 @@ pub(crate) fn member_candidates(
     match index.definition(&format!("{class}::{member}"), path) {
         Known::Yes(found) => index
             .definition_parts(&found)
-            .map(|(fact, file)| CandidateDeclaration::resolved(index, file, fact))
+            .map(|(fact, file)| CandidateDeclaration::resolved(index, &file, &fact))
             .into_iter()
             .collect(),
         Known::Unknown(_) | Known::No => Vec::new(),

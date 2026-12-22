@@ -216,7 +216,7 @@ impl<F: FileProvider + Clone> Session<F> {
                     .value()
                     .and_then(|found| {
                         self.store.index().definition_fact(&found).and_then(|fact| {
-                            semantic::kind_of_index(index::project::IndexedKind::of(fact))
+                            semantic::kind_of_index(index::project::IndexedKind::of(&fact))
                         })
                     })
                     // **A macro is a name too**, and the index holds no *declaration* for one: `[`MAX`]` names a
@@ -272,7 +272,7 @@ impl<F: FileProvider + Clone> Session<F> {
                             .value()
                             .and_then(|found| {
                                 self.store.index().definition_fact(&found).and_then(|fact| {
-                                    semantic::kind_of_index(index::project::IndexedKind::of(fact))
+                                    semantic::kind_of_index(index::project::IndexedKind::of(&fact))
                                 })
                             })
                     };

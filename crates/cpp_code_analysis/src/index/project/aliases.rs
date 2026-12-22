@@ -530,7 +530,6 @@ pub(crate) fn a_member_the_class_declares(
             .filter_map(|member| index.member_fact(member))
             .filter(|fact| a_pattern_matches(fact.pattern(), &parameters, Some(&arguments)))
             .find(|fact| index.type_spelling_of(fact).is_some())
-            .cloned()
     }) {
         return Some(found);
     }
@@ -938,7 +937,7 @@ pub(crate) fn the_element_type_of(
         else {
             continue;
         };
-        let Some(written) = index.type_spelling_of(fact) else {
+        let Some(written) = index.type_spelling_of(&fact) else {
             continue;
         };
         let substituted = sema::types::substituted_spelling(&written, &parameters, arguments);

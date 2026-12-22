@@ -461,7 +461,7 @@ fn guides_from_facts(index: &ProjectIndex, file: &Path, simple: &str) -> Vec<Ded
             continue;
         }
         let mut packs = BTreeSet::new();
-        for parameter in index.parameter_facts_of(file, fact) {
+        for parameter in index.parameter_facts_of(file, fact).iter() {
             if let Some(ComputedType::Pack(inner)) = index.parameter_type(parameter)
                 && let ComputedType::TemplateParameter(name) = &*inner
             {
@@ -861,14 +861,17 @@ fn a_guide_deduces(
 /// is a guide-local template parameter (`tuple(_UElements&&…)`) matches no class parameter and is not a candidate.
 fn a_constructor_deduces(
     index: &ProjectIndex,
-    constructor: &ProjectConstructor<'_>,
+    constructor: &ProjectConstructor,
     arguments: &[ComputedType],
     initialization: Initialization,
     class: &ClassTemplate,
     known: &BTreeSet<String>,
 ) -> Option<Vec<ComputedType>> {
     let mut parameters = Vec::new();
-    for parameter in index.parameter_facts_of(constructor.file, constructor.fact) {
+    for parameter in index
+        .parameter_facts_of(&constructor.file, &constructor.fact)
+        .iter()
+    {
         let type_of = index.parameter_type(parameter)?;
         parameters.push(HeadParameter {
             pattern: a_pattern(&type_of, parameter.pack, known),
@@ -1122,18 +1125,18 @@ fn an_integer(node: &CppSyntaxNode) -> Option<u64> {
 }
 
 /// A constructor row, kept alive for one deduction.
-struct ProjectConstructor<'a> {
-    fact: &'a DeclFact,
-    file: &'a Path,
+struct ProjectConstructor {
+    fact: DeclFact,
+    file: PathBuf,
 }
 
 /// **The constructors in a class's own direct rows** — filtered by the language's definition of a constructor: a
 /// function whose name is the class's own.
-fn constructors_in<'a>(
-    index: &'a ProjectIndex,
-    rows: &'a [FactRef],
+fn constructors_in(
+    index: &ProjectIndex,
+    rows: &[FactRef],
     simple: &str,
-) -> Vec<ProjectConstructor<'a>> {
+) -> Vec<ProjectConstructor> {
     rows.iter()
         .filter_map(|row| {
             let fact = index.fact(*row)?;

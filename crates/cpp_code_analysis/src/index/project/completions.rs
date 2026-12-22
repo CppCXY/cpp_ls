@@ -1153,7 +1153,7 @@ pub(crate) fn names_in_a_scope_at(
                         && let Known::Yes(alias) = index.definition(spelling, path)
                         && let Some(alias_fact) = index.definition_fact(&alias)
                         && alias_fact.kind == DeclKind::Namespace
-                        && let Some(target) = index.type_spelling_of(alias_fact)
+                        && let Some(target) = index.type_spelling_of(&alias_fact)
                     {
                         let mut candidates: Vec<String> = Vec::new();
                         if let Some(scope) = alias_fact.scope.as_deref() {
@@ -1719,7 +1719,7 @@ pub(crate) fn offered(
         .into_iter()
         .filter_map(|candidate| {
             let fact = index.fact(candidate.fact)?;
-            if fact.name.is_empty() || is_reserved_to_the_implementation(fact) {
+            if fact.name.is_empty() || is_reserved_to_the_implementation(&fact) {
                 return None;
             }
             Some(OfferedName {
@@ -1789,7 +1789,7 @@ pub(crate) fn sort_and_hide(index: &ProjectIndex, names: &mut Vec<OfferedName>) 
     // The key is taken **once per row** rather than once per comparison: resolving a `FactRef` walks a map and
     // normalizes a path, and a named scope can hold thousands of rows. A keyed vector rather than
     // `sort_by_cached_key` because that one is not documented as stable, and stability is part of the answer.
-    let mut keyed: Vec<((usize, &str), OfferedName)> = names
+    let mut keyed: Vec<((usize, String), OfferedName)> = names
         .drain(..)
         .map(|name| ((name.depth, index.offered_name(&name)), name))
         .collect();

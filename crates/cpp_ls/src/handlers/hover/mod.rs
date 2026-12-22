@@ -1064,8 +1064,8 @@ fn hover_of_the_program(
                         // for all three here, so it cannot separate them — measured, not assumed.)
                         let fact = session.definition_fact(definition);
                         (
-                            fact.is_some_and(|fact| fact.definition),
-                            fact.map_or(0, |fact| fact.parameters().len()),
+                            fact.as_ref().is_some_and(|fact| fact.definition),
+                            fact.as_ref().map_or(0, |fact| fact.parameters().len()),
                         )
                     })
                 {
@@ -1226,7 +1226,7 @@ fn dependent_alias_member_markdown(
     // **The instantiated half.** `Viewer = Wrapper<U>` with the default substituted gives `Wrapper<T>`; an alias
     // chain such as `Text<U>::StrV` is followed by the index's alias walk before the member is asked. The declaration
     // is then `Wrapper::Type`, which the index can answer without a C++ evaluator.
-    let target_spelling = session.index().type_spelling_of(alias_fact);
+    let target_spelling = session.index().type_spelling_of(&alias_fact);
     let target = target_spelling.as_deref().unwrap_or("its target");
     let parameters: Vec<String> = alias_fact
         .parameters()
@@ -1459,7 +1459,7 @@ fn member_markdown(
                     let Some(file) = session.index().member_path(candidate) else {
                         return sema::overload::DeclaredParameters::default();
                     };
-                    session.declared_parameters_of(file, fact)
+                    session.declared_parameters_of(&file, &fact)
                 })
                 .collect();
             let template_parameters: Vec<Vec<String>> = candidates
@@ -1573,8 +1573,7 @@ fn member_markdown(
                 session
                     .index()
                     .member_fact(candidate)
-                    .and_then(|fact| fact.scope.as_ref())
-                    .map(ToString::to_string)
+                    .and_then(|fact| fact.scope.as_ref().map(ToString::to_string))
             })
             .unwrap_or_else(|| written.clone());
         let sentence = if call_selected.is_some() {
@@ -1672,7 +1671,7 @@ fn overloads_markdown(
                 let Some(file) = session.definition_path(declaration) else {
                     return sema::overload::DeclaredParameters::default();
                 };
-                session.declared_parameters_of(&file, fact)
+                session.declared_parameters_of(&file, &fact)
             })
             .collect();
         // One `text` read per declaration, and the files are held afterwards.
@@ -1770,7 +1769,7 @@ fn overloads_markdown(
             );
             let parameters = session
                 .index()
-                .parameter_types_of(&declaration_file, declaration_fact);
+                .parameter_types_of(&declaration_file, &declaration_fact);
             if let Some(arguments) =
                 session.the_deduced_arguments(view, offset, &names, &parameters)
             {
@@ -1817,6 +1816,7 @@ fn overloads_markdown(
     let first = &found.found[chosen_index.unwrap_or(0)];
     let first_fact = session.definition_fact(first);
     let qualified = first_fact
+        .as_ref()
         .map(|fact| fact.qualified_name())
         .unwrap_or_default();
     let distinct = shown_lines
@@ -1881,7 +1881,9 @@ fn overloads_markdown(
             first_file
                 .as_deref()
                 .unwrap_or_else(|| std::path::Path::new("")),
-            first_fact.map_or(0, |fact| fact.name_range.start_offset)
+            first_fact
+                .as_ref()
+                .map_or(0, |fact| fact.name_range.start_offset)
         )
     ));
     if files.len() > 1 {
@@ -2621,7 +2623,7 @@ fn declaration_markdown_with(
 ) -> String {
     let Some(mut found_fact) = substituted
         .cloned()
-        .or_else(|| session.definition_fact(found).cloned())
+        .or_else(|| session.definition_fact(found))
     else {
         return code_block("the answer does not resolve through the index");
     };
@@ -2720,7 +2722,6 @@ fn declaration_markdown_with(
                 .unwrap_or_else(|| found_file.clone()),
             session
                 .definition_fact(indexed)
-                .cloned()
                 .unwrap_or_else(|| found_fact.clone()),
         ),
         None => (found_file, found_fact.clone()),

@@ -363,7 +363,7 @@ fn the_declaration_is_a_value(context: &CheckContext<'_>, name: &str, at: usize)
             for declaration in found
                 .found
                 .iter()
-                .filter(|entry| index.path_of(entry.file) != Some(context.path))
+                .filter(|entry| index.path_of(entry.file).as_deref() != Some(context.path))
             {
                 if index
                     .definition_fact(declaration)
@@ -664,7 +664,7 @@ fn a_declaration_is_visible(context: &CheckContext<'_>, name: &str, at: usize) -
     // and the two are not comparable one by one once a directive has been expanded.
     match context.model.index().definitions(name, context.path) {
         Known::Yes(found) => found.found.iter().any(|declaration| {
-            context.model.index().path_of(declaration.file) != Some(context.path)
+            context.model.index().path_of(declaration.file).as_deref() != Some(context.path)
         }),
         // **"Not declared here" is the answer this rule exists for**, and it is an `Unknown` — the index does not
         // claim absence unless it was asked and found nothing. Every other reason is a name this layer cannot speak

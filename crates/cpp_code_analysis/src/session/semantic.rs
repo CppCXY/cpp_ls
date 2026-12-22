@@ -1149,7 +1149,7 @@ fn denotes_a_function_pointer(index: &ProjectIndex, declaring: &Path, written: &
         if found.kind != DeclKind::Type {
             return false;
         }
-        let Some(target) = index.type_spelling_of(found) else {
+        let Some(target) = index.type_spelling_of(&found) else {
             return false;
         };
         let target = target.to_string();

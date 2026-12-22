@@ -269,6 +269,9 @@ impl<F: FileProvider + Clone> Session<F> {
             known.remove(path);
         }
         self.documents.close(path);
+        if let Ok(mut open) = self.open_renderings.lock() {
+            open.remove(&queue_key(path));
+        }
         if unedited && let Some(text) = disk {
             // Keep the file at its disk text, closed, so the summary and every reading of it stay valid without a
             // queue round: the next query sees the same bytes the index already describes.

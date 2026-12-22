@@ -370,7 +370,10 @@ fn a_member_function_records_its_qualifiers_and_its_requires_clause() {
         foo.members
             .iter()
             .filter(|member| session.index().member_name(member) == "call")
-            .filter(|member| session.index().member_fact(member).is_some_and(is_const))
+            .filter(|member| session
+                .index()
+                .member_fact(member)
+                .is_some_and(|fact| is_const(&fact)))
             .count(),
         1,
         "one const `call` in Foo's member list"
@@ -829,7 +832,7 @@ fn a_returned_local_states_its_type() {
         .definition_fact(&known)
         .expect("the answer resolves through the index");
     assert_eq!(
-        session.index().returns_spelling_of(fact).as_deref(),
+        session.index().returns_spelling_of(&fact).as_deref(),
         Some("std::vector<int>"),
         "the local's declaration states the type the function returns"
     );

@@ -714,6 +714,7 @@ impl<F: FileProvider + Clone> Session<F> {
             } else if let Some(key) = key
                 && let Ok(mut misses) = self.refinement_misses.lock()
             {
+                cache::cache_lru::make_room_for_one_set(&mut misses, 16_384);
                 misses.insert(key);
             }
         }

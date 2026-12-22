@@ -190,7 +190,8 @@ impl<F: FileProvider + Clone> Session<F> {
             let Some(file) = index.member_path(member) else {
                 continue;
             };
-            let Some((parameters, qualifiers)) = signature_of(self, file, fact, written.as_deref())
+            let Some((parameters, qualifiers)) =
+                signature_of(self, &file, &fact, written.as_deref())
             else {
                 continue;
             };
@@ -199,7 +200,7 @@ impl<F: FileProvider + Clone> Session<F> {
                 class: class.to_string(),
                 name: fact.name.to_string(),
                 returns: index
-                    .returns_spelling_of(fact)
+                    .returns_spelling_of(&fact)
                     .map(|spelled| spelled.to_string()),
                 parameters,
                 qualifiers,

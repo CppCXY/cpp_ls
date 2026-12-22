@@ -1174,7 +1174,7 @@ pub(crate) fn a_buffer_is_the_text_the_analysis_reads() {
     match session.definition(&view, ReadingOffset::new(at)) {
         Known::Yes(found) => {
             assert_eq!(
-                session.index().definition_path(&found),
+                session.index().definition_path(&found).as_deref(),
                 Some(Path::new("/p/widget.h"))
             );
             assert_eq!(
@@ -1192,7 +1192,7 @@ pub(crate) fn a_buffer_is_the_text_the_analysis_reads() {
     // And the members are the buffer's, which is the half a definition jump cannot show.
     match session.members_of(&view, "Widget") {
         Known::Yes(members) => {
-            let names: Vec<&str> = members
+            let names: Vec<String> = members
                 .own()
                 .map(|member| session.index().member_name(member))
                 .collect();

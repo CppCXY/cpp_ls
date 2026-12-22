@@ -4354,13 +4354,13 @@ struct User : traits<int> { };
     let Known::Yes(list) = list else {
         panic!("`User` is a class: {list:?}");
     };
-    let names: Vec<&str> = list
+    let names: Vec<String> = list
         .members
         .iter()
         .map(|member| session.index().member_name(member))
         .collect();
     assert!(
-        names.contains(&"size_type"),
+        names.iter().any(|name| name == "size_type"),
         "the alias's target names `chosen<T>`, whose members are the base's: {names:?} (unlisted: {:?})",
         list.unlisted
             .iter()
@@ -4398,13 +4398,13 @@ struct User : traits<int> { };
     let Known::Yes(list) = list else {
         panic!("`User` is a class: {list:?}");
     };
-    let names: Vec<&str> = list
+    let names: Vec<String> = list
         .members
         .iter()
         .map(|member| session.index().member_name(member))
         .collect();
     assert!(
-        names.contains(&"size_type"),
+        names.iter().any(|name| name == "size_type"),
         "the inherited member comes through the definition's base: {names:?} (unlisted: {:?})",
         list.unlisted
             .iter()

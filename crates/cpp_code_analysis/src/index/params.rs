@@ -27,6 +27,7 @@ use smol_str::SmolStr;
 use crate::cache::summary::DeclaredType;
 use rustc_hash::FxHashMap;
 use std::mem::size_of;
+use std::sync::Arc;
 
 /// **One parameter, as the CST declares it.** The declaration/default are `SyntaxId`s, not text; a default value can
 /// be any expression (`std::map<int, int>{…}`, a lambda call, `sizeof(T) * 2`).
@@ -79,8 +80,11 @@ impl ParamsId {
 /// share it. Nothing here parses: the entries are built from CST facts and are immutable after indexing.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ParamsStore {
-    entries: Vec<Box<[ParameterFact]>>,
-    ids: FxHashMap<Box<[ParameterFact]>, ParamsId>,
+    /// **Shared `Arc` slices.** A caller that has to keep a parameter list past the summary's borrow (the cursor of
+    /// `ProjectIndex::parameter_facts_of`) clones one refcount instead of copying the list — or needing a pointer into
+    /// a map that may grow.
+    entries: Vec<Arc<[ParameterFact]>>,
+    ids: FxHashMap<Arc<[ParameterFact]>, ParamsId>,
 }
 
 impl ParamsStore {
@@ -100,12 +104,12 @@ impl ParamsStore {
         if facts.is_empty() {
             return ParamsId::NONE;
         }
-        let facts: Box<[ParameterFact]> = facts.into_boxed_slice();
+        let facts: Arc<[ParameterFact]> = Arc::from(facts);
         if let Some(id) = self.ids.get(&facts) {
             return *id;
         }
         let id = ParamsId(self.entries.len() as u32);
-        self.entries.push(facts.clone());
+        self.entries.push(Arc::clone(&facts));
         self.ids.insert(facts, id);
         id
     }
@@ -121,7 +125,19 @@ impl ParamsStore {
         self.entries.get(id.index()).map(|facts| facts.as_ref())
     }
 
-    pub fn entries(&self) -> &[Box<[ParameterFact]>] {
+    /// **The same list as a refcounted slice**, so a caller can hold it after the store/guard is gone. A miss is
+    /// `None`; an empty list is represented by [`ParamsId::NONE`] and is answered by
+    /// [`ParamsStore::shared_parameters`] with the shared empty slice.
+    pub fn shared(&self, id: ParamsId) -> Option<Arc<[ParameterFact]>> {
+        self.entries.get(id.index()).cloned()
+    }
+
+    /// **The list, or the shared empty slice** — the Arc-returning counterpart of [`ParamsStore::parameters`].
+    pub fn shared_parameters(&self, id: ParamsId) -> Arc<[ParameterFact]> {
+        self.shared(id).unwrap_or_else(|| no_parameters().clone())
+    }
+
+    pub fn entries(&self) -> &[Arc<[ParameterFact]>] {
         &self.entries
     }
 
@@ -145,14 +161,21 @@ impl ParamsStore {
 
     /// Lower-bound heap accounting, in the same style as the type store.
     pub fn accounting(&self) -> usize {
-        self.entries.len() * size_of::<Box<[ParameterFact]>>()
+        self.entries.len() * size_of::<Arc<[ParameterFact]>>()
             + self
                 .entries
                 .iter()
                 .map(|facts| facts.len() * size_of::<ParameterFact>())
                 .sum::<usize>()
-            + self.ids.len() * size_of::<(Box<[ParameterFact]>, ParamsId)>()
+            + self.ids.len() * size_of::<(Arc<[ParameterFact]>, ParamsId)>()
     }
+}
+
+/// **The one empty parameter list** — the answer for a function with no parameters or an unknown fact. It is one
+/// allocation for the process, not one per query.
+pub fn no_parameters() -> &'static Arc<[ParameterFact]> {
+    static EMPTY: std::sync::OnceLock<Arc<[ParameterFact]>> = std::sync::OnceLock::new();
+    EMPTY.get_or_init(|| Arc::from(Vec::<ParameterFact>::new()))
 }
 
 fn fact_of(parameter: CppParam) -> ParameterFact {
@@ -300,6 +323,26 @@ mod tests {
             source.parameters(first).len()
         );
         assert!(mapping.contains_key(&different));
+    }
+
+    /// **A shared parameter list is owned by its `Arc`, not by a slot in the store.** Growing the store until its
+    /// vectors reallocate must not invalidate a list a caller is still holding.
+    #[test]
+    fn a_shared_parameter_list_survives_store_growth() {
+        let mut store = ParamsStore::new();
+        let first = store.intern(parameters("void f(int a);\n"));
+        let held = store.shared(first).expect("the first list is interned");
+        for index in 0..2048 {
+            store.intern(parameters(&format!("void g{index}(double x, int y);\n")));
+        }
+        assert_eq!(held.len(), 1);
+        assert_eq!(held[0].name.as_deref(), Some("a"));
+        assert!(Arc::ptr_eq(
+            &held,
+            &store
+                .shared(first)
+                .expect("the same list is still in the store")
+        ));
     }
 
     #[test]

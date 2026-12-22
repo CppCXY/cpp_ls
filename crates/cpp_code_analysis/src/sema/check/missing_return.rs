@@ -175,7 +175,7 @@ fn the_promise_of_a_name(context: &CheckContext<'_>, spelling: &str, depth: usiz
     if fact.kind != DeclKind::Type {
         return Promise::AValue;
     }
-    let Some(spelled) = context.index().type_spelling_of(fact) else {
+    let Some(spelled) = context.index().type_spelling_of(&fact) else {
         return Promise::AValue;
     };
     match spelled.trim() {

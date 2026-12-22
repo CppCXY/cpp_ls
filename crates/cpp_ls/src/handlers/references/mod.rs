@@ -100,7 +100,7 @@ pub async fn on_references(
             Known::Yes(defined) => {
                 let first = defined.found.first()?;
                 let (first_file, first_fact) = session.definition_parts(first)?;
-                let places = places_of(session, first_fact, first_file, include_declaration);
+                let places = places_of(session, &first_fact, first_file, include_declaration);
                 let Known::Yes(places) = places else {
                     return None;
                 };

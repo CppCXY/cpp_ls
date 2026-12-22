@@ -46,7 +46,7 @@ pub(crate) fn a_declaration_only_a_macro_makes_is_found_once_the_session_has_coo
         panic!("the cooked reading declares it: {after:?}");
     };
     assert_eq!(
-        session.index().definition_path(&found),
+        session.index().definition_path(&found).as_deref(),
         Some(Path::new("/p/api.h"))
     );
     let at = session
@@ -115,7 +115,7 @@ pub(crate) fn a_header_the_user_never_opened_is_cooked_when_a_request_names_it()
         panic!("`api.h`'s cooked reading declares it: {after:?}");
     };
     assert_eq!(
-        session.index().definition_path(&found),
+        session.index().definition_path(&found).as_deref(),
         Some(Path::new("/p/api.h")),
         "the file that invoked the macro, which nobody opened"
     );
@@ -529,7 +529,7 @@ pub(crate) fn a_unit_read_reads_the_whole_program_once() {
         panic!("`api.h`'s cooked reading declares it: {after:?}");
     };
     assert_eq!(
-        session.index().definition_path(&found),
+        session.index().definition_path(&found).as_deref(),
         Some(Path::new("/p/api.h"))
     );
 
@@ -606,7 +606,7 @@ pub(crate) fn a_program_is_read_when_the_reader_stops_editing() {
         panic!("the macro's declaration is in the index after the program was read: {found:?}");
     };
     assert_eq!(
-        session.index().definition_path(&found),
+        session.index().definition_path(&found).as_deref(),
         Some(Path::new("/p/api.h")),
         "filed under the file that invoked the macro"
     );

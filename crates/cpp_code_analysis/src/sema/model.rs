@@ -177,7 +177,7 @@ impl<'a> SemanticModel<'a> {
 
     /// **A member's name**, resolved through the index — the accessor a consumer uses where it used to read
     /// `member.fact.name`.
-    pub fn member_name<'m>(&'m self, member: &'m ProjectMember) -> &'m str {
+    pub fn member_name(&self, member: &ProjectMember) -> String {
         self.index.member_name(member)
     }
 

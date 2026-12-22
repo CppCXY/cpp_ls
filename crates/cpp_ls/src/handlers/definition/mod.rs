@@ -227,7 +227,7 @@ pub async fn on_goto_definition_handler(
             let Some(uri) = path_to_uri(&file) else {
                 continue;
             };
-            let range = name_range(session, &file, fact).unwrap_or_default();
+            let range = name_range(session, &file, &fact).unwrap_or_default();
             ordered.push((Some(at) == chosen, Location { uri, range }));
         }
         // Stable, so everything that is not the chosen one keeps the order the index answered in.
@@ -270,7 +270,7 @@ fn a_definition_in_the_headers_unit(
     {
         return Some(GotoDefinitionResponse::Scalar(Location {
             uri,
-            range: name_range(session, &file, fact).unwrap_or_default(),
+            range: name_range(session, &file, &fact).unwrap_or_default(),
         }));
     }
 
@@ -456,7 +456,7 @@ fn definitions_where_there_are_bodies<F: FileProvider + Clone>(
         .map(|declaration| {
             session
                 .definition_parts(declaration)
-                .is_some_and(|(file, fact)| is_written_as_a_definition(session, &file, fact))
+                .is_some_and(|(file, fact)| is_written_as_a_definition(session, &file, &fact))
         })
         .collect();
 
@@ -574,7 +574,7 @@ fn chosen_definition(
             let Some(file) = session.definition_path(declaration) else {
                 return sema::overload::DeclaredParameters::default();
             };
-            session.declared_parameters_of(&file, fact)
+            session.declared_parameters_of(&file, &fact)
         })
         .collect();
     let template_parameters: Vec<Vec<String>> = found
