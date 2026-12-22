@@ -34,8 +34,6 @@
 //! say so where the choice is made.
 
 use crate::util;
-use cpp_code_analysis::DiskFiles;
-use cpp_code_analysis::Session;
 use cpp_formatter::config;
 use cpp_formatter::format_file;
 use cpp_formatter::format_range;
@@ -94,7 +92,7 @@ async fn format_request(
         let path = uri_to_file_path(&uri)?;
         // **No `session.view` here**: formatting needs the text and the path, not the file's index entry — and a view
         // is exactly what a file that was opened but never parsed does not have yet.
-        let text = read_text(session, &path)?;
+        let text = util::read_text(session, &path)?;
         let formatter = Formatter::of(session.project_config().config.format.formatter());
         Some((path, text, formatter))
     })
@@ -230,15 +228,6 @@ pub fn edits_between(old: &str, formatted: &str) -> Vec<TextEdit> {
         },
         new_text: new_middle,
     }]
-}
-
-/// **The text of a file as the session has it**: the held copy when it has read one, the file on disk otherwise.
-///
-/// `held` is what a formatting request usually finds (the buffer was opened and the analysis read it); the disk read is
-/// the fallback for a file that is open but not yet read, which is the state a client that formats right after
-/// `didOpen` can put the server in.
-fn read_text(session: &Session<DiskFiles>, path: &Path) -> Option<String> {
-    util::read_text(session, path)
 }
 
 /// The capabilities this module advertises: whole-file formatting and the range form of it.

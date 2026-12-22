@@ -384,6 +384,12 @@ impl FileIdTable {
 /// Built incrementally: [`ProjectIndex::insert`] takes a summary that some other layer produced, which is what
 /// keeps this type free of any opinion about parsing, caching or the filesystem.
 #[derive(Debug, Default)]
+/// # Lock order
+///
+/// These locks are leaves too: each memo is acquired, read/updated and released before the next one is taken.
+/// `walking` + `walk_done` (single-flight) is only an ownership claim; it must not be held while a caller waits for
+/// another lock belonging to the same projection. Methods on `&mut self` are the exclusive-writer boundary and may
+/// use `get_mut` instead of locking. The outer Session lock is always acquired first, never from inside a memo.
 pub struct ProjectIndex {
     /// **The session VFS's path↔id table** — registered by whoever holds the VFS, never minted here.
     ///

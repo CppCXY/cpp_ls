@@ -261,7 +261,6 @@ impl ReRead {
 /// **The worklist of one closure walk**: what has been seen (so a diamond is read once) and what has been prepared.
 struct ClosureFrontier {
     seen: HashSet<String>,
-    done: Vec<(PathBuf, Prepared)>,
 }
 
 /// **One file of a closure walk, and the jobs for the files it includes.**
@@ -273,6 +272,7 @@ fn prepare_one<'scope, F, W>(
     store: &'scope SummaryStore<F>,
     scope: &'scope Scope<'scope>,
     frontier: &'scope std::sync::Mutex<ClosureFrontier>,
+    done: &'scope std::sync::mpsc::Sender<(PathBuf, Prepared)>,
     wanted: &'scope W,
     budget: usize,
     path: PathBuf,
@@ -282,29 +282,30 @@ fn prepare_one<'scope, F, W>(
 {
     let prepared = store.prepare_telling(&path, &mut |targets| {
         let mut queued = Vec::new();
-        {
-            let mut frontier = frontier
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            for target in targets {
+        for target in targets {
+            // **Normalize before taking the shared set.** Case folding and separator normalization are the
+            // expensive half of this step; holding the frontier lock through them made every worker queue on it.
+            let key = normalize_path(target, cfg!(windows));
+            {
+                let mut frontier = frontier
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
                 if frontier.seen.len() >= budget {
-                    break;
+                    continue;
                 }
-                if !wanted(target) || !frontier.seen.insert(normalize_path(target, cfg!(windows))) {
+                if !wanted(target) || !frontier.seen.insert(key) {
                     continue;
                 }
                 queued.push(target.clone());
             }
         }
         for target in queued {
-            scope.spawn(move || prepare_one(store, scope, frontier, wanted, budget, target));
+            scope.spawn(move || {
+                prepare_one(store, scope, frontier, done, wanted, budget, target);
+            });
         }
     });
-    frontier
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .done
-        .push((path, prepared));
+    let _ = done.send((path, prepared));
 }
 
 /// A file read, looked up and — when the disk had nothing — parsed, waiting to be put in the index.
@@ -1402,7 +1403,6 @@ impl<F: FileProvider> SummaryStore<F> {
     {
         let frontier = std::sync::Mutex::new(ClosureFrontier {
             seen: HashSet::new(),
-            done: Vec::new(),
         });
         let mut seeds = Vec::new();
         {
@@ -1419,18 +1419,26 @@ impl<F: FileProvider> SummaryStore<F> {
 
         let frontier_ref = &frontier;
         let wanted_ref = &wanted;
+        let (done, finished) = std::sync::mpsc::channel();
+        let done_ref = &done;
         compute.scope(|scope| {
             for seed in seeds {
                 scope.spawn(move || {
-                    prepare_one(self, scope, frontier_ref, wanted_ref, budget, seed);
+                    prepare_one(
+                        self,
+                        scope,
+                        frontier_ref,
+                        done_ref,
+                        wanted_ref,
+                        budget,
+                        seed,
+                    );
                 });
             }
         });
+        drop(done);
 
-        frontier
-            .into_inner()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .done
+        finished.into_iter().collect()
     }
 
     /// [`SummaryStore::prepare`] for many files at once, on the session's compute.

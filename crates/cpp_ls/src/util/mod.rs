@@ -13,6 +13,7 @@
 
 use cpp_code_analysis::FileProvider;
 use cpp_code_analysis::Session;
+use cpp_code_analysis::read_local_text;
 use cpp_parser::CppTokenKind;
 use cpp_parser::LexerConfig;
 use cpp_parser::is_trivia;
@@ -31,7 +32,7 @@ pub use kind::symbol_kind;
 pub use messages::set_locale;
 pub use position::{
     file_offset_at_position, file_offset_at_position_in_written, line_body, offset_at_position,
-    position_at_offset, position_in, position_in_file, utf16_column,
+    position_at_offset, position_in, position_in_file,
 };
 // `position_in_file` is the one a handler wants for a file the VFS is holding; `position_in` is the piece it is
 // built from, and what a handler with its own text and line index uses — a declaration in a header this session
@@ -77,7 +78,7 @@ pub(crate) fn read_text<F: FileProvider + Clone>(
             .workspace
             .fallback_encoding
             .as_deref();
-        cpp_code_analysis::read_local_text(path, fallback).ok()
+        read_local_text(path, fallback).ok()
     })
 }
 

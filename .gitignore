@@ -1,3 +1,4 @@
 /target
 .cppls/
 lint/__pycache__/
+docs/cpp-code-analysis-baseline

@@ -703,6 +703,13 @@ pub struct SessionRevision {
     documents: u64,
 }
 
+/// # Lock order
+///
+/// The locks on this struct are leaves for independent cache maps: a thread holding one must not acquire another
+/// Session cache lock. Invalidation helpers take them one at a time (or clone out and release before the next).
+/// The outer layers are `AnalysisState`'s gate / `RwLock<Session>`; the Session fields are always inside that
+/// boundary. `Compute`'s own state → scopes → queue order never calls Session code while holding a pool lock.
+/// Keep this direction when adding a cache: nested Session-cache locks are how lock-order bugs start.
 pub struct Session<F: FileProvider = DiskFiles> {
     root: PathBuf,
     identity: Arc<()>,

@@ -1111,12 +1111,28 @@ impl PendingSummaries {
 /// commit at that size is noise next to the parse it follows.
 const BATCH: usize = 32;
 
-/// **The handles this process holds, by directory.** See the note on [`SummaryCache`]: two stores over one cache must
-/// be one writer, or a summary written through one is invisible to the other until a flush that may never come.
+/// **One cache file's opening coordination.** The map lock is held only to find this slot; a thread that opens the
+/// database owns the slot's `opening` flag while every other caller waits on `ready` — so redb's disk I/O never
+/// runs under the process-wide table lock. A ready entry is weak, so closing the last store still releases the
+/// database and buffers.
+#[derive(Default)]
+struct SharedHandle {
+    state: std::sync::Mutex<SharedHandleState>,
+    ready: std::sync::Condvar,
+}
+
+#[derive(Default)]
+struct SharedHandleState {
+    opening: bool,
+    handle: Option<std::sync::Weak<SummaryCache>>,
+}
+
+/// **The handle-coordination slots, by directory and file.** See the note on [`SummaryCache`]: two live stores
+/// over one cache must share one handle, or a summary written through one is invisible to the other until a flush.
 fn open_handles()
--> &'static std::sync::Mutex<std::collections::HashMap<String, std::sync::Weak<SummaryCache>>> {
+-> &'static std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<SharedHandle>>> {
     static HANDLES: std::sync::OnceLock<
-        std::sync::Mutex<std::collections::HashMap<String, std::sync::Weak<SummaryCache>>>,
+        std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<SharedHandle>>>,
     > = std::sync::OnceLock::new();
     HANDLES.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
 }
@@ -1138,22 +1154,52 @@ pub fn shared_named(
         directory.to_string_lossy().to_lowercase(),
         file_name
     );
-    let Ok(mut handles) = open_handles().lock() else {
-        return None;
+    let slot = {
+        let Ok(mut handles) = open_handles().lock() else {
+            return None;
+        };
+        std::sync::Arc::clone(
+            handles
+                .entry(key)
+                .or_insert_with(|| std::sync::Arc::new(SharedHandle::default())),
+        )
     };
-    if let Some(handle) = handles.get(key.as_str()).and_then(std::sync::Weak::upgrade) {
-        return Some(handle);
+    // **The table lock is already gone here.** One caller opens while the others sleep on this slot's condvar.
+    let mut state = slot
+        .state
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    loop {
+        if let Some(weak) = &state.handle {
+            if let Some(handle) = weak.upgrade() {
+                return Some(handle);
+            }
+            state.handle = None;
+        }
+        if state.opening {
+            state = slot
+                .ready
+                .wait(state)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            continue;
+        }
+        state.opening = true;
+        break;
     }
-    let opened = std::sync::Arc::new(SummaryCache::open_named(
-        directory,
-        file_name,
-        reading_fingerprint,
-    )?);
-    // **A weak entry only deduplicates live stores.** The old table held one strong `Arc` per directory forever,
-    // so closing a project still pinned its redb database and buffers. A live `SummaryStore` keeps its handle;
-    // once none does, the next caller opens the database again and sees the rows the last flush committed.
-    handles.insert(key, std::sync::Arc::downgrade(&opened));
-    Some(opened)
+    drop(state);
+    let opened = SummaryCache::open_named(directory, file_name, reading_fingerprint);
+    let mut state = slot
+        .state
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    state.opening = false;
+    let result = opened.map(|cache| {
+        let handle = std::sync::Arc::new(cache);
+        state.handle = Some(std::sync::Arc::downgrade(&handle));
+        handle
+    });
+    slot.ready.notify_all();
+    result
 }
 
 impl SummaryCache {
@@ -1761,6 +1807,34 @@ mod tests {
         drop(second);
         let reopened = shared_named(&directory, "shared.redb", 42).expect("reopens after release");
         drop(reopened);
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    /// **Eight callers racing to open one cache file get one handle** — the per-key slot serializes the open
+    /// without holding the table lock, and every waiter upgrades the same live handle.
+    #[test]
+    fn concurrent_openers_share_one_handle() {
+        let directory = scratch("concurrent-handle");
+        let handles: Vec<_> = std::thread::scope(|scope| {
+            let joins: Vec<_> = (0..8)
+                .map(|_| {
+                    let directory = directory.clone();
+                    scope.spawn(move || shared_named(&directory, "concurrent.redb", 42))
+                })
+                .collect();
+            joins
+                .into_iter()
+                .map(|join| join.join().expect("no opener panics"))
+                .collect()
+        });
+        let first = handles[0]
+            .as_ref()
+            .expect("the first caller opens the file");
+        for handle in &handles {
+            let handle = handle.as_ref().expect("every caller gets a handle");
+            assert!(std::sync::Arc::ptr_eq(first, handle));
+        }
+        drop(handles);
         let _ = std::fs::remove_dir_all(&directory);
     }
 }

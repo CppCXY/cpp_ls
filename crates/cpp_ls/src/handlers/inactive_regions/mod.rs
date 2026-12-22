@@ -17,7 +17,7 @@
 
 use cpp_parser::LineIndex;
 use cpp_parser::SourceRange;
-use lsp_types::{Position, Range, Uri};
+use lsp_types::{Range, Uri};
 use serde_json::json;
 
 use crate::context::ServerContextSnapshot;
@@ -141,11 +141,4 @@ fn ranges_of(text: &str, spans: &[SourceRange]) -> Vec<Range> {
             Some(Range::new(start, end))
         })
         .collect()
-}
-
-/// A position is the protocol's line and column; this exists so the module above reads as ranges rather than as
-/// offsets, and so a future change of unit has one place to land.
-#[allow(dead_code)]
-fn at(text: &str, index: &LineIndex, offset: usize) -> Option<Position> {
-    position_in(text, index, offset)
 }

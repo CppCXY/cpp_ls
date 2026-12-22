@@ -803,13 +803,17 @@ fn name_level_locations<F: FileProvider + Clone>(
     offset: file::coordinates::ReadingOffset,
     include_declaration: bool,
 ) -> Vec<Location> {
+    // **One text and one LineIndex per file for the whole result list.** `position_of` used to read and re-index
+    // the file for each endpoint of each reference — a reference-heavy file paid that hundreds of times.
+    let mut loaded: std::collections::HashMap<std::path::PathBuf, Option<(String, LineIndex)>> =
+        std::collections::HashMap::new();
     name_level_offsets(session, view, offset, include_declaration)
         .into_iter()
         .filter_map(|(file, range)| {
             let uri = path_to_uri(&file)?;
             let (Some(start), Some(end)) = (
-                position_of(session, &file, range.start_offset),
-                position_of(session, &file, range.end_offset()),
+                position_of(session, &file, range.start_offset, &mut loaded),
+                position_of(session, &file, range.end_offset(), &mut loaded),
             ) else {
                 return None;
             };
@@ -832,13 +836,21 @@ fn position_of<F: FileProvider + Clone>(
     session: &Session<F>,
     file: &std::path::Path,
     offset: usize,
+    loaded: &mut std::collections::HashMap<std::path::PathBuf, Option<(String, LineIndex)>>,
 ) -> Option<lsp_types::Position> {
     if let Some(held) = session.files().held(file) {
         return util::position_in(&held.text, &held.line_index, offset);
     }
-    let text = util::read_text(session, file)?;
-    let index = LineIndex::parse(&text);
-    util::position_in(&text, &index, offset)
+    let (text, index) = loaded
+        .entry(file.to_path_buf())
+        .or_insert_with(|| {
+            util::read_text(session, file).map(|text| {
+                let index = LineIndex::parse(&text);
+                (text, index)
+            })
+        })
+        .as_ref()?;
+    util::position_in(text, index, offset)
 }
 /// The **innermost class** whose body contains `offset` — by name, which is what a `DeclFact::scope` carries.
 ///
@@ -1179,8 +1191,9 @@ mod a_file_the_session_does_not_hold {
 
         // The `size` of line 2, counted from zero: its position is line 1, character 8.
         let at = "struct Widget {\n    int ".len();
-        let found =
-            position_of(&session, &header, at).expect("the file is read for its line index");
+        let mut loaded = std::collections::HashMap::new();
+        let found = position_of(&session, &header, at, &mut loaded)
+            .expect("the file is read for its line index");
         println!("{header:?} at {at} → {found:?}");
         assert_eq!(found.line, 1);
         assert_eq!(found.character, 8);

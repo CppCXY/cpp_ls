@@ -11,7 +11,8 @@ use std::time::Instant;
 use clap::Args;
 use cpp_code_analysis::compute::{Compute, DEFAULT_STACK_BYTES, default_workers};
 use cpp_code_analysis::{
-    DiskFiles, FileView, OpenDocuments, Session, SessionFiles, WatchFilter, read_local_text,
+    DiskFiles, FileView, OpenDocuments, Session, SessionFiles, WatchFilter, project,
+    read_local_text,
 };
 
 /// Where the question's project and file are.
@@ -130,7 +131,7 @@ pub fn open(args: &ProjectArgs) -> Result<Opened, String> {
             // **A local file may be in the fallback encoding, not UTF-8.** The target is read before the session
             // because it is also the place the question is aimed at; loading the project's configuration here
             // supplies the same fallback the session will use for every header.
-            let fallback = cpp_code_analysis::project::load_config(&DiskFiles, &root, None)
+            let fallback = project::load_config(&DiskFiles, &root, None)
                 .config
                 .workspace
                 .fallback_encoding;

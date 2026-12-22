@@ -25,12 +25,11 @@ use cpp_code_analysis::{FileView, OutlineSymbol};
 use cpp_parser::CppSyntaxKind;
 use cpp_parser::CppSyntaxNode;
 use cpp_parser::CppTokenKind;
-use cpp_parser::LineIndex;
 use cpp_parser::SourceRange;
 use cpp_parser::is_trivia;
 use lsp_types::{
-    ClientCapabilities, DocumentSymbol, DocumentSymbolParams, DocumentSymbolResponse, OneOf,
-    Position, Range, ServerCapabilities,
+    ClientCapabilities, DocumentSymbol, DocumentSymbolParams, DocumentSymbolResponse, OneOf, Range,
+    ServerCapabilities,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -347,20 +346,9 @@ fn range_in_file(view: &FileView, range: SourceRange) -> Option<Range> {
     let text = view.written_text().unwrap_or(&view.source);
     let lines = view.written_lines();
     Some(Range::new(
-        file_position(text, lines, range.start_offset)?,
-        file_position(text, lines, range.end_offset())?,
+        util::position_in(text, lines, range.start_offset)?,
+        util::position_in(text, lines, range.end_offset())?,
     ))
-}
-
-/// One byte offset in `text`, as a client's position — **the file's** coordinates, through the file's own index.
-///
-/// These three lines are `crate::util::position_in`'s body. It is private because every other handler reaches it
-/// through a seam that first takes a *reading* offset, and this is the one caller whose offsets are already the
-/// file's — see [`range_in_file`].
-fn file_position(text: &str, lines: &LineIndex, offset: usize) -> Option<Position> {
-    let (line, column) = lines.position_of(offset, text)?;
-    let body = util::line_body(text, lines, line)?;
-    Some(Position::new(line as u32, util::utf16_column(body, column)))
 }
 
 pub struct DocumentSymbolCapabilities;
@@ -922,7 +910,7 @@ public:
 
         let lines = LineIndex::parse(text);
         let placed =
-            file_position(text, &lines, start_of_line_4).expect("the offset is in the text");
+            util::position_in(text, &lines, start_of_line_4).expect("the offset is in the text");
 
         assert_eq!(
             (placed.line, placed.character),

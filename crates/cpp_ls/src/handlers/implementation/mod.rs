@@ -145,6 +145,11 @@ pub fn definitions_of<F: FileProvider + Clone>(
     let summaries = session.index().all_summaries();
 
     for (path, summary) in &summaries {
+        // **Borrow the session's held text when there is one, and read a disk-only file at most once.** The old
+        // `ends_with_a_body` helper read and decoded the whole file again for every candidate; even a VFS-held file
+        // was copied to a new `String`. The disk fallback stays lazy for files whose facts are all definitions.
+        let held = session.files().held(path);
+        let mut loaded_from_disk: Option<Option<String>> = None;
         for fact in &summary.declarations {
             if fact.kind != DeclKind::Function {
                 continue;
@@ -168,8 +173,20 @@ pub fn definitions_of<F: FileProvider + Clone>(
             // The text test stays as a fallback for the one state the flag cannot describe: a fact that says `false`
             // while its range does end with a `}` — a declaration whose body the reading did not attach. It costs one
             // read per candidate file, and only for the name the cursor is on.
-            if !fact.definition && !ends_with_a_body(session, path, fact.range) {
-                continue;
+            if !fact.definition {
+                let text: Option<&str> = match held {
+                    Some(held) => Some(held.text.as_ref()),
+                    None => loaded_from_disk
+                        .get_or_insert_with(|| util::read_text(session, path))
+                        .as_deref(),
+                };
+                let ends_with_a_body = text.is_some_and(|text| {
+                    text.get(fact.range.start_offset..fact.range.end_offset())
+                        .is_some_and(|declaration| declaration.trim_end().ends_with('}'))
+                });
+                if !ends_with_a_body {
+                    continue;
+                }
             }
             push_location(session, path, fact.name_range, &mut locations);
         }
@@ -194,18 +211,6 @@ fn the_same_class(left: Option<&str>, right: Option<&str>) -> bool {
     }
 }
 
-/// Does the text at `range` in `path` end with a `}` — that is, is this declaration a definition?
-fn ends_with_a_body<F: FileProvider + Clone>(
-    session: &Session<F>,
-    path: &std::path::Path,
-    range: SourceRange,
-) -> bool {
-    let Some(text) = util::read_text(session, path) else {
-        return false;
-    };
-    text.get(range.start_offset..range.end_offset())
-        .is_some_and(|declaration| declaration.trim_end().ends_with('}'))
-}
 /// Every declaration that implements `name` — the derived classes, and their members of that name.
 ///
 /// A free function so that a test can ask it without a client, and generic over the provider for the same reason
