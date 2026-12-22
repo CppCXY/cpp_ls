@@ -15,6 +15,7 @@ use cpp_parser::MacroEnvironment;
 use cpp_parser::MacroFacts;
 use cpp_parser::SourceRange;
 use cpp_parser::lex;
+use cpp_toolchain::FileId;
 
 /// **The regions of a file this configuration does not compile**, with the one fact a caller that paints them must
 /// respect — the answer to "may I paint these?" in one value.
@@ -65,7 +66,7 @@ impl<F: FileProvider + Clone> Session<F> {
     /// reader is editing — comments, directives, folds, selections and cursor positions — and it deliberately has no
     /// syntax tree. A caller that needs meaning asks [`Session::view`] and maps its file offset with
     /// [`crate::FileView::reading_offset_of`].
-    pub fn tokens_of(&self, id: crate::FileId) -> Option<TokensOf> {
+    pub fn tokens_of(&self, id: FileId) -> Option<TokensOf> {
         let file = self.vfs.get_ref(id)?;
         Some(self.tokens_for(file))
     }
@@ -196,7 +197,7 @@ impl<F: FileProvider + Clone> Session<F> {
     }
 
     /// [`Session::view`] for a caller holding the file's [`FileId`] — no path lookup on the hot query path.
-    pub fn view_of(&self, id: crate::FileId) -> Option<FileView> {
+    pub fn view_of(&self, id: FileId) -> Option<FileView> {
         let file = self.vfs.get_ref(id)?;
 
         // **The rendering, or a request for it — never the file's own tokens.**

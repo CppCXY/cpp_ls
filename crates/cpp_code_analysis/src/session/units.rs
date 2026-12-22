@@ -12,6 +12,7 @@ use crate::IndexedUnit;
 use crate::ProjectIndex;
 use crate::RenderedUnit;
 use crate::TranslationUnit;
+use crate::VfsFile;
 use crate::cache;
 use crate::completion;
 use crate::effect;
@@ -140,7 +141,7 @@ impl<F: FileProvider + Clone> Session<F> {
     }
 
     /// **The file with this id, borrowed from the VFS** — no read and no allocation.
-    pub fn file(&self, id: FileId) -> Option<&crate::VfsFile> {
+    pub fn file(&self, id: FileId) -> Option<&VfsFile> {
         self.vfs.get_ref(id)
     }
 
