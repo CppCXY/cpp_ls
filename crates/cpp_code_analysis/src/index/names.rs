@@ -30,9 +30,12 @@
 //! visited them in, and two runs over one project answer in one order. Within a file the own summary (reading 0) comes
 //! before the programs that read it, because a file read as a program is a *second* answer about the same text.
 
+#[cfg(test)]
 use std::collections::{BTreeMap, HashMap, HashSet};
+#[cfg(test)]
 use std::ops::Bound;
 
+#[cfg(test)]
 use crate::summary::DeclFact;
 
 /// Where one fact lives: which file (by sequence number), which of its readings, and which entry of that list.
@@ -50,6 +53,7 @@ pub(crate) struct Posting {
 }
 
 impl Posting {
+    #[cfg(test)]
     fn new(file: u32, reading: u32, index: usize) -> Self {
         debug_assert!(
             index < u32::MAX as usize,
@@ -76,6 +80,7 @@ impl Posting {
     }
 }
 
+#[cfg(test)]
 #[derive(Debug, Default)]
 pub(super) struct NameIndex {
     by_name: HashMap<Box<str>, Vec<Posting>>,
@@ -87,6 +92,7 @@ pub(super) struct NameIndex {
     sorted: BTreeMap<Box<str>, Vec<Box<str>>>,
 }
 
+#[cfg(test)]
 impl NameIndex {
     /// Add the facts of one of a file's readings — its own summary (reading `0`) or one program's reading of it.
     pub fn add_declarations(&mut self, file: u32, reading: u32, facts: &[DeclFact]) {
@@ -242,6 +248,7 @@ pub struct NameIndexCost {
 }
 
 /// Insert keeping the list sorted. A file that is new has the largest sequence number, so the common case is a push.
+#[cfg(test)]
 fn insert_sorted(map: &mut HashMap<Box<str>, Vec<Posting>>, key: &str, posting: Posting) {
     let list = match map.get_mut(key) {
         Some(list) => list,
@@ -260,6 +267,7 @@ fn insert_sorted(map: &mut HashMap<Box<str>, Vec<Posting>>, key: &str, posting: 
 /// Drop one file's postings of one reading from `key`'s list — they are contiguous, so this is one `drain`.
 ///
 /// Answers whether the list is now empty and was dropped.
+#[cfg(test)]
 fn remove_range(
     map: &mut HashMap<Box<str>, Vec<Posting>>,
     key: &str,

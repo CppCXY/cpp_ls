@@ -1308,7 +1308,7 @@ impl ProjectIndex {
         // Remove the edges the previous version of this file contributed, so that a deleted `#include` stops
         // making its target reachable. Without this, an edge would outlive the line that wrote it.
         let previous = self.summary_at_key(&path);
-        let sequence = if let Some(previous) = previous {
+        let _sequence = if let Some(previous) = previous {
             let sequence = self.sequence[&path];
 
             for target in include_targets(previous.as_ref()) {
@@ -1316,10 +1316,6 @@ impl ProjectIndex {
                     includers.remove(&path);
                 }
             }
-
-            // The names the previous text declared and the macros it defined stop being findable under this file.
-            self.names
-                .remove_declarations(sequence, 0, &previous.declarations);
 
             // **The cooked reading describes the file *under the key it was built with***, so a summary filed under
             // a different key takes it with it. Both halves of the key are the reason: a different content hash means
@@ -1355,16 +1351,6 @@ impl ProjectIndex {
             // **The key is normalized when it is written**, not when it is asked for. `path` was normalized above,
             // so one insert is the whole key: a second `normalize(path)` here produced the same String again.
             self.sequence.insert(path.clone(), sequence);
-
-            // A reading filed before its summary (the contract says it should not be, but `insert_cooked` does not
-            // refuse) is findable from the moment the file has a number to be found under — every reading of it,
-            // under the id it was filed with.
-            if let Some(readings) = self.cooked.get(&path) {
-                for (id, reading) in readings.every() {
-                    self.names
-                        .add_declarations(sequence, id, &reading.declarations);
-                }
-            }
 
             sequence
         };
@@ -1404,8 +1390,6 @@ impl ProjectIndex {
             self.module_interfaces.insert(full, path.clone());
         }
 
-        self.names
-            .add_declarations(sequence, 0, &summary.declarations);
         // **What a walk reads from this file**, recorded as it is filed: the includes it resolved, the conditions its
         // guards ask, and the macro facts a condition can read — and nothing else. A body edit changes none of them,
         // which is what lets the walk that read this file keep answering. See
@@ -1481,19 +1465,6 @@ impl ProjectIndex {
         // that list or read out of the wrong slot until the whole closure was rebuilt. `forget` still removes
         // everything the number *finds* — the summary, the readings, the postings — so a query that reaches the path
         // through `order` finds nothing to answer with. The pair `(sequence, path)` is stable for the session.
-        let sequence = self
-            .sequence
-            .get(&path)
-            .copied()
-            .or_else(|| self.sequence.get(&normalize(Path::new(&path))).copied());
-        if let Some(sequence) = sequence {
-            // `order` and `sequence` are **not** removed — see the comment above: a file keeps its number for the
-            // session, so a cached closure order survives an edit. What it finds is gone: the summary, the readings
-            // and the postings below.
-            self.names
-                .remove_declarations(sequence, 0, &summary.declarations);
-        }
-
         true
     }
 
@@ -1803,19 +1774,6 @@ impl ProjectIndex {
                 || path.ends_with("iostream")
                 || path.ends_with("json.hpp"));
 
-        if let Some(&sequence) = self.sequence.get(&path) {
-            let previous = self
-                .cooked
-                .get(&path)
-                .and_then(|readings| readings.reading(id))
-                .map(|previous| &previous.declarations);
-            if let Some(previous) = previous {
-                self.names.remove_declarations(sequence, id, previous);
-            }
-            self.names
-                .add_declarations(sequence, id, &reading.declarations);
-        }
-
         // **Filed, in place of whatever that program (or the file itself) read before.**
 
         let before = self
@@ -1941,12 +1899,6 @@ impl ProjectIndex {
         if let Ok(mut dropped) = self.forgotten_readings.lock() {
             dropped.insert(path.to_string());
         }
-        if let Some(&sequence) = self.sequence.get(path) {
-            for (id, reading) in readings.every() {
-                self.names
-                    .remove_declarations(sequence, id, &reading.declarations);
-            }
-        }
     }
 
     /// **Files whose cooked readings were dropped by a re-keyed summary** — drain them and let the session forget
@@ -2021,7 +1973,7 @@ impl ProjectIndex {
     /// the payloads they point at, and one container header each. Spare capacity and the maps' own tables are not
     /// counted, so this is a lower bound.
     pub fn table_accounting(&self) -> TableCost {
-        let names = self.names.accounting();
+        let names = index::names::NameIndexCost::default();
         // **The include graph**: one set of includers per file, and the file names again as set members. A project's
         // `included_by` is where "which files does this header affect" is answered, so it grows with the edges rather
         // than with the files.
@@ -2320,6 +2272,7 @@ impl ProjectIndex {
         }
 
         let mut hits: Vec<Hit> = Vec::new();
+        let names = self.symbol_spellings();
 
         if !bare.contains("::") {
             // **One word is about the name.** The names are kept sorted by their lowercase form, which is the order
@@ -2330,16 +2283,18 @@ impl ProjectIndex {
             // prefix     the keys from the query on, while they begin with it        (a range, not a scan)
             // substring  the remaining keys that contain it                          (a scan that stops early)
             // ```
-            if let Some(spellings) = self.names.spellings_of(bare) {
+            if let Some(spellings) = names.get(bare) {
                 self.open_group(spellings, Some(0), bare, limit, &mut hits);
             }
 
             if hits.len() < limit {
-                for (key, spellings) in self.names.lowered_from(bare) {
+                for (key, spellings) in names
+                    .range::<str, _>((std::ops::Bound::Included(bare), std::ops::Bound::Unbounded))
+                {
                     if !key.starts_with(bare) {
                         break;
                     }
-                    if key == bare {
+                    if key.as_ref() == bare {
                         continue;
                     }
                     self.open_group(spellings, Some(1), bare, limit, &mut hits);
@@ -2350,7 +2305,7 @@ impl ProjectIndex {
             }
 
             if hits.len() < limit {
-                for (key, spellings) in self.names.lowered_from("") {
+                for (key, spellings) in &names {
                     if key.starts_with(bare) || !key.contains(bare) {
                         continue;
                     }
@@ -2366,7 +2321,10 @@ impl ProjectIndex {
             // the tail of its qualified name.
             let last_asked = bare.rsplit("::").next().unwrap_or_default();
 
-            for (key, spellings) in self.names.lowered_from(last_asked) {
+            for (key, spellings) in names.range::<str, _>((
+                std::ops::Bound::Included(last_asked),
+                std::ops::Bound::Unbounded,
+            )) {
                 if !key.starts_with(last_asked) {
                     break;
                 }
@@ -2410,12 +2368,12 @@ impl ProjectIndex {
     ) {
         let start = into.len();
         for spelling in spellings {
-            let postings = self.names.named(spelling);
+            let postings = self.postings_for_name(spelling);
             let stop_at = match postings.len() > POPULAR_NAME {
                 true => start + limit,
                 false => usize::MAX,
             };
-            self.hits_in(postings, rank, wanted, stop_at, into);
+            self.hits_in(&postings, rank, wanted, stop_at, into);
         }
         into[start..].sort_by(hit_order);
     }
@@ -3054,6 +3012,39 @@ impl ProjectIndex {
         postings.sort_unstable();
         postings.dedup();
         postings
+    }
+
+    fn symbol_spellings(&self) -> BTreeMap<Box<str>, Vec<Box<str>>> {
+        let Ok(host) = self.database.lock() else {
+            return BTreeMap::new();
+        };
+        let snapshot = host.snapshot();
+        let db = snapshot.db();
+        let mut spellings: BTreeMap<Box<str>, Vec<Box<str>>> = BTreeMap::new();
+        let mut add = |name: &str| {
+            let key = index::names::lowercase(name).into_boxed_str();
+            let spelling: Box<str> = name.into();
+            let bucket = spellings.entry(key).or_default();
+            if !bucket.contains(&spelling) {
+                bucket.push(spelling);
+            }
+        };
+        for key in self.order.values() {
+            if let Some(input) = snapshot.file_summary_input(key) {
+                for name in crate::db::summary_name_postings(db, input).by_name.keys() {
+                    add(name);
+                }
+            }
+            for input in snapshot.cooked_readings(key) {
+                for name in crate::db::cooked_name_postings(db, input).by_name.keys() {
+                    add(name);
+                }
+            }
+        }
+        for bucket in spellings.values_mut() {
+            bucket.sort();
+        }
+        spellings
     }
 
     /// See [`ProjectIndex::name_postings`].

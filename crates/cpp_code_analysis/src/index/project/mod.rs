@@ -43,7 +43,7 @@ use std::sync::Arc;
 
 use cpp_parser::CppSyntaxKind;
 
-use super::names::{NameIndex, Posting};
+use super::names::Posting;
 use crate::Visibility;
 use crate::file::paths::normalize_path;
 use crate::include::graph::Marked;
@@ -441,7 +441,6 @@ pub struct ProjectIndex {
 
     /// The inverted index — see [`crate::index::names`]. Derived from `summaries` and `cooked`, and updated in the
     /// same call that changes either; nothing else writes it.
-    names: NameIndex,
     /// For each file, the files that include it. Derived from the summaries; see the module documentation.
     included_by: HashMap<String, BTreeSet<String>>,
     /// **Which file declares each module** — the second visibility edge, beside `included_by`.

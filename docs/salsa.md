@@ -139,30 +139,19 @@ Completed summary slice:
 
 In progress / do not mistake for finished:
 
-- first names slice: macro-definer lookup (`files_defining_macro` / `files_defining_any_macro`) now derives
-  `macro_definition_names` per `FileSummaryInput` as a Salsa tracked query; `NameIndex::definers` and its
-  `add_macros` / `remove_macros` mutation paths are deleted. The remaining declaration-name / scope / spelling
-  tables and `definition_answers` are still mutable controller caches.
-- cooked readings are now shared `Arc<CookedFile>` values and `insert_a_reading` publishes one
+- cooked readings are shared `Arc<CookedFile>` values and `insert_a_reading` publishes one
   `CookedReadingInput` per `(path, program)` into the shared Salsa host; replacement updates the same input,
   budget eviction / forget removes all inputs for the path. `CppSnapshot::cooked_readings(path)` returns those
-  handles and `cooked_reading` is a tracked query. The old `ProjectIndex.cooked` map still owns the same Arcs and
-  drives NameIndex until the per-file names queries consume the inputs and the map/name-cache are deleted.
-- per-file declaration posting queries exist: `summary_name_postings(FileSummaryInput)` and
-  `cooked_name_postings(CookedReadingInput)` return `Arc<FileNamePostings>` with bare-name/scope -> declaration
-  indices. `name_postings` / `scope_postings` now sum these Salsa queries. NameIndex's resolution consumers still
-  use its mutable `by_name`/`by_scope`/`sorted` tables and therefore still updates them.
-- interned `NameKey` plus `summary_postings_named` / `cooked_postings_named` give the per-file, per-name memoized
-  query keys; `name_postings` uses these. The workspace-wide candidate aggregation still has to replace
-  `NameIndex.named` and collection consumers next.
-- `every_fact_named` now enumerates the same summary/cooked Salsa posting queries instead of `NameIndex.named`;
-  it returns owned facts and keeps reading order deterministic (summary then cook ids ascending). `NameIndex`'s
-  remaining `named` consumers are still mutable-table users.
-- `distinct_names` now unions the keys of per-file Salsa name-posting queries; `NameIndex::distinct_names` is
-  deleted. Scope postings, workspace-symbol spellings and the visible-declaration narrowing still read NameIndex.
-- visible-declaration narrowing now builds owned posting vectors from the Salsa per-file name/scope queries
-  (`postings_for_name` / `postings_for_scope`); it no longer reads `NameIndex::named`/`scoped`. The only remaining
-  NameIndex reader in ProjectIndex is the workspace-symbol search's spelling bucket/hits path.
+  handles and `cooked_reading` is a tracked query. The old `ProjectIndex.cooked` map still owns the same Arcs
+  while cooked-related queries are migrated.
+- names now derive from Salsa: `macro_definition_names` per summary; `FileNamePostings` per summary/cooked
+  reading (`summary_name_postings` / `cooked_name_postings`); interned `NameKey` with
+  `summary_postings_named` / `cooked_postings_named`. `name_postings`, `scope_postings`, `every_fact_named`,
+  `distinct_names`, visible-declaration narrowing and workspace-symbol search all consume these Salsa queries
+  (workspace search builds its lowercase spelling map from per-file Salsa postings on demand).
+- the production `ProjectIndex.names` field, its `NameIndex` updates and all its named/scoped/spelling readers are
+  deleted. The old `NameIndex` type and its unit tests remain `#[cfg(test)]` only; `NameIndexCost` stays as a
+  zero-valued report placeholder until Salsa memo/input memory is accounted.
 - there are no Salsa `definitions` / visibility / member / type queries yet.
 
 Known temporary compromises which must be removed, not extended:
