@@ -160,6 +160,9 @@ In progress / do not mistake for finished:
   remaining `named` consumers are still mutable-table users.
 - `distinct_names` now unions the keys of per-file Salsa name-posting queries; `NameIndex::distinct_names` is
   deleted. Scope postings, workspace-symbol spellings and the visible-declaration narrowing still read NameIndex.
+- visible-declaration narrowing now builds owned posting vectors from the Salsa per-file name/scope queries
+  (`postings_for_name` / `postings_for_scope`); it no longer reads `NameIndex::named`/`scoped`. The only remaining
+  NameIndex reader in ProjectIndex is the workspace-symbol search's spelling bucket/hits path.
 - there are no Salsa `definitions` / visibility / member / type queries yet.
 
 Known temporary compromises which must be removed, not extended:

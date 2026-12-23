@@ -2996,6 +2996,66 @@ impl ProjectIndex {
         total
     }
 
+    fn postings_for_name(&self, name: &str) -> Vec<Posting> {
+        let Ok(host) = self.database.lock() else {
+            return Vec::new();
+        };
+        let snapshot = host.snapshot();
+        let db = snapshot.db();
+        let wanted = crate::db::NameKey::new(db, name.to_string());
+        let mut postings = Vec::new();
+        for (&sequence, key) in &self.order {
+            if let Some(input) = snapshot.file_summary_input(key) {
+                for index in crate::db::summary_postings_named(db, input, wanted).iter() {
+                    postings.push(Posting::from_parts(sequence, 0, *index));
+                }
+            }
+            for input in snapshot.cooked_readings(key) {
+                let reading = input.reading(db);
+                for index in crate::db::cooked_postings_named(db, input, wanted).iter() {
+                    postings.push(Posting::from_parts(sequence, reading, *index));
+                }
+            }
+        }
+        postings.sort_unstable();
+        postings.dedup();
+        postings
+    }
+
+    fn postings_for_scope(&self, scope: &str) -> Vec<Posting> {
+        let Ok(host) = self.database.lock() else {
+            return Vec::new();
+        };
+        let snapshot = host.snapshot();
+        let db = snapshot.db();
+        let mut postings = Vec::new();
+        for (&sequence, key) in &self.order {
+            if let Some(input) = snapshot.file_summary_input(key)
+                && let Some(indices) = crate::db::summary_name_postings(db, input)
+                    .by_scope
+                    .get(scope)
+            {
+                for index in indices {
+                    postings.push(Posting::from_parts(sequence, 0, *index));
+                }
+            }
+            for input in snapshot.cooked_readings(key) {
+                let reading = input.reading(db);
+                if let Some(indices) = crate::db::cooked_name_postings(db, input)
+                    .by_scope
+                    .get(scope)
+                {
+                    for index in indices {
+                        postings.push(Posting::from_parts(sequence, reading, *index));
+                    }
+                }
+            }
+        }
+        postings.sort_unstable();
+        postings.dedup();
+        postings
+    }
+
     /// See [`ProjectIndex::name_postings`].
     pub fn all_summaries(&self) -> Vec<(PathBuf, Arc<FileSummary>)> {
         self.summaries()
@@ -3126,22 +3186,22 @@ impl ProjectIndex {
 
         // **A name or a scope narrows further**: the postings say which files hold a candidate at all, so a file
         // that has none is never opened. Without a narrowing every visible file's declarations are the candidates.
-        let postings: Option<std::borrow::Cow<'_, [Posting]>> = match narrow {
+        let postings: Option<Vec<Posting>> = match narrow {
             Narrow::Nothing => None,
-            Narrow::Scoped(scope) => Some(std::borrow::Cow::Borrowed(self.names.scoped(scope))),
+            Narrow::Scoped(scope) => Some(self.postings_for_scope(scope)),
             Narrow::Named(names) => {
                 let mut keys: Vec<&str> = names.to_vec();
                 keys.dedup();
                 match keys.as_slice() {
-                    [one] => Some(std::borrow::Cow::Borrowed(self.names.named(one))),
+                    [one] => Some(self.postings_for_name(one)),
                     _ => {
                         let mut merged: Vec<Posting> = keys
                             .iter()
-                            .flat_map(|key| self.names.named(key).iter().copied())
+                            .flat_map(|key| self.postings_for_name(key))
                             .collect();
                         merged.sort_unstable();
                         merged.dedup();
-                        Some(std::borrow::Cow::Owned(merged))
+                        Some(merged)
                     }
                 }
             }

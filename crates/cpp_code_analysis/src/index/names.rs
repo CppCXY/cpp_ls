@@ -66,6 +66,14 @@ impl Posting {
     pub fn index(self) -> usize {
         self.slot as usize
     }
+
+    pub(crate) fn from_parts(file: u32, reading: u32, slot: u32) -> Self {
+        Posting {
+            file,
+            reading,
+            slot,
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -154,7 +162,9 @@ impl NameIndex {
         self.by_name.get(name).map(Vec::as_slice).unwrap_or(&[])
     }
 
-    /// Every fact written directly in the scope `scope`, in `(file, slot)` order.
+    /// Every fact written directly in the scope `scope`, in `(file, slot)` order. Production readers now use the
+    /// Salsa per-file scope postings; this stays only for the NameIndex unit tests.
+    #[cfg(test)]
     pub fn scoped(&self, scope: &str) -> &[Posting] {
         self.by_scope.get(scope).map(Vec::as_slice).unwrap_or(&[])
     }
@@ -336,7 +346,7 @@ mod tests {
         assert!(index.named("x").is_empty());
         assert!(index.scoped("ns").is_empty());
         assert_eq!(
-            index.distinct_names(),
+            index.by_name.len(),
             0,
             "an emptied list is dropped, not kept as an empty entry"
         );
