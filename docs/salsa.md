@@ -17,6 +17,54 @@ The temporary outer `RwLock<Option<Session>>` may stay while facades still need 
 is the last step, not the first: a snapshot boundary is useful only after requests no longer depend on mutable
 index caches.
 
+## What to copy from rust-analyzer
+
+rust-analyzer's architecture is the reference model: a few client-supplied inputs in `base-db` (file text, source
+roots, crate graph, cfg), and everything else computed by queries over them. Its useful invariants are:
+
+- **Inputs are facts, derived data is queried.** File text + configuration/project graph are ground state; parse,
+  item trees, module maps and type inference are derived. Build-system specifics are lowered by the loader before
+  entering the database.
+- **Derived data is split by granularity.** An `ItemTree` abstracts one file's declarations, `DefMap` holds one
+  crate's module tree, and body/type inference is per body. Editing a function body does not invalidate global
+  module data. Do not make one mutable global index with manual invalidation.
+- **Stable IDs, not paths/offsets, are query keys.** FileIds and interned IDs survive edits; paths belong to the
+  controller/VFS.
+- **Snapshots are requests.** `AnalysisHost` applies input deltas; `Analysis` is an immutable Salsa snapshot used by
+  a request. Input changes bump the revision, and long-running queries are cancelled. Never hold a snapshot across
+  an update.
+- **Global answer = query composition, not a shared mutable table.** A project-wide result can be a tracked query
+  returning an immutable `Arc<...>`; what is forbidden is a `Mutex<HashMap<...>>` cache owned by the domain with
+  hand-written invalidation. Watch for aggregate queries that read every file: they are expensive to invalidate.
+
+References to rust-analyzer's own documentation and implementation:
+[Architecture](https://rust-analyzer.github.io/book/contributing/architecture.html) and
+[`base-db` inputs](https://github.com/rust-lang/rust-analyzer/blob/master/crates/base-db/src/lib.rs).
+
+## Finding references without a mutable global NameIndex
+
+Reference search needs **use-site occurrences**, not only declarations. rust-analyzer's `ide-db/search.rs` describes
+the standard IDE trick: first run a fast textual search to get a superset of candidate identifiers, then confirm
+each candidate with precise name resolution. It restricts the search scope by visibility/module/crate, and uses
+scope-local checks for locals. Source:
+[`ide-db/search.rs`](https://rust-lang.github.io/rust-analyzer/src/ide_db/search.rs.html).
+
+For C++, the Salsa-shaped equivalent is:
+
+1. **Per-file occurrence summary** — a tracked query over the file (or its parsed/rendered view) returns the
+   identifier occurrences, macro names, include spellings and ranges. This is immutable and memoized per file.
+2. **Candidate set** — for a requested name, gather candidate `(FileId, range)` from per-file occurrence summaries
+   (or fast text search restricted to a visibility/include scope). This aggregation may be a tracked query returning
+   an immutable `Arc<[...]>`; it is a *derived result*, not a mutable index field.
+3. **Precise confirmation** — for each candidate, run the semantic resolution query for that file/context and keep
+   only occurrences resolving to the requested declaration. The expensive per-file confirmation is what Salsa
+   memoizes; editing an unrelated body does not redo it.
+
+The global candidate list is cheap to rebuild from per-file name sets; the semantic confirmation is not. That split
+is the important design. A single `references(name) -> Vec<Location>` query that scans and resolves every file on
+each call would be too coarse, while a mutable `NameIndex` with locks and manual `forget`/`add` is what we are
+removing.
+
 ## Three kinds of state
 
 1. **Inputs** — facts supplied by the controller: source text, per-file configuration, summaries, cooked readings,
@@ -137,8 +185,10 @@ Each row is removed only after its replacement is real and tested:
 
 ## Next slices
 
-1. **Definitions / names**: `definitions` tracked query keyed by interned name + visible-from file; delete
-   `definition_answers` and its per-file/global invalidation.
+1. **Per-file declaration/occurrence queries**: derive per-file declaration and occurrence summaries from Salsa
+   inputs, and derive name lookups/definitions by composing them. Do not rebuild one global mutable `NameIndex` on
+   every edit. Once the query answers are in place, delete `NameIndex`, `definition_answers`, and their manual
+   `add`/`remove`/forget hooks. Reference search uses the two-phase candidate + semantic-confirmation design above.
 2. **Visibility / macro walks**, then **members/types**, then **completion**.
 3. **Cooked readings / disk cache**: separate persistence from in-memory query values.
 4. **Session lock**: request-scoped `CppSnapshot` ownership, single writer; remove the outer lock only after the
