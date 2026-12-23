@@ -65,6 +65,15 @@ is the important design. A single `references(name) -> Vec<Location>` query that
 each call would be too coarse, while a mutable `NameIndex` with locks and manual `forget`/`add` is what we are
 removing.
 
+### CodeLens cost guard
+
+CodeLens currently has a cheap anchor phase (`textDocument/codeLens` needs only the file summary) and a lazy resolve
+phase (`codeLens/resolve` asks the reference query for each visible lens). The reference-query redesign must keep
+that split: do not pay for reference confirmation while producing anchors. `code_lens_probe.rs` (and the measured
+latency tests) must be rerun after moving names/references; if resolving a lens becomes disproportionately expensive,
+make the count opt-in or skip resolve, rather than paying per keystroke. Do not remove the lens before measuring:
+the new design's per-file memoized occurrence data can make repeated resolves cheaper than the old global cache.
+
 ## Three kinds of state
 
 1. **Inputs** — facts supplied by the controller: source text, per-file configuration, summaries, cooked readings,
