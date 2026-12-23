@@ -1717,6 +1717,8 @@ impl ProjectIndex {
         program: Option<u64>,
         reading: CookedFile,
     ) {
+        let reading = Arc::new(reading);
+        let published = Arc::clone(&reading);
         let path = normalize(path);
         // **The association is recorded before the empty-reading refusal.** A module interface is a wrapper: its
         // program reading can hold no declarations of its own, but the program it belongs to is exactly what an
@@ -1861,6 +1863,11 @@ impl ProjectIndex {
         {
             order.push_back(path.clone());
         }
+        if let Some(file) = self.file_id_of(Path::new(&path))
+            && let Ok(mut database) = self.database.lock()
+        {
+            database.put_cooked_reading(path.clone(), file, program, id, published);
+        }
         self.evict_cooked_over_budget();
     }
 
@@ -1919,6 +1926,9 @@ impl ProjectIndex {
         let Some(readings) = self.cooked.remove(path) else {
             return;
         };
+        if let Ok(mut database) = self.database.lock() {
+            database.forget_cooked_readings(path);
+        }
         self.cooked_bytes = self.cooked_bytes.saturating_sub(
             readings
                 .every()

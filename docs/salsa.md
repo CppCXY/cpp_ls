@@ -143,6 +143,11 @@ In progress / do not mistake for finished:
   `macro_definition_names` per `FileSummaryInput` as a Salsa tracked query; `NameIndex::definers` and its
   `add_macros` / `remove_macros` mutation paths are deleted. The remaining declaration-name / scope / spelling
   tables and `definition_answers` are still mutable controller caches.
+- cooked readings are now shared `Arc<CookedFile>` values and `insert_a_reading` publishes one
+  `CookedReadingInput` per `(path, program)` into the shared Salsa host; replacement updates the same input,
+  budget eviction / forget removes all inputs for the path. `CppSnapshot::cooked_readings(path)` returns those
+  handles and `cooked_reading` is a tracked query. The old `ProjectIndex.cooked` map still owns the same Arcs and
+  drives NameIndex until the per-file names queries consume the inputs and the map/name-cache are deleted.
 - there are no Salsa `definitions` / visibility / member / type queries yet.
 
 Known temporary compromises which must be removed, not extended:

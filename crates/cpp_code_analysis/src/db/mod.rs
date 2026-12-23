@@ -68,6 +68,7 @@ pub struct CppSnapshot {
     sources: Arc<HashMap<FileId, SourceFileInput>>,
     renderings: Arc<HashMap<FileId, RenderingInput>>,
     summaries: Arc<HashMap<String, FileSummaryInput>>,
+    cooked: Arc<HashMap<(String, Option<u64>), CookedReadingInput>>,
 }
 
 impl CppSnapshot {
@@ -88,6 +89,14 @@ impl CppSnapshot {
 
     pub fn file_summary_input(&self, path: &str) -> Option<FileSummaryInput> {
         self.summaries.get(path).copied()
+    }
+
+    pub fn cooked_readings(&self, path: &str) -> Vec<CookedReadingInput> {
+        self.cooked
+            .iter()
+            .filter(|((held, _), _)| held == path)
+            .map(|(_, input)| *input)
+            .collect()
     }
 }
 
@@ -112,6 +121,9 @@ pub struct CppDatabaseHost {
     /// ProjectIndex dissolution: definitions/name/visibility queries can read FileSummaryInput instead of walking
     /// the mutable summary map.
     file_summaries: Arc<HashMap<String, FileSummaryInput>>,
+    /// Cooked readings keyed by (normalized path, program). `None` is the file cooked on its own; `reading`
+    /// preserves the existing NameIndex posting id. Values are shared Arcs, so publishing never clones declarations.
+    cooked_readings: Arc<HashMap<(String, Option<u64>), CookedReadingInput>>,
     /// **The live rendering inputs in use order.** A Salsa input cannot be dropped, so the value it carries has
     /// to be cleared when the view exceeds this small bound; otherwise every file ever viewed would keep its
     /// `RenderedCooked` alive for the life of the session. The Session's cook cache still owns the canonical
@@ -137,6 +149,7 @@ impl Default for CppDatabaseHost {
             rendering_hashes: HashMap::new(),
             macro_environments: HashMap::new(),
             file_summaries: Arc::new(HashMap::new()),
+            cooked_readings: Arc::new(HashMap::new()),
             rendering_order: VecDeque::new(),
             texts: HashMap::new(),
         }
@@ -156,6 +169,7 @@ impl CppDatabaseHost {
             sources: Arc::clone(&self.sources),
             renderings: Arc::clone(&self.renderings),
             summaries: Arc::clone(&self.file_summaries),
+            cooked: Arc::clone(&self.cooked_readings),
         }
     }
 
@@ -230,6 +244,38 @@ impl CppDatabaseHost {
 
     pub fn forget_file_summary(&mut self, path: &str) {
         Arc::make_mut(&mut self.file_summaries).remove(path);
+    }
+
+    pub fn put_cooked_reading(
+        &mut self,
+        path: String,
+        file: FileId,
+        program: Option<u64>,
+        reading: u32,
+        cooked: Arc<crate::CookedFile>,
+    ) -> CookedReadingInput {
+        let key = (path, program);
+        if let Some(input) = self.cooked_readings.get(&key).copied() {
+            if !Arc::ptr_eq(&input.cooked(&self.db).0, &cooked) {
+                input.set_cooked(&mut self.db).to(SharedCookedFile(cooked));
+            }
+            if input.reading(&self.db) != reading {
+                input.set_reading(&mut self.db).to(reading);
+            }
+            if input.file(&self.db) != file {
+                input.set_file(&mut self.db).to(file);
+            }
+            input
+        } else {
+            let input =
+                CookedReadingInput::new(&self.db, file, program, reading, SharedCookedFile(cooked));
+            Arc::make_mut(&mut self.cooked_readings).insert(key, input);
+            input
+        }
+    }
+
+    pub fn forget_cooked_readings(&mut self, path: &str) {
+        Arc::make_mut(&mut self.cooked_readings).retain(|(held, _), _| held != path);
     }
 
     pub fn known_macro_environment(
@@ -510,6 +556,44 @@ pub fn macro_definition_names(db: &dyn CppDb, input: FileSummaryInput) -> Arc<Ha
             .map(|fact| fact.name.to_string())
             .collect(),
     )
+}
+
+#[derive(Clone)]
+pub struct SharedCookedFile(pub Arc<crate::CookedFile>);
+
+impl PartialEq for SharedCookedFile {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for SharedCookedFile {}
+
+impl std::ops::Deref for SharedCookedFile {
+    type Target = crate::CookedFile;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+/// One cooked reading in Salsa: a file read in a program (`Some(program)`) or on its own (`None`). `reading`
+/// is the old posting id (`1` own, `2..` a program position), kept until NameIndex is deleted.
+#[salsa::input]
+pub struct CookedReadingInput {
+    #[returns(copy)]
+    pub file: FileId,
+    #[returns(copy)]
+    pub program: Option<u64>,
+    #[returns(copy)]
+    pub reading: u32,
+    #[returns(ref)]
+    pub cooked: SharedCookedFile,
+}
+
+#[salsa::tracked(returns(clone), no_eq)]
+pub fn cooked_reading(db: &dyn CppDb, input: CookedReadingInput) -> Arc<crate::CookedFile> {
+    Arc::clone(&input.cooked(db).0)
 }
 
 /// **The input of one parse**: the file text entry, the rendering made from it, and the per-file compiler

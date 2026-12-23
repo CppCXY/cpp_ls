@@ -208,9 +208,9 @@ impl From<IndexedRendering> for CookedFile {
 #[derive(Debug, Default)]
 struct Readings {
     /// The file rendered in its own translation unit — what the per-file cook produces.
-    on_its_own: Option<CookedFile>,
+    on_its_own: Option<Arc<CookedFile>>,
     /// The programs that read it, in the order they did.
-    in_a_program: Vec<(u64, CookedFile)>,
+    in_a_program: Vec<(u64, Arc<CookedFile>)>,
     /// The last program to read it, which is the reading a caller that cannot name one gets.
     last: Option<u64>,
     /// **The program that read the file, whether or not its reading declared anything.** A module interface is a
@@ -233,11 +233,11 @@ impl Readings {
     fn reading(&self, id: u32) -> Option<&CookedFile> {
         match id {
             0 => None,
-            1 => self.on_its_own.as_ref(),
+            1 => self.on_its_own.as_deref(),
             id => self
                 .in_a_program
                 .get(id as usize - 2)
-                .map(|(_, reading)| reading),
+                .map(|(_, reading)| reading.as_ref()),
         }
     }
 
@@ -258,8 +258,10 @@ impl Readings {
             .and_then(|id| self.reading(id));
         let candidates = [
             from_the_last_program,
-            self.on_its_own.as_ref(),
-            self.in_a_program.first().map(|(_, reading)| reading),
+            self.on_its_own.as_deref(),
+            self.in_a_program
+                .first()
+                .map(|(_, reading)| reading.as_ref()),
         ];
         candidates
             .iter()
@@ -272,12 +274,12 @@ impl Readings {
     fn every(&self) -> impl Iterator<Item = (u32, &CookedFile)> {
         self.on_its_own
             .iter()
-            .map(|reading| (Self::ON_ITS_OWN, reading))
+            .map(|reading| (Self::ON_ITS_OWN, reading.as_ref()))
             .chain(
                 self.in_a_program
                     .iter()
                     .enumerate()
-                    .map(|(at, (_, reading))| (at as u32 + 2, reading)),
+                    .map(|(at, (_, reading))| (at as u32 + 2, reading.as_ref())),
             )
     }
 }
