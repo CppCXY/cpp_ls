@@ -2131,7 +2131,7 @@ fn a_class_alias_target(
     let alias = declared
         .iter()
         .find(|declared| declared.fact.kind == DeclKind::Type && declared.fact.has_type_of())?;
-    let target = index.computed_type_of(alias.fact)?;
+    let target = index.computed_type_of(&alias.fact)?;
     let pairing: Vec<(smol_str::SmolStr, ComputedType)> = alias
         .fact
         .parameters()

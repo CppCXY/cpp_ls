@@ -503,7 +503,11 @@ pub fn visibility_at(
     // state narrowed to one question's names answers `#ifdef GUARD` for every include in the closure as
     // "not defined". Kept as the measured record rather than re-learned.
     summary.guards.visibility_of(guard, offset, |condition_at| {
-        MacrosHere::from_summary(index.macros_at(path, condition_at), summary, condition_at)
+        MacrosHere::from_summary(
+            index.macros_at(path, condition_at),
+            summary.as_ref(),
+            condition_at,
+        )
     })
 }
 
@@ -760,7 +764,7 @@ mod tests {
         let path = Path::new("/p/widget.h");
 
         let summary = index.summary(path).expect("the file is indexed");
-        let mut stripped = summary.clone();
+        let mut stripped = summary.as_ref().clone();
         stripped.guards = SummaryGuards {
             regions: summary.guards.regions.clone(),
             conditionals: Vec::new(),

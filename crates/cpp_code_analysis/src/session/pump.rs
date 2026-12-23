@@ -642,10 +642,9 @@ impl<F: FileProvider + Clone> Session<F> {
         let mut wave = Vec::new();
         for path in candidates {
             if self.documents.is_open(&path) {
-                let spelled = self
-                    .store
-                    .index()
-                    .summary(&path)
+                let summary = self.store.index().summary(&path);
+                let spelled = summary
+                    .as_ref()
                     .map(|summary| summary.path.as_path())
                     .unwrap_or(&path);
                 if let Some(unit) = self.the_timeline_to_read_through(spelled) {
@@ -939,6 +938,11 @@ impl<F: FileProvider + Clone> Session<F> {
             return None;
         }
         let revision = self.revision();
+        let summary_path = self
+            .store
+            .index()
+            .summary(path)
+            .map(|summary| summary.path.clone());
         let spelled = self
             .vfs
             .held(path)
@@ -950,12 +954,7 @@ impl<F: FileProvider + Clone> Session<F> {
                     .map(PathBuf::as_path)
             })
             .or_else(|| self.vfs.held(path).map(|file| file.path.as_path()))
-            .or_else(|| {
-                self.store
-                    .index()
-                    .summary(path)
-                    .map(|summary| summary.path.as_path())
-            })
+            .or(summary_path.as_deref())
             .unwrap_or(path);
         let timeline = if self.documents.is_open(path) {
             self.the_timeline_to_read_through(spelled)

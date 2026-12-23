@@ -25,6 +25,7 @@ use crate::DeclFact;
 use crate::DeclKind;
 use crate::FileId;
 use crate::FileIndexer;
+use crate::FileSummary;
 use crate::MacroDefinitions;
 use crate::Marked;
 use crate::MemoryFiles;
@@ -43,7 +44,9 @@ use cpp_parser::LexerConfig;
 use cpp_parser::ParserConfig;
 use cpp_parser::SourceRange;
 use cpp_parser::lex;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// **A member named like its class does not hide the class** — the reader's report "`LSPHandle` was read as the
 /// constructor itself rather than the class", as a test at the layer that broke it.
@@ -367,7 +370,7 @@ fn a_cached_summary_keeps_its_type_values() {
     let mut first = ProjectIndex::new();
     first.insert(summarize(path, source, SummaryKey::new(0, 0)));
     let stored = first.summary(path).expect("inserted");
-    let decoded = cache::summary_codec::decode(&cache::summary_codec::encode(stored))
+    let decoded = cache::summary_codec::decode(&cache::summary_codec::encode(stored.as_ref()))
         .expect("the summary round-trips");
     let restored = decoded
         .declarations
@@ -558,12 +561,20 @@ fn a_declaration_a_macro_makes_is_found_once_the_file_is_cooked() {
             .map(|(_, source)| *source)
             .unwrap_or("")
     };
-    let unit = TranslationUnit::walk(
-        index.summary(api).expect("indexed"),
-        |wanted| {
+    let summaries: HashMap<PathBuf, Arc<FileSummary>> = files
+        .iter()
+        .filter_map(|(path, _)| {
             index
-                .summary(wanted)
-                .map(|summary| (summary, text_of(wanted)))
+                .summary(Path::new(path))
+                .map(|summary| (PathBuf::from(path), summary))
+        })
+        .collect();
+    let unit = TranslationUnit::walk(
+        summaries.get(api).expect("indexed").as_ref(),
+        |wanted| {
+            summaries
+                .get(wanted)
+                .map(|summary| (summary.as_ref(), text_of(wanted)))
         },
         &Marked::default(),
         &definitions,

@@ -43,7 +43,7 @@ fn composed(session: &Session<MemoryFiles>, root: &str) -> Composed {
         .summary(path)
         .unwrap_or_else(|| panic!("{root} is indexed"));
     let text = session.text(path).expect("the text is here");
-    let skeleton = Skeleton::of(summary, &text);
+    let skeleton = Skeleton::of(summary.as_ref(), &text);
     let guards = summary.guards.clone();
     compose(
         &skeleton,
@@ -53,7 +53,10 @@ fn composed(session: &Session<MemoryFiles>, root: &str) -> Composed {
         &mut |target| {
             let summary = session.index().summary(target)?;
             let text = session.text(target)?;
-            Some((Skeleton::of(summary, &text), summary.guards.clone()))
+            Some((
+                Skeleton::of(summary.as_ref(), &text),
+                summary.guards.clone(),
+            ))
         },
     )
 }

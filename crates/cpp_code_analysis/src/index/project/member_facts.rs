@@ -626,7 +626,8 @@ pub(crate) fn resolve_aliases_or_unresolved(
             let (prefix, name) = candidate.rsplit_once("::")?;
             let mut best: Option<(usize, String)> = None;
             for found in index.files_declaring(name, path) {
-                if found.fact.kind != DeclKind::Type || index.type_spelling_of(found.fact).is_some()
+                if found.fact.kind != DeclKind::Type
+                    || index.type_spelling_of(&found.fact).is_some()
                 {
                     continue;
                 }

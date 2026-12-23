@@ -126,11 +126,11 @@ impl Check for ConceptNotSatisfied {
 ///
 /// `None` for a name this file declares twice, for one the index holds twice, and for one with no constrained
 /// parameter — the three cases where the honest answer is that no constraint applies to a call.
-fn constraints_of_a_declaration<'a>(
-    context: &'a CheckContext<'_>,
+fn constraints_of_a_declaration(
+    context: &CheckContext<'_>,
     name: &str,
-) -> Option<&'a [Option<ConstraintFact>]> {
-    let mut own: Option<&[Option<ConstraintFact>]> = None;
+) -> Option<Vec<Option<ConstraintFact>>> {
+    let mut own: Option<Vec<Option<ConstraintFact>>> = None;
     let mut own_declarations = 0;
     for fact in context
         .declarations(DeclarationSource::Cooked)
@@ -140,7 +140,7 @@ fn constraints_of_a_declaration<'a>(
             continue;
         }
         own_declarations += 1;
-        own = Some(fact.constraint_facts());
+        own = Some(fact.constraint_facts().to_vec());
     }
     match own_declarations {
         0 => {}
@@ -150,14 +150,14 @@ fn constraints_of_a_declaration<'a>(
 
     let index = context.model.index();
     let declared = index.files_declaring(name, context.path);
-    let mut elsewhere: Option<&[Option<ConstraintFact>]> = None;
+    let mut elsewhere: Option<Vec<Option<ConstraintFact>>> = None;
     let mut elsewhere_declarations = 0;
     for found in &declared {
         if found.fact.parameter_list().is_none() {
             continue;
         }
         elsewhere_declarations += 1;
-        elsewhere = Some(found.fact.constraint_facts());
+        elsewhere = Some(found.fact.constraint_facts().to_vec());
     }
     match elsewhere_declarations {
         1 => elsewhere,

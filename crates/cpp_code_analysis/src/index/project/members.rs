@@ -1010,7 +1010,7 @@ impl ProjectIndex {
     /// goes stale by counting.
     pub(crate) fn cached_member_list(&self, key: &(String, PathBuf)) -> Option<Known<MemberList>> {
         let known = self.member_lists.lock().ok()?;
-        let read_now = self.summaries.len();
+        let read_now = self.order.len();
         let cached = known
             .get(key)
             .or_else(|| known.get(&(key.0.clone(), PathBuf::new())))?;
@@ -1059,7 +1059,7 @@ impl ProjectIndex {
         // was recomputed by **every** question that resolved a member of a `std::` type (one cold inlay: ~170 times,
         // 6.3 s), because one of its contributors happened not to be cooked yet.
 
-        let read_at = self.summaries.len();
+        let read_at = self.order.len();
 
         if let Ok(mut known) = self.member_lists.lock() {
             cache::cache_lru::make_room_for_one(&mut known, MAX_CACHED_MEMBER_LISTS);
@@ -1163,7 +1163,11 @@ impl ProjectIndex {
         };
         let seed = self.macros_at(visible_from, include.range.start_offset);
         let visibility = header.guards.visibility_of(guard, offset, |condition_at| {
-            index::environment::MacrosHere::from_summary(seed.clone(), header, condition_at)
+            index::environment::MacrosHere::from_summary(
+                seed.clone(),
+                header.as_ref(),
+                condition_at,
+            )
         });
         visibility != Visibility::Inactive
     }
@@ -1526,7 +1530,7 @@ pub(crate) fn members_of_inner(
                 .into_iter()
                 .any(|declared| {
                     declared.fact.kind == DeclKind::Type
-                        && index.type_spelling_of(declared.fact).is_some()
+                        && index.type_spelling_of(&declared.fact).is_some()
                 });
             if head_is_an_alias {
                 let candidates = the_classes_a_base_clause_names(index, path, &written);
@@ -1703,7 +1707,7 @@ pub(crate) fn the_base_clauses_of(
     // only a name), so the rule needs no preference beyond the fact's own flag. A name with no definition keeps the
     // first declaration, which is all there is.
     let candidates = index.files_declaring(&base, path);
-    let is_a_type = |declared: &VisibleDeclaration<'_>| declared.fact.kind == DeclKind::Type;
+    let is_a_type = |declared: &VisibleDeclaration| declared.fact.kind == DeclKind::Type;
     let chosen = candidates
         .iter()
         .position(|declared| is_a_type(declared) && declared.fact.definition)
@@ -1933,7 +1937,7 @@ pub(crate) fn the_classes_a_base_clause_names(
             else {
                 return Vec::new();
             };
-            let Some(target) = index.type_spelling_of(fact.fact) else {
+            let Some(target) = index.type_spelling_of(&fact.fact) else {
                 return Vec::new();
             };
             let substituted = sema::types::substituted_spelling(&target, &parameters, &arguments);
@@ -1950,9 +1954,9 @@ pub(crate) fn the_classes_a_base_clause_names(
         };
         let declared = index.files_declaring(&head, path);
         if let Some(alias) = declared.iter().find(|declared| {
-            declared.fact.kind == DeclKind::Type && index.type_spelling_of(declared.fact).is_some()
+            declared.fact.kind == DeclKind::Type && index.type_spelling_of(&declared.fact).is_some()
         }) {
-            let Some(target) = index.type_spelling_of(alias.fact) else {
+            let Some(target) = index.type_spelling_of(&alias.fact) else {
                 return Vec::new();
             };
             let substituted =
@@ -2004,12 +2008,12 @@ pub(crate) fn the_bool_a_trait_has(
     }
     let (head, arguments) = split_template_arguments(&class)?;
     let facts = index.files_declaring(&head, path);
-    let declarations: Vec<&VisibleDeclaration<'_>> = facts
+    let declarations: Vec<&VisibleDeclaration> = facts
         .iter()
         .filter(|declared| declared.fact.kind == DeclKind::Type)
         .collect();
 
-    let matches = |declared: &&&VisibleDeclaration<'_>| {
+    let matches = |declared: &&&VisibleDeclaration| {
         declared.fact.pattern().is_some()
             && a_pattern_matches(
                 declared.fact.pattern(),

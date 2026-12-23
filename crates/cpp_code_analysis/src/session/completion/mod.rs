@@ -1917,6 +1917,7 @@ fn names(
     // only through the macro environment and stays out of this tier.
     if !namespaces_only && !inside_a_scope {
         for name in macro_names(index, path) {
+            let name = name.as_str();
             let matched = matching::quality(name, &listed_prefix);
             if matched == matching::NONE {
                 continue;
@@ -2279,6 +2280,7 @@ fn macro_body(
     }
 
     for name in macro_names(index, path) {
+        let name = name.as_str();
         if matching::quality(name, written) == matching::NONE {
             continue;
         }
@@ -2303,15 +2305,15 @@ fn macro_body(
 /// The list a *preprocessor position* completes from: a `#define`'s body, `#if`, `#elif`, `#ifdef`, `#undef`. A macro
 /// two headers away is reachable only through the macro environment, which is the hover's question, not this one's —
 /// so the boundary is the direct includes, the same one `names` uses for the same reason.
-fn macro_names<'a>(index: &'a ProjectIndex, path: &Path) -> Vec<&'a str> {
+fn macro_names(index: &ProjectIndex, path: &Path) -> Vec<String> {
     let Some(summary) = index.summary(path) else {
         return Vec::new();
     };
 
-    let mut macros: Vec<&str> = summary
+    let mut macros: Vec<String> = summary
         .macros
         .iter()
-        .map(|fact| fact.name.as_str())
+        .map(|fact| fact.name.to_string())
         .collect();
     for include in &summary.includes {
         let Some(resolved) = &include.resolved else {
@@ -2320,13 +2322,13 @@ fn macro_names<'a>(index: &'a ProjectIndex, path: &Path) -> Vec<&'a str> {
         let Some(included) = index.summary(resolved) else {
             continue;
         };
-        macros.extend(included.macros.iter().map(|fact| fact.name.as_str()));
+        macros.extend(included.macros.iter().map(|fact| fact.name.to_string()));
     }
     // **The macros no file declares.** `__LINE__`, `__FILE__`, `__DATE__`, `__TIME__`, `__cplusplus` and the `__STDC_*`
     // family are defined by the compiler for every translation unit, so an index query cannot find them — and a
     // preprocessor condition is exactly where a reader writes them (`#if __cplusplus >= 202002L`). The compiler's own
     // table (`_MSC_VER`, `__GNUC__`, …) is the toolchain's, which this layer does not hold; these are the standard's.
-    macros.extend(PREDEFINED_MACROS.iter().copied());
+    macros.extend(PREDEFINED_MACROS.iter().map(|name| name.to_string()));
     macros.sort_unstable();
     macros.dedup();
     macros
@@ -2375,6 +2377,7 @@ fn condition(
     }
 
     for name in macro_names(index, path) {
+        let name = name.as_str();
         if matching::quality(name, written) == matching::NONE {
             continue;
         }

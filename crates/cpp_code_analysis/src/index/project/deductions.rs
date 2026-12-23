@@ -618,7 +618,7 @@ fn the_alternatives_a_visit_hands(
             .files_declaring(&name, path)
             .into_iter()
             .find(|declared| declared.fact.kind == DeclKind::Type && declared.fact.has_type_of())
-            .and_then(|declared| index.computed_type_of(declared.fact));
+            .and_then(|declared| index.computed_type_of(&declared.fact));
         match target {
             Some(target) if target != resolved => resolved = target,
             _ => break,

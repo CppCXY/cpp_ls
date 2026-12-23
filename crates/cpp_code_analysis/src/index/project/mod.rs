@@ -391,6 +391,10 @@ impl FileIdTable {
 /// another lock belonging to the same projection. Methods on `&mut self` are the exclusive-writer boundary and may
 /// use `get_mut` instead of locking. The outer Session lock is always acquired first, never from inside a memo.
 pub struct ProjectIndex {
+    /// **The Salsa host this index publishes to.** A facade-level handle, not query state: the temporary summary
+    /// map below mirrors into `FileSummaryInput`s here on every insert/forget, and future summary readers go through
+    /// the same host.
+    database: Arc<std::sync::Mutex<crate::db::CppDatabaseHost>>,
     /// **The session VFS's path↔id table** — registered by whoever holds the VFS, never minted here.
     ///
     /// This is the only path→[`crate::FileId`] map outside the VFS itself: a runtime reference to a file names the
@@ -398,8 +402,6 @@ pub struct ProjectIndex {
     /// file with no registration — a hand-built index, a test, a caller with no VFS — still gets an id from the
     /// insertion sequence, in the high-bit namespace [`ProjectIndex::file_id_of`] documents.
     file_ids: FileIdTable,
-    /// The summaries, by normalized path.
-    summaries: HashMap<String, FileSummary>,
     /// The paths **by sequence number**, which is insertion order: a query over all of them is deterministic rather
     /// than `HashMap`-ordered. A definition jump that returned a different file on each run would be a bug that only
     /// shows up in a test that runs twice.

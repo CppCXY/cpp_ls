@@ -66,6 +66,7 @@ pub struct CppSnapshot {
     db: RootDatabase,
     sources: Arc<HashMap<FileId, SourceFileInput>>,
     renderings: Arc<HashMap<FileId, RenderingInput>>,
+    summaries: Arc<HashMap<String, FileSummaryInput>>,
 }
 
 impl CppSnapshot {
@@ -82,6 +83,10 @@ impl CppSnapshot {
     /// rendering has been reinstalled via `put_rendering`.
     pub fn rendering(&self, id: FileId) -> Option<RenderingInput> {
         self.renderings.get(&id).copied()
+    }
+
+    pub fn file_summary_input(&self, path: &str) -> Option<FileSummaryInput> {
+        self.summaries.get(path).copied()
     }
 }
 
@@ -102,6 +107,10 @@ pub struct CppDatabaseHost {
     /// Macro environments published by the controller, keyed like the old cache by (path spelling, written-text
     /// hash). One input per key; the value is immutable and replaced only when the hash/path key changes.
     macro_environments: HashMap<(PathBuf, u64), MacroEnvironmentInput>,
+    /// The ProjectIndex summaries published into Salsa, keyed by normalized path. This is the first slice of the
+    /// ProjectIndex dissolution: definitions/name/visibility queries can read FileSummaryInput instead of walking
+    /// the mutable summary map.
+    file_summaries: Arc<HashMap<String, FileSummaryInput>>,
     /// **The live rendering inputs in use order.** A Salsa input cannot be dropped, so the value it carries has
     /// to be cleared when the view exceeds this small bound; otherwise every file ever viewed would keep its
     /// `RenderedCooked` alive for the life of the session. The Session's cook cache still owns the canonical
@@ -112,6 +121,12 @@ pub struct CppDatabaseHost {
     texts: HashMap<FileId, Arc<str>>,
 }
 
+impl std::fmt::Debug for CppDatabaseHost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CppDatabaseHost")
+    }
+}
+
 impl Default for CppDatabaseHost {
     fn default() -> Self {
         Self {
@@ -120,6 +135,7 @@ impl Default for CppDatabaseHost {
             renderings: Arc::new(HashMap::new()),
             rendering_hashes: HashMap::new(),
             macro_environments: HashMap::new(),
+            file_summaries: Arc::new(HashMap::new()),
             rendering_order: VecDeque::new(),
             texts: HashMap::new(),
         }
@@ -138,6 +154,7 @@ impl CppDatabaseHost {
             db: self.db.clone(),
             sources: Arc::clone(&self.sources),
             renderings: Arc::clone(&self.renderings),
+            summaries: Arc::clone(&self.file_summaries),
         }
     }
 
@@ -185,6 +202,33 @@ impl CppDatabaseHost {
             self.macro_environments.insert(key, input);
             input
         }
+    }
+
+    pub fn put_file_summary(
+        &mut self,
+        path: String,
+        file: FileId,
+        summary: Arc<FileSummary>,
+    ) -> FileSummaryInput {
+        if let Some(input) = self.file_summaries.get(&path).copied() {
+            if !Arc::ptr_eq(&input.summary(&self.db).0, &summary) {
+                input
+                    .set_summary(&mut self.db)
+                    .to(SharedFileSummary(summary));
+            }
+            if input.file(&self.db) != file {
+                input.set_file(&mut self.db).to(file);
+            }
+            input
+        } else {
+            let input = FileSummaryInput::new(&self.db, file, SharedFileSummary(summary));
+            Arc::make_mut(&mut self.file_summaries).insert(path, input);
+            input
+        }
+    }
+
+    pub fn forget_file_summary(&mut self, path: &str) {
+        Arc::make_mut(&mut self.file_summaries).remove(path);
     }
 
     pub fn known_macro_environment(
@@ -413,6 +457,43 @@ pub struct MacroEnvironmentInput {
 #[salsa::tracked(returns(clone), no_eq)]
 pub fn macro_environment(db: &dyn CppDb, input: MacroEnvironmentInput) -> Arc<MacroEnvironment> {
     Arc::clone(&input.environment(db).0)
+}
+
+/// A `FileSummary` shared between the indexer/controller and a Salsa input. A summary is immutable once built;
+/// identity equality is the Arc pointer and a changed summary is published as a new Arc.
+#[derive(Clone)]
+pub struct SharedFileSummary(pub Arc<FileSummary>);
+
+impl PartialEq for SharedFileSummary {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for SharedFileSummary {}
+
+impl std::ops::Deref for SharedFileSummary {
+    type Target = FileSummary;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+/// **The first ProjectIndex aggregate moved to the Salsa side**: a summary is an immutable input keyed by FileId.
+/// Definition/name/visibility queries read summaries through this input instead of owning the summary map inside
+/// `ProjectIndex`.
+#[salsa::input]
+pub struct FileSummaryInput {
+    #[returns(copy)]
+    pub file: FileId,
+    #[returns(ref)]
+    pub summary: SharedFileSummary,
+}
+
+#[salsa::tracked(returns(clone), no_eq)]
+pub fn file_summary(db: &dyn CppDb, input: FileSummaryInput) -> Arc<FileSummary> {
+    Arc::clone(&input.summary(db).0)
 }
 
 /// **The input of one parse**: the file text entry, the rendering made from it, and the per-file compiler

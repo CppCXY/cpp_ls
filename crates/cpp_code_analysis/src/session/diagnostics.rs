@@ -433,7 +433,7 @@ impl<F: FileProvider + Clone> Session<F> {
         // **The second pull of an unchanged file answers from the first one's findings.** The key names every input a
         // finding can depend on — see [`Session::the_state_of_a_pull`], which no longer includes the store's global
         // revision.
-        let state = self.the_state_of_a_pull(key, summary);
+        let state = self.the_state_of_a_pull(key, summary.as_ref());
         if let Ok(memo) = self.checks_memo.lock()
             && let Some((remembered, findings)) = memo.as_ref()
             && *remembered == state
@@ -585,17 +585,19 @@ impl<F: FileProvider + Clone> Session<F> {
             .map(|regions| regions.spans)
             .unwrap_or_default();
         let cooked = self.store.index().cooked_declarations(key);
-        let model = self.semantic_model(view);
         // **A header is checked in the program that includes it**, for the same reason it is cooked in it: a type
         // written before the header's first line is part of what the header's declarations mean, and the header's
         // own include closure cannot see it.
         let visible_from = self
             .the_unit_that_reads(key)
             .unwrap_or_else(|| key.to_path_buf());
-        let module_imports = self.module_import_resolutions(view, summary);
+        let module_imports = self.module_import_resolutions(view, summary.as_ref());
+        // Kept after the borrowed strings above: `model` has a destructor whose lifetime bounds must outlive
+        // `visible_from` and `module_imports` (the CheckContext borrows them until `run` consumes it).
+        let model = self.semantic_model(view);
         let mut context = sema::check::CheckContext::new(
             key,
-            summary,
+            summary.as_ref(),
             cooked,
             model,
             &view.source,

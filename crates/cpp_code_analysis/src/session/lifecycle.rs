@@ -185,10 +185,14 @@ impl<F: FileProvider + Clone> Session<F> {
         // The search path, read once. Before the struct literal rather than inside it because it borrows `config`,
         // which the literal moves.
         let headers = completion::header_index(&config, &root, project.clone());
+        // **One Salsa host for the whole Session.** ProjectIndex publishes its summaries to it and Session publishes
+        // text/rendering/macro-environment inputs to the same database.
+        let database = Arc::new(std::sync::Mutex::new(crate::db::CppDatabaseHost::new()));
+        store.index_mut().attach_database(Arc::clone(&database));
 
         let mut session = Session {
             root: root.clone(),
-            database: Arc::new(std::sync::Mutex::new(crate::db::CppDatabaseHost::new())),
+            database: Arc::clone(&database),
             database_controller_owned: false,
             database_dirty_sources: HashSet::new(),
             database_dirty_renderings: std::sync::Mutex::new(HashSet::new()),

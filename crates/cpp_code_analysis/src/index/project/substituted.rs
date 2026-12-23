@@ -206,7 +206,7 @@ fn substituted_members_with(
                 .find(|declared| {
                     declared.fact.kind == DeclKind::Type && declared.fact.has_type_of()
                 })
-                .and_then(|declared| index.computed_type_of(declared.fact))?;
+                .and_then(|declared| index.computed_type_of(&declared.fact))?;
             Some((
                 target.class_name()?.to_string(),
                 target.arguments().iter().map(ToString::to_string).collect(),

@@ -339,8 +339,12 @@ impl<F: FileProvider + Clone> Session<F> {
                 let file_macros = self.compilation_macros_for(path);
                 let seed = the_marked_seed_for(&file_config.config, &file_macros, path);
                 let index = self.store.index();
+                let indexed_root;
                 let root = match index.summary(path) {
-                    Some(summary) => summary,
+                    Some(summary) => {
+                        indexed_root = summary;
+                        indexed_root.as_ref()
+                    }
                     None if self.documents.is_open(path) => {
                         owned_root = self.store.directive_summary(path)?;
                         // **A timeline of the whole program or none at all.** A walk stops at a file it cannot look
@@ -357,6 +361,15 @@ impl<F: FileProvider + Clone> Session<F> {
 
                 let (closure, closure_by_key) = { self.closure_with_text_from(path, Some(root)) };
                 let _closure_bytes: usize = closure.iter().map(|(_, text)| text.len()).sum();
+                // Keep the Arcs alive for the duration of the walk: the closure still returns borrowed summaries
+                // to `TranslationUnit::walk`, but those loans now come from this local lookup instead of the old
+                // ProjectIndex map.
+                let closure_summaries: HashMap<PathBuf, Arc<FileSummary>> = closure
+                    .iter()
+                    .filter_map(|(held, _)| {
+                        index.summary(held).map(|summary| (held.clone(), summary))
+                    })
+                    .collect();
 
                 // **The session's own definition cache**, not a fresh one: the walk reads back every `#define` a
                 // file sees, and the same definition reaches hundreds of files — `<vector>` and `<string>` both see
@@ -412,7 +425,7 @@ impl<F: FileProvider + Clone> Session<F> {
                                 let summary = if queue_key(held) == root_key {
                                     root
                                 } else {
-                                    index.summary(held)?
+                                    closure_summaries.get(held)?.as_ref()
                                 };
                                 Some((summary, text.as_str()))
                             },
@@ -876,17 +889,26 @@ impl<F: FileProvider + Clone> Session<F> {
         let summary = self.store.index().summary(root)?;
         let root_path = summary.path.clone();
         let root_key = queue_key(&root_path);
-        let (closure, by_key) = self.closure_with_text_from(&root_path, Some(summary));
+        let (closure, by_key) = self.closure_with_text_from(&root_path, Some(summary.as_ref()));
+        let closure_summaries: HashMap<PathBuf, Arc<FileSummary>> = closure
+            .iter()
+            .filter_map(|(held, _)| {
+                self.store
+                    .index()
+                    .summary(held)
+                    .map(|summary| (held.clone(), summary))
+            })
+            .collect();
         let definitions = &self.definitions;
         let index = self.store.index();
         let unit = TranslationUnit::walk(
-            summary,
+            summary.as_ref(),
             |wanted| {
                 let (held, text) = closure.get(*by_key.get(&queue_key(wanted))?)?;
                 let summary = if queue_key(held) == root_key {
-                    summary
+                    summary.as_ref()
                 } else {
-                    index.summary(held)?
+                    closure_summaries.get(held)?.as_ref()
                 };
                 Some((summary, text.as_str()))
             },

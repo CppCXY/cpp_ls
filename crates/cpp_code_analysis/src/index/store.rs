@@ -928,7 +928,7 @@ impl<F: FileProvider> SummaryStore<F> {
         path: &Path,
         rendered: &cooked::RenderedCooked,
         environment: Option<&dyn MacroFacts>,
-    ) -> Option<&FileSummary> {
+    ) -> Option<std::sync::Arc<FileSummary>> {
         let source = self.files.read(path)?;
         let mut key = SummaryKey::new(content_hash(&source), self.context_hash(path));
         if let Some(facts) = environment {
@@ -995,7 +995,7 @@ impl<F: FileProvider> SummaryStore<F> {
     /// it is done before anything is parsed. On a hit the file itself is read, and the stored summary is
     /// **re-checked** against the filesystem — see `resolution_still_holds` below — which is the one thing about a
     /// summary that its key cannot name. What a hit does not do is parse, search for a *new* include, or write.
-    pub fn get(&mut self, path: &Path) -> Option<&FileSummary> {
+    pub fn get(&mut self, path: &Path) -> Option<std::sync::Arc<FileSummary>> {
         let prepared = self.prepare(path);
         self.commit(path, prepared)
     }
@@ -1323,7 +1323,11 @@ impl<F: FileProvider> SummaryStore<F> {
     ///
     /// `path` is the file it was prepared for. The answer is what [`SummaryStore::get`] answers: the summary, or
     /// `None` for a file that could not be read.
-    pub fn commit(&mut self, path: &Path, prepared: Prepared) -> Option<&FileSummary> {
+    pub fn commit(
+        &mut self,
+        path: &Path,
+        prepared: Prepared,
+    ) -> Option<std::sync::Arc<FileSummary>> {
         match prepared.outcome {
             PreparedOutcome::Unreadable => None,
             PreparedOutcome::Stored(stored) => {
@@ -1946,7 +1950,7 @@ impl<F: FileProvider> SummaryStore<F> {
         let Some(fingerprint) = self.the_closure_fingerprint(path) else {
             return;
         };
-        let mut marked = summary.clone();
+        let mut marked = summary.as_ref().clone();
         marked.key = SummaryKey::new(marked.key.content_hash, marked.key.context_hash)
             .with_environment(fingerprint);
         store_it(&self.summary_database(), path, &marked, self.generation);
@@ -2404,7 +2408,7 @@ impl<F: FileProvider> SummaryStore<F> {
         // One function, so the restriction has a name and a test — see [`SummaryStore::the_closure_of`].
         let in_the_closure = self.the_closure_of(indexed);
 
-        let mut candidates: Vec<&FileSummary> = if eager {
+        let mut candidates: Vec<std::sync::Arc<FileSummary>> = if eager {
             self.index.summaries().collect()
         } else {
             self.index
@@ -2413,6 +2417,7 @@ impl<F: FileProvider> SummaryStore<F> {
                 .filter(|summary| {
                     in_the_closure.contains(&normalize_path(&summary.path, cfg!(windows)))
                 })
+                .filter_map(|summary| self.index.summary(&summary.path))
                 .collect()
         };
         let uncovered_candidates = candidates
@@ -2506,7 +2511,7 @@ impl<F: FileProvider> SummaryStore<F> {
         // Scoped to **this loop** and stopped before the pass continues: what follows re-parses files through
         // `FileIndexer::index`, which is already timed as `Parse` + `Sweep`, and a timer that enclosed it would
         // count that work twice (measured: an enclosing version reported 106% of the wall clock).
-        for summary in candidates.iter().copied() {
+        for summary in &candidates {
             let key = normalize_path(&summary.path, cfg!(windows));
             // **A candidate that defines none of the words the files being re-read mention contributes nothing** —
             // and the question is answered from the index, so its text is not read first. That order is the whole of
@@ -2566,12 +2571,23 @@ impl<F: FileProvider> SummaryStore<F> {
                         // its own unit root; the session passes units and never comes here.
                         None => {
                             let environment = environment.get_or_insert_with(|| {
+                                let closure_summaries: std::collections::HashMap<
+                                    String,
+                                    std::sync::Arc<FileSummary>,
+                                > = sources
+                                    .keys()
+                                    .filter_map(|key| {
+                                        self.index
+                                            .summary(Path::new(key))
+                                            .map(|summary| (key.clone(), summary))
+                                    })
+                                    .collect();
                                 let evidence = summary::macros_from_the_closure_with_bodies(
                                     summary,
                                     |wanted| {
                                         let key = normalize_path(wanted, cfg!(windows));
                                         Some((
-                                            self.index.summary(Path::new(&key))?,
+                                            closure_summaries.get(&key)?.as_ref(),
                                             sources.get(&key)?.as_str(),
                                         ))
                                     },
@@ -2764,7 +2780,7 @@ impl<F: FileProvider> SummaryStore<F> {
                 // refined with its *existing* summary, so nothing about L1 changes.
                 cooked.push((path.to_path_buf(), indexed.into()));
                 if let Some(raw) = self.index.summary(path) {
-                    rebuilt.push((raw.clone(), false));
+                    rebuilt.push((raw.as_ref().clone(), false));
                 } else {
                     self.mark_the_reading_as_refined(path);
                 }
@@ -2787,7 +2803,7 @@ impl<F: FileProvider> SummaryStore<F> {
             // plan can say about it. Its declarations are already in the summary from the file's own reading.
             let _ = made;
             if let Some(raw) = self.index.summary(path) {
-                rebuilt.push((raw.clone(), false));
+                rebuilt.push((raw.as_ref().clone(), false));
             }
             continue;
         }
@@ -2988,16 +3004,23 @@ impl<F: FileProvider> SummaryStore<F> {
     ) -> Option<MacroEnvironment> {
         let summary = self.index.summary(path)?;
         let definitions = summary::MacroDefinitions::default();
+        let closure_summaries: std::collections::HashMap<String, std::sync::Arc<FileSummary>> =
+            sources
+                .keys()
+                .filter_map(|key| {
+                    self.index
+                        .summary(Path::new(key))
+                        .map(|summary| (key.clone(), summary))
+                })
+                .collect();
 
         let evidence = summary::macros_from_the_closure_with_bodies(
-            summary,
+            summary.as_ref(),
             |wanted| {
+                let key = normalize_path(wanted, cfg!(windows));
                 Some((
-                    self.index.summary(wanted)?,
-                    sources
-                        .get(&normalize_path(wanted, cfg!(windows)))
-                        .map(String::as_str)
-                        .unwrap_or(""),
+                    closure_summaries.get(&key)?.as_ref(),
+                    sources.get(&key).map(String::as_str).unwrap_or(""),
                 ))
             },
             self.index.macros(),
@@ -3348,11 +3371,20 @@ impl<F: FileProvider> SummaryStore<F> {
 
         // The walk's own definition cache: one parse per `#define` rather than one per file that includes it.
         let definitions = summary::MacroDefinitions::default();
+        let closure_summaries: std::collections::HashMap<String, std::sync::Arc<FileSummary>> =
+            texts
+                .keys()
+                .filter_map(|key| {
+                    self.index
+                        .summary(Path::new(key))
+                        .map(|summary| (key.clone(), summary))
+                })
+                .collect();
         let unit = TranslationUnit::walk(
-            root,
+            root.as_ref(),
             |wanted| {
-                let summary = self.index.summary(wanted)?;
                 let key = normalize_path(wanted, cfg!(windows));
+                let summary = closure_summaries.get(&key)?.as_ref();
                 let text = texts.get(&key)?;
                 Some((summary, text.as_str()))
             },

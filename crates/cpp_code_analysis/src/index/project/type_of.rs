@@ -487,7 +487,7 @@ pub(crate) fn type_of_expression_inner(
                     .files_declaring(&format!("operator\"\"{suffix}"), path)
                     .into_iter()
                     .find(|declared| declared.fact.kind == DeclKind::Function)
-                && let Some(returns) = index.computed_returns_of(declared.fact)
+                && let Some(returns) = index.computed_returns_of(&declared.fact)
             {
                 return Known::Yes((returns, path.to_path_buf()));
             }
@@ -1712,7 +1712,7 @@ pub(crate) fn agreeing_type(
         //
         // A class candidate therefore agrees with every other class candidate **of the same qualified name**, which
         // is what makes `std::vector` and its partial specialisations one answer rather than thirteen.
-        let type_of = the_type(found.fact)?;
+        let type_of = the_type(&found.fact)?;
 
         match &agreeing {
             None => agreeing = Some((found.fact.clone(), found.file.clone())),
@@ -2069,7 +2069,7 @@ pub(crate) fn operator_returns_of_with_arguments(
     let first = declared
         .iter()
         .find(|declared| declared.fact.kind == DeclKind::Type)?;
-    if let Some(target) = index.computed_type_of(first.fact) {
+    if let Some(target) = index.computed_type_of(&first.fact) {
         // **An alias is not a class, and its operator is the target's.** `nlohmann::json` is `using json =
         // basic_json<>;`, and the eight `operator[]` overloads the report needs are `basic_json`'s — stopping here is
         // what answered `UnknownType("json[\"data\"]")` while `members_of("nlohmann::json")`, which follows the alias,

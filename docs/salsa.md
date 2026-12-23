@@ -1,0 +1,148 @@
+# Salsa as the analysis computation core
+
+This is the living direction for the Salsa migration. Update it whenever the ownership boundary or the migration
+inventory changes; do not let old comments in the source describe a design that has already been removed.
+
+## Direction
+
+Salsa is the single store for analysis inputs and derived answers. There must not be a second state centre in a
+large `ProjectIndex`, a `Mutex<HashMap<...>>` cache, or a `Session` map that duplicates a Salsa input.
+
+The migration is **not** "wrap `ProjectIndex` in a Salsa input". Existing structures may keep their names and most
+method names as facades, but a facade owns no query state: it borrows or holds the database (or its snapshot) and
+delegates to inputs and tracked queries. Once a domain is migrated, its old field, cache, invalidation hook and
+fallback are deleted in the same slice.
+
+The temporary outer `RwLock<Option<Session>>` may stay while facades still need a mutable controller. Removing it
+is the last step, not the first: a snapshot boundary is useful only after requests no longer depend on mutable
+index caches.
+
+## Three kinds of state
+
+1. **Inputs** — facts supplied by the controller: source text, per-file configuration, summaries, cooked readings,
+   unit/include closure, macro environment, compiler facts loaded from disk, and explicit "new version" values.
+2. **Tracked queries** — pure derived answers: tokens, parsed views, rendering summaries, definitions, visibility,
+   macro walks, member lists, types, completion snapshots, diagnostics.
+3. **Controller state** — IO, redb persistence, include-cycle resolution, workspace discovery, scheduling, file
+   watching, cancellation, and deciding when an input is published.
+
+Queries may read inputs and other queries. Queries must not read the filesystem, write redb, mutate an input,
+schedule work, or take a feature's own cache lock. Cyclic include graphs and order-dependent macro environments are
+controller inputs, not recursive Salsa queries.
+
+## Facade rule
+
+Existing `ProjectIndex` / `SummaryStore` / `Session` methods may remain as compatibility wrappers, for example:
+
+```text
+ProjectIndex (temporary facade)
+    summary(path)       -> file_summary(db, FileSummaryInput)
+    definitions(name, f)-> definitions(db, name, source_file)
+    insert(summary)     -> publish a new FileSummaryInput
+```
+
+A facade may hold only:
+
+- a database handle or a short-lived snapshot;
+- identifiers/handles of inputs;
+- no `HashMap` of summaries, answers, names or member lists;
+- no `Mutex` memo caches and no `changed`/`declaration_revision` fields;
+- no dirty sets or publisher queues. Those belong to the controller/single writer, never to the legacy domain type.
+
+A borrowed return (`&FileSummary`) is possible only when the facade can borrow the database for that call. If the
+only handle is a shared host behind a mutex, return an `Arc`/owned value instead of taking a lock inside a getter
+or keeping a shadow copy.
+
+## Current foundation (as of commit 06414032 plus the in-progress summary work)
+
+Already migrated:
+
+- `SourceFileInput` -> `line_index`, `tokens_of`, `directives`, `written_file`
+- `RenderingInput` -> `parsed_rendering` (`ParsedView`) and `rendering_summary`
+- `MacroEnvironmentInput` -> `macro_environment`
+- `CppDatabaseHost` / `CppSnapshot` / `RootDatabase`
+- server read paths do not write Salsa inputs; update publishes dirty source and rendering inputs;
+- standalone rendering also uses its Salsa host after the old rendering LRU removal;
+- rendering input values are bounded (32 live files); old values are cleared, not accumulated;
+- previous old caches deleted: `Session.views`, `rendering_views`, `written_tokens`, `written_directives`,
+  `rendering_summaries`, `macro_environments`, `renderings`, `open_renderings`, and the corresponding LRU builders.
+
+Completed summary slice:
+
+- `FileSummaryInput` / `file_summary` is the **only** summary store; `ProjectIndex.summaries` and its borrowed
+  accessor (`summary_ref` / `summary_borrowed`) are deleted;
+- `ProjectIndex::summary(path)` returns `Arc<FileSummary>` from the Salsa query and `summaries()` /
+  `all_summaries()` return owned Arcs from the same source;
+- `ProjectIndex` insert/forget publish/forget `FileSummaryInput`s directly into the shared Session Salsa host;
+- borrowed fact-return APIs that blocked deletion were converted to owned values: workspace-symbol `Hit`,
+  `resolve()`, `every_fact_named()`, and `VisibleDeclaration.fact`; visibility/concept helpers clone facts instead of
+  returning references into a temporary Arc;
+- `TranslationUnit::walk` still takes borrowed summary/text &str lookups, so closure callers keep valid Arcs in
+  local maps (`units`, `store`, `views`) for the duration of the walk.
+
+In progress / do not mistake for finished:
+
+- there are no Salsa `definitions` / `names` / visibility / member / type queries yet.
+
+Known temporary compromises which must be removed, not extended:
+
+- `AnalysisState.update` serializes updates with an update-only mutex; queries do not take it.
+- `Session` still has the outer `RwLock<Option<Session>>`.
+- pending staging maps for renderings/macro environments exist until publication.
+- `ProjectIndex` still owns its answer caches (`definition_answers`, `visibility_answers`, `type_answers`,
+  `member_lists`, macro walk caches, ...). They are the next migration targets, not permanent architecture.
+
+## Migration inventory
+
+Each row is removed only after its replacement is real and tested:
+
+| Domain | Current owner/cache | Target | Delete after switch |
+| --- | --- | --- | --- |
+| summaries | **done** — Salsa `FileSummaryInput` / `file_summary` | owned Arc readers + owned `Hit`/`VisibleDeclaration` facts | map and borrowed accessors deleted |
+| names/definitions | `names`, `definition_answers`, `declaration_shapes`, revision fields | interned-name + `definitions` tracked query | all manual `forget_*_answer` hooks |
+| visibility/macros | `visibility`, `visibility_answers`, `guard_answers`, `macro_names`, `macro_states_at`, `macro_environments`, `walking` | queries over explicit unit/environment inputs | walk mutexes and counters |
+| members/types | `member_lists`, `type_answers`, `type_hits/misses` | tracked member/type queries keyed by interned type + file | `member_lists`, `type_answers` |
+| completion | `completion_names`, `unit_closures`, `refinement_asks` | tracked completion query / controller input | manual revision-keyed maps |
+| cooked readings | `ProjectIndex.cooked` + disk cache | immutable cooked input/query, disk persistence outside | in-memory map and budget bookkeeping as query cache |
+| session lock | `RwLock<Option<Session>>` | request-scoped Salsa snapshot + single writer | the lock and gate-like staging |
+
+## Rules for every migration slice
+
+1. Classify data as input, tracked query, or controller state before touching it.
+2. Publish a new input/query; switch all callers to it.
+3. Delete the old field/cache and its invalidation code in the same change. No dual-write or fallback after switch.
+4. Do not add dirty sets, locks or accessor methods to a legacy type to make it cooperate. The controller owns
+   publication; queries never mutate inputs.
+5. Use `Arc` identity for big immutable values (rendering, summary, environment) instead of deep equality or copies.
+6. Keep output order deterministic (file id / offset), never HashMap iteration order exposed to LSP output.
+7. Keep snapshots short-lived: in Salsa 0.29 a cloned database blocks input writes until dropped.
+8. Bound large memoized values. A Salsa input cannot be dropped; clear its value or use bounded tracked query/LRU
+   policy rather than retaining every historical rendering/summary.
+9. Update this document with the changed state before closing a migration slice.
+10. Verify with `cargo test --release -p cpp_code_analysis --lib`, `cargo test --release -p cpp_ls --test suite`, the
+    `cpp_inspect --cook diagnostics` check on the N3 project, and the stable latency benchmark before claiming a slice
+    complete.
+
+## Current audit notes
+
+- The summary facade is now Salsa-only: there is no shadow summary map. The old API's borrowed-return
+  (`Hit<'a>`, `resolve` returning `&DeclFact`, `every_fact_named`, `VisibleDeclaration<'a>`) was made owned so that
+  the temporary Arc from the Salsa query never has a reference escape its scope.
+- `ProjectIndex::summary()` and insert/forget take the shared Salsa host mutex and make a short-lived snapshot.
+  Never call them while already holding that mutex: the two current direct `Session` host-lock scopes (renderings
+  and macro-environment put) must not gain summary queries inside them. A long-lived `CppSnapshot` elsewhere still
+  blocks input writes; keep snapshots request-scoped.
+- A single summary lookup now takes a host lock, clones a database snapshot, and queries `file_summary`. This is
+  a correctness bridge, not automatically a speed win for hot loops; measure before claiming latency improvement.
+
+## Next slices
+
+1. **Definitions / names**: `definitions` tracked query keyed by interned name + visible-from file; delete
+   `definition_answers` and its per-file/global invalidation.
+2. **Visibility / macro walks**, then **members/types**, then **completion**.
+3. **Cooked readings / disk cache**: separate persistence from in-memory query values.
+4. **Session lock**: request-scoped `CppSnapshot` ownership, single writer; remove the outer lock only after the
+   project index is no longer a mutable cache holder.
+
+The short version: keep names for compatibility, keep state only in Salsa, and delete the old caches as soon as the
+facade starts answering from Salsa.

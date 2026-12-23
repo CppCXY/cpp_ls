@@ -282,9 +282,9 @@ impl MacroCandidate {
 
 /// A declaration found in another file, with how the file that asked reaches it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct VisibleDeclaration<'a> {
+pub struct VisibleDeclaration {
     pub file: PathBuf,
-    pub fact: &'a DeclFact,
+    pub fact: DeclFact,
     /// The reference to the exact arena entry this fact was borrowed from — the summary's or one cooked reading's.
     pub(crate) reference: FactRef,
     pub visibility: IncludeVisibility,
@@ -302,7 +302,7 @@ pub(crate) struct ProjectDeclaration {
 }
 
 impl ProjectDeclaration {
-    pub(crate) fn of(found: &VisibleDeclaration<'_>) -> ProjectDeclaration {
+    pub(crate) fn of(found: &VisibleDeclaration) -> ProjectDeclaration {
         ProjectDeclaration {
             file: found.file.clone(),
             fact: found.fact.clone(),
@@ -731,29 +731,29 @@ pub(crate) enum Narrow<'q> {
 }
 
 /// One workspace-symbol candidate, with everything its ordering needs.
-pub(crate) struct Hit<'a> {
+pub(crate) struct Hit {
     pub(crate) rank: usize,
     /// Lowercased, because the order within a rank is alphabetical and case is not a difference a reader sees.
     pub(crate) name: String,
     /// The same, for the whole qualified name: two `Widget`s in different namespaces are ordered by where they are.
     pub(crate) qualified: String,
-    pub(crate) file: &'a Path,
+    pub(crate) file: PathBuf,
     pub(crate) posting: Posting,
-    pub(crate) fact: &'a DeclFact,
+    pub(crate) fact: DeclFact,
 }
 
 /// Rank, then **name**, then qualified name, then **file** — answers that compare equal have to come back in one
 /// order, and two files may declare the same name — then the position, so that even two overloads in one file do.
-pub(crate) fn hit_order(one: &Hit<'_>, two: &Hit<'_>) -> std::cmp::Ordering {
+pub(crate) fn hit_order(one: &Hit, two: &Hit) -> std::cmp::Ordering {
     one.rank
         .cmp(&two.rank)
         .then_with(|| one.name.cmp(&two.name))
         .then_with(|| one.qualified.cmp(&two.qualified))
-        .then_with(|| one.file.cmp(two.file))
+        .then_with(|| one.file.cmp(&two.file))
         .then_with(|| one.posting.cmp(&two.posting))
 }
 
-pub(crate) fn sort_hits(hits: &mut [Hit<'_>]) {
+pub(crate) fn sort_hits(hits: &mut [Hit]) {
     hits.sort_by(hit_order);
 }
 

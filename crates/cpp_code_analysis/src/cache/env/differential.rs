@@ -232,7 +232,7 @@ fn composition<F: FileProvider + Clone>(
             }
             return None;
         };
-        let skeleton = Skeleton::resolved_by(summary, &text, &mut |fact| {
+        let skeleton = Skeleton::resolved_by(summary.as_ref(), &text, &mut |fact| {
             asked.set(asked.get() + 1);
             if let Some(path) = fact.resolved.clone() {
                 cached.set(cached.get() + 1);

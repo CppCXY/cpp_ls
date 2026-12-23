@@ -4,7 +4,6 @@
 //! cache budget and the `MemoryReport` assembled from its still-owned tables.
 
 use super::*;
-use crate::FileSummary;
 use crate::MemoryReport;
 use crate::index;
 
@@ -61,7 +60,7 @@ impl<F: FileProvider + Clone> Session<F> {
             .store
             .index()
             .summaries()
-            .map(|summary| (summary.path.clone(), FileSummary::heap_bytes(summary)))
+            .map(|summary| (summary.path.clone(), summary.heap_bytes()))
             .collect();
         candidates.sort_unstable_by_key(|candidate| std::cmp::Reverse(candidate.1));
 

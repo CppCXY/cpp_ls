@@ -163,6 +163,14 @@ fn cooked_declaration_shape(declarations: &[DeclFact]) -> u64 {
 }
 
 impl ProjectIndex {
+    /// Use the Session's shared Salsa host for summary publication (and, after the map removal, summary reads).
+    pub(crate) fn attach_database(
+        &mut self,
+        database: Arc<std::sync::Mutex<crate::db::CppDatabaseHost>>,
+    ) {
+        self.database = database;
+    }
+
     /// **How many times the declaration set changed**, including a cooked reading that added or removed a fact.
     ///
     /// The diagnostics memo needs this beside the closure fingerprint: a cook does not change the file's text or
@@ -525,7 +533,7 @@ impl ProjectIndex {
             }
         }
         let key = normalize(file);
-        let summary = self.summaries.get(&key);
+        let summary = self.summary_at_key(&key);
         // **`NONE` means "this fact names no table"** — a copy a query built from a buffer's scopes
         // ([`crate::sema::declarations::facts_with_their_types`] clears the handle, because the store it named does
         // not travel with the copy). The declaration itself is the file's, so the file's own reading is asked for the
@@ -649,7 +657,7 @@ impl ProjectIndex {
         // **The VFS's own namespace.** Asked first, because a registered id is the truth even when the file was
         // loaded before it was indexed (or after it was forgotten).
         if let Some(key) = self.file_ids.key_of(file) {
-            return Some(match self.summaries.get(key) {
+            return Some(match self.summary_at_key(key) {
                 Some(summary) => summary.path.clone(),
                 None => PathBuf::from(key),
             });
@@ -664,7 +672,7 @@ impl ProjectIndex {
         }
         // **The index's own fallback numbering**, decoded through the high bit it was minted with.
         let key = self.order.get(&fallback_sequence(file)?)?;
-        match self.summaries.get(key) {
+        match self.summary_at_key(key) {
             Some(summary) => Some(summary.path.clone()),
             None => Some(PathBuf::from(key)),
         }
@@ -676,7 +684,7 @@ impl ProjectIndex {
     pub fn fact_ref(&self, path: &Path, fact: &DeclFact) -> Option<FactRef> {
         let file = self.file_id_of(path)?;
         let key = normalize(path);
-        if let Some(summary) = self.summaries.get(&key)
+        if let Some(summary) = self.summary_at_key(&key)
             && let Some(at) = summary
                 .declarations
                 .iter()
@@ -717,7 +725,8 @@ impl ProjectIndex {
         let key = normalize(path);
         // **The summary first**, because it is the arena that outlives a cook — a file cooked again replaces its
         // readings in place, while the summary is what a query without a program falls back to.
-        let summary = self.summaries.get(&key);
+        let summary = self.summary_at_key(&key);
+        let summary = summary.as_deref();
         let readings: Vec<(u32, &[DeclFact])> = self
             .cooked
             .get(&key)
@@ -835,7 +844,7 @@ impl ProjectIndex {
     pub fn summary_fact_ref(&self, path: &Path, at: usize) -> Option<FactRef> {
         let file = self.file_id_of(path)?;
         let key = normalize(path);
-        let summary = self.summaries.get(&key)?;
+        let summary = self.summary_at_key(&key)?;
         if at >= summary.declarations.len() {
             return None;
         }
@@ -864,8 +873,7 @@ impl ProjectIndex {
         let key = normalize(&self.path_of(reference.file)?);
         if reference.reading == 0 {
             return self
-                .summaries
-                .get(&key)?
+                .summary_at_key(&key)?
                 .declarations
                 .get(reference.fact.index())
                 .cloned();
@@ -1126,7 +1134,7 @@ impl ProjectIndex {
     /// declarations only it holds (a name a macro produced, which the file's own reading never sees).
     pub fn parameter_facts_at(&self, file: &Path, offset: usize) -> Arc<[ParameterFact]> {
         let key = normalize(file);
-        if let Some(summary) = self.summaries.get(&key)
+        if let Some(summary) = self.summary_at_key(&key)
             && let Some(fact) = summary
                 .declarations
                 .iter()
@@ -1255,7 +1263,7 @@ impl ProjectIndex {
         self.changed = self.changed.wrapping_add(1);
         let rewritten = normalize(path);
         let known_to_the_index =
-            self.known_paths.contains(&rewritten) || self.summaries.contains_key(&rewritten);
+            self.known_paths.contains(&rewritten) || self.summary_at_key(&rewritten).is_some();
         self.invalidate_visibility_answers(path, known_to_the_index);
         // **An edit that leaves the declarations alone keeps the answers about other files.** The old rule was a
         // global clear on every insert, so one typed character in a function body threw away every class and
@@ -1299,10 +1307,11 @@ impl ProjectIndex {
 
         // Remove the edges the previous version of this file contributed, so that a deleted `#include` stops
         // making its target reachable. Without this, an edge would outlive the line that wrote it.
-        let sequence = if let Some(previous) = self.summaries.get(&path) {
+        let previous = self.summary_at_key(&path);
+        let sequence = if let Some(previous) = previous {
             let sequence = self.sequence[&path];
 
-            for target in include_targets(previous) {
+            for target in include_targets(previous.as_ref()) {
                 if let Some(includers) = self.included_by.get_mut(&target) {
                     includers.remove(&path);
                 }
@@ -1405,7 +1414,12 @@ impl ProjectIndex {
         // [`ProjectIndex::the_walks_fingerprint`].
         self.walk_inputs
             .insert(path.clone(), the_walk_inputs_of(&summary));
-        self.summaries.insert(path, summary);
+        let shared = Arc::new(summary);
+        if let Some(file) = self.file_id_of(Path::new(&path))
+            && let Ok(mut database) = self.database.lock()
+        {
+            database.put_file_summary(path.clone(), file, Arc::clone(&shared));
+        }
     }
 
     /// Forget the file at `path`, and the edges its summary contributed.
@@ -1421,9 +1435,12 @@ impl ProjectIndex {
     pub fn forget(&mut self, path: &Path) -> bool {
         self.changed = self.changed.wrapping_add(1);
         let path = normalize(path);
-        let Some(summary) = self.summaries.remove(&path) else {
+        let Some(summary) = self.summary_at_key(&path) else {
             return false;
         };
+        if let Ok(mut database) = self.database.lock() {
+            database.forget_file_summary(&path);
+        }
 
         // **A file that is gone changes answers, so the memos go** — the per-condition answers and the declaration
         // answers whole, and the walks whose closure contained the file. A walk that never read it cannot answer
@@ -1529,11 +1546,11 @@ impl ProjectIndex {
     }
 
     pub fn len(&self) -> usize {
-        self.summaries.len()
+        self.order.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.summaries.is_empty()
+        self.order.is_empty()
     }
 
     /// The summary of the file at `path`, if it has been indexed.
@@ -1544,8 +1561,15 @@ impl ProjectIndex {
     /// set** — how many distinct summaries a session actually touches — and that number can only be
     /// counted here, at the one place every reader goes through. `CPPLS_TRACE_SUMMARIES=1` turns it
     /// on.
-    pub fn summary(&self, path: &Path) -> Option<&FileSummary> {
-        self.summaries.get(&normalize(path))
+    pub fn summary(&self, path: &Path) -> Option<Arc<FileSummary>> {
+        self.summary_at_key(&normalize(path))
+    }
+
+    fn summary_at_key(&self, key: &str) -> Option<Arc<FileSummary>> {
+        let host = self.database.lock().ok()?;
+        let snapshot = host.snapshot();
+        let input = snapshot.file_summary_input(&key)?;
+        Some(crate::db::file_summary(snapshot.db(), input))
     }
 
     /// **The file that declares module `name` to its importers**, if the project took one in.
@@ -1612,10 +1636,13 @@ impl ProjectIndex {
     }
 
     /// Every summary, in insertion order.
-    pub fn summaries(&self) -> impl Iterator<Item = &FileSummary> {
-        self.order
+    pub fn summaries(&self) -> impl Iterator<Item = Arc<FileSummary>> {
+        let summaries: Vec<_> = self
+            .order
             .values()
-            .filter_map(|path| self.summaries.get(path))
+            .filter_map(|path| self.summary_at_key(path))
+            .collect();
+        summaries.into_iter()
     }
 
     /// The files that include `path`, directly.
@@ -1707,8 +1734,7 @@ impl ProjectIndex {
         // either is enough to say the file declares things.
         if reading.declarations.is_empty()
             && (self
-                .summaries
-                .get(&path)
+                .summary_at_key(&path)
                 .is_some_and(|summary| !summary.declarations.is_empty())
                 || self.cooked.get(&path).is_some_and(|readings| {
                     readings
@@ -1937,13 +1963,12 @@ impl ProjectIndex {
     /// [`crate::MemoryReport`] for why an estimate with a stated method beats a total with none.
     pub fn accounting(&self) -> (usize, usize, usize, usize) {
         let summary_bytes = self
-            .summaries
-            .values()
-            .map(FileSummary::heap_bytes)
+            .summaries()
+            .map(|summary| summary.heap_bytes())
             .sum::<usize>();
         let cooked_bytes = self.cooked_bytes;
         (
-            self.summaries.len(),
+            self.order.len(),
             summary_bytes,
             self.cooked.len(),
             cooked_bytes,
@@ -1958,7 +1983,7 @@ impl ProjectIndex {
     /// the allocator's spare capacity.
     pub fn declaration_accounting(&self) -> DeclarationAccounting {
         let mut accounting = DeclarationAccounting::default();
-        for summary in self.summaries.values() {
+        for summary in self.summaries() {
             let one = summary.declaration_accounting();
             accounting.declarations += one.declarations;
             accounting.with_detail += one.with_detail;
@@ -2202,7 +2227,7 @@ impl ProjectIndex {
     /// `std::to_string`, `std::vformat` and `std::make_format_args` all resolved to nothing from a file that imports
     /// `std`, while 2 734 names *were* in scope `std` from the headers some other program had read.
     pub fn the_program_that_read(&self, path: &Path) -> Option<u64> {
-        if let Some(summary) = self.summaries.get(&normalize(path)) {
+        if let Some(summary) = self.summary_at_key(&normalize(path)) {
             for imported in &summary.modules.imports {
                 let Some(interface) = self.module_interfaces.get(imported.target.as_ref()) else {
                     continue;
@@ -2280,7 +2305,7 @@ impl ProjectIndex {
             return Vec::new();
         }
 
-        let mut hits: Vec<Hit<'_>> = Vec::new();
+        let mut hits: Vec<Hit> = Vec::new();
 
         if !bare.contains("::") {
             // **One word is about the name.** The names are kept sorted by their lowercase form, which is the order
@@ -2349,8 +2374,8 @@ impl ProjectIndex {
         hits.into_iter()
             .take(limit)
             .map(|hit| ProjectSymbol {
-                file: hit.file.to_path_buf(),
-                fact: hit.fact.clone(),
+                file: hit.file,
+                fact: hit.fact,
             })
             .collect()
     }
@@ -2361,13 +2386,13 @@ impl ProjectIndex {
     /// `run` are declared once per class that has one, and ordering *all* of them by qualified name to show the first
     /// hundred would cost a project's worth of work for an answer no reader can tell from any other hundred. The cut
     /// is deterministic (postings are in insertion order), and a name below the threshold is ordered exactly.
-    pub(crate) fn open_group<'a>(
-        &'a self,
+    pub(crate) fn open_group(
+        &self,
         spellings: &[Box<str>],
         rank: Option<usize>,
         wanted: &str,
         limit: usize,
-        into: &mut Vec<Hit<'a>>,
+        into: &mut Vec<Hit>,
     ) {
         let start = into.len();
         for spelling in spellings {
@@ -2391,13 +2416,13 @@ impl ProjectIndex {
     ///
     /// `rank` is the rank the caller already knows (a whole bucket of names shares one), or `None` when the rank has
     /// to be worked out from the declaration's qualified name.
-    pub(crate) fn hits_in<'a>(
-        &'a self,
+    pub(crate) fn hits_in(
+        &self,
         postings: &[Posting],
         rank: Option<usize>,
         wanted: &str,
         stop_at: usize,
-        into: &mut Vec<Hit<'a>>,
+        into: &mut Vec<Hit>,
     ) {
         for posting in postings.iter() {
             if into.len() >= stop_at {
@@ -2433,7 +2458,7 @@ impl ProjectIndex {
                 rank,
                 name,
                 qualified,
-                file: &summary.path,
+                file: summary.path.clone(),
                 posting: *posting,
                 fact,
             });
@@ -2441,17 +2466,18 @@ impl ProjectIndex {
     }
 
     /// The fact a posting points at, and the summary of the file it is in.
-    pub(crate) fn resolve(&self, posting: Posting) -> Option<(&FileSummary, &DeclFact)> {
+    pub(crate) fn resolve(&self, posting: Posting) -> Option<(Arc<FileSummary>, DeclFact)> {
         let key = self.order.get(&posting.file)?;
-        let summary = self.summaries.get(key)?;
+        let summary = self.summary_at_key(key)?;
         let fact = match posting.reading {
-            0 => summary.declarations.get(posting.index())?,
+            0 => summary.declarations.get(posting.index())?.clone(),
             reading => self
                 .cooked
                 .get(key)?
                 .reading(reading)?
                 .declarations
-                .get(posting.index())?,
+                .get(posting.index())?
+                .clone(),
         };
         Some((summary, fact))
     }
@@ -2475,7 +2501,7 @@ impl ProjectIndex {
             .definers_of(name)
             .iter()
             .filter_map(|sequence| self.order.get(sequence))
-            .filter_map(|key| self.summaries.get(key))
+            .filter_map(|key| self.summary_at_key(key))
             .map(|summary| summary.path.clone())
             .collect()
     }
@@ -2487,7 +2513,7 @@ impl ProjectIndex {
     pub fn files_defining_any_macro<'a>(
         &self,
         names: impl IntoIterator<Item = &'a str>,
-    ) -> Vec<&FileSummary> {
+    ) -> Vec<Arc<FileSummary>> {
         let mut sequences: BTreeSet<u32> = BTreeSet::new();
         for name in names {
             sequences.extend(self.names.definers_of(name).iter().copied());
@@ -2496,7 +2522,7 @@ impl ProjectIndex {
         sequences
             .into_iter()
             .filter_map(|sequence| self.order.get(&sequence))
-            .filter_map(|key| self.summaries.get(key))
+            .filter_map(|key| self.summary_at_key(key))
             .collect()
     }
 
@@ -2591,7 +2617,7 @@ impl ProjectIndex {
         // the one place this cannot lean on `a_pattern_matches`: that function answers `true` for a length mismatch on
         // purpose (a use that wrote fewer arguments — defaulted template parameters — keeps its candidates), and here a
         // mismatch is exactly what tells `vector<bool, _Alloc>` from `vector<_Ty, _Alloc>`.
-        let of_the_same_arity = |found: &&VisibleDeclaration<'_>| {
+        let of_the_same_arity = |found: &&VisibleDeclaration| {
             let pattern = found.fact.pattern().unwrap_or_default();
             let slots = arguments_in_a_spelling(pattern).unwrap_or_default();
             slots.len() == arguments.len() && lists_usable_parameter_names(found.fact.parameters())
@@ -2659,7 +2685,7 @@ impl ProjectIndex {
     /// name only as a fallback, because a qualified spelling is a much stronger claim than a name that happens to
     /// appear in some scope. A caller that gets one answer from the qualified match should prefer it to any
     /// number from the bare one.
-    pub fn files_declaring(&self, name: &str, visible_from: &Path) -> Vec<VisibleDeclaration<'_>> {
+    pub fn files_declaring(&self, name: &str, visible_from: &Path) -> Vec<VisibleDeclaration> {
         // The name is looked up under the two spellings a fact can answer to: the whole thing (a bare name) and its
         // last segment (`ns::Widget` is `Widget` declared in `ns`). `matches` then decides between them.
         let bare = name.strip_prefix("::").unwrap_or(name);
@@ -2757,7 +2783,7 @@ impl ProjectIndex {
     /// Note what "directly in" excludes, because it is the whole reason this is not a name search: a local
     /// variable inside a member function is a fact whose scope is `None` — a function body contributes no segment
     /// to a qualified name — so `C`'s members are `C`'s bindings and not everything written between its braces.
-    pub fn declarations_in(&self, scope: &str, visible_from: &Path) -> Vec<VisibleDeclaration<'_>> {
+    pub fn declarations_in(&self, scope: &str, visible_from: &Path) -> Vec<VisibleDeclaration> {
         self.visible_declarations(
             visible_from,
             |fact| fact.scope.as_deref() == Some(scope),
@@ -2776,7 +2802,7 @@ impl ProjectIndex {
         &self,
         scope: &str,
         visible_from: &Path,
-    ) -> Vec<VisibleDeclaration<'_>> {
+    ) -> Vec<VisibleDeclaration> {
         self.visible_declarations_upto(
             visible_from,
             &|fact: &DeclFact| fact.scope.as_deref() == Some(scope),
@@ -2802,7 +2828,7 @@ impl ProjectIndex {
         scope: &str,
         visible_from: &Path,
         accepts: impl Fn(&DeclFact) -> bool,
-    ) -> Vec<VisibleDeclaration<'_>> {
+    ) -> Vec<VisibleDeclaration> {
         self.visible_declarations_upto(
             visible_from,
             &|fact: &DeclFact| {
@@ -2827,7 +2853,7 @@ impl ProjectIndex {
         &self,
         visible_from: &Path,
         accepts: impl Fn(&DeclFact) -> bool,
-    ) -> Vec<VisibleDeclaration<'_>> {
+    ) -> Vec<VisibleDeclaration> {
         self.visible_declarations_upto(
             visible_from,
             &accepts,
@@ -2855,7 +2881,7 @@ impl ProjectIndex {
             if !seen.insert(path.clone()) {
                 continue;
             }
-            let Some(summary) = self.summaries.get(&path) else {
+            let Some(summary) = self.summary_at_key(&path) else {
                 continue;
             };
             for include in &summary.includes {
@@ -2897,17 +2923,15 @@ impl ProjectIndex {
     }
 
     /// See [`ProjectIndex::name_postings`].
-    pub fn all_summaries(&self) -> Vec<(PathBuf, &FileSummary)> {
-        self.summaries
-            .values()
+    pub fn all_summaries(&self) -> Vec<(PathBuf, Arc<FileSummary>)> {
+        self.summaries()
             .map(|summary| (summary.path.clone(), summary))
             .collect()
     }
 
     /// See [`ProjectIndex::name_postings`].
     pub fn summaries_named_like(&self, needle: &str) -> Vec<PathBuf> {
-        self.summaries
-            .values()
+        self.summaries()
             .map(|summary| summary.path.clone())
             .filter(|path| {
                 path.to_string_lossy()
@@ -2918,19 +2942,19 @@ impl ProjectIndex {
     }
 
     /// See [`ProjectIndex::name_postings`].
-    pub fn every_fact_named(&self, name: &str) -> Vec<(PathBuf, &DeclFact)> {
+    pub fn every_fact_named(&self, name: &str) -> Vec<(PathBuf, DeclFact)> {
         let mut found = Vec::new();
         for posting in self.names.named(name) {
             let Some(key) = self.order.get(&posting.file) else {
                 continue;
             };
-            let Some(summary) = self.summaries.get(key) else {
+            let Some(summary) = self.summary_at_key(key) else {
                 continue;
             };
             if let Some(fact) = summary.declarations.get(posting.index())
                 && fact.name == name
             {
-                found.push((summary.path.clone(), fact));
+                found.push((summary.path.clone(), fact.clone()));
                 continue;
             }
             if let Some((_, fact)) = self.resolve(*posting)
@@ -2971,7 +2995,7 @@ impl ProjectIndex {
         visible_from: &Path,
         accepts: impl Fn(&DeclFact) -> bool,
         narrow: Narrow<'_>,
-    ) -> Vec<VisibleDeclaration<'a>> {
+    ) -> Vec<VisibleDeclaration> {
         self.visible_declarations_upto(visible_from, &accepts, usize::MAX, narrow, false)
     }
 
@@ -2992,7 +3016,7 @@ impl ProjectIndex {
         limit: usize,
         narrow: Narrow<'_>,
         reachable_imports: bool,
-    ) -> Vec<VisibleDeclaration<'a>> {
+    ) -> Vec<VisibleDeclaration> {
         // **Only the files the cursor's file can see are looked at**, and in insertion order. The walk answers with
         // a handful of hundreds even when the project holds a hundred thousand files, so the cost of the question is
         // the size of the closure and not the size of the project.
@@ -3079,7 +3103,7 @@ impl ProjectIndex {
             let Some(key) = self.order.get(&file) else {
                 continue;
             };
-            let Some(summary) = self.summaries.get(key) else {
+            let Some(summary) = self.summary_at_key(key) else {
                 continue;
             };
 
@@ -3194,7 +3218,7 @@ impl ProjectIndex {
             for (at, fact) in candidates.filter(|(_, fact)| contributes(fact)) {
                 found.push(VisibleDeclaration {
                     file: summary.path.clone(),
-                    fact,
+                    fact: fact.clone(),
                     reference: FactRef {
                         file: visible_file,
                         reading,
@@ -3647,7 +3671,7 @@ impl ProjectIndex {
         module_seen: &mut HashSet<String>,
     ) {
         let path = normalize(path);
-        let Some(summary) = self.summaries.get(&path) else {
+        let Some(summary) = self.summary_at_key(&path) else {
             return;
         };
 
@@ -3683,7 +3707,7 @@ impl ProjectIndex {
                 continue;
             }
             let visibility = self.include_visibility(
-                summary,
+                summary.as_ref(),
                 &mut verdicts,
                 state,
                 &mut Collecting::Visibility(&mut *seen),
@@ -3710,7 +3734,7 @@ impl ProjectIndex {
                 continue;
             }
             let visibility = self.include_visibility(
-                summary,
+                summary.as_ref(),
                 &mut verdicts,
                 state,
                 &mut Collecting::Visibility(&mut *seen),
@@ -3741,7 +3765,7 @@ impl ProjectIndex {
                 continue;
             }
             let visibility = self.include_visibility(
-                summary,
+                summary.as_ref(),
                 &mut verdicts,
                 state,
                 &mut Collecting::Visibility(&mut *seen),
@@ -3780,7 +3804,7 @@ impl ProjectIndex {
                 continue;
             }
             let visibility = self.include_visibility(
-                summary,
+                summary.as_ref(),
                 &mut verdicts,
                 state,
                 &mut Collecting::Visibility(&mut *seen),
@@ -3837,7 +3861,7 @@ impl ProjectIndex {
         seen: &mut Seen,
         reexport_only: bool,
     ) {
-        let Some(summary) = self.summaries.get(&normalize(of)) else {
+        let Some(summary) = self.summary_at_key(&normalize(of)) else {
             return;
         };
         if summary.modules.imports.is_empty() {
@@ -3885,7 +3909,7 @@ impl ProjectIndex {
     /// — it never removes a file a public route reached.
     fn private_fragment_only_files(&self, module: &str) -> Option<HashSet<String>> {
         let interface = self.module_interfaces.get(module)?;
-        let summary = self.summaries.get(interface)?;
+        let summary = self.summary_at_key(interface)?;
         let start = summary.modules.private_fragment_start? as usize;
         let mut public_roots = Vec::new();
         let mut private_roots = Vec::new();
@@ -3918,7 +3942,7 @@ impl ProjectIndex {
             if !seen.insert(path.clone()) {
                 continue;
             }
-            let Some(summary) = self.summaries.get(&path) else {
+            let Some(summary) = self.summary_at_key(&path) else {
                 continue;
             };
             for include in &summary.includes {
@@ -3961,7 +3985,7 @@ impl ProjectIndex {
                 continue;
             }
 
-            let Some(summary) = self.summaries.get(&current) else {
+            let Some(summary) = self.summary_at_key(&current) else {
                 continue;
             };
 
@@ -4655,8 +4679,8 @@ impl ProjectIndex {
     /// record, so it is an answer about spellings rather than about types — a parameter list written differently
     /// (`(int n)` against `(int)`) reads as two entities, which keeps the previous behaviour for that case.
     pub(crate) fn one_entity_declared_twice(
-        left: &VisibleDeclaration<'_>,
-        right: &VisibleDeclaration<'_>,
+        left: &VisibleDeclaration,
+        right: &VisibleDeclaration,
     ) -> bool {
         left.fact.kind == DeclKind::Function
             && right.fact.kind == DeclKind::Function
@@ -4778,7 +4802,7 @@ impl ProjectIndex {
             //
             // The rule above still holds for everything else: a header's `Widget` and this file's `Widget` are two
             // entities, and only a *function* whose parameter list agrees is the same one written twice.
-            let local: Vec<VisibleDeclaration<'_>> = candidates
+            let local: Vec<VisibleDeclaration> = candidates
                 .iter()
                 .filter(|found| normalize(&found.file) == own)
                 .cloned()
@@ -4905,7 +4929,7 @@ impl ProjectIndex {
                 // missing: only *aliases* were followed (`type_of` is an alias's target), while a `using`-declared
                 // enum has no target at all and its `qualified_name` is the only spelling its members are stored
                 // under.
-                if let Some(qualified) = self.qualified_name_of_the_entity(alias.fact, &prefix)
+                if let Some(qualified) = self.qualified_name_of_the_entity(&alias.fact, &prefix)
                     // **A rewrite that changes nothing is not a rewrite.** The entity's own qualified name *is*
                     // the prefix for an ordinary **type alias** — `using json = basic_json<>;` in `namespace
                     // nlohmann` gives `nlohmann::json` back unchanged — and returning it here skipped the alias arm
@@ -4924,7 +4948,7 @@ impl ProjectIndex {
                 // rewrite. Measured: `std::views::filter` answered `NotDeclaredHere` while `std::ranges::views::filter`
                 // was declared in `<ranges>` all along.
                 if alias.fact.kind == DeclKind::Namespace
-                    && let Some(written_target) = self.type_spelling_of(alias.fact)
+                    && let Some(written_target) = self.type_spelling_of(&alias.fact)
                 {
                     let qualified = if written_target.contains("::") {
                         written_target.to_string()
@@ -4942,7 +4966,7 @@ impl ProjectIndex {
                 if alias.fact.kind != DeclKind::Type {
                     return None;
                 }
-                let target = self.computed_type_of(alias.fact)?;
+                let target = self.computed_type_of(&alias.fact)?;
                 let class = target.class_name()?;
 
                 let qualified = if class.contains("::") {
@@ -5314,7 +5338,7 @@ impl ProjectIndex {
         let mut pending = vec![from];
 
         while let Some(current) = pending.pop() {
-            let Some(summary) = self.summaries.get(&current) else {
+            let Some(summary) = self.summary_at_key(&current) else {
                 continue;
             };
 
@@ -5399,7 +5423,7 @@ impl ProjectIndex {
         // unconditionally, so `winnt.h`'s macros are in force, whatever `minwindef.h` did earlier.
         let path_conditional = path_conditional && !certain.contains(&path);
 
-        let Some(summary) = self.summaries.get(&path) else {
+        let Some(summary) = self.summary_at_key(&path) else {
             // A file the walk cannot read is a hole in what this state knows: it may define anything, so from here
             // on a name nothing mentions is unknown rather than undefined.
             state.mark_incomplete();
@@ -5512,13 +5536,13 @@ impl ProjectIndex {
             // **A guard question due at or before this point is answered from the state the walk has right
             // here** — that is the whole of `answer_the_guards`: one walk through the translation unit answers
             // every `#ifdef` a colouring pass is about to ask, instead of one 276-file walk per header.
-            collecting.due(summary, &path, at, state);
+            collecting.due(summary.as_ref(), &path, at, state);
 
             if take == 0 {
                 let fact = facts.next().expect("peeked");
 
                 let reach = self.fact_reach(
-                    summary,
+                    summary.as_ref(),
                     &mut verdicts,
                     state,
                     &mut *collecting,
@@ -5529,7 +5553,7 @@ impl ProjectIndex {
                     continue;
                 }
 
-                collecting.fact(summary, chain, fact, path_conditional, reach);
+                collecting.fact(summary.as_ref(), chain, fact, path_conditional, reach);
 
                 // …and then the name is in force for everything below this point. After the fact was read for its
                 // own guard, which is the order a preprocessor reads in: `#ifndef NAME / #define NAME` is taken
@@ -5547,7 +5571,7 @@ impl ProjectIndex {
                     PendingModuleEdge::Import(imported) => (imported.guard, imported.at as usize),
                 };
                 let visibility = self.include_visibility(
-                    summary,
+                    summary.as_ref(),
                     &mut verdicts,
                     state,
                     &mut *collecting,
@@ -5593,7 +5617,7 @@ impl ProjectIndex {
             let include = includes.next().expect("peeked");
 
             let visibility = self.include_visibility(
-                summary,
+                summary.as_ref(),
                 &mut verdicts,
                 state,
                 &mut *collecting,
@@ -5685,7 +5709,7 @@ impl ProjectIndex {
         let mut walk = GuardWalk::new();
         let mut asked: Vec<Option<Vec<(u32, usize)>>> = Vec::with_capacity(questions.len());
         for (file, region, fact_offset) in questions {
-            let summary = self.summaries.get(&normalize(Path::new(file)));
+            let summary = self.summary_at_key(&normalize(Path::new(file)));
             let Some(summary) = summary else {
                 walk.question();
                 asked.push(None);

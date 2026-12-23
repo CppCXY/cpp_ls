@@ -95,7 +95,8 @@ fn scanned(index: &ProjectIndex, from: &Path, accepts: impl Fn(&DeclFact) -> boo
         index.visible_files(from).into_iter().collect();
     let mut rows = Vec::new();
 
-    for summary in index.summaries() {
+    let all_summaries: Vec<_> = index.summaries().collect();
+    for summary in &all_summaries {
         let Some(visibility) = visible.get(&normalize(&summary.path)).copied() else {
             continue;
         };
@@ -124,10 +125,10 @@ fn scanned(index: &ProjectIndex, from: &Path, accepts: impl Fn(&DeclFact) -> boo
     rows
 }
 
-fn rows(found: &[VisibleDeclaration<'_>]) -> Vec<Row> {
+fn rows(found: &[VisibleDeclaration]) -> Vec<Row> {
     found
         .iter()
-        .map(|found| row(&found.file, found.fact, found.visibility))
+        .map(|found| row(&found.file, &found.fact, found.visibility))
         .collect()
 }
 
@@ -140,7 +141,8 @@ fn symbols_by_scanning(
     let wanted = query.trim().to_lowercase();
     let mut matches: Vec<(usize, String, String, PathBuf, &DeclFact)> = Vec::new();
 
-    for summary in index.summaries() {
+    let all_summaries: Vec<_> = index.summaries().collect();
+    for summary in &all_summaries {
         let raw: Vec<&DeclFact> = summary
             .declarations
             .iter()

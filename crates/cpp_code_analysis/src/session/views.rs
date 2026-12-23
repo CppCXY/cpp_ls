@@ -106,10 +106,9 @@ impl<F: FileProvider + Clone> Session<F> {
     /// Check whether the current text has a rendering without parsing a view or scheduling work.
     pub fn has_rendering(&self, path: impl AsRef<Path>) -> bool {
         let requested = path.as_ref();
-        let key = self
-            .store
-            .index()
-            .summary(requested)
+        let summary = self.store.index().summary(requested);
+        let key = summary
+            .as_ref()
             .map(|summary| summary.path.as_path())
             .unwrap_or(requested);
         self.vfs
@@ -642,14 +641,23 @@ impl<F: FileProvider + Clone> Session<F> {
 
         let summary = self.store.index().summary(path)?;
         let (closure, by_key) = self.closure_with_text(path);
+        let closure_summaries: HashMap<_, _> = closure
+            .iter()
+            .filter_map(|(held, _)| {
+                self.store
+                    .index()
+                    .summary(held)
+                    .map(|summary| (held.clone(), summary))
+            })
+            .collect();
         let definitions = MacroDefinitions::default();
 
         let evidence = summary::macros_from_the_closure_with_bodies(
-            summary,
+            summary.as_ref(),
             |wanted| {
                 let key = normalize_path(wanted, cfg!(windows));
                 let (defined_in, text) = closure.get(*by_key.get(&key)?)?;
-                Some((self.store.index().summary(defined_in)?, text.as_str()))
+                Some((closure_summaries.get(defined_in)?.as_ref(), text.as_str()))
             },
             self.store.index().macros(),
             &definitions,

@@ -616,7 +616,7 @@ fn naming_files(
     let mut found = Vec::new();
 
     for summary in index.summaries() {
-        if names_one_of(summary, config, created) {
+        if names_one_of(summary.as_ref(), config, created) {
             found.push(summary.path.clone());
         }
     }

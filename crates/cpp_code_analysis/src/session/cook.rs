@@ -225,10 +225,9 @@ impl<F: FileProvider + Clone> Session<F> {
         let key = SummaryKey::new(0, self.store.context_hash(&path));
 
         // What the file's own text already declares — the names the cooked reading adds are the ones missing here.
-        let already_declared: HashSet<String> = self
-            .store
-            .index()
-            .summary(&path)
+        let summary = self.store.index().summary(&path);
+        let already_declared: HashSet<String> = summary
+            .as_ref()
             .into_iter()
             .flat_map(|summary| summary.declarations.iter())
             .map(DeclFact::qualified_name)
@@ -911,7 +910,7 @@ impl<F: FileProvider + Clone> Session<F> {
         };
         self.store
             .index_the_rendering(&path, &rendered, Some(&environment))
-            .cloned()
+            .map(|summary| summary.as_ref().clone())
     }
     /// **A declaration's fact, read from the *rendering*** — the reading where a directive is resolved.
     ///

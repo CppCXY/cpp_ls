@@ -109,7 +109,7 @@ impl<F: FileProvider + Clone> Session<F> {
         root: &Path,
     ) -> (Vec<(PathBuf, String)>, HashMap<String, usize>) {
         let seed = self.store.index().summary(root);
-        self.closure_with_text_from(root, seed)
+        self.closure_with_text_from(root, seed.as_deref())
     }
 
     /// [`Session::closure_with_text`] for a root whose summary the caller has **instead of** the index.
@@ -172,9 +172,13 @@ impl<F: FileProvider + Clone> Session<F> {
             }
             out.push(path.clone());
 
+            let held;
             let summary = match edges.take() {
                 Some(seed) => Some(seed),
-                None => self.store.index().summary(&path),
+                None => {
+                    held = self.store.index().summary(&path);
+                    held.as_deref()
+                }
             };
             if let Some(summary) = summary {
                 for include in &summary.includes {

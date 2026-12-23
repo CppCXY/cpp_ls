@@ -450,9 +450,11 @@ fn include_to_import<F: FileProvider + Clone>(
     let index = context.session.index();
     let current_module = index
         .summary(&context.view.path)
-        .and_then(|summary| summary.modules.module.as_deref());
+        .and_then(|summary| summary.modules.module.clone());
     let target_summary = index.summary(&header.resolved);
-    let moduleish = target_summary.is_some_and(|summary| summary.modules.module.is_some())
+    let moduleish = target_summary
+        .as_ref()
+        .is_some_and(|summary| summary.modules.module.is_some())
         || extension_of(&header.resolved)
             .is_some_and(|extension| MODULE_INTERFACE_EXTENSIONS.contains(&extension.as_str()));
     let mut module_targets: Vec<(String, Option<String>)> = Vec::new();
@@ -499,11 +501,11 @@ fn include_to_import<F: FileProvider + Clone>(
     let had_module_candidates = moduleish || !module_targets.is_empty();
     for (module, partition) in module_targets {
         let import = match partition {
-            Some(partition) if current_module == Some(module.as_str()) => {
+            Some(partition) if current_module.as_deref() == Some(module.as_str()) => {
                 format!("import :{partition};")
             }
             Some(_) => continue,
-            None if current_module == Some(module.as_str()) => continue,
+            None if current_module.as_deref() == Some(module.as_str()) => continue,
             None => format!("import {module};"),
         };
         if let Some(action) = replace_include(context, source, header, &import) {

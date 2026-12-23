@@ -286,7 +286,7 @@ impl OfferedName {
     /// (`VisibleDeclaration::reference`), so this mints nothing and materializes nothing: a row built here always
     /// names a fact [`ProjectIndex::offered_fact`] can resolve.
     pub(crate) fn of_a_visible_declaration(
-        declaration: &VisibleDeclaration<'_>,
+        declaration: &VisibleDeclaration,
         depth: usize,
         from: NameProvenance,
     ) -> OfferedName {
@@ -498,13 +498,13 @@ pub fn name_completions_at(
                 &summary.path,
             ));
         }
-        for include in &summary.includes {
-            let Some(resolved) = &include.resolved else {
-                continue;
-            };
-            let Some(included) = index.summary(resolved) else {
-                continue;
-            };
+        let included_summaries: Vec<_> = summary
+            .includes
+            .iter()
+            .filter_map(|include| include.resolved.as_ref())
+            .filter_map(|resolved| index.summary(resolved))
+            .collect();
+        for included in &included_summaries {
             for fact in &included.macros {
                 offered_macros.push((
                     fact.name.as_str(),

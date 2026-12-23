@@ -109,7 +109,7 @@ pub(crate) fn member_candidates(
                 )
         })
         .map(|declaration| {
-            CandidateDeclaration::resolved(index, declaration.file.as_path(), declaration.fact)
+            CandidateDeclaration::resolved(index, declaration.file.as_path(), &declaration.fact)
         })
         .collect();
     if !from_the_index.is_empty() {
