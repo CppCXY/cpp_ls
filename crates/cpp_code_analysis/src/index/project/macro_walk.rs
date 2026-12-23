@@ -2993,24 +2993,36 @@ impl ProjectIndex {
 
     /// See [`ProjectIndex::name_postings`].
     pub fn every_fact_named(&self, name: &str) -> Vec<(PathBuf, DeclFact)> {
+        let Ok(host) = self.database.lock() else {
+            return Vec::new();
+        };
+        let snapshot = host.snapshot();
+        let db = snapshot.db();
+        let wanted = crate::db::NameKey::new(db, name.to_string());
         let mut found = Vec::new();
-        for posting in self.names.named(name) {
-            let Some(key) = self.order.get(&posting.file) else {
+        for path in self.order.values() {
+            let Some(summary_input) = snapshot.file_summary_input(path) else {
                 continue;
             };
-            let Some(summary) = self.summary_at_key(key) else {
-                continue;
-            };
-            if let Some(fact) = summary.declarations.get(posting.index())
-                && fact.name == name
-            {
-                found.push((summary.path.clone(), fact.clone()));
-                continue;
+            let summary = crate::db::file_summary(db, summary_input);
+            for index in crate::db::summary_postings_named(db, summary_input, wanted).iter() {
+                if let Some(fact) = summary.declarations.get(*index as usize)
+                    && fact.name == name
+                {
+                    found.push((summary.path.clone(), fact.clone()));
+                }
             }
-            if let Some((_, fact)) = self.resolve(*posting)
-                && fact.name == name
-            {
-                found.push((summary.path.clone(), fact));
+            let mut cooked = snapshot.cooked_readings(path);
+            cooked.sort_by_key(|input| input.reading(db));
+            for input in cooked {
+                let reading = crate::db::cooked_reading(db, input);
+                for index in crate::db::cooked_postings_named(db, input, wanted).iter() {
+                    if let Some(fact) = reading.declarations.get(*index as usize)
+                        && fact.name == name
+                    {
+                        found.push((summary.path.clone(), fact.clone()));
+                    }
+                }
             }
         }
         found

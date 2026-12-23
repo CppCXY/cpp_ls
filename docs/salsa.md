@@ -155,6 +155,9 @@ In progress / do not mistake for finished:
 - interned `NameKey` plus `summary_postings_named` / `cooked_postings_named` give the per-file, per-name memoized
   query keys; `name_postings` uses these. The workspace-wide candidate aggregation still has to replace
   `NameIndex.named` and collection consumers next.
+- `every_fact_named` now enumerates the same summary/cooked Salsa posting queries instead of `NameIndex.named`;
+  it returns owned facts and keeps reading order deterministic (summary then cook ids ascending). `NameIndex`'s
+  remaining `named` consumers are still mutable-table users.
 - there are no Salsa `definitions` / visibility / member / type queries yet.
 
 Known temporary compromises which must be removed, not extended:
