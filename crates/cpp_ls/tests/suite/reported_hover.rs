@@ -1194,7 +1194,9 @@ int main() {
     let card = handlers::hover::hover_text(&session, &view, reading, FileOffset::new(use_at))
         .expect("the enumerator has a card");
     assert!(
-        card.contains("`Channel::read`") && card.contains("variable"),
+        card.contains("`Channel::read`")
+            && card.contains("an enumerator")
+            && card.contains("Value **0**"),
         "the enum member is the answer, not the macro: {card}"
     );
     assert!(

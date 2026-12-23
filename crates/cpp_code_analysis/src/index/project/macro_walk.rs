@@ -555,11 +555,16 @@ impl ProjectIndex {
         // the handle unresolved, and the summary's entry for the same declaration is the fallback.
         if let Some(readings) = self.cooked.get(&key) {
             for (_, reading) in readings.every() {
-                if reading
-                    .declarations
-                    .iter()
-                    .any(|candidate| std::ptr::eq(candidate, fact))
-                    && let Some(parameters) = reading.parameters.shared(fact.parameters)
+                // **The fact is now an owned copy** (`ProjectIndex::fact` clones it), so pointer identity no
+                // longer finds its row. Match the declaration it was copied from by its stable name/range/kind
+                // before asking that reading's parameter table to resolve the handle. Missing this made every
+                // cooked member's parameter list look empty: `GetPacketBuf(size_t, INT = 0)` was reported as
+                // taking zero arguments on the real N3 project.
+                if reading.declarations.iter().any(|candidate| {
+                    candidate.name == fact.name
+                        && candidate.name_range == fact.name_range
+                        && candidate.kind == fact.kind
+                }) && let Some(parameters) = reading.parameters.shared(fact.parameters)
                 {
                     return parameters;
                 }

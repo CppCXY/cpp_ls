@@ -116,12 +116,29 @@ async fn dispatch_request<Req, T, Handler, Fut>(
             let cancellable = a_newer_change_cancels(Req::METHOD);
             // **A newer question about this document makes this one pointless**, and the older one is cancelled
             // *before it computes* — see [`ServerContext::supersede`].
-            let slot_uri: Option<String> = serde_json::to_value(&params).ok().and_then(|value| {
+            let params_view = serde_json::to_value(&params).ok();
+            let slot_uri: Option<String> = params_view.as_ref().and_then(|value| {
                 value
                     .get("textDocument")
                     .and_then(|document| document.get("uri"))
                     .and_then(|uri| uri.as_str())
                     .map(str::to_string)
+            });
+            // **Which position was slow**, not just which method. A hover log without its URI/position cannot be
+            // replayed, and a real session with six queued hovers otherwise only says "hover" six times.
+            let request_place = params_view.as_ref().and_then(|value| {
+                let uri = value
+                    .get("textDocument")
+                    .and_then(|document| document.get("uri"))
+                    .and_then(|uri| uri.as_str())?;
+                let position = value.get("position").and_then(|position| {
+                    Some(format!(
+                        " @ {}:{}",
+                        position.get("line")?.as_u64()?,
+                        position.get("character")?.as_u64()?
+                    ))
+                });
+                Some(format!("{uri}{}", position.unwrap_or_default()))
             });
             let slot = slot_uri
                 .as_deref()
@@ -161,8 +178,9 @@ async fn dispatch_request<Req, T, Handler, Fut>(
                         let took = started.elapsed();
                         if (waited + took).as_millis() >= 50 {
                             log::warn!(
-                                "request {} waited {waited:?} for events and took {took:?}",
-                                Req::METHOD
+                                "request {} at {} waited {waited:?} for events and took {took:?}",
+                                Req::METHOD,
+                                request_place.as_deref().unwrap_or("-")
                             );
                         }
                         answer

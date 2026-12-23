@@ -123,7 +123,11 @@ fn a_class_name(spelling: &str) -> Option<String> {
     if spelling.is_empty() || spelling.contains(['*', '&', '[', '(', ')', '<', '>', ',', '.']) {
         return None;
     }
-    let name = spelling.rsplit("::").next()?.trim();
+    // **Keep the qualification.** Truncating to the last segment made the member lookup choose another class
+    // with the same short name (N3 has both global `KMAIL_S2G_PROTO_ITEM` and `KMailData::KMAIL_S2G_PROTO_ITEM`).
+    // The unqualified lookup then returned only a base's members, whose pure virtuals looked unoverridden, and
+    // every object of the generated protobuf class was reported abstract.
+    let name = spelling.trim_start_matches("::");
     if name.is_empty()
         || !name.starts_with(|first: char| first.is_ascii_alphabetic() || first == '_')
     {

@@ -1322,6 +1322,13 @@ pub fn braced_parameter_hints(
 ) -> Vec<ParameterHint> {
     let mut hints = Vec::new();
     for node in syntax.braced() {
+        // **A brace list a macro wrote is not a brace list the reader wrote.** Its elements all map to the
+        // invocation's first byte, so `.ga_len =` and every following field label landed outside the macro name
+        // (observed on neovim's `GA_EMPTY_INIT_VALUE`). That is the same provenance rule as a call: a hint goes
+        // only in front of source tokens the reader can see and edit.
+        if !view.was_written_as_source(source_range(node.text_range())) {
+            continue;
+        }
         if CppSyntaxKind::from(node.kind()) != CppSyntaxKind::InitListExpr {
             continue;
         }

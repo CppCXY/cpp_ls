@@ -1202,7 +1202,7 @@ impl AnalysisState {
     /// completion's own query is slow": with the writes in good order the first five completions after `didOpen`
     /// still took 60–1677 ms, and every millisecond of it was in this function's `ran` — the query's own work over an
     /// index that was still filling.
-    pub async fn run_blocking<R, F>(&self, _label: &'static str, f: F) -> Option<R>
+    pub async fn run_blocking<R, F>(&self, label: &'static str, f: F) -> Option<R>
     where
         R: Send + 'static,
         F: FnOnce(&Session<DiskFiles>) -> Option<R> + Send + 'static,
@@ -1237,8 +1237,17 @@ impl AnalysisState {
 
         let took = started.elapsed().as_millis() as u64;
         if took > QUERY_BUDGET.as_millis() as u64 {
-            log::debug!(
-                "a query took {took} ms — gate {gate} ms, session {session} ms, ran {ran} ms",
+            log::info!(
+                "`{label}` query took {took} ms — gate {gate} ms, session {session} ms, ran {ran} ms",
+                gate = waited_for_the_gate,
+                session = waited_for_the_session,
+            );
+        }
+        // A five-second query is no longer an ordinary slow query: it is usually what queued every request behind
+        // it. Say so at WARN with its label, because the default log level otherwise hides the `debug` breakdown.
+        if took >= 5_000 {
+            log::warn!(
+                "`{label}` query took {took} ms — gate {gate} ms, session {session} ms, ran {ran} ms",
                 gate = waited_for_the_gate,
                 session = waited_for_the_session,
             );
@@ -1435,9 +1444,21 @@ impl AnalysisState {
         f: impl FnOnce(&mut Option<Session<DiskFiles>>) -> R + Send + 'static,
     ) -> R {
         let inner = self.inner.clone();
+        let started = Instant::now();
         let gate = self.gate.clone().write_owned().await;
+        let waited_for_gate = started.elapsed().as_millis() as u64;
+        if waited_for_gate > WRITE_BUDGET.as_millis() as u64 {
+            log::warn!("`{label}` update waited {waited_for_gate} ms for the write gate");
+        }
         let held = self.worst_write_hold.clone();
         let run = move || {
+            let queued = started.elapsed().as_millis() as u64;
+            let queued_after_gate = queued.saturating_sub(waited_for_gate);
+            if queued_after_gate > WRITE_BUDGET.as_millis() as u64 {
+                log::warn!(
+                    "`{label}` update waited {queued_after_gate} ms for a worker after taking the write gate"
+                );
+            }
             let mut slot = inner
                 .write()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());

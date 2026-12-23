@@ -335,6 +335,91 @@ fn the_cursor_is_in_a_directive(
         .is_some_and(|written| written.directive_at(in_the_file).is_some())
 }
 
+/// **A macro subject of a preprocessor directive, hovered on the directive's own line** — `#ifdef NAME`,
+/// `#ifndef NAME`, `#define NAME …`, `#undef NAME`, and identifiers in `#if` conditions.
+///
+/// The rendering never contains a directive (the preprocessor consumed it), so the ordinary program query must
+/// not be asked at its mapped reading offset. Here the written directive is the authority: the word under the
+/// cursor has to be the directive's subject before any macro lookup runs, and the answer is a macro card rather
+/// than whichever C++ declaration happened to sit at the mapping.
+fn hover_in_a_preprocessor_directive(
+    session: &Session<DiskFiles>,
+    view: &FileView,
+    in_the_file: file::coordinates::FileOffset,
+) -> Option<String> {
+    use cpp_code_analysis::preprocess::directive::{Directive, DirectiveKind};
+    let written = session.written_file(&view.path)?;
+    let directive = written.directive_at(in_the_file)?;
+    let word = word_in_the_file(view, in_the_file);
+    if word.is_empty() {
+        return None;
+    }
+    let is_a_subject = match &directive.directive {
+        Directive::Ifdef { name, .. } => word == name.as_ref(),
+        Directive::Define(define) => define.macro_def.as_ref().is_some_and(|macro_def| {
+            macro_def.name.as_ref() == word && macro_def.name_range.contain(in_the_file.get())
+        }),
+        Directive::Undef { name: Some(name) } => word == name.as_ref(),
+        Directive::Conditional { condition, .. } => {
+            word != "defined" && condition.iter().any(|token| token.text() == word)
+        }
+        _ => false,
+    };
+    if !is_a_subject {
+        // A directive keyword itself is worth a plain explanation, never a neighbouring C++ declaration.
+        let kind = directive.directive.kind();
+        if matches!(
+            kind,
+            DirectiveKind::Ifdef
+                | DirectiveKind::Ifndef
+                | DirectiveKind::Define
+                | DirectiveKind::Undef
+        ) && word == kind.name()
+        {
+            return Some(format!("`#{word}` — a preprocessor directive."));
+        }
+        return None;
+    }
+    if let Known::Yes(found) = session.macro_at_a_file_offset(view, in_the_file)
+        && !a_pass_through_macro(&found)
+    {
+        return Some(macro_markdown(session, view, &found, Some(in_the_file)));
+    }
+    if let Some(found) = session.macro_candidate_at_a_file_offset(view, in_the_file)
+        && !a_pass_through_macro(&found)
+    {
+        let mut card = macro_markdown(session, view, &found, Some(in_the_file));
+        card.push_str(
+            "\n\n*The definition is inside a conditional block whose condition this configuration has not decided.*\n",
+        );
+        return Some(card);
+    }
+    if let Some(card) = hover_of_a_compiler_macro(session, view, in_the_file) {
+        return Some(card);
+    }
+    if let Some(text) = session.macro_definition_text(&view.path, in_the_file.get(), &word) {
+        return Some(format!("```c\n{text}\n```"));
+    }
+    if let Some(predefined) = session.predefined_macro(&word, &view.path) {
+        return Some(if predefined.is_empty() {
+            format!("`{word}` — predefined by the compiler this project builds with.")
+        } else {
+            format!(
+                "`{word}` — predefined by the compiler this project builds with, as `{predefined}`."
+            )
+        });
+    }
+    if let Some(what) = a_standard_macro_meaning(&word) {
+        return Some(format!("`{word}` — predefined by the compiler: {what}."));
+    }
+    if directive.directive.kind() == DirectiveKind::Define {
+        return None;
+    }
+    Some(format!(
+        "`{word}` — no `#define` in this file or the compilation command defines it at this point."
+    ))
+}
+
 /// **Is a function-like macro invoked at the cursor?** It is replaced only when the next preprocessing token is `(`;
 /// `Channel::read` names the enumerator and leaves `read` alone. The written token stream answers that on the file's
 /// own coordinates, with whitespace and comments skipped the way the preprocessor does.
@@ -447,6 +532,17 @@ pub fn hover(
     offset: file::coordinates::ReadingOffset,
     in_the_file: file::coordinates::FileOffset,
 ) -> Option<Hover> {
+    // **The written token stream decides first whether this is source C++ or a directive.** A directive is not
+    // in the rendering at all; looking up its mapped reading offset answered `snprintf` for `#ifdef
+    // HAVE_PWD_FUNCS` (the nearest token of the rendering). Parse the directive, check the word under the cursor,
+    // and only then answer the subject as a macro.
+    if let Some(found) = timed!(
+        "preprocessor directive",
+        hover_in_a_preprocessor_directive(session, view, in_the_file)
+    ) {
+        return Some(markdown(found));
+    }
+
     // **An attribute is a word with a meaning of its own, and it is not a name in the program.** `[[maybe_unused]]`
     // declares nothing, so every question below answers "no" and the popup was the declaration's documentation or
     // nothing at all: measured with `inspect hover` on `test_cpp/src/attributes.cpp:37`,
@@ -2923,7 +3019,16 @@ fn declaration_markdown_with(
     // as `= 3` from whatever declaration happened to sit at that offset in `buffer.c`.
     let enumerator = session
         .view_of_the_rendering_now(&found_file)
-        .and_then(|declaring_view| enumerator_value(&declaring_view, fact.name_range.start_offset));
+        .and_then(|declaring_view| {
+            // The fact's range is a **written** offset; `declaring_view` is the rendering, whose offsets moved by
+            // every macro expansion before the enum. Without this map `kShellOptFilter = 1` in `shell.h` landed in
+            // an earlier header's enum and was reported as 16. Comments are not in this view — they are read from
+            // the written file below.
+            let at = declaring_view.reading_offset_of(file::coordinates::FileOffset::new(
+                fact.name_range.start_offset,
+            ))?;
+            enumerator_value(&declaring_view, at.get())
+        });
     // **The value is folded in the unit where the declaration is read**, not in the file the cursor happens to be
     // in: a header's `UCHAR_MAX` comes from `<climits>`, which the header itself need not include — every `.cpp` that
     // includes it does. See [`cpp_code_analysis::Session::constant_value_of_a_declaration`].
@@ -3087,13 +3192,14 @@ fn declaration_markdown_with(
     } else {
         subject.to_string()
     };
-    match enumerator {
-        Some(_) => out.push_str(&format!(
+    let is_an_enumerator = fact.enumerator || enumerator.is_some();
+    match is_an_enumerator {
+        true => out.push_str(&format!(
             "\n`{}` — an enumerator of `{}`\n",
             qualified,
             fact.scope.as_deref().unwrap_or("(an anonymous enum)")
         )),
-        None => {
+        false => {
             let written_type = shown_type_of(session.index(), fact);
             let written_returns = shown_returns_of(session.index(), fact);
             out.push_str(&format!(
@@ -3133,7 +3239,7 @@ fn declaration_markdown_with(
     }
 
     if let Some(value) = constant_value {
-        let how = if enumerator.is_some() {
+        let how = if is_an_enumerator {
             "counted from the enumerators written before it, as a compiler does."
         } else {
             "folded from its initializer, as a compiler does."
@@ -3143,9 +3249,12 @@ fn declaration_markdown_with(
 
     // The comment the file writes above the declaration, in the place clangd and the C++ extension put it: after
     // the signature, before where it was declared from.
-    if let Some(documentation) =
+    let documentation = if is_an_enumerator {
+        documentation_of_an_enumerator(session, &found_file, fact.name_range.end_offset())
+    } else {
         documentation_of_a_fact(session, view, &found_file, fact.range.start_offset)
-    {
+    };
+    if let Some(documentation) = documentation {
         out.push_str(&format!("\n{documentation}\n"));
     }
 
@@ -4604,6 +4713,68 @@ fn documentation_of_a_fact(
     // the offset through `file_offset_of`, and that was the *only* place a hover queued a cook: on a file whose
     // rendering had been evicted the documentation disappeared, and the next hover paid for the render.
     documentation_markdown(session, view, file, offset)
+}
+
+/// **An enumerator's documentation, including Doxygen's trailing `///<` form.**
+///
+/// The parser's `documentation_of` deliberately attaches only leading comments: a trailing comment is a sibling
+/// after the declaration it documents. Enumerators are where that spelling is common, so read the two positions
+/// from the written stream (never the rendering, which has no comments). A leading comment still uses the same
+/// text reader as a macro definition; a trailing one is accepted only for an actual comment token on the
+/// enumerator's own line, after its name.
+fn documentation_of_an_enumerator(
+    session: &Session<DiskFiles>,
+    file: &std::path::Path,
+    name_end: usize,
+) -> Option<String> {
+    let written = session.written_file(file)?;
+    let source = written.tokens.source.as_ref();
+    // `doc_comment_before` discards the offset's own line; pass the name's end so a name at column 0 still leaves
+    // that line in the prefix, and the comment line directly above it is read.
+    let leading = file::view::doc_comment_before(source, name_end)
+        .and_then(|comment| documentation_text_from_the_lines(&comment));
+    let line_end = source[name_end..]
+        .find('\n')
+        .map_or(source.len(), |at| name_end + at);
+    let trailing = written
+        .tokens
+        .tokens
+        .iter()
+        .filter(|token| {
+            token.range.start_offset >= name_end
+                && token.range.start_offset < line_end
+                && matches!(
+                    token.kind,
+                    CppTokenKind::LineComment | CppTokenKind::BlockComment
+                )
+        })
+        .find_map(|token| {
+            source
+                .get(token.range.start_offset..token.range.end_offset())
+                .and_then(trailing_documentation_text)
+        });
+    match (leading, trailing) {
+        (Some(leading), Some(trailing)) => Some(format!("{leading}\n\n{trailing}")),
+        (leading, trailing) => leading.or(trailing),
+    }
+}
+
+/// A trailing Doxygen comment (`///< …`, `//!< …`, `/**< … */`) as markdown; ordinary trailing comments are not
+/// documentation and get no popup text.
+fn trailing_documentation_text(comment: &str) -> Option<String> {
+    let trimmed = comment.trim();
+    let text = if let Some(rest) = trimmed
+        .strip_prefix("///<")
+        .or_else(|| trimmed.strip_prefix("//!<"))
+    {
+        rest.trim()
+    } else {
+        let rest = trimmed
+            .strip_prefix("/**<")
+            .or_else(|| trimmed.strip_prefix("/*!<"))?;
+        rest.trim_end().strip_suffix("*/")?.trim()
+    };
+    (!text.is_empty()).then(|| render_documentation(text))
 }
 
 /// **The comment a project writes above a function, rendered as the popup shows it.**
