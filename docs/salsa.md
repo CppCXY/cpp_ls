@@ -148,6 +148,10 @@ In progress / do not mistake for finished:
   budget eviction / forget removes all inputs for the path. `CppSnapshot::cooked_readings(path)` returns those
   handles and `cooked_reading` is a tracked query. The old `ProjectIndex.cooked` map still owns the same Arcs and
   drives NameIndex until the per-file names queries consume the inputs and the map/name-cache are deleted.
+- per-file declaration posting queries exist: `summary_name_postings(FileSummaryInput)` and
+  `cooked_name_postings(CookedReadingInput)` return `Arc<FileNamePostings>` with bare-name/scope -> declaration
+  indices. `name_postings` / `scope_postings` now sum these Salsa queries. NameIndex's resolution consumers still
+  use its mutable `by_name`/`by_scope`/`sorted` tables and therefore still updates them.
 - there are no Salsa `definitions` / visibility / member / type queries yet.
 
 Known temporary compromises which must be removed, not extended:

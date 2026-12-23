@@ -2929,12 +2929,52 @@ impl ProjectIndex {
     /// A diagnostic, for asking "is the declaration I am looking for in the index at all, and under which scope" —
     /// the question that separates "the walk did not find it" from "it was never filed where the walk looks".
     pub fn name_postings(&self, name: &str) -> usize {
-        self.names.named(name).len()
+        let Ok(host) = self.database.lock() else {
+            return 0;
+        };
+        let snapshot = host.snapshot();
+        let db = snapshot.db();
+        let mut total = 0;
+        for key in self.order.values() {
+            if let Some(input) = snapshot.file_summary_input(key) {
+                total += crate::db::summary_name_postings(db, input)
+                    .by_name
+                    .get(name)
+                    .map_or(0, Vec::len);
+            }
+            for input in snapshot.cooked_readings(key) {
+                total += crate::db::cooked_name_postings(db, input)
+                    .by_name
+                    .get(name)
+                    .map_or(0, Vec::len);
+            }
+        }
+        total
     }
 
     /// See [`ProjectIndex::name_postings`].
     pub fn scope_postings(&self, scope: &str) -> usize {
-        self.names.scoped(scope).len()
+        let Ok(host) = self.database.lock() else {
+            return 0;
+        };
+        let snapshot = host.snapshot();
+        let db = snapshot.db();
+        let mut total = 0;
+        for key in self.order.values() {
+            if let Some(input) = snapshot.file_summary_input(key) {
+                total += crate::db::summary_name_postings(db, input)
+                    .by_scope
+                    .get(scope)
+                    .map_or(0, Vec::len);
+            }
+            for input in snapshot.cooked_readings(key) {
+                total += crate::db::cooked_name_postings(db, input)
+                    .by_scope
+                    .get(scope)
+                    .map_or(0, Vec::len);
+            }
+        }
+        total
     }
 
     /// See [`ProjectIndex::name_postings`].

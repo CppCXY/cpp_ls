@@ -558,6 +558,46 @@ pub fn macro_definition_names(db: &dyn CppDb, input: FileSummaryInput) -> Arc<Ha
     )
 }
 
+/// Per-file declaration postings derived from one Salsa reading. Names are bare names; `by_scope` is keyed by the
+/// scope spelling. Values are indices into that reading's `declarations`, so no fact is duplicated in the index.
+#[derive(Default)]
+pub struct FileNamePostings {
+    pub by_name: HashMap<String, Vec<u32>>,
+    pub by_scope: HashMap<String, Vec<u32>>,
+}
+
+fn name_postings_of(facts: &[crate::summary::DeclFact]) -> Arc<FileNamePostings> {
+    let mut postings = FileNamePostings::default();
+    for (index, fact) in facts.iter().enumerate() {
+        let index = index as u32;
+        if !fact.local {
+            postings
+                .by_name
+                .entry(fact.name.to_string())
+                .or_default()
+                .push(index);
+        }
+        if let Some(scope) = &fact.scope {
+            postings
+                .by_scope
+                .entry(scope.to_string())
+                .or_default()
+                .push(index);
+        }
+    }
+    Arc::new(postings)
+}
+
+#[salsa::tracked(returns(clone), no_eq)]
+pub fn summary_name_postings(db: &dyn CppDb, input: FileSummaryInput) -> Arc<FileNamePostings> {
+    name_postings_of(&input.summary(db).declarations)
+}
+
+#[salsa::tracked(returns(clone), no_eq)]
+pub fn cooked_name_postings(db: &dyn CppDb, input: CookedReadingInput) -> Arc<FileNamePostings> {
+    name_postings_of(&input.cooked(db).declarations)
+}
+
 #[derive(Clone)]
 pub struct SharedCookedFile(pub Arc<crate::CookedFile>);
 
