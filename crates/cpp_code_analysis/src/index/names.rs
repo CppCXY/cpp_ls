@@ -33,7 +33,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Bound;
 
-use crate::summary::{DeclFact, MacroFact};
+use crate::summary::DeclFact;
 
 /// Where one fact lives: which file (by sequence number), which of its readings, and which entry of that list.
 ///
@@ -72,7 +72,6 @@ impl Posting {
 pub(super) struct NameIndex {
     by_name: HashMap<Box<str>, Vec<Posting>>,
     by_scope: HashMap<Box<str>, Vec<Posting>>,
-    definers: HashMap<Box<str>, Vec<u32>>,
     /// The distinct names, keyed by their lowercase form and **in that order**. A symbol search is case-insensitive
     /// and reports alphabetically, so walking this map is walking the answer: the search stops after the first
     /// `limit` hits instead of ranking every name in the project. Kept in step with `by_name` — a key is here
@@ -150,44 +149,6 @@ impl NameIndex {
         }
     }
 
-    /// Record which macros a file defines.
-    pub fn add_macros(&mut self, file: u32, macros: &[MacroFact]) {
-        for fact in macros.iter().filter(|fact| fact.kind.is_definition()) {
-            let files = match self.definers.get_mut(fact.name.as_str()) {
-                Some(files) => files,
-                None => self
-                    .definers
-                    .entry(Box::from(fact.name.as_str()))
-                    .or_default(),
-            };
-
-            match files.binary_search(&file) {
-                Ok(_) => {}
-                Err(at) => files.insert(at, file),
-            }
-        }
-    }
-
-    /// Take back what [`NameIndex::add_macros`] added for this file.
-    pub fn remove_macros(&mut self, file: u32, macros: &[MacroFact]) {
-        for name in macros
-            .iter()
-            .filter(|fact| fact.kind.is_definition())
-            .map(|fact| fact.name.as_str())
-            .collect::<HashSet<_>>()
-        {
-            let Some(files) = self.definers.get_mut(name) else {
-                continue;
-            };
-            if let Ok(at) = files.binary_search(&file) {
-                files.remove(at);
-            }
-            if files.is_empty() {
-                self.definers.remove(name);
-            }
-        }
-    }
-
     /// Every fact whose bare name is `name`, in `(file, slot)` order.
     pub fn named(&self, name: &str) -> &[Posting] {
         self.by_name.get(name).map(Vec::as_slice).unwrap_or(&[])
@@ -196,11 +157,6 @@ impl NameIndex {
     /// Every fact written directly in the scope `scope`, in `(file, slot)` order.
     pub fn scoped(&self, scope: &str) -> &[Posting] {
         self.by_scope.get(scope).map(Vec::as_slice).unwrap_or(&[])
-    }
-
-    /// The files that define the macro `name`, by sequence number, ascending.
-    pub fn definers_of(&self, name: &str) -> &[u32] {
-        self.definers.get(name).map(Vec::as_slice).unwrap_or(&[])
     }
 
     /// The spellings whose lowercase form is exactly `lowered`.
@@ -240,11 +196,6 @@ impl NameIndex {
         };
         let (name_entries, name_postings, name_bytes) = postings(&self.by_name);
         let (scope_entries, scope_postings, scope_bytes) = postings(&self.by_scope);
-        let definers: usize = self.definers.values().map(Vec::capacity).sum();
-        let definer_keys: usize = self.definers.keys().map(|key| key.len()).sum();
-        let definer_bytes = definers * size_of::<u32>()
-            + definer_keys
-            + self.definers.len() * size_of::<Vec<u32>>();
         let spellings: Vec<&Box<str>> = self.sorted.values().flatten().collect();
         let sorted_bytes = self.sorted.keys().map(|key| key.len()).sum::<usize>()
             + spellings
@@ -258,10 +209,8 @@ impl NameIndex {
             name_postings,
             scope_entries,
             scope_postings,
-            definer_entries: self.definers.len(),
-            definers,
             spelling_entries: spellings.len(),
-            bytes: name_bytes + scope_bytes + definer_bytes + sorted_bytes,
+            bytes: name_bytes + scope_bytes + sorted_bytes,
         }
     }
 }
@@ -281,10 +230,6 @@ pub struct NameIndexCost {
     pub scope_entries: usize,
     /// Postings across those.
     pub scope_postings: usize,
-    /// Distinct macro names in `definers`.
-    pub definer_entries: usize,
-    /// Files across those lists.
-    pub definers: usize,
     /// Spellings in `sorted` — the case-insensitive search's own copy of every name.
     pub spelling_entries: usize,
     /// The estimated bytes of all four maps.
@@ -480,34 +425,5 @@ mod tests {
 
         let keys: Vec<&str> = index.lowered_from("apple").map(|(key, _)| key).collect();
         assert_eq!(keys, vec!["apple", "apple2", "banana", "cherry"]);
-    }
-
-    #[test]
-    fn the_definers_of_a_macro_are_the_files_that_define_it() {
-        let define = summarize(
-            Path::new("/p/a.h"),
-            "#define M 1\n#define M 2\n",
-            SummaryKey::new(0, 0),
-        );
-        let use_only = summarize(
-            Path::new("/p/b.h"),
-            "#ifdef M\n#endif\n",
-            SummaryKey::new(0, 0),
-        );
-
-        let mut index = NameIndex::default();
-        index.add_macros(5, &define.macros);
-        index.add_macros(2, &define.macros);
-        index.add_macros(9, &use_only.macros);
-        assert_eq!(
-            index.definers_of("M"),
-            &[2, 5],
-            "sorted, once per file, and a use is not a definition"
-        );
-
-        index.remove_macros(5, &define.macros);
-        assert_eq!(index.definers_of("M"), &[2]);
-        index.remove_macros(2, &define.macros);
-        assert!(index.definers_of("M").is_empty());
     }
 }

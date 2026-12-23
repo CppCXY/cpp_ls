@@ -10,6 +10,7 @@
 //! Salsa queries. Only pure derivations belong here.
 
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::collections::VecDeque;
 use std::path::Path;
 use std::path::PathBuf;
@@ -494,6 +495,21 @@ pub struct FileSummaryInput {
 #[salsa::tracked(returns(clone), no_eq)]
 pub fn file_summary(db: &dyn CppDb, input: FileSummaryInput) -> Arc<FileSummary> {
     Arc::clone(&input.summary(db).0)
+}
+
+/// The macro names this file **defines** (not uses), derived from its Salsa summary input. This is the first
+/// per-file name query: macro-definer lookups no longer need a globally mutable posting table.
+#[salsa::tracked(returns(clone), no_eq)]
+pub fn macro_definition_names(db: &dyn CppDb, input: FileSummaryInput) -> Arc<HashSet<String>> {
+    let summary = input.summary(db);
+    Arc::new(
+        summary
+            .macros
+            .iter()
+            .filter(|fact| fact.kind.is_definition())
+            .map(|fact| fact.name.to_string())
+            .collect(),
+    )
 }
 
 /// **The input of one parse**: the file text entry, the rendering made from it, and the per-file compiler

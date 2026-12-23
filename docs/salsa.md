@@ -139,7 +139,11 @@ Completed summary slice:
 
 In progress / do not mistake for finished:
 
-- there are no Salsa `definitions` / `names` / visibility / member / type queries yet.
+- first names slice: macro-definer lookup (`files_defining_macro` / `files_defining_any_macro`) now derives
+  `macro_definition_names` per `FileSummaryInput` as a Salsa tracked query; `NameIndex::definers` and its
+  `add_macros` / `remove_macros` mutation paths are deleted. The remaining declaration-name / scope / spelling
+  tables and `definition_answers` are still mutable controller caches.
+- there are no Salsa `definitions` / visibility / member / type queries yet.
 
 Known temporary compromises which must be removed, not extended:
 

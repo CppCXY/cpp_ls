@@ -1320,7 +1320,6 @@ impl ProjectIndex {
             // The names the previous text declared and the macros it defined stop being findable under this file.
             self.names
                 .remove_declarations(sequence, 0, &previous.declarations);
-            self.names.remove_macros(sequence, &previous.macros);
 
             // **The cooked reading describes the file *under the key it was built with***, so a summary filed under
             // a different key takes it with it. Both halves of the key are the reason: a different content hash means
@@ -1407,7 +1406,6 @@ impl ProjectIndex {
 
         self.names
             .add_declarations(sequence, 0, &summary.declarations);
-        self.names.add_macros(sequence, &summary.macros);
         // **What a walk reads from this file**, recorded as it is filed: the includes it resolved, the conditions its
         // guards ask, and the macro facts a condition can read — and nothing else. A body edit changes none of them,
         // which is what lets the walk that read this file keep answering. See
@@ -1494,7 +1492,6 @@ impl ProjectIndex {
             // and the postings below.
             self.names
                 .remove_declarations(sequence, 0, &summary.declarations);
-            self.names.remove_macros(sequence, &summary.macros);
         }
 
         true
@@ -1570,6 +1567,13 @@ impl ProjectIndex {
         let snapshot = host.snapshot();
         let input = snapshot.file_summary_input(&key)?;
         Some(crate::db::file_summary(snapshot.db(), input))
+    }
+
+    fn macro_definers_at_key(&self, key: &str) -> Option<Arc<HashSet<String>>> {
+        let host = self.database.lock().ok()?;
+        let snapshot = host.snapshot();
+        let input = snapshot.file_summary_input(&key)?;
+        Some(crate::db::macro_definition_names(snapshot.db(), input))
     }
 
     /// **The file that declares module `name` to its importers**, if the project took one in.
@@ -2494,13 +2498,15 @@ impl ProjectIndex {
             guards.clear();
         }
     }
-    /// The files that **define** the macro `name`, in insertion order — one lookup, where the question used to be a
-    /// scan of every file's macro facts.
+    /// The files that **define** the macro `name`, in insertion order. The per-file set is a Salsa query over the
+    /// summary input; there is no global mutable macro-definer posting table.
     pub fn files_defining_macro(&self, name: &str) -> Vec<PathBuf> {
-        self.names
-            .definers_of(name)
-            .iter()
-            .filter_map(|sequence| self.order.get(sequence))
+        self.order
+            .values()
+            .filter(|key| {
+                self.macro_definers_at_key(key)
+                    .is_some_and(|names| names.contains(name))
+            })
             .filter_map(|key| self.summary_at_key(key))
             .map(|summary| summary.path.clone())
             .collect()
@@ -2514,14 +2520,13 @@ impl ProjectIndex {
         &self,
         names: impl IntoIterator<Item = &'a str>,
     ) -> Vec<Arc<FileSummary>> {
-        let mut sequences: BTreeSet<u32> = BTreeSet::new();
-        for name in names {
-            sequences.extend(self.names.definers_of(name).iter().copied());
-        }
-
-        sequences
-            .into_iter()
-            .filter_map(|sequence| self.order.get(&sequence))
+        let wanted: HashSet<&str> = names.into_iter().collect();
+        self.order
+            .values()
+            .filter(|key| {
+                self.macro_definers_at_key(key)
+                    .is_some_and(|names| names.iter().any(|name| wanted.contains(name.as_str())))
+            })
             .filter_map(|key| self.summary_at_key(key))
             .collect()
     }
@@ -5100,7 +5105,7 @@ impl ProjectIndex {
         // lies: the answer is "no macro here", which is the same answer the walk would give for an unread file, and the
         // name questions below it still answer. The macro the unread file defines comes back when the index reaches it
         // — the memo is dropped for the file it arrives from.
-        if self.names.definers_of(name).is_empty()
+        if self.files_defining_macro(name).is_empty()
             && !self.macros.names_the_compilation(name)
             && !self.root_macros_name_the_compilation(&normalize(visible_from), name)
         {
