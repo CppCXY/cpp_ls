@@ -2934,19 +2934,14 @@ impl ProjectIndex {
         };
         let snapshot = host.snapshot();
         let db = snapshot.db();
+        let name_key = crate::db::NameKey::new(db, name.to_string());
         let mut total = 0;
         for key in self.order.values() {
             if let Some(input) = snapshot.file_summary_input(key) {
-                total += crate::db::summary_name_postings(db, input)
-                    .by_name
-                    .get(name)
-                    .map_or(0, Vec::len);
+                total += crate::db::summary_postings_named(db, input, name_key).len();
             }
             for input in snapshot.cooked_readings(key) {
-                total += crate::db::cooked_name_postings(db, input)
-                    .by_name
-                    .get(name)
-                    .map_or(0, Vec::len);
+                total += crate::db::cooked_postings_named(db, input, name_key).len();
             }
         }
         total

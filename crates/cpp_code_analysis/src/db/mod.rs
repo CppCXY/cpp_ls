@@ -598,6 +598,43 @@ pub fn cooked_name_postings(db: &dyn CppDb, input: CookedReadingInput) -> Arc<Fi
     name_postings_of(&input.cooked(db).declarations)
 }
 
+/// Interned bare declaration name — the query key for name-level lookups.
+#[salsa::interned(unsafe(no_lifetime), revisions = usize::MAX, debug)]
+pub struct NameKey {
+    #[returns(ref)]
+    pub name: String,
+}
+
+#[salsa::tracked(returns(clone), no_eq)]
+pub fn summary_postings_named(
+    db: &dyn CppDb,
+    input: FileSummaryInput,
+    name: NameKey,
+) -> Arc<Vec<u32>> {
+    Arc::new(
+        summary_name_postings(db, input)
+            .by_name
+            .get(name.name(db).as_str())
+            .cloned()
+            .unwrap_or_default(),
+    )
+}
+
+#[salsa::tracked(returns(clone), no_eq)]
+pub fn cooked_postings_named(
+    db: &dyn CppDb,
+    input: CookedReadingInput,
+    name: NameKey,
+) -> Arc<Vec<u32>> {
+    Arc::new(
+        cooked_name_postings(db, input)
+            .by_name
+            .get(name.name(db).as_str())
+            .cloned()
+            .unwrap_or_default(),
+    )
+}
+
 #[derive(Clone)]
 pub struct SharedCookedFile(pub Arc<crate::CookedFile>);
 

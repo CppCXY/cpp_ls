@@ -152,6 +152,9 @@ In progress / do not mistake for finished:
   `cooked_name_postings(CookedReadingInput)` return `Arc<FileNamePostings>` with bare-name/scope -> declaration
   indices. `name_postings` / `scope_postings` now sum these Salsa queries. NameIndex's resolution consumers still
   use its mutable `by_name`/`by_scope`/`sorted` tables and therefore still updates them.
+- interned `NameKey` plus `summary_postings_named` / `cooked_postings_named` give the per-file, per-name memoized
+  query keys; `name_postings` uses these. The workspace-wide candidate aggregation still has to replace
+  `NameIndex.named` and collection consumers next.
 - there are no Salsa `definitions` / visibility / member / type queries yet.
 
 Known temporary compromises which must be removed, not extended:
