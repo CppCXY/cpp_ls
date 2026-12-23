@@ -174,11 +174,6 @@ impl NameIndex {
             .map(|(key, spellings)| (&**key, spellings.as_slice()))
     }
 
-    /// How many distinct names are indexed — for the probes' tables.
-    pub fn distinct_names(&self) -> usize {
-        self.by_name.len()
-    }
-
     /// **What the inverted index costs**, in the same units [`crate::MemoryReport`] uses.
     ///
     /// A posting is 12 bytes (`file`, `reading`, `slot`), a key is its own string plus the `Vec`'s three words, and

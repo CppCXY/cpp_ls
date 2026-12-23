@@ -2543,7 +2543,31 @@ impl ProjectIndex {
 
     /// How many distinct declared names the index holds.
     pub fn distinct_names(&self) -> usize {
-        self.names.distinct_names()
+        let Ok(host) = self.database.lock() else {
+            return 0;
+        };
+        let snapshot = host.snapshot();
+        let db = snapshot.db();
+        let mut names = HashSet::new();
+        for key in self.order.values() {
+            if let Some(input) = snapshot.file_summary_input(key) {
+                names.extend(
+                    crate::db::summary_name_postings(db, input)
+                        .by_name
+                        .keys()
+                        .cloned(),
+                );
+            }
+            for input in snapshot.cooked_readings(key) {
+                names.extend(
+                    crate::db::cooked_name_postings(db, input)
+                        .by_name
+                        .keys()
+                        .cloned(),
+                );
+            }
+        }
+        names.len()
     }
 
     /// **The parameters of a class template**, in declaration order, as the names its members' types are written

@@ -158,6 +158,8 @@ In progress / do not mistake for finished:
 - `every_fact_named` now enumerates the same summary/cooked Salsa posting queries instead of `NameIndex.named`;
   it returns owned facts and keeps reading order deterministic (summary then cook ids ascending). `NameIndex`'s
   remaining `named` consumers are still mutable-table users.
+- `distinct_names` now unions the keys of per-file Salsa name-posting queries; `NameIndex::distinct_names` is
+  deleted. Scope postings, workspace-symbol spellings and the visible-declaration narrowing still read NameIndex.
 - there are no Salsa `definitions` / visibility / member / type queries yet.
 
 Known temporary compromises which must be removed, not extended:
