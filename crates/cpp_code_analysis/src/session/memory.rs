@@ -1,8 +1,7 @@
-//! **The view cache** — remembering a parsed rendering, and keeping the session inside its budget.
+//! **Session memory accounting** — the tables the session still owns and the bytes they report.
 //!
-//! Moved here from `session/mod.rs` without a change. A view is the largest thing a session holds and the one most
-//! worth reusing, so what is remembered, what is evicted, and what the session reports about its own memory all live
-//! here.
+//! View memoization now lives in Salsa (`parsed_rendering` / `ParsedView`); what remains here is the session's own
+//! cache budget and the `MemoryReport` assembled from its still-owned tables.
 
 use super::*;
 use crate::FileSummary;
@@ -10,38 +9,6 @@ use crate::MemoryReport;
 use crate::index;
 
 impl<F: FileProvider + Clone> Session<F> {
-    /// **A view already parsed from exactly this input**, or `None`.
-    ///
-    /// A hit is a handful of `Arc` bumps and one red root — see [`Session::view`] for what the key is made of and why
-    /// none of it can serve a stale parse, and [`crate::file::view::ParsedView`] for why the cached half has no root.
-    pub(crate) fn a_view_already_parsed(&self, key: &ViewKey) -> Option<FileView> {
-        let mut known = self.the_view_cache(key).lock().ok()?;
-        let parsed = known.get(key)?;
-        Some(FileView::from_parsed((**parsed).clone()))
-    }
-
-    /// **Which cache a view belongs in** — the rendering views apart from the buffer views. See
-    /// [`Session::rendering_views`] for the measurement that split them.
-    pub(crate) fn the_view_cache(
-        &self,
-        key: &ViewKey,
-    ) -> &std::sync::Mutex<cache::cache_lru::Cache<ViewKey, Arc<ParsedView>>> {
-        if key.rendering.is_some() {
-            &self.rendering_views
-        } else {
-            &self.views
-        }
-    }
-
-    /// Remember `view` under `key`, weighed by what it actually costs — see [`a_view_weighs`].
-    pub(crate) fn remember_a_view(&self, key: ViewKey, view: &FileView) {
-        let weight = a_view_weighs(view);
-        if let Ok(mut known) = self.the_view_cache(&key).lock() {
-            let parsed = view.clone().into_parsed();
-            known.insert(key, Arc::new(parsed), weight);
-        }
-    }
-
     /// **What every table the session owns is holding, in bytes** — see [`crate::MemoryReport`].
     ///
     /// [`Session::cache_sizes`] answers "how many entries", which is the wrong unit for the
@@ -142,34 +109,8 @@ impl<F: FileProvider + Clone> Session<F> {
         let (definitions, definition_bytes) = self.definitions.accounting();
         // The table keeps its own byte total, so the report does not walk every unit's events on every ask.
         let (units, unit_bytes) = self.held_units().accounting();
-        let (renderings, rendering_bytes) = self
-            .renderings
-            .lock()
-            .map(|known| {
-                let bytes = known
-                    .values()
-                    .map(|rendering| rendering.weight())
-                    .sum::<usize>();
-                (known.len(), bytes)
-            })
-            .unwrap_or((0, 0));
+        let (renderings, rendering_bytes) = (0, 0);
         let (dead_macro_files, dead_macro_offsets) = self.dead_macro_decisions();
-        // **Both populations**, and the split is why the number is read from two caches: a rendering view is a
-        // whole unit's tree and a buffer view is a page, and a report that added only one of them would
-        // understate what a reader with a big file open is paying for.
-        let counted =
-            |cache: &std::sync::Mutex<cache::cache_lru::Cache<ViewKey, Arc<ParsedView>>>| {
-                cache
-                    .lock()
-                    .map(|known| (known.len(), known.weight()))
-                    .unwrap_or((0, 0))
-            };
-        let (buffer_views, buffer_view_bytes) = counted(&self.views);
-        let (rendering_views, rendering_view_bytes) = counted(&self.rendering_views);
-        let (views, view_bytes) = (
-            buffer_views + rendering_views,
-            buffer_view_bytes + rendering_view_bytes,
-        );
         let (walk_cache_entries, walk_cache_bytes) = self.store.contributions().accounting();
         let (walks_by_content_entries, walks_by_content_bytes) = self
             .walked_by_content
@@ -227,8 +168,6 @@ impl<F: FileProvider + Clone> Session<F> {
             unit_bytes,
             renderings,
             rendering_bytes,
-            views,
-            view_bytes,
             dead_macro_decisions: dead_macro_files,
             dead_macro_bytes: dead_macro_offsets * size_of::<usize>(),
             directive_signatures: self.directive_signatures.len(),

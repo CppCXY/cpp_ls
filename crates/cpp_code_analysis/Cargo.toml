@@ -22,6 +22,7 @@ rust-i18n.workspace = true
 redb.workspace = true
 zstd.workspace = true
 rustc-hash.workspace = true
+salsa.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 # **A summary's text is an identifier, not a document.** `SmolStr` keeps up to 22 bytes inline, so a declaration's name

@@ -7,6 +7,7 @@ use crate::file::paths::MemoryFiles;
 use crate::sema;
 use crate::symbol::Known;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use super::*;
 
@@ -607,13 +608,9 @@ pub(crate) fn a_headers_own_guard_does_not_empty_its_rendering() {
     );
 }
 
-/// **One cheap view does not evict one expensive one.**
-///
-/// A rendering view is a whole unit — `test_cpp/src/containers.cpp` is seventeen standard headers, measured at
-/// ~75 MB of parse tree — and a buffer view is the page being typed. Held in **one** cache of eight entries,
-/// twelve buffer views (a hover, a pull and a semantic-token request each touch several) threw the rendering away,
-/// so every later request parsed the whole unit again: private bytes 190 MB → 7 500 MB over twelve rounds while
-/// the session's own tables stayed near 40 MB. Two populations, two caches.
+/// **One cheap view does not evict one expensive one.** The parsed rendering is a Salsa memo keyed by its
+/// per-file RenderingInput, while the other files' views install their own inputs. The main file's parse tree Arc
+/// must therefore still be the one the next `view` returns.
 #[test]
 pub(crate) fn a_rendering_view_survives_twelve_buffer_views() {
     let main = "#include \"a.h\"\nint main() { return 0; }\n";
@@ -638,28 +635,38 @@ pub(crate) fn a_rendering_view_survives_twelve_buffer_views() {
 
     let rendered = session.view(Path::new("/p/main.cpp"));
     assert!(rendered.is_some(), "the cook left a rendering to parse");
-    assert_eq!(
-        session.rendering_views.lock().expect("not poisoned").len(),
-        1,
-        "the rendering view is remembered in its own cache"
-    );
+    let tree = Arc::clone(&rendered.unwrap().tree);
+    let main_id = session
+        .file_id("/p/main.cpp")
+        .expect("the main file is loaded");
+    {
+        let snapshot = session.database.lock().expect("not poisoned").snapshot();
+        assert!(
+            snapshot.rendering(main_id).is_some(),
+            "the rendering view installed its per-file Salsa input"
+        );
+    }
 
     // The twelve cheap ones, each a distinct key and each far smaller than the rendering.
     for header in &project {
         let _ = session.view_of_the_rendering_now(header);
     }
+    let again = session
+        .view(Path::new("/p/main.cpp"))
+        .expect("the second ask still has its rendering");
     assert!(
-        session.views.lock().expect("not poisoned").len() <= 8,
-        "the buffer cache keeps its own cap"
+        Arc::ptr_eq(&tree, &again.tree),
+        "the second ask is a Salsa memo hit, not a re-parse"
     );
-    assert_eq!(
-        session.rendering_views.lock().expect("not poisoned").len(),
-        1,
-        "and twelve buffer views did not throw it away"
-    );
+    let waited = session
+        .view_of_the_rendering(Path::new("/p/main.cpp"))
+        .expect("the waiting view gets the cached rendering");
+    let waited_again = session
+        .view_of_the_rendering(Path::new("/p/main.cpp"))
+        .expect("the second waiting view gets the same rendering Arc");
     assert!(
-        session.view(Path::new("/p/main.cpp")).is_some(),
-        "the second ask is a cache hit, not a re-parse"
+        Arc::ptr_eq(&waited.tree, &waited_again.tree),
+        "view_of_the_rendering reuses the rendering artifact and Salsa's parse memo"
     );
 }
 

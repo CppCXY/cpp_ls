@@ -269,13 +269,13 @@ impl<F: FileProvider + Clone> Session<F> {
             known.remove(path);
         }
         self.documents.close(path);
-        if let Ok(mut open) = self.open_renderings.lock() {
-            open.remove(&queue_key(path));
-        }
         if unedited && let Some(text) = disk {
             // Keep the file at its disk text, closed, so the summary and every reading of it stay valid without a
             // queue round: the next query sees the same bytes the index already describes.
             self.vfs.insert(path, &text, false);
+            if let Some(id) = self.vfs.id_of(path) {
+                self.note_database_source(id);
+            }
             return;
         }
         // The text the analysis was holding was the *buffer's*, and the disk may never have seen it. Dropping the
@@ -568,6 +568,9 @@ impl<F: FileProvider + Clone> Session<F> {
             }
             self.documents.open(path, text);
             self.vfs.insert(path, text, true);
+            if let Some(id) = self.vfs.id_of(path) {
+                self.note_database_source(id);
+            }
             return;
         }
         // **The file the reader is looking at**, which is the only document a whole-program read is worth doing for:
@@ -604,6 +607,7 @@ impl<F: FileProvider + Clone> Session<F> {
         // the id stable across the edit and the re-read, so registering again on the next keystroke is a no-op.
         let held = self.vfs.held(path).map(|file| file.id);
         if let Some(file) = held {
+            self.note_database_source(file);
             self.store.index_mut().register_file_id(path, file);
         }
 
@@ -750,12 +754,6 @@ impl<F: FileProvider + Clone> Session<F> {
         }
         if let Ok(mut asked) = self.renderings_asked.lock() {
             asked.retain(|(known, _)| known != file);
-        }
-        // **The named rendering too.** `renderings` is keyed by the file's own text, which a context switch does not
-        // change, so an entry left behind is a rendering of a world whose macros have moved.
-        let file_key = a_rendering_key(file, 0).0;
-        if let Ok(mut known) = self.renderings.lock() {
-            known.retain(|(held, _)| a_rendering_key(held, 0).0 != file_key);
         }
         if let Ok(mut known) = self.config_for_file.lock() {
             known.remove(file);

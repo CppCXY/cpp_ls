@@ -177,6 +177,7 @@ impl<F: FileProvider + Clone> Session<F> {
             // read has no id and no facts, so there is nothing to register and nothing to name.
             let loaded = self.vfs.load(&path);
             if let Some(file) = loaded {
+                self.note_database_source(file);
                 self.store.index_mut().register_file_id(&path, file);
             }
         }

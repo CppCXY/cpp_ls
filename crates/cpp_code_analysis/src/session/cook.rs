@@ -11,7 +11,6 @@ use crate::cache;
 use crate::expansion_bindings;
 use crate::index;
 use crate::preprocess;
-use crate::summarize;
 use cpp_parser::LexerConfig;
 use cpp_parser::features;
 use cpp_parser::lex;
@@ -947,35 +946,45 @@ impl<F: FileProvider + Clone> Session<F> {
                 built
             }
         };
-        // **The summary of the rendered text, cached** — see `rendering_summaries`. A hover on a declaration
-        // a directive splits asks this, and before the cache existed every ask paid one parse of the rendering.
-        let key = (path.clone(), cache::content_hash(&rendered.text));
-        let remembered = self
-            .rendering_summaries
-            .lock()
-            .ok()
-            .and_then(|mut known| known.get(&key).cloned());
-        let summary = match remembered {
-            Some(summary) => summary,
-            None => {
-                let built = Arc::new(summarize(&path, &rendered.text, SummaryKey::new(0, 0)));
-                if let Ok(mut known) = self.rendering_summaries.lock() {
-                    let weight = built.declarations.len() + built.macros.len();
-                    known.insert(key, built.clone(), weight);
-                }
-                built
+        // **The summary of the rendered text is a Salsa query when the rendering was published by the controller.**
+        // A server-owned read path is read-only: an on-demand rendering not yet published is summarized directly
+        // without writing any Salsa input; the next update publishes it.
+        let file = self.vfs.held(&path)?;
+        let config = self.config_for_file(&path);
+        let published = {
+            let mut host = self
+                .database
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if !self.database_controller_owned {
+                host.put_source(file.id, &file.path, Arc::clone(&file.text), file.open);
+                host.put_rendering(file.id, Arc::clone(&rendered), Arc::clone(&config.config))
+                    .map(|input| (input, host.snapshot()))
+            } else {
+                host.published_rendering(file.id, &rendered)
+                    .map(|input| (input, host.snapshot()))
             }
         };
-        // **The fact is synthesized for the caller.** Its types are immutable `ComputedType` values that travel with
-        // it — there is no local table to leak a handle out of — so the clone is the whole of the conversion.
-        let fact = summary
+        if let Some((input, snapshot)) = published {
+            let summary = crate::db::rendering_summary(snapshot.db(), input);
+            return summary
+                .declarations
+                .iter()
+                .find(|fact| {
+                    fact.name == name
+                        && fact.scope.as_deref() == scope
+                        && !fact.split_by_a_directive
+                })
+                .cloned();
+        }
+        let summary = crate::summarize(&path, &rendered.text, SummaryKey::new(0, 0));
+        summary
             .declarations
             .iter()
             .find(|fact| {
                 fact.name == name && fact.scope.as_deref() == scope && !fact.split_by_a_directive
-            })?
-            .clone();
-        Some(fact)
+            })
+            .cloned()
     }
 
     /// Cook every **open** file — what the indexing loop does when its queue drains.

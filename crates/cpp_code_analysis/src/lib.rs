@@ -72,6 +72,7 @@ use cpp_parser::{CppParser, CppSyntaxTree, ParserConfig, lex};
 
 pub mod cache;
 pub mod compute;
+pub mod db;
 pub mod file;
 pub mod index;
 pub mod sema;

@@ -68,6 +68,14 @@ impl Check for AbstractClassInstantiated {
 
         for (class, name, name_range) in variables {
             let is_abstract = *known.entry(class.clone()).or_insert_with(|| {
+                // **A bare name that names two different classes is not a class this rule can judge.** `members_of`
+                // has to pick one candidate for a bare spelling; when the project contains both a global
+                // `KMAIL_G2S_PROTO_MAILID` and `KMailData::KMAIL_G2S_PROTO_MAILID`, it picked the generated
+                // protobuf class and reported the plain protocol struct as abstract. A qualified spelling says
+                // which class is meant; for an ambiguous bare one, silence is the only safe answer.
+                if unqualified_class_is_ambiguous(context, &class) {
+                    return None;
+                }
                 let Known::Yes(list) = context.model.members_of(&class) else {
                     return None;
                 };
@@ -112,6 +120,25 @@ impl Check for AbstractClassInstantiated {
             }
         }
     }
+}
+
+fn unqualified_class_is_ambiguous(context: &CheckContext<'_>, class: &str) -> bool {
+    if class.contains("::") {
+        return false;
+    }
+    let Known::Yes(definitions) = context.index().definitions(class, context.path) else {
+        return false;
+    };
+    let mut qualified = std::collections::BTreeSet::new();
+    for definition in &definitions.found {
+        let Some(fact) = context.index().definition_fact(definition) else {
+            continue;
+        };
+        if fact.kind == DeclKind::Type {
+            qualified.insert(fact.qualified_name());
+        }
+    }
+    qualified.len() > 1
 }
 
 /// **The class a type spelling names, when an object of it can be constructed.**

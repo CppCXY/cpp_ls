@@ -88,7 +88,6 @@ use crate::index;
 use crate::index::types::ComputedType;
 use crate::preprocess;
 use crate::sema;
-use cpp_parser::CppTokenData;
 use cpp_parser::MacroEnvironment;
 use cpp_parser::ProjectLanguage;
 use cpp_parser::SourceRange;
@@ -104,8 +103,8 @@ use crate::cache::SummaryKey;
 use crate::file::coordinates::{FileOffset, ReadingOffset};
 use crate::file::paths::{DiskFiles, FileProvider, OverlayFiles, normalize_path};
 use crate::file::vfs::Vfs;
+use crate::file::view::FileView;
 use crate::file::view::TokensOf;
-use crate::file::view::{FileView, ParsedView};
 use crate::include::config::{CompileCommands, CompilerConfig, project_config_from_flags};
 use crate::include::toolchain::{self, Environment, Toolchain};
 use crate::index::project::{
@@ -573,90 +572,12 @@ pub(crate) struct PerFileConfig {
     family: ProjectLanguage,
 }
 
-/// **What a cached view was parsed from**, and the whole reason a stale one cannot be served.
-///
-/// A `FileView` is a function of exactly these seven things, and each of them moves for a reason:
-///
-/// ```text
-/// path       one view per file, whatever spelling the caller used
-/// text       the content hash of the text parsed — a rendering's, or the file's own for a buffer view
-/// spans      how many rendering spans went with it: part of the identity of the offset mapping
-/// id         the VFS's identity for the file, which a delete-and-recreate moves
-/// cuda       the parse's vendor switch
-/// language   the file's own language level (`-std=`), which changes what a name may mean
-/// open       whether the text is a buffer rather than the file on disk
-/// ```
-///
-/// The **text** is the load-bearing one, and it is why this needs no invalidation hooks: a rendering whose text
-/// changed for any reason — a header edited, a macro moved, the closure grown — is a different key rather than a
-/// stale hit. The rendering cache can rely on `retain(dependent)` for the same job because it is keyed by the
-/// *dependent's* text; this one is keyed by what was actually parsed, which is strictly narrower.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct ViewKey {
-    path: PathBuf,
-    /// **Which rendering this is**, by object — see [`RenderingId`]. `None` for a buffer view, which has none.
-    ///
-    /// By object rather than by the hash of its text, and the difference is the cost of a hit on a large file: hashing
-    /// a 1 MB rendering is about a millisecond and would be paid on every hit, while comparing an `Arc` pointer is one
-    /// word.
-    rendering: Option<RenderingId>,
-    /// The file's own text, by hash — what a **buffer view** was parsed from.
-    text: u64,
-    id: file::paths::FileId,
-    family: ProjectLanguage,
-    language: Option<features::LanguageConfig>,
-    open: bool,
-    /// **The macro environment a buffer view was parsed with**, when there was one. `None` is the empty environment,
-    /// which is one value however often it is made.
-    ///
-    /// Held rather than identified by a raw address: an id that outlived its allocation could name a *different*
-    /// environment that happened to be allocated where the old one was. The environment is an `Arc`, so holding it is
-    /// one reference count — and the identity is `Arc::ptr_eq`, which is exactly "the same environment object".
-    environment: Option<EnvironmentId>,
-}
-
 /// **The key the rendering cache uses** — the normalized spelling, because a caller may hold a canonicalized one.
 fn a_rendering_key(path: &Path, text_hash: u64) -> (PathBuf, u64) {
     (
         PathBuf::from(normalize_path(path, cfg!(windows))),
         text_hash,
     )
-}
-
-/// The identity of a rendering — **by object, held**, see [`ViewKey::rendering`].
-#[derive(Debug, Clone)]
-struct RenderingId(Arc<preprocess::cooked::RenderedCooked>);
-
-impl PartialEq for RenderingId {
-    fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
-    }
-}
-
-impl Eq for RenderingId {}
-
-impl std::hash::Hash for RenderingId {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        Arc::as_ptr(&self.0).hash(state);
-    }
-}
-
-/// The identity of a macro environment — **by object, held**, see [`ViewKey::environment`].
-#[derive(Debug, Clone)]
-struct EnvironmentId(Arc<MacroEnvironment>);
-
-impl PartialEq for EnvironmentId {
-    fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
-    }
-}
-
-impl Eq for EnvironmentId {}
-
-impl std::hash::Hash for EnvironmentId {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        Arc::as_ptr(&self.0).hash(state);
-    }
 }
 
 /// What a session is holding — see [`Session::cache_sizes`].
@@ -677,23 +598,6 @@ pub struct CacheSizes {
     /// **Cooked readings held**: files, and the declarations in them.
     pub cooked_files: usize,
     pub cooked_declarations: usize,
-    /// **Parse trees held for reuse**: how many views, and their estimated tree bytes — see [`Session::view`].
-    pub views: usize,
-    pub view_bytes: usize,
-}
-
-/// **What one parsed view costs**, in the estimate the view cache's budget is stated in.
-///
-/// A rowan tree weighs 8–24× the text it describes, measured on two corpora (`docs/worklog.md`): one
-/// allocation per token with the token's bytes copied into it, one per node with its children. 8 is the low end and a
-/// source file is the case that hits it, so `text × 8` plus a word per token is the estimate — deliberately an
-/// under-estimate, because over-stating it would evict views that are cheap to keep and the budget is what matters,
-/// not the last megabyte.
-///
-/// **Why not the rendering weight**: that is `text + spans × 16`, which is what the *rendering* cache is bounded by.
-/// The two caches hold different things and a view is the larger one.
-fn a_view_weighs(view: &FileView) -> usize {
-    view.source.len().saturating_mul(8) + view.tree.get_tokens().len().saturating_mul(16)
 }
 
 #[derive(Clone, Debug)]
@@ -712,6 +616,28 @@ pub struct SessionRevision {
 /// Keep this direction when adding a cache: nested Session-cache locks are how lock-order bugs start.
 pub struct Session<F: FileProvider = DiskFiles> {
     root: PathBuf,
+    /// **The Salsa calculation database host**. Every Session owns one; the server shares its AnalysisState host
+    /// with the Session. The session remains the owner of the VFS; the host mirrors its texts into inputs and the
+    /// written/view accessors use the database's memoized queries. Standalone sessions/tools sync their inputs on
+    /// the read path when they have no server update loop.
+    database: Arc<std::sync::Mutex<crate::db::CppDatabaseHost>>,
+    /// Whether the database host is owned by the server's single writer (so source inputs are published at the
+    /// update boundary rather than lazily by a read request).
+    database_controller_owned: bool,
+    /// VFS files whose text/path/open state changed since the last publication. The server update drains this
+    /// after each mutation; standalone sessions leave it alone and keep the lazy compatibility path.
+    database_dirty_sources: HashSet<file::paths::FileId>,
+    /// Renderings remembered while a server update is running; the update boundary installs them into Salsa
+    /// RenderingInputs. Renderings first built inside a read query remain a temporary fallback until the next update.
+    database_dirty_renderings: std::sync::Mutex<HashSet<file::paths::FileId>>,
+    /// Renderings remembered by a read query but not yet published to Salsa, keyed by FileId and validated by the
+    /// written-text hash. The update publisher drains this staging map before removing old cache fallback.
+    database_pending_renderings: std::sync::Mutex<
+        HashMap<file::paths::FileId, (u64, Arc<preprocess::cooked::RenderedCooked>)>,
+    >,
+    /// Macro environments built inside a read query, waiting for the update single writer to publish them.
+    database_pending_macro_environments:
+        std::sync::Mutex<HashMap<(PathBuf, u64), Arc<MacroEnvironment>>>,
     identity: Arc<()>,
     changes: u64,
     config: CompilerConfig,
@@ -1017,24 +943,9 @@ pub struct Session<F: FileProvider = DiskFiles> {
     /// that half when a build system hands over more translation units, and a completion may be asked for before,
     /// during or after. The search-path half never changes after this field is built.
     headers: SharedHeaders,
-    /// **The macros a file's closure defines, remembered by the content they were read from.**
-    ///
-    /// [`Session::view_with_macros`] walks the file's whole closure and takes a copy of every file's text to build
-    /// one of these, and that is **measured at 106.7 ms** beside 167.8 µs for a view without it — 635×, on a
-    /// closure of 151 files. Which is affordable once and not per query, so it is kept.
-    ///
-    /// The key carries the **content hash** rather than the path: a buffer being typed in has a new text on every
-    /// keystroke and the same path, and an environment built from the old text would be a wrong answer rather than
-    /// a stale one. Two files with the same content share an entry, which is right — the environment is a reading
-    /// of that text and its closure.
-    ///
-    /// Behind a lock because the queries that want it hold a read on the session, and an environment is only ever
-    /// added (§[`Session::view_with_macros`] takes `&self`).
-    macro_environments:
-        std::sync::Mutex<cache::cache_lru::Cache<(PathBuf, u64), Arc<MacroEnvironment>>>,
     /// **Files whose macros something has asked for and not yet got.**
     ///
-    /// The other half of the arrangement [`Session::macro_environments`] describes: a query cannot pay 103.7 ms,
+    /// The other half of the macro-environment arrangement: a query cannot pay 103.7 ms,
     /// so it asks for the environment and reads the plain view, and the **work loop** builds it — the same shape
     /// [`Session::want_cooked_reading`] and `Cooking` have, for the same reason. Behind a lock because the asking
     /// happens in a query (`&self`) and the building happens in the loop (`&mut self`).
@@ -1070,93 +981,10 @@ pub struct Session<F: FileProvider = DiskFiles> {
     /// and nothing reassigns it. A configuration that changes is a *new session* (the server replaces the analysis
     /// state), which is the same rule the rest of this type follows.
     config_for_file: std::sync::Mutex<HashMap<PathBuf, Arc<PerFileConfig>>>,
-    /// **The renderings built for `view`**, remembered against the content they were read from.
-    ///
-    /// The same arrangement as [`Session::macro_environments`] and for the same reason: a rendering is a unit walk
-    /// and a preprocess, a query cannot pay it, and the file it is asked about does not change between two
-    /// keystrokes. Keyed by the **content hash** rather than the path, because a buffer being typed in has a new
-    /// text on every keystroke and a rendering of the old text would be a wrong answer rather than a stale one.
     /// **Surfaces already scanned**, shared by every effect walk — see [`crate::effect::Surfaces`].
     surfaces: std::sync::Mutex<effect::Surfaces>,
     /// **Effects already computed**, shared by every walk — the other half of what makes a walk hash lookups.
     effects: std::sync::Mutex<HashMap<u64, effect::Effect>>,
-    renderings: std::sync::Mutex<
-        cache::cache_lru::Cache<(PathBuf, u64), Arc<preprocess::cooked::RenderedCooked>>,
-    >,
-    /// **The rendering of each document somebody has open, kept outside the budget.**
-    ///
-    /// The table above holds `RENDERING_ENTRIES` renderings and a pass over a project's closure fills it at once.
-    /// Measured on neovim's `channel.c`: twenty seconds after a reader opened the file and typed `ids.`, the file's
-    /// own rendering had been **evicted** — `session.view` answered `None`, so member completion fell back to the
-    /// file's text parsed with an empty environment and offered **0 members**, while the same request a second after
-    /// the edit (rendering still in the table) offered `capacity`, `items`, `size`. An open document is the one
-    /// rendering that must not be evicted: it is the file the reader is looking at.
-    ///
-    /// Keyed by [`queue_key`] and validated by the text hash, so a stale entry is inert rather than wrong.
-    open_renderings:
-        std::sync::Mutex<HashMap<String, (u64, Arc<preprocess::cooked::RenderedCooked>)>>,
-    /// **Views already built**, by what they were parsed from — the answer to "a pull is a parse per request".
-    ///
-    /// [`Session::view`] parses a file's **rendering**, which for a header-heavy file is its whole closure; measured
-    /// on a 0.74 MB unit at the parser's 6 MB/s, that is **120 ms per call**, and a hover, a pull, an inlay hint and
-    /// a semantic-token request each call it. The tree is the expensive half and nothing was remembering it: the
-    /// rendering cache holds the rendered *text*, and the parse was made again every time.
-    ///
-    /// # Why this key cannot serve a stale view
-    ///
-    /// A view is a function of: the text parsed (the rendering's), the rendering's spans (the offsets between the
-    /// rendering and the file), the parse's own configuration (`cuda`, the language level), whether the buffer is
-    /// open, and the file's identity. All seven are in [`ViewKey`], and the text is keyed by its **content hash** —
-    /// the same rule the rendering cache uses, and stricter here, because a rendering whose text changed for any
-    /// reason (a header edited, a macro moved) is a different key rather than a stale hit. A config change moves the
-    /// language, an open/close moves `open`, a re-read of the file moves the text. Nothing else can change what a
-    /// parse of that input means.
-    ///
-    /// `FileView` is cheap to hand out because its tree and its scopes are behind `Arc`s: a hit is a handful of
-    /// reference-count bumps, which is what makes a cache worth having at all (a clone that copied the token stream
-    /// would cost twelve bytes per token — megabytes for the units this exists for).
-    ///
-    /// The value is a [`crate::file::view::ParsedView`] and not a [`FileView`]: a view holds rowan's red root, which is
-    /// neither `Send` nor `Sync`, and a session is shared across the server's threads. The root is one allocation,
-    /// made per hit — see `FileView::from_parsed`.
-    views: std::sync::Mutex<cache::cache_lru::Cache<ViewKey, Arc<ParsedView>>>,
-
-    /// **The lexer's reading of each file, kept — the written layer's tokens are asked for on almost every
-    /// request, and lexing a large file per request was the cost this cache exists to remove.**
-    ///
-    /// **Keyed by the VFS file id, and validated by the text's `Arc` identity.** The id is stable across edits, so it
-    /// alone cannot say whether the text changed; the VFS replaces the `Arc` on every update, so one pointer compare
-    /// is the version check. No content hash is computed here: hashing a multi-megabyte header to validate a cache
-    /// costs more than the lex it avoids. The cached value keeps a clone of the source so a freed text's address
-    /// cannot be reused while its tokens remain cached.
-    written_tokens: std::sync::Mutex<
-        cache::cache_lru::Cache<file::paths::FileId, (Arc<str>, Arc<[CppTokenData]>)>,
-    >,
-    /// **The directive scan of the same text**, also shared: `written_file` asks for it on hover, completion,
-    /// references and rename, and scanning a large header per request is the second half of the same waste.
-    written_directives: std::sync::Mutex<
-        cache::cache_lru::Cache<
-            file::paths::FileId,
-            (Arc<str>, Arc<[preprocess::directive::SpannedDirective]>),
-        >,
-    >,
-
-    /// **The parse trees of whole renderings, in a cache of their own** — see [`Cache::rendering_views`].
-    ///
-    /// A rendering view and a buffer view are different populations: one is a whole unit's closure (measured at
-    /// ~75 MB of tree for `test_cpp/src/containers.cpp`), the other the few kilobytes a reader typed. Sharing one
-    /// eight-entry cache let ten buffer views evict the rendering, so **every** request after them re-parsed the
-    /// unit: private bytes went 190 MB → 7 500 MB over twelve rounds while the session's own tables stayed near
-    /// 40 MB. The dispatch is on the key: `ViewKey::rendering` is `Some` exactly for a rendering.
-    rendering_views: std::sync::Mutex<cache::cache_lru::Cache<ViewKey, Arc<ParsedView>>>,
-    /// **The summary of a rendering**, by `(path, content hash of the rendered text)`.
-    ///
-    /// A rendering is what the preprocessor resolved, so a declaration a directive splits has one answer there —
-    /// `reference` for libstdc++'s `emplace_back` — where the file's own text has two. Reading it needs the *summary*
-    /// of the rendered text, which is a parse: measured at **20.2 ms, and 19.1 ms again** on the second ask
-    /// (`tests/rendering_real.rs`), because the rendering is cached by the cook path and its summary was not.
-    rendering_summaries:
-        std::sync::Mutex<cache::cache_lru::Cache<(PathBuf, u64), Arc<FileSummary>>>,
     /// **What the compiler has already been asked about `__has_*`**, shared by every file's probe — see
     /// [`crate::session::cook::Session::feature_probe`]. A header can write the same question twenty times, and a
     /// process per question would make the second file pay what the first did.
@@ -3063,10 +2891,3 @@ fn is_a_source_file(path: &Path, extra: &[String]) -> bool {
 }
 #[cfg(test)]
 mod tests;
-/// How many rendering summaries a session remembers, and how much they may weigh.
-///
-/// The weight is `declarations + macros`, which is what a summary is made of, so the bound is "a handful of the
-/// largest headers": a rendering summary of `bits/basic_string.h` is about 1 100 declarations and one of
-/// `stl_bvector.h` about 440. Sixteen of the largest is a few tens of thousands of entries.
-const RENDERING_SUMMARY_ENTRIES: usize = 16;
-const RENDERING_SUMMARY_BYTES: usize = 40_000;

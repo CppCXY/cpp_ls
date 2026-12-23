@@ -188,6 +188,12 @@ impl<F: FileProvider + Clone> Session<F> {
 
         let mut session = Session {
             root: root.clone(),
+            database: Arc::new(std::sync::Mutex::new(crate::db::CppDatabaseHost::new())),
+            database_controller_owned: false,
+            database_dirty_sources: HashSet::new(),
+            database_dirty_renderings: std::sync::Mutex::new(HashSet::new()),
+            database_pending_renderings: std::sync::Mutex::new(HashMap::new()),
+            database_pending_macro_environments: std::sync::Mutex::new(HashMap::new()),
             identity: Arc::new(()),
             changes: 0,
             config,
@@ -241,26 +247,9 @@ impl<F: FileProvider + Clone> Session<F> {
             parsed_definitions: ParsedDefinitions::new(),
             configurations: std::sync::Mutex::new(HashMap::new()),
             config_for_file: std::sync::Mutex::new(HashMap::new()),
-            macro_environments: std::sync::Mutex::new(cache::cache_lru::Cache::macro_environments()),
             surfaces: std::sync::Mutex::new(effect::Surfaces::new()),
             effects: std::sync::Mutex::new(HashMap::new()),
-            renderings: std::sync::Mutex::new(cache::cache_lru::Cache::renderings()),
-            open_renderings: std::sync::Mutex::new(HashMap::new()),
             feature_cache: FeatureCache::default(),
-            views: std::sync::Mutex::new(cache::cache_lru::Cache::views()),
-            written_tokens: std::sync::Mutex::new(cache::cache_lru::Cache::new(
-                32,
-                64 * 1024 * 1024,
-            )),
-            written_directives: std::sync::Mutex::new(cache::cache_lru::Cache::new(
-                32,
-                8 * 1024 * 1024,
-            )),
-            rendering_views: std::sync::Mutex::new(cache::cache_lru::Cache::rendering_views()),
-            rendering_summaries: std::sync::Mutex::new(cache::cache_lru::Cache::new(
-                RENDERING_SUMMARY_ENTRIES,
-                RENDERING_SUMMARY_BYTES,
-            )),
             cooking_refused: std::sync::Mutex::new(HashSet::new()),
             cooked_or_wanted: std::sync::Mutex::new(HashSet::new()),
             renderings_asked: std::sync::Mutex::new(HashSet::new()),
@@ -570,17 +559,7 @@ impl<F: FileProvider + Clone> Session<F> {
     }
 
     pub fn cache_sizes(&self) -> CacheSizes {
-        let (renderings, rendering_bytes) = self
-            .renderings
-            .lock()
-            .map(|known| {
-                let bytes = known
-                    .values()
-                    .map(|rendering| rendering.weight())
-                    .sum::<usize>();
-                (known.len(), bytes)
-            })
-            .unwrap_or((0, 0));
+        let (renderings, rendering_bytes) = (0, 0);
 
         let summaries = self.store.index().summaries().count();
         let facts = self
@@ -597,22 +576,6 @@ impl<F: FileProvider + Clone> Session<F> {
             .sum();
 
         let (cooked_files, cooked_declarations) = self.store.index().cooked_size();
-        // **Both populations**, and the split is why the number is read from two caches: a rendering view is a
-        // whole unit's tree and a buffer view is a page, and a report that added only one of them would
-        // understate what a reader with a big file open is paying for.
-        let counted =
-            |cache: &std::sync::Mutex<cache::cache_lru::Cache<ViewKey, Arc<ParsedView>>>| {
-                cache
-                    .lock()
-                    .map(|known| (known.len(), known.weight()))
-                    .unwrap_or((0, 0))
-            };
-        let (buffer_views, buffer_view_bytes) = counted(&self.views);
-        let (rendering_views, rendering_view_bytes) = counted(&self.rendering_views);
-        let (views, view_bytes) = (
-            buffer_views + rendering_views,
-            buffer_view_bytes + rendering_view_bytes,
-        );
         CacheSizes {
             renderings,
             rendering_bytes,
@@ -622,8 +585,6 @@ impl<F: FileProvider + Clone> Session<F> {
             macros,
             cooked_files,
             cooked_declarations,
-            views,
-            view_bytes,
         }
     }
 }

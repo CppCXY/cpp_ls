@@ -108,3 +108,17 @@ fn a_template_id_is_not_judged() {
         "`Box<int>` is not the spelling the member list is keyed by",
     );
 }
+
+/// **A bare name that has two different classes is not judged** — a global protocol struct and a namespaced
+/// generated class sharing the short name used to make `members_of` pick the abstract one.
+#[test]
+fn a_bare_name_with_two_classes_is_not_judged() {
+    let codes = codes_of(
+        "namespace generated {\nstruct Packet {\n    virtual void parse() = 0;\n};\n}\nstruct Packet {\n    int field;\n};\nvoid f() {\n    Packet packet;\n}\n",
+    );
+    assert_silent_about(
+        &codes,
+        DiagnosticCode::AbstractClassInstantiated,
+        "`Packet` names the global concrete struct",
+    );
+}

@@ -116,6 +116,7 @@ use std::sync::{Arc, RwLock, RwLockReadGuard};
 use std::time::{Duration, Instant};
 
 use cpp_code_analysis::compute::{Compute, DEFAULT_STACK_BYTES, Priority, default_workers};
+use cpp_code_analysis::db::{CppDatabaseHost, CppSnapshot};
 use cpp_code_analysis::{DiskFiles, OpenDocuments, Session, SessionFiles, WatchFilter};
 use tokio::sync::{Mutex, Notify};
 
@@ -131,10 +132,15 @@ pub struct AnalysisState {
     /// [`cpp_code_analysis::compute`].
     compute: Compute,
     file_read_gate: Arc<Mutex<()>>,
-    /// Held for reading by a query and for writing by an update, so that an update waits for the queries already
-    /// running rather than interleaving with them. That is the whole reason it is separate from `inner`'s own lock:
-    /// the write lock is taken *before* the blocking hop, which is what keeps a notification from being overtaken.
-    gate: Arc<tokio::sync::RwLock<()>>,
+    /// **Serializes updates only.** Queries never take this lock: they go straight to the FIFO compute queue and
+    /// wait for the Session read lock there. It is an ordinary async mutex, not a read/write gate; the old
+    /// `gate.read` / `gate.write` convoy is gone.
+    updates: Arc<Mutex<()>>,
+    /// **The Salsa database host** — a read-only snapshot is cloned for each query boundary. The update path is
+    /// the sole writer: after a Session mutation it mirrors the VFS texts into Salsa inputs. This is the bridge
+    /// while `Session` still owns the existing index; queries that only need written tokens can already run from
+    /// the snapshot without touching any Session lock.
+    database: Arc<std::sync::Mutex<CppDatabaseHost>>,
     /// **The longest an update has held `inner`**, in milliseconds — see [`AnalysisState::update`].
     worst_write_hold: Arc<std::sync::atomic::AtomicU64>,
     /// "The queue has work in it" — how an edit reaches the task that reads.
@@ -261,7 +267,8 @@ impl AnalysisState {
         Self {
             inner: Arc::new(RwLock::new(None)),
             files,
-            gate: Arc::new(tokio::sync::RwLock::new(())),
+            updates: Arc::new(Mutex::new(())),
+            database: Arc::new(std::sync::Mutex::new(CppDatabaseHost::new())),
             compute: Compute::inline(),
             requests_started: std::sync::atomic::AtomicBool::new(false),
             file_read_gate: Arc::new(Mutex::new(())),
@@ -282,6 +289,18 @@ impl AnalysisState {
     /// **The executor every analysis job of this state runs on** — the same handle a new session is opened with.
     pub fn compute(&self) -> &Compute {
         &self.compute
+    }
+
+    /// **Clone the current Salsa database snapshot** without taking the Session lock. The snapshot is request
+    /// scoped: dropping it ends the read transaction and lets the next input write proceed. A caller that only needs
+    /// tokens/directives can use `snapshot.source(file_id)` and the `db` queries directly — **after** a Session read
+    /// path (`tokens_of` / `written_file` / `view`) has installed the source input for that file. Updates attach the
+    /// host but deliberately do not scan the VFS to pre-install every file.
+    pub fn database_snapshot(&self) -> CppSnapshot {
+        self.database
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .snapshot()
     }
 
     /// **Give the allocator's pages back, on every thread that allocated them.**
@@ -1192,7 +1211,6 @@ impl AnalysisState {
     ///
     /// ```text
     ///   wait permit   every core is already running a query — the analysis pool is saturated
-    ///   wait gate     an update is in flight: `AnalysisState::update` takes the gate for writing first
     ///   wait session  a writer holds the session, or one is waiting for it (a `SRWLOCK` queues new readers behind
     ///                 a waiting writer, so this is where the pump's own commit shows up)
     ///   ran           the query's own work — reading the index, parsing the file, resolving the scope
@@ -1209,8 +1227,6 @@ impl AnalysisState {
     {
         let started = Instant::now();
         let inner = self.inner.clone();
-        let gate = self.gate.clone().read_owned().await;
-        let waited_for_the_gate = started.elapsed().as_millis() as u64;
 
         let job = self.compute.run(Priority::Interactive, move || {
             let locked = Instant::now();
@@ -1219,9 +1235,6 @@ impl AnalysisState {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             let waited_for_the_session = locked.elapsed().as_millis() as u64;
 
-            // The gate is released before the query runs: it orders an update against the queries already in
-            // flight, and holding it for the whole query would make every notification queue behind every read.
-            drop(gate);
             let ran = Instant::now();
             // `?` cannot be used here — the closure answers with the timings as well — so `None` is threaded by hand:
             // "no session has been opened" is the one thing the caller distinguishes, and it is the same answer
@@ -1238,8 +1251,7 @@ impl AnalysisState {
         let took = started.elapsed().as_millis() as u64;
         if took > QUERY_BUDGET.as_millis() as u64 {
             log::info!(
-                "`{label}` query took {took} ms — gate {gate} ms, session {session} ms, ran {ran} ms",
-                gate = waited_for_the_gate,
+                "`{label}` query took {took} ms — session {session} ms, ran {ran} ms",
                 session = waited_for_the_session,
             );
         }
@@ -1247,8 +1259,7 @@ impl AnalysisState {
         // it. Say so at WARN with its label, because the default log level otherwise hides the `debug` breakdown.
         if took >= 5_000 {
             log::warn!(
-                "`{label}` query took {took} ms — gate {gate} ms, session {session} ms, ran {ran} ms",
-                gate = waited_for_the_gate,
+                "`{label}` query took {took} ms — session {session} ms, ran {ran} ms",
                 session = waited_for_the_session,
             );
         }
@@ -1444,25 +1455,26 @@ impl AnalysisState {
         f: impl FnOnce(&mut Option<Session<DiskFiles>>) -> R + Send + 'static,
     ) -> R {
         let inner = self.inner.clone();
+        let database = self.database.clone();
         let started = Instant::now();
-        let gate = self.gate.clone().write_owned().await;
-        let waited_for_gate = started.elapsed().as_millis() as u64;
-        if waited_for_gate > WRITE_BUDGET.as_millis() as u64 {
-            log::warn!("`{label}` update waited {waited_for_gate} ms for the write gate");
+        let updates = self.updates.clone().lock_owned().await;
+        let waited_for_updates = started.elapsed().as_millis() as u64;
+        if waited_for_updates > WRITE_BUDGET.as_millis() as u64 {
+            log::warn!("`{label}` update waited {waited_for_updates} ms for the update mutex");
         }
         let held = self.worst_write_hold.clone();
         let run = move || {
             let queued = started.elapsed().as_millis() as u64;
-            let queued_after_gate = queued.saturating_sub(waited_for_gate);
-            if queued_after_gate > WRITE_BUDGET.as_millis() as u64 {
+            let queued_after_update_lock = queued.saturating_sub(waited_for_updates);
+            if queued_after_update_lock > WRITE_BUDGET.as_millis() as u64 {
                 log::warn!(
-                    "`{label}` update waited {queued_after_gate} ms for a worker after taking the write gate"
+                    "`{label}` update waited {queued_after_update_lock} ms for a worker after taking the update mutex"
                 );
             }
             let mut slot = inner
                 .write()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            drop(gate);
+            drop(updates);
             // **The number this server is judged by, taken by the server.**
             //
             // A query waits for whatever this closure does, so the *only* thing that makes this product slow is a
@@ -1475,6 +1487,15 @@ impl AnalysisState {
             // has not fixed anything.
             let started = Instant::now();
             let answer = f(&mut slot);
+            // **Inputs are installed lazily by the Session read path, not by scanning the whole VFS here.**
+            // `tokens_of` / `written_file` / `view_from_database` already call `put_source` with the file they are
+            // about, and the common unchanged case is a pointer comparison. Scanning every loaded file after every
+            // update made indexing quadratic in the number of loaded files and put a second lock inside the write
+            // hold for no query benefit.
+            if let Some(session) = slot.as_mut() {
+                session.attach_database(Arc::clone(&database));
+                session.publish_database_sources();
+            }
             let took = started.elapsed().as_millis() as u64;
             held.fetch_max(took, std::sync::atomic::Ordering::Relaxed);
             if took > WRITE_BUDGET.as_millis() as u64 {
@@ -1635,6 +1656,99 @@ mod tests {
         assert!(opened);
     }
 
+    /// The Session's written-layer accessors use the attached Salsa database host and install the file's input
+    /// lazily on the read path.
+    #[tokio::test]
+    async fn the_written_queries_use_the_attached_salsa_database() {
+        let state = AnalysisState::new();
+        let root = std::env::temp_dir().join("cppls-analysis-state-tests-salsa");
+        let _ = std::fs::remove_dir_all(&root);
+        opened(&state, &root).await;
+        state
+            .files()
+            .overlay
+            .open("/p/salsa.cpp", "int value;\n#define FEATURE 1\n");
+
+        let id = state
+            .update_session("a test's load", |session| session.load("/p/salsa.cpp"))
+            .await
+            .flatten()
+            .expect("the overlay file loads");
+        let _ = state
+            .with_snapshot(|session| session.tokens_of(id).map(|tokens| tokens.tokens.len()))
+            .flatten()
+            .expect("the written-layer read installs the Salsa source input");
+        let snapshot = state.database_snapshot();
+        let input = snapshot
+            .source(id)
+            .expect("the read installed the VFS input");
+        assert_eq!(
+            &*cpp_code_analysis::db::tokens_of(snapshot.db(), input).source,
+            "int value;\n#define FEATURE 1\n"
+        );
+        drop(snapshot);
+
+        let directives = state
+            .with_snapshot(|session| {
+                session
+                    .written_file("/p/salsa.cpp")
+                    .map(|w| w.directives.len())
+            })
+            .flatten()
+            .expect("the Session written_file accessor is backed by the Salsa DB");
+        assert_eq!(directives, 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The rendering-view entry points use the Salsa `parsed_rendering` memo once the server database is attached.
+    #[tokio::test]
+    async fn the_rendering_view_uses_the_attached_salsa_database() {
+        let state = AnalysisState::new();
+        let root = std::env::temp_dir().join("cppls-analysis-state-tests-salsa-view");
+        let _ = std::fs::remove_dir_all(&root);
+        opened(&state, &root).await;
+        state
+            .files()
+            .overlay
+            .open("/p/main.cpp", "int main() { return 0; }\n");
+        let path = std::path::Path::new("/p/main.cpp");
+        assert!(
+            state.prepare_for_a_diagnostic(path).await,
+            "the fixture reaches a cooked rendering"
+        );
+        state
+            .update_session("a test's drain", |session| session.index_everything())
+            .await;
+
+        let (source_len, _tree) = state
+            .with_snapshot(|session| {
+                session
+                    .view(path)
+                    .map(|view| (view.source.len(), Arc::clone(&view.tree)))
+            })
+            .flatten()
+            .expect("Session::view returns the rendering view");
+        let id = state
+            .with_snapshot(|session| session.file_id(path))
+            .flatten()
+            .expect("the fixture has a FileId");
+        // The first view was built inside a read query and therefore parsed directly without writing Salsa.
+        // The next update is the publication boundary for that remembered rendering.
+        state.update_session("publish the rendering", |_| {}).await;
+        let snapshot = state.database_snapshot();
+        let rendering = snapshot
+            .rendering(id)
+            .expect("the update published the per-file RenderingInput");
+        let parsed = cpp_code_analysis::db::parsed_rendering(snapshot.db(), rendering);
+        assert_eq!(parsed.source.len(), source_len);
+        let published_tree = state
+            .with_snapshot(|session| session.view(path).map(|view| view.tree))
+            .flatten()
+            .expect("the view reads the published rendering");
+        assert!(Arc::ptr_eq(&published_tree, &parsed.tree));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// **A second pull for a file already analysed must not re-index the project.**
     ///
     /// This is the defect the guard exists for, measured on a real project from the server's own budget warning:
@@ -1655,7 +1769,7 @@ mod tests {
     /// Not by timing, which is flaky, and not by the queue, which was measured and does not work: `add_project_files`
     /// refills the index queue and `index_everything` drains it **inside the same write hold**, so a caller outside
     /// that hold sees zero either way. What *is* observable is the thing that made the cost expensive — **taking the
-    /// write lock at all**. So the test holds the analysis's own gate for writing and then pulls: a pull that needs
+    /// write lock at all**. So the test holds the analysis's update mutex and then pulls: a pull that needs
     /// the lock cannot return, and one that finds the work already done answers without it.
     ///
     /// That is also the shape of the defect: the write hold is what every other request waits for, so a pull that
@@ -1735,7 +1849,7 @@ mod tests {
     /// Not by timing, which is flaky, and not by the queue, which was measured and does not work: `add_project_files`
     /// refills the index queue and the drain empties it **inside the same write hold**, so a caller outside that hold
     /// sees zero either way. What *is* observable is the thing that made the cost expensive — **taking the write lock
-    /// at all**. So the test holds the analysis's own gate for writing and then pulls: a pull that needs the lock
+    /// at all**. So the test holds the analysis's update mutex and then pulls: a pull that needs the lock
     /// cannot return, and one that finds the work already done answers without it.
     ///
     /// That is also the shape of the defect: the write hold is what every other request waits for, so a pull that
@@ -1767,9 +1881,9 @@ mod tests {
             "the fixture must reach the analysed state, or this test proves nothing about skipping it"
         );
 
-        // **Hold the gate for writing.** Any `update_session` — which is what the slow path is made of — blocks
+        // **Hold the update mutex.** Any `update_session` — which is what the slow path is made of — blocks
         // here, so a pull that returns has proved it never asked for the lock.
-        let held = state.gate.clone().write_owned().await;
+        let held = state.updates.clone().lock_owned().await;
         let second =
             tokio::time::timeout(Duration::from_secs(2), state.prepare_for_a_diagnostic(path))
                 .await;
@@ -1860,8 +1974,8 @@ mod tests {
         assert_eq!(updated, None, "and there is nothing to update either");
     }
 
-    /// A query and an update reach the analysis at the same time without deadlocking: the read takes a permit and
-    /// the read gate, the update takes the write gate and waits for it, and both finish.
+    /// A query and an update reach the analysis at the same time without deadlocking: the query takes a compute
+    /// worker, the update serializes with other updates and takes the Session write lock, and both finish.
     #[tokio::test]
     async fn blocking_query_and_update_complete() {
         let state = Arc::new(AnalysisState::new());

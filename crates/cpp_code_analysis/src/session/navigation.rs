@@ -492,15 +492,8 @@ impl<F: FileProvider + Clone> Session<F> {
             signature::signatures_at(self.store.index(), view, offset.get(), |path| {
                 // **A rendering first; a rendering built now, second.** A signature reads meaning, so the
                 // fallback is a real rendering rather than a parse of the file's own text.
-                self.view(path).or_else(|| {
-                    let file = self.vfs.held(path)?;
-                    let rendered = self.rendering_of(&file.path)?;
-                    Some(FileView::parse_rendering_in(
-                        file,
-                        &rendered,
-                        &self.config_for_file(&file.path).config,
-                    ))
-                })
+                self.view(path)
+                    .or_else(|| self.view_of_the_rendering_now(path))
             });
 
         for signature in &mut signatures {

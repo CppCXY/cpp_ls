@@ -67,14 +67,6 @@ pub struct MemoryReport {
     /// The rendering cache: entry count and the bytes it is **bounded by** — rendered text plus one span per token.
     pub renderings: usize,
     pub rendering_bytes: usize,
-    /// **The parse trees kept for reuse**: how many views, and their estimated tree bytes.
-    ///
-    /// The newest table here and the largest per entry — a rowan tree is 8–24× the text it describes
-    /// (`docs/worklog.md`) — bounded by [`crate::cache::cache_lru::VIEW_BYTES`] of *estimated tree*. It buys
-    /// a hundredfold on every request that asks a question about a position, which used to parse the rendering again.
-    pub views: usize,
-    pub view_bytes: usize,
-
     /// Dead-macro decisions, one vector of offsets per file.
     pub dead_macro_decisions: usize,
     pub dead_macro_bytes: usize,
@@ -166,7 +158,6 @@ impl MemoryReport {
             + self.definition_bytes
             + self.unit_bytes
             + self.rendering_bytes
-            + self.view_bytes
             + self.dead_macro_bytes
             + self.index_table_bytes()
             + self.walks_by_content_bytes
@@ -194,7 +185,7 @@ impl std::fmt::Display for MemoryReport {
             formatter,
             "vfs {} files {} ({}) | summaries {} ({}) | declarations {} ({}% with detail, {} detail) | \
              cooked {} ({}, budget {}, {} evicted) | definitions {} ({}) | \
-             units {} ({}) | renderings {} ({}) | views {} ({}) | prefetched {} ({}) | bookkeeping {} dead-macro \
+             units {} ({}) | renderings {} ({}) | prefetched {} ({}) | bookkeeping {} dead-macro \
              offsets, {} signatures, {} searches, {} units-read | walk cache {} ({}) | walks by content {} ({}, \
              {} shared with units)",
             self.vfs_files,
@@ -217,8 +208,6 @@ impl std::fmt::Display for MemoryReport {
             mb(self.unit_bytes),
             self.renderings,
             mb(self.rendering_bytes),
-            self.views,
-            mb(self.view_bytes),
             self.prefetched,
             mb(self.prefetched_bytes),
             thousands(self.dead_macro_decisions),

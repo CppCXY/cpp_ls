@@ -9,10 +9,8 @@ use crate::cache;
 use crate::file::vfs::VfsFile;
 use crate::preprocess;
 use crate::summary;
-use cpp_parser::CppTokenData;
 use cpp_parser::LexerConfig;
 use cpp_parser::MacroEnvironment;
-use cpp_parser::MacroFacts;
 use cpp_parser::SourceRange;
 use cpp_parser::lex;
 use cpp_toolchain::FileId;
@@ -68,37 +66,21 @@ impl<F: FileProvider + Clone> Session<F> {
     /// [`crate::FileView::reading_offset_of`].
     pub fn tokens_of(&self, id: FileId) -> Option<TokensOf> {
         let file = self.vfs.get_ref(id)?;
-        Some(self.tokens_for(file))
-    }
-
-    fn tokens_for(&self, file: &VfsFile) -> TokensOf {
-        let cached = self.written_tokens.lock().ok().and_then(|mut known| {
-            known.get(&file.id).and_then(|(source, tokens)| {
-                Arc::ptr_eq(source, &file.text).then(|| Arc::clone(tokens))
-            })
-        });
-        let tokens = match cached {
-            Some(tokens) => tokens,
-            None => {
-                let tokens: Arc<[CppTokenData]> =
-                    Arc::from(lex(&file.text, &LexerConfig::default()).0);
-                if let Ok(mut known) = self.written_tokens.lock() {
-                    known.insert(
-                        file.id,
-                        (file.text.clone(), Arc::clone(&tokens)),
-                        tokens.len() * size_of::<CppTokenData>(),
-                    );
-                }
-                tokens
+        let snapshot = {
+            let mut host = self
+                .database
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            // **Every Session owns a database now**, including standalone tools. Their VFS is still the input
+            // owner, so the read path installs the current text here; normally the update path has already done it
+            // and this is a pointer comparison.
+            if !self.database_controller_owned {
+                host.put_source(file.id, &file.path, Arc::clone(&file.text), file.open);
             }
+            host.snapshot()
         };
-        TokensOf {
-            path: file.path.clone(),
-            source: file.text.clone(),
-            line_index: file.line_index.clone(),
-            open: file.open,
-            tokens,
-        }
+        let input = snapshot.source(id)?;
+        Some(crate::db::tokens_of(snapshot.db(), input).clone())
     }
 
     /// **The visible file with the preprocessor directives read from its tokens.**
@@ -107,30 +89,18 @@ impl<F: FileProvider + Clone> Session<F> {
     /// the directive lines over the same text — never a C++ syntax tree and never a cooked rendering.
     pub fn written_file(&self, path: impl AsRef<Path>) -> Option<file::view::WrittenFile> {
         let file = self.vfs.held(path)?;
-        let tokens = self.tokens_for(file);
-        let cached = self.written_directives.lock().ok().and_then(|mut known| {
-            known.get(&file.id).and_then(|(source, directives)| {
-                Arc::ptr_eq(source, &file.text).then(|| Arc::clone(directives))
-            })
-        });
-        let directives = match cached {
-            Some(directives) => directives,
-            None => {
-                let directives: Arc<[crate::preprocess::directive::SpannedDirective]> = Arc::from(
-                    preprocess::directive::scan_directives(&tokens.source, &tokens.tokens),
-                );
-                if let Ok(mut known) = self.written_directives.lock() {
-                    known.insert(
-                        file.id,
-                        (file.text.clone(), Arc::clone(&directives)),
-                        directives.len()
-                            * size_of::<crate::preprocess::directive::SpannedDirective>(),
-                    );
-                }
-                directives
+        let snapshot = {
+            let mut host = self
+                .database
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if !self.database_controller_owned {
+                host.put_source(file.id, &file.path, Arc::clone(&file.text), file.open);
             }
+            host.snapshot()
         };
-        Some(file::view::WrittenFile { tokens, directives })
+        let input = snapshot.source(file.id)?;
+        Some(crate::db::written_file(snapshot.db(), input).clone())
     }
 
     /// Check whether the current text has a rendering without parsing a view or scheduling work.
@@ -196,6 +166,41 @@ impl<F: FileProvider + Clone> Session<F> {
         self.view_of(self.file_id(path)?)
     }
 
+    /// **The Salsa-backed parse of one rendering.** A server-owned host is read-only here: the rendering must
+    /// already be published by the update boundary. An unpublished on-demand rendering is parsed directly without
+    /// writing any Salsa input; standalone sessions keep the lazy install fallback.
+    fn view_from_database(
+        &self,
+        file: &VfsFile,
+        rendered: &Arc<preprocess::cooked::RenderedCooked>,
+    ) -> Option<FileView> {
+        let config = self.config_for_file(&file.path);
+        let published = {
+            let mut host = self
+                .database
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if !self.database_controller_owned {
+                host.put_source(file.id, &file.path, Arc::clone(&file.text), file.open);
+                host.put_rendering(file.id, Arc::clone(rendered), Arc::clone(&config.config))
+                    .map(|input| (input, host.snapshot()))
+            } else {
+                host.published_rendering(file.id, rendered)
+                    .map(|input| (input, host.snapshot()))
+            }
+        };
+        if let Some((input, snapshot)) = published {
+            let parsed = crate::db::parsed_rendering(snapshot.db(), input);
+            return Some(FileView::from_parsed(parsed.clone()));
+        }
+        // The rendering was built inside this read query; no update has published it yet.
+        Some(FileView::parse_rendering_from_pieces(
+            file::view::RenderingFile::of(file),
+            rendered,
+            &config.config,
+        ))
+    }
+
     /// [`Session::view`] for a caller holding the file's [`FileId`] — no path lookup on the hot query path.
     pub fn view_of(&self, id: FileId) -> Option<FileView> {
         let file = self.vfs.get_ref(id)?;
@@ -215,45 +220,13 @@ impl<F: FileProvider + Clone> Session<F> {
             // **Parsed as the language the file is**, not as the parser's default: see
             // [`FileView::parse_rendering_in`] — `restrict`, C23's literals and the GNU extensions all depend on it.
             //
-            // **And only once per (rendering, configuration).** The parse is the expensive half of every request that
-            // asks a question about a position — measured at the parser's 6 MB/s, so 120 ms for a 0.74 MB unit — and
-            // it was being paid on every call. The key is [`ViewKey`]: the rendered text's hash, the span count, the
-            // file's identity, the language, `cuda` and whether the buffer is open. A miss parses; a hit is a few
-            // reference-count bumps.
-            Some(rendered) => {
-                let config = self.config_for_file(&file.path);
-                let key = ViewKey {
-                    path: file.path.clone(),
-                    rendering: Some(RenderingId(rendered.clone())),
-                    // The rendering is the text: no second hash of the same bytes, and no `spans` — an object's
-                    // identity covers both.
-                    text: 0,
-                    id: file.id,
-                    family: config.family,
-                    language: Some(config.language),
-                    open: file.open,
-                    // A rendering has no invocations left in it, so its parse takes no macro environment.
-                    environment: None,
-                };
-                if let Some(held) = self.a_view_already_parsed(&key) {
-                    return Some(held);
-                }
-                let view = FileView::parse_rendering_in(file, &rendered, &config.config);
-                self.remember_a_view(key, &view);
-                Some(view)
-            }
+            // **And only once per (rendering, configuration).** Salsa memoizes the ParsedView by the file's
+            // RenderingInput; a hit is a reference-count bump, not a parse.
+            Some(rendered) => self.view_from_database(file, &rendered),
             None => {
                 self.ask_for_a_rendering(&file.path, &file.text);
                 None
             }
-        }
-    }
-
-    /// **Forget every cached rendering** — the test's stand-in for eviction, which the real cache does by size.
-    #[cfg(test)]
-    pub(crate) fn forget_the_renderings(&self) {
-        if let Ok(mut known) = self.renderings.lock() {
-            known.clear();
         }
     }
 
@@ -421,17 +394,22 @@ impl<F: FileProvider + Clone> Session<F> {
     /// that reports a position to a user must go through them.
     pub fn view_of_the_rendering(&mut self, path: impl AsRef<Path>) -> Option<FileView> {
         let file = self.vfs.held(path)?.clone();
-        let rendered = self.rendering_of(&file.path)?;
-        // Remembered, so the next `view` — which cannot build one — finds it.
-        self.known_rendering_of(&file.path, &file.text);
-        // **The per-file configuration**, whose language is the one this session worked out: the parser must read
-        // the file as the same language the checks are told, or a C header is parsed as C++ and the syntax errors of
-        // that reading are reported on correct code.
-        Some(FileView::parse_rendering_in(
-            &file,
-            &rendered,
-            &self.config_for_file(&file.path).config,
-        ))
+        // **Reuse the rendering artifact, not just its bytes.** Wrapping a fresh `RenderedCooked` in a new Arc on
+        // every call would make Salsa's RenderingInput see a new value and re-run the parse query even though the
+        // text is identical. The cache lookup is by (path, text hash); a miss builds and remembers once.
+        let rendered = match self.known_rendering_of(&file.path, &file.text) {
+            Some(rendered) => rendered,
+            None => {
+                let built = Arc::new(self.rendering_of(&file.path)?);
+                self.remember_a_rendering(
+                    &file.path,
+                    cache::content_hash(&file.text),
+                    Arc::clone(&built),
+                );
+                built
+            }
+        };
+        self.view_from_database(&file, &rendered)
     }
 
     /// **The rendering view, built now when it has not been read yet.**
@@ -446,7 +424,6 @@ impl<F: FileProvider + Clone> Session<F> {
     /// is doing anyway — doing it here is what makes the first answer after an edit the compiler's reading.
     pub fn view_of_the_rendering_now(&self, path: impl AsRef<Path>) -> Option<FileView> {
         let file = self.vfs.held(path.as_ref())?.clone();
-        let mut is_a_rendering = true;
         let rendered = match self.known_rendering_of(&file.path, &file.text) {
             Some(known) => known,
             None => {
@@ -463,7 +440,6 @@ impl<F: FileProvider + Clone> Session<F> {
                     // A summary that has just been dropped after an edit would otherwise leave a completion with no
                     // rendering at all. This is a **local** cook: the buffer's own text over the macros already
                     // known for it, with no include closure. It is not remembered (a later full cook must win).
-                    is_a_rendering = false;
                     let (tokens, _) = lex(&file.text, &LexerConfig::default());
                     let macros = self.known_macros_of(&file.path, &file.text);
                     let configuration = match macros {
@@ -499,43 +475,7 @@ impl<F: FileProvider + Clone> Session<F> {
                 }
             }
         };
-        let config = self.config_for_file(&file.path);
-        // **An on-demand parse may reuse a rendering view, but must not add to that cache.** The rendering-view LRU
-        // is for full views remembered by `Session::view`; inserting every query's fallback here let twelve cheap
-        // parses evict the expensive unit parse it exists to protect. A newly parsed on-demand view goes in the
-        // buffer cache under the rendered text's hash, so repeating the same hover still avoids a reparse.
-        if is_a_rendering {
-            let rendering_key = ViewKey {
-                path: file.path.clone(),
-                rendering: Some(RenderingId(Arc::clone(&rendered))),
-                text: 0,
-                id: file.id,
-                family: config.family,
-                language: Some(config.language),
-                open: file.open,
-                environment: None,
-            };
-            if let Some(held) = self.a_view_already_parsed(&rendering_key) {
-                return Some(held);
-            }
-        }
-        let key = ViewKey {
-            path: file.path.clone(),
-            rendering: None,
-            text: cache::content_hash(&rendered.text),
-            id: file.id,
-            family: config.family,
-            language: Some(config.language),
-            open: file.open,
-            // A rendering has no invocations left in it, so its parse takes no macro environment.
-            environment: None,
-        };
-        if let Some(held) = self.a_view_already_parsed(&key) {
-            return Some(held);
-        }
-        let view = FileView::parse_rendering_in(&file, &rendered, &config.config);
-        self.remember_a_view(key, &view);
-        Some(view)
+        self.view_from_database(&file, &rendered)
     }
 
     /// The rendering for `text`, **if it is already read** — a hash and a lookup, and nothing else.
@@ -545,24 +485,23 @@ impl<F: FileProvider + Clone> Session<F> {
         text: &str,
     ) -> Option<Arc<preprocess::cooked::RenderedCooked>> {
         let text_hash = cache::content_hash(text);
-        // **The open document's own rendering first, and it is not in the budget** — see
-        // [`Session::open_renderings`]: the LRU is filled by a pass over the closure, and the file the reader is
-        // editing is the one rendering that must survive it. Measured: after twenty seconds of indexing, `ids.`
-        // answered 0 members because the rendering had been evicted.
-        if let Ok(open) = self.open_renderings.lock()
-            && let Some((hash, rendered)) = open.get(&queue_key(path))
+        if let Some(id) = self.vfs.id_of(path)
+            && let Ok(host) = self.database.lock()
+            && let Some(rendered) = host.known_rendering(id, text_hash)
+        {
+            return Some(rendered);
+        }
+        if self.database_controller_owned
+            && let Some(id) = self.vfs.id_of(path)
+            && let Ok(pending) = self.database_pending_renderings.lock()
+            && let Some((hash, rendered)) = pending.get(&id)
             && *hash == text_hash
         {
-            return Some(rendered.clone());
+            return Some(Arc::clone(rendered));
         }
-        let key = a_rendering_key(path, text_hash);
-        if let Some(found) = self.renderings.lock().ok()?.get(&key).cloned() {
-            return Some(found);
-        }
-
         // **The disk is the second table, and the one that does not evict.** A rendering is persisted with the cooked
         // reading — it is exactly what `cook` serves a warm start from — while the in-memory table holds
-        // [`crate::cache::cache_lru::RENDERING_ENTRIES`] of them, which a pass over a project's closure fills at once.
+        // the old cache, which a pass over a project's closure filled at once.
         // So a hover that arrives after an index pass found its file's rendering **evicted** and answered as if the
         // file had never been rendered: measured on Lua 5.5.0's `ldebug.c`, hovering `p` in `ci_func(ci)->p` said "the
         // type of `ci_func(ci)` is not known here", because the mapping from the file's offsets into the rendering had
@@ -581,10 +520,7 @@ impl<F: FileProvider + Clone> Session<F> {
             .store
             .the_stored_cooked_reading_with_rendering(&spelling)?;
         let rendered = Arc::new(rendered);
-        if let Ok(mut known) = self.renderings.lock() {
-            let weight = rendered.weight();
-            known.insert(key, Arc::clone(&rendered), weight);
-        }
+        self.remember_a_rendering(path, text_hash, Arc::clone(&rendered));
         Some(rendered)
     }
 
@@ -599,21 +535,31 @@ impl<F: FileProvider + Clone> Session<F> {
         text_hash: u64,
         rendered: Arc<preprocess::cooked::RenderedCooked>,
     ) {
-        // **An open document is pinned outside the budget** — see [`Session::open_renderings`]: the LRU is filled by
-        // a pass over the closure, and evicting the rendering of the file being edited is what made member
-        // completion answer with nothing on a warm index.
-        if self.documents.is_open(path)
-            && let Ok(mut open) = self.open_renderings.lock()
-        {
-            let key = queue_key(path);
-            if !open.contains_key(&key) {
-                cache::cache_lru::make_room_for_one(&mut open, 32);
+        let Some(id) = self.vfs.id_of(path) else {
+            return;
+        };
+        if self.database_controller_owned {
+            if let Ok(mut pending) = self.database_pending_renderings.lock() {
+                pending.insert(id, (text_hash, Arc::clone(&rendered)));
             }
-            open.insert(key, (text_hash, Arc::clone(&rendered)));
+            if let Ok(mut dirty) = self.database_dirty_renderings.lock() {
+                dirty.insert(id);
+            }
+            return;
         }
-        let weight = rendered.weight();
-        if let Ok(mut known) = self.renderings.lock() {
-            known.insert(a_rendering_key(path, text_hash), rendered, weight);
+        // **Standalone Session has no update loop**, so its one writable host is the rendering store. Installing
+        // here is the compatibility path; server-owned reads never take it (they only stage into pending).
+        let Some(file) = self.vfs.get_ref(id) else {
+            return;
+        };
+        let config = Arc::clone(&self.config_for_file(&file.path).config);
+        let mut host = self
+            .database
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        host.put_source(file.id, &file.path, Arc::clone(&file.text), file.open);
+        if host.put_rendering(id, rendered, config).is_some() {
+            host.note_rendering_hash(id, text_hash);
         }
     }
 
@@ -661,8 +607,26 @@ impl<F: FileProvider + Clone> Session<F> {
     /// caller that wants a spelling has [`Session::tokens_of`] and does not need a tree at all.
     /// The environment for `text`, **if it is already read** — a hash and a lookup, and nothing else.
     pub(crate) fn known_macros_of(&self, path: &Path, text: &str) -> Option<Arc<MacroEnvironment>> {
-        let key = (path.to_path_buf(), cache::content_hash(text));
-        self.macro_environments.lock().ok()?.get(&key).cloned()
+        let hash = cache::content_hash(text);
+        let published = {
+            let host = self
+                .database
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            host.macro_environment_input(path, hash)
+                .map(|input| (input, host.snapshot()))
+        };
+        if let Some((input, snapshot)) = published {
+            return Some(crate::db::macro_environment(snapshot.db(), input));
+        }
+        let key = (path.to_path_buf(), hash);
+        if self.database_controller_owned
+            && let Ok(pending) = self.database_pending_macro_environments.lock()
+            && let Some(environment) = pending.get(&key)
+        {
+            return Some(Arc::clone(environment));
+        }
+        None
     }
 
     /// The macros `path`'s own includes define, as both readers of a body want them.
@@ -696,15 +660,13 @@ impl<F: FileProvider + Clone> Session<F> {
                 .with_bodies_in_force(evidence.conditional_bodies),
         );
 
-        // **Bounded**: typing in one file changes its content hash on every keystroke, so an unbounded map here is
-        // one environment per keystroke — and an environment of a header-heavy closure is thousands of names.
-        let weight = MacroFacts::len(made.as_ref());
-        if let Ok(mut known) = self.macro_environments.lock() {
-            known.insert(
-                (path.to_path_buf(), cache::content_hash(text)),
-                made.clone(),
-                weight,
-            );
+        let hash = cache::content_hash(text);
+        if self.database_controller_owned {
+            if let Ok(mut pending) = self.database_pending_macro_environments.lock() {
+                pending.insert((path.to_path_buf(), hash), Arc::clone(&made));
+            }
+        } else if let Ok(mut host) = self.database.lock() {
+            host.put_macro_environment(path, hash, Arc::clone(&made));
         }
         Some(made)
     }

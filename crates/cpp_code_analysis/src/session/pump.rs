@@ -992,11 +992,7 @@ impl<F: FileProvider + Clone> Session<F> {
             self.parsed_since_the_last_pass.push(path.clone());
         }
         if let Some((hash, rendered)) = rendering {
-            let weight = rendered.weight();
-            self.renderings
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .insert((path.clone(), hash), rendered, weight);
+            self.remember_a_rendering(&path, hash, rendered);
             self.cooking.forget(&path);
         }
         if !step.with_the_environment {
@@ -1546,10 +1542,8 @@ impl<F: FileProvider + Clone> Session<F> {
             // lookup normalizes: a drain prepared for a canonicalized spelling would otherwise be found by
             // nobody. See `a_rendering_key`.
             let key = a_rendering_key(&key.0, key.1);
-            if let Ok(mut known) = self.renderings.lock() {
-                let weight = rendered.weight();
-                known.insert(key, rendered, weight);
-            }
+            let rendering_path = key.0.clone();
+            self.remember_a_rendering(&rendering_path, key.1, rendered);
         }
 
         let Some(plan) = prepared.re_read else {

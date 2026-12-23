@@ -30,58 +30,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::Hash;
 
-/// How many renderings a session keeps — see [`Cache::renderings`].
-///
-/// **Eight is enough, and the question was measured rather than argued.** A session that re-cooked one file per
-/// diagnostics pull looked like cache thrash — a pull asks for the open file, its quoted includes and the standard
-/// headers those pull in, which is more than eight files — so the cap was raised to **sixty-four** and the same probe
-/// was run again: the same cooks, entry for entry (`cache 8 -> 8` and `cache 64 -> 64`). The cause was not eviction
-/// but an unconditional ask in `Session::view_of_the_file`; with that fixed, ten pulls cause **no** cook, and the
-/// number stays at eight rather than at a value that changed nothing.
-pub const RENDERING_ENTRIES: usize = 8;
-
-/// How many bytes of rendered text a session keeps — see [`Cache::renderings`].
-///
-/// One rendering of a header-heavy closure is several megabytes, so this is "a few of them", not "all of them": the
-/// cache exists for the file a query is about *right now*, and a file that has scrolled out of use is a rebuild away.
-pub const RENDERING_BYTES: usize = 64 * 1024 * 1024;
-
-/// How many macro environments a session keeps — see [`Cache::macro_environments`].
-pub const MACRO_ENVIRONMENT_ENTRIES: usize = 16;
-
-/// How many macro *names* across those environments a session keeps — see [`Cache::macro_environments`].
-pub const MACRO_ENVIRONMENT_NAMES: usize = 64 * 1024;
-
 /// How many effects a session keeps — see [`Cache::effects`].
 pub const EFFECT_ENTRIES: usize = 4096;
-
-/// How many parsed views a session keeps — see [`Cache::views`].
-///
-/// A reader has one file open and looks at a handful of headers beside it; eight is "the file, its closure's
-/// headers, and room to switch back and forth". The count is the backstop: the byte budget is what actually decides.
-pub const VIEW_ENTRIES: usize = 8;
-
-/// **How many parse trees of a whole *rendering* a session keeps** — see [`Cache::rendering_views`].
-///
-/// A rendering is a file plus its whole include closure, so its parse is one to two orders of magnitude larger
-/// than a buffer's: measured on `test_cpp/src/containers.cpp` (seventeen standard headers), **~75 MB per parse**.
-/// Four is "the file being read, and the ones a reader stepped to", which is what one screen reaches.
-pub const RENDERING_VIEW_ENTRIES: usize = 4;
-
-/// **How many bytes of whole-rendering parse tree a session may hold** — see [`Cache::rendering_views`].
-///
-/// The same kind of number as [`VIEW_BYTES`], for the other population: 256 MB is three of the parses measured on
-/// `containers.cpp`, and the budget exists so four cheap enters cannot outweigh one expensive one — which is
-/// exactly what one shared cache of eight entries did (see [`Cache::rendering_views`]).
-pub const RENDERING_VIEW_BYTES: usize = 256 * 1024 * 1024;
-
-/// **How many bytes of parse tree the view cache may hold** — see [`Cache::views`].
-///
-/// 64 MB of *estimated tree*, which is about 3–8 MB of rendering text. The number is chosen from what a view is worth:
-/// rebuilding one is a parse at the parser's 6 MB/s (120 ms for a 0.74 MB unit), so a miss on a file the reader is
-/// working in is a visible stall, while 64 MB is a fifth of what the index's tables hold on a mid-sized project
-/// (`docs/open-questions.md`).
-pub const VIEW_BYTES: usize = 64 * 1024 * 1024;
 
 /// A least-recently-used map with a weight budget.
 ///
@@ -109,41 +59,6 @@ impl<K: Hash + Eq + Clone, V> Cache<K, V> {
             max_entries,
             max_weight,
         }
-    }
-
-    /// The renderings a session remembers: a few of them, and at most [`RENDERING_BYTES`] of text.
-    pub fn renderings() -> Self {
-        Self::new(RENDERING_ENTRIES, RENDERING_BYTES)
-    }
-
-    /// **The views a session remembers** — [`VIEW_ENTRIES`] of them, and at most [`VIEW_BYTES`] of *estimated tree*.
-    ///
-    /// The weight is not the text a view was parsed from but what the view costs: a rowan tree is 8–24× its text
-    /// (`docs/worklog.md`), so a budget stated in text bytes would understate the memory by an order of
-    /// magnitude. See [`crate::session::a_view_weighs`] for the estimate.
-    pub fn views() -> Self {
-        Self::new(VIEW_ENTRIES, VIEW_BYTES)
-    }
-
-    /// **The parse trees of whole renderings**, bounded apart from the buffer views — [`RENDERING_VIEW_ENTRIES`]
-    /// of them and [`RENDERING_VIEW_BYTES`] of estimated tree.
-    ///
-    /// **Why a second cache, and the measurement.** A rendering is a unit — `test_cpp/src/containers.cpp` is
-    /// seventeen standard headers, several megabytes of text and ~75 MB of tree — while a buffer view is the five
-    /// kilobytes the reader typed. Held in *one* cache with a cap of eight entries, ten buffer views (a hover, a
-    /// pull and a semantic-token request each touch several) evict the one rendering: every later request parses the
-    /// whole unit again, and the allocator keeps the peaks. Measured on that project: private bytes went **190 MB →
-    /// 7 500 MB** over twelve rounds of eight requests, while the session's own tables stayed near **40 MB** — the
-    /// parse was never held long enough to be counted. Two populations, two caps: eight small views are cheap, and
-    /// one expensive one is not something ten cheap ones may throw away.
-    pub fn rendering_views() -> Self {
-        Self::new(RENDERING_VIEW_ENTRIES, RENDERING_VIEW_BYTES)
-    }
-
-    /// The macro environments a session remembers: [`MACRO_ENVIRONMENT_NAMES`] names across
-    /// [`MACRO_ENVIRONMENT_ENTRIES`] files.
-    pub fn macro_environments() -> Self {
-        Self::new(MACRO_ENVIRONMENT_ENTRIES, MACRO_ENVIRONMENT_NAMES)
     }
 
     /// The effects a session remembers. Each is small (a list of folds), so this one is bounded by count alone.

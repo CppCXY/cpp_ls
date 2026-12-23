@@ -152,6 +152,7 @@ impl TokensOf {
 /// They are read together because a directive is a rule about lines in the token stream, not a construct in a
 /// syntax tree. A hover or completion inside a directive asks this layer; a semantic question maps into the
 /// cooked view instead.
+#[derive(Debug, Clone)]
 pub struct WrittenFile {
     pub tokens: TokensOf,
     pub directives: Arc<[SpannedDirective]>,
@@ -347,6 +348,31 @@ pub struct ParsedView {
     pub written: Option<Arc<str>>,
     pub written_lines: Option<Arc<LineIndex>>,
     pub reading: Arc<[preprocess::cooked::RenderedSpan]>,
+}
+
+/// **The pieces of a file a rendering parse actually reads.** A parse needs the written text and its line index to
+/// build the reverse coordinate mapping, plus identity/open state for the resulting view; it does not need a VFS
+/// entry, a path lookup, or anything else a `VfsFile` happens to carry. The Salsa query builds this from its inputs
+/// directly, while ordinary callers borrow it from their `VfsFile`.
+#[derive(Clone, Copy)]
+pub(crate) struct RenderingFile<'a> {
+    pub id: FileId,
+    pub path: &'a std::path::Path,
+    pub text: &'a Arc<str>,
+    pub line_index: &'a Arc<LineIndex>,
+    pub open: bool,
+}
+
+impl<'a> RenderingFile<'a> {
+    pub(crate) fn of(file: &'a VfsFile) -> Self {
+        Self {
+            id: file.id,
+            path: &file.path,
+            text: &file.text,
+            line_index: &file.line_index,
+            open: file.open,
+        }
+    }
 }
 
 /// Replace each preprocessor directive line with spaces of the same byte length.
@@ -1248,7 +1274,11 @@ impl FileView {
         );
         let rendered = cooked.render();
         let mut view = Self::parse_rendering_with_the_files_own_language(
-            file, &rendered, family, language, None,
+            RenderingFile::of(file),
+            &rendered,
+            family,
+            language,
+            None,
         );
         view.written = Some(file.text.clone());
         view.written_lines = Some(file.line_index.clone());
@@ -1286,7 +1316,13 @@ impl FileView {
         rendered: &preprocess::cooked::RenderedCooked,
         family: ProjectLanguage,
     ) -> FileView {
-        Self::parse_rendering_with_the_files_own_language(file, rendered, family, None, None)
+        Self::parse_rendering_with_the_files_own_language(
+            RenderingFile::of(file),
+            rendered,
+            family,
+            None,
+            None,
+        )
     }
 
     /// **A rendering parsed as the language the file is**, which is not a detail: the parser's feature set decides
@@ -1304,7 +1340,7 @@ impl FileView {
         config: &CompilerConfig,
     ) -> FileView {
         Self::parse_rendering_with_the_files_own_language(
-            file,
+            RenderingFile::of(file),
             rendered,
             config.language(),
             Some(config.language_for(&file.path)),
@@ -1312,8 +1348,25 @@ impl FileView {
         )
     }
 
+    /// The Salsa-facing form of [`FileView::parse_rendering_in`]: the query supplies its input pieces directly,
+    /// instead of fabricating a `VfsFile` just to borrow them back out.
+    pub(crate) fn parse_rendering_from_pieces(
+        file: RenderingFile<'_>,
+        rendered: &preprocess::cooked::RenderedCooked,
+        config: &CompilerConfig,
+    ) -> FileView {
+        let language = config.language_for(file.path);
+        Self::parse_rendering_with_the_files_own_language(
+            file,
+            rendered,
+            config.language(),
+            Some(language),
+            Some(config.dialect()),
+        )
+    }
+
     fn parse_rendering_with_the_files_own_language(
-        file: &VfsFile,
+        file: RenderingFile<'_>,
         rendered: &preprocess::cooked::RenderedCooked,
         family: ProjectLanguage,
         language: Option<features::LanguageConfig>,
@@ -1340,15 +1393,15 @@ impl FileView {
 
         FileView {
             file: file.id,
-            path: file.path.clone(),
+            path: file.path.to_path_buf(),
             source,
             line_index,
             tree: Arc::new(tree),
             root,
             scopes: Arc::new(scopes),
             open: file.open,
-            written: Some(file.text.clone()),
-            written_lines: Some(file.line_index.clone()),
+            written: Some(Arc::clone(file.text)),
+            written_lines: Some(Arc::clone(file.line_index)),
             reading: Arc::from(rendered.spans.as_slice()),
             syntax: Arc::default(),
         }

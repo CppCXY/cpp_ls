@@ -1,0 +1,827 @@
+//! **The calculation database** — Salsa owns the derived values, and the caller owns the inputs.
+//!
+//! This is the first layer of the migration away from a shared mutable `Session`. An input is the immutable
+//! text/path/open-state of one file; a tracked function computes the pure written-layer reading of that input.
+//! No query here takes a lock, performs IO, or mutates a cache. The database's own revision tracking is what makes
+//! an unmodified input return its previous answer without parsing/tokenizing again.
+//!
+//! The module deliberately starts below the include graph. A rendering, a unit, or a closure has cyclic and
+//! order-dependent inputs; those are constructed by the driver and posted as inputs, not expressed as recursive
+//! Salsa queries. Only pure derivations belong here.
+
+use std::collections::HashMap;
+use std::collections::VecDeque;
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use salsa::Setter;
+
+use cpp_parser::LexerConfig;
+use cpp_parser::LineIndex;
+use cpp_parser::MacroEnvironment;
+use cpp_parser::lex;
+use cpp_toolchain::FileId;
+use cpp_toolchain::include::config::CompilerConfig;
+use cpp_toolchain::preprocess::cooked::RenderedCooked;
+
+use crate::FileSummary;
+use crate::SummaryKey;
+use crate::file::view::FileView;
+use crate::file::view::ParsedView;
+use crate::file::view::TokensOf;
+use crate::file::view::WrittenFile;
+use crate::preprocess::directive::SpannedDirective;
+use crate::preprocess::directive::scan_directives;
+use crate::summarize;
+
+/// The query interface every consumer uses. It is a Salsa database so snapshots and revision tracking come with it;
+/// callers only ever receive `&dyn CppDb`, never `&mut Session`.
+#[salsa::db]
+pub trait CppDb: salsa::Database {}
+
+/// The concrete database owned by the analysis host. Cloning it is Salsa's cheap snapshot for read-only work.
+///
+/// **A snapshot is a transaction boundary, not a long-lived cache.** In Salsa 0.29 a cloned database prevents an
+/// input write until every clone is dropped. Keep snapshots request-scoped and cancellable; a long-running query
+/// that holds one still blocks the next edit. Salsa removes our gate and lock-ordering protocol, not the need to
+/// bound how long a request holds its snapshot.
+#[salsa::db]
+#[derive(Clone, Default)]
+pub struct RootDatabase {
+    storage: salsa::Storage<Self>,
+}
+
+#[salsa::db]
+impl salsa::Database for RootDatabase {}
+
+#[salsa::db]
+impl CppDb for RootDatabase {}
+
+/// **A read-only database view plus the input handles current at that revision.** A caller takes this once for a
+/// request and passes `snapshot.db()` to tracked functions; `source` maps the stable runtime `FileId` to its Salsa
+/// input without looking up a path.
+#[derive(Clone)]
+pub struct CppSnapshot {
+    db: RootDatabase,
+    sources: Arc<HashMap<FileId, SourceFileInput>>,
+    renderings: Arc<HashMap<FileId, RenderingInput>>,
+}
+
+impl CppSnapshot {
+    pub fn db(&self) -> &RootDatabase {
+        &self.db
+    }
+
+    pub fn source(&self, id: FileId) -> Option<SourceFileInput> {
+        self.sources.get(&id).copied()
+    }
+
+    /// The per-file rendering input handle. The handle remains after the bounded input cache clears an unused
+    /// rendering value (it then carries an empty `RenderedCooked`); call `parsed_rendering` only after the current
+    /// rendering has been reinstalled via `put_rendering`.
+    pub fn rendering(&self, id: FileId) -> Option<RenderingInput> {
+        self.renderings.get(&id).copied()
+    }
+}
+
+/// **The sole owner of mutable database state.** One writer calls `put_source`; readers receive [`CppSnapshot`].
+///
+/// `put_source` updates only fields that actually changed, so an ordinary edit does not create a new revision for
+/// every file. The maps are owned here; snapshots share the `Arc<HashMap>` and a Salsa database clone. See
+/// [`RootDatabase`] for the snapshot/write-ordering contract.
+pub struct CppDatabaseHost {
+    db: RootDatabase,
+    sources: Arc<HashMap<FileId, SourceFileInput>>,
+    /// One rendering input per file, overwritten in place when the cook cache replaces the rendering. Keeping
+    /// one input per file avoids retaining every historical rendering while still giving Salsa a stable key.
+    renderings: Arc<HashMap<FileId, RenderingInput>>,
+    /// The written-text content hash each live RenderingInput was made from. Used by the controller to avoid
+    /// serving a rendering after its source text changed; eviction removes the entry with the value.
+    rendering_hashes: HashMap<FileId, u64>,
+    /// Macro environments published by the controller, keyed like the old cache by (path spelling, written-text
+    /// hash). One input per key; the value is immutable and replaced only when the hash/path key changes.
+    macro_environments: HashMap<(PathBuf, u64), MacroEnvironmentInput>,
+    /// **The live rendering inputs in use order.** A Salsa input cannot be dropped, so the value it carries has
+    /// to be cleared when the view exceeds this small bound; otherwise every file ever viewed would keep its
+    /// `RenderedCooked` alive for the life of the session. The Session's cook cache still owns the canonical
+    /// rendering; this only bounds the Salsa input layer.
+    rendering_order: VecDeque<FileId>,
+    /// Last text Arc handed to each input, for O(1) no-change detection. The VFS also stores the same `Arc<str>`,
+    /// so an unchanged file is recognized by pointer equality without rescanning its bytes.
+    texts: HashMap<FileId, Arc<str>>,
+}
+
+impl Default for CppDatabaseHost {
+    fn default() -> Self {
+        Self {
+            db: RootDatabase::default(),
+            sources: Arc::new(HashMap::new()),
+            renderings: Arc::new(HashMap::new()),
+            rendering_hashes: HashMap::new(),
+            macro_environments: HashMap::new(),
+            rendering_order: VecDeque::new(),
+            texts: HashMap::new(),
+        }
+    }
+}
+
+impl CppDatabaseHost {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The read-only view a request uses. The returned database clone prevents a concurrent input write until it
+    /// is dropped — keep it request-scoped.
+    pub fn snapshot(&self) -> CppSnapshot {
+        CppSnapshot {
+            db: self.db.clone(),
+            sources: Arc::clone(&self.sources),
+            renderings: Arc::clone(&self.renderings),
+        }
+    }
+
+    /// The input handle for a loaded file, if the update path has mirrored it.
+    pub fn source(&self, id: FileId) -> Option<SourceFileInput> {
+        self.sources.get(&id).copied()
+    }
+
+    /// The rendering input when the published value is exactly this rendering Arc. A read path uses this instead
+    /// of installing a value itself: a rendering first built inside a read query is not a Salsa input until the
+    /// next controller update publishes it.
+    pub fn published_rendering(
+        &self,
+        id: FileId,
+        rendered: &Arc<RenderedCooked>,
+    ) -> Option<RenderingInput> {
+        let input = self.renderings.get(&id).copied()?;
+        Arc::ptr_eq(&input.rendered(&self.db).0, rendered).then_some(input)
+    }
+
+    pub fn note_rendering_hash(&mut self, id: FileId, text_hash: u64) {
+        self.rendering_hashes.insert(id, text_hash);
+    }
+
+    pub fn put_macro_environment(
+        &mut self,
+        path: &Path,
+        text_hash: u64,
+        environment: Arc<MacroEnvironment>,
+    ) -> MacroEnvironmentInput {
+        let key = (path.to_path_buf(), text_hash);
+        if let Some(input) = self.macro_environments.get(&key).copied() {
+            if !Arc::ptr_eq(&input.environment(&self.db).0, &environment) {
+                input
+                    .set_environment(&mut self.db)
+                    .to(SharedMacroEnvironment(environment));
+            }
+            input
+        } else {
+            let input = MacroEnvironmentInput::new(
+                &self.db,
+                text_hash,
+                SharedMacroEnvironment(environment),
+            );
+            self.macro_environments.insert(key, input);
+            input
+        }
+    }
+
+    pub fn known_macro_environment(
+        &self,
+        path: &Path,
+        text_hash: u64,
+    ) -> Option<Arc<MacroEnvironment>> {
+        let input = self
+            .macro_environments
+            .get(&(path.to_path_buf(), text_hash))
+            .copied()?;
+        Some(Arc::clone(&input.environment(&self.db).0))
+    }
+
+    pub fn macro_environment_input(
+        &self,
+        path: &Path,
+        text_hash: u64,
+    ) -> Option<MacroEnvironmentInput> {
+        self.macro_environments
+            .get(&(path.to_path_buf(), text_hash))
+            .copied()
+    }
+
+    pub fn published_rendering_hash(&self, id: FileId) -> Option<u64> {
+        self.rendering_hashes.get(&id).copied()
+    }
+
+    /// **The rendering currently published for this written-text hash**, if any. This is the Salsa-backed lookup
+    /// the Session uses before its legacy cook-cache fallback; a stale hash never returns the previous rendering.
+    pub fn known_rendering(&self, id: FileId, text_hash: u64) -> Option<Arc<RenderedCooked>> {
+        if self.rendering_hashes.get(&id).copied() != Some(text_hash) {
+            return None;
+        }
+        let input = self.renderings.get(&id).copied()?;
+        Some(Arc::clone(&input.rendered(&self.db).0))
+    }
+
+    /// **Install the current rendering for one file and return its parse input.** The input is overwritten in place
+    /// when a newer rendering is installed, so Salsa invalidates that file's parse without accumulating one input
+    /// per edit. `rendered` is shared by the cook cache and this input; its Arc identity is the rendering identity.
+    /// Beyond 32 live files, the oldest unused input has its rendering value cleared to keep memory bounded.
+    pub fn put_rendering(
+        &mut self,
+        id: FileId,
+        rendered: Arc<RenderedCooked>,
+        config: Arc<CompilerConfig>,
+    ) -> Option<RenderingInput> {
+        let file = *self.sources.get(&id)?;
+        if let Some(input) = self.renderings.get(&id).copied() {
+            let same_rendered = Arc::ptr_eq(&input.rendered(&self.db).0, &rendered);
+            // **Identity, not deep equality.** `CompilerConfig` owns a compilation database and every flag; the
+            // per-file config is an Arc memoized by Session, so pointer equality answers in one word. Comparing
+            // the contents on every view would make the memo hit pay for the configuration it already shares.
+            let same_config = Arc::ptr_eq(input.config(&self.db), &config);
+            if !same_rendered {
+                input
+                    .set_rendered(&mut self.db)
+                    .to(SharedRendering(rendered));
+            }
+            if !same_config {
+                input.set_config(&mut self.db).to(config);
+            }
+            self.remember_rendering_order(id);
+            self.clear_renderings_over_budget(id);
+            Some(input)
+        } else {
+            let input = add_rendering_input(&self.db, file, rendered, config);
+            Arc::make_mut(&mut self.renderings).insert(id, input);
+            self.rendering_order.push_back(id);
+            self.clear_renderings_over_budget(id);
+            Some(input)
+        }
+    }
+
+    fn remember_rendering_order(&mut self, id: FileId) {
+        self.rendering_order.retain(|held| *held != id);
+        self.rendering_order.push_back(id);
+    }
+
+    /// Keep the Salsa rendering inputs bounded; an evicted input keeps its small handle but carries an empty
+    /// rendering, so `Session::view` still finds its rendering in the cook cache and reinstalls it on demand.
+    fn clear_renderings_over_budget(&mut self, current: FileId) {
+        // Match the 32 open documents pinned by `Session::open_renderings`: fewer would evict an open file's
+        // rendering whenever more than that many documents were viewed in sequence.
+        const MAX_RENDERED_INPUTS: usize = 32;
+        while self.rendering_order.len() > MAX_RENDERED_INPUTS {
+            let Some(victim) = self.rendering_order.pop_front() else {
+                break;
+            };
+            if victim == current {
+                self.rendering_order.push_back(victim);
+                continue;
+            }
+            if let Some(input) = self.renderings.get(&victim).copied() {
+                input
+                    .set_rendered(&mut self.db)
+                    .to(SharedRendering(Arc::new(RenderedCooked::default())));
+            }
+            self.rendering_hashes.remove(&victim);
+        }
+    }
+
+    /// Insert or update one source file. Passing the VFS's own `Arc<str>` makes the common unchanged case a
+    /// pointer check; only a changed field calls a Salsa setter.
+    pub fn put_source(
+        &mut self,
+        id: FileId,
+        path: &Path,
+        text: Arc<str>,
+        open: bool,
+    ) -> SourceFileInput {
+        if let Some(input) = self.sources.get(&id).copied() {
+            let same_path = input.path(&self.db).as_path() == path;
+            let same_open = input.open(&self.db) == open;
+            let same_text = self.texts.get(&id).is_some_and(|previous| {
+                Arc::ptr_eq(previous, &text) || previous.as_ref() == text.as_ref()
+            });
+            if !same_path {
+                input.set_path(&mut self.db).to(path.to_path_buf());
+            }
+            if !same_open {
+                input.set_open(&mut self.db).to(open);
+            }
+            if !same_text {
+                input.set_text(&mut self.db).to(Arc::clone(&text));
+            }
+            if same_text {
+                // Content did not change but the caller may hold a fresh equivalent Arc; keep the pointer that
+                // matches what the VFS will pass next time.
+                self.texts.insert(id, text);
+            } else {
+                self.texts.insert(id, Arc::clone(&text));
+            }
+            input
+        } else {
+            let input = add_source_file(&self.db, id, path, Arc::clone(&text), open);
+            Arc::make_mut(&mut self.sources).insert(id, input);
+            self.texts.insert(id, text);
+            input
+        }
+    }
+}
+
+/// **One written file as an input**: the text the reader sees, its stable identity, and whether it is a buffer.
+///
+/// Updating `text` through the Salsa setter replaces this file's input and invalidates only queries that read it.
+/// Paths/FileIds are metadata here; they are not lookup keys of a shared VFS.
+#[salsa::input]
+pub struct SourceFileInput {
+    /// The runtime identity that every index fact and request names. Kept on the input so a consumer that has
+    /// only a file input can recover the id without a path lookup.
+    #[returns(copy)]
+    pub id: FileId,
+    #[returns(ref)]
+    pub path: PathBuf,
+    #[returns(ref)]
+    pub text: Arc<str>,
+    #[returns(copy)]
+    pub open: bool,
+}
+
+/// Add a file input. The caller keeps the returned handle as the handle for that file (typically beside its VFS
+/// entry); an update is `file.set_text(&mut db).to(new_text)`.
+pub fn add_source_file(
+    db: &dyn CppDb,
+    id: FileId,
+    path: impl Into<PathBuf>,
+    text: Arc<str>,
+    open: bool,
+) -> SourceFileInput {
+    SourceFileInput::new(db, id, path.into(), text, open)
+}
+
+/// **A rendering shared between the cook cache and Salsa.** Identity is the `Arc`, not the bytes: the cook
+/// already invalidates/replaces a rendering by identity, and comparing megabytes of rendered text just to decide
+/// whether a memo is current would erase the point of caching.
+#[derive(Clone)]
+pub struct SharedRendering(pub Arc<RenderedCooked>);
+
+impl PartialEq for SharedRendering {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for SharedRendering {}
+
+impl std::ops::Deref for SharedRendering {
+    type Target = RenderedCooked;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+/// A macro environment shared by the cook cache and a Salsa input, identified by Arc pointer just like a
+/// rendering (the environment is immutable once built).
+#[derive(Clone)]
+pub struct SharedMacroEnvironment(pub Arc<MacroEnvironment>);
+
+impl PartialEq for SharedMacroEnvironment {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for SharedMacroEnvironment {}
+
+impl std::ops::Deref for SharedMacroEnvironment {
+    type Target = MacroEnvironment;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+#[salsa::input]
+pub struct MacroEnvironmentInput {
+    #[returns(copy)]
+    pub text_hash: u64,
+    #[returns(ref)]
+    pub environment: SharedMacroEnvironment,
+}
+
+#[salsa::tracked(returns(clone), no_eq)]
+pub fn macro_environment(db: &dyn CppDb, input: MacroEnvironmentInput) -> Arc<MacroEnvironment> {
+    Arc::clone(&input.environment(db).0)
+}
+
+/// **The input of one parse**: the file text entry, the rendering made from it, and the per-file compiler
+/// configuration. It is an input rather than a query argument because Salsa only interns `Eq` query arguments,
+/// and a rendering deliberately has identity equality (see [`SharedRendering`]).
+#[salsa::input]
+pub struct RenderingInput {
+    #[returns(copy)]
+    pub file: SourceFileInput,
+    #[returns(ref)]
+    pub rendered: SharedRendering,
+    #[returns(ref)]
+    pub config: Arc<CompilerConfig>,
+}
+
+/// Add one rendering input. The caller keeps its handle beside the rendering cache (there is one input per
+/// rendering revision, not one per request).
+pub fn add_rendering_input(
+    db: &dyn CppDb,
+    file: SourceFileInput,
+    rendered: Arc<RenderedCooked>,
+    config: Arc<CompilerConfig>,
+) -> RenderingInput {
+    RenderingInput::new(db, file, SharedRendering(rendered), config)
+}
+
+/// **The line index of the input text.** A derived value: rebuilt when the text changes, reused otherwise.
+///
+/// `no_eq` is deliberate: `LineIndex` is an index, not a comparable document; there is no cheaper equality than
+/// the text revision Salsa already tracks.
+#[salsa::tracked(returns(ref), no_eq)]
+pub fn line_index(db: &dyn CppDb, file: SourceFileInput) -> Arc<LineIndex> {
+    Arc::new(LineIndex::parse(file.text(db).as_ref()))
+}
+
+/// **The written token stream of one file** — lexed once per text revision and shared by every request.
+///
+/// The result is an owned `TokensOf` whose big fields are `Arc`s; returning it by reference keeps request code from
+/// copying the text, the line index, or the token array.
+#[salsa::tracked(returns(ref), no_eq)]
+pub fn tokens_of(db: &dyn CppDb, file: SourceFileInput) -> TokensOf {
+    let text = file.text(db);
+    let (tokens, _) = lex(text.as_ref(), &LexerConfig::default());
+    TokensOf {
+        path: file.path(db).clone(),
+        source: Arc::clone(text),
+        line_index: Arc::clone(line_index(db, file)),
+        open: file.open(db),
+        tokens: Arc::from(tokens),
+    }
+}
+
+/// **The preprocessor directives in the written token stream.** The scanner is the same one every caller already
+/// uses; moving it behind Salsa means one scan per text revision instead of one per hover/request.
+#[salsa::tracked(returns(ref), no_eq)]
+pub fn directives(db: &dyn CppDb, file: SourceFileInput) -> Arc<[SpannedDirective]> {
+    let written = tokens_of(db, file);
+    Arc::from(scan_directives(
+        written.source.as_ref(),
+        written.tokens.as_ref(),
+    ))
+}
+
+/// **The written file bundle** used by the preprocessor and appearance queries: tokens + directives.
+#[salsa::tracked(returns(ref), no_eq)]
+pub fn written_file(db: &dyn CppDb, file: SourceFileInput) -> WrittenFile {
+    WrittenFile {
+        tokens: tokens_of(db, file).clone(),
+        directives: Arc::clone(directives(db, file)),
+    }
+}
+
+/// **The semantic `FileView` of a rendering**, parsed once per `(rendering, configuration)`. This is the first
+/// expensive derived value behind Salsa rather than a per-request map.
+///
+/// The query reconstructs the tiny `VfsFile` descriptor from the input + line-index query; it does not touch a VFS
+/// lock. All returned text/tree/index fields are shared `Arc`s, so a memo hit clones only references.
+#[salsa::tracked(returns(ref), no_eq)]
+pub fn parsed_rendering(db: &dyn CppDb, input: RenderingInput) -> ParsedView {
+    let source = input.file(db);
+    let pieces = crate::file::view::RenderingFile {
+        id: source.id(db),
+        path: source.path(db).as_path(),
+        text: source.text(db),
+        line_index: line_index(db, source),
+        open: source.open(db),
+    };
+    FileView::parse_rendering_from_pieces(pieces, input.rendered(db), input.config(db))
+        .into_parsed()
+}
+
+/// **The summary of a rendering's text.** This is the first summary-layer value under Salsa: it is a pure
+/// function of the RenderingInput (the rendered text + path), replacing the old
+/// `(path, content-hash) -> Arc<FileSummary>` mutex LRU used for facts split by a directive.
+#[salsa::tracked(returns(ref), no_eq)]
+pub fn rendering_summary(db: &dyn CppDb, input: RenderingInput) -> FileSummary {
+    let source = input.file(db);
+    summarize(
+        source.path(db),
+        &input.rendered(db).text,
+        SummaryKey::new(0, 0),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use salsa::Setter;
+
+    fn database_with(text: &str) -> (RootDatabase, SourceFileInput) {
+        let db = RootDatabase::default();
+        let file = add_source_file(&db, FileId::new(0), "/p/a.cpp", Arc::from(text), false);
+        (db, file)
+    }
+
+    #[test]
+    fn the_written_layer_is_derived_from_the_input_and_changes_with_it() {
+        let (mut db, file) = database_with("int a;\n");
+
+        {
+            let tokens = tokens_of(&db, file);
+            assert_eq!(&*tokens.source, "int a;\n");
+            assert_eq!(
+                tokens
+                    .tokens
+                    .iter()
+                    .filter(|token| !cpp_parser::is_trivia(token.kind))
+                    .count(),
+                3,
+                "int, a, ;"
+            );
+            let written = written_file(&db, file);
+            assert!(written.tokens.path.ends_with("a.cpp"));
+            assert!(written.directives.is_empty());
+            assert_eq!(line_index(&db, file).line_count(), 2);
+        }
+
+        file.set_text(&mut db).to(Arc::from("int b;\nint c;\n"));
+        assert_eq!(&*tokens_of(&db, file).source, "int b;\nint c;\n");
+        assert_eq!(line_index(&db, file).line_count(), 3);
+    }
+
+    #[test]
+    fn a_clone_is_a_read_only_snapshot_and_must_end_before_an_input_write() {
+        let (mut db, file) = database_with("int old_name;\n");
+        let snapshot = db.clone();
+        assert!(tokens_of(&snapshot, file).source.contains("old_name"));
+        // Salsa 0.29 serializes a write against outstanding snapshots: holding `snapshot` across this setter
+        // blocks the writer. That is the transaction boundary every request must keep short/cancellable.
+        drop(snapshot);
+        file.set_text(&mut db).to(Arc::from("int new_name;\n"));
+        assert!(tokens_of(&db, file).source.contains("new_name"));
+    }
+
+    #[test]
+    fn the_host_publishes_a_snapshot_with_its_source_handles() {
+        let mut host = CppDatabaseHost::new();
+        let id = FileId::new(7);
+        host.put_source(
+            id,
+            Path::new("/p/seven.cpp"),
+            Arc::from("int seven;"),
+            false,
+        );
+
+        let first = host.snapshot();
+        let file = first
+            .source(id)
+            .expect("the snapshot carries the input handle");
+        assert_eq!(&*tokens_of(first.db(), file).source, "int seven;");
+        drop(first);
+
+        host.put_source(
+            id,
+            Path::new("/p/seven.cpp"),
+            Arc::from("int changed;"),
+            true,
+        );
+        let second = host.snapshot();
+        let file = second.source(id).expect("the same FileId is still mapped");
+        let tokens = tokens_of(second.db(), file);
+        assert_eq!(&*tokens.source, "int changed;");
+        assert!(tokens.open);
+    }
+
+    #[test]
+    fn a_rendering_parse_is_a_shareable_salsa_value() {
+        let (db, file) = database_with("int x;\n");
+        let input = add_rendering_input(
+            &db,
+            file,
+            Arc::new(RenderedCooked::default()),
+            Arc::new(CompilerConfig::default()),
+        );
+        let parsed = parsed_rendering(&db, input);
+        assert_eq!(parsed.file, FileId::new(0));
+        assert_eq!(&*parsed.source, "");
+        assert!(
+            parsed
+                .written
+                .as_deref()
+                .is_some_and(|text| text.contains("int x"))
+        );
+    }
+
+    #[test]
+    fn one_rendering_input_is_reused_for_a_file() {
+        let mut host = CppDatabaseHost::new();
+        let id = FileId::new(11);
+        host.put_source(
+            id,
+            Path::new("/p/eleven.cpp"),
+            Arc::from("int eleven;"),
+            false,
+        );
+        let first = host
+            .put_rendering(
+                id,
+                Arc::new(RenderedCooked::default()),
+                Arc::new(CompilerConfig::default()),
+            )
+            .expect("the source exists");
+
+        let rendered = Arc::new(RenderedCooked::default());
+        let second = host
+            .put_rendering(id, rendered, Arc::new(CompilerConfig::default()))
+            .expect("the source exists");
+        assert!(
+            first == second,
+            "the per-file input is overwritten in place"
+        );
+        let snapshot = host.snapshot();
+        let parsed = parsed_rendering(snapshot.db(), second);
+        assert_eq!(parsed.file, id);
+        assert!(
+            parsed
+                .written
+                .as_deref()
+                .is_some_and(|text| text.contains("eleven"))
+        );
+    }
+
+    #[test]
+    fn rendering_summary_is_derived_from_the_rendering_input() {
+        let (db, file) = database_with("int written;\n");
+        let mut rendered = RenderedCooked::default();
+        rendered.text = "int eleven;".to_string();
+        let input = add_rendering_input(
+            &db,
+            file,
+            Arc::new(rendered),
+            Arc::new(CompilerConfig::default()),
+        );
+        let summary = rendering_summary(&db, input);
+        assert!(
+            summary
+                .declarations
+                .iter()
+                .any(|fact| fact.name == "eleven"),
+            "the Salsa summary is of the rendered text, not the written text"
+        );
+    }
+
+    #[test]
+    fn replacing_a_files_rendering_invalidates_both_derived_queries() {
+        let mut host = CppDatabaseHost::new();
+        let id = FileId::new(12);
+        host.put_source(
+            id,
+            Path::new("/p/twelve.cpp"),
+            Arc::from("int written;"),
+            false,
+        );
+        let config = Arc::new(CompilerConfig::default());
+        let first = Arc::new({
+            let mut rendered = RenderedCooked::default();
+            rendered.text = "int first;".to_string();
+            rendered
+        });
+        let input = host
+            .put_rendering(id, Arc::clone(&first), Arc::clone(&config))
+            .expect("the source exists");
+        let (first_tree, first_summary) = {
+            let snapshot = host.snapshot();
+            let parsed = parsed_rendering(snapshot.db(), input);
+            let summary = rendering_summary(snapshot.db(), input);
+            (
+                Arc::clone(&parsed.tree),
+                summary.declarations.iter().any(|fact| fact.name == "first"),
+            )
+        };
+        assert!(first_summary);
+
+        let again = host
+            .put_rendering(id, Arc::clone(&first), Arc::clone(&config))
+            .expect("the source exists");
+        assert!(
+            again == input,
+            "the same rendering keeps the same input revision"
+        );
+        {
+            let snapshot = host.snapshot();
+            assert!(
+                Arc::ptr_eq(&first_tree, &parsed_rendering(snapshot.db(), input).tree),
+                "the same rendering is a memo hit"
+            );
+        }
+
+        let second = Arc::new({
+            let mut rendered = RenderedCooked::default();
+            rendered.text = "int second;".to_string();
+            rendered
+        });
+        let input = host
+            .put_rendering(id, second, Arc::clone(&config))
+            .expect("the source exists");
+        let snapshot = host.snapshot();
+        let parsed = parsed_rendering(snapshot.db(), input);
+        let summary = rendering_summary(snapshot.db(), input);
+        assert!(!Arc::ptr_eq(&first_tree, &parsed.tree));
+        assert!(
+            summary
+                .declarations
+                .iter()
+                .any(|fact| fact.name == "second")
+        );
+        assert!(!summary.declarations.iter().any(|fact| fact.name == "first"));
+    }
+
+    #[test]
+    fn salsa_rendering_inputs_are_bounded() {
+        let mut host = CppDatabaseHost::new();
+        let config = Arc::new(CompilerConfig::default());
+        for number in 0..33u32 {
+            let id = FileId::new(number);
+            host.put_source(
+                id,
+                Path::new("/p/bounded.cpp"),
+                Arc::from("int written;"),
+                false,
+            );
+            let mut rendered = RenderedCooked::default();
+            rendered.text = format!("int value_{number};");
+            host.put_rendering(id, Arc::new(rendered), Arc::clone(&config))
+                .expect("the source exists");
+        }
+        let snapshot = host.snapshot();
+        let oldest = snapshot
+            .rendering(FileId::new(0))
+            .expect("the input handle remains");
+        assert!(
+            parsed_rendering(snapshot.db(), oldest).source.is_empty(),
+            "the oldest rendering value is cleared instead of retaining every file ever viewed"
+        );
+        let newest = snapshot
+            .rendering(FileId::new(32))
+            .expect("the newest handle exists");
+        assert!(
+            parsed_rendering(snapshot.db(), newest)
+                .source
+                .contains("value_32")
+        );
+        drop(snapshot);
+
+        let mut again = RenderedCooked::default();
+        again.text = "int reinstalled;".to_string();
+        let reinstalled = host
+            .put_rendering(FileId::new(0), Arc::new(again), Arc::clone(&config))
+            .expect("the source and input handle still exist");
+        let snapshot = host.snapshot();
+        assert!(
+            parsed_rendering(snapshot.db(), reinstalled)
+                .source
+                .contains("reinstalled"),
+            "an evicted file gets a fresh rendering value when viewed again"
+        );
+    }
+
+    #[test]
+    fn published_rendering_lookup_is_validated_by_written_text_hash() {
+        let mut host = CppDatabaseHost::new();
+        let id = FileId::new(21);
+        host.put_source(
+            id,
+            Path::new("/p/twenty_one.cpp"),
+            Arc::from("int old;"),
+            false,
+        );
+        let rendered = Arc::new({
+            let mut rendered = RenderedCooked::default();
+            rendered.text = "int published;".to_string();
+            rendered
+        });
+        host.put_rendering(
+            id,
+            Arc::clone(&rendered),
+            Arc::new(CompilerConfig::default()),
+        )
+        .expect("the source exists");
+        host.note_rendering_hash(id, 42);
+        assert!(Arc::ptr_eq(
+            &host
+                .known_rendering(id, 42)
+                .expect("the matching hash hits"),
+            &rendered
+        ));
+        assert!(
+            host.known_rendering(id, 43).is_none(),
+            "a changed written-text hash does not return the old rendering"
+        );
+    }
+}

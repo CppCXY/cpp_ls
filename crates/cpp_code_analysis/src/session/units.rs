@@ -122,6 +122,7 @@ impl<F: FileProvider + Clone> Session<F> {
     pub fn load(&mut self, path: impl AsRef<Path>) -> Option<FileId> {
         let path = path.as_ref();
         let id = self.vfs.load(path)?;
+        self.note_database_source(id);
         self.store.index_mut().register_file_id(path, id);
         Some(id)
     }
@@ -143,6 +144,80 @@ impl<F: FileProvider + Clone> Session<F> {
     /// **The file with this id, borrowed from the VFS** — no read and no allocation.
     pub fn file(&self, id: FileId) -> Option<&VfsFile> {
         self.vfs.get_ref(id)
+    }
+
+    /// **Attach the server's Salsa database host.** The written-layer accessors (`tokens_of`, `written_file`) then
+    /// answer from its memoized queries. They take a short-lived snapshot and clone the `Arc`-backed result, so the
+    /// snapshot never outlives the call; the Session lock is not held by the database and vice versa.
+    pub fn attach_database(&mut self, database: Arc<std::sync::Mutex<crate::db::CppDatabaseHost>>) {
+        if !self.database_controller_owned {
+            self.database_controller_owned = true;
+            self.database_dirty_sources
+                .extend(self.vfs.files().map(|file| file.id));
+        }
+        self.database = database;
+    }
+
+    /// **Mark a VFS file whose source state changed.** Called by the mutation paths; the next server update
+    /// publishes only these inputs instead of scanning/rewriting the whole VFS.
+    pub fn note_database_source(&mut self, id: FileId) {
+        if self.database_controller_owned {
+            self.database_dirty_sources.insert(id);
+        }
+    }
+
+    /// **The single-writer publication point for SourceFileInput and RenderingInput.** Drains the changed-source
+    /// and newly remembered-rendering sets, updating only those files while the server's update holds the Session
+    /// write lock.
+    pub fn publish_database_sources(&mut self) {
+        if !self.database_controller_owned {
+            return;
+        }
+        let dirty: Vec<_> = self.database_dirty_sources.drain().collect();
+        let dirty_renderings: Vec<_> = self
+            .database_dirty_renderings
+            .lock()
+            .map(|mut dirty| dirty.drain().collect())
+            .unwrap_or_default();
+        // **Gather renderings before locking the host**: `known_rendering_of` now consults the host first, so
+        // calling it while the host mutex is held would re-enter that same non-reentrant mutex.
+        let mut updates = Vec::new();
+        for id in dirty_renderings {
+            let Some(file) = self.vfs.get_ref(id) else {
+                continue;
+            };
+            let Some(rendered) = self.known_rendering_of(&file.path, &file.text) else {
+                continue;
+            };
+            let config = Arc::clone(&self.config_for_file(&file.path).config);
+            let hash = cache::content_hash(&file.text);
+            updates.push((id, rendered, config, hash));
+        }
+        let database = Arc::clone(&self.database);
+        let mut host = database
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for id in dirty {
+            if let Some(file) = self.vfs.get_ref(id) {
+                host.put_source(file.id, &file.path, Arc::clone(&file.text), file.open);
+            }
+        }
+        for (id, rendered, config, hash) in updates {
+            if host.put_rendering(id, rendered, config).is_some() {
+                host.note_rendering_hash(id, hash);
+                if let Ok(mut pending) = self.database_pending_renderings.lock() {
+                    pending.remove(&id);
+                }
+            }
+        }
+        let pending_macros: Vec<_> = self
+            .database_pending_macro_environments
+            .lock()
+            .map(|mut pending| pending.drain().collect())
+            .unwrap_or_default();
+        for ((path, hash), environment) in pending_macros {
+            host.put_macro_environment(&path, hash, environment);
+        }
     }
 
     /// **The translation unit `path` belongs to**, walked once and then reused.
