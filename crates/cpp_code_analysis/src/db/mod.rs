@@ -85,6 +85,7 @@ pub struct CppSnapshot {
     type_answers: Arc<HashMap<u64, TypeAnswerEntry>>,
     member_lists: Arc<HashMap<(String, PathBuf), MemberListEntry>>,
     completion_names: Arc<HashMap<String, CompletionNamesEntry>>,
+    answered_guards: Arc<HashMap<String, AnsweredGuardsEntry>>,
 }
 
 impl CppSnapshot {
@@ -263,6 +264,13 @@ impl CppSnapshot {
             .filter(|entry| entry.active)
             .map(|entry| entry.input)
     }
+
+    pub fn answered_guards_input(&self, root: &str) -> Option<AnsweredGuardsInput> {
+        self.answered_guards
+            .get(root)
+            .filter(|entry| entry.active)
+            .map(|entry| entry.input)
+    }
 }
 
 /// **The sole owner of mutable database state.** One writer calls `put_source`; readers receive [`CppSnapshot`].
@@ -301,6 +309,7 @@ pub struct CppDatabaseHost {
     type_answers: Arc<HashMap<u64, TypeAnswerEntry>>,
     member_lists: Arc<HashMap<(String, PathBuf), MemberListEntry>>,
     completion_names: Arc<HashMap<String, CompletionNamesEntry>>,
+    answered_guards: Arc<HashMap<String, AnsweredGuardsEntry>>,
     /// **The live rendering inputs in use order.** A Salsa input cannot be dropped, so the value it carries has
     /// to be cleared when the view exceeds this small bound; otherwise every file ever viewed would keep its
     /// `RenderedCooked` alive for the life of the session. The Session's cook cache still owns the canonical
@@ -339,6 +348,7 @@ impl Default for CppDatabaseHost {
             type_answers: Arc::new(HashMap::new()),
             member_lists: Arc::new(HashMap::new()),
             completion_names: Arc::new(HashMap::new()),
+            answered_guards: Arc::new(HashMap::new()),
             rendering_order: VecDeque::new(),
             texts: HashMap::new(),
         }
@@ -371,6 +381,7 @@ impl CppDatabaseHost {
             type_answers: Arc::clone(&self.type_answers),
             member_lists: Arc::clone(&self.member_lists),
             completion_names: Arc::clone(&self.completion_names),
+            answered_guards: Arc::clone(&self.answered_guards),
         }
     }
 
@@ -975,6 +986,37 @@ impl CppDatabaseHost {
                 entry.active = false;
             }
         }
+    }
+
+    pub fn put_answered_guards(
+        &mut self,
+        root: String,
+        value: Arc<AnsweredGuardsValue>,
+        cap: usize,
+    ) -> AnsweredGuardsInput {
+        let map = Arc::make_mut(&mut self.answered_guards);
+        if let Some(entry) = map.get_mut(&root) {
+            if !Arc::ptr_eq(&entry.input.value(&self.db), &value) {
+                entry.input.set_value(&mut self.db).to(value);
+            }
+            entry.active = true;
+            return entry.input;
+        }
+        let active = map.values().filter(|entry| entry.active).count();
+        if active >= cap {
+            for entry in map.values_mut() {
+                entry.active = false;
+            }
+        }
+        let input = AnsweredGuardsInput::new(&self.db, value);
+        map.insert(
+            root,
+            AnsweredGuardsEntry {
+                input,
+                active: true,
+            },
+        );
+        input
     }
 
     pub fn known_macro_environment(
@@ -1629,6 +1671,30 @@ pub fn completion_names_answer(
 #[derive(Clone)]
 struct CompletionNamesEntry {
     input: CompletionNamesInput,
+    active: bool,
+}
+
+#[derive(Clone)]
+pub struct AnsweredGuardsValue {
+    pub stamp: u64,
+    pub contributors: Arc<Vec<String>>,
+    pub answers: Arc<HashMap<(String, u32, usize), Visibility>>,
+}
+
+#[salsa::input]
+pub struct AnsweredGuardsInput {
+    #[returns(ref)]
+    pub value: Arc<AnsweredGuardsValue>,
+}
+
+#[salsa::tracked(returns(clone), no_eq)]
+pub fn answered_guards(db: &dyn CppDb, input: AnsweredGuardsInput) -> Arc<AnsweredGuardsValue> {
+    Arc::clone(input.value(db))
+}
+
+#[derive(Clone)]
+struct AnsweredGuardsEntry {
+    input: AnsweredGuardsInput,
     active: bool,
 }
 

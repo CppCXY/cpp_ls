@@ -44,7 +44,6 @@ use std::sync::Arc;
 use cpp_parser::CppSyntaxKind;
 
 use super::names::Posting;
-use crate::Visibility;
 use crate::file::paths::normalize_path;
 use crate::include::graph::Marked;
 use crate::index::types::ComputedType;
@@ -636,16 +635,6 @@ pub struct ProjectIndex {
     /// `certain_declarations` → `visible_declarations` → the guard filter, code every other caller shares; a value
     /// that depends only on the index's revision is a cache, not hidden state, and it is looked up *by the root the
     /// question belongs to*, so two documents being classified at once cannot read each other's answers.
-    answered_guards: std::sync::Mutex<
-        HashMap<
-            String,
-            (
-                u64,
-                Arc<Vec<String>>,
-                Arc<HashMap<(String, u32, usize), Visibility>>,
-            ),
-        >,
-    >,
 
     /// **Every macro name in force in one file** — [`ProjectIndex::macro_names_in_force`]'s walk, remembered.
     ///

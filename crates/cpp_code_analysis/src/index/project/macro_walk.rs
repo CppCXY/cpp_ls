@@ -5957,15 +5957,18 @@ impl ProjectIndex {
         if answers.is_empty() {
             return;
         }
-        if let Ok(mut installed) = self.answered_guards.lock() {
+        if let Ok(mut database) = self.database.lock() {
             // **One entry per open document**, and a stale one is worthless: an entry answers only at the revision
             // it was made at, which is what lets the answers be reused without being able to be wrong.
-            if installed.len() >= 8
-                && let Some(oldest) = installed.keys().next().cloned()
-            {
-                installed.remove(&oldest);
-            }
-            installed.insert(normalize(root), (stamp, contributors, Arc::new(answers)));
+            database.put_answered_guards(
+                normalize(root),
+                Arc::new(crate::db::AnsweredGuardsValue {
+                    stamp,
+                    contributors,
+                    answers: Arc::new(answers),
+                }),
+                8,
+            );
         }
     }
 
@@ -5974,9 +5977,14 @@ impl ProjectIndex {
         &self,
         root: &Path,
     ) -> Option<Arc<HashMap<(String, u32, usize), Visibility>>> {
-        let installed = self.answered_guards.lock().ok()?;
-        let (stamp, contributors, answers) = installed.get(&normalize(root))?;
-        (self.the_walks_fingerprint(contributors) == *stamp).then(|| Arc::clone(answers))
+        let value = {
+            let host = self.database.lock().ok()?;
+            let snapshot = host.snapshot();
+            let input = snapshot.answered_guards_input(&normalize(root))?;
+            crate::db::answered_guards(snapshot.db(), input)
+        };
+        (self.the_walks_fingerprint(&value.contributors) == value.stamp)
+            .then(|| Arc::clone(&value.answers))
     }
 
     /// Was the code the guard names compiled, with the state the walk has built and the verdicts it has recorded?

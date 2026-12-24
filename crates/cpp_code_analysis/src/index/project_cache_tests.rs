@@ -1,7 +1,8 @@
 use crate::FileSummary;
 use std::path::Path;
 
-use super::{ProjectIndex, Visibility, normalize};
+use super::{ProjectIndex, normalize};
+use crate::Visibility;
 use crate::file::paths::FileProvider;
 use crate::{CompilerConfig, FileIndexer, MemoryFiles, SummaryKey};
 

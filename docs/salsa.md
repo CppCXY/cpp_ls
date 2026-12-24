@@ -197,6 +197,9 @@ In progress / do not mistake for finished:
   `completion_names_answer` tracked query (`CppSnapshot::completion_names_input`). `ProjectIndex.completion_names`
   Mutex is deleted; host active entries keep the bounded snapshot policy and preserve the rule that a root keeps
   its own snapshot while snapshots of other roots citing the edited file are dropped.
+- requested guard-answer bundles now live in `AnsweredGuardsInput` values keyed by normalized root, read via the
+  `answered_guards` tracked query (`CppSnapshot::answered_guards_input`). The `ProjectIndex.answered_guards` Mutex
+  is deleted; `stamp` / contributors / answer-map validation is unchanged and host active entries cap at 8 roots.
 - there are no Salsa `definitions` / visibility / member / type queries yet.
 
 Known temporary compromises which must be removed, not extended:
