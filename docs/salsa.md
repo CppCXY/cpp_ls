@@ -152,6 +152,10 @@ In progress / do not mistake for finished:
 - the `ProjectIndex.names` field, its `NameIndex` updates, all named/scoped/spelling readers, and the legacy
   `NameIndex` type/tests are deleted. Only `Posting` identity/lowercase helpers remain from that module;
   `NameIndexCost` stays as a zero-valued report placeholder until Salsa memo/input memory is accounted.
+- `ProjectIndex.unit_closures` is deleted: module unit closures are `UnitClosureInput` values in the shared host,
+  read by the `unit_closure` tracked query (`CppSnapshot::unit_closure_input`). Visibility walks still keep their
+  own Mutex cache for now and are still cleared when a unit closure changes; the closure data itself is explicit
+  Salsa state.
 - there are no Salsa `definitions` / visibility / member / type queries yet.
 
 Known temporary compromises which must be removed, not extended:

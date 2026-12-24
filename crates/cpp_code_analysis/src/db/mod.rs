@@ -69,6 +69,7 @@ pub struct CppSnapshot {
     renderings: Arc<HashMap<FileId, RenderingInput>>,
     summaries: Arc<HashMap<String, FileSummaryInput>>,
     cooked: Arc<HashMap<(String, Option<u64>), CookedReadingInput>>,
+    unit_closures: Arc<HashMap<String, UnitClosureInput>>,
 }
 
 impl CppSnapshot {
@@ -98,6 +99,10 @@ impl CppSnapshot {
             .map(|(_, input)| *input)
             .collect()
     }
+
+    pub fn unit_closure_input(&self, module: &str) -> Option<UnitClosureInput> {
+        self.unit_closures.get(module).copied()
+    }
 }
 
 /// **The sole owner of mutable database state.** One writer calls `put_source`; readers receive [`CppSnapshot`].
@@ -124,6 +129,7 @@ pub struct CppDatabaseHost {
     /// Cooked readings keyed by (normalized path, program). `None` is the file cooked on its own; `reading`
     /// preserves the existing NameIndex posting id. Values are shared Arcs, so publishing never clones declarations.
     cooked_readings: Arc<HashMap<(String, Option<u64>), CookedReadingInput>>,
+    unit_closures: Arc<HashMap<String, UnitClosureInput>>,
     /// **The live rendering inputs in use order.** A Salsa input cannot be dropped, so the value it carries has
     /// to be cleared when the view exceeds this small bound; otherwise every file ever viewed would keep its
     /// `RenderedCooked` alive for the life of the session. The Session's cook cache still owns the canonical
@@ -150,6 +156,7 @@ impl Default for CppDatabaseHost {
             macro_environments: HashMap::new(),
             file_summaries: Arc::new(HashMap::new()),
             cooked_readings: Arc::new(HashMap::new()),
+            unit_closures: Arc::new(HashMap::new()),
             rendering_order: VecDeque::new(),
             texts: HashMap::new(),
         }
@@ -170,6 +177,7 @@ impl CppDatabaseHost {
             renderings: Arc::clone(&self.renderings),
             summaries: Arc::clone(&self.file_summaries),
             cooked: Arc::clone(&self.cooked_readings),
+            unit_closures: Arc::clone(&self.unit_closures),
         }
     }
 
@@ -276,6 +284,23 @@ impl CppDatabaseHost {
 
     pub fn forget_cooked_readings(&mut self, path: &str) {
         Arc::make_mut(&mut self.cooked_readings).retain(|(held, _), _| held != path);
+    }
+
+    pub fn put_unit_closure(
+        &mut self,
+        module: String,
+        files: Arc<Vec<String>>,
+    ) -> UnitClosureInput {
+        if let Some(input) = self.unit_closures.get(&module).copied() {
+            if !Arc::ptr_eq(&input.files(&self.db), &files) {
+                input.set_files(&mut self.db).to(files);
+            }
+            input
+        } else {
+            let input = UnitClosureInput::new(&self.db, files);
+            Arc::make_mut(&mut self.unit_closures).insert(module, input);
+            input
+        }
     }
 
     pub fn known_macro_environment(
@@ -671,6 +696,17 @@ pub struct CookedReadingInput {
 #[salsa::tracked(returns(clone), no_eq)]
 pub fn cooked_reading(db: &dyn CppDb, input: CookedReadingInput) -> Arc<crate::CookedFile> {
     Arc::clone(&input.cooked(db).0)
+}
+
+#[salsa::input]
+pub struct UnitClosureInput {
+    #[returns(ref)]
+    pub files: Arc<Vec<String>>,
+}
+
+#[salsa::tracked(returns(clone), no_eq)]
+pub fn unit_closure(db: &dyn CppDb, input: UnitClosureInput) -> Arc<Vec<String>> {
+    Arc::clone(&input.files(db))
 }
 
 /// **The input of one parse**: the file text entry, the rendering made from it, and the per-file compiler

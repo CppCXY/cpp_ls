@@ -1575,9 +1575,8 @@ impl ProjectIndex {
     pub fn remember_the_unit_closure(&self, module: &str, mut files: Vec<String>) {
         files.sort();
         files.dedup();
-        if let Ok(mut closures) = self.unit_closures.lock() {
-            cache::cache_lru::make_room_for_one(&mut closures, 512);
-            closures.insert(module.to_string(), files);
+        if let Ok(mut database) = self.database.lock() {
+            database.put_unit_closure(module.to_string(), Arc::new(files));
         }
         // **And every remembered answer about visibility goes.** The memos were built before this module had a
         // closure — a walk that ran during the index pass, when the unit had not been read yet — and they are exactly
@@ -1590,10 +1589,14 @@ impl ProjectIndex {
 
     /// The files [`ProjectIndex::remember_the_unit_closure`] recorded, for a probe or a test.
     pub fn unit_closure_of(&self, module: &str) -> Option<Vec<String>> {
-        self.unit_closures
-            .lock()
-            .ok()
-            .and_then(|closures| closures.get(module).cloned())
+        Some(self.unit_closure_arc(module)?.as_ref().clone())
+    }
+
+    fn unit_closure_arc(&self, module: &str) -> Option<Arc<Vec<String>>> {
+        let host = self.database.lock().ok()?;
+        let snapshot = host.snapshot();
+        let input = snapshot.unit_closure_input(module)?;
+        Some(crate::db::unit_closure(snapshot.db(), input))
     }
 
     /// **Every module the index can point at a file for** — `(name, interface unit)`, in name order.
@@ -4004,18 +4007,15 @@ impl ProjectIndex {
         if summary.modules.imports.is_empty() {
             return;
         }
-        let Ok(closures) = self.unit_closures.lock() else {
-            return;
-        };
         for imported in &summary.modules.imports {
             if reexport_only && (!imported.is_reexport || imported.in_private_fragment) {
                 continue;
             }
-            let Some(files) = closures.get(imported.target.as_ref()) else {
+            let Some(files) = self.unit_closure_arc(imported.target.as_ref()) else {
                 continue;
             };
             let private_only = self.private_fragment_only_files(imported.target.as_ref());
-            for file in files {
+            for file in files.iter() {
                 let path = normalize(Path::new(file));
                 if private_only
                     .as_ref()

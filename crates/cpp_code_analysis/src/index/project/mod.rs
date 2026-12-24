@@ -467,7 +467,6 @@ pub struct ProjectIndex {
     /// `#include`s a header that pulls the tree in textually. The unit's rendering already decided every guard, once,
     /// for the module ([`crate::RenderedUnit::walked`], 223 files for `std`), so that list is the answer; this field is
     /// where it is kept, filled by [`ProjectIndex::remember_the_unit_closure`].
-    unit_closures: std::sync::Mutex<HashMap<String, Vec<String>>>,
     /// The macros a **compilation** starts with, which no summary can hold: the compiler's predefined names and the
     /// command line's `-D`s.
     ///
