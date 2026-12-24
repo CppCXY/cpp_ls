@@ -287,9 +287,9 @@ Known temporary compromises which must be removed, not extended:
 | summaries | **done** — Salsa `FileSummaryInput` / `file_summary`; old map and borrowed accessors deleted | none |
 | names | **done** — per-file Salsa postings, interned `NameKey`, workspace symbol search and visibility narrowing via Salsa; production `NameIndex` deleted | none |
 | cooked readings | `Arc<CookedFile>` published as `CookedReadingInput` per `(path, program)`; budget eviction deactivates host entries | `ProjectIndex.cooked` map still drives live readers; replace with Salsa query inputs |
-| macro/visibility answers | macro names/environments/states, visibility walks/answers, guard answers, answered-guard bundles now in host Salsa inputs read by tracked getters | computation is still controller-side with write-on-read; convert to pure tracked queries |
+| macro/visibility answers | **done** — pure Salsa queries for macro names/environments/states and full visibility walk; old macro/visibility/guard/answered-guard host caches deleted; guard checks use pure `visibility_at` → `macros_at` | none |
 | definitions/types/members/completion | definition/type/member-list/completion snapshots in host Salsa inputs read by tracked getters; old Mutex fields deleted | computation still controller-side/write-on-read; convert to pure tracked queries and remove manual invalidation hooks |
-| visibility/unit closure inputs | unit closures and root macros are Salsa inputs; include-order/guard evaluation still controller-side | explicit unit/visibility query model |
+| visibility/unit closure inputs | **done** — `UnitClosuresInput`, root/default macros, module interfaces/overrides published as Salsa inputs; include-order/guard evaluation runs in pure visibility query | none |
 | reference search | Salsa posting candidate path exists; two-phase text/name candidate + semantic confirmation design documented above | move remaining NameIndex-era helpers into tracked occurrence queries; benchmark CodeLens resolve |
 | session lock | `RwLock<Option<Session>>` remains | final request-scoped `CppSnapshot` ownership + single writer rewrite |
 
