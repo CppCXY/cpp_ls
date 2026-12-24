@@ -207,6 +207,14 @@ Each row is removed only after its replacement is real and tested:
 
 ## Next slices
 
+0. **Visibility / macro-walk boundary** (the next slice): publish explicit unit inputs from the controller for
+   include edges, module imports/re-exports and condition/guard facts; tracked queries return immutable
+   `VisibleFiles` / visibility verdicts keyed by (source file, context/unit). Include-order and cycle handling stay
+   in the controller that builds the unit input. Once `visible_files_with_modules`, `the_visible_walk`,
+   `visibility_answers` and `guard_answers` read Salsa results, definitions can be a pure query composition over
+   the Salsa name postings and the visibility query; then delete `definition_answers` and
+   `forget_declaration_answers_*`. Visibility answers must retain the conditional/import-only distinctions and the
+   order used by declaration lists.
 1. **Per-file declaration/occurrence queries**: derive per-file declaration and occurrence summaries from Salsa
    inputs, and derive name lookups/definitions by composing them. Do not rebuild one global mutable `NameIndex` on
    every edit. Once the query answers are in place, delete `NameIndex`, `definition_answers`, and their manual
