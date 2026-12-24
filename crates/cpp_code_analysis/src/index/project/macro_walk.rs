@@ -240,10 +240,8 @@ impl ProjectIndex {
     /// which excludes its own root facts and is refreshed from the current summary by the query.
     fn forget_completion_snapshots(&self, path: &str) {
         let path = normalize(Path::new(path));
-        if let Ok(mut snapshots) = self.completion_names.lock() {
-            snapshots.retain(|root, snapshot| {
-                normalize(Path::new(root)) == path || !snapshot.contributors.contains(&path)
-            });
+        if let Ok(mut database) = self.database.lock() {
+            database.forget_completion_names(&path);
         }
     }
 
@@ -256,11 +254,14 @@ impl ProjectIndex {
         visible_from: &Path,
     ) -> Arc<Vec<OwnedVisibleDeclaration>> {
         let root = normalize(visible_from);
-        if let Ok(snapshots) = self.completion_names.lock()
-            && let Some(snapshot) = snapshots.get(&root)
-            && snapshot.revision == self.declaration_revision
-        {
-            return snapshot.names.clone();
+        if let Ok(host) = self.database.lock() {
+            let snapshot = host.snapshot();
+            if let Some(input) = snapshot.completion_names_input(&root) {
+                let cached = crate::db::completion_names_answer(snapshot.db(), input);
+                if cached.revision == self.declaration_revision {
+                    return cached.names.clone();
+                }
+            }
         }
 
         let found = self.visible_declarations_upto(
@@ -287,20 +288,15 @@ impl ProjectIndex {
         }
         names.truncate(MAX_COLLECTED_NAMES);
         let names = Arc::new(names);
-        if let Ok(mut snapshots) = self.completion_names.lock() {
-            if snapshots.len() >= 4
-                && !snapshots.contains_key(&root)
-                && let Some(oldest) = snapshots.keys().next().cloned()
-            {
-                snapshots.remove(&oldest);
-            }
-            snapshots.insert(
+        if let Ok(mut database) = self.database.lock() {
+            database.put_completion_names(
                 root,
-                CachedCompletionNames {
+                Arc::new(CachedCompletionNames {
                     revision: self.declaration_revision,
                     names: names.clone(),
                     contributors,
-                },
+                }),
+                4,
             );
         }
         names

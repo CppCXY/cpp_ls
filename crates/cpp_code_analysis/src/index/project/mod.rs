@@ -437,7 +437,6 @@ pub struct ProjectIndex {
     /// concrete closure and cloned every declaration on every keystroke; this is the `in_completion` view: a sorted
     /// snapshot of the headers, with the root file's own names added fresh by the query. A body edit does not
     /// change the declaration revision, so the snapshot survives it.
-    completion_names: std::sync::Mutex<HashMap<String, CachedCompletionNames>>,
 
     /// The inverted index — see [`crate::index::names`]. Derived from `summaries` and `cooked`, and updated in the
     /// same call that changes either; nothing else writes it.
@@ -774,7 +773,7 @@ const MAX_CACHED_MEMBER_LISTS: usize = 96;
 /// One header declaration in [`ProjectIndex::completion_names`] — cloned once per declaration revision, so a
 /// completion's per-keystroke work is a prefix lookup instead of a visibility walk over every included file.
 #[derive(Debug, Clone)]
-pub(crate) struct OwnedVisibleDeclaration {
+pub struct OwnedVisibleDeclaration {
     pub file: PathBuf,
     pub fact: DeclFact,
     /// The arena entry the owned `fact` was copied from — what a [`crate::OfferedName`] row points at. Carried
@@ -786,7 +785,7 @@ pub(crate) struct OwnedVisibleDeclaration {
 
 /// The sorted header snapshot of one completion root.
 #[derive(Debug)]
-pub(crate) struct CachedCompletionNames {
+pub struct CachedCompletionNames {
     pub revision: u64,
     pub names: Arc<Vec<OwnedVisibleDeclaration>>,
     pub contributors: HashSet<String>,

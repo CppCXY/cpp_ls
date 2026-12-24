@@ -84,6 +84,7 @@ pub struct CppSnapshot {
     definition_answers: Arc<HashMap<(String, String), DefinitionAnswerEntry>>,
     type_answers: Arc<HashMap<u64, TypeAnswerEntry>>,
     member_lists: Arc<HashMap<(String, PathBuf), MemberListEntry>>,
+    completion_names: Arc<HashMap<String, CompletionNamesEntry>>,
 }
 
 impl CppSnapshot {
@@ -255,6 +256,13 @@ impl CppSnapshot {
             .map(|(key, entry)| (key.clone(), Arc::clone(&entry.input.answer(self.db()).0)))
             .collect()
     }
+
+    pub fn completion_names_input(&self, root: &str) -> Option<CompletionNamesInput> {
+        self.completion_names
+            .get(root)
+            .filter(|entry| entry.active)
+            .map(|entry| entry.input)
+    }
 }
 
 /// **The sole owner of mutable database state.** One writer calls `put_source`; readers receive [`CppSnapshot`].
@@ -292,6 +300,7 @@ pub struct CppDatabaseHost {
     definition_answers: Arc<HashMap<(String, String), DefinitionAnswerEntry>>,
     type_answers: Arc<HashMap<u64, TypeAnswerEntry>>,
     member_lists: Arc<HashMap<(String, PathBuf), MemberListEntry>>,
+    completion_names: Arc<HashMap<String, CompletionNamesEntry>>,
     /// **The live rendering inputs in use order.** A Salsa input cannot be dropped, so the value it carries has
     /// to be cleared when the view exceeds this small bound; otherwise every file ever viewed would keep its
     /// `RenderedCooked` alive for the life of the session. The Session's cook cache still owns the canonical
@@ -329,6 +338,7 @@ impl Default for CppDatabaseHost {
             definition_answers: Arc::new(HashMap::new()),
             type_answers: Arc::new(HashMap::new()),
             member_lists: Arc::new(HashMap::new()),
+            completion_names: Arc::new(HashMap::new()),
             rendering_order: VecDeque::new(),
             texts: HashMap::new(),
         }
@@ -360,6 +370,7 @@ impl CppDatabaseHost {
             definition_answers: Arc::clone(&self.definition_answers),
             type_answers: Arc::clone(&self.type_answers),
             member_lists: Arc::clone(&self.member_lists),
+            completion_names: Arc::clone(&self.completion_names),
         }
     }
 
@@ -915,6 +926,52 @@ impl CppDatabaseHost {
         let map = Arc::make_mut(&mut self.member_lists);
         for (key, entry) in map.iter_mut() {
             if entry.active && keys.contains(key) {
+                entry.active = false;
+            }
+        }
+    }
+
+    pub fn put_completion_names(
+        &mut self,
+        root: String,
+        value: Arc<crate::index::project::CachedCompletionNames>,
+        cap: usize,
+    ) -> CompletionNamesInput {
+        let map = Arc::make_mut(&mut self.completion_names);
+        if let Some(entry) = map.get_mut(&root) {
+            if !Arc::ptr_eq(&entry.input.answer(&self.db).0, &value) {
+                entry
+                    .input
+                    .set_answer(&mut self.db)
+                    .to(SharedCompletionNames(value));
+            }
+            entry.active = true;
+            return entry.input;
+        }
+        let active = map.values().filter(|entry| entry.active).count();
+        if active >= cap {
+            for entry in map.values_mut() {
+                entry.active = false;
+            }
+        }
+        let input = CompletionNamesInput::new(&self.db, SharedCompletionNames(value));
+        map.insert(
+            root,
+            CompletionNamesEntry {
+                input,
+                active: true,
+            },
+        );
+        input
+    }
+
+    pub fn forget_completion_names(&mut self, path: &str) {
+        let map = Arc::make_mut(&mut self.completion_names);
+        for (root, entry) in map.iter_mut() {
+            if entry.active
+                && root != path
+                && entry.input.answer(&self.db).0.contributors.contains(path)
+            {
                 entry.active = false;
             }
         }
@@ -1541,6 +1598,37 @@ pub fn member_list_answer(
 #[derive(Clone)]
 struct MemberListEntry {
     input: MemberListInput,
+    active: bool,
+}
+
+#[derive(Clone)]
+pub struct SharedCompletionNames(pub(crate) Arc<crate::index::project::CachedCompletionNames>);
+
+impl PartialEq for SharedCompletionNames {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for SharedCompletionNames {}
+
+#[salsa::input]
+pub struct CompletionNamesInput {
+    #[returns(ref)]
+    pub answer: SharedCompletionNames,
+}
+
+#[salsa::tracked(returns(clone), no_eq)]
+pub fn completion_names_answer(
+    db: &dyn CppDb,
+    input: CompletionNamesInput,
+) -> Arc<crate::index::project::CachedCompletionNames> {
+    Arc::clone(&input.answer(db).0)
+}
+
+#[derive(Clone)]
+struct CompletionNamesEntry {
+    input: CompletionNamesInput,
     active: bool,
 }
 

@@ -193,6 +193,10 @@ In progress / do not mistake for finished:
   empty-path fallback), read via the `member_list_answer` tracked query. The `ProjectIndex.member_lists` Mutex is
   deleted; host active entries preserve the 96-entry clearing policy, `read_at` freshness, and contributor-based
   per-file deactivation. `CachedMemberList` remains the immutable answer value.
+- completion snapshots now live in `CompletionNamesInput` values keyed by normalized root, read via the
+  `completion_names_answer` tracked query (`CppSnapshot::completion_names_input`). `ProjectIndex.completion_names`
+  Mutex is deleted; host active entries keep the bounded snapshot policy and preserve the rule that a root keeps
+  its own snapshot while snapshots of other roots citing the edited file are dropped.
 - there are no Salsa `definitions` / visibility / member / type queries yet.
 
 Known temporary compromises which must be removed, not extended:
