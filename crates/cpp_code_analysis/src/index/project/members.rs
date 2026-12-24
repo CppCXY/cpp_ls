@@ -931,11 +931,6 @@ pub fn members_of_with(
     // Measured on `LuaSource.cpp`: 17 lists, 82 ms of a 157 ms pull, every keystroke. The cache is invalidated by
     // *which files the list was made of*, so an edit to a file that contributes members drops exactly those lists
     // (see [`CachedMemberList`]).
-    let key = (class.to_string(), path.to_path_buf());
-    if let Some(known) = index.cached_member_list(&key) {
-        return known;
-    }
-
     let listed = members_of_inner(shapes, index, scopes, root, path, class);
     // **A bare spelling the index files qualified.** `shared_ptr<int>` is what a type deduced from a `std::` function is
     // written as, and the class is `std::shared_ptr`; a member list asked for the bare name answered `NotDeclaredHere`
@@ -984,10 +979,6 @@ pub fn members_of_with(
         }
         Known::Yes(_) => listed,
     };
-    if let Known::Yes(list) = &listed {
-        index.remember_member_list(key, list);
-    }
-
     // The diagnostic that found why `std::ios::` offered nothing: whether a member is *present* and at what depth,
     // which is the difference between "the base walk worked" and "the list happens to be long". Off unless asked
     // for, like this crate's other traces.
@@ -996,91 +987,6 @@ pub fn members_of_with(
 }
 
 impl ProjectIndex {
-    /// **A member list already built for this class and this file's tree**, if one is held.
-    ///
-    /// A list whose facts all came from **other** files is the same answer for every file that merely *uses* the class,
-    /// so `remember_member_list` files such a list under the empty path too and this lookup falls back to it. The key
-    /// keeps the asking path because a class declared in the file being read is resolved against that file's own tree —
-    /// a list made *of* this file's facts must not be served to another file, and such a list always has the asking
-    /// path among its contributors.
-    ///
-    /// A list with an `unlisted` base is only as good as the set of files that had been read when it was built, so such
-    /// an entry is treated as absent once that set has grown — see [`CachedMemberList`]. A list without a gap never
-    /// goes stale by counting.
-    pub(crate) fn cached_member_list(&self, key: &(String, PathBuf)) -> Option<Known<MemberList>> {
-        let read_now = self.order.len();
-        let host = self.database.lock().ok()?;
-        let snapshot = host.snapshot();
-        let input = snapshot
-            .member_list_input(key)
-            .or_else(|| snapshot.member_list_input(&(key.0.clone(), PathBuf::new())))?;
-        let cached = crate::db::member_list_answer(snapshot.db(), input);
-        if !cached.list.unlisted.is_empty() && cached.read_at != read_now {
-            return None;
-        }
-
-        Some(Known::Yes(cached.list.clone()))
-    }
-
-    /// **Remember one member list**, with the files it was made of.
-    ///
-    /// An **empty** list is not remembered — `direct_members` answers one for a class whose declaration is not in the
-    /// index yet, and the contributor set would be empty, so nothing could invalidate it.
-    ///
-    /// A list with an `unlisted` base **is** remembered, tagged with [`CachedMemberList::read_at`]: the gap is a
-    /// statement about the files that have been read, so the entry is valid only while that set does not grow.
-    ///
-    /// # And a list made of facts that are not cooked is not remembered at all
-    ///
-    /// A summary is written from the file's **own text** first and revised when the file is **cooked**, and the two
-    /// disagree about scope: `_STD_BEGIN` is a name to a reader and `namespace std {` to a compiler, so a class's
-    /// members move — and appear — when its header is cooked. Measured on a real project's `<xstring>`:
-    /// `std::string* message; message->` offered **one** member before the cook and **58** after, and the
-    /// one-member list was then served from this cache for the rest of the session, because none of its contributors
-    /// changed and the class was found. A list of uncooked facts is therefore *not* cached: `cooked_reading` answers
-    /// for each contributor, and one miss means the facts may still be revised.
-    pub(crate) fn remember_member_list(&self, key: (String, PathBuf), list: &MemberList) {
-        if list.members.is_empty() {
-            return;
-        }
-
-        let mut contributors: Vec<PathBuf> = Vec::new();
-        for member in &list.members {
-            let Some(file) = self.path_of(member.fact.file) else {
-                continue;
-            };
-            if !contributors.iter().any(|held| held == &file) {
-                contributors.push(file.to_path_buf());
-            }
-        }
-        // **A list made of not-yet-cooked facts is cached like any other**, and the invalidation rule is what makes
-        // that safe: cooking a file calls [`ProjectIndex::forget_member_lists`] for it when its declarations *changed*,
-        // so the entry a raw reading produced is dropped the moment a cooked one disagrees with it. Refusing to cache
-        // it instead was measured as the whole cost of a cold request: `members_of("std")` — 6 080 members, 37 ms —
-        // was recomputed by **every** question that resolved a member of a `std::` type (one cold inlay: ~170 times,
-        // 6.3 s), because one of its contributors happened not to be cooked yet.
-
-        let read_at = self.order.len();
-
-        // **And under the empty path when no fact came from the asking file**: that list is the index's alone, so
-        // every other file that merely uses the class gets the same answer (see `cached_member_list`).
-        let shared = Arc::new(CachedMemberList {
-            contributors,
-            list: list.clone(),
-            read_at,
-        });
-        if let Ok(mut database) = self.database.lock() {
-            if !shared.contributors.iter().any(|file| file == &key.1) {
-                database.put_member_list(
-                    (key.0.clone(), PathBuf::new()),
-                    Arc::clone(&shared),
-                    MAX_CACHED_MEMBER_LISTS,
-                );
-            }
-            database.put_member_list(key, shared, MAX_CACHED_MEMBER_LISTS);
-        }
-    }
-
     /// **Is the branch this directive is written in one the configuration takes?** — the public form of
     /// [`ProjectIndex::a_guard_is_taken`], for a caller that must not *complain* about a branch nobody compiles.
     ///
@@ -1138,40 +1044,6 @@ impl ProjectIndex {
             )
         });
         visibility != Visibility::Inactive
-    }
-
-    /// **Drop every macro walk whose closure read `path`** — called wherever the index changes for it.
-    ///
-    /// `known_to_the_index` is [`ProjectIndex::insert_at`]'s question, and the rule is the one that function states for
-    /// the visibility walks: a file the index **already knew** can only change the walks that read it, while a file it
-    /// has never seen can change how an `#include "x.h"` resolves for a closure that does not contain it, so that one
-    /// clears both maps.
-    /// **Drop every member list one of whose contributors is `path`** — called wherever the index changes for it.
-    ///
-    /// The comparison is by [`normalize`], for the reason every path comparison in this file is: a summary is filed
-    /// under the resolver's spelling (`c:/…`) while an edit arrives with the client's (`C:\…`).
-    pub(crate) fn forget_member_lists(&self, path: &Path) {
-        let wanted = normalize(path);
-        let entries = if let Ok(host) = self.database.lock() {
-            host.snapshot().member_list_entries()
-        } else {
-            Vec::new()
-        };
-        let mut stale = HashSet::new();
-        for (key, cached) in entries {
-            if cached
-                .contributors
-                .iter()
-                .any(|file| normalize(file) == wanted)
-            {
-                stale.insert(key);
-            }
-        }
-        if !stale.is_empty()
-            && let Ok(mut database) = self.database.lock()
-        {
-            database.forget_member_list_keys(&stale);
-        }
     }
 }
 

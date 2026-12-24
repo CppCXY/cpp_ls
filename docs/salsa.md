@@ -152,23 +152,10 @@ In progress / do not mistake for finished:
 - the `ProjectIndex.names` field, its `NameIndex` updates, all named/scoped/spelling readers, and the legacy
   `NameIndex` type/tests are deleted. Only `Posting` identity/lowercase helpers remain from that module;
   `NameIndexCost` stays as a zero-valued report placeholder until Salsa memo/input memory is accounted.
-- `ProjectIndex.unit_closures` is deleted: module unit closures are `UnitClosureInput` values in the shared host,
-  read by the `unit_closure` tracked query (`CppSnapshot::unit_closure_input`). Visibility walks still keep their
-  own Mutex cache for now and are still cleared when a unit closure changes; the closure data itself is explicit
-  Salsa state.
-- per-root compile-command macros are `RootMacrosInput` in the shared host, read by the `root_macros` tracked
-  query (`CppSnapshot::root_macros_input`); `ProjectIndex.root_macros` Mutex is deleted. `install_root_macros`
-  replaces the input and still clears the remaining visible/macro answer caches.
-- the macro-names-in-force answer cache moved out of its `ProjectIndex.macro_names` Mutex into per-file
-  `MacroNamesInput` values in the shared host, read through `macro_names_in_force` (`CppSnapshot::macro_names_input`).
-  The host keeps one input handle per path and an active/contributors entry so invalidation can still drop by
-  contributor; this is storage migration (answers are still computed by the macro walk), not yet a pure Salsa
-  tracked computation. Macro walk/environment and visibility answer caches remain to be converted.
-- `ProjectIndex.macro_environments` and `ProjectIndex.macro_states_at` Mutex caches are also gone: the computed
-  per-(file,name) `MacroWalkInput` and per-(file,offset) `MacroStateInput` live in the shared host and are read
-  through `macro_walk_environment` / `macro_state_at` tracked queries. Host entries keep contributors and active
-  state for exact invalidation and bounded clearing; the walk computation itself is still in the controller-side
-  ProjectIndex method.
+- unit closures, root/default compile-command macros and module interface overrides are explicit Salsa inputs
+  (`UnitClosureInput`/`UnitClosuresInput`, `RootMacrosInput`, `DefaultMacrosInput`, `ModuleInterfaceOverridesInput`).
+  The old unit-closure/root-macro/macro-name/macro-environment/macro-state host answer caches are all deleted; pure
+  macro/visibility queries read the explicit inputs directly.
 - the earlier `visibility_walks`, `guard_answers` and `visibility_answers` host-input caches are all **deleted**:
   pure `workspace_visibility_walk` and `workspace_macro_state_at` queries replaced them; `a_guard_is_taken` now asks
   `index::environment::visibility_at` directly (backed by pure `macros_at`), and the legacy
@@ -182,17 +169,15 @@ In progress / do not mistake for finished:
 - type answers now live in `TypeAnswerInput` values keyed by the `u64` expression key, read via the `type_answer`
   tracked query (`CppSnapshot::type_answer_input`). The `ProjectIndex.type_answers` Mutex is deleted; host active
   entries preserve the 8192-entry clearing policy and per-file key deactivation for answers citing that file.
-- member-list answers now live in `MemberListInput` values keyed by `(class, asking path)` (with the existing
-  empty-path fallback), read via the `member_list_answer` tracked query. The `ProjectIndex.member_lists` Mutex is
-  deleted; host active entries preserve the 96-entry clearing policy, `read_at` freshness, and contributor-based
-  per-file deactivation. `CachedMemberList` remains the immutable answer value.
+- **member-list answer memo removed**: `MemberListInput`, `CachedMemberList`, host storage, put/forget/cache-count
+  methods and memory accounting are deleted. `members_of` now recomputes from the pure visibility/postings queries;
+  a dedicated pure member-list tracked query remains a future optimization.
 - completion snapshots now live in `CompletionNamesInput` values keyed by normalized root, read via the
   `completion_names_answer` tracked query (`CppSnapshot::completion_names_input`). `ProjectIndex.completion_names`
   Mutex is deleted; host active entries keep the bounded snapshot policy and preserve the rule that a root keeps
   its own snapshot while snapshots of other roots citing the edited file are dropped.
-- requested guard-answer bundles now live in `AnsweredGuardsInput` values keyed by normalized root, read via the
-  `answered_guards` tracked query (`CppSnapshot::answered_guards_input`). The `ProjectIndex.answered_guards` Mutex
-  is deleted; `stamp` / contributors / answer-map validation is unchanged and host active entries cap at 8 roots.
+- **answered-guard bundle memo removed**: `AnsweredGuardsInput`/`Value`/`Entry`, host storage, install/read helpers
+  and the session's pre-collection/install pass are deleted; guard checks call pure `visibility_at` → `macros_at`.
 - first pure workspace query: `WorkspaceFilesInput` is an ordered `Arc<Vec<FileSummaryInput>>` maintained by the
   host on summary insertion/forget, and `workspace_files_defining_macro(db, workspace, NameKey)` is a pure tracked
   query over it and the per-file `macro_definition_names` query. `ProjectIndex::files_defining_macro` now calls
@@ -289,7 +274,7 @@ Known temporary compromises which must be removed, not extended:
 | names | **done** — per-file Salsa postings, interned `NameKey`, workspace symbol search and visibility narrowing via Salsa; production `NameIndex` deleted | none |
 | cooked readings | `Arc<CookedFile>` published as `CookedReadingInput` per `(path, program)`; budget eviction deactivates host entries | `ProjectIndex.cooked` map still drives live readers; replace with Salsa query inputs |
 | macro/visibility answers | **done** — pure Salsa queries for macro names/environments/states and full visibility walk; old macro/visibility/guard/answered-guard host caches deleted; guard checks use pure `visibility_at` → `macros_at` | none |
-| definitions/types/members/completion | definition/type/member-list/completion snapshots in host Salsa inputs read by tracked getters; old Mutex fields deleted | computation still controller-side/write-on-read; convert to pure tracked queries and remove manual invalidation hooks |
+| definitions/types/members/completion | definition, member-list and answered-guard host memos removed; type answers and completion snapshots still host inputs | convert type and completion to pure tracked queries and remove their host storage |
 | visibility/unit closure inputs | **done** — `UnitClosuresInput`, root/default macros, module interfaces/overrides published as Salsa inputs; include-order/guard evaluation runs in pure visibility query | none |
 | reference search | Salsa posting candidate path exists; two-phase text/name candidate + semantic confirmation design documented above | move remaining NameIndex-era helpers into tracked occurrence queries; benchmark CodeLens resolve |
 | session lock | `RwLock<Option<Session>>` remains | final request-scoped `CppSnapshot` ownership + single writer rewrite |

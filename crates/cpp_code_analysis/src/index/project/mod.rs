@@ -708,34 +708,6 @@ struct SyntheticFactEntry {
     parameters: Arc<[index::params::ParameterFact]>,
 }
 
-/// One entry of [`ProjectIndex::member_lists`]: the members, and **what the answer was made of**.
-///
-/// The contributors are the files whose facts the list holds — every member's own file. An entry is dropped when one
-/// of them changes, which is the narrowest invalidation that is sound without recording which *bases* were walked:
-/// a base's members are in the list and carry the base's file.
-///
-/// # A list with an `unlisted` base, and the generation it was built at
-///
-/// A gap — "this base is not declared anywhere I can see" — is a statement about the **files that have been read**, not
-/// about the class, so such a list used to be remembered at all: every file that mentioned the class rebuilt it.
-/// Measured on a real project: `std::vector<LuaSyntaxNode>` 1.7 ms from one file and **20 ms** from the next, twelve
-/// lists built per pull and **zero hits**. Remembering it together with the **number of summaries at the time** is
-/// sound instead: a file being read is exactly what can fill the gap, so an entry built at an older count is treated as
-/// absent. A pull reads nothing new, so the count does not move and the entry is reused.
-#[derive(Debug)]
-pub struct CachedMemberList {
-    contributors: Vec<PathBuf>,
-    list: MemberList,
-    read_at: usize,
-}
-
-/// How many member lists [`ProjectIndex::member_lists`] may hold before it is emptied.
-///
-/// A list is a few hundred [`ProjectMember`]s, each with a `DeclFact`, so an entry is tens to a hundred kilobytes and
-/// this is a few tens of megabytes at worst. Cleared whole rather than evicted one at a time: the sets that matter
-/// are "the classes this file mentions", which are asked together.
-const MAX_CACHED_MEMBER_LISTS: usize = 96;
-
 /// One header declaration in [`ProjectIndex::completion_names`] — cloned once per declaration revision, so a
 /// completion's per-keystroke work is a prefix lookup instead of a visibility walk over every included file.
 #[derive(Debug, Clone)]

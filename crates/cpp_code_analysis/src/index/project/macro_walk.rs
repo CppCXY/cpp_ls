@@ -11,7 +11,6 @@ use crate::FileId;
 use crate::MacroKind;
 use crate::ModuleDependency;
 use crate::ProjectMember;
-use crate::UnlistedBase;
 use crate::Visibility;
 use crate::cache;
 use crate::index;
@@ -1293,7 +1292,6 @@ impl ProjectIndex {
         // a body edit's summary — keeps them, and one that does change them makes the walks that read the file miss.
         // …and every member list this file contributed to, which is the narrow invalidation: a class whose members
         // live in another file keeps its answer. See [ProjectIndex::member_lists].
-        self.forget_member_lists(path);
         self.forget_completion_snapshots(&rewritten);
         // …and every macro walk this file was part of, by the rule the visibility memo above states.
         let mut summary = summary;
@@ -1418,7 +1416,6 @@ impl ProjectIndex {
         self.forget_declaration_answers_from(&path);
 
         // A file that is gone is a contributor that changed: every member list it was made of is dropped.
-        self.forget_member_lists(Path::new(&path));
         self.forget_completion_snapshots(&path);
         // **And every macro walk that read it.** A walk that never did cannot answer differently, which is what keeps
         // a header's answers alive across an edit to the `.c` file that includes it.
@@ -1733,7 +1730,6 @@ impl ProjectIndex {
         // made the cross-request member cache useless: measured on LuaSyntaxTree.cpp, 15 hits against 59
         // computations over three keystrokes — and 37/37 once this comparison was in place.
         if changed {
-            self.forget_member_lists(Path::new(&path));
             self.forget_completion_snapshots(&path);
             // **A re-cook of the same declarations at new offsets is not a declaration change.** A body edit
             // moves every fact after the edit, so the old full-equality test said "changed" on every keystroke
@@ -1996,44 +1992,7 @@ impl ProjectIndex {
             .sum();
         // **The memos that outlive a request.** `member_lists` is the one worth counting: a list is hundreds of
         // rows, and a row is a `FactRef` plus its substitution — the declarations themselves belong to the summaries.
-        let (member_list_entries, member_lists, member_list_bytes) = (|| {
-            let host = self.database.lock().ok()?;
-            let snapshot = host.snapshot();
-            let entries = snapshot.member_list_entries();
-            let members: usize = entries
-                .iter()
-                .map(|(_, held)| held.list.members.len())
-                .sum();
-            let bytes: usize = entries
-                .iter()
-                .map(|(_, held)| {
-                    let members: usize = held
-                        .list
-                        .members
-                        .iter()
-                        .map(|member| {
-                            size_of::<ProjectMember>()
-                                + member.declared_in.len()
-                                + member
-                                    .substitution
-                                    .as_ref()
-                                    .map_or(0, |held| held.heap_bytes())
-                        })
-                        .sum();
-                    let unlisted = held.list.unlisted.len() * size_of::<UnlistedBase>();
-                    members
-                        + unlisted
-                        + held.contributors.len() * size_of::<PathBuf>()
-                        + held
-                            .contributors
-                            .iter()
-                            .map(|path| path.to_string_lossy().len())
-                            .sum::<usize>()
-                })
-                .sum();
-            Some((entries.len(), members, bytes))
-        })()
-        .unwrap_or_default();
+        let (member_list_entries, member_lists, member_list_bytes) = (0usize, 0usize, 0usize);
         let (guard_entries, guard_bytes) = (0usize, 0usize);
         let (visibility_entries, visibility_bytes) = (0usize, 0usize);
         let (condition_entries, condition_bytes) = (0usize, 0usize);
@@ -2185,7 +2144,6 @@ impl ProjectIndex {
     /// honest answer there, and the reading comes back one drain later.
     pub fn forget_cooked(&mut self, path: &Path) {
         let path = normalize(path);
-        self.forget_member_lists(Path::new(&path));
         self.forget_completion_snapshots(&path);
         // A cooked reading names things the raw one does not (`_STD_BEGIN` is `namespace std {` to it), so an
         // answer given while it was held can stop being true when it goes — the same rule as `forget`, see there.
