@@ -766,14 +766,12 @@ pub struct CachedCompletionNames {
 /// An environment is one name's candidates (a handful of facts) and a name set is tens of thousands of short strings,
 /// so a few hundred entries is tens of megabytes at worst. Cleared whole when full, like the other memos: the sets
 /// that matter are "the names this file asks about", which are asked together.
-const MAX_CACHED_MACRO_WALKS: usize = 256;
 
 /// How many per-offset macro states [`ProjectIndex::macros_at`] may hold before the map is emptied.
 ///
 /// One per `#if` condition the guard filter asked about. A colouring pass asks about the conditions of the regions
 /// its declarations are in, which is tens of files — so this bound is generous for one file and still bounds a
 /// session that walks a whole project; the state itself is a macro table, so the map is kept small on purpose.
-const MAX_CACHED_MACRO_STATES: usize = 256;
 
 /// How many declaration answers [`ProjectIndex::definition_answers`] may hold before it is emptied.
 ///

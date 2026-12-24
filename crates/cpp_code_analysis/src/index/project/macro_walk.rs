@@ -463,8 +463,6 @@ impl ProjectIndex {
         }
         if let Ok(mut database) = self.database.lock() {
             database.forget_visibility_walks_containing(None);
-            database.forget_macro_walks_containing(None);
-            database.forget_macro_states_containing(None);
         }
         self.changed = self.changed.wrapping_add(1);
     }
@@ -477,35 +475,11 @@ impl ProjectIndex {
             .unwrap_or_else(|| self.macros.clone())
     }
 
-    fn root_macros_name_the_compilation(&self, root: &str, name: &str) -> bool {
-        self.root_macros_arc()
-            .and_then(|known| {
-                known
-                    .get(&normalize(Path::new(root)))
-                    .map(|macros| macros.names_the_compilation(name))
-            })
-            .unwrap_or(false)
-    }
-
     fn root_macros_arc(&self) -> Option<Arc<HashMap<String, Marked>>> {
         let host = self.database.lock().ok()?;
         let snapshot = host.snapshot();
         let input = snapshot.root_macros_input()?;
         Some(crate::db::root_macros(snapshot.db(), input))
-    }
-
-    fn cached_macro_walk(&self, path: &str, name: &str) -> Option<Arc<MacroEnvironment>> {
-        let host = self.database.lock().ok()?;
-        let snapshot = host.snapshot();
-        let input = snapshot.macro_walk_input(path, name)?;
-        Some(crate::db::macro_walk_environment(snapshot.db(), input))
-    }
-
-    fn cached_macro_state(&self, path: &str, offset: usize) -> Option<Arc<Marked>> {
-        let host = self.database.lock().ok()?;
-        let snapshot = host.snapshot();
-        let input = snapshot.macro_state_input(path, offset)?;
-        Some(crate::db::macro_state_at(snapshot.db(), input))
     }
 
     fn cached_visibility_walk(&self, root: &str) -> Option<Arc<CachedWalk>> {
@@ -1378,7 +1352,6 @@ impl ProjectIndex {
         self.forget_guard_answers(path);
         self.forget_completion_snapshots(&rewritten);
         // …and every macro walk this file was part of, by the rule the visibility memo above states.
-        self.forget_macro_walks(path, known_to_the_index);
         let mut summary = summary;
         summary.path = path.to_path_buf();
 
@@ -1507,7 +1480,6 @@ impl ProjectIndex {
         self.forget_completion_snapshots(&path);
         // **And every macro walk that read it.** A walk that never did cannot answer differently, which is what keeps
         // a header's answers alive across an edit to the `.c` file that includes it.
-        self.forget_macro_walks(Path::new(&path), true);
 
         // **The cooked readings go with it, and they need the sequence to be taken back from the name index** — so
         // they are dropped before the file loses its number. A file that is no longer indexed must not keep answering
@@ -5200,84 +5172,41 @@ impl ProjectIndex {
     /// The cost is one traversal of the reachable files per caller, so a caller that asks about one position should
     /// use [`ProjectIndex::macro_definition`] and one that asks about many should hold this.
     pub fn macro_environment(&self, name: &str, visible_from: &Path) -> MacroEnvironment {
-        // **A name nothing defines cannot be a macro, and that is the answer most hovers want.** This walk is a
-        // traversal of every file the cursor can reach — **1.0 s** on `EmmyLuaCodeStyle` for `LSPHandle.cpp`'s
-        // standard-library closure — and a hover asks it about *every* name: a local, a member, a class, a `std::`
-        // type. The index already holds each file's `#define`/`#undef` by name, and the compilation's own table
-        // (the `-D`s and the compiler's predefines) holds the rest, so a name neither of them mentions is not a macro
-        // in any file and the walk can only return nothing. Two lookups instead of a closure walk.
-        //
-        // **A file the index has not read yet is the one case this can be wrong about**, and it degrades rather than
-        // lies: the answer is "no macro here", which is the same answer the walk would give for an unread file, and the
-        // name questions below it still answer. The macro the unread file defines comes back when the index reaches it
-        // — the memo is dropped for the file it arrives from.
-        if self.files_defining_macro(name).is_empty()
-            && !self.macros.names_the_compilation(name)
-            && !self.root_macros_name_the_compilation(&normalize(visible_from), name)
-        {
+        let root = normalize(visible_from);
+        let Ok(mut host) = self.database.lock() else {
             return MacroEnvironment {
                 name: name.to_string(),
                 candidates: Vec::new(),
             };
-        }
-        // **The walk is remembered, because it is the whole cost and it is asked again.** Measured on neovim:
-        // 1.19 s per walk, three identical walks in a row, and every repeated question paid it again — see
-        // [`ProjectIndex::macro_environments`] for the numbers and for the invalidation rule.
-        let key = (normalize(visible_from), name.to_string());
-        loop {
-            if let Some(cached) = self.cached_macro_walk(&key.0, &key.1) {
-                return cached.as_ref().clone();
-            }
-            let claim = format!("macro-environment\0{}\0{}", key.0, key.1);
-            if !self.claim_a_walk(&claim) {
-                self.wait_for_the_walk(&claim);
-                continue;
-            }
-            let _claimed = WalkClaim {
-                index: self,
-                root: claim,
-            };
-            // A builder can have finished between the lookup above and the claim. Re-check before paying the walk.
-            if let Some(cached) = self.cached_macro_walk(&key.0, &key.1) {
-                return cached.as_ref().clone();
-            }
-
-            let mut candidates = Vec::new();
-            let certain = self.certainly_in_the_translation_unit(visible_from);
-            // The walk's own visited set is the contributor list — the same evidence [`ProjectIndex::visibility`]
-            // keeps.
-            let mut visited = HashSet::new();
-
-            self.macro_candidates(
-                visible_from,
-                &mut Vec::new(),
-                false,
-                &mut visited,
-                &certain,
-                &mut Collecting::Name(name, &mut candidates),
-                &mut self.macros_of_root(&normalize(visible_from)),
-                None,
-            );
-
-            let environment = MacroEnvironment {
+        };
+        host.put_default_macros(&self.macros);
+        let root_macros = host.root_macros_input_or_empty();
+        let default_macros = host.default_macros_input();
+        let overrides = host.module_interface_overrides_input();
+        let snapshot = host.snapshot();
+        let (Some(workspace_files), Some(workspace)) = (
+            snapshot.workspace_files_input(),
+            snapshot.workspace_file_map_input(),
+        ) else {
+            return MacroEnvironment {
                 name: name.to_string(),
-                candidates,
+                candidates: Vec::new(),
             };
-
-            let mut contributors: Vec<String> = visited.into_iter().collect();
-            contributors.sort();
-            if let Ok(mut database) = self.database.lock() {
-                database.put_macro_walk(
-                    key.0.clone(),
-                    key.1.clone(),
-                    Arc::new(environment.clone()),
-                    contributors,
-                    MAX_CACHED_MACRO_WALKS,
-                );
-            }
-
-            return environment;
-        }
+        };
+        let root = crate::db::PathKey::new(snapshot.db(), root);
+        let name_key = crate::db::NameKey::new(snapshot.db(), name.to_string());
+        crate::db::workspace_macro_environment(
+            snapshot.db(),
+            workspace_files,
+            workspace,
+            root_macros,
+            default_macros,
+            overrides,
+            root,
+            name_key,
+        )
+        .as_ref()
+        .clone()
     }
 
     /// **Every macro name this file's environment defines**, from **one** walk of the include graph.
@@ -5335,52 +5264,30 @@ impl ProjectIndex {
     /// this and a caller asking about thousands of them should use the incremental state
     /// [`ProjectIndex::macro_environment`] builds while it walks.
     pub fn macros_at(&self, path: &Path, offset: usize) -> Marked {
-        // **The question is the offset, so the answer is keyed by it.** Every fact guarded by the same region asks
-        // for the same state — measured on `channel.c`: 18 asks, two distinct offsets, 71 ms each, 1.3 s of a
-        // semantic-token request whose classification was 1.3 ms.
-        let key = (normalize(path), offset);
-        loop {
-            if let Some(cached) = self.cached_macro_state(&key.0, key.1) {
-                return cached.as_ref().clone();
-            }
-            let claim = format!("macro-state\0{}\0{}", key.0, key.1);
-            if !self.claim_a_walk(&claim) {
-                self.wait_for_the_walk(&claim);
-                continue;
-            }
-            let _claimed = WalkClaim {
-                index: self,
-                root: claim,
-            };
-            if let Some(cached) = self.cached_macro_state(&key.0, key.1) {
-                return cached.as_ref().clone();
-            }
-            let mut state = self.macros_of_root(&key.0);
-            let certain = self.certainly_in_the_translation_unit(path);
-            let mut visited: HashSet<String> = HashSet::new();
-            self.macro_candidates(
-                path,
-                &mut Vec::new(),
-                false,
-                &mut visited,
-                &certain,
-                &mut Collecting::Nothing,
-                &mut state,
-                Some(offset),
-            );
-            let contributors: Vec<String> = visited.into_iter().collect();
-            if let Ok(mut database) = self.database.lock() {
-                database.put_macro_state(
-                    key.0.clone(),
-                    key.1,
-                    Arc::new(state.clone()),
-                    contributors,
-                    MAX_CACHED_MACRO_STATES,
-                );
-            }
-
-            return state;
-        }
+        let root = normalize(path);
+        let Ok(mut host) = self.database.lock() else {
+            return Marked::default();
+        };
+        host.put_default_macros(&self.macros);
+        let root_macros = host.root_macros_input_or_empty();
+        let default_macros = host.default_macros_input();
+        let overrides = host.module_interface_overrides_input();
+        let snapshot = host.snapshot();
+        let Some(workspace) = snapshot.workspace_file_map_input() else {
+            return Marked::default();
+        };
+        let root = crate::db::PathKey::new(snapshot.db(), root);
+        crate::db::workspace_macro_state_at(
+            snapshot.db(),
+            workspace,
+            root_macros,
+            default_macros,
+            overrides,
+            root,
+            offset,
+        )
+        .as_ref()
+        .clone()
     }
 
     /// The files this query reaches through **unguarded includes only** — no `#if` anywhere on the way.

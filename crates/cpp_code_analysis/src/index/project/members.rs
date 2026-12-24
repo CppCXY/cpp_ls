@@ -1185,14 +1185,6 @@ impl ProjectIndex {
     /// the visibility walks: a file the index **already knew** can only change the walks that read it, while a file it
     /// has never seen can change how an `#include "x.h"` resolves for a closure that does not contain it, so that one
     /// clears both maps.
-    pub(crate) fn forget_macro_walks(&self, path: &Path, known_to_the_index: bool) {
-        let wanted = normalize(path);
-        if let Ok(mut database) = self.database.lock() {
-            let contributor = known_to_the_index.then_some(wanted.as_str());
-            database.forget_macro_walks_containing(contributor);
-            database.forget_macro_states_containing(contributor);
-        }
-    }
     /// **Drop every member list one of whose contributors is `path`** — called wherever the index changes for it.
     ///
     /// The comparison is by [`normalize`], for the reason every path comparison in this file is: a summary is filed

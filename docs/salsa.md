@@ -244,6 +244,10 @@ In progress / do not mistake for finished:
   publishes the project default macro table; `workspace_macro_names_in_force(db, workspace, root_macros,
   default_macros, overrides, PathKey)` is a pure tracked query running the full macro state machine. `macro_names_in_force`
   now calls it; the old `MacroNamesInput` cache storage (host map, put/forget methods, invalidation calls) is deleted.
+- the same evaluator now backs all three macro queries: `workspace_macro_state_at(..., PathKey, offset)` (using
+  `Collecting::Nothing`) replaces `macros_at` and its `MacroStateInput` cache; `workspace_macro_environment(...,
+  root, NameKey)` (using `Collecting::Name`) replaces `macro_environment` and its `MacroWalkInput` cache. Both host
+  macro caches plus `put_macro_*`/`forget_macro_*` invalidation infrastructure are deleted.
 - the `ProjectIndex.declaration_shapes` map is deleted; `DeclarationShapeInput` values are host-managed per path
   (persisting across forget, as before), and `declaration_shape_of` is their tracked getter. Insert compares the
   previous input shape instead of a mutable map.
