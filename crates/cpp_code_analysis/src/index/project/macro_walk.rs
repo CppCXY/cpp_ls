@@ -431,8 +431,8 @@ impl ProjectIndex {
             .into_iter()
             .map(|(path, macros)| (normalize(Path::new(&path)), macros))
             .collect();
-        if let Ok(mut known) = self.root_macros.lock() {
-            *known = normalized;
+        if let Ok(mut database) = self.database.lock() {
+            database.put_root_macros(Arc::new(normalized));
         }
         if let Ok(mut walks) = self.visibility.lock() {
             walks.clear();
@@ -452,23 +452,26 @@ impl ProjectIndex {
     /// The macro environment a walk from `root` starts with — that root's own compilation when the session
     /// installed one, and the project-wide table otherwise (a hand-built index or a file with no command).
     pub(crate) fn macros_of_root(&self, root: &str) -> Marked {
-        self.root_macros
-            .lock()
-            .ok()
+        self.root_macros_arc()
             .and_then(|known| known.get(&normalize(Path::new(root))).cloned())
             .unwrap_or_else(|| self.macros.clone())
     }
 
     fn root_macros_name_the_compilation(&self, root: &str, name: &str) -> bool {
-        self.root_macros
-            .lock()
-            .ok()
+        self.root_macros_arc()
             .and_then(|known| {
                 known
                     .get(&normalize(Path::new(root)))
                     .map(|macros| macros.names_the_compilation(name))
             })
             .unwrap_or(false)
+    }
+
+    fn root_macros_arc(&self) -> Option<Arc<HashMap<String, Marked>>> {
+        let host = self.database.lock().ok()?;
+        let snapshot = host.snapshot();
+        let input = snapshot.root_macros_input()?;
+        Some(crate::db::root_macros(snapshot.db(), input))
     }
 
     pub(crate) fn invalidate_visibility_answers(&self, path: &Path, known: bool) {

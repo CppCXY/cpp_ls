@@ -479,7 +479,6 @@ pub struct ProjectIndex {
     /// [`ProjectIndex::macros`] is the first entry's approximation; visibility and macro walks from a root have
     /// to see that root's compile-command `-D`/`-U` flags, or a guarded include such as `#ifdef TARGET` is
     /// dropped before any of its declarations or macros can become visible.
-    root_macros: std::sync::Mutex<HashMap<String, Marked>>,
     /// **The compiler's implicit function declarations**.
     ///
     /// These are parsed from the bundled vendor headers but deliberately live outside `summaries`: a compiler

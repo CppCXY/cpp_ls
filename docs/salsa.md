@@ -156,6 +156,9 @@ In progress / do not mistake for finished:
   read by the `unit_closure` tracked query (`CppSnapshot::unit_closure_input`). Visibility walks still keep their
   own Mutex cache for now and are still cleared when a unit closure changes; the closure data itself is explicit
   Salsa state.
+- per-root compile-command macros are `RootMacrosInput` in the shared host, read by the `root_macros` tracked
+  query (`CppSnapshot::root_macros_input`); `ProjectIndex.root_macros` Mutex is deleted. `install_root_macros`
+  replaces the input and still clears the remaining visible/macro answer caches.
 - there are no Salsa `definitions` / visibility / member / type queries yet.
 
 Known temporary compromises which must be removed, not extended:
