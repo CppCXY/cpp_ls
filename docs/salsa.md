@@ -169,6 +169,11 @@ In progress / do not mistake for finished:
   through `macro_walk_environment` / `macro_state_at` tracked queries. Host entries keep contributors and active
   state for exact invalidation and bounded clearing; the walk computation itself is still in the controller-side
   ProjectIndex method.
+- visibility walks (`CachedWalk`) now live in per-root `VisibilityWalkInput`s in the shared host and are read
+  through the `visibility_walk` tracked query (`CppSnapshot::visibility_walk_input`). The `ProjectIndex.visibility`
+  Mutex is deleted; host entries are invalidated by unit-closure/root-macro changes and keep the same stamp /
+  fingerprint validation. The walk computation itself is still performed by the controller-side
+  `visible_files_with_modules` until it is rewritten as a pure query.
 - there are no Salsa `definitions` / visibility / member / type queries yet.
 
 Known temporary compromises which must be removed, not extended:

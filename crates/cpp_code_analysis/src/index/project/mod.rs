@@ -539,7 +539,6 @@ pub struct ProjectIndex {
     /// while the four walks from the headers it includes survive. A file the index has **never** seen still clears
     /// the whole map, because a new file can change how an `#include "x.h"` resolves for a closure that does not
     /// contain it. See [`ProjectIndex::insert_at`] and [`ProjectIndex::forget`].
-    visibility: std::sync::Mutex<HashMap<String, Arc<CachedWalk>>>,
     /// **Files a query found it could not answer from, and wants refined** — see
     /// [`ProjectIndex::ask_for_refinement`].
     ///
@@ -864,7 +863,7 @@ mod bases;
 
 pub(crate) use bases::*;
 
-mod macro_walk;
+pub(crate) mod macro_walk;
 
 pub(crate) use macro_walk::*;
 

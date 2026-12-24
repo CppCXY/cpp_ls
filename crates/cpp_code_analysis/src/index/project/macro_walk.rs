@@ -292,7 +292,6 @@ impl ProjectIndex {
             type_answers: std::sync::Mutex::new(HashMap::new()),
             type_hits: std::sync::atomic::AtomicU64::new(0),
             type_misses: std::sync::atomic::AtomicU64::new(0),
-            visibility: std::sync::Mutex::new(HashMap::new()),
             walking: std::sync::Mutex::new(HashSet::new()),
             walks_built: std::sync::atomic::AtomicU64::new(0),
             walks_hit: std::sync::atomic::AtomicU64::new(0),
@@ -434,10 +433,8 @@ impl ProjectIndex {
         if let Ok(mut database) = self.database.lock() {
             database.put_root_macros(Arc::new(normalized));
         }
-        if let Ok(mut walks) = self.visibility.lock() {
-            walks.clear();
-        }
         if let Ok(mut database) = self.database.lock() {
+            database.forget_visibility_walks_containing(None);
             database.forget_macro_walks_containing(None);
             database.forget_macro_states_containing(None);
             database.forget_macro_names_containing(None);
@@ -489,6 +486,13 @@ impl ProjectIndex {
         let snapshot = host.snapshot();
         let input = snapshot.macro_state_input(path, offset)?;
         Some(crate::db::macro_state_at(snapshot.db(), input))
+    }
+
+    fn cached_visibility_walk(&self, root: &str) -> Option<Arc<CachedWalk>> {
+        let host = self.database.lock().ok()?;
+        let snapshot = host.snapshot();
+        let input = snapshot.visibility_walk_input(root)?;
+        Some(crate::db::visibility_walk(snapshot.db(), input))
     }
 
     pub(crate) fn invalidate_visibility_answers(&self, path: &Path, known: bool) {
@@ -1597,14 +1601,12 @@ impl ProjectIndex {
         files.dedup();
         if let Ok(mut database) = self.database.lock() {
             database.put_unit_closure(module.to_string(), Arc::new(files));
+            database.forget_visibility_walks_containing(None);
         }
         // **And every remembered answer about visibility goes.** The memos were built before this module had a
         // closure — a walk that ran during the index pass, when the unit had not been read yet — and they are exactly
         // the question this changes. Measured: without this line the closure was recorded (223 files, confirmed) and
         // the cached walk still answered 151.
-        if let Ok(mut walks) = self.visibility.lock() {
-            walks.clear();
-        }
     }
 
     /// The files [`ProjectIndex::remember_the_unit_closure`] recorded, for a probe or a test.
@@ -2067,29 +2069,27 @@ impl ProjectIndex {
                 )
             })
             .unwrap_or_default();
-        let (visibility_entries, visibility_bytes) = self
-            .visibility
-            .lock()
-            .map(|walks| {
-                let bytes: usize = walks
-                    .values()
-                    .map(|walk| {
-                        // A walk's answer is one entry per file it reached, plus that file's name twice.
-                        let reached = walk.seen.visibility.len();
-                        let names: usize = walk
-                            .seen
-                            .visibility
-                            .keys()
-                            .map(|path| path.len() * 2 + 48)
-                            .sum();
-                        names
-                            + reached * size_of::<IncludeVisibility>()
-                            + walk.contributors.len() * size_of::<String>()
-                    })
+        let (visibility_entries, visibility_bytes) = (|| {
+            let host = self.database.lock().ok()?;
+            let snapshot = host.snapshot();
+            let inputs = snapshot.visibility_walk_inputs();
+            let mut bytes = 0usize;
+            for input in &inputs {
+                let walk = crate::db::visibility_walk(snapshot.db(), *input);
+                let reached = walk.seen.visibility.len();
+                let names: usize = walk
+                    .seen
+                    .visibility
+                    .keys()
+                    .map(|path| path.len() * 2 + 48)
                     .sum();
-                (walks.len(), bytes)
-            })
-            .unwrap_or_default();
+                bytes += names
+                    + reached * size_of::<IncludeVisibility>()
+                    + walk.contributors.len() * size_of::<String>();
+            }
+            Some((inputs.len(), bytes))
+        })()
+        .unwrap_or_default();
         let (condition_entries, condition_bytes) = self
             .visibility_answers
             .lock()
@@ -3543,11 +3543,7 @@ impl ProjectIndex {
         &self,
         from: &str,
     ) -> Option<(Vec<(String, IncludeVisibility)>, HashSet<String>)> {
-        let remembered = self
-            .visibility
-            .lock()
-            .ok()
-            .and_then(|walks| walks.get(from).cloned())?;
+        let remembered = self.cached_visibility_walk(from)?;
         let now = self.the_walks_fingerprint(&remembered.contributors);
 
         if now != remembered.fingerprint {
@@ -3720,9 +3716,9 @@ impl ProjectIndex {
                 .map(|(path, visibility)| (path.clone(), *visibility))
                 .collect(),
         );
-        if let Ok(mut walks) = self.visibility.lock() {
-            walks.insert(
-                from,
+        if let Ok(mut database) = self.database.lock() {
+            database.put_visibility_walk(
+                from.clone(),
                 Arc::new(CachedWalk {
                     seen: Arc::new(seen),
                     contributors: Arc::new(contributors),
@@ -3747,11 +3743,7 @@ impl ProjectIndex {
         from: &Path,
     ) -> (Arc<Seen>, Arc<Vec<(u32, IncludeVisibility)>>) {
         let from = normalize(from);
-        let remembered = self
-            .visibility
-            .lock()
-            .ok()
-            .and_then(|walks| walks.get(&from).cloned());
+        let remembered = self.cached_visibility_walk(&from);
         if let Some(known) = remembered {
             // **The stamp first.** A request asks the same closure question thousands of times, and between its
             // questions the index does not change at all: the walk built (or validated) at this stamp answers without
@@ -3778,8 +3770,8 @@ impl ProjectIndex {
                         ),
                     )
                 };
-                if let Ok(mut walks) = self.visibility.lock() {
-                    walks.insert(
+                if let Ok(mut database) = self.database.lock() {
+                    database.put_visibility_walk(
                         from.clone(),
                         Arc::new(CachedWalk {
                             seen: Arc::clone(&known.seen),
@@ -3795,12 +3787,7 @@ impl ProjectIndex {
         }
         // A miss builds through the one implementation of the walk, and the freshly memoised entry is the answer.
         let _ = self.visible_files_with_modules(Path::new(&from));
-        if let Some(known) = self
-            .visibility
-            .lock()
-            .ok()
-            .and_then(|walks| walks.get(&from).cloned())
-        {
+        if let Some(known) = self.cached_visibility_walk(&from) {
             return (Arc::clone(&known.seen), Arc::clone(&known.files));
         }
         (Arc::new(Seen::default()), Arc::new(Vec::new()))
@@ -6204,7 +6191,7 @@ impl GuardWalk {
 /// fingerprint. The fingerprint is what decides whether the entry may still answer — see
 /// [`ProjectIndex::the_walks_fingerprint`].
 #[derive(Debug, Clone)]
-pub(crate) struct CachedWalk {
+pub struct CachedWalk {
     pub(crate) seen: Arc<Seen>,
     pub(crate) contributors: Arc<Vec<String>>,
     /// The inputs this walk was made of, as one number. An entry answers only while every contributor's

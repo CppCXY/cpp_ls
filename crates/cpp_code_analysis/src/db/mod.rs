@@ -74,6 +74,7 @@ pub struct CppSnapshot {
     macro_names: Arc<HashMap<String, MacroNamesEntry>>,
     macro_walks: Arc<HashMap<(String, String), MacroWalkEntry>>,
     macro_states: Arc<HashMap<(String, usize), MacroStateEntry>>,
+    visibility_walks: Arc<HashMap<String, VisibilityWalkEntry>>,
 }
 
 impl CppSnapshot {
@@ -132,6 +133,21 @@ impl CppSnapshot {
             .filter(|entry| entry.active)
             .map(|entry| entry.input)
     }
+
+    pub fn visibility_walk_input(&self, root: &str) -> Option<VisibilityWalkInput> {
+        self.visibility_walks
+            .get(root)
+            .filter(|entry| entry.active)
+            .map(|entry| entry.input)
+    }
+
+    pub fn visibility_walk_inputs(&self) -> Vec<VisibilityWalkInput> {
+        self.visibility_walks
+            .values()
+            .filter(|entry| entry.active)
+            .map(|entry| entry.input)
+            .collect()
+    }
 }
 
 /// **The sole owner of mutable database state.** One writer calls `put_source`; readers receive [`CppSnapshot`].
@@ -163,6 +179,7 @@ pub struct CppDatabaseHost {
     macro_names: Arc<HashMap<String, MacroNamesEntry>>,
     macro_walks: Arc<HashMap<(String, String), MacroWalkEntry>>,
     macro_states: Arc<HashMap<(String, usize), MacroStateEntry>>,
+    visibility_walks: Arc<HashMap<String, VisibilityWalkEntry>>,
     /// **The live rendering inputs in use order.** A Salsa input cannot be dropped, so the value it carries has
     /// to be cleared when the view exceeds this small bound; otherwise every file ever viewed would keep its
     /// `RenderedCooked` alive for the life of the session. The Session's cook cache still owns the canonical
@@ -194,6 +211,7 @@ impl Default for CppDatabaseHost {
             macro_names: Arc::new(HashMap::new()),
             macro_walks: Arc::new(HashMap::new()),
             macro_states: Arc::new(HashMap::new()),
+            visibility_walks: Arc::new(HashMap::new()),
             rendering_order: VecDeque::new(),
             texts: HashMap::new(),
         }
@@ -219,6 +237,7 @@ impl CppDatabaseHost {
             macro_names: Arc::clone(&self.macro_names),
             macro_walks: Arc::clone(&self.macro_walks),
             macro_states: Arc::clone(&self.macro_states),
+            visibility_walks: Arc::clone(&self.visibility_walks),
         }
     }
 
@@ -509,6 +528,51 @@ impl CppDatabaseHost {
                         .any(|file| file.as_str() == wanted)
                 })
             {
+                entry.active = false;
+            }
+        }
+    }
+
+    pub fn put_visibility_walk(
+        &mut self,
+        root: String,
+        walk: Arc<crate::index::project::macro_walk::CachedWalk>,
+    ) -> VisibilityWalkInput {
+        let map = Arc::make_mut(&mut self.visibility_walks);
+        if let Some(entry) = map.get_mut(&root) {
+            if !Arc::ptr_eq(&entry.input.walk(&self.db).0, &walk) {
+                entry
+                    .input
+                    .set_walk(&mut self.db)
+                    .to(SharedCachedWalk(walk));
+            }
+            entry.active = true;
+            return entry.input;
+        }
+        let input = VisibilityWalkInput::new(&self.db, SharedCachedWalk(walk));
+        map.insert(
+            root,
+            VisibilityWalkEntry {
+                input,
+                active: true,
+            },
+        );
+        input
+    }
+
+    pub fn forget_visibility_walks_containing(&mut self, contributor: Option<&str>) {
+        let map = Arc::make_mut(&mut self.visibility_walks);
+        for entry in map.values_mut() {
+            let contains = contributor.is_none_or(|wanted| {
+                entry
+                    .input
+                    .walk(&self.db)
+                    .0
+                    .contributors
+                    .iter()
+                    .any(|file| file.as_str() == wanted)
+            });
+            if entry.active && contains {
                 entry.active = false;
             }
         }
@@ -1002,6 +1066,37 @@ struct MacroWalkEntry {
 struct MacroStateEntry {
     input: MacroStateInput,
     contributors: Arc<Vec<String>>,
+    active: bool,
+}
+
+#[derive(Clone)]
+pub struct SharedCachedWalk(pub(crate) Arc<crate::index::project::macro_walk::CachedWalk>);
+
+impl PartialEq for SharedCachedWalk {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for SharedCachedWalk {}
+
+#[salsa::input]
+pub struct VisibilityWalkInput {
+    #[returns(ref)]
+    pub walk: SharedCachedWalk,
+}
+
+#[salsa::tracked(returns(clone), no_eq)]
+pub fn visibility_walk(
+    db: &dyn CppDb,
+    input: VisibilityWalkInput,
+) -> Arc<crate::index::project::macro_walk::CachedWalk> {
+    Arc::clone(&input.walk(db).0)
+}
+
+#[derive(Clone)]
+struct VisibilityWalkEntry {
+    input: VisibilityWalkInput,
     active: bool,
 }
 
