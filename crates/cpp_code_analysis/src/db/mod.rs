@@ -2076,6 +2076,13 @@ pub fn workspace_symbol_spellings(
     Arc::new(spellings)
 }
 
+/// Pure per-summary digest of everything a visibility/macro walk reads from that summary (include targets and
+/// guards, conditional branches, macro facts, module metadata). Replaces the mutable `ProjectIndex.walk_inputs` map.
+#[salsa::tracked(returns(copy), no_eq)]
+pub fn summary_walk_inputs(db: &dyn CppDb, input: FileSummaryInput) -> u64 {
+    crate::index::project::macro_walk::the_walk_inputs_of(&file_summary(db, input))
+}
+
 /// **The input of one parse**: the file text entry, the rendering made from it, and the per-file compiler
 /// configuration. It is an input rather than a query argument because Salsa only interns `Eq` query arguments,
 /// and a rendering deliberately has identity equality (see [`SharedRendering`]).

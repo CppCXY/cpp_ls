@@ -225,6 +225,9 @@ In progress / do not mistake for finished:
   them. Cooked lookups use the published normalized path (not `summary.path`, whose spelling can differ).
 - `workspace_symbol_spellings` is a pure tracked query building the lowercase spelling buckets over the same
   workspace summary+cooked inputs; `symbol_spellings` now clones its result instead of looping host snapshots.
+- the mutable `ProjectIndex.walk_inputs` digest map is deleted. `summary_walk_inputs(FileSummaryInput)` is now a
+  pure tracked query computing the include/guard/macro/module digest from the summary input; fingerprint
+  validation looks it up through a short snapshot instead of reading a controller-updated map.
 - there are no Salsa `definitions` / visibility / member / type queries yet.
 
 Known temporary compromises which must be removed, not extended:

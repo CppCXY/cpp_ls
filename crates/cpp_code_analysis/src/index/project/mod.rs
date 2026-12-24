@@ -651,10 +651,6 @@ pub struct ProjectIndex {
     /// **What the visibility walks read from each file**, as one number — see
     /// [`ProjectIndex::the_walks_fingerprint`].
     ///
-    /// Kept per file rather than recomputed from the summaries when a walk is validated: validating a walk reads one
-    /// entry per contributor, and a closure here is over a thousand files, so hashing their includes and macro facts
-    /// on every query would cost more than the walk it is validating.
-    walk_inputs: HashMap<String, u64>,
     /// **Facts a query synthesized and the index interned for it** — the arena [`FactRef::SYNTHETIC_READING`] names.
     ///
     /// A [`FactRef`] has to name an arena entry, and a row a query *made up* — Unreal's generated `Super`/`ThisClass`

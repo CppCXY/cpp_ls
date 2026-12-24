@@ -1459,12 +1459,6 @@ impl ProjectIndex {
             self.module_interfaces.insert(full, path.clone());
         }
 
-        // **What a walk reads from this file**, recorded as it is filed: the includes it resolved, the conditions its
-        // guards ask, and the macro facts a condition can read — and nothing else. A body edit changes none of them,
-        // which is what lets the walk that read this file keep answering. See
-        // [`ProjectIndex::the_walks_fingerprint`].
-        self.walk_inputs
-            .insert(path.clone(), the_walk_inputs_of(&summary));
         let shared = Arc::new(summary);
         if let Some(file) = self.file_id_of(Path::new(&path))
             && let Ok(mut database) = self.database.lock()
@@ -1512,11 +1506,6 @@ impl ProjectIndex {
         // only bookkeeping — the test `name_index_agrees_with_the_scan::after_every_kind_of_edit` caught a query
         // between a forget and the next insert answering from a walk that still had the forgotten file in it.
         self.invalidate_visibility_answers(Path::new(&path), true);
-        // **And the reading a walk takes from this file**, which is now what decides whether the walks that read it
-        // answer: with the entry gone, every walk whose closure contained this file misses its fingerprint and is
-        // rebuilt, and one that never read it answers exactly as before — the correctness rule the old contributor
-        // drop implemented, without the cost of dropping entries that could not have changed.
-        self.walk_inputs.remove(&path);
         // **A file that is gone is a declaration change for the answers that cite it, not for every answer.**
         // The global clear here made a `forget`-then-insert edit — which is every keystroke — throw away every
         // header's class and definition answer. Keep the answers about files that did not move; the re-insert
@@ -3445,13 +3434,18 @@ impl ProjectIndex {
                 fingerprint = fingerprint.wrapping_mul(FNV_PRIME);
             }
         };
+        let snapshot = self.database.lock().ok().map(|host| host.snapshot());
         for path in contributors {
             eat(cache::fnv1a64(path.as_bytes()));
-            eat(self
-                .walk_inputs
-                .get(path)
-                .copied()
-                .unwrap_or(NOT_IN_THE_INDEX));
+            let digest = snapshot
+                .as_ref()
+                .and_then(|snapshot| {
+                    snapshot
+                        .file_summary_input(path)
+                        .map(|input| crate::db::summary_walk_inputs(snapshot.db(), input))
+                })
+                .unwrap_or(NOT_IN_THE_INDEX);
+            eat(digest);
         }
         fingerprint
     }
