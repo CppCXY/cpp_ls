@@ -72,6 +72,8 @@ pub struct CppSnapshot {
     unit_closures: Arc<HashMap<String, UnitClosureInput>>,
     root_macros: Option<RootMacrosInput>,
     macro_names: Arc<HashMap<String, MacroNamesEntry>>,
+    macro_walks: Arc<HashMap<(String, String), MacroWalkEntry>>,
+    macro_states: Arc<HashMap<(String, usize), MacroStateEntry>>,
 }
 
 impl CppSnapshot {
@@ -116,6 +118,20 @@ impl CppSnapshot {
             .filter(|entry| entry.active)
             .map(|entry| entry.input)
     }
+
+    pub fn macro_walk_input(&self, path: &str, name: &str) -> Option<MacroWalkInput> {
+        self.macro_walks
+            .get(&(path.to_string(), name.to_string()))
+            .filter(|entry| entry.active)
+            .map(|entry| entry.input)
+    }
+
+    pub fn macro_state_input(&self, path: &str, offset: usize) -> Option<MacroStateInput> {
+        self.macro_states
+            .get(&(path.to_string(), offset))
+            .filter(|entry| entry.active)
+            .map(|entry| entry.input)
+    }
 }
 
 /// **The sole owner of mutable database state.** One writer calls `put_source`; readers receive [`CppSnapshot`].
@@ -145,6 +161,8 @@ pub struct CppDatabaseHost {
     unit_closures: Arc<HashMap<String, UnitClosureInput>>,
     root_macros: Option<RootMacrosInput>,
     macro_names: Arc<HashMap<String, MacroNamesEntry>>,
+    macro_walks: Arc<HashMap<(String, String), MacroWalkEntry>>,
+    macro_states: Arc<HashMap<(String, usize), MacroStateEntry>>,
     /// **The live rendering inputs in use order.** A Salsa input cannot be dropped, so the value it carries has
     /// to be cleared when the view exceeds this small bound; otherwise every file ever viewed would keep its
     /// `RenderedCooked` alive for the life of the session. The Session's cook cache still owns the canonical
@@ -174,6 +192,8 @@ impl Default for CppDatabaseHost {
             unit_closures: Arc::new(HashMap::new()),
             root_macros: None,
             macro_names: Arc::new(HashMap::new()),
+            macro_walks: Arc::new(HashMap::new()),
+            macro_states: Arc::new(HashMap::new()),
             rendering_order: VecDeque::new(),
             texts: HashMap::new(),
         }
@@ -197,6 +217,8 @@ impl CppDatabaseHost {
             unit_closures: Arc::clone(&self.unit_closures),
             root_macros: self.root_macros,
             macro_names: Arc::clone(&self.macro_names),
+            macro_walks: Arc::clone(&self.macro_walks),
+            macro_states: Arc::clone(&self.macro_states),
         }
     }
 
@@ -373,6 +395,111 @@ impl CppDatabaseHost {
 
     pub fn forget_macro_names_containing(&mut self, contributor: Option<&str>) {
         let map = Arc::make_mut(&mut self.macro_names);
+        for entry in map.values_mut() {
+            if entry.active
+                && contributor.is_none_or(|wanted| {
+                    entry
+                        .contributors
+                        .iter()
+                        .any(|file| file.as_str() == wanted)
+                })
+            {
+                entry.active = false;
+            }
+        }
+    }
+
+    pub fn put_macro_walk(
+        &mut self,
+        path: String,
+        name: String,
+        environment: Arc<crate::index::project::MacroEnvironment>,
+        contributors: Vec<String>,
+        cap: usize,
+    ) -> MacroWalkInput {
+        let key = (path, name);
+        let map = Arc::make_mut(&mut self.macro_walks);
+        if let Some(entry) = map.get_mut(&key) {
+            if !Arc::ptr_eq(&entry.input.environment(&self.db).0, &environment) {
+                entry
+                    .input
+                    .set_environment(&mut self.db)
+                    .to(SharedMacroWalkEnvironment(environment));
+            }
+            entry.contributors = Arc::new(contributors);
+            entry.active = true;
+            return entry.input;
+        }
+        if map.len() >= cap {
+            for entry in map.values_mut() {
+                entry.active = false;
+            }
+        }
+        let input = MacroWalkInput::new(&self.db, SharedMacroWalkEnvironment(environment));
+        map.insert(
+            key,
+            MacroWalkEntry {
+                input,
+                contributors: Arc::new(contributors),
+                active: true,
+            },
+        );
+        input
+    }
+
+    pub fn put_macro_state(
+        &mut self,
+        path: String,
+        offset: usize,
+        state: Arc<crate::include::graph::Marked>,
+        contributors: Vec<String>,
+        cap: usize,
+    ) -> MacroStateInput {
+        let key = (path, offset);
+        let map = Arc::make_mut(&mut self.macro_states);
+        if let Some(entry) = map.get_mut(&key) {
+            if !Arc::ptr_eq(&entry.input.state(&self.db), &state) {
+                entry.input.set_state(&mut self.db).to(state);
+            }
+            entry.contributors = Arc::new(contributors);
+            entry.active = true;
+            return entry.input;
+        }
+        if map.len() >= cap {
+            for entry in map.values_mut() {
+                entry.active = false;
+            }
+        }
+        let input = MacroStateInput::new(&self.db, state);
+        map.insert(
+            key,
+            MacroStateEntry {
+                input,
+                contributors: Arc::new(contributors),
+                active: true,
+            },
+        );
+        input
+    }
+
+    pub fn forget_macro_walks_containing(&mut self, contributor: Option<&str>) {
+        let map = Arc::make_mut(&mut self.macro_walks);
+        for entry in map.values_mut() {
+            if entry.active
+                && contributor.is_none_or(|wanted| {
+                    entry
+                        .contributors
+                        .iter()
+                        .any(|file| file.as_str() == wanted)
+                })
+            {
+                entry.active = false;
+            }
+        }
+    }
+
+    pub fn forget_macro_states_containing(&mut self, contributor: Option<&str>) {
+        let map = Arc::make_mut(&mut self.macro_states);
         for entry in map.values_mut() {
             if entry.active
                 && contributor.is_none_or(|wanted| {
@@ -821,6 +948,59 @@ pub fn macro_names_in_force(db: &dyn CppDb, input: MacroNamesInput) -> Arc<HashS
 #[derive(Clone)]
 struct MacroNamesEntry {
     input: MacroNamesInput,
+    contributors: Arc<Vec<String>>,
+    active: bool,
+}
+
+#[salsa::input]
+pub struct MacroWalkInput {
+    #[returns(ref)]
+    pub environment: SharedMacroWalkEnvironment,
+}
+
+#[derive(Clone)]
+pub struct SharedMacroWalkEnvironment(pub Arc<crate::index::project::MacroEnvironment>);
+
+impl PartialEq for SharedMacroWalkEnvironment {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for SharedMacroWalkEnvironment {}
+
+#[salsa::tracked(returns(clone), no_eq)]
+pub fn macro_walk_environment(
+    db: &dyn CppDb,
+    input: MacroWalkInput,
+) -> Arc<crate::index::project::MacroEnvironment> {
+    Arc::clone(&input.environment(db).0)
+}
+
+#[salsa::input]
+pub struct MacroStateInput {
+    #[returns(ref)]
+    pub state: Arc<crate::include::graph::Marked>,
+}
+
+#[salsa::tracked(returns(clone), no_eq)]
+pub fn macro_state_at(
+    db: &dyn CppDb,
+    input: MacroStateInput,
+) -> Arc<crate::include::graph::Marked> {
+    Arc::clone(input.state(db))
+}
+
+#[derive(Clone)]
+struct MacroWalkEntry {
+    input: MacroWalkInput,
+    contributors: Arc<Vec<String>>,
+    active: bool,
+}
+
+#[derive(Clone)]
+struct MacroStateEntry {
+    input: MacroStateInput,
     contributors: Arc<Vec<String>>,
     active: bool,
 }

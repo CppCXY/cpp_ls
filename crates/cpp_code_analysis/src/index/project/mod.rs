@@ -635,31 +635,6 @@ pub struct ProjectIndex {
     /// same fact is asked again on every pull that names the declaration: measured on the real project, the
     /// uncached filter took a diagnostic pull from **28 ms to 71 ms** (`lsp_status`).
     guard_answers: std::sync::Mutex<HashMap<(String, usize, u32), Visibility>>,
-    /// **The macro environment of one `(name, file)`** — [`ProjectIndex::macro_environment`]'s walk, remembered.
-    ///
-    /// The walk is the expensive half of every macro question and it does not depend on the offset, but it was done
-    /// again for every ask. Measured on neovim (`arglist.c`, 853 files in the closure): **1.19 s per walk**, three
-    /// identical walks in a row, and the cost landed on the user as `end`: a hover on a member whose name is a macro
-    /// (`buf->b_fnum`) took **3.2 s**, and took 3.2 s *again* on the next hover. `semanticTokens` paid it too — one
-    /// walk for the whole file's name set, which is what [`ProjectIndex::macro_names_in_force`] is for.
-    ///
-    /// Invalidated exactly like [`ProjectIndex::visibility`]: an entry is dropped when a file it read is re-read (the
-    /// contributors are recorded with it), and the whole map is cleared when a file the index has never seen arrives,
-    /// because that can change how an `#include` resolves for a closure that does not contain it.
-    macro_environments: std::sync::Mutex<HashMap<(String, String), CachedMacroWalk>>,
-    /// **The macro state at one offset of one file** — [`ProjectIndex::macros_at`], remembered.
-    ///
-    /// This is the walk behind *every* `#if` decision the index makes for a declaration — the guard filter every
-    /// candidate of a name passes through ([`ProjectIndex::a_guard_is_taken`]). It was not remembered, and it costs
-    /// **71 ms** per call on `wtypes.h` (a MinGW header included through `windows.h`): measured on neovim's
-    /// `channel.c`, one semantic-token request asked for **18 states — two distinct offsets, nine times each** — and
-    /// paid **1.3 s**, of which the classification itself was 1.3 ms. The cache is keyed by the offset because that is
-    /// the question; the guard verdicts on top of it are keyed by the fact, which is what made the same state be
-    /// computed once per fact.
-    ///
-    /// Invalidated exactly like [`ProjectIndex::macro_environments`]: an entry is dropped when a file it read is
-    /// re-read, and the whole map when a file the index has never seen arrives.
-    macro_states_at: std::sync::Mutex<HashMap<(String, usize), Arc<CachedMacroState>>>,
     /// **The guard verdicts a query's one walk answered**, per file it was asked from — see
     /// [`ProjectIndex::answer_the_guards`] and [`ProjectIndex::install_answered_guards`].
     ///
@@ -801,26 +776,6 @@ struct CachedMemberList {
 /// this is a few tens of megabytes at worst. Cleared whole rather than evicted one at a time: the sets that matter
 /// are "the classes this file mentions", which are asked together.
 const MAX_CACHED_MEMBER_LISTS: usize = 96;
-
-/// One entry of [`ProjectIndex::macro_environments`]: the answer, and **the files it was made of**.
-///
-/// The contributor rule is [`ProjectIndex::visibility`]'s, for the same reason: a walk's answer is a function of the
-/// files it read, so a re-read of one of them invalidates precisely this entry and nothing else.
-#[derive(Debug)]
-struct CachedMacroWalk {
-    contributors: Vec<String>,
-    environment: MacroEnvironment,
-}
-
-/// One entry of [`ProjectIndex::macro_states_at`]: the state, and **the files it was made of**.
-///
-/// Shared by every question about that offset — the guard filter asks once per fact, and the answer is the same
-/// object — so it is held behind an `Arc` rather than cloned for each caller.
-#[derive(Debug)]
-struct CachedMacroState {
-    contributors: Vec<String>,
-    state: Marked,
-}
 
 /// One header declaration in [`ProjectIndex::completion_names`] — cloned once per declaration revision, so a
 /// completion's per-keystroke work is a prefix lookup instead of a visibility walk over every included file.

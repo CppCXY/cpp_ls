@@ -164,6 +164,11 @@ In progress / do not mistake for finished:
   The host keeps one input handle per path and an active/contributors entry so invalidation can still drop by
   contributor; this is storage migration (answers are still computed by the macro walk), not yet a pure Salsa
   tracked computation. Macro walk/environment and visibility answer caches remain to be converted.
+- `ProjectIndex.macro_environments` and `ProjectIndex.macro_states_at` Mutex caches are also gone: the computed
+  per-(file,name) `MacroWalkInput` and per-(file,offset) `MacroStateInput` live in the shared host and are read
+  through `macro_walk_environment` / `macro_state_at` tracked queries. Host entries keep contributors and active
+  state for exact invalidation and bounded clearing; the walk computation itself is still in the controller-side
+  ProjectIndex method.
 - there are no Salsa `definitions` / visibility / member / type queries yet.
 
 Known temporary compromises which must be removed, not extended:

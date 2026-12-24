@@ -1188,33 +1188,11 @@ impl ProjectIndex {
     /// clears both maps.
     pub(crate) fn forget_macro_walks(&self, path: &Path, known_to_the_index: bool) {
         let wanted = normalize(path);
-        if let Ok(mut walks) = self.macro_environments.lock() {
-            if known_to_the_index {
-                walks.retain(|_, cached| {
-                    !cached
-                        .contributors
-                        .iter()
-                        .any(|file| file.as_str() == wanted.as_str())
-                });
-            } else {
-                walks.clear();
-            }
-        }
         if let Ok(mut database) = self.database.lock() {
-            database.forget_macro_names_containing(known_to_the_index.then_some(wanted.as_str()));
-        }
-        // **And the per-offset states**, which are built by the same walk and invalidated by the same evidence.
-        if let Ok(mut states) = self.macro_states_at.lock() {
-            if known_to_the_index {
-                states.retain(|_, cached| {
-                    !cached
-                        .contributors
-                        .iter()
-                        .any(|file| file.as_str() == wanted.as_str())
-                });
-            } else {
-                states.clear();
-            }
+            let contributor = known_to_the_index.then_some(wanted.as_str());
+            database.forget_macro_walks_containing(contributor);
+            database.forget_macro_names_containing(contributor);
+            database.forget_macro_states_containing(contributor);
         }
     }
     /// **Drop every member list one of whose contributors is `path`** — called wherever the index changes for it.

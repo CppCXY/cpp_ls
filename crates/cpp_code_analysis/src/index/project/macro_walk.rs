@@ -437,13 +437,9 @@ impl ProjectIndex {
         if let Ok(mut walks) = self.visibility.lock() {
             walks.clear();
         }
-        if let Ok(mut known) = self.macro_environments.lock() {
-            known.clear();
-        }
-        if let Ok(mut known) = self.macro_states_at.lock() {
-            known.clear();
-        }
         if let Ok(mut database) = self.database.lock() {
+            database.forget_macro_walks_containing(None);
+            database.forget_macro_states_containing(None);
             database.forget_macro_names_containing(None);
         }
         self.changed = self.changed.wrapping_add(1);
@@ -479,6 +475,20 @@ impl ProjectIndex {
         let snapshot = host.snapshot();
         let input = snapshot.macro_names_input(path)?;
         Some(crate::db::macro_names_in_force(snapshot.db(), input))
+    }
+
+    fn cached_macro_walk(&self, path: &str, name: &str) -> Option<Arc<MacroEnvironment>> {
+        let host = self.database.lock().ok()?;
+        let snapshot = host.snapshot();
+        let input = snapshot.macro_walk_input(path, name)?;
+        Some(crate::db::macro_walk_environment(snapshot.db(), input))
+    }
+
+    fn cached_macro_state(&self, path: &str, offset: usize) -> Option<Arc<Marked>> {
+        let host = self.database.lock().ok()?;
+        let snapshot = host.snapshot();
+        let input = snapshot.macro_state_input(path, offset)?;
+        Some(crate::db::macro_state_at(snapshot.db(), input))
     }
 
     pub(crate) fn invalidate_visibility_answers(&self, path: &Path, known: bool) {
@@ -5261,10 +5271,8 @@ impl ProjectIndex {
         // [`ProjectIndex::macro_environments`] for the numbers and for the invalidation rule.
         let key = (normalize(visible_from), name.to_string());
         loop {
-            if let Ok(memo) = self.macro_environments.lock()
-                && let Some(cached) = memo.get(&key)
-            {
-                return cached.environment.clone();
+            if let Some(cached) = self.cached_macro_walk(&key.0, &key.1) {
+                return cached.as_ref().clone();
             }
             let claim = format!("macro-environment\0{}\0{}", key.0, key.1);
             if !self.claim_a_walk(&claim) {
@@ -5276,10 +5284,8 @@ impl ProjectIndex {
                 root: claim,
             };
             // A builder can have finished between the lookup above and the claim. Re-check before paying the walk.
-            if let Ok(memo) = self.macro_environments.lock()
-                && let Some(cached) = memo.get(&key)
-            {
-                return cached.environment.clone();
+            if let Some(cached) = self.cached_macro_walk(&key.0, &key.1) {
+                return cached.as_ref().clone();
             }
 
             let mut candidates = Vec::new();
@@ -5306,14 +5312,13 @@ impl ProjectIndex {
 
             let mut contributors: Vec<String> = visited.into_iter().collect();
             contributors.sort();
-            if let Ok(mut memo) = self.macro_environments.lock() {
-                cache::cache_lru::make_room_for_one(&mut memo, MAX_CACHED_MACRO_WALKS);
-                memo.insert(
-                    key,
-                    CachedMacroWalk {
-                        contributors,
-                        environment: environment.clone(),
-                    },
+            if let Ok(mut database) = self.database.lock() {
+                database.put_macro_walk(
+                    key.0.clone(),
+                    key.1.clone(),
+                    Arc::new(environment.clone()),
+                    contributors,
+                    MAX_CACHED_MACRO_WALKS,
                 );
             }
 
@@ -5406,10 +5411,8 @@ impl ProjectIndex {
         // semantic-token request whose classification was 1.3 ms.
         let key = (normalize(path), offset);
         loop {
-            if let Ok(memo) = self.macro_states_at.lock()
-                && let Some(cached) = memo.get(&key)
-            {
-                return cached.state.clone();
+            if let Some(cached) = self.cached_macro_state(&key.0, key.1) {
+                return cached.as_ref().clone();
             }
             let claim = format!("macro-state\0{}\0{}", key.0, key.1);
             if !self.claim_a_walk(&claim) {
@@ -5420,10 +5423,8 @@ impl ProjectIndex {
                 index: self,
                 root: claim,
             };
-            if let Ok(memo) = self.macro_states_at.lock()
-                && let Some(cached) = memo.get(&key)
-            {
-                return cached.state.clone();
+            if let Some(cached) = self.cached_macro_state(&key.0, key.1) {
+                return cached.as_ref().clone();
             }
             let mut state = self.macros_of_root(&key.0);
             let certain = self.certainly_in_the_translation_unit(path);
@@ -5439,14 +5440,13 @@ impl ProjectIndex {
                 Some(offset),
             );
             let contributors: Vec<String> = visited.into_iter().collect();
-            if let Ok(mut memo) = self.macro_states_at.lock() {
-                cache::cache_lru::make_room_for_one(&mut memo, MAX_CACHED_MACRO_STATES);
-                memo.insert(
-                    key,
-                    Arc::new(CachedMacroState {
-                        contributors,
-                        state: state.clone(),
-                    }),
+            if let Ok(mut database) = self.database.lock() {
+                database.put_macro_state(
+                    key.0.clone(),
+                    key.1,
+                    Arc::new(state.clone()),
+                    contributors,
+                    MAX_CACHED_MACRO_STATES,
                 );
             }
 
