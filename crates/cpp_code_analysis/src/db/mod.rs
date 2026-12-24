@@ -336,6 +336,7 @@ pub struct CppDatabaseHost {
     workspace_file_map: Option<WorkspaceFileMapInput>,
     workspace_cooked_map: Option<WorkspaceCookedMapInput>,
     declaration_shapes: Arc<HashMap<String, DeclarationShapeInput>>,
+    module_interface_overrides: Option<ModuleInterfaceOverridesInput>,
     /// **The live rendering inputs in use order.** A Salsa input cannot be dropped, so the value it carries has
     /// to be cleared when the view exceeds this small bound; otherwise every file ever viewed would keep its
     /// `RenderedCooked` alive for the life of the session. The Session's cook cache still owns the canonical
@@ -379,6 +380,7 @@ impl Default for CppDatabaseHost {
             workspace_file_map: None,
             workspace_cooked_map: None,
             declaration_shapes: Arc::new(HashMap::new()),
+            module_interface_overrides: None,
             rendering_order: VecDeque::new(),
             texts: HashMap::new(),
         }
@@ -540,6 +542,38 @@ impl CppDatabaseHost {
             }
         } else {
             map.insert(path, DeclarationShapeInput::new(&self.db, shape));
+        }
+    }
+
+    pub fn module_interface_overrides_input(&mut self) -> ModuleInterfaceOverridesInput {
+        if let Some(input) = self.module_interface_overrides {
+            input
+        } else {
+            let input = ModuleInterfaceOverridesInput::new(&self.db, Arc::new(HashMap::new()));
+            self.module_interface_overrides = Some(input);
+            input
+        }
+    }
+
+    pub fn record_module_interface_override(&mut self, name: String, path: String) {
+        let input = self.module_interface_overrides_input();
+        let mut map = input.overrides(&self.db).as_ref().clone();
+        map.insert(name, path);
+        let map = Arc::new(map);
+        if !Arc::ptr_eq(&input.overrides(&self.db), &map) {
+            input.set_overrides(&mut self.db).to(map);
+        }
+    }
+
+    pub fn forget_module_interface_overrides_for(&mut self, path: &str) {
+        let Some(input) = self.module_interface_overrides else {
+            return;
+        };
+        let mut map = input.overrides(&self.db).as_ref().clone();
+        let before = map.len();
+        map.retain(|_, declaring| declaring != path);
+        if map.len() != before {
+            input.set_overrides(&mut self.db).to(Arc::new(map));
         }
     }
 
@@ -2133,6 +2167,37 @@ pub struct DeclarationShapeInput {
 #[salsa::tracked(returns(copy), no_eq)]
 pub fn declaration_shape_of(db: &dyn CppDb, input: DeclarationShapeInput) -> u64 {
     input.shape(db)
+}
+
+#[salsa::input]
+pub struct ModuleInterfaceOverridesInput {
+    #[returns(ref)]
+    pub overrides: Arc<HashMap<String, String>>,
+}
+
+/// Pure module-name -> interface-unit map: manual session records combined with interface summaries from the
+/// published workspace table. Summary interfaces win over an older manual name record (matching insert_at's old
+/// overwrite order), and inserting a summary drops manual records that pointed at that path.
+#[salsa::tracked(returns(clone), no_eq)]
+pub fn workspace_module_interfaces(
+    db: &dyn CppDb,
+    workspace: WorkspaceFileMapInput,
+    overrides: ModuleInterfaceOverridesInput,
+) -> Arc<HashMap<String, String>> {
+    let mut interfaces = overrides.overrides(db).as_ref().clone();
+    for (path, input) in workspace.files(db).iter() {
+        let summary = file_summary(db, *input);
+        if summary.modules.is_interface
+            && let Some(module) = &summary.modules.module
+        {
+            let full = match &summary.modules.partition {
+                Some(partition) => format!("{module}:{partition}"),
+                None => module.to_string(),
+            };
+            interfaces.insert(full, path.clone());
+        }
+    }
+    Arc::new(interfaces)
 }
 
 /// **The input of one parse**: the file text entry, the rendering made from it, and the per-file compiler

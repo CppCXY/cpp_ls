@@ -234,6 +234,10 @@ In progress / do not mistake for finished:
 - the `ProjectIndex.declaration_shapes` map is deleted; `DeclarationShapeInput` values are host-managed per path
   (persisting across forget, as before), and `declaration_shape_of` is their tracked getter. Insert compares the
   previous input shape instead of a mutable map.
+- the `ProjectIndex.module_interfaces` map is deleted. `workspace_module_interfaces` is a pure tracked query over
+  the workspace summary inputs plus `ModuleInterfaceOverridesInput` (manual `record_module_interface` records);
+  summary interfaces take precedence, and inserting a summary clears manual records declaring that path.
+  `interface_unit_of` now returns owned `Option<String>` because its answer comes from a query result.
 - there are no Salsa `definitions` / visibility / member / type queries yet.
 
 Known temporary compromises which must be removed, not extended:

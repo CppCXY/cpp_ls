@@ -436,15 +436,6 @@ pub struct ProjectIndex {
     /// snapshot of the headers, with the root file's own names added fresh by the query. A body edit does not
     /// change the declaration revision, so the snapshot survives it.
 
-    /// **Which file declares each module** — the second visibility edge, beside `included_by`.
-    ///
-    /// An `import m;` names a *module*, and the file behind it is the project's business rather than the
-    /// preprocessor's: this is the map that turns the name into a file. Only **primary interface units** are here
-    /// (see [`ProjectIndex::insert_at`]), because those are the units an importer sees.
-    ///
-    /// Derived from the summaries like `included_by`, and for the same reason: the visibility walk that needs it
-    /// holds summaries and nothing else.
-    module_interfaces: HashMap<String, String>,
     /// **Every file a module's interface unit was *rendered* from**, by module name — what an importer sees.
     ///
     /// A module is not a header, so the `#include` reconstruction in `walk_the_module_edges` answers a weaker question

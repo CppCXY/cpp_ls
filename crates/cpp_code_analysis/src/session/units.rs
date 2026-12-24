@@ -2297,7 +2297,7 @@ impl<F: FileProvider + Clone> Session<F> {
             self.store
                 .index()
                 .interface_unit_of(&module.target)
-                .is_some_and(|interface| !self.module_interface_was_read(Path::new(interface)))
+                .is_some_and(|interface| !self.module_interface_was_read(Path::new(&interface)))
         })
     }
 

@@ -1442,16 +1442,8 @@ impl ProjectIndex {
         // module that happened to be called `shapes`), which is the reported pair of adjacent document links with one
         // underline and not the other. The key is the full name, so the two questions stay apart.
 
-        self.module_interfaces
-            .retain(|_, declaring| declaring != &path);
-        if summary.modules.is_interface
-            && let Some(module) = &summary.modules.module
-        {
-            let full = match &summary.modules.partition {
-                Some(partition) => format!("{module}:{partition}"),
-                None => module.to_string(),
-            };
-            self.module_interfaces.insert(full, path.clone());
+        if let Ok(mut database) = self.database.lock() {
+            database.forget_module_interface_overrides_for(&path);
         }
 
         let shared = Arc::new(summary);
@@ -1606,8 +1598,20 @@ impl ProjectIndex {
     /// [`ProjectIndex::visible_files_with_modules`]. `None` is the honest answer for a module whose interface unit is
     /// not part of this project (`import std;`, a prebuilt BMI), and a caller that wants to do something about that
     /// reads the file in itself: [`crate::Session::read_the_modules_a_file_imports`].
-    pub fn interface_unit_of(&self, name: &str) -> Option<&str> {
-        self.module_interfaces.get(name).map(String::as_str)
+    pub fn interface_unit_of(&self, name: &str) -> Option<String> {
+        self.module_interfaces_map().get(name).cloned()
+    }
+
+    fn module_interfaces_map(&self) -> Arc<HashMap<String, String>> {
+        let Ok(mut host) = self.database.lock() else {
+            return Arc::new(HashMap::new());
+        };
+        let input = host.module_interface_overrides_input();
+        let snapshot = host.snapshot();
+        let Some(workspace) = snapshot.workspace_file_map_input() else {
+            return Arc::new(HashMap::new());
+        };
+        crate::db::workspace_module_interfaces(snapshot.db(), workspace, input)
     }
 
     /// **Pair a module name with the interface file the session just read, when the summary did not.**
@@ -1617,8 +1621,9 @@ impl ProjectIndex {
     /// import name; this makes the program association reachable for that import instead of leaving it at the raw
     /// header reading.
     pub fn record_module_interface(&mut self, name: &str, path: &Path) {
-        self.module_interfaces
-            .insert(name.to_string(), normalize(path));
+        if let Ok(mut database) = self.database.lock() {
+            database.record_module_interface_override(name.to_string(), normalize(path));
+        }
     }
 
     /// **Record the files a module's unit was rendered from** — see [`ProjectIndex::unit_closures`].
@@ -1655,8 +1660,8 @@ impl ProjectIndex {
     /// Sorted rather than left in the map's order, because this is a completion list: two identical requests must
     /// answer with the same order, and a [`std::collections::HashMap`] iteration order is not a promise.
     pub fn interface_units(&self) -> Vec<(String, String)> {
-        let mut all: Vec<(String, String)> = self
-            .module_interfaces
+        let interfaces = self.module_interfaces_map();
+        let mut all: Vec<(String, String)> = interfaces
             .iter()
             .map(|(name, unit)| (name.clone(), unit.clone()))
             .collect();
@@ -2062,7 +2067,7 @@ impl ProjectIndex {
         })()
         .unwrap_or_default();
         let modules: usize = self
-            .module_interfaces
+            .module_interfaces_map()
             .iter()
             .map(|(name, path)| name.len() + path.len() + 2 * size_of::<String>())
             .sum();
@@ -2259,9 +2264,10 @@ impl ProjectIndex {
     /// `std::to_string`, `std::vformat` and `std::make_format_args` all resolved to nothing from a file that imports
     /// `std`, while 2 734 names *were* in scope `std` from the headers some other program had read.
     pub fn the_program_that_read(&self, path: &Path) -> Option<u64> {
+        let module_interfaces = self.module_interfaces_map();
         if let Some(summary) = self.summary_at_key(&normalize(path)) {
             for imported in &summary.modules.imports {
-                let Some(interface) = self.module_interfaces.get(imported.target.as_ref()) else {
+                let Some(interface) = module_interfaces.get(imported.target.as_ref()) else {
                     continue;
                 };
                 if let Some(program) = self
@@ -3804,6 +3810,7 @@ impl ProjectIndex {
         state: &mut Marked,
         module_seen: &mut HashSet<String>,
     ) {
+        let module_interfaces = self.module_interfaces_map();
         let path = normalize(path);
         let Some(summary) = self.summary_at_key(&path) else {
             return;
@@ -3914,7 +3921,7 @@ impl ProjectIndex {
                 Visibility::Unknown => IncludeVisibility::Conditional,
                 Visibility::Inactive => continue,
             };
-            let Some(interface) = self.module_interfaces.get(imported.target.as_ref()) else {
+            let Some(interface) = module_interfaces.get(imported.target.as_ref()) else {
                 continue;
             };
             let already_public = seen.visibility.contains_key(interface)
@@ -4039,7 +4046,8 @@ impl ProjectIndex {
     /// included in both stays. The include walk here is guard-blind, which can only keep a file it might have dropped
     /// — it never removes a file a public route reached.
     fn private_fragment_only_files(&self, module: &str) -> Option<HashSet<String>> {
-        let interface = self.module_interfaces.get(module)?;
+        let module_interfaces = self.module_interfaces_map();
+        let interface = module_interfaces.get(module)?;
         let summary = self.summary_at_key(interface)?;
         let start = summary.modules.private_fragment_start? as usize;
         let mut public_roots = Vec::new();
@@ -4099,6 +4107,7 @@ impl ProjectIndex {
         &self,
         from: &Path,
     ) -> Vec<(String, IncludeVisibility)> {
+        let module_interfaces = self.module_interfaces_map();
         let from = normalize(from);
 
         // The file itself is visible to itself, and unconditionally: a question asked in a file is about what
@@ -4179,7 +4188,7 @@ impl ProjectIndex {
                 if via_import && (!imported.is_reexport || imported.in_private_fragment) {
                     continue;
                 }
-                let Some(interface) = self.module_interfaces.get(imported.target.as_ref()) else {
+                let Some(interface) = module_interfaces.get(imported.target.as_ref()) else {
                     // No file in this project declares it: `import std;` and prebuilt modules land here, and the
                     // honest reading is "unknown", never "nothing" — a name that cannot be seen is not a name that
                     // does not exist. Nothing is added, and nothing is claimed.
@@ -5523,6 +5532,7 @@ impl ProjectIndex {
         state: &mut Marked,
         upto: Option<usize>,
     ) {
+        let module_interfaces = self.module_interfaces_map();
         let path = normalize(path);
         if !visited.insert(path.clone()) {
             return;
@@ -5586,7 +5596,7 @@ impl ProjectIndex {
         if !summary.modules.is_interface
             && summary.modules.partition.is_none()
             && let Some(module) = &summary.modules.module
-            && let Some(interface) = self.module_interfaces.get(module.as_ref())
+            && let Some(interface) = module_interfaces.get(module.as_ref())
         {
             collecting.crossed(interface, IncludeVisibility::Unconditional, true);
             collecting.crossed_a_module(&normalize(Path::new(interface)));
@@ -5713,7 +5723,7 @@ impl ProjectIndex {
                         collecting.crossed_a_module(&target);
                     }
                     PendingModuleEdge::Import(imported) => {
-                        let Some(interface) = self.module_interfaces.get(imported.target.as_ref())
+                        let Some(interface) = module_interfaces.get(imported.target.as_ref())
                         else {
                             // No file in this project declares it: `import std;` and prebuilt modules land here,
                             // and the honest reading is "unknown", never "nothing" — a name that cannot be seen is

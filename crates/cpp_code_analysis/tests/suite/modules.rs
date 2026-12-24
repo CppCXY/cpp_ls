@@ -1331,7 +1331,7 @@ fn a_module_whose_interface_unit_is_outside_the_project_is_read_in() {
     );
 
     assert_eq!(
-        session.index().interface_unit_of("std"),
+        session.index().interface_unit_of("std").as_deref(),
         Some("lib/modules/std.ixx"),
         "and the index now knows which file an `import std;` reaches"
     );
@@ -1481,7 +1481,7 @@ fn the_standard_module_is_found_in_gcc_include_tree() {
         "the request path resolves `std` and reads it in"
     );
     assert_eq!(
-        session.index().interface_unit_of("std"),
+        session.index().interface_unit_of("std").as_deref(),
         Some("/inc/bits/std.cc"),
         "`std` resolves to libstdc++'s own interface unit"
     );
@@ -1616,7 +1616,7 @@ fn a_module_beside_the_importing_file_is_read_in() {
         "the interface unit beside the importing file is read in"
     );
     assert_eq!(
-        session.index().interface_unit_of("math"),
+        session.index().interface_unit_of("math").as_deref(),
         Some("src/math.cppm"),
         "and the index now knows where `import math;` goes"
     );
@@ -2804,7 +2804,7 @@ fn the_gcc_standard_module_is_found_at_bits_std_cc() {
     );
 
     assert_eq!(
-        session.index().interface_unit_of("std"),
+        session.index().interface_unit_of("std").as_deref(),
         Some("gcc/include/c++/bits/std.cc"),
         "and the index now knows which file `import std;` reaches"
     );
@@ -2887,7 +2887,7 @@ fn the_interface_unit_of_an_imported_module_can_be_queued_instead_of_read() {
         "queued rather than read: the unit is work for the pump, not a write hold taken here"
     );
     assert_eq!(
-        session.index().interface_unit_of("std"),
+        session.index().interface_unit_of("std").as_deref(),
         None,
         "and the index does not know it yet — that is what the slices are for"
     );
@@ -2895,7 +2895,7 @@ fn the_interface_unit_of_an_imported_module_can_be_queued_instead_of_read() {
     session.index_everything();
 
     assert_eq!(
-        session.index().interface_unit_of("std"),
+        session.index().interface_unit_of("std").as_deref(),
         Some("gcc/include/c++/bits/std.cc"),
         "after the drain the module is in the index"
     );
@@ -3036,7 +3036,7 @@ fn a_known_module_interface_is_still_queued_for_its_program() {
     session.index_everything();
 
     assert_eq!(
-        session.index().interface_unit_of("ext"),
+        session.index().interface_unit_of("ext").as_deref(),
         Some("/ext/ext.cppm"),
         "the interface is already in the index"
     );

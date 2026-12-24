@@ -938,7 +938,7 @@ pub(crate) fn a_compile_database_names_an_external_module_interface() {
         .interface_unit_of("answer")
         .expect("the module graph points at the external interface");
     assert!(
-        std::path::Path::new(declared).ends_with("answer.cppm"),
+        std::path::Path::new(&declared).ends_with("answer.cppm"),
         "the module graph points at the external interface: {declared}"
     );
     assert!(
