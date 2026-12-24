@@ -86,6 +86,7 @@ pub struct CppSnapshot {
     member_lists: Arc<HashMap<(String, PathBuf), MemberListEntry>>,
     completion_names: Arc<HashMap<String, CompletionNamesEntry>>,
     answered_guards: Arc<HashMap<String, AnsweredGuardsEntry>>,
+    workspace_files: Option<WorkspaceFilesInput>,
 }
 
 impl CppSnapshot {
@@ -271,6 +272,10 @@ impl CppSnapshot {
             .filter(|entry| entry.active)
             .map(|entry| entry.input)
     }
+
+    pub fn workspace_files_input(&self) -> Option<WorkspaceFilesInput> {
+        self.workspace_files
+    }
 }
 
 /// **The sole owner of mutable database state.** One writer calls `put_source`; readers receive [`CppSnapshot`].
@@ -310,6 +315,7 @@ pub struct CppDatabaseHost {
     member_lists: Arc<HashMap<(String, PathBuf), MemberListEntry>>,
     completion_names: Arc<HashMap<String, CompletionNamesEntry>>,
     answered_guards: Arc<HashMap<String, AnsweredGuardsEntry>>,
+    workspace_files: Option<WorkspaceFilesInput>,
     /// **The live rendering inputs in use order.** A Salsa input cannot be dropped, so the value it carries has
     /// to be cleared when the view exceeds this small bound; otherwise every file ever viewed would keep its
     /// `RenderedCooked` alive for the life of the session. The Session's cook cache still owns the canonical
@@ -349,6 +355,7 @@ impl Default for CppDatabaseHost {
             member_lists: Arc::new(HashMap::new()),
             completion_names: Arc::new(HashMap::new()),
             answered_guards: Arc::new(HashMap::new()),
+            workspace_files: None,
             rendering_order: VecDeque::new(),
             texts: HashMap::new(),
         }
@@ -382,6 +389,7 @@ impl CppDatabaseHost {
             member_lists: Arc::clone(&self.member_lists),
             completion_names: Arc::clone(&self.completion_names),
             answered_guards: Arc::clone(&self.answered_guards),
+            workspace_files: self.workspace_files,
         }
     }
 
@@ -456,6 +464,22 @@ impl CppDatabaseHost {
 
     pub fn forget_file_summary(&mut self, path: &str) {
         Arc::make_mut(&mut self.file_summaries).remove(path);
+    }
+
+    pub fn publish_workspace_files(&mut self, ordered_paths: &[String]) {
+        let files: Arc<Vec<FileSummaryInput>> = Arc::new(
+            ordered_paths
+                .iter()
+                .filter_map(|path| self.file_summaries.get(path).copied())
+                .collect(),
+        );
+        if let Some(input) = self.workspace_files {
+            if !Arc::ptr_eq(&input.files(&self.db), &files) {
+                input.set_files(&mut self.db).to(files);
+            }
+        } else {
+            self.workspace_files = Some(WorkspaceFilesInput::new(&self.db, files));
+        }
     }
 
     pub fn put_cooked_reading(
@@ -1696,6 +1720,30 @@ pub fn answered_guards(db: &dyn CppDb, input: AnsweredGuardsInput) -> Arc<Answer
 struct AnsweredGuardsEntry {
     input: AnsweredGuardsInput,
     active: bool,
+}
+
+#[salsa::input]
+pub struct WorkspaceFilesInput {
+    #[returns(ref)]
+    pub files: Arc<Vec<FileSummaryInput>>,
+}
+
+/// Pure workspace-wide macro-definer lookup over the published file table and per-file macro-name queries.
+#[salsa::tracked(returns(clone), no_eq)]
+pub fn workspace_files_defining_macro(
+    db: &dyn CppDb,
+    workspace: WorkspaceFilesInput,
+    name: NameKey,
+) -> Arc<Vec<PathBuf>> {
+    let wanted = name.name(db);
+    Arc::new(
+        workspace
+            .files(db)
+            .iter()
+            .filter(|input| macro_definition_names(db, **input).contains(wanted.as_str()))
+            .map(|input| file_summary(db, *input).path.clone())
+            .collect(),
+    )
 }
 
 /// **The input of one parse**: the file text entry, the rendering made from it, and the per-file compiler

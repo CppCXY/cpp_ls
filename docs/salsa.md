@@ -200,6 +200,10 @@ In progress / do not mistake for finished:
 - requested guard-answer bundles now live in `AnsweredGuardsInput` values keyed by normalized root, read via the
   `answered_guards` tracked query (`CppSnapshot::answered_guards_input`). The `ProjectIndex.answered_guards` Mutex
   is deleted; `stamp` / contributors / answer-map validation is unchanged and host active entries cap at 8 roots.
+- first pure workspace query: `WorkspaceFilesInput` is an ordered `Arc<Vec<FileSummaryInput>>` maintained by the
+  host on summary insertion/forget, and `workspace_files_defining_macro(db, workspace, NameKey)` is a pure tracked
+  query over it and the per-file `macro_definition_names` query. `ProjectIndex::files_defining_macro` now calls
+  that query directly with no write-on-read cache.
 - there are no Salsa `definitions` / visibility / member / type queries yet.
 
 Known temporary compromises which must be removed, not extended:
@@ -272,4 +276,3 @@ Known temporary compromises which must be removed, not extended:
    on by default.
 4. **Session lock**: request-scoped `CppSnapshot` ownership, single writer; remove the outer lock only after
    ProjectIndex no longer owns mutable answer caches.
-

@@ -1470,6 +1470,8 @@ impl ProjectIndex {
             && let Ok(mut database) = self.database.lock()
         {
             database.put_file_summary(path.clone(), file, Arc::clone(&shared));
+            let ordered: Vec<String> = self.order.values().cloned().collect();
+            database.publish_workspace_files(&ordered);
         }
     }
 
@@ -1491,6 +1493,8 @@ impl ProjectIndex {
         };
         if let Ok(mut database) = self.database.lock() {
             database.forget_file_summary(&path);
+            let ordered: Vec<String> = self.order.values().cloned().collect();
+            database.publish_workspace_files(&ordered);
         }
 
         // **A file that is gone changes answers, so the memos go** — the per-condition answers and the declaration
@@ -2534,15 +2538,17 @@ impl ProjectIndex {
     /// The files that **define** the macro `name`, in insertion order. The per-file set is a Salsa query over the
     /// summary input; there is no global mutable macro-definer posting table.
     pub fn files_defining_macro(&self, name: &str) -> Vec<PathBuf> {
-        self.order
-            .values()
-            .filter(|key| {
-                self.macro_definers_at_key(key)
-                    .is_some_and(|names| names.contains(name))
-            })
-            .filter_map(|key| self.summary_at_key(key))
-            .map(|summary| summary.path.clone())
-            .collect()
+        let Ok(host) = self.database.lock() else {
+            return Vec::new();
+        };
+        let snapshot = host.snapshot();
+        let Some(workspace) = snapshot.workspace_files_input() else {
+            return Vec::new();
+        };
+        let wanted = crate::db::NameKey::new(snapshot.db(), name.to_string());
+        crate::db::workspace_files_defining_macro(snapshot.db(), workspace, wanted)
+            .as_ref()
+            .clone()
     }
 
     /// The summaries of the files that define **any** of these macros, in insertion order.
