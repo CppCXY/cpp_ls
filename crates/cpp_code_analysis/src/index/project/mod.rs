@@ -609,7 +609,6 @@ pub struct ProjectIndex {
     /// above have — **every insert and every forget clears it** — so a hit is always an answer about the index as it
     /// stands. Bounded, and cleared when it reaches the bound: an answer is cheap to recompute and a map that grows with
     /// a session is not.
-    type_answers: std::sync::Mutex<HashMap<u64, Known<(ComputedType, PathBuf)>>>,
     /// How many questions the memo answered and how many it had to compute — what says whether it is earning its map.
     type_hits: std::sync::atomic::AtomicU64,
     type_misses: std::sync::atomic::AtomicU64,

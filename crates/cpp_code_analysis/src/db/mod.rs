@@ -34,6 +34,7 @@ use crate::file::view::ParsedView;
 use crate::file::view::TokensOf;
 use crate::file::view::WrittenFile;
 use crate::index::project::ProjectDefinitions;
+use crate::index::types::ComputedType;
 use crate::preprocess::directive::SpannedDirective;
 use crate::preprocess::directive::scan_directives;
 use crate::summarize;
@@ -81,6 +82,7 @@ pub struct CppSnapshot {
     guard_answers: Arc<HashMap<(String, usize, u32), GuardAnswerEntry>>,
     visibility_answers: Arc<HashMap<(String, u32), VisibilityAnswerEntry>>,
     definition_answers: Arc<HashMap<(String, String), DefinitionAnswerEntry>>,
+    type_answers: Arc<HashMap<u64, TypeAnswerEntry>>,
 }
 
 impl CppSnapshot {
@@ -217,6 +219,21 @@ impl CppSnapshot {
             .filter(|entry| entry.active)
             .count()
     }
+
+    pub fn type_answer_input(&self, key: u64) -> Option<TypeAnswerInput> {
+        self.type_answers
+            .get(&key)
+            .filter(|entry| entry.active)
+            .map(|entry| entry.input)
+    }
+
+    pub fn type_answer_entries(&self) -> Vec<(u64, Known<(ComputedType, PathBuf)>)> {
+        self.type_answers
+            .iter()
+            .filter(|(_, entry)| entry.active)
+            .map(|(&key, entry)| (key, entry.input.answer(self.db()).clone()))
+            .collect()
+    }
 }
 
 /// **The sole owner of mutable database state.** One writer calls `put_source`; readers receive [`CppSnapshot`].
@@ -252,6 +269,7 @@ pub struct CppDatabaseHost {
     guard_answers: Arc<HashMap<(String, usize, u32), GuardAnswerEntry>>,
     visibility_answers: Arc<HashMap<(String, u32), VisibilityAnswerEntry>>,
     definition_answers: Arc<HashMap<(String, String), DefinitionAnswerEntry>>,
+    type_answers: Arc<HashMap<u64, TypeAnswerEntry>>,
     /// **The live rendering inputs in use order.** A Salsa input cannot be dropped, so the value it carries has
     /// to be cleared when the view exceeds this small bound; otherwise every file ever viewed would keep its
     /// `RenderedCooked` alive for the life of the session. The Session's cook cache still owns the canonical
@@ -287,6 +305,7 @@ impl Default for CppDatabaseHost {
             guard_answers: Arc::new(HashMap::new()),
             visibility_answers: Arc::new(HashMap::new()),
             definition_answers: Arc::new(HashMap::new()),
+            type_answers: Arc::new(HashMap::new()),
             rendering_order: VecDeque::new(),
             texts: HashMap::new(),
         }
@@ -316,6 +335,7 @@ impl CppDatabaseHost {
             guard_answers: Arc::clone(&self.guard_answers),
             visibility_answers: Arc::clone(&self.visibility_answers),
             definition_answers: Arc::clone(&self.definition_answers),
+            type_answers: Arc::clone(&self.type_answers),
         }
     }
 
@@ -783,6 +803,51 @@ impl CppDatabaseHost {
 
     pub fn clear_definition_answers(&mut self) {
         let map = Arc::make_mut(&mut self.definition_answers);
+        for entry in map.values_mut() {
+            entry.active = false;
+        }
+    }
+
+    pub fn put_type_answer(
+        &mut self,
+        key: u64,
+        answer: Known<(ComputedType, PathBuf)>,
+        cap: usize,
+    ) -> TypeAnswerInput {
+        let map = Arc::make_mut(&mut self.type_answers);
+        if let Some(entry) = map.get_mut(&key) {
+            entry.input.set_answer(&mut self.db).to(answer);
+            entry.active = true;
+            return entry.input;
+        }
+        let active = map.values().filter(|entry| entry.active).count();
+        if active >= cap {
+            for entry in map.values_mut() {
+                entry.active = false;
+            }
+        }
+        let input = TypeAnswerInput::new(&self.db, answer);
+        map.insert(
+            key,
+            TypeAnswerEntry {
+                input,
+                active: true,
+            },
+        );
+        input
+    }
+
+    pub fn forget_type_answers_keys(&mut self, keys: &HashSet<u64>) {
+        let map = Arc::make_mut(&mut self.type_answers);
+        for (key, entry) in map.iter_mut() {
+            if entry.active && keys.contains(key) {
+                entry.active = false;
+            }
+        }
+    }
+
+    pub fn clear_type_answers(&mut self) {
+        let map = Arc::make_mut(&mut self.type_answers);
         for entry in map.values_mut() {
             entry.active = false;
         }
@@ -1361,6 +1426,23 @@ pub fn definition_answer(
 #[derive(Clone)]
 struct DefinitionAnswerEntry {
     input: DefinitionAnswerInput,
+    active: bool,
+}
+
+#[salsa::input]
+pub struct TypeAnswerInput {
+    #[returns(ref)]
+    pub answer: Known<(ComputedType, PathBuf)>,
+}
+
+#[salsa::tracked(returns(clone), no_eq)]
+pub fn type_answer(db: &dyn CppDb, input: TypeAnswerInput) -> Known<(ComputedType, PathBuf)> {
+    input.answer(db).clone()
+}
+
+#[derive(Clone)]
+struct TypeAnswerEntry {
+    input: TypeAnswerInput,
     active: bool,
 }
 

@@ -206,11 +206,23 @@ impl ProjectIndex {
         {
             database.forget_definition_answers_keys(&stale);
         }
-        if let Ok(mut answers) = self.type_answers.lock() {
-            answers.retain(|_, answer| match answer {
-                Known::Yes((_, file)) => normalize(file) != path,
-                _ => true,
-            });
+        let type_entries = if let Ok(host) = self.database.lock() {
+            host.snapshot().type_answer_entries()
+        } else {
+            Vec::new()
+        };
+        let mut stale_types = HashSet::new();
+        for (key, answer) in type_entries {
+            if let Known::Yes((_, file)) = answer
+                && normalize(&file) == path
+            {
+                stale_types.insert(key);
+            }
+        }
+        if !stale_types.is_empty()
+            && let Ok(mut database) = self.database.lock()
+        {
+            database.forget_type_answers_keys(&stale_types);
         }
     }
 
@@ -219,8 +231,8 @@ impl ProjectIndex {
         if let Ok(mut database) = self.database.lock() {
             database.clear_definition_answers();
         }
-        if let Ok(mut answers) = self.type_answers.lock() {
-            answers.clear();
+        if let Ok(mut database) = self.database.lock() {
+            database.clear_type_answers();
         }
     }
 
@@ -300,7 +312,6 @@ impl ProjectIndex {
             // defined". An index built by hand has been told nothing, and the default has to be the answer that
             // claims nothing: `Marked::default()` on its own would decide every `#ifdef` in every file as false.
             macros: Marked::default().incomplete(),
-            type_answers: std::sync::Mutex::new(HashMap::new()),
             type_hits: std::sync::atomic::AtomicU64::new(0),
             type_misses: std::sync::atomic::AtomicU64::new(0),
             walking: std::sync::Mutex::new(HashSet::new()),
@@ -1537,11 +1548,12 @@ impl ProjectIndex {
         expression: &CppSyntaxNode,
     ) -> Option<Known<(ComputedType, PathBuf)>> {
         let key = the_type_key(path, expression);
-        let remembered = self
-            .type_answers
-            .lock()
-            .ok()
-            .and_then(|answers| answers.get(&key).cloned());
+        let remembered = self.database.lock().ok().and_then(|host| {
+            let snapshot = host.snapshot();
+            snapshot
+                .type_answer_input(key)
+                .map(|input| crate::db::type_answer(snapshot.db(), input))
+        });
         if remembered.is_some() {
             self.type_hits
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1569,9 +1581,8 @@ impl ProjectIndex {
         answer: &Known<(ComputedType, PathBuf)>,
     ) {
         let key = the_type_key(path, expression);
-        if let Ok(mut answers) = self.type_answers.lock() {
-            cache::cache_lru::make_room_for_one(&mut answers, MAX_TYPE_ANSWERS);
-            answers.insert(key, answer.clone());
+        if let Ok(mut database) = self.database.lock() {
+            database.put_type_answer(key, answer.clone(), MAX_TYPE_ANSWERS);
         }
     }
 
