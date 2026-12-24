@@ -2568,33 +2568,20 @@ impl ProjectIndex {
         &self,
         names: impl IntoIterator<Item = &'a str>,
     ) -> Vec<Arc<FileSummary>> {
-        let wanted: HashSet<String> = {
-            let Ok(host) = self.database.lock() else {
-                return Vec::new();
-            };
-            let snapshot = host.snapshot();
-            let Some(workspace) = snapshot.workspace_files_input() else {
-                return Vec::new();
-            };
-            let mut wanted: HashSet<String> = HashSet::new();
-            for name in names {
-                let wanted_name = crate::db::NameKey::new(snapshot.db(), name.to_string());
-                wanted.extend(
-                    crate::db::workspace_files_defining_macro(
-                        snapshot.db(),
-                        workspace,
-                        wanted_name,
-                    )
-                    .iter()
-                    .map(|path| normalize(path)),
-                );
-            }
-            wanted
+        let Ok(host) = self.database.lock() else {
+            return Vec::new();
         };
-        self.order
-            .values()
-            .filter(|key| wanted.contains(*key))
-            .filter_map(|key| self.summary_at_key(key))
+        let snapshot = host.snapshot();
+        let Some(workspace) = snapshot.workspace_files_input() else {
+            return Vec::new();
+        };
+        let names = Arc::new(names.into_iter().map(str::to_string).collect());
+        let wanted = crate::db::NameSetKey::new(snapshot.db(), names);
+        let inputs =
+            crate::db::workspace_files_defining_any_macro(snapshot.db(), workspace, wanted);
+        inputs
+            .iter()
+            .map(|input| crate::db::file_summary(snapshot.db(), *input))
             .collect()
     }
 

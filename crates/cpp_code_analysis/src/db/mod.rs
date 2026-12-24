@@ -1520,6 +1520,12 @@ pub struct ScopeKey {
     pub text: String,
 }
 
+#[salsa::interned(unsafe(no_lifetime), revisions = usize::MAX, debug)]
+pub struct NameSetKey {
+    #[returns(ref)]
+    pub names: Arc<Vec<String>>,
+}
+
 #[salsa::tracked(returns(clone), no_eq)]
 pub fn summary_postings_named(
     db: &dyn CppDb,
@@ -1896,6 +1902,27 @@ pub fn workspace_files_defining_macro(
             .iter()
             .filter(|input| macro_definition_names(db, **input).contains(wanted.as_str()))
             .map(|input| file_summary(db, *input).path.clone())
+            .collect(),
+    )
+}
+
+/// Pure ordered set query for "which files define at least one of these macro names".
+#[salsa::tracked(returns(clone), no_eq)]
+pub fn workspace_files_defining_any_macro(
+    db: &dyn CppDb,
+    workspace: WorkspaceFilesInput,
+    names: NameSetKey,
+) -> Arc<Vec<FileSummaryInput>> {
+    let wanted = names.names(db);
+    Arc::new(
+        workspace
+            .files(db)
+            .iter()
+            .filter(|input| {
+                let defined = macro_definition_names(db, **input);
+                wanted.iter().any(|name| defined.contains(name))
+            })
+            .copied()
             .collect(),
     )
 }
