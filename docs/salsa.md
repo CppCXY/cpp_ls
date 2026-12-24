@@ -207,6 +207,10 @@ In progress / do not mistake for finished:
 - `files_defining_any_macro` also composes the pure workspace query per requested name and only uses the host
   snapshot for the query call; it releases that snapshot before ordering/returning summaries. This preserved the
   old ordering while avoiding per-file host lookups.
+- `WorkspaceFileMapInput` mirrors the normalized path -> `FileSummaryInput` table; `include_closure(db, map,
+  PathKey)` is a pure tracked query for transitive `#include` reachability over it. `ProjectIndex::include_closure`
+  now calls this query. It is the condition-free include part of visibility; module/guard walk still remains in
+  the controller.
 - there are no Salsa `definitions` / visibility / member / type queries yet.
 
 Known temporary compromises which must be removed, not extended:

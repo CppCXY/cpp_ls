@@ -87,6 +87,7 @@ pub struct CppSnapshot {
     completion_names: Arc<HashMap<String, CompletionNamesEntry>>,
     answered_guards: Arc<HashMap<String, AnsweredGuardsEntry>>,
     workspace_files: Option<WorkspaceFilesInput>,
+    workspace_file_map: Option<WorkspaceFileMapInput>,
 }
 
 impl CppSnapshot {
@@ -276,6 +277,10 @@ impl CppSnapshot {
     pub fn workspace_files_input(&self) -> Option<WorkspaceFilesInput> {
         self.workspace_files
     }
+
+    pub fn workspace_file_map_input(&self) -> Option<WorkspaceFileMapInput> {
+        self.workspace_file_map
+    }
 }
 
 /// **The sole owner of mutable database state.** One writer calls `put_source`; readers receive [`CppSnapshot`].
@@ -316,6 +321,7 @@ pub struct CppDatabaseHost {
     completion_names: Arc<HashMap<String, CompletionNamesEntry>>,
     answered_guards: Arc<HashMap<String, AnsweredGuardsEntry>>,
     workspace_files: Option<WorkspaceFilesInput>,
+    workspace_file_map: Option<WorkspaceFileMapInput>,
     /// **The live rendering inputs in use order.** A Salsa input cannot be dropped, so the value it carries has
     /// to be cleared when the view exceeds this small bound; otherwise every file ever viewed would keep its
     /// `RenderedCooked` alive for the life of the session. The Session's cook cache still owns the canonical
@@ -356,6 +362,7 @@ impl Default for CppDatabaseHost {
             completion_names: Arc::new(HashMap::new()),
             answered_guards: Arc::new(HashMap::new()),
             workspace_files: None,
+            workspace_file_map: None,
             rendering_order: VecDeque::new(),
             texts: HashMap::new(),
         }
@@ -390,6 +397,7 @@ impl CppDatabaseHost {
             completion_names: Arc::clone(&self.completion_names),
             answered_guards: Arc::clone(&self.answered_guards),
             workspace_files: self.workspace_files,
+            workspace_file_map: self.workspace_file_map,
         }
     }
 
@@ -479,6 +487,14 @@ impl CppDatabaseHost {
             }
         } else {
             self.workspace_files = Some(WorkspaceFilesInput::new(&self.db, files));
+        }
+        let map = Arc::clone(&self.file_summaries);
+        if let Some(input) = self.workspace_file_map {
+            if !Arc::ptr_eq(&input.files(&self.db), &map) {
+                input.set_files(&mut self.db).to(map);
+            }
+        } else {
+            self.workspace_file_map = Some(WorkspaceFileMapInput::new(&self.db, map));
         }
     }
 
@@ -1370,6 +1386,12 @@ pub struct NameKey {
     pub name: String,
 }
 
+#[salsa::interned(unsafe(no_lifetime), revisions = usize::MAX, debug)]
+pub struct PathKey {
+    #[returns(ref)]
+    pub text: String,
+}
+
 #[salsa::tracked(returns(clone), no_eq)]
 pub fn summary_postings_named(
     db: &dyn CppDb,
@@ -1744,6 +1766,43 @@ pub fn workspace_files_defining_macro(
             .map(|input| file_summary(db, *input).path.clone())
             .collect(),
     )
+}
+
+#[salsa::input]
+pub struct WorkspaceFileMapInput {
+    #[returns(ref)]
+    pub files: Arc<HashMap<String, FileSummaryInput>>,
+}
+
+/// Pure transitive include closure over the published workspace summary-input table. This is the condition-free
+/// reachability subset of visibility; module edges and guards stay in the remaining controller-side walk.
+#[salsa::tracked(returns(clone), no_eq)]
+pub fn include_closure(
+    db: &dyn CppDb,
+    workspace: WorkspaceFileMapInput,
+    root: PathKey,
+) -> Arc<HashSet<String>> {
+    let files = workspace.files(db);
+    let mut seen = HashSet::new();
+    let mut pending = vec![root.text(db).clone()];
+    while let Some(path) = pending.pop() {
+        if !seen.insert(path.clone()) {
+            continue;
+        }
+        let Some(input) = files.get(&path).copied() else {
+            continue;
+        };
+        let summary = file_summary(db, input);
+        for include in &summary.includes {
+            if let Some(target) = &include.resolved {
+                let next = crate::file::paths::normalize_path(target, cfg!(windows));
+                if !seen.contains(&next) {
+                    pending.push(next);
+                }
+            }
+        }
+    }
+    Arc::new(seen)
 }
 
 /// **The input of one parse**: the file text entry, the rendering made from it, and the per-file compiler

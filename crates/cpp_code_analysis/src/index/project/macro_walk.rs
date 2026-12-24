@@ -2955,25 +2955,17 @@ impl ProjectIndex {
     /// project whose closure is 600 files the whole walk is under a millisecond, against **1.2 s** for the full
     /// visibility walk that evaluates every condition on the way.
     pub fn include_closure(&self, from: &Path) -> HashSet<String> {
-        let mut seen: HashSet<String> = HashSet::new();
-        let mut pending: Vec<String> = vec![normalize(from)];
-        while let Some(path) = pending.pop() {
-            if !seen.insert(path.clone()) {
-                continue;
-            }
-            let Some(summary) = self.summary_at_key(&path) else {
-                continue;
-            };
-            for include in &summary.includes {
-                if let Some(target) = &include.resolved {
-                    let next = normalize(target);
-                    if !seen.contains(&next) {
-                        pending.push(next);
-                    }
-                }
-            }
-        }
-        seen
+        let Ok(host) = self.database.lock() else {
+            return HashSet::new();
+        };
+        let snapshot = host.snapshot();
+        let Some(workspace) = snapshot.workspace_file_map_input() else {
+            return HashSet::new();
+        };
+        let root = crate::db::PathKey::new(snapshot.db(), normalize(from));
+        crate::db::include_closure(snapshot.db(), workspace, root)
+            .as_ref()
+            .clone()
     }
 
     /// **Every name visible from `from`, as one set** — what a rule that asks about many names needs.
