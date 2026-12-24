@@ -33,9 +33,11 @@ use crate::file::view::FileView;
 use crate::file::view::ParsedView;
 use crate::file::view::TokensOf;
 use crate::file::view::WrittenFile;
+use crate::index::project::ProjectDefinitions;
 use crate::preprocess::directive::SpannedDirective;
 use crate::preprocess::directive::scan_directives;
 use crate::summarize;
+use crate::symbol::Known;
 
 /// The query interface every consumer uses. It is a Salsa database so snapshots and revision tracking come with it;
 /// callers only ever receive `&dyn CppDb`, never `&mut Session`.
@@ -78,6 +80,7 @@ pub struct CppSnapshot {
     visibility_walks: Arc<HashMap<String, VisibilityWalkEntry>>,
     guard_answers: Arc<HashMap<(String, usize, u32), GuardAnswerEntry>>,
     visibility_answers: Arc<HashMap<(String, u32), VisibilityAnswerEntry>>,
+    definition_answers: Arc<HashMap<(String, String), DefinitionAnswerEntry>>,
 }
 
 impl CppSnapshot {
@@ -188,6 +191,32 @@ impl CppSnapshot {
             .filter(|entry| entry.active)
             .count()
     }
+
+    pub fn definition_answer_input(
+        &self,
+        name: &str,
+        visible_from: &str,
+    ) -> Option<DefinitionAnswerInput> {
+        self.definition_answers
+            .get(&(name.to_string(), visible_from.to_string()))
+            .filter(|entry| entry.active)
+            .map(|entry| entry.input)
+    }
+
+    pub fn definition_answer_entries(&self) -> Vec<((String, String), Known<ProjectDefinitions>)> {
+        self.definition_answers
+            .iter()
+            .filter(|(_, entry)| entry.active)
+            .map(|(key, entry)| (key.clone(), entry.input.answer(self.db()).clone()))
+            .collect()
+    }
+
+    pub fn definition_answer_count(&self) -> usize {
+        self.definition_answers
+            .values()
+            .filter(|entry| entry.active)
+            .count()
+    }
 }
 
 /// **The sole owner of mutable database state.** One writer calls `put_source`; readers receive [`CppSnapshot`].
@@ -222,6 +251,7 @@ pub struct CppDatabaseHost {
     visibility_walks: Arc<HashMap<String, VisibilityWalkEntry>>,
     guard_answers: Arc<HashMap<(String, usize, u32), GuardAnswerEntry>>,
     visibility_answers: Arc<HashMap<(String, u32), VisibilityAnswerEntry>>,
+    definition_answers: Arc<HashMap<(String, String), DefinitionAnswerEntry>>,
     /// **The live rendering inputs in use order.** A Salsa input cannot be dropped, so the value it carries has
     /// to be cleared when the view exceeds this small bound; otherwise every file ever viewed would keep its
     /// `RenderedCooked` alive for the life of the session. The Session's cook cache still owns the canonical
@@ -256,6 +286,7 @@ impl Default for CppDatabaseHost {
             visibility_walks: Arc::new(HashMap::new()),
             guard_answers: Arc::new(HashMap::new()),
             visibility_answers: Arc::new(HashMap::new()),
+            definition_answers: Arc::new(HashMap::new()),
             rendering_order: VecDeque::new(),
             texts: HashMap::new(),
         }
@@ -284,6 +315,7 @@ impl CppDatabaseHost {
             visibility_walks: Arc::clone(&self.visibility_walks),
             guard_answers: Arc::clone(&self.guard_answers),
             visibility_answers: Arc::clone(&self.visibility_answers),
+            definition_answers: Arc::clone(&self.definition_answers),
         }
     }
 
@@ -706,6 +738,53 @@ impl CppDatabaseHost {
             if entry.active && affected.is_none_or(|files| files.contains(file)) {
                 entry.active = false;
             }
+        }
+    }
+
+    pub fn put_definition_answer(
+        &mut self,
+        name: String,
+        visible_from: String,
+        answer: Known<ProjectDefinitions>,
+        cap: usize,
+    ) -> DefinitionAnswerInput {
+        let key = (name, visible_from);
+        let map = Arc::make_mut(&mut self.definition_answers);
+        if let Some(entry) = map.get_mut(&key) {
+            entry.input.set_answer(&mut self.db).to(answer);
+            entry.active = true;
+            return entry.input;
+        }
+        let active = map.values().filter(|entry| entry.active).count();
+        if active >= cap {
+            for entry in map.values_mut() {
+                entry.active = false;
+            }
+        }
+        let input = DefinitionAnswerInput::new(&self.db, answer);
+        map.insert(
+            key,
+            DefinitionAnswerEntry {
+                input,
+                active: true,
+            },
+        );
+        input
+    }
+
+    pub fn forget_definition_answers_keys(&mut self, keys: &HashSet<(String, String)>) {
+        let map = Arc::make_mut(&mut self.definition_answers);
+        for (key, entry) in map.iter_mut() {
+            if entry.active && keys.contains(key) {
+                entry.active = false;
+            }
+        }
+    }
+
+    pub fn clear_definition_answers(&mut self) {
+        let map = Arc::make_mut(&mut self.definition_answers);
+        for entry in map.values_mut() {
+            entry.active = false;
         }
     }
 
@@ -1262,6 +1341,26 @@ pub fn visibility_answer(db: &dyn CppDb, input: VisibilityAnswerInput) -> Visibi
 #[derive(Clone)]
 struct VisibilityAnswerEntry {
     input: VisibilityAnswerInput,
+    active: bool,
+}
+
+#[salsa::input]
+pub struct DefinitionAnswerInput {
+    #[returns(ref)]
+    pub answer: Known<ProjectDefinitions>,
+}
+
+#[salsa::tracked(returns(clone), no_eq)]
+pub fn definition_answer(
+    db: &dyn CppDb,
+    input: DefinitionAnswerInput,
+) -> Known<ProjectDefinitions> {
+    input.answer(db).clone()
+}
+
+#[derive(Clone)]
+struct DefinitionAnswerEntry {
+    input: DefinitionAnswerInput,
     active: bool,
 }
 

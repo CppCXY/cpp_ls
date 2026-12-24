@@ -654,7 +654,6 @@ pub struct ProjectIndex {
     ///
     /// Same measurement, same invalidation: the colouring pass asks about every identifier in the file and this is
     /// the one question that needs the whole closure, so it is asked once per file rather than once per request.
-    definition_answers: std::sync::Mutex<HashMap<(String, String), Known<ProjectDefinitions>>>,
     /// **Every path the index has ever filed**, in normalized form — what tells a *re-read* from a *new file*.
     ///
     /// [`ProjectIndex::known_paths`] outlives [`ProjectIndex::forget`] on purpose: an edit is a forget followed by a

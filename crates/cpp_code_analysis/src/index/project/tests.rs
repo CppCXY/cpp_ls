@@ -4642,11 +4642,7 @@ fn a_body_edit_keeps_the_completion_snapshot() {
 
     let definition = index.definition("Widget", Path::new(main));
     assert!(matches!(definition, Known::Yes(_)));
-    let cached_before = index
-        .definition_answers
-        .lock()
-        .expect("the definition memo")
-        .len();
+    let cached_before = index.test_definition_answer_count();
     assert!(cached_before > 0);
 
     let first = index.completion_visible_declarations(Path::new(main));
@@ -4663,11 +4659,7 @@ fn a_body_edit_keeps_the_completion_snapshot() {
     );
     assert_eq!(
         cached_before,
-        index
-            .definition_answers
-            .lock()
-            .expect("the definition memo")
-            .len(),
+        index.test_definition_answer_count(),
         "a body edit threw away a header's definition answer"
     );
 

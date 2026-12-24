@@ -185,14 +185,26 @@ impl ProjectIndex {
     /// character moved in somebody's function body.
     fn forget_declaration_answers_from(&self, path: &str) {
         let path = normalize(Path::new(path));
-        if let Ok(mut answers) = self.definition_answers.lock() {
-            answers.retain(|_, answer| match answer {
-                Known::Yes(definitions) => definitions.found.iter().all(|declaration| {
+        let entries = if let Ok(host) = self.database.lock() {
+            host.snapshot().definition_answer_entries()
+        } else {
+            Vec::new()
+        };
+        let mut stale = HashSet::new();
+        for (key, answer) in entries {
+            if let Known::Yes(definitions) = answer
+                && definitions.found.iter().any(|declaration| {
                     self.path_of(declaration.file)
-                        .is_none_or(|file| normalize(&file) != path)
-                }),
-                _ => true,
-            });
+                        .is_some_and(|file| normalize(&file) == path)
+                })
+            {
+                stale.insert(key);
+            }
+        }
+        if !stale.is_empty()
+            && let Ok(mut database) = self.database.lock()
+        {
+            database.forget_definition_answers_keys(&stale);
         }
         if let Ok(mut answers) = self.type_answers.lock() {
             answers.retain(|_, answer| match answer {
@@ -204,8 +216,8 @@ impl ProjectIndex {
 
     /// The shape-changing case: a declaration was added, removed or rewritten, so every answer may have moved.
     fn forget_every_declaration_answer(&self) {
-        if let Ok(mut answers) = self.definition_answers.lock() {
-            answers.clear();
+        if let Ok(mut database) = self.database.lock() {
+            database.clear_definition_answers();
         }
         if let Ok(mut answers) = self.type_answers.lock() {
             answers.clear();
@@ -532,6 +544,14 @@ impl ProjectIndex {
             return 0;
         };
         host.snapshot().visibility_answer_count()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_definition_answer_count(&self) -> usize {
+        let Ok(host) = self.database.lock() else {
+            return 0;
+        };
+        host.snapshot().definition_answer_count()
     }
 
     /// **The index-wide parameter arena**, append-only. It is not the resolver for a stored fact: a fact's
@@ -2496,10 +2516,8 @@ impl ProjectIndex {
     /// calls this: the memos are dropped by the changes that make them wrong, and dropping them at another moment would
     /// only cost a re-walk.
     pub fn forget_the_name_answers(&self) {
-        if let Ok(mut answers) = self.definition_answers.lock() {
-            answers.clear();
-        }
         if let Ok(mut database) = self.database.lock() {
+            database.clear_definition_answers();
             database.clear_guard_answers();
         }
     }
@@ -4545,19 +4563,16 @@ impl ProjectIndex {
         // **One answer per spelling per pull** — see [`ProjectIndex::definition_answers`]. Measured on
         // `LuaSource.cpp`: 95 of one pull's 99 slow lookups were the same name (`std`), at 0.6–1.3 ms each.
         let key = (name.to_string(), normalize(visible_from));
-        if let Some(known) = self
-            .definition_answers
-            .lock()
-            .ok()
-            .and_then(|memo| memo.get(&key).cloned())
-        {
-            return known;
+        if let Ok(host) = self.database.lock() {
+            let snapshot = host.snapshot();
+            if let Some(input) = snapshot.definition_answer_input(&key.0, &key.1) {
+                return crate::db::definition_answer(snapshot.db(), input);
+            }
         }
         let answer = self.definitions_inner(name, visible_from);
 
-        if let Ok(mut memo) = self.definition_answers.lock() {
-            cache::cache_lru::make_room_for_one(&mut memo, MAX_DEFINITION_ANSWERS);
-            memo.insert(key, answer.clone());
+        if let Ok(mut database) = self.database.lock() {
+            database.put_definition_answer(key.0, key.1, answer.clone(), MAX_DEFINITION_ANSWERS);
         }
         answer
     }

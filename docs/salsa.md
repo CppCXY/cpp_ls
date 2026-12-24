@@ -182,6 +182,10 @@ In progress / do not mistake for finished:
   the `visibility_answer` tracked query (`CppSnapshot::visibility_answer_input`). The
   `ProjectIndex.visibility_answers` Mutex is deleted; host active entries preserve targeted file invalidation and
   full clearing.
+- definition answers now live in `DefinitionAnswerInput` values keyed by `(name, normalized visible_from)`, read
+  through the `definition_answer` tracked query (`CppSnapshot::definition_answer_input`). The
+  `ProjectIndex.definition_answers` Mutex is deleted; host active entries preserve the 4096-entry clearing policy
+  and the precise "answers citing this file" invalidation (keys are collected from a snapshot, then deactivated).
 - there are no Salsa `definitions` / visibility / member / type queries yet.
 
 Known temporary compromises which must be removed, not extended:
