@@ -288,7 +288,6 @@ impl ProjectIndex {
             // defined". An index built by hand has been told nothing, and the default has to be the answer that
             // claims nothing: `Marked::default()` on its own would decide every `#ifdef` in every file as false.
             macros: Marked::default().incomplete(),
-            visibility_answers: std::sync::Mutex::new(HashMap::new()),
             type_answers: std::sync::Mutex::new(HashMap::new()),
             type_hits: std::sync::atomic::AtomicU64::new(0),
             type_misses: std::sync::atomic::AtomicU64::new(0),
@@ -505,15 +504,34 @@ impl ProjectIndex {
                 )
                 .collect::<HashSet<_>>()
         });
-        let mut answers = self
-            .visibility_answers
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(affected) = affected {
-            answers.retain(|(file, _), _| !affected.contains(file));
-        } else {
-            answers.clear();
+        if let Ok(mut database) = self.database.lock() {
+            database.forget_visibility_answers_in(affected.as_ref());
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_put_visibility_answer(&self, path: &Path, region: u32, answer: Visibility) {
+        if let Ok(mut database) = self.database.lock() {
+            database.put_visibility_answer(normalize(path), region, answer);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_has_visibility_answer(&self, path: &Path, region: u32) -> bool {
+        let Ok(host) = self.database.lock() else {
+            return false;
+        };
+        host.snapshot()
+            .visibility_answer_input(&normalize(path), region)
+            .is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_visibility_answer_count(&self) -> usize {
+        let Ok(host) = self.database.lock() else {
+            return 0;
+        };
+        host.snapshot().visibility_answer_count()
     }
 
     /// **The index-wide parameter arena**, append-only. It is not the resolver for a stored fact: a fact's
@@ -2088,16 +2106,14 @@ impl ProjectIndex {
             Some((inputs.len(), bytes))
         })()
         .unwrap_or_default();
-        let (condition_entries, condition_bytes) = self
-            .visibility_answers
+        let condition_entries = self
+            .database
             .lock()
-            .map(|answers| {
-                (
-                    answers.len(),
-                    answers.len() * (size_of::<(String, u32)>() + size_of::<Visibility>() + 24),
-                )
-            })
-            .unwrap_or_default();
+            .ok()
+            .map(|host| host.snapshot().visibility_answer_count())
+            .unwrap_or(0);
+        let condition_bytes =
+            condition_entries * (size_of::<(String, u32)>() + size_of::<Visibility>() + 24);
         // **The paths, twice**: `order` for iteration, `sequence` for identity. Both hold the file's own spelling.
         // And the session's path↔id table, which holds one normalized key on each side of the pair — see
         // [`ProjectIndex::register_file_id`].
@@ -4251,12 +4267,13 @@ impl ProjectIndex {
                     // does — dropping the edge — is decided below, where the visibility is turned into a step.
                     FactGuard::Region(region) => {
                         let key = (current.clone(), region);
-                        let answer = match self
-                            .visibility_answers
-                            .lock()
-                            .ok()
-                            .and_then(|answers| answers.get(&key).copied())
-                        {
+                        let cached = self.database.lock().ok().and_then(|host| {
+                            let snapshot = host.snapshot();
+                            snapshot
+                                .visibility_answer_input(&key.0, key.1)
+                                .map(|input| crate::db::visibility_answer(snapshot.db(), input))
+                        });
+                        let answer = match cached {
                             Some(answer) => answer,
                             None => {
                                 // **What a condition costs, counted** — the probe that says whether a warm walk is
@@ -4268,8 +4285,8 @@ impl ProjectIndex {
                                     include.range.start_offset,
                                 );
 
-                                if let Ok(mut answers) = self.visibility_answers.lock() {
-                                    answers.insert(key, answer);
+                                if let Ok(mut database) = self.database.lock() {
+                                    database.put_visibility_answer(key.0, key.1, answer);
                                 }
                                 answer
                             }

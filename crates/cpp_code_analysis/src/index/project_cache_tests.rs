@@ -27,18 +27,14 @@ fn editing_a_known_file_keeps_unrelated_visibility_answers() {
             .iter()
             .any(|path| normalize(path) == normalize(Path::new("/p/a.cpp")))
     );
-    {
-        let mut answers = index.visibility_answers.lock().unwrap();
-        for path in ["/p/x.h", "/p/a.cpp", "/p/b.cpp"] {
-            answers.insert((normalize(Path::new(path)), 1), Visibility::Active);
-        }
+    for path in ["/p/x.h", "/p/a.cpp", "/p/b.cpp"] {
+        index.test_put_visibility_answer(Path::new(path), 1, Visibility::Active);
     }
 
     index.insert(summary(&files, "/p/x.h"));
-    let answers = index.visibility_answers.lock().unwrap();
-    assert!(!answers.contains_key(&(normalize(Path::new("/p/x.h")), 1)));
-    assert!(!answers.contains_key(&(normalize(Path::new("/p/a.cpp")), 1)));
-    assert!(answers.contains_key(&(normalize(Path::new("/p/b.cpp")), 1)));
+    assert!(!index.test_has_visibility_answer(Path::new("/p/x.h"), 1));
+    assert!(!index.test_has_visibility_answer(Path::new("/p/a.cpp"), 1));
+    assert!(index.test_has_visibility_answer(Path::new("/p/b.cpp"), 1));
 }
 
 #[test]
@@ -48,12 +44,8 @@ fn a_new_path_invalidates_all_visibility_answers() {
         .with_file("/p/new.h", "int added;\n");
     let mut index = ProjectIndex::new();
     index.insert(summary(&files, "/p/a.cpp"));
-    index
-        .visibility_answers
-        .lock()
-        .unwrap()
-        .insert((normalize(Path::new("/p/a.cpp")), 1), Visibility::Active);
+    index.test_put_visibility_answer(Path::new("/p/a.cpp"), 1, Visibility::Active);
 
     index.insert(summary(&files, "/p/new.h"));
-    assert!(index.visibility_answers.lock().unwrap().is_empty());
+    assert_eq!(index.test_visibility_answer_count(), 0);
 }

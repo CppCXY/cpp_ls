@@ -602,7 +602,6 @@ pub struct ProjectIndex {
     /// The alternative — the one the `FactGuard::Region` arm's own comment names — is the incremental
     /// `macros_at`/`macro_environment` state, one walk per file with conditions answered as they are reached,
     /// which removes the per-edge cost instead of the invalidation.
-    visibility_answers: std::sync::Mutex<HashMap<(String, u32), Visibility>>,
     /// **The inference answers that outlive one request** — see [`ProjectIndex::a_remembered_type`].
     ///
     /// `TypeMemo` lives for one request, so a pull, a hover and the next pull ask the same questions of the same tree

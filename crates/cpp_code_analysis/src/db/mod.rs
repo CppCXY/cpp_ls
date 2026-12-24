@@ -77,6 +77,7 @@ pub struct CppSnapshot {
     macro_states: Arc<HashMap<(String, usize), MacroStateEntry>>,
     visibility_walks: Arc<HashMap<String, VisibilityWalkEntry>>,
     guard_answers: Arc<HashMap<(String, usize, u32), GuardAnswerEntry>>,
+    visibility_answers: Arc<HashMap<(String, u32), VisibilityAnswerEntry>>,
 }
 
 impl CppSnapshot {
@@ -169,6 +170,24 @@ impl CppSnapshot {
             .filter(|entry| entry.active)
             .count()
     }
+
+    pub fn visibility_answer_input(
+        &self,
+        file: &str,
+        region: u32,
+    ) -> Option<VisibilityAnswerInput> {
+        self.visibility_answers
+            .get(&(file.to_string(), region))
+            .filter(|entry| entry.active)
+            .map(|entry| entry.input)
+    }
+
+    pub fn visibility_answer_count(&self) -> usize {
+        self.visibility_answers
+            .values()
+            .filter(|entry| entry.active)
+            .count()
+    }
 }
 
 /// **The sole owner of mutable database state.** One writer calls `put_source`; readers receive [`CppSnapshot`].
@@ -202,6 +221,7 @@ pub struct CppDatabaseHost {
     macro_states: Arc<HashMap<(String, usize), MacroStateEntry>>,
     visibility_walks: Arc<HashMap<String, VisibilityWalkEntry>>,
     guard_answers: Arc<HashMap<(String, usize, u32), GuardAnswerEntry>>,
+    visibility_answers: Arc<HashMap<(String, u32), VisibilityAnswerEntry>>,
     /// **The live rendering inputs in use order.** A Salsa input cannot be dropped, so the value it carries has
     /// to be cleared when the view exceeds this small bound; otherwise every file ever viewed would keep its
     /// `RenderedCooked` alive for the life of the session. The Session's cook cache still owns the canonical
@@ -235,6 +255,7 @@ impl Default for CppDatabaseHost {
             macro_states: Arc::new(HashMap::new()),
             visibility_walks: Arc::new(HashMap::new()),
             guard_answers: Arc::new(HashMap::new()),
+            visibility_answers: Arc::new(HashMap::new()),
             rendering_order: VecDeque::new(),
             texts: HashMap::new(),
         }
@@ -262,6 +283,7 @@ impl CppDatabaseHost {
             macro_states: Arc::clone(&self.macro_states),
             visibility_walks: Arc::clone(&self.visibility_walks),
             guard_answers: Arc::clone(&self.guard_answers),
+            visibility_answers: Arc::clone(&self.visibility_answers),
         }
     }
 
@@ -649,6 +671,41 @@ impl CppDatabaseHost {
         let map = Arc::make_mut(&mut self.guard_answers);
         for entry in map.values_mut() {
             entry.active = false;
+        }
+    }
+
+    pub fn put_visibility_answer(
+        &mut self,
+        file: String,
+        region: u32,
+        answer: Visibility,
+    ) -> VisibilityAnswerInput {
+        let key = (file, region);
+        let map = Arc::make_mut(&mut self.visibility_answers);
+        if let Some(entry) = map.get_mut(&key) {
+            if entry.input.answer(&self.db) != answer {
+                entry.input.set_answer(&mut self.db).to(answer);
+            }
+            entry.active = true;
+            return entry.input;
+        }
+        let input = VisibilityAnswerInput::new(&self.db, answer);
+        map.insert(
+            key,
+            VisibilityAnswerEntry {
+                input,
+                active: true,
+            },
+        );
+        input
+    }
+
+    pub fn forget_visibility_answers_in(&mut self, affected: Option<&HashSet<String>>) {
+        let map = Arc::make_mut(&mut self.visibility_answers);
+        for ((file, _), entry) in map.iter_mut() {
+            if entry.active && affected.is_none_or(|files| files.contains(file)) {
+                entry.active = false;
+            }
         }
     }
 
@@ -1188,6 +1245,23 @@ pub fn guard_answer(db: &dyn CppDb, input: GuardAnswerInput) -> Visibility {
 #[derive(Clone)]
 struct GuardAnswerEntry {
     input: GuardAnswerInput,
+    active: bool,
+}
+
+#[salsa::input]
+pub struct VisibilityAnswerInput {
+    #[returns(copy)]
+    pub answer: Visibility,
+}
+
+#[salsa::tracked(returns(copy), no_eq)]
+pub fn visibility_answer(db: &dyn CppDb, input: VisibilityAnswerInput) -> Visibility {
+    input.answer(db)
+}
+
+#[derive(Clone)]
+struct VisibilityAnswerEntry {
+    input: VisibilityAnswerInput,
     active: bool,
 }
 

@@ -178,6 +178,10 @@ In progress / do not mistake for finished:
   `guard_answer` tracked query (`CppSnapshot::guard_answer_input`). `ProjectIndex.guard_answers` Mutex is deleted;
   host active entries preserve bounded clearing and per-file invalidation. The guard verdict computation remains
   in the controller-side environment path until macro/visibility queries are pure.
+- condition/include visibility answers now live in `VisibilityAnswerInput` values keyed by `(file, region)`, read via
+  the `visibility_answer` tracked query (`CppSnapshot::visibility_answer_input`). The
+  `ProjectIndex.visibility_answers` Mutex is deleted; host active entries preserve targeted file invalidation and
+  full clearing.
 - there are no Salsa `definitions` / visibility / member / type queries yet.
 
 Known temporary compromises which must be removed, not extended:
