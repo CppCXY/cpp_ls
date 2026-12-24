@@ -429,7 +429,6 @@ pub struct ProjectIndex {
     declaration_revision: u64,
     /// The declaration-shape hash last filed for each path, kept across `forget` so an edit can tell "the same
     /// declarations at new offsets" from "different declarations". See `insert_at`.
-    declaration_shapes: HashMap<String, u64>,
     /// The declaration-shape hash of each cooked reading, keyed like the reading itself.
     cooked_shapes: HashMap<(String, u32), u64>,
     /// **The names a completion can see, prepared once per declaration revision.** The old path walked the whole

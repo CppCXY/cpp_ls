@@ -231,6 +231,9 @@ In progress / do not mistake for finished:
 - the mutable `ProjectIndex.included_by` reverse-include map and its insert/forget edge maintenance are deleted.
   `workspace_included_by(db, WorkspaceFileMapInput)` is a pure tracked query returning normalized target ->
   sorted direct includers; `includers_of`, `dependents_of` and table accounting now read that query result.
+- the `ProjectIndex.declaration_shapes` map is deleted; `DeclarationShapeInput` values are host-managed per path
+  (persisting across forget, as before), and `declaration_shape_of` is their tracked getter. Insert compares the
+  previous input shape instead of a mutable map.
 - there are no Salsa `definitions` / visibility / member / type queries yet.
 
 Known temporary compromises which must be removed, not extended:

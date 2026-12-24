@@ -91,6 +91,7 @@ pub struct CppSnapshot {
     workspace_files: Option<WorkspaceFilesInput>,
     workspace_file_map: Option<WorkspaceFileMapInput>,
     workspace_cooked_map: Option<WorkspaceCookedMapInput>,
+    declaration_shapes: Arc<HashMap<String, DeclarationShapeInput>>,
 }
 
 impl CppSnapshot {
@@ -288,6 +289,10 @@ impl CppSnapshot {
     pub fn workspace_cooked_map_input(&self) -> Option<WorkspaceCookedMapInput> {
         self.workspace_cooked_map
     }
+
+    pub fn declaration_shape_input(&self, path: &str) -> Option<DeclarationShapeInput> {
+        self.declaration_shapes.get(path).copied()
+    }
 }
 
 /// **The sole owner of mutable database state.** One writer calls `put_source`; readers receive [`CppSnapshot`].
@@ -330,6 +335,7 @@ pub struct CppDatabaseHost {
     workspace_files: Option<WorkspaceFilesInput>,
     workspace_file_map: Option<WorkspaceFileMapInput>,
     workspace_cooked_map: Option<WorkspaceCookedMapInput>,
+    declaration_shapes: Arc<HashMap<String, DeclarationShapeInput>>,
     /// **The live rendering inputs in use order.** A Salsa input cannot be dropped, so the value it carries has
     /// to be cleared when the view exceeds this small bound; otherwise every file ever viewed would keep its
     /// `RenderedCooked` alive for the life of the session. The Session's cook cache still owns the canonical
@@ -372,6 +378,7 @@ impl Default for CppDatabaseHost {
             workspace_files: None,
             workspace_file_map: None,
             workspace_cooked_map: None,
+            declaration_shapes: Arc::new(HashMap::new()),
             rendering_order: VecDeque::new(),
             texts: HashMap::new(),
         }
@@ -408,6 +415,7 @@ impl CppDatabaseHost {
             workspace_files: self.workspace_files,
             workspace_file_map: self.workspace_file_map,
             workspace_cooked_map: self.workspace_cooked_map,
+            declaration_shapes: Arc::clone(&self.declaration_shapes),
         }
     }
 
@@ -522,6 +530,17 @@ impl CppDatabaseHost {
             self.workspace_file_map = Some(WorkspaceFileMapInput::new(&self.db, map));
         }
         self.refresh_workspace_cooked_map();
+    }
+
+    pub fn put_declaration_shape(&mut self, path: String, shape: u64) {
+        let map = Arc::make_mut(&mut self.declaration_shapes);
+        if let Some(input) = map.get(&path).copied() {
+            if input.shape(&self.db) != shape {
+                input.set_shape(&mut self.db).to(shape);
+            }
+        } else {
+            map.insert(path, DeclarationShapeInput::new(&self.db, shape));
+        }
     }
 
     pub fn put_cooked_reading(
@@ -2103,6 +2122,17 @@ pub fn workspace_symbol_spellings(
 #[salsa::tracked(returns(copy), no_eq)]
 pub fn summary_walk_inputs(db: &dyn CppDb, input: FileSummaryInput) -> u64 {
     crate::index::project::macro_walk::the_walk_inputs_of(&file_summary(db, input))
+}
+
+#[salsa::input]
+pub struct DeclarationShapeInput {
+    #[returns(copy)]
+    pub shape: u64,
+}
+
+#[salsa::tracked(returns(copy), no_eq)]
+pub fn declaration_shape_of(db: &dyn CppDb, input: DeclarationShapeInput) -> u64 {
+    input.shape(db)
 }
 
 /// **The input of one parse**: the file text entry, the rendering made from it, and the per-file compiler

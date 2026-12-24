@@ -1340,8 +1340,16 @@ impl ProjectIndex {
         // whole closure again. The declaration-shape hash tells the two edits apart: a body edit has the same facts
         // at new offsets, and only the answers that actually cite this file are dropped.
         let shape = declaration_shape(&summary);
-        let declarations_changed = self.declaration_shapes.get(&rewritten).copied() != Some(shape);
-        self.declaration_shapes.insert(rewritten.clone(), shape);
+        let previous_shape = self.database.lock().ok().and_then(|host| {
+            let snapshot = host.snapshot();
+            snapshot
+                .declaration_shape_input(&rewritten)
+                .map(|input| crate::db::declaration_shape_of(snapshot.db(), input))
+        });
+        let declarations_changed = previous_shape != Some(shape);
+        if let Ok(mut database) = self.database.lock() {
+            database.put_declaration_shape(rewritten.clone(), shape);
+        }
         if declarations_changed {
             self.declaration_revision = self.declaration_revision.wrapping_add(1);
             self.forget_every_declaration_answer();
