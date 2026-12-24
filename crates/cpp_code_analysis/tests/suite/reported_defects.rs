@@ -75,17 +75,17 @@ fn a_template_parameter_is_a_name_and_an_unnamed_one_is_a_slot() {
         .expect("indexed");
 
     assert_eq!(
-        parameters_of(summary, "S"),
+        parameters_of(summary.as_ref(), "S"),
         Some(vec!["A".to_string(), "B".to_string(), "N".to_string()]),
         "a named parameter answers its name"
     );
     assert_eq!(
-        parameters_of(summary, "an_unnamed_one"),
+        parameters_of(summary.as_ref(), "an_unnamed_one"),
         Some(vec![String::new(), String::new()]),
         "two slots, and no keyword pretending to be a name"
     );
     assert_eq!(
-        parameters_of(summary, "partial"),
+        parameters_of(summary.as_ref(), "partial"),
         Some(vec![String::new(), "T".to_string()]),
         "the second slot keeps its name **and its position**"
     );

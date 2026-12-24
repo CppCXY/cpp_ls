@@ -1093,7 +1093,7 @@ fn a_template_parameter_takes_the_type_of_the_argument() {
     let facts: Vec<DeclFact> = session
         .index()
         .summaries()
-        .flat_map(|summary| summary.declarations.iter().cloned())
+        .flat_map(|summary| summary.declarations.clone())
         .collect();
 
     let deduced = |name: &str| -> String {
@@ -1148,7 +1148,7 @@ fn an_auto_is_deduced_from_its_initializer() {
     let facts: Vec<DeclFact> = session
         .index()
         .summaries()
-        .flat_map(|summary| summary.declarations.iter().cloned())
+        .flat_map(|summary| summary.declarations.clone())
         .collect();
 
     let deduced = |name: &str| -> String {
@@ -1398,7 +1398,7 @@ fn an_auto_written_through_a_macro_is_still_deduced() {
     let facts: Vec<DeclFact> = session
         .index()
         .summaries()
-        .flat_map(|summary| summary.declarations.iter().cloned())
+        .flat_map(|summary| summary.declarations.clone())
         .collect();
 
     let mut seen: Vec<String> = Vec::new();
@@ -1581,9 +1581,9 @@ fn a_function_with_no_written_return_type_states_one_in_its_body() {
         session
             .index()
             .summaries()
-            .flat_map(|summary| summary.declarations.iter())
+            .flat_map(|summary| summary.declarations.clone())
             .find(|fact| fact.name == name)
-            .and_then(|fact| session.index().returns_spelling_of(fact))
+            .and_then(|fact| session.index().returns_spelling_of(&fact))
             .map(|spelled| spelled.to_string())
     };
 
@@ -1656,7 +1656,7 @@ fn a_conditional_has_the_type_its_arms_agree_on() {
     let facts: Vec<DeclFact> = session
         .index()
         .summaries()
-        .flat_map(|summary| summary.declarations.iter().cloned())
+        .flat_map(|summary| summary.declarations.clone())
         .collect();
 
     let deduced = |name: &str| -> String {
