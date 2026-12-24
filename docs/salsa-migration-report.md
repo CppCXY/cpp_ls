@@ -14,6 +14,8 @@ member-list / completion 的 host answer memo。派生答案现在从显式 Sals
 - `WorkspaceFilesInput`：有序 summary inputs + sequence + normalized path。
 - `WorkspaceFileMapInput`：normalized path -> `FileSummaryInput`。
 - `CookedReadingInput` + `WorkspaceCookedMapInput`：cooked reading 按 path / program 发布。
+- `CookedReadingsInput`：按 path 发布 `Readings` 状态（on_its_own / in_a_program / last / program_reader），
+  `cooked_readings_state` tracked getter 读取；旧的 `ProjectIndex.cooked` map 和 `cooked_bytes` 字段已删除。
 - `UnitClosureInput` + `UnitClosuresInput`：模块 unit closure 表。
 - `RootMacrosInput` / `DefaultMacrosInput`：每 root 与默认编译宏表。
 - `ModuleInterfaceOverridesInput` + `workspace_module_interfaces`：module interface 覆盖与自动推导。
@@ -65,12 +67,19 @@ member-list / completion 的 host answer memo。派生答案现在从显式 Sals
 
 ## 仍保留的非-answer 状态（不属于本轮 answer-cache 迁移）
 
-- `ProjectIndex.cooked` map 与 cooked budget/queue bookkeeping；
+- cooked 预算调度状态：`cooked_budget`、`cooked_order`、`cooked_evictions`、`forgotten_readings`（controller 调度，不是答案缓存）；
 - `Session` 外层 `RwLock<Option<Session>>`；
 - `synthetic_facts` / `view_paths` request arena；
 - `cooking` / controller hand-off queues 与 hit/miss counters。
 
-这些不是答案缓存；其中 Session 外层锁和 cooked storage cleanup 仍是后续独立阶段。
+这些不是答案缓存；cooked readings 的存储已迁到 Salsa input，剩余的是预算/队列调度状态；Session 外层锁仍是后续独立阶段。
+
+## 补充：refinement side effect 收敛
+
+`certain_declarations` 与 `definitions_inner` 已不再调用 `ask_for_refinement`；miss 的 refinement 请求通过
+`ProjectIndex::note_refinement_miss` 显式记录，由 `definitions` / `kind_of` / `visible_declaration_files` 的
+public lookup facade 在 `NotDeclaredHere` 后调用。核心 lookup 查询已无副作用；队列仍属于 controller hand-off，
+后续可进一步改成 explicit query result / request 返回值。
 
 ## 验证
 

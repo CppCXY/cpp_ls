@@ -3920,7 +3920,11 @@ impl ProjectIndex {
     /// leaving the order alone would make the list depend on hashing, and a client's peek list would reorder
     /// itself between two identical requests.
     pub fn definitions(&self, name: &str, visible_from: &Path) -> Known<ProjectDefinitions> {
-        self.definitions_inner(name, visible_from)
+        let answer = self.definitions_inner(name, visible_from);
+        if matches!(&answer, Known::Unknown(UnknownReason::NotDeclaredHere(_))) {
+            self.note_refinement_miss(name, visible_from);
+        }
+        answer
     }
 
     pub(crate) fn definitions_inner(
@@ -4113,7 +4117,12 @@ impl ProjectIndex {
     pub fn kind_of(&self, name: &str, visible_from: &Path) -> Known<IndexedKind> {
         let (certain, _) = match self.certain_declarations(name, visible_from) {
             Ok(candidates) => candidates,
-            Err(reason) => return Known::Unknown(reason),
+            Err(reason) => {
+                if matches!(&reason, UnknownReason::NotDeclaredHere(_)) {
+                    self.note_refinement_miss(name, visible_from);
+                }
+                return Known::Unknown(reason);
+            }
         };
 
         // **A member's declaration cannot be what a bare spelling means.** `class TextRange { TextRange(); … }` files
@@ -4231,6 +4240,20 @@ impl ProjectIndex {
         }
     }
 
+    /// Record the refinement requests a qualified-name miss implies. Kept outside the candidate lookup so
+    /// `certain_declarations` / `definitions_inner` have no side effects; public lookup facades call this after a
+    /// `NotDeclaredHere` result (the queue is still drained by the controller pump).
+    pub fn note_refinement_miss(&self, name: &str, visible_from: &Path) {
+        let Some((_, bare)) = split_at_the_last_scope(name) else {
+            return;
+        };
+        for found in self.files_declaring(&bare, visible_from) {
+            if found.fact.scope.is_none() {
+                self.ask_for_refinement(found.file);
+            }
+        }
+    }
+
     /// **Take the files a query asked for**, emptying the set — the session's half of
     /// [`ProjectIndex::ask_for_refinement`].
     pub fn take_refinement_asks(&self) -> Vec<PathBuf> {
@@ -4248,8 +4271,14 @@ impl ProjectIndex {
     /// One query per **distinct spelling**, not one per use, is what keeps the caller from paying the visibility walk
     /// for every identifier.
     pub fn visible_declaration_files(&self, name: &str, visible_from: &Path) -> Vec<PathBuf> {
-        let Ok((declarations, _)) = self.certain_declarations(name, visible_from) else {
-            return Vec::new();
+        let (declarations, _) = match self.certain_declarations(name, visible_from) {
+            Ok(candidates) => candidates,
+            Err(reason) => {
+                if matches!(&reason, UnknownReason::NotDeclaredHere(_)) {
+                    self.note_refinement_miss(name, visible_from);
+                }
+                return Vec::new();
+            }
         };
         let mut files: Vec<PathBuf> = declarations
             .into_iter()
@@ -4284,24 +4313,6 @@ impl ProjectIndex {
             && let Some(rewritten) = self.through_an_alias(name, visible_from)
         {
             candidates = self.files_declaring(&rewritten, visible_from);
-        }
-
-        // **A qualified name that failed while its bare name exists with no scope is a header that has not been read
-        // through its macros.** `std::allocator_traits` finds nothing when `<xmemory>` was indexed plainly — the class
-        // is there, filed at file scope, because the header opens `std` with `_STD_BEGIN` and the plain reading has no
-        // body to expand. Refining that one file is what makes the name exist, and it is a walk only the pump may
-        // spend, so this asks for it and the answer stays `NotDeclaredHere` until the pump has run.
-        //
-        // Asked only for the *qualified* spelling: the bare name answering is the normal case for a header that has
-        // not been refined, and asking on every miss would turn each lookup of an unknown name into an ask.
-        if candidates.is_empty()
-            && let Some((_, bare)) = split_at_the_last_scope(name)
-        {
-            for found in self.files_declaring(&bare, visible_from) {
-                if found.fact.scope.is_none() {
-                    self.ask_for_refinement(found.file);
-                }
-            }
         }
 
         if candidates.is_empty() {

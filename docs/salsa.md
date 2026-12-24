@@ -181,6 +181,12 @@ In progress / do not mistake for finished:
   / `Vec<DeclFact>`; `Readings` is an immutable Salsa value. The duplicate `cooked_bytes` field is also removed —
   memory accounting and budget eviction derive bytes from active cooked states. The remaining cooked budget order
   queue, `forgotten_readings` and eviction counter are controller scheduling state, not answer caches.
+- refinement request side effect narrowed: `certain_declarations` / `definitions_inner` no longer call
+  `ask_for_refinement`; `ProjectIndex::note_refinement_miss` records the bare-name candidates explicitly after a
+  `NotDeclaredHere` result from the public `definitions` / `kind_of` / `visible_declaration_files` facades. The
+  refinement queue is still drained by the controller pump; converting that queue into an explicit query result is
+  the remaining follow-up.
+
 - **answered-guard bundle memo removed**: `AnsweredGuardsInput`/`Value`/`Entry`, host storage, install/read helpers
   and the session's pre-collection/install pass are deleted; guard checks call pure `visibility_at` → `macros_at`.
 - first pure workspace query: `WorkspaceFilesInput` is an ordered `Arc<Vec<FileSummaryInput>>` maintained by the
