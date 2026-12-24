@@ -77,7 +77,6 @@ pub struct CppSnapshot {
     cooked: Arc<HashMap<(String, Option<u64>), CookedReadingInput>>,
     unit_closures: Arc<HashMap<String, UnitClosureInput>>,
     root_macros: Option<RootMacrosInput>,
-    macro_names: Arc<HashMap<String, MacroNamesEntry>>,
     macro_walks: Arc<HashMap<(String, String), MacroWalkEntry>>,
     macro_states: Arc<HashMap<(String, usize), MacroStateEntry>>,
     visibility_walks: Arc<HashMap<String, VisibilityWalkEntry>>,
@@ -129,13 +128,6 @@ impl CppSnapshot {
 
     pub fn root_macros_input(&self) -> Option<RootMacrosInput> {
         self.root_macros
-    }
-
-    pub fn macro_names_input(&self, path: &str) -> Option<MacroNamesInput> {
-        self.macro_names
-            .get(path)
-            .filter(|entry| entry.active)
-            .map(|entry| entry.input)
     }
 
     pub fn macro_walk_input(&self, path: &str, name: &str) -> Option<MacroWalkInput> {
@@ -328,7 +320,7 @@ pub struct CppDatabaseHost {
     cooked_readings: Arc<HashMap<(String, Option<u64>), CookedReadingInput>>,
     unit_closures: Arc<HashMap<String, UnitClosureInput>>,
     root_macros: Option<RootMacrosInput>,
-    macro_names: Arc<HashMap<String, MacroNamesEntry>>,
+    default_macros: Option<DefaultMacrosInput>,
     macro_walks: Arc<HashMap<(String, String), MacroWalkEntry>>,
     macro_states: Arc<HashMap<(String, usize), MacroStateEntry>>,
     visibility_walks: Arc<HashMap<String, VisibilityWalkEntry>>,
@@ -373,7 +365,7 @@ impl Default for CppDatabaseHost {
             cooked_readings: Arc::new(HashMap::new()),
             unit_closures: Arc::new(HashMap::new()),
             root_macros: None,
-            macro_names: Arc::new(HashMap::new()),
+            default_macros: None,
             macro_walks: Arc::new(HashMap::new()),
             macro_states: Arc::new(HashMap::new()),
             visibility_walks: Arc::new(HashMap::new()),
@@ -412,7 +404,6 @@ impl CppDatabaseHost {
             cooked: Arc::clone(&self.cooked_readings),
             unit_closures: Arc::clone(&self.unit_closures),
             root_macros: self.root_macros,
-            macro_names: Arc::clone(&self.macro_names),
             macro_walks: Arc::clone(&self.macro_walks),
             macro_states: Arc::clone(&self.macro_states),
             visibility_walks: Arc::clone(&self.visibility_walks),
@@ -685,52 +676,37 @@ impl CppDatabaseHost {
         }
     }
 
-    pub fn put_macro_names(
-        &mut self,
-        path: String,
-        names: Arc<HashSet<String>>,
-        contributors: Vec<String>,
-        cap: usize,
-    ) -> MacroNamesInput {
-        let map = Arc::make_mut(&mut self.macro_names);
-        if let Some(entry) = map.get_mut(&path) {
-            if !Arc::ptr_eq(&entry.input.names(&self.db), &names) {
-                entry.input.set_names(&mut self.db).to(names);
-            }
-            entry.contributors = Arc::new(contributors);
-            entry.active = true;
-            return entry.input;
+    pub fn root_macros_input_or_empty(&mut self) -> RootMacrosInput {
+        if let Some(input) = self.root_macros {
+            input
+        } else {
+            let input = RootMacrosInput::new(&self.db, Arc::new(HashMap::new()));
+            self.root_macros = Some(input);
+            input
         }
-        if map.len() >= cap {
-            for entry in map.values_mut() {
-                entry.active = false;
-            }
-        }
-        let input = MacroNamesInput::new(&self.db, names);
-        map.insert(
-            path,
-            MacroNamesEntry {
-                input,
-                contributors: Arc::new(contributors),
-                active: true,
-            },
-        );
-        input
     }
 
-    pub fn forget_macro_names_containing(&mut self, contributor: Option<&str>) {
-        let map = Arc::make_mut(&mut self.macro_names);
-        for entry in map.values_mut() {
-            if entry.active
-                && contributor.is_none_or(|wanted| {
-                    entry
-                        .contributors
-                        .iter()
-                        .any(|file| file.as_str() == wanted)
-                })
-            {
-                entry.active = false;
+    pub fn put_default_macros(&mut self, macros: &crate::include::graph::Marked) {
+        let macros = Arc::new(macros.clone());
+        if let Some(input) = self.default_macros {
+            if !Arc::ptr_eq(&input.macros(&self.db), &macros) {
+                input.set_macros(&mut self.db).to(macros);
             }
+        } else {
+            self.default_macros = Some(DefaultMacrosInput::new(&self.db, macros));
+        }
+    }
+
+    pub fn default_macros_input(&mut self) -> DefaultMacrosInput {
+        if let Some(input) = self.default_macros {
+            input
+        } else {
+            let input = DefaultMacrosInput::new(
+                &self.db,
+                Arc::new(crate::include::graph::Marked::default()),
+            );
+            self.default_macros = Some(input);
+            input
         }
     }
 
@@ -1620,21 +1596,17 @@ pub fn root_macros(
 }
 
 #[salsa::input]
-pub struct MacroNamesInput {
+pub struct DefaultMacrosInput {
     #[returns(ref)]
-    pub names: Arc<HashSet<String>>,
+    pub macros: Arc<crate::include::graph::Marked>,
 }
 
 #[salsa::tracked(returns(clone), no_eq)]
-pub fn macro_names_in_force(db: &dyn CppDb, input: MacroNamesInput) -> Arc<HashSet<String>> {
-    Arc::clone(input.names(db))
-}
-
-#[derive(Clone)]
-struct MacroNamesEntry {
-    input: MacroNamesInput,
-    contributors: Arc<Vec<String>>,
-    active: bool,
+pub fn default_macros(
+    db: &dyn CppDb,
+    input: DefaultMacrosInput,
+) -> Arc<crate::include::graph::Marked> {
+    Arc::clone(input.macros(db))
 }
 
 #[salsa::input]
@@ -2291,6 +2263,85 @@ pub fn workspace_module_interfaces(
         }
     }
     Arc::new(interfaces)
+}
+
+/// Pure "certainly in the translation unit" set: the root and every file reached from it through unconditional
+/// includes (guarded includes excluded). Mirrors `ProjectIndex::certainly_in_the_translation_unit`.
+#[salsa::tracked(returns(clone), no_eq)]
+pub fn workspace_certain_in_translation_unit(
+    db: &dyn CppDb,
+    workspace: WorkspaceFileMapInput,
+    root: PathKey,
+) -> Arc<HashSet<String>> {
+    let files = workspace.files(db);
+    let start = root.text(db).clone();
+    let mut certain = HashSet::from([start.clone()]);
+    let mut pending = vec![start];
+    while let Some(current) = pending.pop() {
+        let Some(input) = files.get(&current).copied() else {
+            continue;
+        };
+        for include in &file_summary(db, input).includes {
+            if include.guard != crate::FactGuard::Unconditional {
+                continue;
+            }
+            let Some(resolved) = &include.resolved else {
+                continue;
+            };
+            let next = crate::file::paths::normalize_path(resolved, cfg!(windows));
+            if certain.insert(next.clone()) {
+                pending.push(next);
+            }
+        }
+    }
+    Arc::new(certain)
+}
+
+/// First pure macro-evaluator query: every macro name in force in `root`, computed by running the same
+/// source-parameterized `macro_candidates_with` state machine over Salsa summary/module inputs instead of a
+/// controller-built summary closure. No host input write or fingerprint validation happens in this query.
+#[salsa::tracked(returns(clone), no_eq)]
+pub fn workspace_macro_names_in_force(
+    db: &dyn CppDb,
+    workspace: WorkspaceFileMapInput,
+    root_macros: RootMacrosInput,
+    default_macros: DefaultMacrosInput,
+    overrides: ModuleInterfaceOverridesInput,
+    root: PathKey,
+) -> Arc<HashSet<String>> {
+    let text = root.text(db).clone();
+    let certain = workspace_certain_in_translation_unit(db, workspace, root);
+    let interfaces = workspace_module_interfaces(db, workspace, overrides);
+    let files = workspace.files(db);
+    let lookup = |path: &str| {
+        files
+            .get(path)
+            .copied()
+            .map(|input| file_summary(db, input))
+    };
+    let sources = crate::index::project::macro_walk::MacroWalkSources {
+        summary: &lookup,
+        module_interfaces: interfaces.as_ref(),
+    };
+    let mut state = root_macros
+        .macros(db)
+        .get(&text)
+        .cloned()
+        .unwrap_or_else(|| default_macros.macros(db).as_ref().clone());
+    let mut names = HashSet::new();
+    let mut visited = HashSet::new();
+    crate::index::project::ProjectIndex::macro_candidates_with(
+        &sources,
+        Path::new(&text),
+        &mut Vec::new(),
+        false,
+        &mut visited,
+        &certain,
+        &mut crate::index::project::macro_walk::Collecting::Names(&mut names),
+        &mut state,
+        None,
+    );
+    Arc::new(names)
 }
 
 /// **The input of one parse**: the file text entry, the rendering made from it, and the per-file compiler

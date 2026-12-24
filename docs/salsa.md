@@ -237,6 +237,13 @@ In progress / do not mistake for finished:
 - `workspace_dependents_of(db, WorkspaceFileMapInput, PathKey)` is now also a pure tracked query computing the
   transitive reverse-include BFS (depth 128) with the original breadth-first order; `dependents_of` no longer runs
   the controller-side loop.
+- **first pure macro-evaluator query (direction confirmed)**: the evaluator state machine is now source-parameterized
+  (`MacroWalkSources`; `ProjectIndex::macro_candidates_with` / `include_visibility_with` / `fact_reach_with`) and
+  takes summaries + module interfaces through a callback/map instead of `ProjectIndex` methods.
+  `workspace_certain_in_translation_unit` is a pure query for the unconditional include set; `DefaultMacrosInput`
+  publishes the project default macro table; `workspace_macro_names_in_force(db, workspace, root_macros,
+  default_macros, overrides, PathKey)` is a pure tracked query running the full macro state machine. `macro_names_in_force`
+  now calls it; the old `MacroNamesInput` cache storage (host map, put/forget methods, invalidation calls) is deleted.
 - the `ProjectIndex.declaration_shapes` map is deleted; `DeclarationShapeInput` values are host-managed per path
   (persisting across forget, as before), and `declaration_shape_of` is their tracked getter. Insert compares the
   previous input shape instead of a mutable map.

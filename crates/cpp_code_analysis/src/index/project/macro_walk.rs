@@ -21,6 +21,13 @@ use crate::summary::DeclarationAccounting;
 use cpp_parser::CppSyntaxNode;
 use cpp_parser::Dialect;
 
+/// Summary/module sources used by the macro evaluator. The controller implementation resolves them through the
+/// project index helpers; pure Salsa queries resolve them through the workspace summary inputs.
+pub(crate) struct MacroWalkSources<'a> {
+    pub summary: &'a dyn Fn(&str) -> Option<Arc<FileSummary>>,
+    pub module_interfaces: &'a HashMap<String, String>,
+}
+
 /// **An unscoped enumerator visible one scope out** — `enum Color { Red };` makes `Red` a name in the
 /// enumeration's enclosing scope, not only in `Color`.
 ///
@@ -432,6 +439,9 @@ impl ProjectIndex {
     /// [`Marked::mark_uncertain`], so `#ifdef` on it is `Unknown` even in a complete environment.
     pub fn with_macros(mut self, macros: Marked) -> Self {
         self.macros = macros;
+        if let Ok(mut host) = self.database.lock() {
+            host.put_default_macros(&self.macros);
+        }
         self
     }
 
@@ -455,7 +465,6 @@ impl ProjectIndex {
             database.forget_visibility_walks_containing(None);
             database.forget_macro_walks_containing(None);
             database.forget_macro_states_containing(None);
-            database.forget_macro_names_containing(None);
         }
         self.changed = self.changed.wrapping_add(1);
     }
@@ -483,13 +492,6 @@ impl ProjectIndex {
         let snapshot = host.snapshot();
         let input = snapshot.root_macros_input()?;
         Some(crate::db::root_macros(snapshot.db(), input))
-    }
-
-    fn cached_macro_names(&self, path: &str) -> Option<Arc<HashSet<String>>> {
-        let host = self.database.lock().ok()?;
-        let snapshot = host.snapshot();
-        let input = snapshot.macro_names_input(path)?;
-        Some(crate::db::macro_names_in_force(snapshot.db(), input))
     }
 
     fn cached_macro_walk(&self, path: &str, name: &str) -> Option<Arc<MacroEnvironment>> {
@@ -3818,7 +3820,7 @@ impl ProjectIndex {
             if !unit.is_reexport || unit.in_private_fragment {
                 continue;
             }
-            let visibility = self.include_visibility(
+            let visibility = Self::include_visibility_with(
                 summary.as_ref(),
                 &mut verdicts,
                 state,
@@ -3845,7 +3847,7 @@ impl ProjectIndex {
             if !unit.is_reexport || unit.in_private_fragment {
                 continue;
             }
-            let visibility = self.include_visibility(
+            let visibility = Self::include_visibility_with(
                 summary.as_ref(),
                 &mut verdicts,
                 state,
@@ -3876,7 +3878,7 @@ impl ProjectIndex {
             if !imported.is_reexport || imported.in_private_fragment {
                 continue;
             }
-            let visibility = self.include_visibility(
+            let visibility = Self::include_visibility_with(
                 summary.as_ref(),
                 &mut verdicts,
                 state,
@@ -3915,7 +3917,7 @@ impl ProjectIndex {
             {
                 continue;
             }
-            let visibility = self.include_visibility(
+            let visibility = Self::include_visibility_with(
                 summary.as_ref(),
                 &mut verdicts,
                 state,
@@ -5293,54 +5295,29 @@ impl ProjectIndex {
     /// [`crate::semantic`]'s own step 2, which is already whole-file. An `#undef` of an *included* macro is the one
     /// shape this cannot express, and it is not expressible in step 2 either.
     pub fn macro_names_in_force(&self, visible_from: &Path) -> HashSet<String> {
-        // The same memo as [`ProjectIndex::macro_environment`], keyed by the file alone: the colouring pass asks for
-        // the whole set once per file and it is the one question that needs the closure.
-        let key = normalize(visible_from);
-        loop {
-            if let Some(cached) = self.cached_macro_names(&key) {
-                return cached.as_ref().clone();
-            }
-            let claim = format!("macro-names\0{key}");
-            if !self.claim_a_walk(&claim) {
-                self.wait_for_the_walk(&claim);
-                continue;
-            }
-            let _claimed = WalkClaim {
-                index: self,
-                root: claim,
-            };
-            if let Some(cached) = self.cached_macro_names(&key) {
-                return cached.as_ref().clone();
-            }
-
-            let mut names = HashSet::new();
-            let certain = self.certainly_in_the_translation_unit(visible_from);
-            let mut visited = HashSet::new();
-
-            self.macro_candidates(
-                visible_from,
-                &mut Vec::new(),
-                false,
-                &mut visited,
-                &certain,
-                &mut Collecting::Names(&mut names),
-                &mut self.macros_of_root(&normalize(visible_from)),
-                None,
-            );
-
-            let mut contributors: Vec<String> = visited.into_iter().collect();
-            contributors.sort();
-            if let Ok(mut database) = self.database.lock() {
-                database.put_macro_names(
-                    key,
-                    Arc::new(names.clone()),
-                    contributors,
-                    MAX_CACHED_MACRO_WALKS,
-                );
-            }
-
-            return names;
-        }
+        let root = normalize(visible_from);
+        let Ok(mut host) = self.database.lock() else {
+            return HashSet::new();
+        };
+        host.put_default_macros(&self.macros);
+        let root_macros = host.root_macros_input_or_empty();
+        let default_macros = host.default_macros_input();
+        let overrides = host.module_interface_overrides_input();
+        let snapshot = host.snapshot();
+        let Some(workspace) = snapshot.workspace_file_map_input() else {
+            return HashSet::new();
+        };
+        let root = crate::db::PathKey::new(snapshot.db(), root);
+        crate::db::workspace_macro_names_in_force(
+            snapshot.db(),
+            workspace,
+            root_macros,
+            default_macros,
+            overrides,
+            root,
+        )
+        .as_ref()
+        .clone()
     }
 
     /// **The macros in force at one point**, as a walk from that file computes them.
@@ -5492,8 +5469,8 @@ impl ProjectIndex {
     /// The first line used to read "the whole **path** is unconditional", where the path meant the route this walk
     /// took — see `certain`.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn macro_candidates(
-        &self,
+    pub(crate) fn macro_candidates_with(
+        sources: &MacroWalkSources<'_>,
         path: &Path,
         chain: &mut Vec<usize>,
         path_conditional: bool,
@@ -5503,7 +5480,7 @@ impl ProjectIndex {
         state: &mut Marked,
         upto: Option<usize>,
     ) {
-        let module_interfaces = self.module_interfaces_map();
+        let module_interfaces = sources.module_interfaces;
         let path = normalize(path);
         if !visited.insert(path.clone()) {
             return;
@@ -5517,7 +5494,7 @@ impl ProjectIndex {
         // unconditionally, so `winnt.h`'s macros are in force, whatever `minwindef.h` did earlier.
         let path_conditional = path_conditional && !certain.contains(&path);
 
-        let Some(summary) = self.summary_at_key(&path) else {
+        let Some(summary) = (sources.summary)(&path) else {
             // A file the walk cannot read is a hole in what this state knows: it may define anything, so from here
             // on a name nothing mentions is unknown rather than undefined.
             state.mark_incomplete();
@@ -5635,7 +5612,7 @@ impl ProjectIndex {
             if take == 0 {
                 let fact = facts.next().expect("peeked");
 
-                let reach = self.fact_reach(
+                let reach = Self::fact_reach_with(
                     summary.as_ref(),
                     &mut verdicts,
                     state,
@@ -5664,7 +5641,7 @@ impl ProjectIndex {
                     PendingModuleEdge::Partition(unit) => (unit.guard, unit.at as usize),
                     PendingModuleEdge::Import(imported) => (imported.guard, imported.at as usize),
                 };
-                let visibility = self.include_visibility(
+                let visibility = Self::include_visibility_with(
                     summary.as_ref(),
                     &mut verdicts,
                     state,
@@ -5710,7 +5687,7 @@ impl ProjectIndex {
 
             let include = includes.next().expect("peeked");
 
-            let visibility = self.include_visibility(
+            let visibility = Self::include_visibility_with(
                 summary.as_ref(),
                 &mut verdicts,
                 state,
@@ -5750,7 +5727,8 @@ impl ProjectIndex {
             collecting.reached_by_include(&normalize_path(target, cfg!(windows)));
 
             chain.push(include.range.start_offset);
-            self.macro_candidates(
+            Self::macro_candidates_with(
+                sources,
                 target,
                 chain,
                 path_conditional || visibility == Visibility::Unknown,
@@ -5765,10 +5743,41 @@ impl ProjectIndex {
         }
     }
 
+    /// Controller wrapper preserving the existing macro-walk entry point.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn macro_candidates(
+        &self,
+        path: &Path,
+        chain: &mut Vec<usize>,
+        path_conditional: bool,
+        visited: &mut HashSet<String>,
+        certain: &HashSet<String>,
+        collecting: &mut Collecting<'_>,
+        state: &mut Marked,
+        upto: Option<usize>,
+    ) {
+        let module_interfaces = self.module_interfaces_map();
+        let summary = |path: &str| self.summary_at_key(path);
+        let sources = MacroWalkSources {
+            summary: &summary,
+            module_interfaces: &module_interfaces,
+        };
+        Self::macro_candidates_with(
+            &sources,
+            path,
+            chain,
+            path_conditional,
+            visited,
+            certain,
+            collecting,
+            state,
+            upto,
+        );
+    }
+
     /// What the walk makes of one fact's region, recorded per file so that every condition in it is decided the
     /// same way.
-    pub(crate) fn fact_reach(
-        &self,
+    pub(crate) fn fact_reach_with(
         summary: &FileSummary,
         verdicts: &mut HashMap<(u32, usize), Option<bool>>,
         state: &Marked,
@@ -5778,7 +5787,14 @@ impl ProjectIndex {
     ) -> FactReach {
         // A reborrow, so that the caller keeps its own use of `collecting` — a `&mut` is moved by default and the
         // walk needs the collector again on the next line of the file.
-        match self.include_visibility(summary, verdicts, state, &mut *collecting, guard, offset) {
+        match Self::include_visibility_with(
+            summary,
+            verdicts,
+            state,
+            &mut *collecting,
+            guard,
+            offset,
+        ) {
             Visibility::Active => FactReach::Active,
             Visibility::Inactive => FactReach::Inactive,
             Visibility::Unknown => FactReach::Unknown,
@@ -5914,8 +5930,7 @@ impl ProjectIndex {
     }
 
     /// Was the code the guard names compiled, with the state the walk has built and the verdicts it has recorded?
-    pub(crate) fn include_visibility(
-        &self,
+    pub(crate) fn include_visibility_with(
         summary: &FileSummary,
         verdicts: &mut HashMap<(u32, usize), Option<bool>>,
         state: &Marked,

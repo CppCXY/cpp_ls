@@ -1190,7 +1190,6 @@ impl ProjectIndex {
         if let Ok(mut database) = self.database.lock() {
             let contributor = known_to_the_index.then_some(wanted.as_str());
             database.forget_macro_walks_containing(contributor);
-            database.forget_macro_names_containing(contributor);
             database.forget_macro_states_containing(contributor);
         }
     }
