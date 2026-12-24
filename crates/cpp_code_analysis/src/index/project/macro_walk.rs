@@ -199,27 +199,6 @@ impl ProjectIndex {
     /// character moved in somebody's function body.
     fn forget_declaration_answers_from(&self, path: &str) {
         let path = normalize(Path::new(path));
-        let entries = if let Ok(host) = self.database.lock() {
-            host.snapshot().definition_answer_entries()
-        } else {
-            Vec::new()
-        };
-        let mut stale = HashSet::new();
-        for (key, answer) in entries {
-            if let Known::Yes(definitions) = answer
-                && definitions.found.iter().any(|declaration| {
-                    self.path_of(declaration.file)
-                        .is_some_and(|file| normalize(&file) == path)
-                })
-            {
-                stale.insert(key);
-            }
-        }
-        if !stale.is_empty()
-            && let Ok(mut database) = self.database.lock()
-        {
-            database.forget_definition_answers_keys(&stale);
-        }
         let type_entries = if let Ok(host) = self.database.lock() {
             host.snapshot().type_answer_entries()
         } else {
@@ -242,9 +221,6 @@ impl ProjectIndex {
 
     /// The shape-changing case: a declaration was added, removed or rewritten, so every answer may have moved.
     fn forget_every_declaration_answer(&self) {
-        if let Ok(mut database) = self.database.lock() {
-            database.clear_definition_answers();
-        }
         if let Ok(mut database) = self.database.lock() {
             database.clear_type_answers();
         }
@@ -507,14 +483,6 @@ impl ProjectIndex {
             overrides,
             root,
         ))
-    }
-
-    #[cfg(test)]
-    pub(crate) fn test_definition_answer_count(&self) -> usize {
-        let Ok(host) = self.database.lock() else {
-            return 0;
-        };
-        host.snapshot().definition_answer_count()
     }
 
     /// **The index-wide parameter arena**, append-only. It is not the resolver for a stored fact: a fact's
@@ -2446,15 +2414,6 @@ impl ProjectIndex {
         Some((summary, fact))
     }
 
-    /// **Forget the answers this index gave about names** — for a probe that must ask the same questions twice
-    /// (`tests/patch_probe.rs`, which measures what the lookup-time guard patch still removes). Nothing a session does
-    /// calls this: the memos are dropped by the changes that make them wrong, and dropping them at another moment would
-    /// only cost a re-walk.
-    pub fn forget_the_name_answers(&self) {
-        if let Ok(mut database) = self.database.lock() {
-            database.clear_definition_answers();
-        }
-    }
     /// The files that **define** the macro `name`, in insertion order. The per-file set is a Salsa query over the
     /// summary input; there is no global mutable macro-definer posting table.
     pub fn files_defining_macro(&self, name: &str) -> Vec<PathBuf> {
@@ -4107,25 +4066,7 @@ impl ProjectIndex {
     /// leaving the order alone would make the list depend on hashing, and a client's peek list would reorder
     /// itself between two identical requests.
     pub fn definitions(&self, name: &str, visible_from: &Path) -> Known<ProjectDefinitions> {
-        // **A measurement switch, not a behaviour**: what a diagnostics pull costs *without* the
-        // index lookups — the sibling of `CPPLS_NO_INFERENCE`, and it exists to tell "the engine"
-        // from "the index" before either is optimised.
-
-        // **One answer per spelling per pull** — see [`ProjectIndex::definition_answers`]. Measured on
-        // `LuaSource.cpp`: 95 of one pull's 99 slow lookups were the same name (`std`), at 0.6–1.3 ms each.
-        let key = (name.to_string(), normalize(visible_from));
-        if let Ok(host) = self.database.lock() {
-            let snapshot = host.snapshot();
-            if let Some(input) = snapshot.definition_answer_input(&key.0, &key.1) {
-                return crate::db::definition_answer(snapshot.db(), input);
-            }
-        }
-        let answer = self.definitions_inner(name, visible_from);
-
-        if let Ok(mut database) = self.database.lock() {
-            database.put_definition_answer(key.0, key.1, answer.clone(), MAX_DEFINITION_ANSWERS);
-        }
-        answer
+        self.definitions_inner(name, visible_from)
     }
 
     pub(crate) fn definitions_inner(

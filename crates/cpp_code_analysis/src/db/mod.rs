@@ -34,7 +34,6 @@ use crate::file::view::FileView;
 use crate::file::view::ParsedView;
 use crate::file::view::TokensOf;
 use crate::file::view::WrittenFile;
-use crate::index::project::ProjectDefinitions;
 use crate::index::types::ComputedType;
 use crate::preprocess::directive::SpannedDirective;
 use crate::preprocess::directive::scan_directives;
@@ -77,7 +76,6 @@ pub struct CppSnapshot {
     unit_closures: Arc<HashMap<String, UnitClosureInput>>,
     unit_closures_table: Option<UnitClosuresInput>,
     root_macros: Option<RootMacrosInput>,
-    definition_answers: Arc<HashMap<(String, String), DefinitionAnswerEntry>>,
     type_answers: Arc<HashMap<u64, TypeAnswerEntry>>,
     member_lists: Arc<HashMap<(String, PathBuf), MemberListEntry>>,
     completion_names: Arc<HashMap<String, CompletionNamesEntry>>,
@@ -126,32 +124,6 @@ impl CppSnapshot {
 
     pub fn root_macros_input(&self) -> Option<RootMacrosInput> {
         self.root_macros
-    }
-
-    pub fn definition_answer_input(
-        &self,
-        name: &str,
-        visible_from: &str,
-    ) -> Option<DefinitionAnswerInput> {
-        self.definition_answers
-            .get(&(name.to_string(), visible_from.to_string()))
-            .filter(|entry| entry.active)
-            .map(|entry| entry.input)
-    }
-
-    pub fn definition_answer_entries(&self) -> Vec<((String, String), Known<ProjectDefinitions>)> {
-        self.definition_answers
-            .iter()
-            .filter(|(_, entry)| entry.active)
-            .map(|(key, entry)| (key.clone(), entry.input.answer(self.db()).clone()))
-            .collect()
-    }
-
-    pub fn definition_answer_count(&self) -> usize {
-        self.definition_answers
-            .values()
-            .filter(|entry| entry.active)
-            .count()
     }
 
     pub fn type_answer_input(&self, key: u64) -> Option<TypeAnswerInput> {
@@ -247,7 +219,6 @@ pub struct CppDatabaseHost {
     unit_closures_table: Option<UnitClosuresInput>,
     root_macros: Option<RootMacrosInput>,
     default_macros: Option<DefaultMacrosInput>,
-    definition_answers: Arc<HashMap<(String, String), DefinitionAnswerEntry>>,
     type_answers: Arc<HashMap<u64, TypeAnswerEntry>>,
     member_lists: Arc<HashMap<(String, PathBuf), MemberListEntry>>,
     completion_names: Arc<HashMap<String, CompletionNamesEntry>>,
@@ -287,7 +258,6 @@ impl Default for CppDatabaseHost {
             unit_closures_table: None,
             root_macros: None,
             default_macros: None,
-            definition_answers: Arc::new(HashMap::new()),
             type_answers: Arc::new(HashMap::new()),
             member_lists: Arc::new(HashMap::new()),
             completion_names: Arc::new(HashMap::new()),
@@ -320,7 +290,6 @@ impl CppDatabaseHost {
             unit_closures: Arc::clone(&self.unit_closures),
             unit_closures_table: self.unit_closures_table,
             root_macros: self.root_macros,
-            definition_answers: Arc::clone(&self.definition_answers),
             type_answers: Arc::clone(&self.type_answers),
             member_lists: Arc::clone(&self.member_lists),
             completion_names: Arc::clone(&self.completion_names),
@@ -636,53 +605,6 @@ impl CppDatabaseHost {
             );
             self.default_macros = Some(input);
             input
-        }
-    }
-
-    pub fn put_definition_answer(
-        &mut self,
-        name: String,
-        visible_from: String,
-        answer: Known<ProjectDefinitions>,
-        cap: usize,
-    ) -> DefinitionAnswerInput {
-        let key = (name, visible_from);
-        let map = Arc::make_mut(&mut self.definition_answers);
-        if let Some(entry) = map.get_mut(&key) {
-            entry.input.set_answer(&mut self.db).to(answer);
-            entry.active = true;
-            return entry.input;
-        }
-        let active = map.values().filter(|entry| entry.active).count();
-        if active >= cap {
-            for entry in map.values_mut() {
-                entry.active = false;
-            }
-        }
-        let input = DefinitionAnswerInput::new(&self.db, answer);
-        map.insert(
-            key,
-            DefinitionAnswerEntry {
-                input,
-                active: true,
-            },
-        );
-        input
-    }
-
-    pub fn forget_definition_answers_keys(&mut self, keys: &HashSet<(String, String)>) {
-        let map = Arc::make_mut(&mut self.definition_answers);
-        for (key, entry) in map.iter_mut() {
-            if entry.active && keys.contains(key) {
-                entry.active = false;
-            }
-        }
-    }
-
-    pub fn clear_definition_answers(&mut self) {
-        let map = Arc::make_mut(&mut self.definition_answers);
-        for entry in map.values_mut() {
-            entry.active = false;
         }
     }
 
@@ -1276,26 +1198,6 @@ pub fn default_macros(
     input: DefaultMacrosInput,
 ) -> Arc<crate::include::graph::Marked> {
     Arc::clone(input.macros(db))
-}
-
-#[salsa::input]
-pub struct DefinitionAnswerInput {
-    #[returns(ref)]
-    pub answer: Known<ProjectDefinitions>,
-}
-
-#[salsa::tracked(returns(clone), no_eq)]
-pub fn definition_answer(
-    db: &dyn CppDb,
-    input: DefinitionAnswerInput,
-) -> Known<ProjectDefinitions> {
-    input.answer(db).clone()
-}
-
-#[derive(Clone)]
-struct DefinitionAnswerEntry {
-    input: DefinitionAnswerInput,
-    active: bool,
 }
 
 #[salsa::input]

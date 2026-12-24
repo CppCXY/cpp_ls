@@ -773,7 +773,6 @@ pub struct CachedCompletionNames {
 ///
 /// A pull asks for a few dozen spellings and the whole point of the memo is that the repeats hit; the bound is
 /// there so that a long-running session cannot grow it without limit, and emptying it costs one pull's lookups.
-const MAX_DEFINITION_ANSWERS: usize = 4096;
 
 /// How many guard verdicts [`ProjectIndex::a_guard_is_taken`] may hold before it is emptied.
 ///

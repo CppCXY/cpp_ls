@@ -174,10 +174,11 @@ In progress / do not mistake for finished:
   `index::environment::visibility_at` directly (backed by pure `macros_at`), and the legacy
   `visible_files_by_asking_each_condition` comparison path calls it without a cache write. Their input types,
   host maps, invalidation methods and cache-only test module are gone.
-- definition answers now live in `DefinitionAnswerInput` values keyed by `(name, normalized visible_from)`, read
-  through the `definition_answer` tracked query (`CppSnapshot::definition_answer_input`). The
-  `ProjectIndex.definition_answers` Mutex is deleted; host active entries preserve the 4096-entry clearing policy
-  and the precise "answers citing this file" invalidation (keys are collected from a snapshot, then deactivated).
+- **definition answer memo removed**: `DefinitionAnswerInput`, host storage, `put_definition_answer`,
+  `forget_definition_answers_keys`, `clear_definition_answers`, entry collection and per-file invalidation are
+  deleted; `definitions()` now calls `definitions_inner()` directly and relies on the pure visibility/macro/posting
+  Salsa queries underneath. The host `definition_answers` cache and its 4096 cap are gone (a dedicated pure
+  `definitions` tracked query is still a future optimization, not required for correctness).
 - type answers now live in `TypeAnswerInput` values keyed by the `u64` expression key, read via the `type_answer`
   tracked query (`CppSnapshot::type_answer_input`). The `ProjectIndex.type_answers` Mutex is deleted; host active
   entries preserve the 8192-entry clearing policy and per-file key deactivation for answers citing that file.
