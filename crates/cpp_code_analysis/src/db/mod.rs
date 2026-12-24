@@ -76,8 +76,8 @@ pub struct CppSnapshot {
     summaries: Arc<HashMap<String, FileSummaryInput>>,
     cooked: Arc<HashMap<(String, Option<u64>), CookedReadingInput>>,
     unit_closures: Arc<HashMap<String, UnitClosureInput>>,
+    unit_closures_table: Option<UnitClosuresInput>,
     root_macros: Option<RootMacrosInput>,
-    visibility_walks: Arc<HashMap<String, VisibilityWalkEntry>>,
     guard_answers: Arc<HashMap<(String, usize, u32), GuardAnswerEntry>>,
     visibility_answers: Arc<HashMap<(String, u32), VisibilityAnswerEntry>>,
     definition_answers: Arc<HashMap<(String, String), DefinitionAnswerEntry>>,
@@ -124,23 +124,12 @@ impl CppSnapshot {
         self.unit_closures.get(module).copied()
     }
 
+    pub fn unit_closures_table_input(&self) -> Option<UnitClosuresInput> {
+        self.unit_closures_table
+    }
+
     pub fn root_macros_input(&self) -> Option<RootMacrosInput> {
         self.root_macros
-    }
-
-    pub fn visibility_walk_input(&self, root: &str) -> Option<VisibilityWalkInput> {
-        self.visibility_walks
-            .get(root)
-            .filter(|entry| entry.active)
-            .map(|entry| entry.input)
-    }
-
-    pub fn visibility_walk_inputs(&self) -> Vec<VisibilityWalkInput> {
-        self.visibility_walks
-            .values()
-            .filter(|entry| entry.active)
-            .map(|entry| entry.input)
-            .collect()
     }
 
     pub fn guard_answer_input(
@@ -303,9 +292,9 @@ pub struct CppDatabaseHost {
     /// preserves the existing NameIndex posting id. Values are shared Arcs, so publishing never clones declarations.
     cooked_readings: Arc<HashMap<(String, Option<u64>), CookedReadingInput>>,
     unit_closures: Arc<HashMap<String, UnitClosureInput>>,
+    unit_closures_table: Option<UnitClosuresInput>,
     root_macros: Option<RootMacrosInput>,
     default_macros: Option<DefaultMacrosInput>,
-    visibility_walks: Arc<HashMap<String, VisibilityWalkEntry>>,
     guard_answers: Arc<HashMap<(String, usize, u32), GuardAnswerEntry>>,
     visibility_answers: Arc<HashMap<(String, u32), VisibilityAnswerEntry>>,
     definition_answers: Arc<HashMap<(String, String), DefinitionAnswerEntry>>,
@@ -346,9 +335,9 @@ impl Default for CppDatabaseHost {
             file_summaries: Arc::new(HashMap::new()),
             cooked_readings: Arc::new(HashMap::new()),
             unit_closures: Arc::new(HashMap::new()),
+            unit_closures_table: None,
             root_macros: None,
             default_macros: None,
-            visibility_walks: Arc::new(HashMap::new()),
             guard_answers: Arc::new(HashMap::new()),
             visibility_answers: Arc::new(HashMap::new()),
             definition_answers: Arc::new(HashMap::new()),
@@ -383,8 +372,8 @@ impl CppDatabaseHost {
             summaries: Arc::clone(&self.file_summaries),
             cooked: Arc::clone(&self.cooked_readings),
             unit_closures: Arc::clone(&self.unit_closures),
+            unit_closures_table: self.unit_closures_table,
             root_macros: self.root_macros,
-            visibility_walks: Arc::clone(&self.visibility_walks),
             guard_answers: Arc::clone(&self.guard_answers),
             visibility_answers: Arc::clone(&self.visibility_answers),
             definition_answers: Arc::clone(&self.definition_answers),
@@ -626,7 +615,7 @@ impl CppDatabaseHost {
         module: String,
         files: Arc<Vec<String>>,
     ) -> UnitClosureInput {
-        if let Some(input) = self.unit_closures.get(&module).copied() {
+        let input = if let Some(input) = self.unit_closures.get(&module).copied() {
             if !Arc::ptr_eq(&input.files(&self.db), &files) {
                 input.set_files(&mut self.db).to(files);
             }
@@ -635,6 +624,25 @@ impl CppDatabaseHost {
             let input = UnitClosureInput::new(&self.db, files);
             Arc::make_mut(&mut self.unit_closures).insert(module, input);
             input
+        };
+        let closures = Arc::clone(&self.unit_closures);
+        if let Some(table) = self.unit_closures_table {
+            if !Arc::ptr_eq(&table.closures(&self.db), &closures) {
+                table.set_closures(&mut self.db).to(closures);
+            }
+        } else {
+            self.unit_closures_table = Some(UnitClosuresInput::new(&self.db, closures));
+        }
+        input
+    }
+
+    pub fn unit_closures_table_input_or_empty(&mut self) -> UnitClosuresInput {
+        if let Some(table) = self.unit_closures_table {
+            table
+        } else {
+            let table = UnitClosuresInput::new(&self.db, Arc::new(HashMap::new()));
+            self.unit_closures_table = Some(table);
+            table
         }
     }
 
@@ -685,51 +693,6 @@ impl CppDatabaseHost {
             );
             self.default_macros = Some(input);
             input
-        }
-    }
-
-    pub fn put_visibility_walk(
-        &mut self,
-        root: String,
-        walk: Arc<crate::index::project::macro_walk::CachedWalk>,
-    ) -> VisibilityWalkInput {
-        let map = Arc::make_mut(&mut self.visibility_walks);
-        if let Some(entry) = map.get_mut(&root) {
-            if !Arc::ptr_eq(&entry.input.walk(&self.db).0, &walk) {
-                entry
-                    .input
-                    .set_walk(&mut self.db)
-                    .to(SharedCachedWalk(walk));
-            }
-            entry.active = true;
-            return entry.input;
-        }
-        let input = VisibilityWalkInput::new(&self.db, SharedCachedWalk(walk));
-        map.insert(
-            root,
-            VisibilityWalkEntry {
-                input,
-                active: true,
-            },
-        );
-        input
-    }
-
-    pub fn forget_visibility_walks_containing(&mut self, contributor: Option<&str>) {
-        let map = Arc::make_mut(&mut self.visibility_walks);
-        for entry in map.values_mut() {
-            let contains = contributor.is_none_or(|wanted| {
-                entry
-                    .input
-                    .walk(&self.db)
-                    .0
-                    .contributors
-                    .iter()
-                    .any(|file| file.as_str() == wanted)
-            });
-            if entry.active && contains {
-                entry.active = false;
-            }
         }
     }
 
@@ -1455,6 +1418,12 @@ pub fn unit_closure(db: &dyn CppDb, input: UnitClosureInput) -> Arc<Vec<String>>
 }
 
 #[salsa::input]
+pub struct UnitClosuresInput {
+    #[returns(ref)]
+    pub closures: Arc<HashMap<String, UnitClosureInput>>,
+}
+
+#[salsa::input]
 pub struct RootMacrosInput {
     #[returns(ref)]
     pub macros: Arc<HashMap<String, crate::include::graph::Marked>>,
@@ -1480,37 +1449,6 @@ pub fn default_macros(
     input: DefaultMacrosInput,
 ) -> Arc<crate::include::graph::Marked> {
     Arc::clone(input.macros(db))
-}
-
-#[derive(Clone)]
-pub struct SharedCachedWalk(pub(crate) Arc<crate::index::project::macro_walk::CachedWalk>);
-
-impl PartialEq for SharedCachedWalk {
-    fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
-    }
-}
-
-impl Eq for SharedCachedWalk {}
-
-#[salsa::input]
-pub struct VisibilityWalkInput {
-    #[returns(ref)]
-    pub walk: SharedCachedWalk,
-}
-
-#[salsa::tracked(returns(clone), no_eq)]
-pub fn visibility_walk(
-    db: &dyn CppDb,
-    input: VisibilityWalkInput,
-) -> Arc<crate::index::project::macro_walk::CachedWalk> {
-    Arc::clone(&input.walk(db).0)
-}
-
-#[derive(Clone)]
-struct VisibilityWalkEntry {
-    input: VisibilityWalkInput,
-    active: bool,
 }
 
 #[salsa::input]
@@ -2085,6 +2023,48 @@ pub fn workspace_module_interfaces(
     Arc::new(interfaces)
 }
 
+#[salsa::tracked(returns(clone), no_eq)]
+pub fn workspace_private_fragment_only_files(
+    db: &dyn CppDb,
+    workspace: WorkspaceFileMapInput,
+    overrides: ModuleInterfaceOverridesInput,
+    module: PathKey,
+) -> Option<Arc<HashSet<String>>> {
+    let interfaces = workspace_module_interfaces(db, workspace, overrides);
+    let interface = interfaces.get(module.text(db))?;
+    let files = workspace.files(db);
+    let summary = file_summary(db, *files.get(interface)?);
+    let start = summary.modules.private_fragment_start? as usize;
+    let mut public_roots = Vec::new();
+    let mut private_roots = Vec::new();
+    for include in &summary.includes {
+        let Some(target) = &include.resolved else {
+            continue;
+        };
+        if include.range.start_offset >= start {
+            private_roots.push(target.clone());
+        } else {
+            public_roots.push(target.clone());
+        }
+    }
+    let closure_from = |roots: &[PathBuf]| -> HashSet<String> {
+        let mut seen = HashSet::new();
+        for root in roots {
+            let key = PathKey::new(db, crate::file::paths::normalize_path(root, cfg!(windows)));
+            seen.extend(include_closure(db, workspace, key).iter().cloned());
+        }
+        seen
+    };
+    let public = closure_from(&public_roots);
+    let private = closure_from(&private_roots);
+    Some(Arc::new(
+        private
+            .into_iter()
+            .filter(|file| !public.contains(file))
+            .collect(),
+    ))
+}
+
 /// Pure "certainly in the translation unit" set: the root and every file reached from it through unconditional
 /// includes (guarded includes excluded). Mirrors `ProjectIndex::certainly_in_the_translation_unit`.
 #[salsa::tracked(returns(clone), no_eq)]
@@ -2268,6 +2248,124 @@ pub fn workspace_macro_environment(
     Arc::new(crate::index::project::MacroEnvironment {
         name: wanted.clone(),
         candidates,
+    })
+}
+
+#[derive(Debug, Clone)]
+pub struct VisibilityWalkResult {
+    pub(crate) seen: Arc<crate::index::project::macro_walk::Seen>,
+    pub(crate) files: Arc<Vec<(u32, crate::IncludeVisibility)>>,
+}
+
+/// Pure visibility walk: runs the same `macro_candidates_with` evaluator with `Collecting::Visibility`, then the
+/// module frontier (unit closures + private-fragment filtering) and finally sequence-sorted files. Replaces the
+/// controller-side `visibility_walks` input cache, its single-flight claim/stamp and fingerprint validation for
+/// this answer.
+#[salsa::tracked(returns(clone), no_eq)]
+pub fn workspace_visibility_walk(
+    db: &dyn CppDb,
+    workspace_files: WorkspaceFilesInput,
+    workspace: WorkspaceFileMapInput,
+    unit_closures: UnitClosuresInput,
+    root_macros: RootMacrosInput,
+    default_macros: DefaultMacrosInput,
+    overrides: ModuleInterfaceOverridesInput,
+    root: PathKey,
+) -> Arc<VisibilityWalkResult> {
+    let text = root.text(db).clone();
+    let certain = workspace_certain_in_translation_unit(db, workspace, root);
+    let interfaces = workspace_module_interfaces(db, workspace, overrides);
+    let files = workspace.files(db);
+    let lookup = |path: &str| {
+        files
+            .get(path)
+            .copied()
+            .map(|input| file_summary(db, input))
+    };
+    let macro_sources = crate::index::project::macro_walk::MacroWalkSources {
+        summary: &lookup,
+        module_interfaces: interfaces.as_ref(),
+    };
+    let unit_closure = |module: &str| {
+        unit_closures
+            .closures(db)
+            .get(module)
+            .copied()
+            .map(|input| unit_closure(db, input))
+    };
+    let private_fragment = |module: &str| {
+        let key = PathKey::new(db, module.to_string());
+        workspace_private_fragment_only_files(db, workspace, overrides, key)
+            .map(|files| files.as_ref().clone())
+    };
+    let visibility_sources = crate::index::project::macro_walk::VisibilitySources {
+        macro_sources: &macro_sources,
+        unit_closure: &unit_closure,
+        private_fragment_only: &private_fragment,
+    };
+    let root_table = root_macros.macros(db).get(&text);
+    let default_table = default_macros.macros(db);
+    let mut state = root_table
+        .cloned()
+        .unwrap_or_else(|| default_table.as_ref().clone());
+    let mut seen = crate::index::project::macro_walk::Seen::new(&text);
+    crate::index::project::ProjectIndex::macro_candidates_with(
+        &macro_sources,
+        Path::new(&text),
+        &mut Vec::new(),
+        false,
+        &mut HashSet::new(),
+        &certain,
+        &mut crate::index::project::macro_walk::Collecting::Visibility(&mut seen),
+        &mut state,
+        None,
+    );
+    let mut module_seen = HashSet::new();
+    crate::index::project::ProjectIndex::add_the_closures_behind_the_imports_with(
+        &visibility_sources,
+        Path::new(&text),
+        &mut seen,
+        false,
+    );
+    while let Some(reached) = seen.module_work.pop() {
+        if !module_seen.insert(reached.clone()) {
+            continue;
+        }
+        crate::index::project::ProjectIndex::add_the_closures_behind_the_imports_with(
+            &visibility_sources,
+            Path::new(&reached),
+            &mut seen,
+            true,
+        );
+        let mut module_state = root_macros
+            .macros(db)
+            .get(&reached)
+            .cloned()
+            .unwrap_or_else(|| default_table.as_ref().clone());
+        crate::index::project::ProjectIndex::walk_the_module_edges_with(
+            &macro_sources,
+            Path::new(&reached),
+            &mut seen,
+            &mut module_state,
+            &mut module_seen,
+        );
+    }
+    let sequences: HashMap<&str, u32> = workspace_files
+        .paths(db)
+        .iter()
+        .map(String::as_str)
+        .zip(workspace_files.sequences(db).iter().copied())
+        .collect();
+    let mut files_out: Vec<(u32, crate::IncludeVisibility)> = seen
+        .visibility
+        .iter()
+        .filter_map(|(path, visibility)| Some((*sequences.get(path.as_str())?, *visibility)))
+        .collect();
+    files_out.sort_unstable_by_key(|(sequence, _)| *sequence);
+    files_out.dedup_by_key(|(sequence, _)| *sequence);
+    Arc::new(VisibilityWalkResult {
+        seen: Arc::new(seen),
+        files: Arc::new(files_out),
     })
 }
 

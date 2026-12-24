@@ -248,6 +248,16 @@ In progress / do not mistake for finished:
   `Collecting::Nothing`) replaces `macros_at` and its `MacroStateInput` cache; `workspace_macro_environment(...,
   root, NameKey)` (using `Collecting::Name`) replaces `macro_environment` and its `MacroWalkInput` cache. Both host
   macro caches plus `put_macro_*`/`forget_macro_*` invalidation infrastructure are deleted.
+- **pure visibility walk complete**: the parameterized evaluator now also runs `Collecting::Visibility`.
+  `workspace_certain_in_translation_unit`, `workspace_module_interfaces`,
+  `workspace_private_fragment_only_files` and the new `UnitClosuresInput` table feed the module frontier;
+  `workspace_visibility_walk(...)` runs the include walk + module frontier + sequence sorting and returns
+  `VisibilityWalkResult { seen, files }`. `visible_files_with_modules`, `visible_files` and `the_visible_walk` now use
+  this query. The host `visibility_walks` cache, `VisibilityWalkInput`, `CachedWalk`, `VisibilityWalkEntry`,
+  `put_visibility_walk`/`forget_visibility_walks_containing`, cached-walk helpers, and old controller wrappers
+  (`the_remembered_walk`, `walk_the_module_edges`, `add_the_closures_behind_the_imports`,
+  `visible_in_order_of`, `private_fragment_only_files`) are deleted. No fingerprint/stamp validation remains on
+  the visibility path; Salsa tracks the input dependencies.
 - the `ProjectIndex.declaration_shapes` map is deleted; `DeclarationShapeInput` values are host-managed per path
   (persisting across forget, as before), and `declaration_shape_of` is their tracked getter. Insert compares the
   previous input shape instead of a mutable map.

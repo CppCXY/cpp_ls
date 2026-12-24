@@ -28,6 +28,13 @@ pub(crate) struct MacroWalkSources<'a> {
     pub module_interfaces: &'a HashMap<String, String>,
 }
 
+/// Additional inputs used by the visibility walk's module frontier (unit closures and private-fragment filtering).
+pub(crate) struct VisibilitySources<'a> {
+    pub macro_sources: &'a MacroWalkSources<'a>,
+    pub unit_closure: &'a dyn Fn(&str) -> Option<Arc<Vec<String>>>,
+    pub private_fragment_only: &'a dyn Fn(&str) -> Option<HashSet<String>>,
+}
+
 /// **An unscoped enumerator visible one scope out** — `enum Color { Red };` makes `Red` a name in the
 /// enumeration's enclosing scope, not only in `Color`.
 ///
@@ -461,9 +468,6 @@ impl ProjectIndex {
         if let Ok(mut database) = self.database.lock() {
             database.put_root_macros(Arc::new(normalized));
         }
-        if let Ok(mut database) = self.database.lock() {
-            database.forget_visibility_walks_containing(None);
-        }
         self.changed = self.changed.wrapping_add(1);
     }
 
@@ -482,11 +486,27 @@ impl ProjectIndex {
         Some(crate::db::root_macros(snapshot.db(), input))
     }
 
-    fn cached_visibility_walk(&self, root: &str) -> Option<Arc<CachedWalk>> {
-        let host = self.database.lock().ok()?;
+    fn pure_visibility_walk(&self, root: &str) -> Option<Arc<crate::db::VisibilityWalkResult>> {
+        let mut host = self.database.lock().ok()?;
+        host.put_default_macros(&self.macros);
+        let root_macros = host.root_macros_input_or_empty();
+        let default_macros = host.default_macros_input();
+        let overrides = host.module_interface_overrides_input();
+        let unit_closures = host.unit_closures_table_input_or_empty();
         let snapshot = host.snapshot();
-        let input = snapshot.visibility_walk_input(root)?;
-        Some(crate::db::visibility_walk(snapshot.db(), input))
+        let workspace_files = snapshot.workspace_files_input()?;
+        let workspace = snapshot.workspace_file_map_input()?;
+        let root = crate::db::PathKey::new(snapshot.db(), root.to_string());
+        Some(crate::db::workspace_visibility_walk(
+            snapshot.db(),
+            workspace_files,
+            workspace,
+            unit_closures,
+            root_macros,
+            default_macros,
+            overrides,
+            root,
+        ))
     }
 
     pub(crate) fn invalidate_visibility_answers(&self, path: &Path, known: bool) {
@@ -1609,7 +1629,6 @@ impl ProjectIndex {
         files.dedup();
         if let Ok(mut database) = self.database.lock() {
             database.put_unit_closure(module.to_string(), Arc::new(files));
-            database.forget_visibility_walks_containing(None);
         }
         // **And every remembered answer about visibility goes.** The memos were built before this module had a
         // closure — a walk that ran during the index pass, when the unit had not been read yet — and they are exactly
@@ -2101,27 +2120,7 @@ impl ProjectIndex {
             .unwrap_or(0);
         let guard_bytes =
             guard_entries * (size_of::<(String, usize, u32)>() + size_of::<Visibility>());
-        let (visibility_entries, visibility_bytes) = (|| {
-            let host = self.database.lock().ok()?;
-            let snapshot = host.snapshot();
-            let inputs = snapshot.visibility_walk_inputs();
-            let mut bytes = 0usize;
-            for input in &inputs {
-                let walk = crate::db::visibility_walk(snapshot.db(), *input);
-                let reached = walk.seen.visibility.len();
-                let names: usize = walk
-                    .seen
-                    .visibility
-                    .keys()
-                    .map(|path| path.len() * 2 + 48)
-                    .sum();
-                bytes += names
-                    + reached * size_of::<IncludeVisibility>()
-                    + walk.contributors.len() * size_of::<String>();
-            }
-            Some((inputs.len(), bytes))
-        })()
-        .unwrap_or_default();
+        let (visibility_entries, visibility_bytes) = (0usize, 0usize);
         let condition_entries = self
             .database
             .lock()
@@ -3344,47 +3343,6 @@ impl ProjectIndex {
     /// declaration queries need both halves of the walk's answer (the files, and which of them are in view only
     /// through an `import`) from one walk, and calling this and `visible_files_with_modules` would walk the graph
     /// twice per question.
-    pub(crate) fn visible_in_order_of(
-        &self,
-        visible: Vec<(String, IncludeVisibility)>,
-    ) -> Vec<(u32, IncludeVisibility)> {
-        // **The lookup below is a suspect, and it is left as it was until the effect of fixing it is understood.**
-        //
-        // The walk's keys are normalized (`e:/p/app.cpp`) and `sequence` is keyed by the path the summary was filed
-        // under, so a file whose two spellings differ is dropped **silently** — the walk says it is visible and this
-        // step removes it. That is a bug, and *fixing it alone makes the answers worse*, which is the finding:
-        //
-        // * a normalized fallback **here**, and
-        // * normalizing the key when it is **written** (both spellings inserted, both removed),
-        //
-        // were each measured on the same cold store and each moved the scoreboard the same way — 4637 (77.1%) →
-        // 4609 (76.7%), **+28 `NotDeclaredHere` and not one `Ambiguous`**. And the scoreboard now splits those
-        // refusals: of the 77 that had a receiver type, **47 had no visible declaration of the class and 30 had a
-        // member list built from no visible declaration** — not one was "the list does not hold the member". So the
-        // loss is not a different declaration being chosen; it is the same file becoming visible **twice**, under
-        // both spellings, which doubles its summary in the name index and changes what the member walk reads.
-        //
-        // The next step is therefore to make the **identity** unique — one file, one summary, one sequence number, one
-        // set of postings — and only then to stop dropping the spelling. Either half alone is a regression.
-        //
-        // **That was the hypothesis, and it has been counted: it is false.** The index holds 1581
-        // summaries for 1581 distinct identities and **not one file twice**, so the loss is not a
-        // duplicate summary. What is left is the only other thing a wider view changes: which
-        // declarations exist *at all* for a name — and the scoreboard says every refusal with a
-        // receiver type had **no visible declaration of the class** (47) or a list built from none
-        // (30), so the 28 lost questions are ones where one visible declaration used to be enough
-        // and two now are not. Neither experiment is in the tree; the next round starts from this
-        // number, not from a theory.
-        let mut files: Vec<(u32, IncludeVisibility)> = visible
-            .into_iter()
-            .filter_map(|(key, visibility)| Some((*self.sequence.get(&key)?, visibility)))
-            .collect();
-
-        files.sort_unstable_by_key(|(sequence, _)| *sequence);
-        files.dedup_by_key(|(sequence, _)| *sequence);
-        files
-    }
-
     /// **The walks' key: the readings they were made of, per file.**
     ///
     /// A visibility walk crosses `#include`s and evaluates their guards against the macros in force. So what it depends
@@ -3477,29 +3435,6 @@ impl ProjectIndex {
     /// `None` is a miss, and a miss is the caller's cue to claim the walk (see
     /// [`ProjectIndex::visible_files_with_modules`]). Split out of that function because the single-flight checks it
     /// twice: once before claiming, and once after waiting for somebody else's walk.
-    pub(crate) fn the_remembered_walk(
-        &self,
-        from: &str,
-    ) -> Option<(Vec<(String, IncludeVisibility)>, HashSet<String>)> {
-        let remembered = self.cached_visibility_walk(from)?;
-        let now = self.the_walks_fingerprint(&remembered.contributors);
-
-        if now != remembered.fingerprint {
-            return None;
-        }
-
-        let seen = &remembered.seen;
-        let mut order: Vec<(String, IncludeVisibility)> = Vec::with_capacity(seen.visibility.len());
-        order.push((from.to_string(), IncludeVisibility::Unconditional));
-        order.extend(
-            seen.visibility
-                .iter()
-                .filter(|(path, _)| path.as_str() != from)
-                .map(|(path, visibility)| (path.clone(), *visibility)),
-        );
-        Some((order, seen.through_an_import.clone()))
-    }
-
     /// [`ProjectIndex::visible_files`], and **which of those files are in view only because of an `import`**.
     ///
     /// The second half is what the exported bit is applied against: a declaration written in a module interface
@@ -3514,112 +3449,13 @@ impl ProjectIndex {
         from: &Path,
     ) -> (Vec<(String, IncludeVisibility)>, HashSet<String>) {
         let from = normalize(from);
-
-        // **The memo first, then one walk at a time.** A miss used to be computed straight away, which is right for
-        // the lock (a walk is milliseconds, and a lock held across it is a lock every query waits on) and wrong for
-        // the work: two callers that miss the same entry build the same closure twice. That is not hypothetical —
-        // the pump prewarms the files a reader has open while the reader's own request arrives, and the review in
-        // `docs/perf-review.md` measured two concurrent cold walks of one closure. So a walk is claimed before it
-        // starts ([`ProjectIndex::claim_a_walk`]) and a caller that finds its root claimed waits for that answer
-        // instead of repeating it.
-        //
-        // The loop is what makes the wait safe in both directions: the memo is re-checked after every wait, and a
-        // walker that could not file an answer (a poisoned lock, a panic) leaves the next turn to become the walker.
-        let waiting_since = std::time::Instant::now();
-        let mut met = false;
-        loop {
-            if let Some(answer) = self.the_remembered_walk(&from) {
-                self.walks_hit
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                return answer;
-            }
-            if self.claim_a_walk(&from) {
-                break;
-            }
-            if !met {
-                met = true;
-                self.walks_met
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            }
-            // **A walk that never finishes must not wedge a request for ever.** The bound is absurdly generous for a
-            // real closure (the largest measured is 3.4 s) and exists only so that a defect in the walk is a slow
-            // answer rather than a deadlock.
-            if waiting_since.elapsed() > std::time::Duration::from_secs(30) {
-                break;
-            }
-            self.wait_for_the_walk(&from);
-        }
-        self.walks_built
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let _claim = WalkClaim {
-            index: self,
-            root: from.clone(),
-        };
-
-        // **One traversal, and the state it carries is what answers the conditions.** The version this replaced
-        // asked `environment::visibility_at` per guarded edge, and that call builds the file's whole closure state
-        // — one walk of the include graph *per condition in the closure*. Measured on the MSVC standard library at
-        // the latency fixture's cursor: 114 conditions, 1428 ms of a 1431 ms query, 12.5 ms each.
-        //
-        // `macro_candidates` is the same traversal that already answers "what is in force at this point", and it
-        // evaluates a guarded edge as it crosses it, against the state the route has built. So the question this
-        // function asks is not a second implementation of the walk — it is the same walk, told to report the files
-        // it enters. That is the rule the module keeps being bitten by: one question, one implementation.
-        let mut seen = Seen::new(&from);
-        let mut state = self.macros_of_root(&from);
-        let certain = self.certainly_in_the_translation_unit(Path::new(&from));
-
-        self.macro_candidates(
-            Path::new(&from),
-            &mut Vec::new(),
-            false,
-            &mut HashSet::new(),
-            &certain,
-            &mut Collecting::Visibility(&mut seen),
-            &mut state,
-            None,
-        );
-
-        // **And then the module frontier**, which is a different edge with a different rule: an `import` is not
-        // textual, so the walk above could not descend through one without putting another module's macros into a
-        // macro environment. What the *visibility* question still owes is everything behind those edges — the
-        // imported interface's own includes, its partitions, the partitions' includes — so this is a second walk,
-        // over the same summaries, that carries no macro state because nothing on this side of an `import` is a
-        // macro fact.
-        //
-        // It shares `visited`'s *purpose* and not its set: the walk above has already entered the include closure,
-        // and re-entering a file it reached would evaluate conditions with a state that has drifted. `module_seen`
-        // is what keeps this walk to the files the first one could not reach.
-        //
-        // **The unit's own closure comes first, for the asking file and for every file the frontier reaches.** A
-        // module is not a header: the unit's whole translation unit is what an importer needs to understand the
-        // declarations it exported, and walking the interface's `#include` edges answers a weaker question — each
-        // guard evaluated against a state that is not the unit's, so a header the unit included behind `_HAS_CXX20`
-        // is dropped. The closure is marked import-reachable so its unexported namespace names do not become visible
-        // names; class members remain available through `declarations_in_reachable`. Measured on the reader's project:
-        // `report.cppm` importing `std` saw **151 files and no `std::string`**, while `main.cpp` saw 173 only because
-        // its own `#include "extra/widget.h"` pulled the same tree in textually. The rendering has already decided
-        // every one of those guards, once, for the module — see [`ProjectIndex::unit_closures`].
-        let mut module_seen: HashSet<String> = HashSet::new();
-        self.add_the_closures_behind_the_imports(Path::new(&from), &mut seen, false);
-        while let Some(reached) = seen.module_work.pop() {
-            if !module_seen.insert(reached.clone()) {
-                continue;
-            }
-            self.add_the_closures_behind_the_imports(Path::new(&reached), &mut seen, true);
-
-            let mut state = self.macros_of_root(&reached);
-            self.walk_the_module_edges(
-                Path::new(&reached),
-                &mut seen,
-                &mut state,
-                &mut module_seen,
+        let Some(answer) = self.pure_visibility_walk(&from) else {
+            return (
+                vec![(from, IncludeVisibility::Unconditional)],
+                HashSet::new(),
             );
-        }
-
-        // The order the per-edge version produced: the root first, then the walk's crossing order. Rebuilt from the
-        // map rather than recorded during the walk because a file can be crossed more than once and only the first
-        // *crossing* is its place in the answer — the better visibility may arrive later, from another route.
+        };
+        let seen = &answer.seen;
         let mut order: Vec<(String, IncludeVisibility)> = Vec::with_capacity(seen.visibility.len());
         order.push((from.clone(), IncludeVisibility::Unconditional));
         order.extend(
@@ -3628,46 +3464,7 @@ impl ProjectIndex {
                 .filter(|(path, _)| **path != from)
                 .map(|(path, visibility)| (path.clone(), *visibility)),
         );
-
-        // Remembered before it is handed out, and `through_an_import` is cloned out of the shared copy: the caller
-        // owns its set, and the memo has to be immutable to be shared.
-        //
-        // **The contributor list is the closure, normalized once here** so that [`ProjectIndex::insert_at`] can
-        // drop precisely the walks a re-read invalidates without normalizing a closure per insert.
-        let through_an_import = seen.through_an_import.clone();
-        let mut contributors: Vec<String> = Vec::with_capacity(seen.visibility.len() + 1);
-        contributors.push(from.clone());
-        contributors.extend(
-            seen.visibility
-                .keys()
-                .filter(|path| **path != from)
-                .map(|path| normalize(Path::new(path))),
-        );
-        contributors.sort_unstable();
-        contributors.dedup();
-        let fingerprint = self.the_walks_fingerprint(&contributors);
-        // **The files in sequence order, computed with the walk rather than per question** — the one shape every
-        // cross-file question iterates by. See [`CachedWalk::files`].
-        let files = self.visible_in_order_of(
-            seen.visibility
-                .iter()
-                .map(|(path, visibility)| (path.clone(), *visibility))
-                .collect(),
-        );
-        if let Ok(mut database) = self.database.lock() {
-            database.put_visibility_walk(
-                from.clone(),
-                Arc::new(CachedWalk {
-                    seen: Arc::new(seen),
-                    contributors: Arc::new(contributors),
-                    fingerprint,
-                    files: Arc::new(files),
-                    stamp: self.changed,
-                }),
-            );
-        }
-
-        (order, through_an_import)
+        (order, seen.through_an_import.clone())
     }
 
     /// **The walk and its ordered files, memoised** — what a query that iterates the closure needs.
@@ -3681,52 +3478,8 @@ impl ProjectIndex {
         from: &Path,
     ) -> (Arc<Seen>, Arc<Vec<(u32, IncludeVisibility)>>) {
         let from = normalize(from);
-        let remembered = self.cached_visibility_walk(&from);
-        if let Some(known) = remembered {
-            // **The stamp first.** A request asks the same closure question thousands of times, and between its
-            // questions the index does not change at all: the walk built (or validated) at this stamp answers without
-            // touching the closure. Measured on a cold inlay this is the difference between ~0.1 ms and ~1 µs per
-            // question, and there are 15 489 of them.
-            if known.stamp == self.changed {
-                return (Arc::clone(&known.seen), Arc::clone(&known.files));
-            }
-            if self.the_walks_fingerprint(&known.contributors) == known.fingerprint {
-                let files = if known.files.len() == known.seen.visibility.len() {
-                    Arc::clone(&known.files)
-                } else {
-                    // **The order is complete only if every visible file had a sequence when the walk was made.** A
-                    // walk can be built while a file it can see is not yet in the index, so the stored order is one
-                    // short. The lengths are the check and this is the repair — cheap and rare.
-                    Arc::new(
-                        self.visible_in_order_of(
-                            known
-                                .seen
-                                .visibility
-                                .iter()
-                                .map(|(path, visibility)| (path.clone(), *visibility))
-                                .collect(),
-                        ),
-                    )
-                };
-                if let Ok(mut database) = self.database.lock() {
-                    database.put_visibility_walk(
-                        from.clone(),
-                        Arc::new(CachedWalk {
-                            seen: Arc::clone(&known.seen),
-                            contributors: Arc::clone(&known.contributors),
-                            fingerprint: known.fingerprint,
-                            files: Arc::clone(&files),
-                            stamp: self.changed,
-                        }),
-                    );
-                }
-                return (Arc::clone(&known.seen), files);
-            }
-        }
-        // A miss builds through the one implementation of the walk, and the freshly memoised entry is the answer.
-        let _ = self.visible_files_with_modules(Path::new(&from));
-        if let Some(known) = self.cached_visibility_walk(&from) {
-            return (Arc::clone(&known.seen), Arc::clone(&known.files));
+        if let Some(answer) = self.pure_visibility_walk(&from) {
+            return (Arc::clone(&answer.seen), Arc::clone(&answer.files));
         }
         (Arc::new(Seen::default()), Arc::new(Vec::new()))
     }
@@ -3748,16 +3501,16 @@ impl ProjectIndex {
     /// handled by the first walk. Includes are followed into the unit's translation unit and marked import-reachable
     /// (only exported declarations count) unless an include route already made them public; a header unit exports its
     /// own includes.
-    pub(crate) fn walk_the_module_edges(
-        &self,
+    pub(crate) fn walk_the_module_edges_with(
+        sources: &MacroWalkSources<'_>,
         path: &Path,
         seen: &mut Seen,
         state: &mut Marked,
         module_seen: &mut HashSet<String>,
     ) {
-        let module_interfaces = self.module_interfaces_map();
+        let module_interfaces = sources.module_interfaces;
         let path = normalize(path);
-        let Some(summary) = self.summary_at_key(&path) else {
+        let Some(summary) = (sources.summary)(&path) else {
             return;
         };
 
@@ -3843,7 +3596,13 @@ impl ProjectIndex {
                 seen.through_an_import.insert(next.clone());
             }
             if module_seen.insert(next.clone()) {
-                self.walk_the_module_edges(Path::new(&next), seen, state, module_seen);
+                Self::walk_the_module_edges_with(
+                    sources,
+                    Path::new(&next),
+                    seen,
+                    state,
+                    module_seen,
+                );
             }
         }
         for imported in &summary.modules.imports {
@@ -3876,7 +3635,13 @@ impl ProjectIndex {
                 seen.through_an_import.insert(interface.clone());
             }
             if module_seen.insert(interface.clone()) {
-                self.walk_the_module_edges(Path::new(interface), seen, state, module_seen);
+                Self::walk_the_module_edges_with(
+                    sources,
+                    Path::new(interface),
+                    seen,
+                    state,
+                    module_seen,
+                );
             }
         }
 
@@ -3929,7 +3694,13 @@ impl ProjectIndex {
             }
 
             if module_seen.insert(next.clone()) {
-                self.walk_the_module_edges(Path::new(&next), seen, state, module_seen);
+                Self::walk_the_module_edges_with(
+                    sources,
+                    Path::new(&next),
+                    seen,
+                    state,
+                    module_seen,
+                );
             }
         }
     }
@@ -3941,13 +3712,13 @@ impl ProjectIndex {
     /// in it is visible optionally through an import, so its declarations obey [`DeclFact::exported`] unless another
     /// route made it include-visible. When `reexport_only` is true (the file was itself reached through an import),
     /// only its re-exported module edges contribute closures; a plain import does not travel to the next importer.
-    pub(crate) fn add_the_closures_behind_the_imports(
-        &self,
+    pub(crate) fn add_the_closures_behind_the_imports_with(
+        sources: &VisibilitySources<'_>,
         of: &Path,
         seen: &mut Seen,
         reexport_only: bool,
     ) {
-        let Some(summary) = self.summary_at_key(&normalize(of)) else {
+        let Some(summary) = (sources.macro_sources.summary)(&normalize(of)) else {
             return;
         };
         if summary.modules.imports.is_empty() {
@@ -3957,10 +3728,10 @@ impl ProjectIndex {
             if reexport_only && (!imported.is_reexport || imported.in_private_fragment) {
                 continue;
             }
-            let Some(files) = self.unit_closure_arc(imported.target.as_ref()) else {
+            let Some(files) = (sources.unit_closure)(imported.target.as_ref()) else {
                 continue;
             };
-            let private_only = self.private_fragment_only_files(imported.target.as_ref());
+            let private_only = (sources.private_fragment_only)(imported.target.as_ref());
             for file in files.iter() {
                 let path = normalize(Path::new(file));
                 if private_only
@@ -3990,54 +3761,6 @@ impl ProjectIndex {
     /// This subtracts the files reachable from public includes from those reachable from private includes; a header
     /// included in both stays. The include walk here is guard-blind, which can only keep a file it might have dropped
     /// — it never removes a file a public route reached.
-    fn private_fragment_only_files(&self, module: &str) -> Option<HashSet<String>> {
-        let module_interfaces = self.module_interfaces_map();
-        let interface = module_interfaces.get(module)?;
-        let summary = self.summary_at_key(interface)?;
-        let start = summary.modules.private_fragment_start? as usize;
-        let mut public_roots = Vec::new();
-        let mut private_roots = Vec::new();
-        for include in &summary.includes {
-            let Some(target) = &include.resolved else {
-                continue;
-            };
-            if include.range.start_offset >= start {
-                private_roots.push(target.clone());
-            } else {
-                public_roots.push(target.clone());
-            }
-        }
-        let public = self.include_closure_from(public_roots);
-        let private = self.include_closure_from(private_roots);
-        Some(
-            private
-                .into_iter()
-                .filter(|file| !public.contains(file))
-                .collect(),
-        )
-    }
-
-    /// Every file reachable from `roots` by following `#include` edges in the summaries, normalized.
-    fn include_closure_from(&self, roots: Vec<PathBuf>) -> HashSet<String> {
-        let Ok(host) = self.database.lock() else {
-            return HashSet::new();
-        };
-        let snapshot = host.snapshot();
-        let Some(workspace) = snapshot.workspace_file_map_input() else {
-            return HashSet::new();
-        };
-        let mut seen = HashSet::new();
-        for root in roots {
-            let key = crate::db::PathKey::new(snapshot.db(), normalize(&root));
-            seen.extend(
-                crate::db::include_closure(snapshot.db(), workspace, key)
-                    .iter()
-                    .cloned(),
-            );
-        }
-        seen
-    }
-
     /// [`ProjectIndex::visible_files`] the way this query computed it **before** the walk carried its state.
     ///
     /// Kept as the transition's other side, and for one reason: the visibility set is what a completion list is
@@ -6086,22 +5809,6 @@ impl GuardWalk {
 /// One memoised visibility walk: what it found, **the files it was made of**, and the inputs it read from them as one
 /// fingerprint. The fingerprint is what decides whether the entry may still answer — see
 /// [`ProjectIndex::the_walks_fingerprint`].
-#[derive(Debug, Clone)]
-pub struct CachedWalk {
-    pub(crate) seen: Arc<Seen>,
-    pub(crate) contributors: Arc<Vec<String>>,
-    /// The inputs this walk was made of, as one number. An entry answers only while every contributor's
-    /// [`ProjectIndex::walk_inputs`] still hashes to what it did here.
-    pub(crate) fingerprint: u64,
-    /// **The files the walk found, in sequence order** — the order every cross-file question iterates by. Computed
-    /// once with the walk: rebuilding it per question (clone every path, look up every sequence, sort) was seconds of
-    /// a cold request, because a cold inlay asks thousands of those questions.
-    pub(crate) files: Arc<Vec<(u32, IncludeVisibility)>>,
-    /// The value of [`ProjectIndex::changed`] when this entry was last built or validated: while the index has not
-    /// changed since, there is nothing to validate and the fingerprint is not recomputed.
-    pub(crate) stamp: u64,
-}
-
 /// **A claimed visibility walk**, released however the walk ends — see [`ProjectIndex::claim_a_walk`].
 ///
 /// A guard rather than a call at the end of the walk because a walk has several exits (a file the index cannot
