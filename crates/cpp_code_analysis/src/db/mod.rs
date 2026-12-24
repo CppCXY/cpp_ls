@@ -9,6 +9,7 @@
 //! order-dependent inputs; those are constructed by the driver and posted as inputs, not expressed as recursive
 //! Salsa queries. Only pure derivations belong here.
 
+use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::collections::VecDeque;
@@ -2039,6 +2040,40 @@ pub fn workspace_postings_for_scope(
     postings.sort_unstable();
     postings.dedup();
     Arc::new(postings)
+}
+
+/// Pure workspace-wide lowercase spelling buckets, built from the same summary+cooked posting inputs.
+#[salsa::tracked(returns(clone), no_eq)]
+pub fn workspace_symbol_spellings(
+    db: &dyn CppDb,
+    workspace: WorkspaceFilesInput,
+    cooked: WorkspaceCookedMapInput,
+) -> Arc<BTreeMap<Box<str>, Vec<Box<str>>>> {
+    let mut spellings: BTreeMap<Box<str>, Vec<Box<str>>> = BTreeMap::new();
+    let mut add = |name: &str| {
+        let key = crate::index::names::lowercase(name).into_boxed_str();
+        let spelling: Box<str> = name.into();
+        let bucket = spellings.entry(key).or_default();
+        if !bucket.contains(&spelling) {
+            bucket.push(spelling);
+        }
+    };
+    for (input, path) in workspace.files(db).iter().zip(workspace.paths(db).iter()) {
+        for name in summary_name_postings(db, *input).by_name.keys() {
+            add(name);
+        }
+        if let Some(readings) = cooked.by_path(db).get(path.as_str()) {
+            for reading in readings {
+                for name in cooked_name_postings(db, *reading).by_name.keys() {
+                    add(name);
+                }
+            }
+        }
+    }
+    for bucket in spellings.values_mut() {
+        bucket.sort();
+    }
+    Arc::new(spellings)
 }
 
 /// **The input of one parse**: the file text entry, the rendering made from it, and the per-file compiler

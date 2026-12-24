@@ -223,6 +223,8 @@ In progress / do not mistake for finished:
   `workspace_postings_for_name` / `workspace_postings_for_scope` are pure tracked queries producing sorted,
   deduplicated `Posting`s for summaries and cooked readings; `postings_for_name` and `postings_for_scope` now use
   them. Cooked lookups use the published normalized path (not `summary.path`, whose spelling can differ).
+- `workspace_symbol_spellings` is a pure tracked query building the lowercase spelling buckets over the same
+  workspace summary+cooked inputs; `symbol_spellings` now clones its result instead of looping host snapshots.
 - there are no Salsa `definitions` / visibility / member / type queries yet.
 
 Known temporary compromises which must be removed, not extended:

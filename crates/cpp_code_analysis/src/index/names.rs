@@ -52,7 +52,7 @@ pub struct NameIndexCost {
 }
 
 /// `text` lowercased — the form the sorted map is keyed by, and the form a search is compared in.
-pub(super) fn lowercase(text: &str) -> String {
+pub(crate) fn lowercase(text: &str) -> String {
     if text.is_ascii() {
         text.to_ascii_lowercase()
     } else {

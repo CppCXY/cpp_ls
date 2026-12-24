@@ -3055,31 +3055,15 @@ impl ProjectIndex {
         };
         let snapshot = host.snapshot();
         let db = snapshot.db();
-        let mut spellings: BTreeMap<Box<str>, Vec<Box<str>>> = BTreeMap::new();
-        let mut add = |name: &str| {
-            let key = index::names::lowercase(name).into_boxed_str();
-            let spelling: Box<str> = name.into();
-            let bucket = spellings.entry(key).or_default();
-            if !bucket.contains(&spelling) {
-                bucket.push(spelling);
-            }
+        let (Some(workspace), Some(cooked)) = (
+            snapshot.workspace_files_input(),
+            snapshot.workspace_cooked_map_input(),
+        ) else {
+            return BTreeMap::new();
         };
-        for key in self.order.values() {
-            if let Some(input) = snapshot.file_summary_input(key) {
-                for name in crate::db::summary_name_postings(db, input).by_name.keys() {
-                    add(name);
-                }
-            }
-            for input in snapshot.cooked_readings(key) {
-                for name in crate::db::cooked_name_postings(db, input).by_name.keys() {
-                    add(name);
-                }
-            }
-        }
-        for bucket in spellings.values_mut() {
-            bucket.sort();
-        }
-        spellings
+        crate::db::workspace_symbol_spellings(db, workspace, cooked)
+            .as_ref()
+            .clone()
     }
 
     /// See [`ProjectIndex::name_postings`].
