@@ -589,8 +589,6 @@ pub struct ProjectIndex {
     /// stands. Bounded, and cleared when it reaches the bound: an answer is cheap to recompute and a map that grows with
     /// a session is not.
     /// How many questions the memo answered and how many it had to compute — what says whether it is earning its map.
-    type_hits: std::sync::atomic::AtomicU64,
-    type_misses: std::sync::atomic::AtomicU64,
     /// **The member lists already built, by `(class, the file whose tree was used)`** — see
     /// [`ProjectIndex::cached_member_list`] for the measurement and for how an entry is invalidated.
     ///
@@ -719,14 +717,6 @@ pub struct OwnedVisibleDeclaration {
     /// index, never found again by comparing its fields.
     pub reference: FactRef,
     pub visibility: IncludeVisibility,
-}
-
-/// The sorted header snapshot of one completion root.
-#[derive(Debug)]
-pub struct CachedCompletionNames {
-    pub revision: u64,
-    pub names: Arc<Vec<OwnedVisibleDeclaration>>,
-    pub contributors: HashSet<String>,
 }
 
 /// How many macro walks each memo may hold before it is emptied.

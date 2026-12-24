@@ -17,7 +17,6 @@ use crate::index;
 use crate::index::params::{ParameterFact, ParamsStore};
 use crate::index::types::ComputedType;
 use crate::summary::DeclarationAccounting;
-use cpp_parser::CppSyntaxNode;
 use cpp_parser::Dialect;
 
 /// Summary/module sources used by the macro evaluator. The controller implementation resolves them through the
@@ -193,47 +192,6 @@ impl ProjectIndex {
         self.declaration_revision
     }
 
-    /// **Drop only the declaration answers that actually cite this file.** A body edit hashes to the same
-    /// declaration shape as the text before it, and a class in a header does not stop being a class because a
-    /// character moved in somebody's function body.
-    fn forget_declaration_answers_from(&self, path: &str) {
-        let path = normalize(Path::new(path));
-        let type_entries = if let Ok(host) = self.database.lock() {
-            host.snapshot().type_answer_entries()
-        } else {
-            Vec::new()
-        };
-        let mut stale_types = HashSet::new();
-        for (key, answer) in type_entries {
-            if let Known::Yes((_, file)) = answer
-                && normalize(&file) == path
-            {
-                stale_types.insert(key);
-            }
-        }
-        if !stale_types.is_empty()
-            && let Ok(mut database) = self.database.lock()
-        {
-            database.forget_type_answers_keys(&stale_types);
-        }
-    }
-
-    /// The shape-changing case: a declaration was added, removed or rewritten, so every answer may have moved.
-    fn forget_every_declaration_answer(&self) {
-        if let Ok(mut database) = self.database.lock() {
-            database.clear_type_answers();
-        }
-    }
-
-    /// Drop the completion snapshots whose closure contains this file — **not the snapshot of the file itself**,
-    /// which excludes its own root facts and is refreshed from the current summary by the query.
-    fn forget_completion_snapshots(&self, path: &str) {
-        let path = normalize(Path::new(path));
-        if let Ok(mut database) = self.database.lock() {
-            database.forget_completion_names(&path);
-        }
-    }
-
     /// **The `in_completion` view of the global name space**: the headers' file-scope names, cloned once per
     /// declaration revision in the index's file order — the same order and the same collection budget the old
     /// per-request walk used. The root's own names are not here: they come from its scope tree and its current
@@ -243,16 +201,6 @@ impl ProjectIndex {
         visible_from: &Path,
     ) -> Arc<Vec<OwnedVisibleDeclaration>> {
         let root = normalize(visible_from);
-        if let Ok(host) = self.database.lock() {
-            let snapshot = host.snapshot();
-            if let Some(input) = snapshot.completion_names_input(&root) {
-                let cached = crate::db::completion_names_answer(snapshot.db(), input);
-                if cached.revision == self.declaration_revision {
-                    return cached.names.clone();
-                }
-            }
-        }
-
         let found = self.visible_declarations_upto(
             visible_from,
             &|fact| (fact.scope.is_none() || an_unscoped_enumerator_in(fact, None)) && !fact.local,
@@ -260,11 +208,9 @@ impl ProjectIndex {
             Narrow::Nothing,
             false,
         );
-        let mut contributors: HashSet<String> = HashSet::new();
         let mut names: Vec<OwnedVisibleDeclaration> = Vec::new();
         for declaration in found {
             let file = normalize(&declaration.file);
-            contributors.insert(file.clone());
             if file == root {
                 continue;
             }
@@ -276,19 +222,7 @@ impl ProjectIndex {
             });
         }
         names.truncate(MAX_COLLECTED_NAMES);
-        let names = Arc::new(names);
-        if let Ok(mut database) = self.database.lock() {
-            database.put_completion_names(
-                root,
-                Arc::new(CachedCompletionNames {
-                    revision: self.declaration_revision,
-                    names: names.clone(),
-                    contributors,
-                }),
-                4,
-            );
-        }
-        names
+        Arc::new(names)
     }
 
     pub fn new() -> Self {
@@ -297,8 +231,6 @@ impl ProjectIndex {
             // defined". An index built by hand has been told nothing, and the default has to be the answer that
             // claims nothing: `Marked::default()` on its own would decide every `#ifdef` in every file as false.
             macros: Marked::default().incomplete(),
-            type_hits: std::sync::atomic::AtomicU64::new(0),
-            type_misses: std::sync::atomic::AtomicU64::new(0),
             walking: std::sync::Mutex::new(HashSet::new()),
             walks_built: std::sync::atomic::AtomicU64::new(0),
             walks_hit: std::sync::atomic::AtomicU64::new(0),
@@ -1272,9 +1204,7 @@ impl ProjectIndex {
         }
         if declarations_changed {
             self.declaration_revision = self.declaration_revision.wrapping_add(1);
-            self.forget_every_declaration_answer();
         } else {
-            self.forget_declaration_answers_from(&rewritten);
         }
         // **The walk memo is dropped per contributor rather than whole** — see [`ProjectIndex::visibility`]. A
         // re-read of a file the index already knew can only change the walks that read it; a file it has never seen
@@ -1292,7 +1222,6 @@ impl ProjectIndex {
         // a body edit's summary — keeps them, and one that does change them makes the walks that read the file miss.
         // …and every member list this file contributed to, which is the narrow invalidation: a class whose members
         // live in another file keeps its answer. See [ProjectIndex::member_lists].
-        self.forget_completion_snapshots(&rewritten);
         // …and every macro walk this file was part of, by the rule the visibility memo above states.
         let mut summary = summary;
         summary.path = path.to_path_buf();
@@ -1413,10 +1342,8 @@ impl ProjectIndex {
         // The global clear here made a `forget`-then-insert edit — which is every keystroke — throw away every
         // header's class and definition answer. Keep the answers about files that did not move; the re-insert
         // compares declaration shapes and decides whether a wider invalidation is needed.
-        self.forget_declaration_answers_from(&path);
 
         // A file that is gone is a contributor that changed: every member list it was made of is dropped.
-        self.forget_completion_snapshots(&path);
         // **And every macro walk that read it.** A walk that never did cannot answer differently, which is what keeps
         // a header's answers alive across an edit to the `.c` file that includes it.
 
@@ -1431,51 +1358,6 @@ impl ProjectIndex {
         // everything the number *finds* — the summary, the readings, the postings — so a query that reaches the path
         // through `order` finds nothing to answer with. The pair `(sequence, path)` is stable for the session.
         true
-    }
-
-    /// **The type of an expression, as a previous request answered it** — see [`ProjectIndex::type_answers`].
-    pub(crate) fn a_remembered_type(
-        &self,
-        path: &Path,
-        expression: &CppSyntaxNode,
-    ) -> Option<Known<(ComputedType, PathBuf)>> {
-        let key = the_type_key(path, expression);
-        let remembered = self.database.lock().ok().and_then(|host| {
-            let snapshot = host.snapshot();
-            snapshot
-                .type_answer_input(key)
-                .map(|input| crate::db::type_answer(snapshot.db(), input))
-        });
-        if remembered.is_some() {
-            self.type_hits
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        } else {
-            self.type_misses
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        }
-        remembered
-    }
-
-    /// **How the inference memo has done**: `(answered from the memo, had to compute)`. The second number is what the
-    /// memo exists to make small, and the pair is what a test or a probe can assert on.
-    pub fn type_cache_stats(&self) -> (u64, u64) {
-        (
-            self.type_hits.load(std::sync::atomic::Ordering::Relaxed),
-            self.type_misses.load(std::sync::atomic::Ordering::Relaxed),
-        )
-    }
-
-    /// File one inference answer for the requests that follow.
-    pub(crate) fn remember_a_type(
-        &self,
-        path: &Path,
-        expression: &CppSyntaxNode,
-        answer: &Known<(ComputedType, PathBuf)>,
-    ) {
-        let key = the_type_key(path, expression);
-        if let Ok(mut database) = self.database.lock() {
-            database.put_type_answer(key, answer.clone(), MAX_TYPE_ANSWERS);
-        }
     }
 
     pub fn len(&self) -> usize {
@@ -1730,7 +1612,6 @@ impl ProjectIndex {
         // made the cross-request member cache useless: measured on LuaSyntaxTree.cpp, 15 hits against 59
         // computations over three keystrokes — and 37/37 once this comparison was in place.
         if changed {
-            self.forget_completion_snapshots(&path);
             // **A re-cook of the same declarations at new offsets is not a declaration change.** A body edit
             // moves every fact after the edit, so the old full-equality test said "changed" on every keystroke
             // and the global clear below threw away every header's answers. Compare the semantic shape instead:
@@ -1749,9 +1630,7 @@ impl ProjectIndex {
             }
             if declarations_changed {
                 self.declaration_revision = self.declaration_revision.wrapping_add(1);
-                self.forget_every_declaration_answer();
             } else {
-                self.forget_declaration_answers_from(&path);
             }
         }
         // The name index holds this file's *other* reading of the same id, if any, and then this one.
@@ -2144,11 +2023,9 @@ impl ProjectIndex {
     /// honest answer there, and the reading comes back one drain later.
     pub fn forget_cooked(&mut self, path: &Path) {
         let path = normalize(path);
-        self.forget_completion_snapshots(&path);
         // A cooked reading names things the raw one does not (`_STD_BEGIN` is `namespace std {` to it), so an
         // answer given while it was held can stop being true when it goes — the same rule as `forget`, see there.
         self.declaration_revision = self.declaration_revision.wrapping_add(1);
-        self.forget_declaration_answers_from(&path);
         self.forget_the_readings_of(&path);
     }
 

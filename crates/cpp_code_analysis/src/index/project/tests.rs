@@ -4620,10 +4620,10 @@ fn an_empty_program_reading_does_not_hide_the_one_with_declarations() {
     );
 }
 
-/// **A body edit reuses the completion snapshot.** The header's global names are the expensive half; a
-/// function body changing at new offsets is not a declaration change and must not rebuild them.
+/// **A body edit leaves the completion names unchanged.** With the snapshot cache removed, the second query
+/// recomputes through pure visibility/postings and still returns the same header names.
 #[test]
-fn a_body_edit_keeps_the_completion_snapshot() {
+fn a_body_edit_keeps_the_completion_names() {
     let mut index = ProjectIndex::new();
     let header = summarize(
         Path::new("/p/widget.h"),
@@ -4651,9 +4651,16 @@ fn a_body_edit_keeps_the_completion_snapshot() {
     }
     index.insert(edited);
     let second = index.completion_visible_declarations(Path::new(main));
-    assert!(
-        Arc::ptr_eq(&first, &second),
-        "a body edit rebuilt the completion snapshot"
+    let names = |declarations: &[crate::index::project::OwnedVisibleDeclaration]| {
+        declarations
+            .iter()
+            .map(|declaration| declaration.fact.name.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        names(&first),
+        names(&second),
+        "a body edit changed the completion names"
     );
 
     let mut header = summarize(
@@ -4667,9 +4674,10 @@ fn a_body_edit_keeps_the_completion_snapshot() {
     index.forget(Path::new("/p/widget.h"));
     index.insert(header);
     let third = index.completion_visible_declarations(Path::new(main));
-    assert!(
-        !Arc::ptr_eq(&first, &third),
-        "a declaration change did not rebuild the completion snapshot"
+    assert_ne!(
+        names(&first),
+        names(&third),
+        "a declaration change did not change the completion names"
     );
 }
 

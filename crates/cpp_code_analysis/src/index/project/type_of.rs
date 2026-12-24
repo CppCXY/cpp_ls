@@ -13,7 +13,6 @@ use crate::DeclModifiers;
 use crate::FileView;
 use crate::ScopeKind;
 use crate::ScopeTree;
-use crate::cache;
 use crate::completion;
 use crate::file;
 use crate::index::types::{ComputedType, QualifiedType};
@@ -52,9 +51,6 @@ pub(crate) const MAX_NESTED_TYPE_DEPTH: usize = 8;
 /// [`TypeMemo::enter`] rather than by it.
 pub(crate) const MAX_TYPE_DEPTH: usize = 24;
 
-/// **How many inference answers the index keeps** — see `ProjectIndex::type_answers`.
-pub(crate) const MAX_TYPE_ANSWERS: usize = 8192;
-
 /// **The computed type of a fact**, from its stored handle or its synthetic computed value. This is the one reader
 /// the inference engine uses: the fact's type is materialized once (no spelling, no store write), and there is no
 /// conversion because [`ComputedType`] is the only type definition.
@@ -62,23 +58,6 @@ pub(crate) fn the_type_of_a_fact(index: &ProjectIndex, fact: &DeclFact) -> Optio
     index.computed_type_of(fact)
 }
 
-/// **What an inference answer is a function of**, as one number: the file, the expression's range, its kind and its text.
-///
-/// The range is part of it on purpose: the same spelling at two places is two questions (`Widget` inside a class and
-/// outside one), and a `T` in a template is a parameter where a `T` at file scope is a class.
-pub(crate) fn the_type_key(path: &Path, expression: &CppSyntaxNode) -> u64 {
-    let range = expression.text_range();
-    let mut bytes: Vec<u8> = Vec::with_capacity(96);
-    bytes.extend_from_slice(normalize_path(path, cfg!(windows)).as_bytes());
-    bytes.push(0x1f);
-    bytes.extend_from_slice(&u64::from(u32::from(range.start())).to_le_bytes());
-    bytes.extend_from_slice(&u64::from(u32::from(range.end())).to_le_bytes());
-    let kind = CppSyntaxKind::from(expression.kind());
-    bytes.extend_from_slice(&u64::from(kind as u16).to_le_bytes());
-    bytes.push(0x1e);
-    bytes.extend_from_slice(expression.text().to_string().as_bytes());
-    cache::fnv1a64(&bytes)
-}
 /// **What a `new` expression allocates** — the spelling of its type, which is the whole of the answer.
 ///
 /// The type is the `TypeId` child the grammar built: `new` is the one expression whose operand is a **type**, and
@@ -296,16 +275,6 @@ pub(crate) fn type_of_expression_memoed(
     if let Some(known) = memo.remembered_type(&key) {
         return known;
     }
-    // **An answer a previous request already computed**, for a *top-level* question: the answer is a function of this
-    // file's expression and of the index, and every insert or forget in the index clears the memo — so a hit cannot be
-    // about a world the index has left. A recursive question is a step toward an answer rather than one, and `depth`
-    // bounds what it was allowed to see, so nothing below the top is filed.
-    if depth == 0
-        && let Some(known) = index.a_remembered_type(path, expression)
-    {
-        memo.types.borrow_mut().insert(key, known.clone());
-        return known;
-    }
     // **A node already on the stack above this call is a cycle, and no amount of depth bounds it** — see
     // [`TypeMemo::enter`] for the chain that was measured. The answer names the spelling rather than inventing a type.
     if !memo.enter(key) {
@@ -332,9 +301,6 @@ pub(crate) fn type_of_expression_memoed(
     // **The claim is released before the answer is filed**, and both happen whatever the arm answered: a question
     // left in flight would make every later ask about the same node answer `Unknown`.
     memo.leave(&key);
-    if depth == 0 {
-        index.remember_a_type(path, expression, &answer);
-    }
     memo.types.borrow_mut().insert(key, answer.clone());
     answer
 }

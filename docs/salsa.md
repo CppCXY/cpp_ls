@@ -166,16 +166,15 @@ In progress / do not mistake for finished:
   deleted; `definitions()` now calls `definitions_inner()` directly and relies on the pure visibility/macro/posting
   Salsa queries underneath. The host `definition_answers` cache and its 4096 cap are gone (a dedicated pure
   `definitions` tracked query is still a future optimization, not required for correctness).
-- type answers now live in `TypeAnswerInput` values keyed by the `u64` expression key, read via the `type_answer`
-  tracked query (`CppSnapshot::type_answer_input`). The `ProjectIndex.type_answers` Mutex is deleted; host active
-  entries preserve the 8192-entry clearing policy and per-file key deactivation for answers citing that file.
+- **type-answer memo removed**: `TypeAnswerInput`, host storage, put/forget/count methods, `MAX_TYPE_ANSWERS`, the
+  cross-request type cache reads/writes in `type_of`, `type_cache_stats` counters, and all type-answer invalidation
+  hooks are deleted. Type inference now uses the request-local `TypeMemo` over the pure visibility/posting queries.
 - **member-list answer memo removed**: `MemberListInput`, `CachedMemberList`, host storage, put/forget/cache-count
   methods and memory accounting are deleted. `members_of` now recomputes from the pure visibility/postings queries;
   a dedicated pure member-list tracked query remains a future optimization.
-- completion snapshots now live in `CompletionNamesInput` values keyed by normalized root, read via the
-  `completion_names_answer` tracked query (`CppSnapshot::completion_names_input`). `ProjectIndex.completion_names`
-  Mutex is deleted; host active entries keep the bounded snapshot policy and preserve the rule that a root keeps
-  its own snapshot while snapshots of other roots citing the edited file are dropped.
+- **completion snapshot memo removed**: `CompletionNamesInput`, `CachedCompletionNames`, host storage and
+  put/forget/invalidation methods are deleted; `completion_visible_declarations` now rebuilds its owned names from
+  the visibility/postings queries on each call.
 - **answered-guard bundle memo removed**: `AnsweredGuardsInput`/`Value`/`Entry`, host storage, install/read helpers
   and the session's pre-collection/install pass are deleted; guard checks call pure `visibility_at` → `macros_at`.
 - first pure workspace query: `WorkspaceFilesInput` is an ordered `Arc<Vec<FileSummaryInput>>` maintained by the
@@ -274,7 +273,7 @@ Known temporary compromises which must be removed, not extended:
 | names | **done** — per-file Salsa postings, interned `NameKey`, workspace symbol search and visibility narrowing via Salsa; production `NameIndex` deleted | none |
 | cooked readings | `Arc<CookedFile>` published as `CookedReadingInput` per `(path, program)`; budget eviction deactivates host entries | `ProjectIndex.cooked` map still drives live readers; replace with Salsa query inputs |
 | macro/visibility answers | **done** — pure Salsa queries for macro names/environments/states and full visibility walk; old macro/visibility/guard/answered-guard host caches deleted; guard checks use pure `visibility_at` → `macros_at` | none |
-| definitions/types/members/completion | definition, member-list and answered-guard host memos removed; type answers and completion snapshots still host inputs | convert type and completion to pure tracked queries and remove their host storage |
+| definitions/types/members/completion | **all host answer memos removed** — definition, type, member-list, completion and answered-guard caches deleted; computations use pure visibility/macro/posting queries (some are recomputed directly, with dedicated higher-level tracked queries left as future optimization) | none for cache migration; optional higher-level tracked query optimization |
 | visibility/unit closure inputs | **done** — `UnitClosuresInput`, root/default macros, module interfaces/overrides published as Salsa inputs; include-order/guard evaluation runs in pure visibility query | none |
 | reference search | Salsa posting candidate path exists; two-phase text/name candidate + semantic confirmation design documented above | move remaining NameIndex-era helpers into tracked occurrence queries; benchmark CodeLens resolve |
 | session lock | `RwLock<Option<Session>>` remains | final request-scoped `CppSnapshot` ownership + single writer rewrite |

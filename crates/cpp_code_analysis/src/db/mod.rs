@@ -34,11 +34,9 @@ use crate::file::view::FileView;
 use crate::file::view::ParsedView;
 use crate::file::view::TokensOf;
 use crate::file::view::WrittenFile;
-use crate::index::types::ComputedType;
 use crate::preprocess::directive::SpannedDirective;
 use crate::preprocess::directive::scan_directives;
 use crate::summarize;
-use crate::symbol::Known;
 
 /// The query interface every consumer uses. It is a Salsa database so snapshots and revision tracking come with it;
 /// callers only ever receive `&dyn CppDb`, never `&mut Session`.
@@ -76,8 +74,6 @@ pub struct CppSnapshot {
     unit_closures: Arc<HashMap<String, UnitClosureInput>>,
     unit_closures_table: Option<UnitClosuresInput>,
     root_macros: Option<RootMacrosInput>,
-    type_answers: Arc<HashMap<u64, TypeAnswerEntry>>,
-    completion_names: Arc<HashMap<String, CompletionNamesEntry>>,
     workspace_files: Option<WorkspaceFilesInput>,
     workspace_file_map: Option<WorkspaceFileMapInput>,
     workspace_cooked_map: Option<WorkspaceCookedMapInput>,
@@ -123,28 +119,6 @@ impl CppSnapshot {
 
     pub fn root_macros_input(&self) -> Option<RootMacrosInput> {
         self.root_macros
-    }
-
-    pub fn type_answer_input(&self, key: u64) -> Option<TypeAnswerInput> {
-        self.type_answers
-            .get(&key)
-            .filter(|entry| entry.active)
-            .map(|entry| entry.input)
-    }
-
-    pub fn type_answer_entries(&self) -> Vec<(u64, Known<(ComputedType, PathBuf)>)> {
-        self.type_answers
-            .iter()
-            .filter(|(_, entry)| entry.active)
-            .map(|(&key, entry)| (key, entry.input.answer(self.db()).clone()))
-            .collect()
-    }
-
-    pub fn completion_names_input(&self, root: &str) -> Option<CompletionNamesInput> {
-        self.completion_names
-            .get(root)
-            .filter(|entry| entry.active)
-            .map(|entry| entry.input)
     }
 
     pub fn workspace_files_input(&self) -> Option<WorkspaceFilesInput> {
@@ -198,8 +172,6 @@ pub struct CppDatabaseHost {
     unit_closures_table: Option<UnitClosuresInput>,
     root_macros: Option<RootMacrosInput>,
     default_macros: Option<DefaultMacrosInput>,
-    type_answers: Arc<HashMap<u64, TypeAnswerEntry>>,
-    completion_names: Arc<HashMap<String, CompletionNamesEntry>>,
     workspace_files: Option<WorkspaceFilesInput>,
     workspace_file_map: Option<WorkspaceFileMapInput>,
     workspace_cooked_map: Option<WorkspaceCookedMapInput>,
@@ -236,8 +208,6 @@ impl Default for CppDatabaseHost {
             unit_closures_table: None,
             root_macros: None,
             default_macros: None,
-            type_answers: Arc::new(HashMap::new()),
-            completion_names: Arc::new(HashMap::new()),
             workspace_files: None,
             workspace_file_map: None,
             workspace_cooked_map: None,
@@ -267,8 +237,6 @@ impl CppDatabaseHost {
             unit_closures: Arc::clone(&self.unit_closures),
             unit_closures_table: self.unit_closures_table,
             root_macros: self.root_macros,
-            type_answers: Arc::clone(&self.type_answers),
-            completion_names: Arc::clone(&self.completion_names),
             workspace_files: self.workspace_files,
             workspace_file_map: self.workspace_file_map,
             workspace_cooked_map: self.workspace_cooked_map,
@@ -581,97 +549,6 @@ impl CppDatabaseHost {
             );
             self.default_macros = Some(input);
             input
-        }
-    }
-
-    pub fn put_type_answer(
-        &mut self,
-        key: u64,
-        answer: Known<(ComputedType, PathBuf)>,
-        cap: usize,
-    ) -> TypeAnswerInput {
-        let map = Arc::make_mut(&mut self.type_answers);
-        if let Some(entry) = map.get_mut(&key) {
-            entry.input.set_answer(&mut self.db).to(answer);
-            entry.active = true;
-            return entry.input;
-        }
-        let active = map.values().filter(|entry| entry.active).count();
-        if active >= cap {
-            for entry in map.values_mut() {
-                entry.active = false;
-            }
-        }
-        let input = TypeAnswerInput::new(&self.db, answer);
-        map.insert(
-            key,
-            TypeAnswerEntry {
-                input,
-                active: true,
-            },
-        );
-        input
-    }
-
-    pub fn forget_type_answers_keys(&mut self, keys: &HashSet<u64>) {
-        let map = Arc::make_mut(&mut self.type_answers);
-        for (key, entry) in map.iter_mut() {
-            if entry.active && keys.contains(key) {
-                entry.active = false;
-            }
-        }
-    }
-
-    pub fn clear_type_answers(&mut self) {
-        let map = Arc::make_mut(&mut self.type_answers);
-        for entry in map.values_mut() {
-            entry.active = false;
-        }
-    }
-
-    pub fn put_completion_names(
-        &mut self,
-        root: String,
-        value: Arc<crate::index::project::CachedCompletionNames>,
-        cap: usize,
-    ) -> CompletionNamesInput {
-        let map = Arc::make_mut(&mut self.completion_names);
-        if let Some(entry) = map.get_mut(&root) {
-            if !Arc::ptr_eq(&entry.input.answer(&self.db).0, &value) {
-                entry
-                    .input
-                    .set_answer(&mut self.db)
-                    .to(SharedCompletionNames(value));
-            }
-            entry.active = true;
-            return entry.input;
-        }
-        let active = map.values().filter(|entry| entry.active).count();
-        if active >= cap {
-            for entry in map.values_mut() {
-                entry.active = false;
-            }
-        }
-        let input = CompletionNamesInput::new(&self.db, SharedCompletionNames(value));
-        map.insert(
-            root,
-            CompletionNamesEntry {
-                input,
-                active: true,
-            },
-        );
-        input
-    }
-
-    pub fn forget_completion_names(&mut self, path: &str) {
-        let map = Arc::make_mut(&mut self.completion_names);
-        for (root, entry) in map.iter_mut() {
-            if entry.active
-                && root != path
-                && entry.input.answer(&self.db).0.contributors.contains(path)
-            {
-                entry.active = false;
-            }
         }
     }
 
@@ -1131,54 +1008,6 @@ pub fn default_macros(
     input: DefaultMacrosInput,
 ) -> Arc<crate::include::graph::Marked> {
     Arc::clone(input.macros(db))
-}
-
-#[salsa::input]
-pub struct TypeAnswerInput {
-    #[returns(ref)]
-    pub answer: Known<(ComputedType, PathBuf)>,
-}
-
-#[salsa::tracked(returns(clone), no_eq)]
-pub fn type_answer(db: &dyn CppDb, input: TypeAnswerInput) -> Known<(ComputedType, PathBuf)> {
-    input.answer(db).clone()
-}
-
-#[derive(Clone)]
-struct TypeAnswerEntry {
-    input: TypeAnswerInput,
-    active: bool,
-}
-
-#[derive(Clone)]
-pub struct SharedCompletionNames(pub(crate) Arc<crate::index::project::CachedCompletionNames>);
-
-impl PartialEq for SharedCompletionNames {
-    fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
-    }
-}
-
-impl Eq for SharedCompletionNames {}
-
-#[salsa::input]
-pub struct CompletionNamesInput {
-    #[returns(ref)]
-    pub answer: SharedCompletionNames,
-}
-
-#[salsa::tracked(returns(clone), no_eq)]
-pub fn completion_names_answer(
-    db: &dyn CppDb,
-    input: CompletionNamesInput,
-) -> Arc<crate::index::project::CachedCompletionNames> {
-    Arc::clone(&input.answer(db).0)
-}
-
-#[derive(Clone)]
-struct CompletionNamesEntry {
-    input: CompletionNamesInput,
-    active: bool,
 }
 
 #[salsa::input]
