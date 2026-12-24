@@ -301,10 +301,11 @@ pub(crate) fn a_single_bracket_attribute_no_longer_props_the_program_open() {
     );
 
     // **The declarations of the file that used to poison the program are filed, under their own names.**
-    let pre = session
+    let cooked = session
         .index()
         .cooked_declarations(Path::new("/p/broken.h"))
-        .expect("the reading was filed")
+        .expect("the reading was filed");
+    let pre = cooked
         .iter()
         .find(|fact| fact.name == "Pre")
         .expect("the struct the attribute precedes is declared there");

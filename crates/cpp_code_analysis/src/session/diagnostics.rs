@@ -598,7 +598,7 @@ impl<F: FileProvider + Clone> Session<F> {
         let mut context = sema::check::CheckContext::new(
             key,
             summary.as_ref(),
-            cooked,
+            cooked.as_deref(),
             model,
             &view.source,
             // **Both texts**: the checks read ranges from the tree (the rendering) and from the summary (the

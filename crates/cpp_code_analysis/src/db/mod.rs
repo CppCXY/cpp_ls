@@ -77,6 +77,7 @@ pub struct CppSnapshot {
     workspace_files: Option<WorkspaceFilesInput>,
     workspace_file_map: Option<WorkspaceFileMapInput>,
     workspace_cooked_map: Option<WorkspaceCookedMapInput>,
+    cooked_states: Arc<HashMap<String, CookedReadingsEntry>>,
     declaration_shapes: Arc<HashMap<String, DeclarationShapeInput>>,
     cooked_shapes: Arc<HashMap<(String, u32), CookedShapeInput>>,
 }
@@ -133,6 +134,21 @@ impl CppSnapshot {
         self.workspace_cooked_map
     }
 
+    pub fn cooked_readings_state_input(&self, path: &str) -> Option<CookedReadingsInput> {
+        self.cooked_states
+            .get(path)
+            .filter(|entry| entry.active)
+            .map(|entry| entry.input)
+    }
+
+    pub fn cooked_readings_states(&self) -> Vec<Arc<crate::index::project::Readings>> {
+        self.cooked_states
+            .values()
+            .filter(|entry| entry.active)
+            .map(|entry| Arc::clone(&entry.input.state(self.db()).0))
+            .collect()
+    }
+
     pub fn declaration_shape_input(&self, path: &str) -> Option<DeclarationShapeInput> {
         self.declaration_shapes.get(path).copied()
     }
@@ -175,6 +191,7 @@ pub struct CppDatabaseHost {
     workspace_files: Option<WorkspaceFilesInput>,
     workspace_file_map: Option<WorkspaceFileMapInput>,
     workspace_cooked_map: Option<WorkspaceCookedMapInput>,
+    cooked_states: Arc<HashMap<String, CookedReadingsEntry>>,
     declaration_shapes: Arc<HashMap<String, DeclarationShapeInput>>,
     cooked_shapes: Arc<HashMap<(String, u32), CookedShapeInput>>,
     module_interface_overrides: Option<ModuleInterfaceOverridesInput>,
@@ -211,6 +228,7 @@ impl Default for CppDatabaseHost {
             workspace_files: None,
             workspace_file_map: None,
             workspace_cooked_map: None,
+            cooked_states: Arc::new(HashMap::new()),
             declaration_shapes: Arc::new(HashMap::new()),
             cooked_shapes: Arc::new(HashMap::new()),
             module_interface_overrides: None,
@@ -240,6 +258,7 @@ impl CppDatabaseHost {
             workspace_files: self.workspace_files,
             workspace_file_map: self.workspace_file_map,
             workspace_cooked_map: self.workspace_cooked_map,
+            cooked_states: Arc::clone(&self.cooked_states),
             declaration_shapes: Arc::clone(&self.declaration_shapes),
             cooked_shapes: Arc::clone(&self.cooked_shapes),
         }
@@ -445,7 +464,37 @@ impl CppDatabaseHost {
 
     pub fn forget_cooked_readings(&mut self, path: &str) {
         Arc::make_mut(&mut self.cooked_readings).retain(|(held, _), _| held != path);
+        if let Some(entry) = Arc::make_mut(&mut self.cooked_states).get_mut(path) {
+            entry.active = false;
+        }
         self.refresh_workspace_cooked_map();
+    }
+
+    pub fn put_cooked_readings_state(
+        &mut self,
+        path: String,
+        state: Arc<crate::index::project::Readings>,
+    ) -> CookedReadingsInput {
+        let map = Arc::make_mut(&mut self.cooked_states);
+        if let Some(entry) = map.get_mut(&path) {
+            if !Arc::ptr_eq(&entry.input.state(&self.db).0, &state) {
+                entry
+                    .input
+                    .set_state(&mut self.db)
+                    .to(SharedCookedReadings(state));
+            }
+            entry.active = true;
+            return entry.input;
+        }
+        let input = CookedReadingsInput::new(&self.db, SharedCookedReadings(state));
+        map.insert(
+            path,
+            CookedReadingsEntry {
+                input,
+                active: true,
+            },
+        );
+        input
     }
 
     fn refresh_workspace_cooked_map(&mut self) {
@@ -1154,6 +1203,37 @@ pub fn workspace_dependents_of(
 pub struct WorkspaceCookedMapInput {
     #[returns(ref)]
     pub by_path: Arc<HashMap<String, Vec<CookedReadingInput>>>,
+}
+
+#[derive(Clone)]
+pub struct SharedCookedReadings(pub(crate) Arc<crate::index::project::Readings>);
+
+impl PartialEq for SharedCookedReadings {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for SharedCookedReadings {}
+
+#[salsa::input]
+pub struct CookedReadingsInput {
+    #[returns(ref)]
+    pub state: SharedCookedReadings,
+}
+
+#[salsa::tracked(returns(clone), no_eq)]
+pub fn cooked_readings_state(
+    db: &dyn CppDb,
+    input: CookedReadingsInput,
+) -> Arc<crate::index::project::Readings> {
+    Arc::clone(&input.state(db).0)
+}
+
+#[derive(Clone)]
+struct CookedReadingsEntry {
+    input: CookedReadingsInput,
+    active: bool,
 }
 
 /// Pure workspace-wide fact lookup over the ordered summary inputs and current cooked-reading inputs. The returned

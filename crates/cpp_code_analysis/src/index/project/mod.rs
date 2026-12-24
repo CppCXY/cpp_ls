@@ -200,8 +200,8 @@ impl From<IndexedRendering> for CookedFile {
 /// The id a [`Posting`] carries is **`0` for the file's own summary** (which lives in `ProjectIndex::summaries`, not
 /// here), `1` for the reading it was cooked into on its own, and `2 + its position` for a program's reading — so a
 /// reading keeps its id for as long as the file does and a re-read replaces it in place.
-#[derive(Debug, Default)]
-struct Readings {
+#[derive(Debug, Default, Clone)]
+pub struct Readings {
     /// The file rendered in its own translation unit — what the per-file cook produces.
     on_its_own: Option<Arc<CookedFile>>,
     /// The programs that read it, in the order they did.
@@ -264,6 +264,15 @@ impl Readings {
             .copied()
             .find(|reading| !reading.declarations.is_empty())
             .or_else(|| candidates.iter().flatten().copied().next())
+    }
+
+    fn any_arc(&self) -> Option<Arc<CookedFile>> {
+        let chosen = self.any()? as *const CookedFile;
+        self.on_its_own
+            .iter()
+            .chain(self.in_a_program.iter().map(|(_, reading)| reading))
+            .find(|reading| Arc::as_ptr(reading) == chosen)
+            .cloned()
     }
 
     fn every(&self) -> impl Iterator<Item = (u32, &CookedFile)> {
@@ -481,13 +490,9 @@ pub struct ProjectIndex {
     /// **Sparse on purpose**: cooking needs the translation unit's environment, so a caller has this for the files
     /// it actually read rather than for the whole project, and a file with no entry here is one nobody cooked.
     ///
-    /// **Per program**, because the same bytes read in two translation units are two answers — see [`Readings`].
-    cooked: HashMap<String, Readings>,
     /// **The byte budget for cooked readings** — `0` means [`DEFAULT_COOKED_BUDGET_BYTES`]. Set by a test or by a
     /// future session configuration; a miss is re-cooked, not answered from raw text.
     cooked_budget: usize,
-    /// The current estimated bytes of `cooked`, maintained by the insert/forget paths.
-    cooked_bytes: usize,
     /// Insertion order for the budget's victims. Not LRU: a hit does not need to take a lock, and a miss re-cooks.
     cooked_order: std::sync::Mutex<VecDeque<String>>,
     /// How many readings the budget has evicted; a metric, not an answer.

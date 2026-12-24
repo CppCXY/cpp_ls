@@ -175,6 +175,12 @@ In progress / do not mistake for finished:
 - **completion snapshot memo removed**: `CompletionNamesInput`, `CachedCompletionNames`, host storage and
   put/forget/invalidation methods are deleted; `completion_visible_declarations` now rebuilds its owned names from
   the visibility/postings queries on each call.
+- **`ProjectIndex.cooked` map removed**: per-path cooked `Readings` metadata (`on_its_own`, program readings,
+  `last`, `program_reader`) now lives in host `CookedReadingsInput` values keyed by normalized path, read through
+  the `cooked_readings_state` tracked getter. `cooked_reading` / `cooked_declarations` return owned `Arc<CookedFile>`
+  / `Vec<DeclFact>`; `Readings` is an immutable Salsa value. The duplicate `cooked_bytes` field is also removed —
+  memory accounting and budget eviction derive bytes from active cooked states. The remaining cooked budget order
+  queue, `forgotten_readings` and eviction counter are controller scheduling state, not answer caches.
 - **answered-guard bundle memo removed**: `AnsweredGuardsInput`/`Value`/`Entry`, host storage, install/read helpers
   and the session's pre-collection/install pass are deleted; guard checks call pure `visibility_at` → `macros_at`.
 - first pure workspace query: `WorkspaceFilesInput` is an ordered `Arc<Vec<FileSummaryInput>>` maintained by the
@@ -271,7 +277,7 @@ Known temporary compromises which must be removed, not extended:
 | --- | --- | --- |
 | summaries | **done** — Salsa `FileSummaryInput` / `file_summary`; old map and borrowed accessors deleted | none |
 | names | **done** — per-file Salsa postings, interned `NameKey`, workspace symbol search and visibility narrowing via Salsa; production `NameIndex` deleted | none |
-| cooked readings | `Arc<CookedFile>` published as `CookedReadingInput` per `(path, program)`; budget eviction deactivates host entries | `ProjectIndex.cooked` map still drives live readers; replace with Salsa query inputs |
+| cooked readings | **done** — `CookedReadingInput` per `(path, program)` plus `CookedReadingsInput` per path for `Readings` metadata; `ProjectIndex.cooked` map and `cooked_bytes` removed; budget eviction deactivates inputs | remaining order queue / evictions counter are controller scheduling state |
 | macro/visibility answers | **done** — pure Salsa queries for macro names/environments/states and full visibility walk; old macro/visibility/guard/answered-guard host caches deleted; guard checks use pure `visibility_at` → `macros_at` | none |
 | definitions/types/members/completion | **all host answer memos removed** — definition, type, member-list, completion and answered-guard caches deleted; computations use pure visibility/macro/posting queries (some are recomputed directly, with dedicated higher-level tracked queries left as future optimization) | none for cache migration; optional higher-level tracked query optimization |
 | visibility/unit closure inputs | **done** — `UnitClosuresInput`, root/default macros, module interfaces/overrides published as Salsa inputs; include-order/guard evaluation runs in pure visibility query | none |

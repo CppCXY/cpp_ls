@@ -107,12 +107,8 @@ fn scanned(index: &ProjectIndex, from: &Path, accepts: impl Fn(&DeclFact) -> boo
             .collect();
         rows.extend(raw.iter().map(|fact| row(&summary.path, fact, visibility)));
 
-        for fact in index
-            .cooked_declarations(&summary.path)
-            .into_iter()
-            .flatten()
-            .filter(|fact| accepts(fact))
-        {
+        let cooked = index.cooked_declarations(&summary.path).unwrap_or_default();
+        for fact in cooked.iter().filter(|fact| accepts(fact)) {
             if !raw
                 .iter()
                 .any(|known| known.name == fact.name && known.kind == fact.kind)
@@ -139,7 +135,7 @@ fn symbols_by_scanning(
     limit: usize,
 ) -> Vec<(PathBuf, String, Option<String>, usize)> {
     let wanted = query.trim().to_lowercase();
-    let mut matches: Vec<(usize, String, String, PathBuf, &DeclFact)> = Vec::new();
+    let mut matches: Vec<(usize, String, String, PathBuf, DeclFact)> = Vec::new();
 
     let all_summaries: Vec<_> = index.summaries().collect();
     for summary in &all_summaries {
@@ -148,19 +144,16 @@ fn symbols_by_scanning(
             .iter()
             .filter(|fact| !fact.local)
             .collect();
-        let fresh: Vec<&DeclFact> = index
-            .cooked_declarations(&summary.path)
-            .into_iter()
-            .flatten()
-            .filter(|fact| {
-                !fact.local
-                    && !raw
-                        .iter()
-                        .any(|known| known.name == fact.name && known.kind == fact.kind)
-            })
-            .collect();
+        let cooked = index.cooked_declarations(&summary.path).unwrap_or_default();
+        let mut facts: Vec<DeclFact> = raw.iter().map(|fact| (*fact).clone()).collect();
+        facts.extend(cooked.into_iter().filter(|fact| {
+            !fact.local
+                && !raw
+                    .iter()
+                    .any(|known| known.name == fact.name && known.kind == fact.kind)
+        }));
 
-        for fact in raw.into_iter().chain(fresh) {
+        for fact in facts {
             let qualified = fact.qualified_name();
             let Some(rank) = rank_of(&qualified, &fact.name, &wanted) else {
                 continue;

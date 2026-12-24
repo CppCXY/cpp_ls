@@ -485,7 +485,7 @@ impl ProjectIndex {
         // per-file summary exists, and requiring one here answered "no parameters" for a fact whose reading holds
         // them. A reading built by hand (or one read back from a record before the table travelled with it) leaves
         // the handle unresolved, and the summary's entry for the same declaration is the fallback.
-        if let Some(readings) = self.cooked.get(&key) {
+        if let Some(readings) = self.cooked_state_of(&key) {
             for (_, reading) in readings.every() {
                 // **The fact is now an owned copy** (`ProjectIndex::fact` clones it), so pointer identity no
                 // longer finds its row. Match the declaration it was copied from by its stable name/range/kind
@@ -620,7 +620,7 @@ impl ProjectIndex {
                 fact: DeclFactId::from_index(at),
             });
         }
-        let readings = self.cooked.get(&key)?;
+        let readings = self.cooked_state_of(&key)?;
         for (reading, cooked) in readings.every() {
             if let Some(at) = cooked
                 .declarations
@@ -651,9 +651,9 @@ impl ProjectIndex {
         // readings in place, while the summary is what a query without a program falls back to.
         let summary = self.summary_at_key(&key);
         let summary = summary.as_deref();
-        let readings: Vec<(u32, &[DeclFact])> = self
-            .cooked
-            .get(&key)
+        let cooked_state = self.cooked_state_of(&key);
+        let readings: Vec<(u32, &[DeclFact])> = cooked_state
+            .as_ref()
             .map(|readings| {
                 readings
                     .every()
@@ -802,8 +802,8 @@ impl ProjectIndex {
                 .get(reference.fact.index())
                 .cloned();
         }
-        self.cooked
-            .get(&key)?
+        let readings = self.cooked_state_of(&key)?;
+        readings
             .reading(reference.reading)?
             .declarations
             .get(reference.fact.index())
@@ -1088,7 +1088,7 @@ impl ProjectIndex {
         {
             return Arc::clone(&entry.parameters);
         }
-        if let Some(readings) = self.cooked.get(&key) {
+        if let Some(readings) = self.cooked_state_of(&key) {
             for (_, reading) in readings.every() {
                 if let Some(fact) = reading
                     .declarations
@@ -1543,20 +1543,48 @@ impl ProjectIndex {
         self.insert_a_reading(path, Some(program), reading);
     }
 
+    fn cooked_state_of(&self, key: &str) -> Option<Arc<Readings>> {
+        let host = self.database.lock().ok()?;
+        let snapshot = host.snapshot();
+        let input = snapshot.cooked_readings_state_input(key)?;
+        Some(crate::db::cooked_readings_state(snapshot.db(), input))
+    }
+
+    fn cooked_state_or_default(&self, key: &str) -> Readings {
+        self.cooked_state_of(key)
+            .map(|state| state.as_ref().clone())
+            .unwrap_or_default()
+    }
+
+    fn store_cooked_state(&self, key: &str, state: Readings) {
+        if let Ok(mut database) = self.database.lock() {
+            database.put_cooked_readings_state(key.to_string(), Arc::new(state));
+        }
+    }
+
+    fn cooked_states(&self) -> Vec<Arc<Readings>> {
+        let Ok(host) = self.database.lock() else {
+            return Vec::new();
+        };
+        host.snapshot().cooked_readings_states()
+    }
+
     pub(crate) fn insert_a_reading(
         &mut self,
         path: &Path,
         program: Option<u64>,
         reading: CookedFile,
     ) {
-        let reading = Arc::new(reading);
+        let reading: Arc<CookedFile> = reading.into();
         let published = Arc::clone(&reading);
         let path = normalize(path);
         // **The association is recorded before the empty-reading refusal.** A module interface is a wrapper: its
         // program reading can hold no declarations of its own, but the program it belongs to is exactly what an
         // importer must use. `Readings::last` is set only with a filed reading, so it cannot carry that fact.
         if let Some(program) = program {
-            self.cooked.entry(path.clone()).or_default().program_reader = Some(program);
+            let mut state = self.cooked_state_or_default(&path);
+            state.program_reader = Some(program);
+            self.store_cooked_state(&path, state);
         }
         // **The reading keeps its own parameter table.** A `ParamsId` is local to the store that issued it, and the
         // reading travels with that store, so the facts resolve for as long as the reading is filed — the same
@@ -1574,7 +1602,7 @@ impl ProjectIndex {
             && (self
                 .summary_at_key(&path)
                 .is_some_and(|summary| !summary.declarations.is_empty())
-                || self.cooked.get(&path).is_some_and(|readings| {
+                || self.cooked_state_of(&path).is_some_and(|readings| {
                     readings
                         .every()
                         .any(|(_, prior)| !prior.declarations.is_empty())
@@ -1586,21 +1614,24 @@ impl ProjectIndex {
         // **Which id this reading is filed under, and whether it changed** — decided before anything is touched,
         // because the answer is a fact about the map and the effects below are on other fields of `self`.
         let (id, changed) = {
-            let readings = self.cooked.get(&path);
+            let readings = self.cooked_state_of(&path);
             let existing = match program {
                 None => Some(Readings::ON_ITS_OWN),
-                Some(program) => readings.and_then(|readings| readings.id_for(program)),
+                Some(program) => readings.as_ref().and_then(|r| r.id_for(program)),
             };
             match existing {
-                Some(id) => (
-                    id,
-                    readings
-                        .and_then(|readings| readings.reading(id))
-                        .is_none_or(|previous| previous.declarations != reading.declarations),
-                ),
+                Some(id) => {
+                    let changed = readings
+                        .as_ref()
+                        .and_then(|r| r.reading(id))
+                        .is_none_or(|previous| previous.declarations != reading.declarations);
+                    (id, changed)
+                }
                 // A program that has not read this file yet gets the next id.
                 None => (
-                    readings.map_or(2, |readings| readings.in_a_program.len() as u32 + 2),
+                    readings
+                        .as_ref()
+                        .map_or(2, |r| r.in_a_program.len() as u32 + 2),
                     true,
                 ),
             }
@@ -1641,17 +1672,10 @@ impl ProjectIndex {
 
         // **Filed, in place of whatever that program (or the file itself) read before.**
 
-        let before = self
-            .cooked
-            .get(&path)
-            .map(|readings| {
-                readings
-                    .every()
-                    .map(|(_, reading)| reading.heap_bytes())
-                    .sum::<usize>()
-            })
-            .unwrap_or(0);
-        let readings = self.cooked.entry(path.clone()).or_default();
+        let previous = self.cooked_state_of(&path);
+        let mut readings = previous
+            .map(|state| state.as_ref().clone())
+            .unwrap_or_default();
         match program {
             None => readings.on_its_own = Some(reading),
             Some(program) => {
@@ -1667,20 +1691,7 @@ impl ProjectIndex {
             readings.reading(id).is_some(),
             "the id an insert decided on is the id it filled"
         );
-        let after = self
-            .cooked
-            .get(&path)
-            .map(|readings| {
-                readings
-                    .every()
-                    .map(|(_, reading)| reading.heap_bytes())
-                    .sum::<usize>()
-            })
-            .unwrap_or(0);
-        self.cooked_bytes = self
-            .cooked_bytes
-            .saturating_sub(before)
-            .saturating_add(after);
+        self.store_cooked_state(&path, readings);
         if let Ok(mut order) = self.cooked_order.lock()
             && !order.iter().any(|known| known == &path)
         {
@@ -1706,13 +1717,25 @@ impl ProjectIndex {
             return;
         }
         let mut victims = Vec::new();
+        let active_count = self.cooked_states().len();
+        let mut remaining_bytes: usize = self
+            .cooked_states()
+            .iter()
+            .flat_map(|readings| readings.every())
+            .map(|(_, reading)| reading.heap_bytes())
+            .sum();
         if let Ok(mut order) = self.cooked_order.lock() {
-            while self.cooked_bytes > budget && self.cooked.len().saturating_sub(victims.len()) > 1
-            {
+            while remaining_bytes > budget && active_count.saturating_sub(victims.len()) > 1 {
                 let Some(oldest) = order.pop_front() else {
                     break;
                 };
-                if self.cooked.contains_key(&oldest) {
+                if let Some(state) = self.cooked_state_of(&oldest) {
+                    remaining_bytes = remaining_bytes.saturating_sub(
+                        state
+                            .every()
+                            .map(|(_, reading)| reading.heap_bytes())
+                            .sum::<usize>(),
+                    );
                     victims.push(oldest);
                 }
             }
@@ -1746,18 +1769,12 @@ impl ProjectIndex {
     /// **Drop every reading of one path, and the name entries they made** — the one place that has to know a reading
     /// is a list of lists.
     pub(crate) fn forget_the_readings_of(&mut self, path: &str) {
-        let Some(readings) = self.cooked.remove(path) else {
+        if self.cooked_state_of(path).is_none() {
             return;
-        };
+        }
         if let Ok(mut database) = self.database.lock() {
             database.forget_cooked_readings(path);
         }
-        self.cooked_bytes = self.cooked_bytes.saturating_sub(
-            readings
-                .every()
-                .map(|(_, reading)| reading.heap_bytes())
-                .sum::<usize>(),
-        );
         if let Ok(mut order) = self.cooked_order.lock() {
             order.retain(|known| known != path);
         }
@@ -1778,13 +1795,13 @@ impl ProjectIndex {
     /// The declarations the file at `path` was **cooked** into, when it was cooked at all.
     /// **How much the cooked readings are holding** — files and declarations, what a memory report asks.
     pub fn cooked_size(&self) -> (usize, usize) {
-        let declarations = self
-            .cooked
-            .values()
+        let states = self.cooked_states();
+        let declarations = states
+            .iter()
             .flat_map(|readings| readings.every())
             .map(|(_, reading)| reading.declarations.len())
             .sum();
-        (self.cooked.len(), declarations)
+        (states.len(), declarations)
     }
 
     /// **What the index is holding** — `(summaries, summary bytes, cooked files, cooked bytes)`.
@@ -1797,13 +1814,13 @@ impl ProjectIndex {
             .summaries()
             .map(|summary| summary.heap_bytes())
             .sum::<usize>();
-        let cooked_bytes = self.cooked_bytes;
-        (
-            self.order.len(),
-            summary_bytes,
-            self.cooked.len(),
-            cooked_bytes,
-        )
+        let states = self.cooked_states();
+        let cooked_bytes = states
+            .iter()
+            .flat_map(|readings| readings.every())
+            .map(|(_, reading)| reading.heap_bytes())
+            .sum();
+        (self.order.len(), summary_bytes, states.len(), cooked_bytes)
     }
 
     /// **How many declarations the summaries hold and how much of their storage is boxed detail** — the data a
@@ -1918,7 +1935,7 @@ impl ProjectIndex {
         }
     }
 
-    pub fn cooked_declarations(&self, path: &Path) -> Option<&[DeclFact]> {
+    pub fn cooked_declarations(&self, path: &Path) -> Option<Vec<DeclFact>> {
         let reading = self.cooked_reading(path)?;
         // **An empty reading of a file that declares things is not a reading.** The insert refuses one when the
         // summary is already in the map, but a reading can be filed before its own summary is — measured on
@@ -1932,7 +1949,7 @@ impl ProjectIndex {
         {
             return None;
         }
-        Some(reading.declarations.as_slice())
+        Some(reading.declarations.clone())
     }
 
     /// **The whole cooked reading** of the file at `path`: what a compiler sees declared there, what the parse of
@@ -1941,8 +1958,8 @@ impl ProjectIndex {
     /// `None` when the file has no cooked reading, which is not the same as "nothing to say": it means *this
     /// reading* has not been made, and a caller that needs an answer falls back to the file's own text
     /// ([`crate::Session::diagnostics`] does exactly that).
-    pub fn cooked_reading(&self, path: &Path) -> Option<&CookedFile> {
-        self.cooked.get(&normalize(path))?.any()
+    pub fn cooked_reading(&self, path: &Path) -> Option<Arc<CookedFile>> {
+        self.cooked_state_of(&normalize(path))?.any_arc()
     }
 
     /// **Which of a file's readings a lookup uses** — the file's own, or the one the asking program made of it.
@@ -1955,7 +1972,11 @@ impl ProjectIndex {
     ///
     /// Answers the reading's id, which is what a [`Posting`] carries, so the narrowing and the facts agree.
     pub(crate) fn the_reading_for(&self, file: u32, asking: Option<u64>) -> u32 {
-        let Some(readings) = self.order.get(&file).and_then(|key| self.cooked.get(key)) else {
+        let Some(readings) = self
+            .order
+            .get(&file)
+            .and_then(|key| self.cooked_state_of(key))
+        else {
             return 0;
         };
         if let Some(id) = asking.and_then(|program| readings.id_for(program)) {
@@ -1998,16 +2019,14 @@ impl ProjectIndex {
                     continue;
                 };
                 if let Some(program) = self
-                    .cooked
-                    .get(&normalize(Path::new(interface.as_str())))
+                    .cooked_state_of(&normalize(Path::new(interface.as_str())))
                     .and_then(|readings| readings.program_reader.or(readings.last))
                 {
                     return Some(program);
                 }
             }
         }
-        self.cooked
-            .get(&normalize(path))
+        self.cooked_state_of(&normalize(path))
             .and_then(|readings| readings.program_reader.or(readings.last))
     }
 
@@ -2236,11 +2255,11 @@ impl ProjectIndex {
     pub(crate) fn resolve(&self, posting: Posting) -> Option<(Arc<FileSummary>, DeclFact)> {
         let key = self.order.get(&posting.file)?;
         let summary = self.summary_at_key(key)?;
+        let cooked_state = self.cooked_state_of(key);
         let fact = match posting.reading {
             0 => summary.declarations.get(posting.index())?.clone(),
-            reading => self
-                .cooked
-                .get(key)?
+            reading => cooked_state
+                .as_ref()?
                 .reading(reading)?
                 .declarations
                 .get(posting.index())?
@@ -2971,9 +2990,9 @@ impl ProjectIndex {
             // read **the file this question is about** (the reader's own translation unit) and falls back to the
             // file's own reading. Its id is what a posting carries, so the narrowing below stays exact.
             let reading = self.the_reading_for(file, asking);
-            let cooked = self
-                .cooked
-                .get(key)
+            let cooked_state = self.cooked_state_of(key);
+            let cooked = cooked_state
+                .as_ref()
                 .and_then(|readings| readings.reading(reading));
 
             // **A reading that does not hold the name cannot answer for it, and the summary is the file's own text.**
@@ -2999,7 +3018,7 @@ impl ProjectIndex {
             let the_askers_own = asking.is_some_and(|program| {
                 self.order
                     .get(&file)
-                    .and_then(|key| self.cooked.get(key))
+                    .and_then(|key| self.cooked_state_of(key))
                     .and_then(|readings| readings.id_for(program))
                     .is_some()
             });

@@ -1609,7 +1609,10 @@ fn a_function_filed_by_a_program_read_carries_its_parameters() {
     index.insert_cooked_in_a_program(path, 1, cooked.clone());
     let inserted = index
         .cooked_declarations(path)
-        .and_then(|declarations| declarations.iter().find(|fact| fact.name == "compare"))
+        .expect("the reading is in the index");
+    let inserted = inserted
+        .iter()
+        .find(|fact| fact.name == "compare")
         .expect("the reading is in the index");
     let parameters = index.parameter_facts_of(path, inserted);
     assert_eq!(parameters.len(), 3, "the index resolves all three");

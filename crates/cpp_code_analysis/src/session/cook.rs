@@ -633,7 +633,7 @@ impl<F: FileProvider + Clone> Session<F> {
             let Some(rendered) = self.known_rendering_of(&path, &text) else {
                 continue;
             };
-            let Some(cooked) = self.store.index().cooked_reading(&path).cloned() else {
+            let Some(cooked) = self.store.index().cooked_reading(&path) else {
                 continue;
             };
             self.store

@@ -1544,10 +1544,12 @@ impl<F: FileProvider + Clone> Session<F> {
 
         if !root_was_indexed {
             self.cook(&root);
-            if let Some(cooked) = self.store.index().cooked_reading(&root).cloned() {
-                self.store
-                    .index_mut()
-                    .insert_cooked_in_a_program(&root, program, cooked);
+            if let Some(cooked) = self.store.index().cooked_reading(&root) {
+                self.store.index_mut().insert_cooked_in_a_program(
+                    &root,
+                    program,
+                    cooked.as_ref().clone(),
+                );
             }
         }
 
