@@ -204,25 +204,29 @@ In progress / do not mistake for finished:
 
 Known temporary compromises which must be removed, not extended:
 
-- `AnalysisState.update` serializes updates with an update-only mutex; queries do not take it.
+- After the answer-cache migration, `ProjectIndex` read paths may still compute a missing answer and write it back as
+  a host Salsa input. That removes the old Mutexes and centralizes storage, but it is not a pure query: a read still
+  mutates an input. Converting each answer computation into a tracked function (or deleting it when a pure query
+  already exists) is the next architectural step.
 - `Session` still has the outer `RwLock<Option<Session>>`.
 - pending staging maps for renderings/macro environments exist until publication.
-- `ProjectIndex` still owns its answer caches (`definition_answers`, `visibility_answers`, `type_answers`,
-  `member_lists`, macro walk caches, ...). They are the next migration targets, not permanent architecture.
+- `ProjectIndex.cooked`, summary/cooked caches, and the host input tables coexist until the remaining per-key answer
+  inputs are replaced by true tracked computation and the old caches are deleted.
+- controller hand-off state remains in `ProjectIndex`: `cooked_order`, `forgotten_readings`, `refinement_asks`,
+  `walking`, `synthetic_facts`, `view_paths`; these are queues/scheduling/request arenas rather than query answers.
 
 ## Migration inventory
 
-Each row is removed only after its replacement is real and tested:
-
-| Domain | Current owner/cache | Target | Delete after switch |
-| --- | --- | --- | --- |
-| summaries | **done** — Salsa `FileSummaryInput` / `file_summary` | owned Arc readers + owned `Hit`/`VisibleDeclaration` facts | map and borrowed accessors deleted |
-| names/definitions | `names`, `definition_answers`, `declaration_shapes`, revision fields | interned-name + `definitions` tracked query | all manual `forget_*_answer` hooks |
-| visibility/macros | `visibility`, `visibility_answers`, `guard_answers`, `macro_names`, `macro_states_at`, `macro_environments`, `walking` | queries over explicit unit/environment inputs | walk mutexes and counters |
-| members/types | `member_lists`, `type_answers`, `type_hits/misses` | tracked member/type queries keyed by interned type + file | `member_lists`, `type_answers` |
-| completion | `completion_names`, `unit_closures`, `refinement_asks` | tracked completion query / controller input | manual revision-keyed maps |
-| cooked readings | `ProjectIndex.cooked` + disk cache | immutable cooked input/query, disk persistence outside | in-memory map and budget bookkeeping as query cache |
-| session lock | `RwLock<Option<Session>>` | request-scoped Salsa snapshot + single writer | the lock and gate-like staging |
+| Domain | Current state | Next |
+| --- | --- | --- |
+| summaries | **done** — Salsa `FileSummaryInput` / `file_summary`; old map and borrowed accessors deleted | none |
+| names | **done** — per-file Salsa postings, interned `NameKey`, workspace symbol search and visibility narrowing via Salsa; production `NameIndex` deleted | none |
+| cooked readings | `Arc<CookedFile>` published as `CookedReadingInput` per `(path, program)`; budget eviction deactivates host entries | `ProjectIndex.cooked` map still drives live readers; replace with Salsa query inputs |
+| macro/visibility answers | macro names/environments/states, visibility walks/answers, guard answers, answered-guard bundles now in host Salsa inputs read by tracked getters | computation is still controller-side with write-on-read; convert to pure tracked queries |
+| definitions/types/members/completion | definition/type/member-list/completion snapshots in host Salsa inputs read by tracked getters; old Mutex fields deleted | computation still controller-side/write-on-read; convert to pure tracked queries and remove manual invalidation hooks |
+| visibility/unit closure inputs | unit closures and root macros are Salsa inputs; include-order/guard evaluation still controller-side | explicit unit/visibility query model |
+| reference search | Salsa posting candidate path exists; two-phase text/name candidate + semantic confirmation design documented above | move remaining NameIndex-era helpers into tracked occurrence queries; benchmark CodeLens resolve |
+| session lock | `RwLock<Option<Session>>` remains | final request-scoped `CppSnapshot` ownership + single writer rewrite |
 
 ## Rules for every migration slice
 
@@ -234,8 +238,8 @@ Each row is removed only after its replacement is real and tested:
 5. Use `Arc` identity for big immutable values (rendering, summary, environment) instead of deep equality or copies.
 6. Keep output order deterministic (file id / offset), never HashMap iteration order exposed to LSP output.
 7. Keep snapshots short-lived: in Salsa 0.29 a cloned database blocks input writes until dropped.
-8. Bound large memoized values. A Salsa input cannot be dropped; clear its value or use bounded tracked query/LRU
-   policy rather than retaining every historical rendering/summary.
+8. Bound large memoized values. A Salsa input cannot be dropped; clear its value by deactivating a reusable input
+   handle rather than minting a fresh handle for every key.
 9. Update this document with the changed state before closing a migration slice.
 10. Verify with `cargo test --release -p cpp_code_analysis --lib`, `cargo test --release -p cpp_ls --test suite`, the
     `cpp_inspect --cook diagnostics` check on the N3 project, and the stable latency benchmark before claiming a slice
@@ -243,34 +247,29 @@ Each row is removed only after its replacement is real and tested:
 
 ## Current audit notes
 
-- The summary facade is now Salsa-only: there is no shadow summary map. The old API's borrowed-return
-  (`Hit<'a>`, `resolve` returning `&DeclFact`, `every_fact_named`, `VisibleDeclaration<'a>`) was made owned so that
-  the temporary Arc from the Salsa query never has a reference escape its scope.
-- `ProjectIndex::summary()` and insert/forget take the shared Salsa host mutex and make a short-lived snapshot.
-  Never call them while already holding that mutex: the two current direct `Session` host-lock scopes (renderings
-  and macro-environment put) must not gain summary queries inside them. A long-lived `CppSnapshot` elsewhere still
-  blocks input writes; keep snapshots request-scoped.
-- A single summary lookup now takes a host lock, clones a database snapshot, and queries `file_summary`. This is
-  a correctness bridge, not automatically a speed win for hot loops; measure before claiming latency improvement.
+- The summary facade is Salsa-only: there is no shadow summary map. Borrowed-return APIs (`Hit<'a>`, `resolve` returning
+  `&DeclFact`, `every_fact_named`, `VisibleDeclaration<'a>`) were made owned so a temporary Arc from a Salsa query
+  cannot escape its scope.
+- `ProjectIndex::summary()` and insert/forget take the shared Salsa host mutex and make a short-lived snapshot. Never
+  call them while already holding that mutex. A long-lived `CppSnapshot` elsewhere blocks input writes; keep snapshots
+  request-scoped.
+- A single Salsa lookup takes a host lock, clones a database snapshot, and queries the tracked function. This is a
+  correctness bridge, not automatically a speed win for hot loops; measure before claiming latency improvement.
+- `answered_guards_of` and other code that must compute a fingerprint after a query release the host guard before
+  calling `ProjectIndex` helpers that lock the host again. Preserve that no-reentrant-host-lock rule when converting
+  the remaining getters.
 
 ## Next slices
 
-0. **Visibility / macro-walk boundary** (the next slice): publish explicit unit inputs from the controller for
-   include edges, module imports/re-exports and condition/guard facts; tracked queries return immutable
-   `VisibleFiles` / visibility verdicts keyed by (source file, context/unit). Include-order and cycle handling stay
-   in the controller that builds the unit input. Once `visible_files_with_modules`, `the_visible_walk`,
-   `visibility_answers` and `guard_answers` read Salsa results, definitions can be a pure query composition over
-   the Salsa name postings and the visibility query; then delete `definition_answers` and
-   `forget_declaration_answers_*`. Visibility answers must retain the conditional/import-only distinctions and the
-   order used by declaration lists.
-1. **Per-file declaration/occurrence queries**: derive per-file declaration and occurrence summaries from Salsa
-   inputs, and derive name lookups/definitions by composing them. Do not rebuild one global mutable `NameIndex` on
-   every edit. Once the query answers are in place, delete `NameIndex`, `definition_answers`, and their manual
-   `add`/`remove`/forget hooks. Reference search uses the two-phase candidate + semantic-confirmation design above.
-2. **Visibility / macro walks**, then **members/types**, then **completion**.
-3. **Cooked readings / disk cache**: separate persistence from in-memory query values.
-4. **Session lock**: request-scoped `CppSnapshot` ownership, single writer; remove the outer lock only after the
-   project index is no longer a mutable cache holder.
+1. **Pure visibility / macro query computation**: rewrite `visible_files_with_modules` and its guard/macro state as
+   tracked functions over explicit unit inputs; delete the write-on-read host input caches and their invalidation
+   hooks. Once visibility is pure, make `definitions()` a pure query composition over name postings and visibility;
+   delete definition/type/member/completion answer-input caches.
+2. **Cooked input storage cleanup**: make `CookedReadingInput` the only cooked store, delete `ProjectIndex.cooked`
+   map and its budget bookkeeping, and publish/retire inputs entirely from the controller/update path.
+3. **Reference search / CodeLens**: build on pure per-file occurrence queries, keep two-phase candidate + semantic
+   confirmation, then run `code_lens_probe` and latency suite before deciding whether CodeLens resolve counts stay
+   on by default.
+4. **Session lock**: request-scoped `CppSnapshot` ownership, single writer; remove the outer lock only after
+   ProjectIndex no longer owns mutable answer caches.
 
-The short version: keep names for compatibility, keep state only in Salsa, and delete the old caches as soon as the
-facade starts answering from Salsa.
