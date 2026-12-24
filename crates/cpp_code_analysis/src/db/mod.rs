@@ -1985,6 +1985,39 @@ pub fn workspace_included_by(
     Arc::new(included_by)
 }
 
+const REVERSE_INCLUDE_DEPTH: usize = 128;
+
+/// Pure transitive reverse-include query: every file that directly or indirectly includes `root`, in the same
+/// breadth-first order the controller used. The root itself is not in the answer.
+#[salsa::tracked(returns(clone), no_eq)]
+pub fn workspace_dependents_of(
+    db: &dyn CppDb,
+    workspace: WorkspaceFileMapInput,
+    root: PathKey,
+) -> Arc<Vec<PathBuf>> {
+    let included_by = workspace_included_by(db, workspace);
+    let start = root.text(db).clone();
+    let mut seen: HashSet<String> = HashSet::from([start.clone()]);
+    let mut pending: VecDeque<(String, usize)> = VecDeque::from([(start, 0)]);
+    let mut dependents = Vec::new();
+    while let Some((current, depth)) = pending.pop_front() {
+        if depth >= REVERSE_INCLUDE_DEPTH {
+            continue;
+        }
+        let Some(includers) = included_by.get(&current) else {
+            continue;
+        };
+        for includer in includers {
+            if !seen.insert(includer.clone()) {
+                continue;
+            }
+            dependents.push(PathBuf::from(includer));
+            pending.push_back((includer.clone(), depth + 1));
+        }
+    }
+    Arc::new(dependents)
+}
+
 #[salsa::input]
 pub struct WorkspaceCookedMapInput {
     #[returns(ref)]

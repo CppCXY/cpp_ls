@@ -3477,41 +3477,17 @@ impl ProjectIndex {
     /// The **file itself is not in the answer**: a caller dropping that file's own reading has its own reason to, and
     /// one list that means two things is how a caller ends up dropping something twice or not at all.
     pub fn dependents_of(&self, path: &Path) -> Vec<PathBuf> {
-        let start = normalize(path);
-        let included_by = {
-            let Ok(host) = self.database.lock() else {
-                return Vec::new();
-            };
-            let snapshot = host.snapshot();
-            let Some(workspace) = snapshot.workspace_file_map_input() else {
-                return Vec::new();
-            };
-            crate::db::workspace_included_by(snapshot.db(), workspace)
+        let Ok(host) = self.database.lock() else {
+            return Vec::new();
         };
-
-        let mut seen: HashSet<String> = HashSet::from([start.clone()]);
-        let mut pending: VecDeque<(String, usize)> = VecDeque::from([(start, 0)]);
-        let mut dependents = Vec::new();
-
-        while let Some((current, depth)) = pending.pop_front() {
-            if depth >= MAX_VISIBILITY_DEPTH {
-                continue;
-            }
-
-            let Some(includers) = included_by.get(&current) else {
-                continue;
-            };
-
-            for includer in includers {
-                if !seen.insert(includer.clone()) {
-                    continue;
-                }
-                dependents.push(PathBuf::from(includer));
-                pending.push_back((includer.clone(), depth + 1));
-            }
-        }
-
-        dependents
+        let snapshot = host.snapshot();
+        let Some(workspace) = snapshot.workspace_file_map_input() else {
+            return Vec::new();
+        };
+        let root = crate::db::PathKey::new(snapshot.db(), normalize(path));
+        crate::db::workspace_dependents_of(snapshot.db(), workspace, root)
+            .as_ref()
+            .clone()
     }
 
     /// The visibility recorded is the **best** one found: a file reached both unconditionally and through a

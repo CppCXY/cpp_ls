@@ -234,6 +234,9 @@ In progress / do not mistake for finished:
 - the mutable `ProjectIndex.included_by` reverse-include map and its insert/forget edge maintenance are deleted.
   `workspace_included_by(db, WorkspaceFileMapInput)` is a pure tracked query returning normalized target ->
   sorted direct includers; `includers_of`, `dependents_of` and table accounting now read that query result.
+- `workspace_dependents_of(db, WorkspaceFileMapInput, PathKey)` is now also a pure tracked query computing the
+  transitive reverse-include BFS (depth 128) with the original breadth-first order; `dependents_of` no longer runs
+  the controller-side loop.
 - the `ProjectIndex.declaration_shapes` map is deleted; `DeclarationShapeInput` values are host-managed per path
   (persisting across forget, as before), and `declaration_shape_of` is their tracked getter. Insert compares the
   previous input shape instead of a mutable map.
