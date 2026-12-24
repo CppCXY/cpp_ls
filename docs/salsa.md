@@ -216,6 +216,9 @@ In progress / do not mistake for finished:
 - `WorkspaceCookedMapInput` is maintained by the host whenever cooked readings change (path -> readings sorted by
   reading id). `workspace_every_fact_named(db, workspace_files, workspace_cooked, NameKey)` is a pure tracked query
   over summaries and current cooked readings; `ProjectIndex::every_fact_named` now calls it directly.
+- `workspace_name_postings`, `workspace_scope_postings` (with interned `ScopeKey`) and `workspace_distinct_names`
+  are pure tracked queries over the same workspace summary+cooked input maps; `name_postings`, `scope_postings`
+  and `distinct_names` now call them instead of controller-side host loops.
 - there are no Salsa `definitions` / visibility / member / type queries yet.
 
 Known temporary compromises which must be removed, not extended:

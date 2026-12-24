@@ -1422,6 +1422,12 @@ pub struct PathKey {
     pub text: String,
 }
 
+#[salsa::interned(unsafe(no_lifetime), revisions = usize::MAX, debug)]
+pub struct ScopeKey {
+    #[returns(ref)]
+    pub text: String,
+}
+
 #[salsa::tracked(returns(clone), no_eq)]
 pub fn summary_postings_named(
     db: &dyn CppDb,
@@ -1871,6 +1877,75 @@ pub fn workspace_every_fact_named(
         }
     }
     Arc::new(found)
+}
+
+#[salsa::tracked(returns(copy), no_eq)]
+pub fn workspace_name_postings(
+    db: &dyn CppDb,
+    workspace: WorkspaceFilesInput,
+    cooked: WorkspaceCookedMapInput,
+    name: NameKey,
+) -> usize {
+    let mut total = 0;
+    for input in workspace.files(db).iter() {
+        total += summary_postings_named(db, *input, name).len();
+        let summary = file_summary(db, *input);
+        let path = summary.path.to_string_lossy();
+        if let Some(readings) = cooked.by_path(db).get(path.as_ref()) {
+            for reading in readings {
+                total += cooked_postings_named(db, *reading, name).len();
+            }
+        }
+    }
+    total
+}
+
+#[salsa::tracked(returns(copy), no_eq)]
+pub fn workspace_scope_postings(
+    db: &dyn CppDb,
+    workspace: WorkspaceFilesInput,
+    cooked: WorkspaceCookedMapInput,
+    scope: ScopeKey,
+) -> usize {
+    let wanted = scope.text(db);
+    let mut total = 0;
+    for input in workspace.files(db).iter() {
+        total += summary_name_postings(db, *input)
+            .by_scope
+            .get(wanted.as_str())
+            .map_or(0, Vec::len);
+        let summary = file_summary(db, *input);
+        let path = summary.path.to_string_lossy();
+        if let Some(readings) = cooked.by_path(db).get(path.as_ref()) {
+            for reading in readings {
+                total += cooked_name_postings(db, *reading)
+                    .by_scope
+                    .get(wanted.as_str())
+                    .map_or(0, Vec::len);
+            }
+        }
+    }
+    total
+}
+
+#[salsa::tracked(returns(copy), no_eq)]
+pub fn workspace_distinct_names(
+    db: &dyn CppDb,
+    workspace: WorkspaceFilesInput,
+    cooked: WorkspaceCookedMapInput,
+) -> usize {
+    let mut names = HashSet::new();
+    for input in workspace.files(db).iter() {
+        names.extend(summary_name_postings(db, *input).by_name.keys().cloned());
+        let summary = file_summary(db, *input);
+        let path = summary.path.to_string_lossy();
+        if let Some(readings) = cooked.by_path(db).get(path.as_ref()) {
+            for reading in readings {
+                names.extend(cooked_name_postings(db, *reading).by_name.keys().cloned());
+            }
+        }
+    }
+    names.len()
 }
 
 /// **The input of one parse**: the file text entry, the rendering made from it, and the per-file compiler

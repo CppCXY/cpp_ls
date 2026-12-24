@@ -2589,26 +2589,13 @@ impl ProjectIndex {
         };
         let snapshot = host.snapshot();
         let db = snapshot.db();
-        let mut names = HashSet::new();
-        for key in self.order.values() {
-            if let Some(input) = snapshot.file_summary_input(key) {
-                names.extend(
-                    crate::db::summary_name_postings(db, input)
-                        .by_name
-                        .keys()
-                        .cloned(),
-                );
-            }
-            for input in snapshot.cooked_readings(key) {
-                names.extend(
-                    crate::db::cooked_name_postings(db, input)
-                        .by_name
-                        .keys()
-                        .cloned(),
-                );
-            }
-        }
-        names.len()
+        let (Some(workspace), Some(cooked)) = (
+            snapshot.workspace_files_input(),
+            snapshot.workspace_cooked_map_input(),
+        ) else {
+            return 0;
+        };
+        crate::db::workspace_distinct_names(db, workspace, cooked)
     }
 
     /// **The parameters of a class template**, in declaration order, as the names its members' types are written
@@ -2991,17 +2978,14 @@ impl ProjectIndex {
         };
         let snapshot = host.snapshot();
         let db = snapshot.db();
+        let (Some(workspace), Some(cooked)) = (
+            snapshot.workspace_files_input(),
+            snapshot.workspace_cooked_map_input(),
+        ) else {
+            return 0;
+        };
         let name_key = crate::db::NameKey::new(db, name.to_string());
-        let mut total = 0;
-        for key in self.order.values() {
-            if let Some(input) = snapshot.file_summary_input(key) {
-                total += crate::db::summary_postings_named(db, input, name_key).len();
-            }
-            for input in snapshot.cooked_readings(key) {
-                total += crate::db::cooked_postings_named(db, input, name_key).len();
-            }
-        }
-        total
+        crate::db::workspace_name_postings(db, workspace, cooked, name_key)
     }
 
     /// See [`ProjectIndex::name_postings`].
@@ -3011,22 +2995,14 @@ impl ProjectIndex {
         };
         let snapshot = host.snapshot();
         let db = snapshot.db();
-        let mut total = 0;
-        for key in self.order.values() {
-            if let Some(input) = snapshot.file_summary_input(key) {
-                total += crate::db::summary_name_postings(db, input)
-                    .by_scope
-                    .get(scope)
-                    .map_or(0, Vec::len);
-            }
-            for input in snapshot.cooked_readings(key) {
-                total += crate::db::cooked_name_postings(db, input)
-                    .by_scope
-                    .get(scope)
-                    .map_or(0, Vec::len);
-            }
-        }
-        total
+        let (Some(workspace), Some(cooked)) = (
+            snapshot.workspace_files_input(),
+            snapshot.workspace_cooked_map_input(),
+        ) else {
+            return 0;
+        };
+        let scope_key = crate::db::ScopeKey::new(db, scope.to_string());
+        crate::db::workspace_scope_postings(db, workspace, cooked, scope_key)
     }
 
     fn postings_for_name(&self, name: &str) -> Vec<Posting> {
