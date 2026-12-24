@@ -1380,12 +1380,6 @@ impl ProjectIndex {
         let _sequence = if let Some(previous) = previous {
             let sequence = self.sequence[&path];
 
-            for target in include_targets(previous.as_ref()) {
-                if let Some(includers) = self.included_by.get_mut(&target) {
-                    includers.remove(&path);
-                }
-            }
-
             // **The cooked reading describes the file *under the key it was built with***, so a summary filed under
             // a different key takes it with it. Both halves of the key are the reason: a different content hash means
             // the text changed, and a different context hash means the *compilation* did — the configuration or the
@@ -1423,13 +1417,6 @@ impl ProjectIndex {
 
             sequence
         };
-
-        for target in include_targets(&summary) {
-            self.included_by
-                .entry(target)
-                .or_default()
-                .insert(path.clone());
-        }
 
         // **Which file an `import m;` reaches.** The visibility walk ([`ProjectIndex::visible_files`]) holds
         // summaries and nothing else, so this map is what turns a module *name* into the file that declares it —
@@ -1486,7 +1473,7 @@ impl ProjectIndex {
     pub fn forget(&mut self, path: &Path) -> bool {
         self.changed = self.changed.wrapping_add(1);
         let path = normalize(path);
-        let Some(summary) = self.summary_at_key(&path) else {
+        let Some(_summary) = self.summary_at_key(&path) else {
             return false;
         };
         if let Ok(mut database) = self.database.lock() {
@@ -1520,11 +1507,6 @@ impl ProjectIndex {
         // a header's answers alive across an edit to the `.c` file that includes it.
         self.forget_macro_walks(Path::new(&path), true);
 
-        for target in include_targets(&summary) {
-            if let Some(includers) = self.included_by.get_mut(&target) {
-                includers.remove(&path);
-            }
-        }
         // **The cooked readings go with it, and they need the sequence to be taken back from the name index** — so
         // they are dropped before the file loses its number. A file that is no longer indexed must not keep answering
         // declaration queries out of a rendering nobody has any more: the same rule as the summary, for the same
@@ -1686,7 +1668,15 @@ impl ProjectIndex {
 
     /// The files that include `path`, directly.
     pub fn includers_of(&self, path: &Path) -> Vec<PathBuf> {
-        self.included_by
+        let Ok(host) = self.database.lock() else {
+            return Vec::new();
+        };
+        let snapshot = host.snapshot();
+        let Some(workspace) = snapshot.workspace_file_map_input() else {
+            return Vec::new();
+        };
+        let included_by = crate::db::workspace_included_by(snapshot.db(), workspace);
+        included_by
             .get(&normalize(path))
             .map(|includers| includers.iter().map(PathBuf::from).collect())
             .unwrap_or_default()
@@ -2041,21 +2031,28 @@ impl ProjectIndex {
         // **The include graph**: one set of includers per file, and the file names again as set members. A project's
         // `included_by` is where "which files does this header affect" is answered, so it grows with the edges rather
         // than with the files.
-        let mut edges = 0usize;
-        let mut edge_bytes = 0usize;
-        for (included, includers) in &self.included_by {
-            edges += includers.len();
-            edge_bytes += included.len() + size_of::<BTreeSet<String>>();
-            edge_bytes += includers
-                .iter()
-                .map(|includer| includer.len() + size_of::<String>())
+        let (edges, edge_bytes) = (|| {
+            let host = self.database.lock().ok()?;
+            let snapshot = host.snapshot();
+            let workspace = snapshot.workspace_file_map_input()?;
+            let included_by = crate::db::workspace_included_by(snapshot.db(), workspace);
+            let mut edges = 0usize;
+            let mut edge_bytes = 0usize;
+            for (included, includers) in included_by.iter() {
+                edges += includers.len();
+                edge_bytes += included.len() + size_of::<BTreeSet<String>>();
+                edge_bytes += includers
+                    .iter()
+                    .map(|includer| includer.len() + size_of::<String>())
+                    .sum::<usize>();
+            }
+            edge_bytes += included_by
+                .keys()
+                .map(|key| key.len() + size_of::<String>())
                 .sum::<usize>();
-        }
-        edge_bytes += self
-            .included_by
-            .keys()
-            .map(|key| key.len() + size_of::<String>())
-            .sum::<usize>();
+            Some((edges, edge_bytes))
+        })()
+        .unwrap_or_default();
         let modules: usize = self
             .module_interfaces
             .iter()
@@ -3472,6 +3469,16 @@ impl ProjectIndex {
     /// one list that means two things is how a caller ends up dropping something twice or not at all.
     pub fn dependents_of(&self, path: &Path) -> Vec<PathBuf> {
         let start = normalize(path);
+        let included_by = {
+            let Ok(host) = self.database.lock() else {
+                return Vec::new();
+            };
+            let snapshot = host.snapshot();
+            let Some(workspace) = snapshot.workspace_file_map_input() else {
+                return Vec::new();
+            };
+            crate::db::workspace_included_by(snapshot.db(), workspace)
+        };
 
         let mut seen: HashSet<String> = HashSet::from([start.clone()]);
         let mut pending: VecDeque<(String, usize)> = VecDeque::from([(start, 0)]);
@@ -3482,7 +3489,7 @@ impl ProjectIndex {
                 continue;
             }
 
-            let Some(includers) = self.included_by.get(&current) else {
+            let Some(includers) = included_by.get(&current) else {
                 continue;
             };
 

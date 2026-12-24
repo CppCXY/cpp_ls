@@ -228,6 +228,9 @@ In progress / do not mistake for finished:
 - the mutable `ProjectIndex.walk_inputs` digest map is deleted. `summary_walk_inputs(FileSummaryInput)` is now a
   pure tracked query computing the include/guard/macro/module digest from the summary input; fingerprint
   validation looks it up through a short snapshot instead of reading a controller-updated map.
+- the mutable `ProjectIndex.included_by` reverse-include map and its insert/forget edge maintenance are deleted.
+  `workspace_included_by(db, WorkspaceFileMapInput)` is a pure tracked query returning normalized target ->
+  sorted direct includers; `includers_of`, `dependents_of` and table accounting now read that query result.
 - there are no Salsa `definitions` / visibility / member / type queries yet.
 
 Known temporary compromises which must be removed, not extended:

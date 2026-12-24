@@ -794,16 +794,6 @@ pub(crate) fn matches(fact: &DeclFact, name: &str) -> bool {
     fact.qualified_name() == name || fact.name == name
 }
 
-/// The resolved include targets of a summary, as normalized path strings.
-pub(crate) fn include_targets(summary: &FileSummary) -> Vec<String> {
-    summary
-        .includes
-        .iter()
-        .filter_map(|include| include.resolved.as_ref())
-        .map(|path| normalize(path))
-        .collect()
-}
-
 /// A path as the index keys on it.
 pub(crate) fn normalize(path: &Path) -> String {
     // Case-insensitive on Windows, where two spellings of one path are one file. The rest of the crate reads the

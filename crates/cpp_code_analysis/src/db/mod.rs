@@ -10,6 +10,7 @@
 //! Salsa queries. Only pure derivations belong here.
 
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::collections::VecDeque;
@@ -1859,6 +1860,27 @@ pub fn include_closure(
         }
     }
     Arc::new(seen)
+}
+
+/// Pure reverse-include map over the workspace summary inputs: normalized target path -> sorted direct includers.
+#[salsa::tracked(returns(clone), no_eq)]
+pub fn workspace_included_by(
+    db: &dyn CppDb,
+    workspace: WorkspaceFileMapInput,
+) -> Arc<HashMap<String, BTreeSet<String>>> {
+    let mut included_by: HashMap<String, BTreeSet<String>> = HashMap::new();
+    for (includer, input) in workspace.files(db).iter() {
+        for include in &file_summary(db, *input).includes {
+            if let Some(target) = &include.resolved {
+                let target = crate::file::paths::normalize_path(target, cfg!(windows));
+                included_by
+                    .entry(target)
+                    .or_default()
+                    .insert(includer.clone());
+            }
+        }
+    }
+    Arc::new(included_by)
 }
 
 #[salsa::input]
