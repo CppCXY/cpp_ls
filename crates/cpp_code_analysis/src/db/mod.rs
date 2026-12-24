@@ -78,8 +78,6 @@ pub struct CppSnapshot {
     unit_closures: Arc<HashMap<String, UnitClosureInput>>,
     unit_closures_table: Option<UnitClosuresInput>,
     root_macros: Option<RootMacrosInput>,
-    guard_answers: Arc<HashMap<(String, usize, u32), GuardAnswerEntry>>,
-    visibility_answers: Arc<HashMap<(String, u32), VisibilityAnswerEntry>>,
     definition_answers: Arc<HashMap<(String, String), DefinitionAnswerEntry>>,
     type_answers: Arc<HashMap<u64, TypeAnswerEntry>>,
     member_lists: Arc<HashMap<(String, PathBuf), MemberListEntry>>,
@@ -130,43 +128,6 @@ impl CppSnapshot {
 
     pub fn root_macros_input(&self) -> Option<RootMacrosInput> {
         self.root_macros
-    }
-
-    pub fn guard_answer_input(
-        &self,
-        file: &str,
-        offset: usize,
-        region: u32,
-    ) -> Option<GuardAnswerInput> {
-        self.guard_answers
-            .get(&(file.to_string(), offset, region))
-            .filter(|entry| entry.active)
-            .map(|entry| entry.input)
-    }
-
-    pub fn guard_answer_count(&self) -> usize {
-        self.guard_answers
-            .values()
-            .filter(|entry| entry.active)
-            .count()
-    }
-
-    pub fn visibility_answer_input(
-        &self,
-        file: &str,
-        region: u32,
-    ) -> Option<VisibilityAnswerInput> {
-        self.visibility_answers
-            .get(&(file.to_string(), region))
-            .filter(|entry| entry.active)
-            .map(|entry| entry.input)
-    }
-
-    pub fn visibility_answer_count(&self) -> usize {
-        self.visibility_answers
-            .values()
-            .filter(|entry| entry.active)
-            .count()
     }
 
     pub fn definition_answer_input(
@@ -295,8 +256,6 @@ pub struct CppDatabaseHost {
     unit_closures_table: Option<UnitClosuresInput>,
     root_macros: Option<RootMacrosInput>,
     default_macros: Option<DefaultMacrosInput>,
-    guard_answers: Arc<HashMap<(String, usize, u32), GuardAnswerEntry>>,
-    visibility_answers: Arc<HashMap<(String, u32), VisibilityAnswerEntry>>,
     definition_answers: Arc<HashMap<(String, String), DefinitionAnswerEntry>>,
     type_answers: Arc<HashMap<u64, TypeAnswerEntry>>,
     member_lists: Arc<HashMap<(String, PathBuf), MemberListEntry>>,
@@ -338,8 +297,6 @@ impl Default for CppDatabaseHost {
             unit_closures_table: None,
             root_macros: None,
             default_macros: None,
-            guard_answers: Arc::new(HashMap::new()),
-            visibility_answers: Arc::new(HashMap::new()),
             definition_answers: Arc::new(HashMap::new()),
             type_answers: Arc::new(HashMap::new()),
             member_lists: Arc::new(HashMap::new()),
@@ -374,8 +331,6 @@ impl CppDatabaseHost {
             unit_closures: Arc::clone(&self.unit_closures),
             unit_closures_table: self.unit_closures_table,
             root_macros: self.root_macros,
-            guard_answers: Arc::clone(&self.guard_answers),
-            visibility_answers: Arc::clone(&self.visibility_answers),
             definition_answers: Arc::clone(&self.definition_answers),
             type_answers: Arc::clone(&self.type_answers),
             member_lists: Arc::clone(&self.member_lists),
@@ -693,91 +648,6 @@ impl CppDatabaseHost {
             );
             self.default_macros = Some(input);
             input
-        }
-    }
-
-    pub fn put_guard_answer(
-        &mut self,
-        file: String,
-        offset: usize,
-        region: u32,
-        answer: Visibility,
-        cap: usize,
-    ) -> GuardAnswerInput {
-        let key = (file, offset, region);
-        let map = Arc::make_mut(&mut self.guard_answers);
-        if let Some(entry) = map.get_mut(&key) {
-            if entry.input.answer(&self.db) != answer {
-                entry.input.set_answer(&mut self.db).to(answer);
-            }
-            entry.active = true;
-            return entry.input;
-        }
-        let active = map.values().filter(|entry| entry.active).count();
-        if active >= cap {
-            for entry in map.values_mut() {
-                entry.active = false;
-            }
-        }
-        let input = GuardAnswerInput::new(&self.db, answer);
-        map.insert(
-            key,
-            GuardAnswerEntry {
-                input,
-                active: true,
-            },
-        );
-        input
-    }
-
-    pub fn forget_guard_answers_for(&mut self, file: &str) {
-        let map = Arc::make_mut(&mut self.guard_answers);
-        for ((held, _, _), entry) in map.iter_mut() {
-            if entry.active && held == file {
-                entry.active = false;
-            }
-        }
-    }
-
-    pub fn clear_guard_answers(&mut self) {
-        let map = Arc::make_mut(&mut self.guard_answers);
-        for entry in map.values_mut() {
-            entry.active = false;
-        }
-    }
-
-    pub fn put_visibility_answer(
-        &mut self,
-        file: String,
-        region: u32,
-        answer: Visibility,
-    ) -> VisibilityAnswerInput {
-        let key = (file, region);
-        let map = Arc::make_mut(&mut self.visibility_answers);
-        if let Some(entry) = map.get_mut(&key) {
-            if entry.input.answer(&self.db) != answer {
-                entry.input.set_answer(&mut self.db).to(answer);
-            }
-            entry.active = true;
-            return entry.input;
-        }
-        let input = VisibilityAnswerInput::new(&self.db, answer);
-        map.insert(
-            key,
-            VisibilityAnswerEntry {
-                input,
-                active: true,
-            },
-        );
-        input
-    }
-
-    pub fn forget_visibility_answers_in(&mut self, affected: Option<&HashSet<String>>) {
-        let map = Arc::make_mut(&mut self.visibility_answers);
-        for ((file, _), entry) in map.iter_mut() {
-            if entry.active && affected.is_none_or(|files| files.contains(file)) {
-                entry.active = false;
-            }
         }
     }
 
@@ -1449,40 +1319,6 @@ pub fn default_macros(
     input: DefaultMacrosInput,
 ) -> Arc<crate::include::graph::Marked> {
     Arc::clone(input.macros(db))
-}
-
-#[salsa::input]
-pub struct GuardAnswerInput {
-    #[returns(copy)]
-    pub answer: Visibility,
-}
-
-#[salsa::tracked(returns(copy), no_eq)]
-pub fn guard_answer(db: &dyn CppDb, input: GuardAnswerInput) -> Visibility {
-    input.answer(db)
-}
-
-#[derive(Clone)]
-struct GuardAnswerEntry {
-    input: GuardAnswerInput,
-    active: bool,
-}
-
-#[salsa::input]
-pub struct VisibilityAnswerInput {
-    #[returns(copy)]
-    pub answer: Visibility,
-}
-
-#[salsa::tracked(returns(copy), no_eq)]
-pub fn visibility_answer(db: &dyn CppDb, input: VisibilityAnswerInput) -> Visibility {
-    input.answer(db)
-}
-
-#[derive(Clone)]
-struct VisibilityAnswerEntry {
-    input: VisibilityAnswerInput,
-    active: bool,
 }
 
 #[salsa::input]

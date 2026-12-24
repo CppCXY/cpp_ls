@@ -52,10 +52,6 @@ use crate::sema::types::{TypeBindings, parse_type_spelling};
 use crate::summary::{DeclFact, DeclKind, DeclaredType, FactGuard, FileSummary, MacroFact};
 use crate::symbol::{Known, UnknownReason};
 
-#[cfg(test)]
-#[path = "../project_cache_tests.rs"]
-mod cache_tests;
-
 /// How many files a visibility walk will cross before giving up.
 ///
 /// A backstop rather than a policy: real include graphs are shallow (the walker's own limit is
@@ -783,8 +779,6 @@ const MAX_DEFINITION_ANSWERS: usize = 4096;
 ///
 /// One per guarded declaration any lookup has asked about — a few thousand on a standard-library closure, each a
 /// `(path, offset, region)` and an enum.
-const MAX_GUARD_ANSWERS: usize = 16_384;
-
 mod members;
 
 pub use members::*;

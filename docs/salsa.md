@@ -169,19 +169,11 @@ In progress / do not mistake for finished:
   through `macro_walk_environment` / `macro_state_at` tracked queries. Host entries keep contributors and active
   state for exact invalidation and bounded clearing; the walk computation itself is still in the controller-side
   ProjectIndex method.
-- visibility walks (`CachedWalk`) now live in per-root `VisibilityWalkInput`s in the shared host and are read
-  through the `visibility_walk` tracked query (`CppSnapshot::visibility_walk_input`). The `ProjectIndex.visibility`
-  Mutex is deleted; host entries are invalidated by unit-closure/root-macro changes and keep the same stamp /
-  fingerprint validation. The walk computation itself is still performed by the controller-side
-  `visible_files_with_modules` until it is rewritten as a pure query.
-- guard verdicts now live in `GuardAnswerInput` values keyed by `(file, offset, region)`, read via the
-  `guard_answer` tracked query (`CppSnapshot::guard_answer_input`). `ProjectIndex.guard_answers` Mutex is deleted;
-  host active entries preserve bounded clearing and per-file invalidation. The guard verdict computation remains
-  in the controller-side environment path until macro/visibility queries are pure.
-- condition/include visibility answers now live in `VisibilityAnswerInput` values keyed by `(file, region)`, read via
-  the `visibility_answer` tracked query (`CppSnapshot::visibility_answer_input`). The
-  `ProjectIndex.visibility_answers` Mutex is deleted; host active entries preserve targeted file invalidation and
-  full clearing.
+- the earlier `visibility_walks`, `guard_answers` and `visibility_answers` host-input caches are all **deleted**:
+  pure `workspace_visibility_walk` and `workspace_macro_state_at` queries replaced them; `a_guard_is_taken` now asks
+  `index::environment::visibility_at` directly (backed by pure `macros_at`), and the legacy
+  `visible_files_by_asking_each_condition` comparison path calls it without a cache write. Their input types,
+  host maps, invalidation methods and cache-only test module are gone.
 - definition answers now live in `DefinitionAnswerInput` values keyed by `(name, normalized visible_from)`, read
   through the `definition_answer` tracked query (`CppSnapshot::definition_answer_input`). The
   `ProjectIndex.definition_answers` Mutex is deleted; host active entries preserve the 4096-entry clearing policy

@@ -509,46 +509,6 @@ impl ProjectIndex {
         ))
     }
 
-    pub(crate) fn invalidate_visibility_answers(&self, path: &Path, known: bool) {
-        let affected = known.then(|| {
-            std::iter::once(normalize(path))
-                .chain(
-                    self.dependents_of(path)
-                        .iter()
-                        .map(|dependent| normalize(dependent)),
-                )
-                .collect::<HashSet<_>>()
-        });
-        if let Ok(mut database) = self.database.lock() {
-            database.forget_visibility_answers_in(affected.as_ref());
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn test_put_visibility_answer(&self, path: &Path, region: u32, answer: Visibility) {
-        if let Ok(mut database) = self.database.lock() {
-            database.put_visibility_answer(normalize(path), region, answer);
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn test_has_visibility_answer(&self, path: &Path, region: u32) -> bool {
-        let Ok(host) = self.database.lock() else {
-            return false;
-        };
-        host.snapshot()
-            .visibility_answer_input(&normalize(path), region)
-            .is_some()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn test_visibility_answer_count(&self) -> usize {
-        let Ok(host) = self.database.lock() else {
-            return 0;
-        };
-        host.snapshot().visibility_answer_count()
-    }
-
     #[cfg(test)]
     pub(crate) fn test_definition_answer_count(&self) -> usize {
         let Ok(host) = self.database.lock() else {
@@ -1327,9 +1287,6 @@ impl ProjectIndex {
     pub fn insert_at(&mut self, path: &Path, summary: FileSummary) {
         self.changed = self.changed.wrapping_add(1);
         let rewritten = normalize(path);
-        let known_to_the_index =
-            self.known_paths.contains(&rewritten) || self.summary_at_key(&rewritten).is_some();
-        self.invalidate_visibility_answers(path, known_to_the_index);
         // **An edit that leaves the declarations alone keeps the answers about other files.** The old rule was a
         // global clear on every insert, so one typed character in a function body threw away every class and
         // definition answer the index had computed — including the headers' — and the next completion walked the
@@ -1369,7 +1326,6 @@ impl ProjectIndex {
         // …and every member list this file contributed to, which is the narrow invalidation: a class whose members
         // live in another file keeps its answer. See [ProjectIndex::member_lists].
         self.forget_member_lists(path);
-        self.forget_guard_answers(path);
         self.forget_completion_snapshots(&rewritten);
         // …and every macro walk this file was part of, by the rule the visibility memo above states.
         let mut summary = summary;
@@ -1487,7 +1443,6 @@ impl ProjectIndex {
         // `LuaSyntaxTree.cpp`, 33.5 ms of a 200 ms pull. The contributor rule is also a correctness fix rather than
         // only bookkeeping — the test `name_index_agrees_with_the_scan::after_every_kind_of_edit` caught a query
         // between a forget and the next insert answering from a walk that still had the forgotten file in it.
-        self.invalidate_visibility_answers(Path::new(&path), true);
         // **A file that is gone is a declaration change for the answers that cite it, not for every answer.**
         // The global clear here made a `forget`-then-insert edit — which is every keystroke — throw away every
         // header's class and definition answer. Keep the answers about files that did not move; the re-insert
@@ -1496,7 +1451,6 @@ impl ProjectIndex {
 
         // A file that is gone is a contributor that changed: every member list it was made of is dropped.
         self.forget_member_lists(Path::new(&path));
-        self.forget_guard_answers(Path::new(&path));
         self.forget_completion_snapshots(&path);
         // **And every macro walk that read it.** A walk that never did cannot answer differently, which is what keeps
         // a header's answers alive across an edit to the `.c` file that includes it.
@@ -2112,23 +2066,9 @@ impl ProjectIndex {
             Some((entries.len(), members, bytes))
         })()
         .unwrap_or_default();
-        let guard_entries = self
-            .database
-            .lock()
-            .ok()
-            .map(|host| host.snapshot().guard_answer_count())
-            .unwrap_or(0);
-        let guard_bytes =
-            guard_entries * (size_of::<(String, usize, u32)>() + size_of::<Visibility>());
+        let (guard_entries, guard_bytes) = (0usize, 0usize);
         let (visibility_entries, visibility_bytes) = (0usize, 0usize);
-        let condition_entries = self
-            .database
-            .lock()
-            .ok()
-            .map(|host| host.snapshot().visibility_answer_count())
-            .unwrap_or(0);
-        let condition_bytes =
-            condition_entries * (size_of::<(String, u32)>() + size_of::<Visibility>() + 24);
+        let (condition_entries, condition_bytes) = (0usize, 0usize);
         // **The paths, twice**: `order` for iteration, `sequence` for identity. Both hold the file's own spelling.
         // And the session's path↔id table, which holds one normalized key on each side of the pair — see
         // [`ProjectIndex::register_file_id`].
@@ -2278,7 +2218,6 @@ impl ProjectIndex {
     pub fn forget_cooked(&mut self, path: &Path) {
         let path = normalize(path);
         self.forget_member_lists(Path::new(&path));
-        self.forget_guard_answers(Path::new(&path));
         self.forget_completion_snapshots(&path);
         // A cooked reading names things the raw one does not (`_STD_BEGIN` is `namespace std {` to it), so an
         // answer given while it was held can stop being true when it goes — the same rule as `forget`, see there.
@@ -2514,7 +2453,6 @@ impl ProjectIndex {
     pub fn forget_the_name_answers(&self) {
         if let Ok(mut database) = self.database.lock() {
             database.clear_definition_answers();
-            database.clear_guard_answers();
         }
     }
     /// The files that **define** the macro `name`, in insertion order. The per-file set is a Salsa query over the
@@ -3915,32 +3853,13 @@ impl ProjectIndex {
                     // Only `Active` is *used*: a condition that holds makes the include unconditional, and one
                     // nobody can decide leaves the answer exactly where it was (`Conditional`). What `Inactive`
                     // does — dropping the edge — is decided below, where the visibility is turned into a step.
-                    FactGuard::Region(region) => {
-                        let key = (current.clone(), region);
-                        let cached = self.database.lock().ok().and_then(|host| {
-                            let snapshot = host.snapshot();
-                            snapshot
-                                .visibility_answer_input(&key.0, key.1)
-                                .map(|input| crate::db::visibility_answer(snapshot.db(), input))
-                        });
-                        let answer = match cached {
-                            Some(answer) => answer,
-                            None => {
-                                // **What a condition costs, counted** — the probe that says whether a warm walk is
-                                // warm because the memo works or because there was nothing to ask.
-                                let answer = index::environment::visibility_at(
-                                    self,
-                                    Path::new(&current),
-                                    include.guard,
-                                    include.range.start_offset,
-                                );
-
-                                if let Ok(mut database) = self.database.lock() {
-                                    database.put_visibility_answer(key.0, key.1, answer);
-                                }
-                                answer
-                            }
-                        };
+                    FactGuard::Region(_) => {
+                        let answer = index::environment::visibility_at(
+                            self,
+                            Path::new(&current),
+                            include.guard,
+                            include.range.start_offset,
+                        );
 
                         match answer {
                             Visibility::Active => so_far,
