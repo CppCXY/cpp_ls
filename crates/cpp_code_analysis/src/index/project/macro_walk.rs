@@ -1613,13 +1613,6 @@ impl ProjectIndex {
         Some(crate::db::file_summary(snapshot.db(), input))
     }
 
-    fn macro_definers_at_key(&self, key: &str) -> Option<Arc<HashSet<String>>> {
-        let host = self.database.lock().ok()?;
-        let snapshot = host.snapshot();
-        let input = snapshot.file_summary_input(&key)?;
-        Some(crate::db::macro_definition_names(snapshot.db(), input))
-    }
-
     /// **The file that declares module `name` to its importers**, if the project took one in.
     ///
     /// The map `import m;` is resolved through when a query asks what a file's imports brought into view — see
@@ -2559,13 +2552,32 @@ impl ProjectIndex {
         &self,
         names: impl IntoIterator<Item = &'a str>,
     ) -> Vec<Arc<FileSummary>> {
-        let wanted: HashSet<&str> = names.into_iter().collect();
+        let wanted: HashSet<String> = {
+            let Ok(host) = self.database.lock() else {
+                return Vec::new();
+            };
+            let snapshot = host.snapshot();
+            let Some(workspace) = snapshot.workspace_files_input() else {
+                return Vec::new();
+            };
+            let mut wanted: HashSet<String> = HashSet::new();
+            for name in names {
+                let wanted_name = crate::db::NameKey::new(snapshot.db(), name.to_string());
+                wanted.extend(
+                    crate::db::workspace_files_defining_macro(
+                        snapshot.db(),
+                        workspace,
+                        wanted_name,
+                    )
+                    .iter()
+                    .map(|path| normalize(path)),
+                );
+            }
+            wanted
+        };
         self.order
             .values()
-            .filter(|key| {
-                self.macro_definers_at_key(key)
-                    .is_some_and(|names| names.iter().any(|name| wanted.contains(name.as_str())))
-            })
+            .filter(|key| wanted.contains(*key))
             .filter_map(|key| self.summary_at_key(key))
             .collect()
     }

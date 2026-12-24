@@ -204,6 +204,9 @@ In progress / do not mistake for finished:
   host on summary insertion/forget, and `workspace_files_defining_macro(db, workspace, NameKey)` is a pure tracked
   query over it and the per-file `macro_definition_names` query. `ProjectIndex::files_defining_macro` now calls
   that query directly with no write-on-read cache.
+- `files_defining_any_macro` also composes the pure workspace query per requested name and only uses the host
+  snapshot for the query call; it releases that snapshot before ordering/returning summaries. This preserved the
+  old ordering while avoiding per-file host lookups.
 - there are no Salsa `definitions` / visibility / member / type queries yet.
 
 Known temporary compromises which must be removed, not extended:
