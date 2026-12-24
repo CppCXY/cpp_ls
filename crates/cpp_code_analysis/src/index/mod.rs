@@ -74,7 +74,7 @@ use cpp_parser::{CppParser, CppSyntaxTree, ParserConfig};
 pub(crate) mod builtins;
 pub mod effect;
 pub mod environment;
-mod names;
+pub(crate) mod names;
 pub mod params;
 pub mod project;
 pub mod references;

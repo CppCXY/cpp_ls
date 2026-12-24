@@ -219,6 +219,10 @@ In progress / do not mistake for finished:
 - `workspace_name_postings`, `workspace_scope_postings` (with interned `ScopeKey`) and `workspace_distinct_names`
   are pure tracked queries over the same workspace summary+cooked input maps; `name_postings`, `scope_postings`
   and `distinct_names` now call them instead of controller-side host loops.
+- `WorkspaceFilesInput` now also publishes each file's sequence id and normalized path alongside its summary input.
+  `workspace_postings_for_name` / `workspace_postings_for_scope` are pure tracked queries producing sorted,
+  deduplicated `Posting`s for summaries and cooked readings; `postings_for_name` and `postings_for_scope` now use
+  them. Cooked lookups use the published normalized path (not `summary.path`, whose spelling can differ).
 - there are no Salsa `definitions` / visibility / member / type queries yet.
 
 Known temporary compromises which must be removed, not extended:

@@ -1470,7 +1470,11 @@ impl ProjectIndex {
             && let Ok(mut database) = self.database.lock()
         {
             database.put_file_summary(path.clone(), file, Arc::clone(&shared));
-            let ordered: Vec<String> = self.order.values().cloned().collect();
+            let ordered: Vec<(u32, String)> = self
+                .order
+                .iter()
+                .map(|(sequence, path)| (*sequence, path.clone()))
+                .collect();
             database.publish_workspace_files(&ordered);
         }
     }
@@ -1493,7 +1497,11 @@ impl ProjectIndex {
         };
         if let Ok(mut database) = self.database.lock() {
             database.forget_file_summary(&path);
-            let ordered: Vec<String> = self.order.values().cloned().collect();
+            let ordered: Vec<(u32, String)> = self
+                .order
+                .iter()
+                .map(|(sequence, path)| (*sequence, path.clone()))
+                .collect();
             database.publish_workspace_files(&ordered);
         }
 
@@ -3012,23 +3020,15 @@ impl ProjectIndex {
         let snapshot = host.snapshot();
         let db = snapshot.db();
         let wanted = crate::db::NameKey::new(db, name.to_string());
-        let mut postings = Vec::new();
-        for (&sequence, key) in &self.order {
-            if let Some(input) = snapshot.file_summary_input(key) {
-                for index in crate::db::summary_postings_named(db, input, wanted).iter() {
-                    postings.push(Posting::from_parts(sequence, 0, *index));
-                }
-            }
-            for input in snapshot.cooked_readings(key) {
-                let reading = input.reading(db);
-                for index in crate::db::cooked_postings_named(db, input, wanted).iter() {
-                    postings.push(Posting::from_parts(sequence, reading, *index));
-                }
-            }
-        }
-        postings.sort_unstable();
-        postings.dedup();
-        postings
+        let (Some(workspace), Some(cooked)) = (
+            snapshot.workspace_files_input(),
+            snapshot.workspace_cooked_map_input(),
+        ) else {
+            return Vec::new();
+        };
+        crate::db::workspace_postings_for_name(db, workspace, cooked, wanted)
+            .as_ref()
+            .clone()
     }
 
     fn postings_for_scope(&self, scope: &str) -> Vec<Posting> {
@@ -3037,32 +3037,16 @@ impl ProjectIndex {
         };
         let snapshot = host.snapshot();
         let db = snapshot.db();
-        let mut postings = Vec::new();
-        for (&sequence, key) in &self.order {
-            if let Some(input) = snapshot.file_summary_input(key)
-                && let Some(indices) = crate::db::summary_name_postings(db, input)
-                    .by_scope
-                    .get(scope)
-            {
-                for index in indices {
-                    postings.push(Posting::from_parts(sequence, 0, *index));
-                }
-            }
-            for input in snapshot.cooked_readings(key) {
-                let reading = input.reading(db);
-                if let Some(indices) = crate::db::cooked_name_postings(db, input)
-                    .by_scope
-                    .get(scope)
-                {
-                    for index in indices {
-                        postings.push(Posting::from_parts(sequence, reading, *index));
-                    }
-                }
-            }
-        }
-        postings.sort_unstable();
-        postings.dedup();
-        postings
+        let (Some(workspace), Some(cooked)) = (
+            snapshot.workspace_files_input(),
+            snapshot.workspace_cooked_map_input(),
+        ) else {
+            return Vec::new();
+        };
+        let wanted = crate::db::ScopeKey::new(db, scope.to_string());
+        crate::db::workspace_postings_for_scope(db, workspace, cooked, wanted)
+            .as_ref()
+            .clone()
     }
 
     fn symbol_spellings(&self) -> BTreeMap<Box<str>, Vec<Box<str>>> {

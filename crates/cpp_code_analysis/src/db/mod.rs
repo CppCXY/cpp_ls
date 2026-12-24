@@ -482,19 +482,34 @@ impl CppDatabaseHost {
         Arc::make_mut(&mut self.file_summaries).remove(path);
     }
 
-    pub fn publish_workspace_files(&mut self, ordered_paths: &[String]) {
-        let files: Arc<Vec<FileSummaryInput>> = Arc::new(
-            ordered_paths
-                .iter()
-                .filter_map(|path| self.file_summaries.get(path).copied())
-                .collect(),
-        );
+    pub fn publish_workspace_files(&mut self, ordered: &[(u32, String)]) {
+        let entries: Vec<(u32, String, FileSummaryInput)> = ordered
+            .iter()
+            .filter_map(|(sequence, path)| {
+                self.file_summaries
+                    .get(path)
+                    .copied()
+                    .map(|input| (*sequence, path.clone(), input))
+            })
+            .collect();
+        let files: Arc<Vec<FileSummaryInput>> =
+            Arc::new(entries.iter().map(|(_, _, input)| *input).collect());
+        let sequences: Arc<Vec<u32>> = Arc::new(entries.iter().map(|(seq, _, _)| *seq).collect());
+        let paths: Arc<Vec<String>> =
+            Arc::new(entries.into_iter().map(|(_, path, _)| path).collect());
         if let Some(input) = self.workspace_files {
             if !Arc::ptr_eq(&input.files(&self.db), &files) {
                 input.set_files(&mut self.db).to(files);
             }
+            if !Arc::ptr_eq(&input.sequences(&self.db), &sequences) {
+                input.set_sequences(&mut self.db).to(sequences);
+            }
+            if !Arc::ptr_eq(&input.paths(&self.db), &paths) {
+                input.set_paths(&mut self.db).to(paths);
+            }
         } else {
-            self.workspace_files = Some(WorkspaceFilesInput::new(&self.db, files));
+            self.workspace_files =
+                Some(WorkspaceFilesInput::new(&self.db, files, sequences, paths));
         }
         let map = Arc::clone(&self.file_summaries);
         if let Some(input) = self.workspace_file_map {
@@ -1784,6 +1799,10 @@ struct AnsweredGuardsEntry {
 pub struct WorkspaceFilesInput {
     #[returns(ref)]
     pub files: Arc<Vec<FileSummaryInput>>,
+    #[returns(ref)]
+    pub sequences: Arc<Vec<u32>>,
+    #[returns(ref)]
+    pub paths: Arc<Vec<String>>,
 }
 
 /// Pure workspace-wide macro-definer lookup over the published file table and per-file macro-name queries.
@@ -1857,15 +1876,14 @@ pub fn workspace_every_fact_named(
     name: NameKey,
 ) -> Arc<Vec<(PathBuf, crate::summary::DeclFact)>> {
     let mut found = Vec::new();
-    for input in workspace.files(db).iter() {
+    for (input, path) in workspace.files(db).iter().zip(workspace.paths(db).iter()) {
         let summary = file_summary(db, *input);
         for index in summary_postings_named(db, *input, name).iter() {
             if let Some(fact) = summary.declarations.get(*index as usize) {
                 found.push((summary.path.clone(), fact.clone()));
             }
         }
-        let path = summary.path.to_string_lossy();
-        if let Some(readings) = cooked.by_path(db).get(path.as_ref()) {
+        if let Some(readings) = cooked.by_path(db).get(path.as_str()) {
             for reading_input in readings {
                 let reading = cooked_reading(db, *reading_input);
                 for index in cooked_postings_named(db, *reading_input, name).iter() {
@@ -1887,11 +1905,9 @@ pub fn workspace_name_postings(
     name: NameKey,
 ) -> usize {
     let mut total = 0;
-    for input in workspace.files(db).iter() {
+    for (input, path) in workspace.files(db).iter().zip(workspace.paths(db).iter()) {
         total += summary_postings_named(db, *input, name).len();
-        let summary = file_summary(db, *input);
-        let path = summary.path.to_string_lossy();
-        if let Some(readings) = cooked.by_path(db).get(path.as_ref()) {
+        if let Some(readings) = cooked.by_path(db).get(path.as_str()) {
             for reading in readings {
                 total += cooked_postings_named(db, *reading, name).len();
             }
@@ -1909,14 +1925,12 @@ pub fn workspace_scope_postings(
 ) -> usize {
     let wanted = scope.text(db);
     let mut total = 0;
-    for input in workspace.files(db).iter() {
+    for (input, path) in workspace.files(db).iter().zip(workspace.paths(db).iter()) {
         total += summary_name_postings(db, *input)
             .by_scope
             .get(wanted.as_str())
             .map_or(0, Vec::len);
-        let summary = file_summary(db, *input);
-        let path = summary.path.to_string_lossy();
-        if let Some(readings) = cooked.by_path(db).get(path.as_ref()) {
+        if let Some(readings) = cooked.by_path(db).get(path.as_str()) {
             for reading in readings {
                 total += cooked_name_postings(db, *reading)
                     .by_scope
@@ -1935,17 +1949,96 @@ pub fn workspace_distinct_names(
     cooked: WorkspaceCookedMapInput,
 ) -> usize {
     let mut names = HashSet::new();
-    for input in workspace.files(db).iter() {
+    for (input, path) in workspace.files(db).iter().zip(workspace.paths(db).iter()) {
         names.extend(summary_name_postings(db, *input).by_name.keys().cloned());
-        let summary = file_summary(db, *input);
-        let path = summary.path.to_string_lossy();
-        if let Some(readings) = cooked.by_path(db).get(path.as_ref()) {
+        if let Some(readings) = cooked.by_path(db).get(path.as_str()) {
             for reading in readings {
                 names.extend(cooked_name_postings(db, *reading).by_name.keys().cloned());
             }
         }
     }
     names.len()
+}
+
+#[salsa::tracked(returns(clone), no_eq)]
+pub fn workspace_postings_for_name(
+    db: &dyn CppDb,
+    workspace: WorkspaceFilesInput,
+    cooked: WorkspaceCookedMapInput,
+    name: NameKey,
+) -> Arc<Vec<crate::index::names::Posting>> {
+    let mut postings = Vec::new();
+    for ((sequence, input), path) in workspace
+        .sequences(db)
+        .iter()
+        .zip(workspace.files(db).iter())
+        .zip(workspace.paths(db).iter())
+    {
+        for index in summary_postings_named(db, *input, name).iter() {
+            postings.push(crate::index::names::Posting::from_parts(
+                *sequence, 0, *index,
+            ));
+        }
+        if let Some(readings) = cooked.by_path(db).get(path.as_str()) {
+            for reading_input in readings {
+                let reading = reading_input.reading(db);
+                for index in cooked_postings_named(db, *reading_input, name).iter() {
+                    postings.push(crate::index::names::Posting::from_parts(
+                        *sequence, reading, *index,
+                    ));
+                }
+            }
+        }
+    }
+    postings.sort_unstable();
+    postings.dedup();
+    Arc::new(postings)
+}
+
+#[salsa::tracked(returns(clone), no_eq)]
+pub fn workspace_postings_for_scope(
+    db: &dyn CppDb,
+    workspace: WorkspaceFilesInput,
+    cooked: WorkspaceCookedMapInput,
+    scope: ScopeKey,
+) -> Arc<Vec<crate::index::names::Posting>> {
+    let wanted = scope.text(db);
+    let mut postings = Vec::new();
+    for ((sequence, input), path) in workspace
+        .sequences(db)
+        .iter()
+        .zip(workspace.files(db).iter())
+        .zip(workspace.paths(db).iter())
+    {
+        if let Some(indices) = summary_name_postings(db, *input)
+            .by_scope
+            .get(wanted.as_str())
+        {
+            for index in indices {
+                postings.push(crate::index::names::Posting::from_parts(
+                    *sequence, 0, *index,
+                ));
+            }
+        }
+        if let Some(readings) = cooked.by_path(db).get(path.as_str()) {
+            for reading_input in readings {
+                let reading = reading_input.reading(db);
+                if let Some(indices) = cooked_name_postings(db, *reading_input)
+                    .by_scope
+                    .get(wanted.as_str())
+                {
+                    for index in indices {
+                        postings.push(crate::index::names::Posting::from_parts(
+                            *sequence, reading, *index,
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    postings.sort_unstable();
+    postings.dedup();
+    Arc::new(postings)
 }
 
 /// **The input of one parse**: the file text entry, the rendering made from it, and the per-file compiler
