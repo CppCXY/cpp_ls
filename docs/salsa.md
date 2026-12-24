@@ -159,6 +159,11 @@ In progress / do not mistake for finished:
 - per-root compile-command macros are `RootMacrosInput` in the shared host, read by the `root_macros` tracked
   query (`CppSnapshot::root_macros_input`); `ProjectIndex.root_macros` Mutex is deleted. `install_root_macros`
   replaces the input and still clears the remaining visible/macro answer caches.
+- the macro-names-in-force answer cache moved out of its `ProjectIndex.macro_names` Mutex into per-file
+  `MacroNamesInput` values in the shared host, read through `macro_names_in_force` (`CppSnapshot::macro_names_input`).
+  The host keeps one input handle per path and an active/contributors entry so invalidation can still drop by
+  contributor; this is storage migration (answers are still computed by the macro walk), not yet a pure Salsa
+  tracked computation. Macro walk/environment and visibility answer caches remain to be converted.
 - there are no Salsa `definitions` / visibility / member / type queries yet.
 
 Known temporary compromises which must be removed, not extended:

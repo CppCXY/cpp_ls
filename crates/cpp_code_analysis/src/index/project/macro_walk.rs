@@ -443,8 +443,8 @@ impl ProjectIndex {
         if let Ok(mut known) = self.macro_states_at.lock() {
             known.clear();
         }
-        if let Ok(mut known) = self.macro_names.lock() {
-            known.clear();
+        if let Ok(mut database) = self.database.lock() {
+            database.forget_macro_names_containing(None);
         }
         self.changed = self.changed.wrapping_add(1);
     }
@@ -472,6 +472,13 @@ impl ProjectIndex {
         let snapshot = host.snapshot();
         let input = snapshot.root_macros_input()?;
         Some(crate::db::root_macros(snapshot.db(), input))
+    }
+
+    fn cached_macro_names(&self, path: &str) -> Option<Arc<HashSet<String>>> {
+        let host = self.database.lock().ok()?;
+        let snapshot = host.snapshot();
+        let input = snapshot.macro_names_input(path)?;
+        Some(crate::db::macro_names_in_force(snapshot.db(), input))
     }
 
     pub(crate) fn invalidate_visibility_answers(&self, path: &Path, known: bool) {
@@ -5333,10 +5340,8 @@ impl ProjectIndex {
         // the whole set once per file and it is the one question that needs the closure.
         let key = normalize(visible_from);
         loop {
-            if let Ok(memo) = self.macro_names.lock()
-                && let Some(cached) = memo.get(&key)
-            {
-                return cached.names.clone();
+            if let Some(cached) = self.cached_macro_names(&key) {
+                return cached.as_ref().clone();
             }
             let claim = format!("macro-names\0{key}");
             if !self.claim_a_walk(&claim) {
@@ -5347,10 +5352,8 @@ impl ProjectIndex {
                 index: self,
                 root: claim,
             };
-            if let Ok(memo) = self.macro_names.lock()
-                && let Some(cached) = memo.get(&key)
-            {
-                return cached.names.clone();
+            if let Some(cached) = self.cached_macro_names(&key) {
+                return cached.as_ref().clone();
             }
 
             let mut names = HashSet::new();
@@ -5370,14 +5373,12 @@ impl ProjectIndex {
 
             let mut contributors: Vec<String> = visited.into_iter().collect();
             contributors.sort();
-            if let Ok(mut memo) = self.macro_names.lock() {
-                cache::cache_lru::make_room_for_one(&mut memo, MAX_CACHED_MACRO_WALKS);
-                memo.insert(
+            if let Ok(mut database) = self.database.lock() {
+                database.put_macro_names(
                     key,
-                    CachedMacroNames {
-                        contributors,
-                        names: names.clone(),
-                    },
+                    Arc::new(names.clone()),
+                    contributors,
+                    MAX_CACHED_MACRO_WALKS,
                 );
             }
 

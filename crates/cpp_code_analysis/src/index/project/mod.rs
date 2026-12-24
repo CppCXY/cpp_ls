@@ -682,7 +682,6 @@ pub struct ProjectIndex {
     ///
     /// Same measurement, same invalidation: the colouring pass asks about every identifier in the file and this is
     /// the one question that needs the whole closure, so it is asked once per file rather than once per request.
-    macro_names: std::sync::Mutex<HashMap<String, CachedMacroNames>>,
     definition_answers: std::sync::Mutex<HashMap<(String, String), Known<ProjectDefinitions>>>,
     /// **Every path the index has ever filed**, in normalized form — what tells a *re-read* from a *new file*.
     ///
@@ -842,13 +841,6 @@ pub(crate) struct CachedCompletionNames {
     pub revision: u64,
     pub names: Arc<Vec<OwnedVisibleDeclaration>>,
     pub contributors: HashSet<String>,
-}
-
-/// One entry of [`ProjectIndex::macro_names`] — the same shape, for the whole-name-set walk.
-#[derive(Debug)]
-struct CachedMacroNames {
-    contributors: Vec<String>,
-    names: HashSet<String>,
 }
 
 /// How many macro walks each memo may hold before it is emptied.

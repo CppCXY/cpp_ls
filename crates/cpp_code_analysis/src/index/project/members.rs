@@ -1200,17 +1200,8 @@ impl ProjectIndex {
                 walks.clear();
             }
         }
-        if let Ok(mut names) = self.macro_names.lock() {
-            if known_to_the_index {
-                names.retain(|_, cached| {
-                    !cached
-                        .contributors
-                        .iter()
-                        .any(|file| file.as_str() == wanted.as_str())
-                });
-            } else {
-                names.clear();
-            }
+        if let Ok(mut database) = self.database.lock() {
+            database.forget_macro_names_containing(known_to_the_index.then_some(wanted.as_str()));
         }
         // **And the per-offset states**, which are built by the same walk and invalidated by the same evidence.
         if let Ok(mut states) = self.macro_states_at.lock() {
