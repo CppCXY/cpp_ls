@@ -4658,7 +4658,7 @@ fn a_body_edit_keeps_the_completion_snapshot() {
     index.insert(edited);
     let second = index.completion_visible_declarations(Path::new(main));
     assert!(
-        std::sync::Arc::ptr_eq(&first, &second),
+        Arc::ptr_eq(&first, &second),
         "a body edit rebuilt the completion snapshot"
     );
     assert_eq!(
@@ -4683,7 +4683,7 @@ fn a_body_edit_keeps_the_completion_snapshot() {
     index.insert(header);
     let third = index.completion_visible_declarations(Path::new(main));
     assert!(
-        !std::sync::Arc::ptr_eq(&first, &third),
+        !Arc::ptr_eq(&first, &third),
         "a declaration change did not rebuild the completion snapshot"
     );
 }

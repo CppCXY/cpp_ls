@@ -149,9 +149,9 @@ In progress / do not mistake for finished:
   `summary_postings_named` / `cooked_postings_named`. `name_postings`, `scope_postings`, `every_fact_named`,
   `distinct_names`, visible-declaration narrowing and workspace-symbol search all consume these Salsa queries
   (workspace search builds its lowercase spelling map from per-file Salsa postings on demand).
-- the production `ProjectIndex.names` field, its `NameIndex` updates and all its named/scoped/spelling readers are
-  deleted. The old `NameIndex` type and its unit tests remain `#[cfg(test)]` only; `NameIndexCost` stays as a
-  zero-valued report placeholder until Salsa memo/input memory is accounted.
+- the `ProjectIndex.names` field, its `NameIndex` updates, all named/scoped/spelling readers, and the legacy
+  `NameIndex` type/tests are deleted. Only `Posting` identity/lowercase helpers remain from that module;
+  `NameIndexCost` stays as a zero-valued report placeholder until Salsa memo/input memory is accounted.
 - there are no Salsa `definitions` / visibility / member / type queries yet.
 
 Known temporary compromises which must be removed, not extended:
