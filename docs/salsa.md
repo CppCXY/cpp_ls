@@ -213,6 +213,9 @@ In progress / do not mistake for finished:
   the controller.
 - `include_closure_from` now composes the same pure query per root and unions the result; its old controller-side
   graph traversal is deleted.
+- `WorkspaceCookedMapInput` is maintained by the host whenever cooked readings change (path -> readings sorted by
+  reading id). `workspace_every_fact_named(db, workspace_files, workspace_cooked, NameKey)` is a pure tracked query
+  over summaries and current cooked readings; `ProjectIndex::every_fact_named` now calls it directly.
 - there are no Salsa `definitions` / visibility / member / type queries yet.
 
 Known temporary compromises which must be removed, not extended:

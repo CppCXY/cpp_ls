@@ -88,6 +88,7 @@ pub struct CppSnapshot {
     answered_guards: Arc<HashMap<String, AnsweredGuardsEntry>>,
     workspace_files: Option<WorkspaceFilesInput>,
     workspace_file_map: Option<WorkspaceFileMapInput>,
+    workspace_cooked_map: Option<WorkspaceCookedMapInput>,
 }
 
 impl CppSnapshot {
@@ -281,6 +282,10 @@ impl CppSnapshot {
     pub fn workspace_file_map_input(&self) -> Option<WorkspaceFileMapInput> {
         self.workspace_file_map
     }
+
+    pub fn workspace_cooked_map_input(&self) -> Option<WorkspaceCookedMapInput> {
+        self.workspace_cooked_map
+    }
 }
 
 /// **The sole owner of mutable database state.** One writer calls `put_source`; readers receive [`CppSnapshot`].
@@ -322,6 +327,7 @@ pub struct CppDatabaseHost {
     answered_guards: Arc<HashMap<String, AnsweredGuardsEntry>>,
     workspace_files: Option<WorkspaceFilesInput>,
     workspace_file_map: Option<WorkspaceFileMapInput>,
+    workspace_cooked_map: Option<WorkspaceCookedMapInput>,
     /// **The live rendering inputs in use order.** A Salsa input cannot be dropped, so the value it carries has
     /// to be cleared when the view exceeds this small bound; otherwise every file ever viewed would keep its
     /// `RenderedCooked` alive for the life of the session. The Session's cook cache still owns the canonical
@@ -363,6 +369,7 @@ impl Default for CppDatabaseHost {
             answered_guards: Arc::new(HashMap::new()),
             workspace_files: None,
             workspace_file_map: None,
+            workspace_cooked_map: None,
             rendering_order: VecDeque::new(),
             texts: HashMap::new(),
         }
@@ -398,6 +405,7 @@ impl CppDatabaseHost {
             answered_guards: Arc::clone(&self.answered_guards),
             workspace_files: self.workspace_files,
             workspace_file_map: self.workspace_file_map,
+            workspace_cooked_map: self.workspace_cooked_map,
         }
     }
 
@@ -496,6 +504,7 @@ impl CppDatabaseHost {
         } else {
             self.workspace_file_map = Some(WorkspaceFileMapInput::new(&self.db, map));
         }
+        self.refresh_workspace_cooked_map();
     }
 
     pub fn put_cooked_reading(
@@ -507,7 +516,7 @@ impl CppDatabaseHost {
         cooked: Arc<crate::CookedFile>,
     ) -> CookedReadingInput {
         let key = (path, program);
-        if let Some(input) = self.cooked_readings.get(&key).copied() {
+        let input = if let Some(input) = self.cooked_readings.get(&key).copied() {
             if !Arc::ptr_eq(&input.cooked(&self.db).0, &cooked) {
                 input.set_cooked(&mut self.db).to(SharedCookedFile(cooked));
             }
@@ -523,11 +532,32 @@ impl CppDatabaseHost {
                 CookedReadingInput::new(&self.db, file, program, reading, SharedCookedFile(cooked));
             Arc::make_mut(&mut self.cooked_readings).insert(key, input);
             input
-        }
+        };
+        self.refresh_workspace_cooked_map();
+        input
     }
 
     pub fn forget_cooked_readings(&mut self, path: &str) {
         Arc::make_mut(&mut self.cooked_readings).retain(|(held, _), _| held != path);
+        self.refresh_workspace_cooked_map();
+    }
+
+    fn refresh_workspace_cooked_map(&mut self) {
+        let mut by_path: HashMap<String, Vec<CookedReadingInput>> = HashMap::new();
+        for ((path, _), input) in self.cooked_readings.iter() {
+            by_path.entry(path.clone()).or_default().push(*input);
+        }
+        for readings in by_path.values_mut() {
+            readings.sort_by_key(|input| input.reading(&self.db));
+        }
+        let map = Arc::new(by_path);
+        if let Some(input) = self.workspace_cooked_map {
+            if !Arc::ptr_eq(&input.by_path(&self.db), &map) {
+                input.set_by_path(&mut self.db).to(map);
+            }
+        } else {
+            self.workspace_cooked_map = Some(WorkspaceCookedMapInput::new(&self.db, map));
+        }
     }
 
     pub fn put_unit_closure(
@@ -1803,6 +1833,44 @@ pub fn include_closure(
         }
     }
     Arc::new(seen)
+}
+
+#[salsa::input]
+pub struct WorkspaceCookedMapInput {
+    #[returns(ref)]
+    pub by_path: Arc<HashMap<String, Vec<CookedReadingInput>>>,
+}
+
+/// Pure workspace-wide fact lookup over the ordered summary inputs and current cooked-reading inputs. The returned
+/// facts are owned and ordered as summary + cooked reading ids per file, then file insertion order.
+#[salsa::tracked(returns(clone), no_eq)]
+pub fn workspace_every_fact_named(
+    db: &dyn CppDb,
+    workspace: WorkspaceFilesInput,
+    cooked: WorkspaceCookedMapInput,
+    name: NameKey,
+) -> Arc<Vec<(PathBuf, crate::summary::DeclFact)>> {
+    let mut found = Vec::new();
+    for input in workspace.files(db).iter() {
+        let summary = file_summary(db, *input);
+        for index in summary_postings_named(db, *input, name).iter() {
+            if let Some(fact) = summary.declarations.get(*index as usize) {
+                found.push((summary.path.clone(), fact.clone()));
+            }
+        }
+        let path = summary.path.to_string_lossy();
+        if let Some(readings) = cooked.by_path(db).get(path.as_ref()) {
+            for reading_input in readings {
+                let reading = cooked_reading(db, *reading_input);
+                for index in cooked_postings_named(db, *reading_input, name).iter() {
+                    if let Some(fact) = reading.declarations.get(*index as usize) {
+                        found.push((summary.path.clone(), fact.clone()));
+                    }
+                }
+            }
+        }
+    }
+    Arc::new(found)
 }
 
 /// **The input of one parse**: the file text entry, the rendering made from it, and the per-file compiler

@@ -3149,33 +3149,15 @@ impl ProjectIndex {
         let snapshot = host.snapshot();
         let db = snapshot.db();
         let wanted = crate::db::NameKey::new(db, name.to_string());
-        let mut found = Vec::new();
-        for path in self.order.values() {
-            let Some(summary_input) = snapshot.file_summary_input(path) else {
-                continue;
-            };
-            let summary = crate::db::file_summary(db, summary_input);
-            for index in crate::db::summary_postings_named(db, summary_input, wanted).iter() {
-                if let Some(fact) = summary.declarations.get(*index as usize)
-                    && fact.name == name
-                {
-                    found.push((summary.path.clone(), fact.clone()));
-                }
-            }
-            let mut cooked = snapshot.cooked_readings(path);
-            cooked.sort_by_key(|input| input.reading(db));
-            for input in cooked {
-                let reading = crate::db::cooked_reading(db, input);
-                for index in crate::db::cooked_postings_named(db, input, wanted).iter() {
-                    if let Some(fact) = reading.declarations.get(*index as usize)
-                        && fact.name == name
-                    {
-                        found.push((summary.path.clone(), fact.clone()));
-                    }
-                }
-            }
-        }
-        found
+        let Some(workspace) = snapshot.workspace_files_input() else {
+            return Vec::new();
+        };
+        let Some(cooked) = snapshot.workspace_cooked_map_input() else {
+            return Vec::new();
+        };
+        crate::db::workspace_every_fact_named(db, workspace, cooked, wanted)
+            .as_ref()
+            .clone()
     }
 
     /// The declarations some predicate accepts, in the files `visible_from` can see.
