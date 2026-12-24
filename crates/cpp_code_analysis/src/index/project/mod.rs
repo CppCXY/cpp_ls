@@ -633,7 +633,6 @@ pub struct ProjectIndex {
     /// **One verdict per guarded declaration** — see `certain_declarations`. A guard costs a macro walk, and the
     /// same fact is asked again on every pull that names the declaration: measured on the real project, the
     /// uncached filter took a diagnostic pull from **28 ms to 71 ms** (`lsp_status`).
-    guard_answers: std::sync::Mutex<HashMap<(String, usize, u32), Visibility>>,
     /// **The guard verdicts a query's one walk answered**, per file it was asked from — see
     /// [`ProjectIndex::answer_the_guards`] and [`ProjectIndex::install_answered_guards`].
     ///

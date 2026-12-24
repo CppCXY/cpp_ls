@@ -28,6 +28,7 @@ use cpp_toolchain::preprocess::cooked::RenderedCooked;
 
 use crate::FileSummary;
 use crate::SummaryKey;
+use crate::Visibility;
 use crate::file::view::FileView;
 use crate::file::view::ParsedView;
 use crate::file::view::TokensOf;
@@ -75,6 +76,7 @@ pub struct CppSnapshot {
     macro_walks: Arc<HashMap<(String, String), MacroWalkEntry>>,
     macro_states: Arc<HashMap<(String, usize), MacroStateEntry>>,
     visibility_walks: Arc<HashMap<String, VisibilityWalkEntry>>,
+    guard_answers: Arc<HashMap<(String, usize, u32), GuardAnswerEntry>>,
 }
 
 impl CppSnapshot {
@@ -148,6 +150,25 @@ impl CppSnapshot {
             .map(|entry| entry.input)
             .collect()
     }
+
+    pub fn guard_answer_input(
+        &self,
+        file: &str,
+        offset: usize,
+        region: u32,
+    ) -> Option<GuardAnswerInput> {
+        self.guard_answers
+            .get(&(file.to_string(), offset, region))
+            .filter(|entry| entry.active)
+            .map(|entry| entry.input)
+    }
+
+    pub fn guard_answer_count(&self) -> usize {
+        self.guard_answers
+            .values()
+            .filter(|entry| entry.active)
+            .count()
+    }
 }
 
 /// **The sole owner of mutable database state.** One writer calls `put_source`; readers receive [`CppSnapshot`].
@@ -180,6 +201,7 @@ pub struct CppDatabaseHost {
     macro_walks: Arc<HashMap<(String, String), MacroWalkEntry>>,
     macro_states: Arc<HashMap<(String, usize), MacroStateEntry>>,
     visibility_walks: Arc<HashMap<String, VisibilityWalkEntry>>,
+    guard_answers: Arc<HashMap<(String, usize, u32), GuardAnswerEntry>>,
     /// **The live rendering inputs in use order.** A Salsa input cannot be dropped, so the value it carries has
     /// to be cleared when the view exceeds this small bound; otherwise every file ever viewed would keep its
     /// `RenderedCooked` alive for the life of the session. The Session's cook cache still owns the canonical
@@ -212,6 +234,7 @@ impl Default for CppDatabaseHost {
             macro_walks: Arc::new(HashMap::new()),
             macro_states: Arc::new(HashMap::new()),
             visibility_walks: Arc::new(HashMap::new()),
+            guard_answers: Arc::new(HashMap::new()),
             rendering_order: VecDeque::new(),
             texts: HashMap::new(),
         }
@@ -238,6 +261,7 @@ impl CppDatabaseHost {
             macro_walks: Arc::clone(&self.macro_walks),
             macro_states: Arc::clone(&self.macro_states),
             visibility_walks: Arc::clone(&self.visibility_walks),
+            guard_answers: Arc::clone(&self.guard_answers),
         }
     }
 
@@ -575,6 +599,56 @@ impl CppDatabaseHost {
             if entry.active && contains {
                 entry.active = false;
             }
+        }
+    }
+
+    pub fn put_guard_answer(
+        &mut self,
+        file: String,
+        offset: usize,
+        region: u32,
+        answer: Visibility,
+        cap: usize,
+    ) -> GuardAnswerInput {
+        let key = (file, offset, region);
+        let map = Arc::make_mut(&mut self.guard_answers);
+        if let Some(entry) = map.get_mut(&key) {
+            if entry.input.answer(&self.db) != answer {
+                entry.input.set_answer(&mut self.db).to(answer);
+            }
+            entry.active = true;
+            return entry.input;
+        }
+        let active = map.values().filter(|entry| entry.active).count();
+        if active >= cap {
+            for entry in map.values_mut() {
+                entry.active = false;
+            }
+        }
+        let input = GuardAnswerInput::new(&self.db, answer);
+        map.insert(
+            key,
+            GuardAnswerEntry {
+                input,
+                active: true,
+            },
+        );
+        input
+    }
+
+    pub fn forget_guard_answers_for(&mut self, file: &str) {
+        let map = Arc::make_mut(&mut self.guard_answers);
+        for ((held, _, _), entry) in map.iter_mut() {
+            if entry.active && held == file {
+                entry.active = false;
+            }
+        }
+    }
+
+    pub fn clear_guard_answers(&mut self) {
+        let map = Arc::make_mut(&mut self.guard_answers);
+        for entry in map.values_mut() {
+            entry.active = false;
         }
     }
 
@@ -1097,6 +1171,23 @@ pub fn visibility_walk(
 #[derive(Clone)]
 struct VisibilityWalkEntry {
     input: VisibilityWalkInput,
+    active: bool,
+}
+
+#[salsa::input]
+pub struct GuardAnswerInput {
+    #[returns(copy)]
+    pub answer: Visibility,
+}
+
+#[salsa::tracked(returns(copy), no_eq)]
+pub fn guard_answer(db: &dyn CppDb, input: GuardAnswerInput) -> Visibility {
+    input.answer(db)
+}
+
+#[derive(Clone)]
+struct GuardAnswerEntry {
+    input: GuardAnswerInput,
     active: bool,
 }
 

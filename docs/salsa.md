@@ -174,6 +174,10 @@ In progress / do not mistake for finished:
   Mutex is deleted; host entries are invalidated by unit-closure/root-macro changes and keep the same stamp /
   fingerprint validation. The walk computation itself is still performed by the controller-side
   `visible_files_with_modules` until it is rewritten as a pure query.
+- guard verdicts now live in `GuardAnswerInput` values keyed by `(file, offset, region)`, read via the
+  `guard_answer` tracked query (`CppSnapshot::guard_answer_input`). `ProjectIndex.guard_answers` Mutex is deleted;
+  host active entries preserve bounded clearing and per-file invalidation. The guard verdict computation remains
+  in the controller-side environment path until macro/visibility queries are pure.
 - there are no Salsa `definitions` / visibility / member / type queries yet.
 
 Known temporary compromises which must be removed, not extended:

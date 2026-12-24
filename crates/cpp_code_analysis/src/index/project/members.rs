@@ -1123,15 +1123,19 @@ impl ProjectIndex {
             return *answer != Visibility::Inactive;
         }
         let key = (normalize(file), offset, region);
-        if let Ok(known) = self.guard_answers.lock()
-            && let Some(answer) = known.get(&key)
-        {
-            return *answer != Visibility::Inactive;
+        if let Ok(host) = self.database.lock() {
+            let snapshot = host.snapshot();
+            if let Some(input) = snapshot.guard_answer_input(&key.0, key.1, key.2) {
+                let answer = crate::db::guard_answer(snapshot.db(), input);
+                if answer != Visibility::Inactive {
+                    return true;
+                }
+                return false;
+            }
         }
         let visibility = index::environment::visibility_at(self, file, guard, offset);
-        if let Ok(mut known) = self.guard_answers.lock() {
-            cache::cache_lru::make_room_for_one(&mut known, MAX_GUARD_ANSWERS);
-            known.insert(key, visibility);
+        if let Ok(mut database) = self.database.lock() {
+            database.put_guard_answer(key.0, key.1, key.2, visibility, MAX_GUARD_ANSWERS);
         }
         visibility != Visibility::Inactive
     }
@@ -1175,8 +1179,8 @@ impl ProjectIndex {
     /// **Drop every memoized guard verdict about `path`** — called wherever the index changes for it.
     pub(crate) fn forget_guard_answers(&self, path: &Path) {
         let wanted = normalize(path);
-        if let Ok(mut known) = self.guard_answers.lock() {
-            known.retain(|(file, _, _), _| *file != wanted);
+        if let Ok(mut database) = self.database.lock() {
+            database.forget_guard_answers_for(&wanted);
         }
     }
 

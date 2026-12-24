@@ -2059,16 +2059,14 @@ impl ProjectIndex {
                 (lists.len(), members, bytes)
             })
             .unwrap_or_default();
-        let (guard_entries, guard_bytes) = self
-            .guard_answers
+        let guard_entries = self
+            .database
             .lock()
-            .map(|answers| {
-                (
-                    answers.len(),
-                    answers.len() * (size_of::<(String, usize, u32)>() + size_of::<Visibility>()),
-                )
-            })
-            .unwrap_or_default();
+            .ok()
+            .map(|host| host.snapshot().guard_answer_count())
+            .unwrap_or(0);
+        let guard_bytes =
+            guard_entries * (size_of::<(String, usize, u32)>() + size_of::<Visibility>());
         let (visibility_entries, visibility_bytes) = (|| {
             let host = self.database.lock().ok()?;
             let snapshot = host.snapshot();
@@ -2485,8 +2483,8 @@ impl ProjectIndex {
         if let Ok(mut answers) = self.definition_answers.lock() {
             answers.clear();
         }
-        if let Ok(mut guards) = self.guard_answers.lock() {
-            guards.clear();
+        if let Ok(mut database) = self.database.lock() {
+            database.clear_guard_answers();
         }
     }
     /// The files that **define** the macro `name`, in insertion order. The per-file set is a Salsa query over the
