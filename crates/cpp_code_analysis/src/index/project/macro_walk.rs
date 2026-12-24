@@ -4131,21 +4131,21 @@ impl ProjectIndex {
 
     /// Every file reachable from `roots` by following `#include` edges in the summaries, normalized.
     fn include_closure_from(&self, roots: Vec<PathBuf>) -> HashSet<String> {
+        let Ok(host) = self.database.lock() else {
+            return HashSet::new();
+        };
+        let snapshot = host.snapshot();
+        let Some(workspace) = snapshot.workspace_file_map_input() else {
+            return HashSet::new();
+        };
         let mut seen = HashSet::new();
-        let mut pending = roots;
-        while let Some(path) = pending.pop() {
-            let path = normalize(&path);
-            if !seen.insert(path.clone()) {
-                continue;
-            }
-            let Some(summary) = self.summary_at_key(&path) else {
-                continue;
-            };
-            for include in &summary.includes {
-                if let Some(target) = &include.resolved {
-                    pending.push(target.clone());
-                }
-            }
+        for root in roots {
+            let key = crate::db::PathKey::new(snapshot.db(), normalize(&root));
+            seen.extend(
+                crate::db::include_closure(snapshot.db(), workspace, key)
+                    .iter()
+                    .cloned(),
+            );
         }
         seen
     }

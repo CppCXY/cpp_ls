@@ -211,6 +211,8 @@ In progress / do not mistake for finished:
   PathKey)` is a pure tracked query for transitive `#include` reachability over it. `ProjectIndex::include_closure`
   now calls this query. It is the condition-free include part of visibility; module/guard walk still remains in
   the controller.
+- `include_closure_from` now composes the same pure query per root and unions the result; its old controller-side
+  graph traversal is deleted.
 - there are no Salsa `definitions` / visibility / member / type queries yet.
 
 Known temporary compromises which must be removed, not extended:
