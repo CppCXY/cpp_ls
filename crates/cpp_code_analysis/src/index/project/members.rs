@@ -13,7 +13,6 @@ use crate::ScopeId;
 use crate::ScopeKind;
 use crate::ScopeTree;
 use crate::Visibility;
-use crate::cache;
 use crate::index;
 use crate::sema;
 use cpp_parser::CppSyntaxNode;
@@ -1009,11 +1008,13 @@ impl ProjectIndex {
     /// an entry is treated as absent once that set has grown — see [`CachedMemberList`]. A list without a gap never
     /// goes stale by counting.
     pub(crate) fn cached_member_list(&self, key: &(String, PathBuf)) -> Option<Known<MemberList>> {
-        let known = self.member_lists.lock().ok()?;
         let read_now = self.order.len();
-        let cached = known
-            .get(key)
-            .or_else(|| known.get(&(key.0.clone(), PathBuf::new())))?;
+        let host = self.database.lock().ok()?;
+        let snapshot = host.snapshot();
+        let input = snapshot
+            .member_list_input(key)
+            .or_else(|| snapshot.member_list_input(&(key.0.clone(), PathBuf::new())))?;
+        let cached = crate::db::member_list_answer(snapshot.db(), input);
         if !cached.list.unlisted.is_empty() && cached.read_at != read_now {
             return None;
         }
@@ -1061,28 +1062,22 @@ impl ProjectIndex {
 
         let read_at = self.order.len();
 
-        if let Ok(mut known) = self.member_lists.lock() {
-            cache::cache_lru::make_room_for_one(&mut known, MAX_CACHED_MEMBER_LISTS);
-            // **And under the empty path when no fact came from the asking file**: that list is the index's alone, so
-            // every other file that merely uses the class gets the same answer (see `cached_member_list`).
-            if !contributors.iter().any(|file| file == &key.1) {
-                known.insert(
+        // **And under the empty path when no fact came from the asking file**: that list is the index's alone, so
+        // every other file that merely uses the class gets the same answer (see `cached_member_list`).
+        let shared = Arc::new(CachedMemberList {
+            contributors,
+            list: list.clone(),
+            read_at,
+        });
+        if let Ok(mut database) = self.database.lock() {
+            if !shared.contributors.iter().any(|file| file == &key.1) {
+                database.put_member_list(
                     (key.0.clone(), PathBuf::new()),
-                    CachedMemberList {
-                        contributors: contributors.clone(),
-                        list: list.clone(),
-                        read_at,
-                    },
+                    Arc::clone(&shared),
+                    MAX_CACHED_MEMBER_LISTS,
                 );
             }
-            known.insert(
-                key,
-                CachedMemberList {
-                    contributors,
-                    list: list.clone(),
-                    read_at,
-                },
-            );
+            database.put_member_list(key, shared, MAX_CACHED_MEMBER_LISTS);
         }
     }
 
@@ -1205,13 +1200,25 @@ impl ProjectIndex {
     /// under the resolver's spelling (`c:/…`) while an edit arrives with the client's (`C:\…`).
     pub(crate) fn forget_member_lists(&self, path: &Path) {
         let wanted = normalize(path);
-        if let Ok(mut known) = self.member_lists.lock() {
-            known.retain(|_, cached| {
-                !cached
-                    .contributors
-                    .iter()
-                    .any(|file| normalize(file) == wanted)
-            });
+        let entries = if let Ok(host) = self.database.lock() {
+            host.snapshot().member_list_entries()
+        } else {
+            Vec::new()
+        };
+        let mut stale = HashSet::new();
+        for (key, cached) in entries {
+            if cached
+                .contributors
+                .iter()
+                .any(|file| normalize(file) == wanted)
+            {
+                stale.insert(key);
+            }
+        }
+        if !stale.is_empty()
+            && let Ok(mut database) = self.database.lock()
+        {
+            database.forget_member_list_keys(&stale);
         }
     }
 }

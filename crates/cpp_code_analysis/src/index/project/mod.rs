@@ -617,7 +617,6 @@ pub struct ProjectIndex {
     ///
     /// This is the one cache here that outlives a request on purpose: a class's members do not change when a reader
     /// types a character somewhere else, and every diagnostics pull asks for the same handful of classes.
-    member_lists: std::sync::Mutex<HashMap<(String, PathBuf), CachedMemberList>>,
     /// **A declaration query's answer, by `(spelling, the file it was asked from)`** — see
     /// [`ProjectIndex::definitions`].
     ///
@@ -759,7 +758,7 @@ struct SyntheticFactEntry {
 /// sound instead: a file being read is exactly what can fill the gap, so an entry built at an older count is treated as
 /// absent. A pull reads nothing new, so the count does not move and the entry is reused.
 #[derive(Debug)]
-struct CachedMemberList {
+pub struct CachedMemberList {
     contributors: Vec<PathBuf>,
     list: MemberList,
     read_at: usize,

@@ -2073,41 +2073,44 @@ impl ProjectIndex {
             .sum();
         // **The memos that outlive a request.** `member_lists` is the one worth counting: a list is hundreds of
         // rows, and a row is a `FactRef` plus its substitution — the declarations themselves belong to the summaries.
-        let (member_list_entries, member_lists, member_list_bytes) = self
-            .member_lists
-            .lock()
-            .map(|lists| {
-                let members: usize = lists.values().map(|held| held.list.members.len()).sum();
-                let bytes: usize = lists
-                    .values()
-                    .map(|held| {
-                        let members: usize = held
-                            .list
-                            .members
+        let (member_list_entries, member_lists, member_list_bytes) = (|| {
+            let host = self.database.lock().ok()?;
+            let snapshot = host.snapshot();
+            let entries = snapshot.member_list_entries();
+            let members: usize = entries
+                .iter()
+                .map(|(_, held)| held.list.members.len())
+                .sum();
+            let bytes: usize = entries
+                .iter()
+                .map(|(_, held)| {
+                    let members: usize = held
+                        .list
+                        .members
+                        .iter()
+                        .map(|member| {
+                            size_of::<ProjectMember>()
+                                + member.declared_in.len()
+                                + member
+                                    .substitution
+                                    .as_ref()
+                                    .map_or(0, |held| held.heap_bytes())
+                        })
+                        .sum();
+                    let unlisted = held.list.unlisted.len() * size_of::<UnlistedBase>();
+                    members
+                        + unlisted
+                        + held.contributors.len() * size_of::<PathBuf>()
+                        + held
+                            .contributors
                             .iter()
-                            .map(|member| {
-                                size_of::<ProjectMember>()
-                                    + member.declared_in.len()
-                                    + member
-                                        .substitution
-                                        .as_ref()
-                                        .map_or(0, |held| held.heap_bytes())
-                            })
-                            .sum();
-                        let unlisted = held.list.unlisted.len() * size_of::<UnlistedBase>();
-                        members
-                            + unlisted
-                            + held.contributors.len() * size_of::<PathBuf>()
-                            + held
-                                .contributors
-                                .iter()
-                                .map(|path| path.to_string_lossy().len())
-                                .sum::<usize>()
-                    })
-                    .sum();
-                (lists.len(), members, bytes)
-            })
-            .unwrap_or_default();
+                            .map(|path| path.to_string_lossy().len())
+                            .sum::<usize>()
+                })
+                .sum();
+            Some((entries.len(), members, bytes))
+        })()
+        .unwrap_or_default();
         let guard_entries = self
             .database
             .lock()

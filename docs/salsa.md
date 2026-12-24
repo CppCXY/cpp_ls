@@ -189,6 +189,10 @@ In progress / do not mistake for finished:
 - type answers now live in `TypeAnswerInput` values keyed by the `u64` expression key, read via the `type_answer`
   tracked query (`CppSnapshot::type_answer_input`). The `ProjectIndex.type_answers` Mutex is deleted; host active
   entries preserve the 8192-entry clearing policy and per-file key deactivation for answers citing that file.
+- member-list answers now live in `MemberListInput` values keyed by `(class, asking path)` (with the existing
+  empty-path fallback), read via the `member_list_answer` tracked query. The `ProjectIndex.member_lists` Mutex is
+  deleted; host active entries preserve the 96-entry clearing policy, `read_at` freshness, and contributor-based
+  per-file deactivation. `CachedMemberList` remains the immutable answer value.
 - there are no Salsa `definitions` / visibility / member / type queries yet.
 
 Known temporary compromises which must be removed, not extended:

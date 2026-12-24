@@ -83,6 +83,7 @@ pub struct CppSnapshot {
     visibility_answers: Arc<HashMap<(String, u32), VisibilityAnswerEntry>>,
     definition_answers: Arc<HashMap<(String, String), DefinitionAnswerEntry>>,
     type_answers: Arc<HashMap<u64, TypeAnswerEntry>>,
+    member_lists: Arc<HashMap<(String, PathBuf), MemberListEntry>>,
 }
 
 impl CppSnapshot {
@@ -234,6 +235,26 @@ impl CppSnapshot {
             .map(|(&key, entry)| (key, entry.input.answer(self.db()).clone()))
             .collect()
     }
+
+    pub fn member_list_input(&self, key: &(String, PathBuf)) -> Option<MemberListInput> {
+        self.member_lists
+            .get(key)
+            .filter(|entry| entry.active)
+            .map(|entry| entry.input)
+    }
+
+    pub fn member_list_entries(
+        &self,
+    ) -> Vec<(
+        (String, PathBuf),
+        Arc<crate::index::project::CachedMemberList>,
+    )> {
+        self.member_lists
+            .iter()
+            .filter(|(_, entry)| entry.active)
+            .map(|(key, entry)| (key.clone(), Arc::clone(&entry.input.answer(self.db()).0)))
+            .collect()
+    }
 }
 
 /// **The sole owner of mutable database state.** One writer calls `put_source`; readers receive [`CppSnapshot`].
@@ -270,6 +291,7 @@ pub struct CppDatabaseHost {
     visibility_answers: Arc<HashMap<(String, u32), VisibilityAnswerEntry>>,
     definition_answers: Arc<HashMap<(String, String), DefinitionAnswerEntry>>,
     type_answers: Arc<HashMap<u64, TypeAnswerEntry>>,
+    member_lists: Arc<HashMap<(String, PathBuf), MemberListEntry>>,
     /// **The live rendering inputs in use order.** A Salsa input cannot be dropped, so the value it carries has
     /// to be cleared when the view exceeds this small bound; otherwise every file ever viewed would keep its
     /// `RenderedCooked` alive for the life of the session. The Session's cook cache still owns the canonical
@@ -306,6 +328,7 @@ impl Default for CppDatabaseHost {
             visibility_answers: Arc::new(HashMap::new()),
             definition_answers: Arc::new(HashMap::new()),
             type_answers: Arc::new(HashMap::new()),
+            member_lists: Arc::new(HashMap::new()),
             rendering_order: VecDeque::new(),
             texts: HashMap::new(),
         }
@@ -336,6 +359,7 @@ impl CppDatabaseHost {
             visibility_answers: Arc::clone(&self.visibility_answers),
             definition_answers: Arc::clone(&self.definition_answers),
             type_answers: Arc::clone(&self.type_answers),
+            member_lists: Arc::clone(&self.member_lists),
         }
     }
 
@@ -850,6 +874,49 @@ impl CppDatabaseHost {
         let map = Arc::make_mut(&mut self.type_answers);
         for entry in map.values_mut() {
             entry.active = false;
+        }
+    }
+
+    pub fn put_member_list(
+        &mut self,
+        key: (String, PathBuf),
+        value: Arc<crate::index::project::CachedMemberList>,
+        cap: usize,
+    ) -> MemberListInput {
+        let map = Arc::make_mut(&mut self.member_lists);
+        if let Some(entry) = map.get_mut(&key) {
+            if !Arc::ptr_eq(&entry.input.answer(&self.db).0, &value) {
+                entry
+                    .input
+                    .set_answer(&mut self.db)
+                    .to(SharedCachedMemberList(value));
+            }
+            entry.active = true;
+            return entry.input;
+        }
+        let active = map.values().filter(|entry| entry.active).count();
+        if active >= cap {
+            for entry in map.values_mut() {
+                entry.active = false;
+            }
+        }
+        let input = MemberListInput::new(&self.db, SharedCachedMemberList(value));
+        map.insert(
+            key,
+            MemberListEntry {
+                input,
+                active: true,
+            },
+        );
+        input
+    }
+
+    pub fn forget_member_list_keys(&mut self, keys: &HashSet<(String, PathBuf)>) {
+        let map = Arc::make_mut(&mut self.member_lists);
+        for (key, entry) in map.iter_mut() {
+            if entry.active && keys.contains(key) {
+                entry.active = false;
+            }
         }
     }
 
@@ -1443,6 +1510,37 @@ pub fn type_answer(db: &dyn CppDb, input: TypeAnswerInput) -> Known<(ComputedTyp
 #[derive(Clone)]
 struct TypeAnswerEntry {
     input: TypeAnswerInput,
+    active: bool,
+}
+
+#[derive(Clone)]
+pub struct SharedCachedMemberList(pub(crate) Arc<crate::index::project::CachedMemberList>);
+
+impl PartialEq for SharedCachedMemberList {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for SharedCachedMemberList {}
+
+#[salsa::input]
+pub struct MemberListInput {
+    #[returns(ref)]
+    pub answer: SharedCachedMemberList,
+}
+
+#[salsa::tracked(returns(clone), no_eq)]
+pub fn member_list_answer(
+    db: &dyn CppDb,
+    input: MemberListInput,
+) -> Arc<crate::index::project::CachedMemberList> {
+    Arc::clone(&input.answer(db).0)
+}
+
+#[derive(Clone)]
+struct MemberListEntry {
+    input: MemberListInput,
     active: bool,
 }
 
