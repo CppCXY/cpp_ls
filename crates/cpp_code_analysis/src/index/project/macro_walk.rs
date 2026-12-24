@@ -4569,21 +4569,14 @@ impl ProjectIndex {
         // answers without this step, so the two answers can be compared over the same questions: with a rendering for
         // most files (⑱ makes the rendering the reading) this filter should have almost nothing left to remove, and
         // "almost nothing" is a number this crate's style asks for rather than a claim. See `tests/patch_probe.rs`.
-        // **The verdicts this query's one walk already produced**, when there are any: the filter then answers from
-        // a map instead of walking the header's closure — see `ProjectIndex::answer_the_guards`.
-        let answered = self.answered_guards_of(visible_from);
         candidates.retain(|found| {
-            self.a_guard_is_taken(
-                &found.file,
-                found.fact.guard,
-                found.fact.range.start_offset,
-                answered.as_deref(),
-            ) || self.a_guard_is_taken_in_the_includer(
-                &found.file,
-                found.fact.guard,
-                found.fact.range.start_offset,
-                visible_from,
-            )
+            self.a_guard_is_taken(&found.file, found.fact.guard, found.fact.range.start_offset)
+                || self.a_guard_is_taken_in_the_includer(
+                    &found.file,
+                    found.fact.guard,
+                    found.fact.range.start_offset,
+                    visible_from,
+                )
         });
         // scope depends on macros this layer does not have, and a jump to a declaration that may not be there is a
         // wrong answer rather than a missing one. The count is what keeps the answer from claiming there is
@@ -5433,49 +5426,6 @@ impl ProjectIndex {
             })
             .collect();
         (answers, stamp, Arc::new(contributors))
-    }
-
-    /// **Install the verdicts [`ProjectIndex::answer_the_guards`] produced**, so the guard filter finds them
-    /// instead of walking each header's closure again. Keyed by the file the questions were asked from, and
-    /// dropped when the index changes.
-    pub fn install_answered_guards(
-        &self,
-        root: &Path,
-        answers: HashMap<(String, u32, usize), Visibility>,
-        stamp: u64,
-        contributors: Arc<Vec<String>>,
-    ) {
-        if answers.is_empty() {
-            return;
-        }
-        if let Ok(mut database) = self.database.lock() {
-            // **One entry per open document**, and a stale one is worthless: an entry answers only at the revision
-            // it was made at, which is what lets the answers be reused without being able to be wrong.
-            database.put_answered_guards(
-                normalize(root),
-                Arc::new(crate::db::AnsweredGuardsValue {
-                    stamp,
-                    contributors,
-                    answers: Arc::new(answers),
-                }),
-                8,
-            );
-        }
-    }
-
-    /// The verdicts installed for `root`, when they are still about this revision.
-    fn answered_guards_of(
-        &self,
-        root: &Path,
-    ) -> Option<Arc<HashMap<(String, u32, usize), Visibility>>> {
-        let value = {
-            let host = self.database.lock().ok()?;
-            let snapshot = host.snapshot();
-            let input = snapshot.answered_guards_input(&normalize(root))?;
-            crate::db::answered_guards(snapshot.db(), input)
-        };
-        (self.the_walks_fingerprint(&value.contributors) == value.stamp)
-            .then(|| Arc::clone(&value.answers))
     }
 
     /// Was the code the guard names compiled, with the state the walk has built and the verdicts it has recorded?

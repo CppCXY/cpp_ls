@@ -1090,7 +1090,7 @@ impl ProjectIndex {
     /// (`visibility_at`), and `Unknown` comes back **true**: a guard this layer cannot decide must not silence a
     /// finding, the same rule the declaration lookup follows.
     pub fn the_guard_is_taken(&self, file: &Path, guard: FactGuard, offset: usize) -> bool {
-        self.a_guard_is_taken(file, guard, offset, None)
+        self.a_guard_is_taken(file, guard, offset)
     }
 
     /// **Is the branch this declaration is written in the one the configuration takes?**
@@ -1099,24 +1099,7 @@ impl ProjectIndex {
     /// the same fact is asked again on every pull that names the declaration, and the uncached filter took a
     /// diagnostic pull from **28 ms to 71 ms** on the real project (`lsp_status`). `Unknown` answers **true** — a
     /// guard this layer cannot decide must not become a lookup that says the name is not declared.
-    pub(crate) fn a_guard_is_taken(
-        &self,
-        file: &Path,
-        guard: FactGuard,
-        offset: usize,
-        answered: Option<&HashMap<(String, u32, usize), Visibility>>,
-    ) -> bool {
-        let region = match guard {
-            FactGuard::Unconditional => return true,
-            FactGuard::Region(region) => region,
-        };
-        // **Already answered by this query's one walk** — see `ProjectIndex::answer_the_guards`, which turns the
-        // twenty-five 276-file walks of a colouring pass into one. Absent, the filter walks as it always did.
-        if let Some(answers) = answered
-            && let Some(answer) = answers.get(&(normalize(file), region, offset))
-        {
-            return *answer != Visibility::Inactive;
-        }
+    pub(crate) fn a_guard_is_taken(&self, file: &Path, guard: FactGuard, offset: usize) -> bool {
         let visibility = index::environment::visibility_at(self, file, guard, offset);
         visibility != Visibility::Inactive
     }

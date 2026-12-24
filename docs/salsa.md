@@ -250,6 +250,11 @@ In progress / do not mistake for finished:
   (`the_remembered_walk`, `walk_the_module_edges`, `add_the_closures_behind_the_imports`,
   `visible_in_order_of`, `private_fragment_only_files`) are deleted. No fingerprint/stamp validation remains on
   the visibility path; Salsa tracks the input dependencies.
+- answered-guard bundle cache also removed: `certain_declarations` now checks each guard through
+  `a_guard_is_taken` → `visibility_at` → pure `macros_at` (Salsa memoized per file/offset); session/semantic no
+  longer pre-collects questions or installs an answered-guard map. `answered_guards` host storage,
+  `AnsweredGuardsInput`/`Value`/`Entry`, `put_answered_guards`, `answered_guards_of` and `install_answered_guards`
+  are deleted, and `a_guard_is_taken` no longer accepts an answered-map override.
 - the `ProjectIndex.declaration_shapes` map is deleted; `DeclarationShapeInput` values are host-managed per path
   (persisting across forget, as before), and `declaration_shape_of` is their tracked getter. Insert compares the
   previous input shape instead of a mutable map.
