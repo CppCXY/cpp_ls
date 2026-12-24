@@ -430,7 +430,6 @@ pub struct ProjectIndex {
     /// The declaration-shape hash last filed for each path, kept across `forget` so an edit can tell "the same
     /// declarations at new offsets" from "different declarations". See `insert_at`.
     /// The declaration-shape hash of each cooked reading, keyed like the reading itself.
-    cooked_shapes: HashMap<(String, u32), u64>,
     /// **The names a completion can see, prepared once per declaration revision.** The old path walked the whole
     /// concrete closure and cloned every declaration on every keystroke; this is the `in_completion` view: a sorted
     /// snapshot of the headers, with the root file's own names added fresh by the query. A body edit does not

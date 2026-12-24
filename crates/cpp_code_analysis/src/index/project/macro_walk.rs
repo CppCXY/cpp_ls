@@ -1826,8 +1826,16 @@ impl ProjectIndex {
             // same declarations keep the answers about other files, and only this file's own answers go.
             let shape = cooked_declaration_shape(&reading.declarations);
             let key = (path.clone(), id);
-            let declarations_changed = self.cooked_shapes.get(&key).copied() != Some(shape);
-            self.cooked_shapes.insert(key, shape);
+            let previous_shape = self.database.lock().ok().and_then(|host| {
+                let snapshot = host.snapshot();
+                snapshot
+                    .cooked_shape_input(&key.0, key.1)
+                    .map(|input| crate::db::cooked_shape_of(snapshot.db(), input))
+            });
+            let declarations_changed = previous_shape != Some(shape);
+            if let Ok(mut database) = self.database.lock() {
+                database.put_cooked_shape(key.0, key.1, shape);
+            }
             if declarations_changed {
                 self.declaration_revision = self.declaration_revision.wrapping_add(1);
                 self.forget_every_declaration_answer();

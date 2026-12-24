@@ -92,6 +92,7 @@ pub struct CppSnapshot {
     workspace_file_map: Option<WorkspaceFileMapInput>,
     workspace_cooked_map: Option<WorkspaceCookedMapInput>,
     declaration_shapes: Arc<HashMap<String, DeclarationShapeInput>>,
+    cooked_shapes: Arc<HashMap<(String, u32), CookedShapeInput>>,
 }
 
 impl CppSnapshot {
@@ -293,6 +294,12 @@ impl CppSnapshot {
     pub fn declaration_shape_input(&self, path: &str) -> Option<DeclarationShapeInput> {
         self.declaration_shapes.get(path).copied()
     }
+
+    pub fn cooked_shape_input(&self, path: &str, reading: u32) -> Option<CookedShapeInput> {
+        self.cooked_shapes
+            .get(&(path.to_string(), reading))
+            .copied()
+    }
 }
 
 /// **The sole owner of mutable database state.** One writer calls `put_source`; readers receive [`CppSnapshot`].
@@ -336,6 +343,7 @@ pub struct CppDatabaseHost {
     workspace_file_map: Option<WorkspaceFileMapInput>,
     workspace_cooked_map: Option<WorkspaceCookedMapInput>,
     declaration_shapes: Arc<HashMap<String, DeclarationShapeInput>>,
+    cooked_shapes: Arc<HashMap<(String, u32), CookedShapeInput>>,
     module_interface_overrides: Option<ModuleInterfaceOverridesInput>,
     /// **The live rendering inputs in use order.** A Salsa input cannot be dropped, so the value it carries has
     /// to be cleared when the view exceeds this small bound; otherwise every file ever viewed would keep its
@@ -380,6 +388,7 @@ impl Default for CppDatabaseHost {
             workspace_file_map: None,
             workspace_cooked_map: None,
             declaration_shapes: Arc::new(HashMap::new()),
+            cooked_shapes: Arc::new(HashMap::new()),
             module_interface_overrides: None,
             rendering_order: VecDeque::new(),
             texts: HashMap::new(),
@@ -418,6 +427,7 @@ impl CppDatabaseHost {
             workspace_file_map: self.workspace_file_map,
             workspace_cooked_map: self.workspace_cooked_map,
             declaration_shapes: Arc::clone(&self.declaration_shapes),
+            cooked_shapes: Arc::clone(&self.cooked_shapes),
         }
     }
 
@@ -542,6 +552,18 @@ impl CppDatabaseHost {
             }
         } else {
             map.insert(path, DeclarationShapeInput::new(&self.db, shape));
+        }
+    }
+
+    pub fn put_cooked_shape(&mut self, path: String, reading: u32, shape: u64) {
+        let map = Arc::make_mut(&mut self.cooked_shapes);
+        let key = (path, reading);
+        if let Some(input) = map.get(&key).copied() {
+            if input.shape(&self.db) != shape {
+                input.set_shape(&mut self.db).to(shape);
+            }
+        } else {
+            map.insert(key, CookedShapeInput::new(&self.db, shape));
         }
     }
 
@@ -2166,6 +2188,17 @@ pub struct DeclarationShapeInput {
 
 #[salsa::tracked(returns(copy), no_eq)]
 pub fn declaration_shape_of(db: &dyn CppDb, input: DeclarationShapeInput) -> u64 {
+    input.shape(db)
+}
+
+#[salsa::input]
+pub struct CookedShapeInput {
+    #[returns(copy)]
+    pub shape: u64,
+}
+
+#[salsa::tracked(returns(copy), no_eq)]
+pub fn cooked_shape_of(db: &dyn CppDb, input: CookedShapeInput) -> u64 {
     input.shape(db)
 }
 
