@@ -248,6 +248,12 @@ impl CppSnapshot {
         Some(found)
     }
 
+    pub fn returns_spelling_of(&self, fact: &DeclFact) -> Option<String> {
+        crate::index::project::ProjectIndex::from_snapshot(self)
+            .returns_spelling_of(fact)
+            .map(|spelling| spelling.to_string())
+    }
+
     pub fn file_summary_input(&self, path: &str) -> Option<FileSummaryInput> {
         self.summaries.get(path).copied()
     }

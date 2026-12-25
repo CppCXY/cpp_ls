@@ -317,6 +317,8 @@ Known temporary compromises which must be removed, not extended:
   (which need the Session reference pipeline) still fall back to the Session path.
 - `CodeLensConfigInput` publishes the `codeLens.enable` setting from the update boundary; the code-lens anchor
   list reads snapshot view/summary/source + that setting. Lens resolve still uses the Session reference pipeline.
+- `callHierarchy/prepare` and `callHierarchy/outgoingCalls` use `CppSnapshot::definitions_at` plus snapshot
+  `returns_spelling_of`/sources; `incomingCalls` still needs the Session reference pipeline and remains on fallback.
 
 ## Migration inventory
 

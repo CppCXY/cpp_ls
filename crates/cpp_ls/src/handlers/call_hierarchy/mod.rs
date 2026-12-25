@@ -41,6 +41,7 @@ use cpp_code_analysis::DeclFact;
 use cpp_code_analysis::DeclKind;
 use cpp_code_analysis::FileView;
 use cpp_code_analysis::VfsFile;
+use cpp_code_analysis::db::CppSnapshot;
 use cpp_code_analysis::file;
 use cpp_code_analysis::sema;
 use cpp_code_analysis::{FileProvider, Known, Session};
@@ -57,7 +58,9 @@ use std::path::PathBuf;
 use tokio_util::sync::CancellationToken;
 
 use super::RegisterCapabilities;
-use crate::context::{RequestOutcome, ServerContextSnapshot, snapshot_query};
+use crate::context::{
+    RequestOutcome, ServerContextSnapshot, snapshot_database_query, snapshot_query,
+};
 use crate::util::{offset_at_position, path_to_uri, position_in_file, uri_to_file_path};
 
 pub async fn on_prepare_call_hierarchy(
@@ -70,6 +73,22 @@ pub async fn on_prepare_call_hierarchy(
 
     log::debug!("call hierarchy: prepare asked at {position:?}");
     log::debug!("call hierarchy: prepare returned, asking the session");
+
+    let snapshot_uri = uri.clone();
+    let snapshot_position = position.clone();
+    let snapshot_answer =
+        snapshot_database_query(context.analysis(), cancel_token.clone(), move |snapshot| {
+            let path = uri_to_file_path(&snapshot_uri)?;
+            let view = snapshot.view(&path)?;
+            let offset = offset_at_position(&view, snapshot_position)?;
+            Some(vec![item_at_in_snapshot(&snapshot, &view, offset.get())?])
+        })
+        .await;
+    match snapshot_answer {
+        RequestOutcome::Ready(items) => return RequestOutcome::Ready(items),
+        RequestOutcome::Cancelled(source) => return RequestOutcome::Cancelled(source),
+        RequestOutcome::Missing | RequestOutcome::Failed { .. } => {}
+    }
 
     snapshot_query(context.analysis(), cancel_token, move |session| {
         let path = uri_to_file_path(&uri)?;
@@ -117,6 +136,21 @@ pub async fn on_outgoing_calls(
     let Some(path) = uri_to_file_path(&item.uri) else {
         return RequestOutcome::Missing;
     };
+
+    let snapshot_path = path.clone();
+    let snapshot_item = item.clone();
+    let snapshot_answer =
+        snapshot_database_query(context.analysis(), cancel_token.clone(), move |snapshot| {
+            let view = snapshot.view(&snapshot_path)?;
+            let offset = offset_at_position(&view, snapshot_item.selection_range.start)?;
+            Some(outgoing_calls_in_snapshot(&snapshot, &view, offset.get()))
+        })
+        .await;
+    match snapshot_answer {
+        RequestOutcome::Ready(calls) => return RequestOutcome::Ready(calls),
+        RequestOutcome::Cancelled(source) => return RequestOutcome::Cancelled(source),
+        RequestOutcome::Missing | RequestOutcome::Failed { .. } => {}
+    }
 
     snapshot_query(context.analysis(), cancel_token, move |session| {
         let view = session.view_of_the_rendering_now(&path)?;
@@ -466,6 +500,129 @@ pub fn outgoing_calls_of<F: FileProvider + Clone>(
         let (Some(start), Some(end)) = (
             position_in_file(held, usize::from(range.start())),
             position_in_file(held, usize::from(range.end())),
+        ) else {
+            continue;
+        };
+        let call_range = Range::new(start, end);
+        match calls
+            .iter_mut()
+            .find(|(held, _)| held.uri == item.uri && held.selection_range == item.selection_range)
+        {
+            Some((_, ranges)) => {
+                if !ranges.contains(&call_range) {
+                    ranges.push(call_range);
+                }
+            }
+            None => calls.push((item, vec![call_range])),
+        }
+    }
+    calls
+        .into_iter()
+        .map(|(to, from_ranges)| CallHierarchyOutgoingCall { to, from_ranges })
+        .collect()
+}
+
+fn item_of_in_snapshot(
+    snapshot: &CppSnapshot,
+    file: &std::path::Path,
+    fact: &DeclFact,
+) -> Option<CallHierarchyItem> {
+    let uri = path_to_uri(file)?;
+    let held = snapshot.file(snapshot.file_id_for_path(file)?)?;
+    let range = Range::new(
+        position_in_file(&held, fact.range.start_offset)?,
+        position_in_file(&held, fact.range.end_offset())?,
+    );
+    let selection_range = Range::new(
+        position_in_file(&held, fact.name_range.start_offset)?,
+        position_in_file(&held, fact.name_range.end_offset())?,
+    );
+    let returns = snapshot.returns_spelling_of(fact);
+    let detail = match (&returns, &fact.parameter_list()) {
+        (Some(returns), Some(parameters)) => Some(format!("{returns} {}{parameters}", fact.name)),
+        (None, Some(parameters)) => Some(format!("{}{parameters}", fact.name)),
+        _ => None,
+    };
+    Some(CallHierarchyItem {
+        name: fact.name.to_string(),
+        kind: if fact.scope.is_some() {
+            SymbolKind::METHOD
+        } else {
+            SymbolKind::FUNCTION
+        },
+        tags: None,
+        detail,
+        uri,
+        range,
+        selection_range,
+        data: None,
+    })
+}
+
+fn item_at_in_snapshot(
+    snapshot: &CppSnapshot,
+    view: &FileView,
+    offset: usize,
+) -> Option<CallHierarchyItem> {
+    let Known::Yes(defined) =
+        snapshot.definitions_at(view, file::coordinates::ReadingOffset::new(offset))?
+    else {
+        return None;
+    };
+    let definition = defined.found.iter().find(|definition| {
+        snapshot
+            .definition_parts(definition)
+            .is_some_and(|(_, fact)| fact.kind == DeclKind::Function)
+    })?;
+    let (file, fact) = snapshot.definition_parts(definition)?;
+    item_of_in_snapshot(snapshot, &file, &fact)
+}
+
+fn outgoing_calls_in_snapshot(
+    snapshot: &CppSnapshot,
+    view: &FileView,
+    offset: usize,
+) -> Vec<CallHierarchyOutgoingCall> {
+    let Some(body) = the_body_of(view, offset) else {
+        return Vec::new();
+    };
+    let mut calls: Vec<(CallHierarchyItem, Vec<Range>)> = Vec::new();
+    for call in body
+        .descendants()
+        .filter(|node| matches!(CppSyntaxKind::from(node.kind()), CppSyntaxKind::CallExpr))
+    {
+        let Some(callee) = call.children().next() else {
+            continue;
+        };
+        let at = usize::from(callee.text_range().end()).saturating_sub(1);
+        let Some(Known::Yes(defined)) =
+            snapshot.definitions_at(view, file::coordinates::ReadingOffset::new(at))
+        else {
+            continue;
+        };
+        let Some(definition) = defined.found.iter().find(|definition| {
+            snapshot
+                .definition_parts(definition)
+                .is_some_and(|(_, fact)| fact.kind == DeclKind::Function)
+        }) else {
+            continue;
+        };
+        let Some((file, fact)) = snapshot.definition_parts(definition) else {
+            continue;
+        };
+        let Some(item) = item_of_in_snapshot(snapshot, &file, &fact) else {
+            continue;
+        };
+        let Some(held) = snapshot
+            .file_id_for_path(&view.path)
+            .and_then(|id| snapshot.file(id))
+        else {
+            continue;
+        };
+        let range = call.text_range();
+        let (Some(start), Some(end)) = (
+            position_in_file(&held, usize::from(range.start())),
+            position_in_file(&held, usize::from(range.end())),
         ) else {
             continue;
         };

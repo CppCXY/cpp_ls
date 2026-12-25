@@ -154,3 +154,8 @@ reference pipeline 的 symbol highlight 才回退原路径。
 
 新增 `CodeLensConfigInput` 与 snapshot accessor；`textDocument/codeLens` 的 anchor 列表先由 snapshot view、summary、
 source 和 config 回答；resolve（需要 references）仍回退 Session。
+
+## Step 4 扩展：call hierarchy prepare / outgoing
+
+新增 `CppSnapshot::returns_spelling_of` 与 call hierarchy snapshot item/outgoing helpers。prepare 和 outgoingCalls
+先走 snapshot；incomingCalls 仍依赖 Session references pipeline，保留旧路径。
