@@ -309,7 +309,8 @@ Known temporary compromises which must be removed, not extended:
   from a request snapshot; `CppSnapshot::symbols_matching` uses it for `workspace/symbol`, with placement from
   snapshot sources and fallback to Session when the read index cannot answer.
 - Snapshot definition helpers (`definition_by_name`, `definition_parts`, `all_summaries`) feed snapshot versions of
-  `typeHierarchy/supertypes` and `subtypes`; `prepareTypeHierarchy` still uses the cursor-scoped Session query.
+  `typeHierarchy/supertypes` and `subtypes`; `CppSnapshot::definitions_at` runs `definitions_across_files` over the
+  transient snapshot index and snapshot views, so `prepareTypeHierarchy` also takes the snapshot path first.
 
 ## Migration inventory
 

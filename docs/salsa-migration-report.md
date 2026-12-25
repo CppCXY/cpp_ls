@@ -134,3 +134,8 @@ include 与可解析的 module imports 先由 snapshot 回答；当某条 module
 新增 `CppSnapshot::definition_by_name` / `definition_parts` / `all_summaries`（都通过 transient snapshot index）。
 `typeHierarchy/supertypes` 和 `subtypes` 先在 snapshot 上完成基类/派生类解析与 item 构造；无结果时回退 Session。
 `prepareTypeHierarchy` 仍需 cursor-scoped Session definitions/view。
+
+## Type hierarchy prepare 迁移
+
+新增 `CppSnapshot::definitions_at(view, offset)`：在 transient snapshot index 上运行 `definitions_across_files`，
+`declaring` 回调用 snapshot view。`prepareTypeHierarchy` 也改为 snapshot-first，snapshot 不能给出 item 时回退 Session。

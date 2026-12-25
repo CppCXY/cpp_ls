@@ -220,6 +220,29 @@ impl CppSnapshot {
         Some(crate::index::project::ProjectIndex::from_snapshot(self).all_summaries())
     }
 
+    pub fn definitions_at(
+        &self,
+        view: &FileView,
+        offset: crate::file::coordinates::ReadingOffset,
+    ) -> Option<crate::Known<crate::ProjectDefinitions>> {
+        self.workspace_files_input()?;
+        let index = crate::index::project::ProjectIndex::from_snapshot(self);
+        let to_file = |at: usize| {
+            view.file_offset_of(crate::file::coordinates::ReadingOffset::new(at))
+                .map(|in_the_file| in_the_file.get())
+        };
+        let found = crate::index::project::definitions_across_files(
+            &index,
+            &mut |path| self.view(path),
+            &view.scopes,
+            &view.root,
+            &view.path,
+            offset.get(),
+            &to_file,
+        );
+        Some(found)
+    }
+
     pub fn file_summary_input(&self, path: &str) -> Option<FileSummaryInput> {
         self.summaries.get(path).copied()
     }

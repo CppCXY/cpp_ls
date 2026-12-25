@@ -55,6 +55,21 @@ pub async fn on_prepare_type_hierarchy(
 ) -> RequestOutcome<Vec<TypeHierarchyItem>> {
     let uri = params.text_document_position_params.text_document.uri;
     let position = params.text_document_position_params.position;
+    let snapshot_uri = uri.clone();
+    let snapshot_position = position.clone();
+    let snapshot_answer =
+        snapshot_database_query(context.analysis(), cancel_token.clone(), move |snapshot| {
+            let path = uri_to_file_path(&snapshot_uri)?;
+            let view = snapshot.view(&path)?;
+            let offset = offset_at_position(&view, snapshot_position)?;
+            Some(vec![item_at_in_snapshot(&snapshot, &view, offset)?])
+        })
+        .await;
+    match snapshot_answer {
+        RequestOutcome::Ready(items) => return RequestOutcome::Ready(items),
+        RequestOutcome::Cancelled(source) => return RequestOutcome::Cancelled(source),
+        RequestOutcome::Missing | RequestOutcome::Failed { .. } => {}
+    }
 
     snapshot_query(context.analysis(), cancel_token, move |session| {
         let path = uri_to_file_path(&uri)?;
@@ -216,6 +231,23 @@ fn definition_parts_in_snapshot(
         return None;
     };
     snapshot.definition_parts(&definition)
+}
+
+fn item_at_in_snapshot(
+    snapshot: &CppSnapshot,
+    view: &FileView,
+    offset: file::coordinates::ReadingOffset,
+) -> Option<TypeHierarchyItem> {
+    let Known::Yes(defined) = snapshot.definitions_at(view, offset)? else {
+        return None;
+    };
+    let definition = defined.found.iter().find(|found| {
+        snapshot
+            .definition_parts(found)
+            .is_some_and(|(_, fact)| fact.kind == DeclKind::Type)
+    })?;
+    let (file, fact) = snapshot.definition_parts(definition)?;
+    item_of_a_class_in_snapshot(snapshot, &file, &fact)
 }
 
 fn item_of_a_class_in_snapshot(
