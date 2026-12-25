@@ -111,3 +111,8 @@ visible_declarations 文件查找全部通过 snapshot 查询读取。写入路�
 
 新增 `FormatterInput`（publish 于 Session::publish_database_sources）与 `CppSnapshot::formatting_formatter`。
 formatting/rangeFormatting 的文本与 formatter 读取优先从 snapshot 获取，缺少 published input 时回退 Session。
+
+## Step 4 扩展：inactiveRegions
+
+`CppSnapshot::inactive_regions` 从发布后的 rendering 读取 exact inactive spans；publisher 优先用同一 snapshot 取
+spans 与 text，缺失 rendering 时才回退到原 Session 路径（并保留按需 cook 的 ask 语义）。

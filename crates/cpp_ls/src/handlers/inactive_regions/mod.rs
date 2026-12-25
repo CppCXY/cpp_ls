@@ -73,22 +73,30 @@ async fn publish(context: &ServerContextSnapshot, uri: Uri, version: i32) -> boo
     // **One snapshot for the answer and the text it is measured in.** These were two `with_snapshot` calls, so a
     // keystroke between them turned the first reading's byte offsets into line/column ranges over the second reading's
     // text — a grey band over whatever happened to be at those offsets (`docs/worklog.md` P1-3).
-    let Some((answer, text)) = context
-        .analysis()
-        .with_snapshot(|session| (session.inactive_regions(&path), session.text(&path)))
-    else {
-        return false;
+    let snapshot = context.analysis().database_snapshot();
+    let fast = snapshot.file_id_for_path(&path).and_then(|id| {
+        let file = snapshot.file(id)?;
+        let (exact_spans, _) = snapshot.inactive_regions(id)?;
+        Some((exact_spans, file.text.to_string()))
+    });
+    let (exact_spans, text) = if let Some(fast) = fast {
+        fast
+    } else {
+        let Some((answer, text)) = context
+            .analysis()
+            .with_snapshot(|session| (session.inactive_regions(&path), session.text(&path)))
+        else {
+            return false;
+        };
+        let Some((answer, text)) = answer.zip(text) else {
+            return true;
+        };
+        (answer.exact_spans, text)
     };
-    let Some((answer, text)) = answer.zip(text) else {
-        // No rendering yet: the request stays queued and a later pass answers, which is why the ask is reported so the
-        // caller can wake the pump.
-        return true;
-    };
-
     // **A guess is not painted, but it does not hide its neighbours.** The spans of branches decided by an
     // undefined-is-zero name are in `spans` and absent from `exact_spans`; the client gets the exact ones, which is
     // the difference between a file with one uncertain branch and a file with no answer at all.
-    let regions = ranges_of(&text, &answer.exact_spans);
+    let regions = ranges_of(&text, &exact_spans);
 
     // **The gates the diagnostics channel already uses**, and for the same reason — the two stores are updated in two
     // steps (`didChange` writes the buffer, then the session), so a publication can otherwise pair one version's

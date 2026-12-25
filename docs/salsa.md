@@ -300,6 +300,8 @@ Known temporary compromises which must be removed, not extended:
 - `FormatterInput` publishes the configured formatter program from the update boundary; `CppSnapshot` reads it
   through `formatting_formatter`. `textDocument/formatting` and `rangeFormatting` read text + formatter from the
   snapshot first and fall back to the Session path when no snapshot input is published.
+- `CppSnapshot::inactive_regions` reads exact inactive spans from the published rendering; the inactive-regions
+  publisher checks the snapshot first and only takes the Session read lock when it must ask for a missing rendering.
 
 ## Migration inventory
 

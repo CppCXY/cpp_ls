@@ -152,6 +152,13 @@ impl CppSnapshot {
         Some(self.formatter?.formatter(self.db()).clone())
     }
 
+    /// Exact inactive spans and the assumed-undefined count from the published rendering.
+    pub fn inactive_regions(&self, id: FileId) -> Option<(Vec<cpp_parser::SourceRange>, usize)> {
+        let input = self.rendering(id)?;
+        let rendered = &input.rendered(self.db()).0;
+        Some((rendered.inactive_exact.clone(), rendered.assumed_undefined))
+    }
+
     pub fn file_summary_input(&self, path: &str) -> Option<FileSummaryInput> {
         self.summaries.get(path).copied()
     }
