@@ -185,7 +185,8 @@ In progress / do not mistake for finished:
   `next_sequence`, `by_path`/`by_id` FileId tables as one immutable `WorkspaceIdentity` value (host updated on
   `register_file_id` / `insert_at`); `file_id_of`, `path_of`, `resolve`, `the_reading_for`, summary order iteration,
   memory accounting and `visible_declarations_upto` read it through the snapshot. The ProjectIndex fields
-  `order` / `sequence` / `next_sequence` / `file_ids` are deleted.
+  `order` / `sequence` / `next_sequence` / `file_ids` are deleted. The maps inside `WorkspaceIdentity` are shared
+  `Arc`s copied lazily only for the touched table when the host publishes a new identity value.
 - **refinement request is explicit result**: `ProjectIndex::refinement_misses(name, visible_from)` is a pure
   result; `ask_for_refinement`, `take_refinement_asks` and the `ProjectIndex.refinement_asks` Mutex are deleted.
   `Session::definition` / `Session::definitions` call `want_refinement` for those paths after a qualified

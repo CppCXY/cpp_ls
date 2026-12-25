@@ -1164,11 +1164,11 @@ pub struct WorkspaceFileMapInput {
 /// Stable workspace identity tables shared with snapshot readers: path ↔ insertion sequence and path ↔ VFS FileId.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct WorkspaceIdentity {
-    pub(crate) order: BTreeMap<u32, String>,
-    pub(crate) sequence: HashMap<String, u32>,
+    pub(crate) order: Arc<BTreeMap<u32, String>>,
+    pub(crate) sequence: Arc<HashMap<String, u32>>,
     pub(crate) next_sequence: u32,
-    pub(crate) by_path: HashMap<String, FileId>,
-    pub(crate) by_id: HashMap<FileId, String>,
+    pub(crate) by_path: Arc<HashMap<String, FileId>>,
+    pub(crate) by_id: Arc<HashMap<FileId, String>>,
 }
 
 impl WorkspaceIdentity {
@@ -1176,15 +1176,15 @@ impl WorkspaceIdentity {
         if crate::index::project::fallback_sequence(id).is_some() {
             return false;
         }
-        match (self.by_path.get(path), self.by_id.get(&id)) {
-            (Some(&known), _) => known == id,
-            (None, Some(known)) => known == path,
-            (None, None) => {
-                self.by_path.insert(path.to_string(), id);
-                self.by_id.insert(id, path.to_string());
-                true
-            }
+        if let Some(&known) = self.by_path.get(path) {
+            return known == id;
         }
+        if let Some(known) = self.by_id.get(&id) {
+            return known == path;
+        }
+        Arc::make_mut(&mut self.by_path).insert(path.to_string(), id);
+        Arc::make_mut(&mut self.by_id).insert(id, path.to_string());
+        true
     }
 
     pub(crate) fn assign_sequence(&mut self, path: &str) -> u32 {
@@ -1193,11 +1193,11 @@ impl WorkspaceIdentity {
             None => {
                 let sequence = self.next_sequence;
                 self.next_sequence += 1;
-                self.sequence.insert(path.to_string(), sequence);
+                Arc::make_mut(&mut self.sequence).insert(path.to_string(), sequence);
                 sequence
             }
         };
-        self.order.insert(sequence, path.to_string());
+        Arc::make_mut(&mut self.order).insert(sequence, path.to_string());
         sequence
     }
 }
