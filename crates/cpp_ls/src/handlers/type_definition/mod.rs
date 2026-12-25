@@ -43,10 +43,12 @@
 
 use cpp_code_analysis::DeclKind;
 use cpp_code_analysis::FileView;
+use cpp_code_analysis::Known;
 use cpp_code_analysis::file;
 use cpp_code_analysis::index::types::ComputedType;
 use cpp_code_analysis::sema;
-use cpp_code_analysis::{FileProvider, Known, Session};
+#[cfg(test)]
+use cpp_code_analysis::{FileProvider, Session};
 use cpp_parser::SourceRange;
 use lsp_types::{
     ClientCapabilities, Location, ServerCapabilities, TypeDefinitionProviderCapability,
@@ -55,9 +57,7 @@ use lsp_types::{
 use tokio_util::sync::CancellationToken;
 
 use super::RegisterCapabilities;
-use crate::context::{
-    RequestOutcome, ServerContextSnapshot, snapshot_database_query, snapshot_query,
-};
+use crate::context::{RequestOutcome, ServerContextSnapshot, snapshot_database_query};
 use crate::util::{offset_at_position, path_to_uri, position_in_file, uri_to_file_path};
 
 pub async fn on_goto_type_definition(
@@ -68,37 +68,35 @@ pub async fn on_goto_type_definition(
     let uri = params.text_document_position_params.text_document.uri;
     let position = params.text_document_position_params.position;
 
-    let snapshot_uri = uri.clone();
-    let snapshot_position = position;
-    let snapshot_answer =
-        snapshot_database_query(context.analysis(), cancel_token.clone(), move |snapshot| {
-            let path = uri_to_file_path(&snapshot_uri)?;
-            let view = snapshot.view(&path)?;
-            let offset = offset_at_position(&view, snapshot_position)?;
-            let found = type_definitions_in_snapshot(&snapshot, &view, offset.get())?;
-            (!found.is_empty()).then_some(GotoTypeDefinitionResponse::Array(found))
-        })
-        .await;
-    match snapshot_answer {
-        RequestOutcome::Ready(found) => return RequestOutcome::Ready(found),
-        RequestOutcome::Cancelled(source) => return RequestOutcome::Cancelled(source),
-        RequestOutcome::Missing | RequestOutcome::Failed { .. } => {}
-    }
-
-    snapshot_query(context.analysis(), cancel_token, move |session| {
-        let path = uri_to_file_path(&uri)?;
-        // The cursor is read from the file's own text, for the reason `implementation` states at its own call:
-        // positions converted through a rendering name a different place.
-        let view = session.view_of_the_rendering_now(&path)?;
-        let offset = offset_at_position(&view, position)?;
-
-        let found = type_definitions_of(session, &view, offset.get());
-        if found.is_empty() {
-            return None;
+    for attempt in 0..4 {
+        if let Some(path) = uri_to_file_path(&uri) {
+            let _ = context.analysis().prepare_for_a_diagnostic(&path).await;
         }
-        Some(GotoTypeDefinitionResponse::Array(found))
-    })
-    .await
+        let snapshot_uri = uri.clone();
+        let snapshot_answer =
+            snapshot_database_query(context.analysis(), cancel_token.clone(), move |snapshot| {
+                let path = uri_to_file_path(&snapshot_uri)?;
+                let view = snapshot.view(&path)?;
+                let offset = offset_at_position(&view, position)?;
+                let found = type_definitions_in_snapshot(&snapshot, &view, offset.get())?;
+                (!found.is_empty()).then_some(GotoTypeDefinitionResponse::Array(found))
+            })
+            .await;
+        match snapshot_answer {
+            RequestOutcome::Ready(found) => return RequestOutcome::Ready(found),
+            RequestOutcome::Cancelled(crate::context::CancelSource::ContentModified)
+                if attempt < 3 =>
+            {
+                tokio::task::yield_now().await;
+            }
+            RequestOutcome::Cancelled(source) => return RequestOutcome::Cancelled(source),
+            RequestOutcome::Missing => return RequestOutcome::Missing,
+            RequestOutcome::Failed { code, message } => {
+                return RequestOutcome::Failed { code, message };
+            }
+        }
+    }
+    RequestOutcome::Cancelled(crate::context::CancelSource::ContentModified)
 }
 
 fn type_definitions_in_snapshot(
@@ -132,11 +130,18 @@ fn type_definitions_in_snapshot(
     let mut found = Vec::new();
     for definition in &defined.found {
         let (file, fact) = snapshot.definition_parts(definition)?;
-        if !matches!(fact.kind, DeclKind::Type) {
+        if matches!(fact.kind, DeclKind::Type) {
+            if let Some(location) = location_of_in_snapshot(snapshot, &file, fact.name_range) {
+                found.push(location);
+            }
             continue;
         }
-        if let Some(location) = location_of_in_snapshot(snapshot, &file, fact.name_range) {
-            found.push(location);
+        if let Some(type_of) = fact.type_of.computed() {
+            if let Some(locations) =
+                declarations_of_a_type_value_in_snapshot(snapshot, view, type_of)
+            {
+                found.extend(locations);
+            }
         }
     }
     Some(found)
@@ -239,6 +244,7 @@ fn the_members_type_in_snapshot(
 /// useless answer: a client asks `typeDefinition` on `std::string` in `std::string s;`, and the class is in a header the
 /// reader wants to open. The first step answers `Unknown` there (a type name is not a value with a type), so the name is
 /// resolved instead — see the second half of the function.
+#[cfg(test)]
 pub fn type_definitions_of<F: FileProvider + Clone>(
     session: &Session<F>,
     view: &FileView,
@@ -338,6 +344,7 @@ pub fn type_definitions_of<F: FileProvider + Clone>(
 /// `const Widget&`, `ns::Widget`, `Widget<T>`. The lookup is by the **last segment without its template arguments**,
 /// which is the name a declaration is filed under; the filter to `DeclKind::Type` is what keeps a function of the same
 /// name from answering.
+#[cfg(test)]
 fn declarations_of_a_type_value<F: FileProvider + Clone>(
     session: &Session<F>,
     view: &FileView,
@@ -346,6 +353,7 @@ fn declarations_of_a_type_value<F: FileProvider + Clone>(
     declarations_of_a_type_name(session, view, type_of.class_name()?)
 }
 
+#[cfg(test)]
 fn declarations_of_a_type<F: FileProvider + Clone>(
     session: &Session<F>,
     view: &FileView,
@@ -355,6 +363,7 @@ fn declarations_of_a_type<F: FileProvider + Clone>(
     declarations_of_a_type_name(session, view, &name)
 }
 
+#[cfg(test)]
 fn declarations_of_a_type_name<F: FileProvider + Clone>(
     session: &Session<F>,
     view: &FileView,
@@ -405,6 +414,7 @@ fn the_name_of_a_type(spelling: &str) -> Option<String> {
 }
 
 /// One fact's range, as a protocol location — `None` for a file whose line index cannot place it.
+#[cfg(test)]
 fn location_of<F: FileProvider + Clone>(
     session: &Session<F>,
     file: &std::path::Path,
@@ -455,6 +465,7 @@ fn the_name_around(source: &str, offset: usize) -> (usize, usize) {
 ///
 /// The object's type is where the member list comes from; the member's own spelling is what a `typeDefinition` means, and
 /// for a member **function** it is the return type (a client asking on `v.size()` wants `size_type`, not the class).
+#[cfg(test)]
 fn the_members_type<F: FileProvider + Clone>(
     session: &Session<F>,
     view: &FileView,
