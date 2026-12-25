@@ -1172,10 +1172,16 @@ impl AnalysisState {
     ) -> Option<Session<DiskFiles>> {
         let files = self.files.clone();
         let compute = self.compute.clone();
+        let database = Arc::clone(&self.database);
         match tokio::task::spawn_blocking(move || {
-            let session =
-                Session::open_with_config_file(root, files, filter, config_file.as_deref())
-                    .with_compute(compute);
+            let session = Session::open_with_config_file_and_database(
+                root,
+                files,
+                filter,
+                config_file.as_deref(),
+                database,
+            )
+            .with_compute(compute);
             let restored = session.load_the_sharing();
             if restored > 0 {
                 log::info!("restored {restored} shared contribution(s) from the last run");
@@ -1486,7 +1492,6 @@ impl AnalysisState {
         f: impl FnOnce(&mut Option<Session<DiskFiles>>) -> R + Send + 'static,
     ) -> R {
         let inner = self.inner.clone();
-        let database = self.database.clone();
         let started = Instant::now();
         let updates = self.updates.clone().lock_owned().await;
         let waited_for_updates = started.elapsed().as_millis() as u64;
@@ -1524,7 +1529,6 @@ impl AnalysisState {
             // update made indexing quadratic in the number of loaded files and put a second lock inside the write
             // hold for no query benefit.
             if let Some(session) = slot.as_mut() {
-                session.attach_database(Arc::clone(&database));
                 session.publish_database_sources();
             }
             let took = started.elapsed().as_millis() as u64;
@@ -1670,15 +1674,17 @@ mod tests {
     async fn opened(state: &AnalysisState, root: &std::path::Path) {
         let files = state.files().clone();
         let root = root.to_path_buf();
+        let database = Arc::clone(&state.database);
         let opened = state
             .update(
                 "a test's session",
                 move |slot: &mut Option<Session<DiskFiles>>| {
-                    *slot = Some(Session::with_config(
+                    *slot = Some(Session::with_config_and_database(
                         &root,
                         files,
                         WatchFilter::new(&root),
                         CompilerConfig::default(),
+                        database,
                     ));
                     slot.is_some()
                 },
@@ -1728,6 +1734,46 @@ mod tests {
             .flatten()
             .expect("the Session written_file accessor is backed by the Salsa DB");
         assert_eq!(directives, 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// One Salsa host from Session construction: a request snapshot sees the summary/identity inputs the writer
+    /// published, without any host swap after indexing.
+    #[tokio::test]
+    async fn snapshot_reads_see_the_indexed_overlay_workspace() {
+        let state = AnalysisState::new();
+        let root = std::env::temp_dir().join("cppls-analysis-state-tests-shared-host");
+        let _ = std::fs::remove_dir_all(&root);
+        opened(&state, &root).await;
+        state
+            .files()
+            .overlay
+            .open("/p/main.cpp", "int widget_value;\n");
+        state
+            .update_session("a test's index", |session| {
+                session.add_project_files([PathBuf::from("/p/main.cpp")]);
+                session.index_everything();
+            })
+            .await;
+
+        let snapshot = state.database_snapshot();
+        assert!(!snapshot.workspace_root().as_os_str().is_empty());
+        assert_eq!(snapshot.pending(), 0);
+        let path = std::path::Path::new("/p/main.cpp");
+        assert!(
+            snapshot.file_id_for_path(path).is_some(),
+            "the snapshot identity table sees the VFS file"
+        );
+        let summary = snapshot
+            .summary(path)
+            .expect("the shared host publishes the indexed summary to snapshot readers");
+        assert!(
+            summary
+                .declarations
+                .iter()
+                .any(|declaration| declaration.name == "widget_value"),
+            "the snapshot summary carries the indexed declaration"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 

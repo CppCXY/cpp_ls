@@ -432,3 +432,12 @@ The reason to redo rather than patch this state is recorded in [the redesign rev
 `CppDatabaseHost::from_snapshot` created another Salsa handle and a copied host facade on the request worker, and the
 read methods still lock the controller host. Start with one shared host and pass the request `&CppSnapshot` through
 the query layer; do not add another handle/copy to bridge the gap.
+
+## Single-host construction (W1 done)
+
+The shared host is now established at construction: `AnalysisState::build_session` calls
+`Session::open_with_config_file_and_database`, and `Session::attach_database` is deleted. A request snapshot now sees
+the indexed identities and summaries published by the writer (`snapshot_reads_see_the_indexed_overlay_workspace`).
+The old snapshot-handler fast paths still contain W2–W6, so they are temporarily gated off in
+`snapshot_database_query` (W10) and every handler uses its existing Session path until the snapshot-native read layer
+replaces them. Do not delete the outer Session `RwLock` yet.

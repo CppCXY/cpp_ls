@@ -1255,9 +1255,31 @@ impl Session<DiskFiles> {
     /// everything else proceeds as if no configuration had been given.
     pub fn open_with_config_file(
         root: PathBuf,
+        files: SessionFiles<DiskFiles>,
+        filter: WatchFilter,
+        config_file: Option<&Path>,
+    ) -> Session<DiskFiles> {
+        Session::open_with_config_file_using(root, files, filter, config_file, None)
+    }
+
+    /// [`Session::open_with_config_file`] over the controller's Salsa host. The Session is born on that host: no
+    /// text/rendering host is created and later swapped for the analysis host.
+    pub fn open_with_config_file_and_database(
+        root: PathBuf,
+        files: SessionFiles<DiskFiles>,
+        filter: WatchFilter,
+        config_file: Option<&Path>,
+        database: Arc<std::sync::Mutex<db::CppDatabaseHost>>,
+    ) -> Session<DiskFiles> {
+        Session::open_with_config_file_using(root, files, filter, config_file, Some(database))
+    }
+
+    fn open_with_config_file_using(
+        root: PathBuf,
         mut files: SessionFiles<DiskFiles>,
         filter: WatchFilter,
         config_file: Option<&Path>,
+        database: Option<Arc<std::sync::Mutex<db::CppDatabaseHost>>>,
     ) -> Session<DiskFiles> {
         // **What the project is** — its own file and its build — worked out before anything is
         // asked of a compiler, because the first half decides *which* compiler gets asked (`named_compilers`) and
@@ -1434,7 +1456,8 @@ impl Session<DiskFiles> {
             None => config,
         };
 
-        let session = Session::assemble(root, files, filter, config, toolchain, discovery);
+        let session =
+            Session::assemble(root, files, filter, config, toolchain, discovery, database);
         // (the file-cache sweep is gone with the file cache: `cache.redb` collects its own generations —
         // `SummaryStore::collect_the_cache`.)
         session

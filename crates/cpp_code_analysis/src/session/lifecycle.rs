@@ -33,6 +33,28 @@ impl<F: FileProvider + Clone> Session<F> {
         filter: WatchFilter,
         config: CompilerConfig,
     ) -> Session<F> {
+        Session::with_config_using(root, files, filter, config, None)
+    }
+
+    /// [`Session::with_config`] over a database host owned by the controller, so the Session and every request
+    /// snapshot see the same inputs from the first write.
+    pub fn with_config_and_database(
+        root: impl Into<PathBuf>,
+        files: SessionFiles<F>,
+        filter: WatchFilter,
+        config: CompilerConfig,
+        database: Arc<std::sync::Mutex<db::CppDatabaseHost>>,
+    ) -> Session<F> {
+        Session::with_config_using(root, files, filter, config, Some(database))
+    }
+
+    fn with_config_using(
+        root: impl Into<PathBuf>,
+        files: SessionFiles<F>,
+        filter: WatchFilter,
+        config: CompilerConfig,
+        database: Option<Arc<std::sync::Mutex<db::CppDatabaseHost>>>,
+    ) -> Session<F> {
         let root = root.into();
         // The project's own file is read here too, and by the same code: a session the caller configured still
         // analyses *this* project (`workspace.exclude`, `index.cache_dir`), and the build-system half is skipped
@@ -47,7 +69,7 @@ impl<F: FileProvider + Clone> Session<F> {
             problems: Vec::new(),
         };
 
-        Session::assemble(root, files, filter, config, None, discovery)
+        Session::assemble(root, files, filter, config, None, discovery, database)
     }
 
     pub(crate) fn assemble(
@@ -57,6 +79,7 @@ impl<F: FileProvider + Clone> Session<F> {
         config: CompilerConfig,
         toolchain: Option<Toolchain>,
         discovery: ProjectDiscovery,
+        database_host: Option<Arc<std::sync::Mutex<db::CppDatabaseHost>>>,
     ) -> Session<F> {
         let project_config = discovery.config.clone();
         let database = discovery
@@ -187,14 +210,19 @@ impl<F: FileProvider + Clone> Session<F> {
         // which the literal moves.
         let headers = completion::header_index(&config, &root, project.clone());
         // **One Salsa host for the whole Session.** ProjectIndex publishes its summaries to it and Session publishes
-        // text/rendering/macro-environment inputs to the same database.
-        let database = Arc::new(std::sync::Mutex::new(db::CppDatabaseHost::new()));
-        store.index_mut().attach_database(Arc::clone(&database));
+        // text/rendering/macro-environment inputs to the same database. A controller-supplied host owns the dirty-set
+        // publication path from construction; a standalone Session answers through the host directly.
+        let database_controller_owned = database_host.is_some();
+        let database_host = database_host
+            .unwrap_or_else(|| Arc::new(std::sync::Mutex::new(db::CppDatabaseHost::new())));
+        store
+            .index_mut()
+            .attach_database(Arc::clone(&database_host));
 
         let mut session = Session {
             root: root.clone(),
-            database: Arc::clone(&database),
-            database_controller_owned: false,
+            database: Arc::clone(&database_host),
+            database_controller_owned,
             database_dirty_sources: HashSet::new(),
             database_dirty_renderings: std::sync::Mutex::new(HashSet::new()),
             database_pending_renderings: std::sync::Mutex::new(HashMap::new()),

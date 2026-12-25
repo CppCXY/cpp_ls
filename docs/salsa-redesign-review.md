@@ -4,6 +4,12 @@ This review replaces the "transient `ProjectIndex` from a snapshot" design used 
 design is not an optimisation and must not be extended. The current tree is at commit `9a8256fe`; the experiments
 below were reverted, so no frozen-database or second-host code is left behind.
 
+Current progress: **W1 is implemented.** The controller passes its `CppDatabaseHost` into Session construction
+(`Session::open_with_config_file_and_database` / `Session::with_config_and_database`), the Session never creates or
+swaps a text host, and the direct probe `snapshot_reads_see_the_indexed_overlay_workspace` passes. Because the old
+snapshot-handler fast paths depend on W2–W6, `snapshot_database_query` is temporarily gated off (W10); all handlers
+therefore use the old Session path until the snapshot-native read layer replaces them. W2–W9 remain to be removed.
+
 ## What Salsa actually provides
 
 Primary source: [Salsa 0.29, "Databases and runtime"](https://salsa-rs.github.io/salsa/plumbing/database_and_runtime.html)
@@ -71,6 +77,7 @@ Counts are `rg` counts at `9a8256fe`.
 | W7 | Snapshot-first handlers fall back to Session read lock | **16** handler files use `snapshot_database_query`; **35** `snapshot_query(` calls across **26** handler files | `src/handlers/**` | Snapshot inputs were incomplete/dormant and the old path was kept as safety net | Once the snapshot read layer is real, each handler has one path only. Delete its `snapshot_query`/Session fallback in the same slice as its read query rewrite. Do not add more snapshot-first fallbacks. |
 | W8 | Outer `RwLock<Option<Session>>` | **1** `AnalysisState.inner` cell | `src/context/analysis_state.rs` | Legacy request read lock and controller access | Remove after W1–W7: updates use the single writer queue; requests receive `CppSnapshot` and never acquire this lock. |
 | W9 | `CppSnapshot` carries 19 copied input-handle table fields and host snapshots copy them into the transient facade | **19** fields in `CppSnapshot`; `CppDatabaseHost::from_snapshot` copies them | `src/db/mod.rs` | Input handles live in host-owned `Arc<HashMap<...>>` tables instead of Salsa-governed published state | Keep only cheap `Arc` handles on the real snapshot; keep one published-input owner in the controller/Salsa rather than recreating them in a second host. |
+| W10 | Snapshot-handler integration was temporarily disabled while W1 is activated and the read layer is rebuilt | **1** const gate in `snapshot_database_query` | `src/context/query_runner.rs` | The old handler snapshot paths depend on W2–W6; with one real host they hit the invalid transient facade | Delete once the snapshot-native read queries and one handler slice are green; it must not become a permanent switch. Keep the old Session path as the active path meanwhile, so the server stays green. |
 
 W1 is the prerequisite: without one shared host the other snapshot readers never see published index data. W2–W5
 are the temporary facade that made the handler pass look complete and must be removed before any performance or

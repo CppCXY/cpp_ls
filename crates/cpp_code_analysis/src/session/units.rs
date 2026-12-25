@@ -15,7 +15,6 @@ use crate::TranslationUnit;
 use crate::VfsFile;
 use crate::cache;
 use crate::completion;
-use crate::db;
 use crate::effect;
 use crate::index;
 use crate::index::types::ComputedType;
@@ -145,18 +144,6 @@ impl<F: FileProvider + Clone> Session<F> {
     /// **The file with this id, borrowed from the VFS** — no read and no allocation.
     pub fn file(&self, id: FileId) -> Option<&VfsFile> {
         self.vfs.get_ref(id)
-    }
-
-    /// **Attach the server's Salsa database host.** The written-layer accessors (`tokens_of`, `written_file`) then
-    /// answer from its memoized queries. They take a short-lived snapshot and clone the `Arc`-backed result, so the
-    /// snapshot never outlives the call; the Session lock is not held by the database and vice versa.
-    pub fn attach_database(&mut self, database: Arc<std::sync::Mutex<db::CppDatabaseHost>>) {
-        if !self.database_controller_owned {
-            self.database_controller_owned = true;
-            self.database_dirty_sources
-                .extend(self.vfs.files().map(|file| file.id));
-        }
-        self.database = database;
     }
 
     /// **Mark a VFS file whose source state changed.** Called by the mutation paths; the next server update
