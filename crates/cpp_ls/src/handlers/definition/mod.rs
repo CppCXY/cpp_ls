@@ -163,7 +163,14 @@ pub async fn on_goto_definition_handler(
             }
             let found = match snapshot.definitions_at(&view, offset)? {
                 Known::Yes(found) => found,
-                _ => return template_parameter_location(&view, offset),
+                _ => {
+                    if let Some(answer) =
+                        a_definition_in_the_headers_unit_in_snapshot(&snapshot, &view, offset)
+                    {
+                        return Some(answer);
+                    }
+                    return template_parameter_location(&view, offset);
+                }
             };
             let found = handlers::references::narrowed_to_the_cursors_class_in_snapshot(
                 &snapshot,
@@ -359,6 +366,77 @@ pub async fn on_goto_definition_handler(
         }
     })
     .await
+}
+
+/// Snapshot-native form of [`a_definition_in_the_headers_unit`]: a header's unresolved prefix
+/// names are looked up in the translation unit chosen by the snapshot's header-context state.
+fn a_definition_in_the_headers_unit_in_snapshot(
+    snapshot: &cpp_code_analysis::db::CppSnapshot,
+    view: &FileView,
+    offset: file::coordinates::ReadingOffset,
+) -> Option<GotoDefinitionResponse> {
+    let unit = snapshot.header_context_of(&view.path)?;
+    let (name, _) = sema::resolve::qualified_name_at(&view.root, offset.get())?;
+    if let Some(Known::Yes(found)) = snapshot.definitions_by_name(&name, &unit) {
+        let declaration = found
+            .found
+            .iter()
+            .find(|definition| {
+                snapshot
+                    .definition_parts(definition)
+                    .is_some_and(|(_, fact)| fact.scope.is_none())
+            })
+            .or_else(|| found.found.first());
+        if let Some(declaration) = declaration
+            && let Some((file, fact)) = snapshot.definition_parts(declaration)
+            && let Some(uri) = path_to_uri(&file)
+            && let Some(declaring) = snapshot
+                .file_id_of_path(&file)
+                .and_then(|id| snapshot.file(id))
+        {
+            return Some(GotoDefinitionResponse::Scalar(Location {
+                uri,
+                range: Range::new(
+                    position_in_file(&declaring, fact.name_range.start_offset)?,
+                    position_in_file(&declaring, fact.name_range.end_offset())?,
+                ),
+            }));
+        }
+    }
+    let site = snapshot
+        .header_context_sites(&view.path)
+        .into_iter()
+        .find(|site| {
+            file::paths::normalize_path(&site.includer, cfg!(windows))
+                == file::paths::normalize_path(&unit, cfg!(windows))
+        })?;
+    let at = site.at?;
+    let written = snapshot
+        .file_id_of_path(&unit)
+        .and_then(|id| snapshot.written_file(id))?;
+    let at_offset = at.start_offset;
+    let token = written.tokens.tokens.iter().find(|token| {
+        token.kind == cpp_parser::CppTokenKind::Identifier
+            && token.range.start_offset <= at_offset
+            && at_offset < token.range.end_offset()
+    })?;
+    let token_name = written
+        .tokens
+        .source
+        .get(token.range.start_offset..token.range.end_offset())?;
+    let Known::Yes(found) =
+        snapshot.macro_definition(token_name, &written.tokens.path, at_offset)?
+    else {
+        return None;
+    };
+    let declaring = snapshot.file(snapshot.file_id_of_path(&found.file)?)?;
+    Some(GotoDefinitionResponse::Scalar(Location {
+        uri: path_to_uri(&found.file)?,
+        range: Range::new(
+            position_in_file(&declaring, found.fact.range.start_offset)?,
+            position_in_file(&declaring, found.fact.range.end_offset())?,
+        ),
+    }))
 }
 
 /// **A header name whose declaration lives in the unit that includes it.** The same two questions the hover asks:
