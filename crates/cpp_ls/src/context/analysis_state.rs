@@ -1815,6 +1815,15 @@ mod tests {
             ),
             "the snapshot definitions query returns the indexed declaration"
         );
+        assert!(
+            matches!(
+                snapshot
+                    .definitions_in_scope("widget_value", path)
+                    .expect("the snapshot scoped definitions query has workspace inputs"),
+                cpp_code_analysis::Known::Yes(_)
+            ),
+            "the snapshot scoped definitions query returns the indexed declaration"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -3488,61 +3488,7 @@ impl ProjectIndex {
         name: &str,
         visible_from: &Path,
     ) -> Known<ProjectDefinitions> {
-        // The reason is passed through as it stands: this method has nothing to add to `NotDeclaredHere`,
-        // `Ambiguous` or `ConditionalCompilation`, and re-asking the query to keep the value would run a visibility
-        // walk twice for an answer that is already in hand.
-        let mut found = match self.definitions(name, visible_from) {
-            Known::Yes(found) => found,
-            other => return other,
-        };
-
-        // A qualified spelling names the scope it writes, so the key is already as narrow as the language's.
-        if name.contains("::") {
-            return Known::Yes(found);
-        }
-
-        // **One lookup per distinct scope**, not per fact: an overload set is several facts in one scope, and a
-        // visibility walk per candidate would be paid once per overload rather than once per class.
-        let mut decided: Vec<(String, bool)> = Vec::new();
-        let mut kept = Vec::with_capacity(found.found.len());
-        // **A C enumeration has no scoped form.** In C the enumerators are ordinary names in the enclosing scope;
-        // the fact's `scope` names the enum only because that is where the declaration is written. Dropping it
-        // because its scope "names a class" is a C++ rule — measured on neovim's `EVENT_BUFADD`, whose `auto_event`
-        // enumerator has no jump from a `.c` file. A C++ `enum class` keeps the scoped exclusion.
-        let c_file = visible_from
-            .extension()
-            .is_some_and(|extension| extension == "c");
-
-        for declaration in found.found {
-            let Some(fact) = self.definition_fact(&declaration) else {
-                continue;
-            };
-            let Some(scope) = fact.scope.clone() else {
-                // File scope: exactly where a bare name looks.
-                kept.push(declaration);
-                continue;
-            };
-
-            let a_class = match decided.iter().find(|(known, _)| *known == scope) {
-                Some((_, answer)) => *answer,
-                None => {
-                    let answer = self.scope_names_a_class(&scope, visible_from);
-                    decided.push((scope.to_string(), answer));
-                    answer
-                }
-            };
-
-            if !a_class || (c_file && fact.enumerator) {
-                kept.push(declaration);
-            }
-        }
-
-        if kept.is_empty() {
-            return Known::Unknown(UnknownReason::NotDeclaredHere(Box::from(name)));
-        }
-
-        found.found = kept;
-        Known::Yes(found)
+        definitions_in_scope_with(self, name, visible_from)
     }
 
     /// **Does the scope a qualified spelling names hold declarations as a class?** — the question
@@ -3553,12 +3499,7 @@ impl ProjectIndex {
     /// fact's `name` is `Name` and its scope is `Outer`), and taking that for a class called `Name` would hide the
     /// members of a namespace that happens to have a same-named class somewhere inside it.
     pub(crate) fn scope_names_a_class(&self, scope: &str, visible_from: &Path) -> bool {
-        self.files_declaring(scope, visible_from)
-            .iter()
-            .any(|declaration| {
-                declaration.fact.kind == DeclKind::Type
-                    && declaration.fact.qualified_name() == scope
-            })
+        scope_names_a_class_with(self, scope, visible_from)
     }
 
     /// **What kind of thing a name is, when every declaration the index holds for it agrees** — and
@@ -5930,4 +5871,78 @@ pub(crate) fn definition_with<V: VisibilityReader>(
         Known::Unknown(reason) => Known::Unknown(reason),
         Known::No => Known::No,
     }
+}
+
+pub(crate) fn scope_names_a_class_with<V: VisibilityReader>(
+    view: &V,
+    scope: &str,
+    visible_from: &Path,
+) -> bool {
+    files_declaring_with(view, scope, visible_from)
+        .iter()
+        .any(|declaration| {
+            declaration.fact.kind == DeclKind::Type && declaration.fact.qualified_name() == scope
+        })
+}
+
+pub(crate) fn definitions_in_scope_with<V: VisibilityReader>(
+    view: &V,
+    name: &str,
+    visible_from: &Path,
+) -> Known<ProjectDefinitions> {
+    // The reason is passed through as it stands: this method has nothing to add to `NotDeclaredHere`,
+    // `Ambiguous` or `ConditionalCompilation`, and re-asking the query to keep the value would run a visibility
+    // walk twice for an answer that is already in hand.
+    let mut found = match definitions_with(view, name, visible_from) {
+        Known::Yes(found) => found,
+        other => return other,
+    };
+
+    // A qualified spelling names the scope it writes, so the key is already as narrow as the language's.
+    if name.contains("::") {
+        return Known::Yes(found);
+    }
+
+    // **One lookup per distinct scope**, not per fact: an overload set is several facts in one scope, and a
+    // visibility walk per candidate would be paid once per overload rather than once per class.
+    let mut decided: Vec<(String, bool)> = Vec::new();
+    let mut kept = Vec::with_capacity(found.found.len());
+    // **A C enumeration has no scoped form.** In C the enumerators are ordinary names in the enclosing scope;
+    // the fact's `scope` names the enum only because that is where the declaration is written. Dropping it
+    // because its scope "names a class" is a C++ rule — measured on neovim's `EVENT_BUFADD`, whose `auto_event`
+    // enumerator has no jump from a `.c` file. A C++ `enum class` keeps the scoped exclusion.
+    let c_file = visible_from
+        .extension()
+        .is_some_and(|extension| extension == "c");
+
+    for declaration in found.found {
+        let Some(fact) = view.fact(declaration.fact) else {
+            continue;
+        };
+        let Some(scope) = fact.scope.clone() else {
+            // File scope: exactly where a bare name looks.
+            kept.push(declaration);
+            continue;
+        };
+
+        let a_class = match decided.iter().find(|(known, _)| *known == scope) {
+            Some((_, answer)) => *answer,
+            None => {
+                let answer = scope_names_a_class_with(view, &scope, visible_from);
+                decided.push((scope.to_string(), answer));
+                answer
+            }
+        };
+
+        if !a_class || (c_file && fact.enumerator) {
+            kept.push(declaration);
+        }
+    }
+
+    if kept.is_empty() {
+        return Known::Unknown(UnknownReason::NotDeclaredHere(Box::from(name)));
+    }
+
+    found.found = kept;
+    Known::Yes(found)
 }

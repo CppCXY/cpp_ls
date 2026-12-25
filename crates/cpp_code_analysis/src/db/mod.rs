@@ -347,6 +347,15 @@ impl CppSnapshot {
         Some(index::project::definitions_with(self, name, from))
     }
 
+    pub fn definitions_in_scope(
+        &self,
+        name: &str,
+        from: &Path,
+    ) -> Option<Known<ProjectDefinitions>> {
+        self.workspace_files_input()?;
+        Some(index::project::definitions_in_scope_with(self, name, from))
+    }
+
     pub fn definition_parts(&self, definition: &ProjectDefinition) -> Option<(PathBuf, DeclFact)> {
         Some((
             self.path_of_file_id(definition.file)?,
