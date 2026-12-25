@@ -34,7 +34,6 @@
 //! * **不猜**。命中只有三种归宿：确定是它（`Use`）、确定不是（计数进 `rejected`）、可能但说不准
 //!   （`Uncertain` 带 `UnknownReason`）。
 
-use crate::summary;
 use cpp_parser::lex;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};

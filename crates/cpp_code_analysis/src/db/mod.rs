@@ -209,6 +209,39 @@ impl CppSnapshot {
         self.workspace_status.unreal
     }
 
+    pub fn visible_walk(&self, from: &Path) -> Option<Arc<VisibilityWalkResult>> {
+        let workspace_files = self.workspace_files_input()?;
+        let workspace = self.workspace_file_map_input()?;
+        let unit_closures = self.unit_closures_table_input()?;
+        let root = PathKey::new(self.db(), index::project::normalize(from));
+        Some(workspace_visibility_walk(
+            self.db(),
+            workspace_files,
+            workspace,
+            unit_closures,
+            self.root_macros?,
+            self.default_macros?,
+            self.module_interface_overrides?,
+            root,
+        ))
+    }
+
+    /// The ordered include/module closure of `from`, without an implicit host snapshot.
+    pub fn visible_files(&self, from: &Path) -> Option<Vec<(String, IncludeVisibility)>> {
+        let from = index::project::normalize(from);
+        let walk = self.visible_walk(Path::new(&from))?;
+        let mut order = Vec::with_capacity(walk.seen.visibility.len() + 1);
+        order.push((from.clone(), IncludeVisibility::Unconditional));
+        order.extend(
+            walk.seen
+                .visibility
+                .iter()
+                .filter(|(path, _)| **path != from)
+                .map(|(path, visibility)| (path.clone(), *visibility)),
+        );
+        Some(order)
+    }
+
     pub fn members_of(&self, view: &FileView, written_type: &str) -> Option<Known<MemberList>> {
         self.workspace_files_input()?;
         if self.unreal_enabled() {
@@ -857,6 +890,7 @@ impl Default for CppDatabaseHost {
             &db,
             Arc::new(HashMap::new()),
         ));
+        let unit_closures_table = Some(UnitClosuresInput::new(&db, Arc::new(HashMap::new())));
         Self {
             db,
             sources: Arc::new(HashMap::new()),
@@ -866,7 +900,7 @@ impl Default for CppDatabaseHost {
             file_summaries: Arc::new(HashMap::new()),
             cooked_readings: Arc::new(HashMap::new()),
             unit_closures: Arc::new(HashMap::new()),
-            unit_closures_table: None,
+            unit_closures_table,
             root_macros,
             default_macros,
             workspace_files: None,

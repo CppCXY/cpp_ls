@@ -14,7 +14,10 @@ real change; the full cpp_ls suite passes with snapshot handlers enabled. **W3, 
 handler `with_read_index` calls and the API are gone; macro definition lookup, member facts/spellings,
 `every_fact_named`, `name_references` and class narrowing read the snapshot directly. `SnapshotFiles` shares source
 `Arc<str>` values instead of cloning a `CppSnapshot`, and `CppSnapshot` is no longer `Clone`. **W2 has 6 remaining
-`ProjectIndex::from_snapshot(self)` call sites.** W2/W6–W9 remain to be removed.
+`ProjectIndex::from_snapshot(self)` call sites.** The snapshot-native visibility foundation is in place:
+`CppSnapshot::visible_walk` / `visible_files` call `workspace_visibility_walk` directly over snapshot input handles;
+`CppDatabaseHost` now also owns a permanent empty unit-closures input, so no request has to create or write one.
+W2/W6–W9 remain to be removed.
 
 ## What Salsa actually provides
 

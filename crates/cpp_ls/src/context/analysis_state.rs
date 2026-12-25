@@ -1774,6 +1774,15 @@ mod tests {
                 .any(|declaration| declaration.name == "widget_value"),
             "the snapshot summary carries the indexed declaration"
         );
+        let visible = snapshot
+            .visible_files(path)
+            .expect("the snapshot visibility walk sees the workspace inputs");
+        assert!(
+            visible
+                .iter()
+                .any(|(visible_path, _)| visible_path.ends_with("main.cpp")),
+            "the snapshot visibility walk starts from the file itself"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
