@@ -219,3 +219,8 @@ snapshot 读取，不再为了那条提示取 Session 读锁；rename edit 的 p
 
 新增 `occurrence_at_source`（纯 module/partition 扫描）；prepareRename 先走 snapshot：module 名称、非宏符号的
 range/placeholder 都由 snapshot 生成。宏仍回退 Session；真正的 rename edit 仍走旧路径。
+
+## Step 4 扩展：rename symbol edit
+
+rename 的 symbol（含 local）编辑路径迁到 snapshot：snapshot definitions、local references / name_level_offsets、
+WorkspaceStatus 的 root/pending 与 snapshot source 位置。module/macro rename 仍回退 Session。

@@ -216,6 +216,48 @@ pub async fn on_rename(
     let position = params.text_document_position.position;
     let new_name = params.new_name;
 
+    let snapshot_uri = uri.clone();
+    let snapshot_position = position.clone();
+    let snapshot_new_name = new_name.clone();
+    let snapshot_answer =
+        snapshot_database_query(context.analysis(), cancel_token.clone(), move |snapshot| {
+            let path = uri_to_file_path(&snapshot_uri)?;
+            let id = snapshot.file_id_for_path(&path)?;
+            let written = snapshot.written_file(id)?;
+            let in_the_file =
+                util::file_offset_at_position_in_written(&written.tokens, snapshot_position)?;
+            if modules::occurrence_at_source(&written.tokens.source, in_the_file).is_some() {
+                return None;
+            }
+            if let Some(token) = written.tokens.tokens.iter().find(|token| {
+                token.kind == CppTokenKind::Identifier
+                    && token.range.start_offset <= in_the_file.get()
+                    && in_the_file.get() < token.range.end_offset()
+            }) {
+                let name = written
+                    .tokens
+                    .source
+                    .get(token.range.start_offset..token.range.end_offset())?;
+                if snapshot.with_read_index(|index| !index.files_defining_macro(name).is_empty())? {
+                    return None;
+                }
+            }
+            let view = snapshot.view(&path)?;
+            let offset = view.reading_offset_of(in_the_file)?;
+            workspace_edit_of_renaming_a_symbol_in_snapshot(
+                &snapshot,
+                &view,
+                offset,
+                &snapshot_new_name,
+            )
+        })
+        .await;
+    match snapshot_answer {
+        RequestOutcome::Ready(edit) => return RequestOutcome::Ready(edit),
+        RequestOutcome::Cancelled(source) => return RequestOutcome::Cancelled(source),
+        RequestOutcome::Missing | RequestOutcome::Failed { .. } => {}
+    }
+
     snapshot_query(context.analysis(), cancel_token, move |session| {
         let path = uri_to_file_path(&uri)?;
         let written = session.written_file(&path)?;
@@ -420,6 +462,127 @@ pub fn workspace_edit_of_renaming_a_symbol<F: FileProvider + Clone>(
         change_annotations: None,
     })
 }
+fn workspace_edit_of_renaming_a_symbol_in_snapshot(
+    snapshot: &cpp_code_analysis::db::CppSnapshot,
+    view: &FileView,
+    offset: file::coordinates::ReadingOffset,
+    new_name: &str,
+) -> Option<WorkspaceEdit> {
+    let Known::Yes(defined) = snapshot.definitions_at(view, offset)? else {
+        return None;
+    };
+    let first = defined.found.first()?;
+    let name = snapshot.definition_parts(first)?.1.name.clone();
+    if !is_one_identifier(new_name) {
+        log::debug!("refusing a rename to {new_name:?}: not a single identifier");
+        return None;
+    }
+    if snapshot.pending() > 0 {
+        log::debug!(
+            "refusing to rename `{name}`: {} file(s) are queued, so the search would be partial",
+            snapshot.pending()
+        );
+        return None;
+    }
+    let local_definition = defined.found.iter().any(|definition| {
+        snapshot
+            .definition_parts(definition)
+            .is_some_and(|(_, fact)| fact.local)
+    });
+    if local_definition {
+        let locals = sema::declarations::local_references_of(&view.scopes, &view.root);
+        let (_, at_the_cursor) =
+            sema::resolve::name_at_including_directives(&view.root, offset.get())?;
+        let uses: Vec<u32> = locals
+            .iter()
+            .find(|entry| {
+                entry.declared_at as usize == at_the_cursor.start_offset
+                    || entry
+                        .uses
+                        .iter()
+                        .any(|at| *at as usize == at_the_cursor.start_offset)
+            })
+            .map(|entry| entry.uses.clone())
+            .unwrap_or_default();
+        let mut ranges: Vec<u32> = vec![at_the_cursor.start_offset as u32];
+        ranges.extend(uses);
+        let mut changes: HashMap<lsp_types::Uri, Vec<TextEdit>> = HashMap::new();
+        let held = snapshot.file(snapshot.file_id_for_path(&view.path)?)?;
+        let uri = path_to_uri(&view.path)?;
+        for at in ranges {
+            let Some((_, range)) =
+                sema::resolve::name_at_including_directives(&view.root, at as usize)
+            else {
+                continue;
+            };
+            let (Some(start), Some(end)) = (
+                position_in_file(&held, range.start_offset),
+                position_in_file(&held, range.end_offset()),
+            ) else {
+                return None;
+            };
+            changes.entry(uri.clone()).or_default().push(TextEdit {
+                range: lsp_types::Range::new(start, end),
+                new_text: new_name.to_string(),
+            });
+        }
+        return Some(WorkspaceEdit {
+            changes: Some(changes),
+            document_changes: None,
+            change_annotations: None,
+        });
+    }
+
+    let found = handlers::references::name_level_offsets_in_snapshot(snapshot, view, offset, true)?;
+    if found.is_empty() {
+        return None;
+    }
+    let root = snapshot.workspace_root();
+    if root.as_os_str().is_empty() {
+        return None;
+    }
+    if let Some(outside) = found
+        .iter()
+        .map(|(file, _)| file)
+        .find(|file| !util::is_inside(file, root))
+    {
+        log::warn!(
+            "refusing to rename `{name}`: {} is outside the project",
+            outside.display()
+        );
+        return None;
+    }
+    let mut changes: HashMap<lsp_types::Uri, Vec<TextEdit>> = HashMap::new();
+    for (file, range) in found {
+        let Some(held) = snapshot
+            .file_id_for_path(&file)
+            .and_then(|id| snapshot.file(id))
+        else {
+            log::warn!(
+                "refusing to rename `{name}`: {} is not held, so its edits cannot be placed",
+                file.display()
+            );
+            return None;
+        };
+        let (Some(uri), Some(start), Some(end)) = (
+            path_to_uri(&file),
+            position_in_file(&held, range.start_offset),
+            position_in_file(&held, range.end_offset()),
+        ) else {
+            return None;
+        };
+        changes.entry(uri).or_default().push(TextEdit {
+            range: lsp_types::Range::new(start, end),
+            new_text: new_name.to_string(),
+        });
+    }
+    Some(WorkspaceEdit {
+        changes: Some(changes),
+        document_changes: None,
+        change_annotations: None,
+    })
+}
+
 /// The edits that rename the macro at `offset`, or `None` for any of the refusals the module documents.
 ///
 /// Generic over the file provider for the same reason [`crate::handlers::references::locations`] is: a test can
