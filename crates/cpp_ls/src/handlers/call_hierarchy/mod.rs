@@ -58,9 +58,7 @@ use std::path::PathBuf;
 use tokio_util::sync::CancellationToken;
 
 use super::RegisterCapabilities;
-use crate::context::{
-    RequestOutcome, ServerContextSnapshot, snapshot_database_query, snapshot_query,
-};
+use crate::context::{RequestOutcome, ServerContextSnapshot, snapshot_database_query};
 use crate::util::{offset_at_position, path_to_uri, position_in_file, uri_to_file_path};
 
 pub async fn on_prepare_call_hierarchy(
@@ -74,6 +72,9 @@ pub async fn on_prepare_call_hierarchy(
     log::debug!("call hierarchy: prepare asked at {position:?}");
     log::debug!("call hierarchy: prepare returned, asking the session");
 
+    if let Some(path) = uri_to_file_path(&uri) {
+        let _ = context.analysis().prepare_for_a_diagnostic(&path).await;
+    }
     let snapshot_uri = uri.clone();
     let snapshot_position = position;
     let snapshot_answer =
@@ -87,18 +88,11 @@ pub async fn on_prepare_call_hierarchy(
     match snapshot_answer {
         RequestOutcome::Ready(items) => return RequestOutcome::Ready(items),
         RequestOutcome::Cancelled(source) => return RequestOutcome::Cancelled(source),
-        RequestOutcome::Missing | RequestOutcome::Failed { .. } => {}
+        RequestOutcome::Missing => return RequestOutcome::Missing,
+        RequestOutcome::Failed { code, message } => {
+            return RequestOutcome::Failed { code, message };
+        }
     }
-
-    snapshot_query(context.analysis(), cancel_token, move |session| {
-        let path = uri_to_file_path(&uri)?;
-        log::debug!("call hierarchy: inside the query for {}", path.display());
-        let view = session.view_of_the_rendering_now(&path)?;
-        let offset = offset_at_position(&view, position)?;
-        let item = item_at(session, &view, offset.get())?;
-        Some(vec![item])
-    })
-    .await
 }
 
 pub async fn on_incoming_calls(
@@ -111,6 +105,7 @@ pub async fn on_incoming_calls(
         return RequestOutcome::Missing;
     };
 
+    let _ = context.analysis().prepare_for_a_diagnostic(&path).await;
     let snapshot_path = path.clone();
     let snapshot_item = item.clone();
     let snapshot_answer =
@@ -131,23 +126,11 @@ pub async fn on_incoming_calls(
     match snapshot_answer {
         RequestOutcome::Ready(calls) => return RequestOutcome::Ready(calls),
         RequestOutcome::Cancelled(source) => return RequestOutcome::Cancelled(source),
-        RequestOutcome::Missing | RequestOutcome::Failed { .. } => {}
+        RequestOutcome::Missing => return RequestOutcome::Missing,
+        RequestOutcome::Failed { code, message } => {
+            return RequestOutcome::Failed { code, message };
+        }
     }
-
-    snapshot_query(context.analysis(), cancel_token, move |session| {
-        let view = session.view_of_the_rendering_now(&path)?;
-        // The name the item points at: its `selection_range`'s start is the declaration's own name.
-        let offset = offset_at_position(&view, item.selection_range.start)?;
-        let Known::Yes(defined) = session.definitions(&view, offset) else {
-            return None;
-        };
-        let target = session
-            .definition_fact(defined.found.first()?)?
-            .name
-            .clone();
-        Some(incoming_calls_of(session, &view, offset.get(), &target))
-    })
-    .await
 }
 
 pub async fn on_outgoing_calls(
@@ -160,6 +143,7 @@ pub async fn on_outgoing_calls(
         return RequestOutcome::Missing;
     };
 
+    let _ = context.analysis().prepare_for_a_diagnostic(&path).await;
     let snapshot_path = path.clone();
     let snapshot_item = item.clone();
     let snapshot_answer =
@@ -172,15 +156,11 @@ pub async fn on_outgoing_calls(
     match snapshot_answer {
         RequestOutcome::Ready(calls) => return RequestOutcome::Ready(calls),
         RequestOutcome::Cancelled(source) => return RequestOutcome::Cancelled(source),
-        RequestOutcome::Missing | RequestOutcome::Failed { .. } => {}
+        RequestOutcome::Missing => return RequestOutcome::Missing,
+        RequestOutcome::Failed { code, message } => {
+            return RequestOutcome::Failed { code, message };
+        }
     }
-
-    snapshot_query(context.analysis(), cancel_token, move |session| {
-        let view = session.view_of_the_rendering_now(&path)?;
-        let offset = offset_at_position(&view, item.selection_range.start)?;
-        Some(outgoing_calls_of(session, &view, offset.get()))
-    })
-    .await
 }
 
 /// **The function the cursor names**, as one item — or `None` for a name that is not a callable.
