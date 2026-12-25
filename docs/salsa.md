@@ -407,3 +407,13 @@ Known temporary compromises which must be removed, not extended:
    on by default.
 4. **Session lock**: request-scoped `CppSnapshot` ownership, single writer; remove the outer lock only after
    ProjectIndex no longer owns mutable answer caches.
+
+## Known gap after the snapshot handler pass
+
+A probe (`snapshot_queries_see_the_indexed_overlay_workspace`) showed that the new snapshot summary/identity readers are
+dormant in the server until the Session and its ProjectIndex share the AnalysisState Salsa host: `Session::
+attach_database` used to switch only the text/rendering host, while summary and identity publication stayed in the
+Session's private host. Reattaching the index and enabling snapshots made the cpp_ls suite fail in 14 snapshot handler
+cases (hangs/internal errors, e.g. code lens resolve, call/type hierarchy, definition and rename), so that activation
+was reverted for now. Do not remove the Session RwLock until the host-sharing probe passes AND the full cpp_ls suite
+stays green with snapshot fast paths actually active.
