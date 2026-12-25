@@ -163,6 +163,9 @@ pub(crate) fn a_class_scoped_by_another_files_macro_body_is_scoped_through_the_s
         !matches!(first, Known::Yes(_)),
         "the first request cannot answer from a header read without its macro body: {first:?}"
     );
+    for path in session.index().refinement_misses("std::Widget", &main) {
+        session.want_refinement(&path);
+    }
 
     // **And the next pump serves the ask.** This is the whole contract; nothing about *when* the pump runs is
     // asserted, only that asking is what makes the second answer exist.
@@ -221,6 +224,9 @@ pub(crate) fn a_class_scoped_by_another_files_macro_body_is_scoped_through_the_s
         !matches!(first, Known::Yes(_)),
         "the re-read file is not scoped yet: {first:?}"
     );
+    for path in session.index().refinement_misses("studio::Widget", &main) {
+        session.want_refinement(&path);
+    }
     session.index_everything();
     let moved = session.index().definition("studio::Widget", &main);
     let Known::Yes(moved) = moved else {

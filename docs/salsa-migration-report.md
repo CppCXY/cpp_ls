@@ -74,26 +74,12 @@ member-list / completion 的 host answer memo。派生答案现在从显式 Sals
 
 这些不是答案缓存；cooked readings 的存储已迁到 Salsa input，剩余的是预算/队列调度状态；Session 外层锁仍是后续独立阶段。
 
-## 补充：refinement side effect 收敛
+## 补充：refinement request 显式结果
 
-`certain_declarations` 与 `definitions_inner` 已不再调用 `ask_for_refinement`；miss 的 refinement 请求通过
-`ProjectIndex::note_refinement_miss` 显式记录，由 `definitions` / `kind_of` / `visible_declaration_files` 的
-public lookup facade 在 `NotDeclaredHere` 后调用。核心 lookup 查询已无副作用；队列仍属于 controller hand-off，
-后续可进一步改成 explicit query result / request 返回值。
-
-## 验证
-
-```text
-cargo test --release -p cpp_code_analysis --tests
-  cpp_code_analysis --lib: 1095 passed
-  integration tests: 1310 passed; 0 failed; 1 ignored
-
-cargo test --release -p cpp_ls --test suite
-  150 passed; 0 failed; 1 ignored
-
-cargo check -p cpp_ls
-  passed
-```
-
-说明：以上包含 cpp_ls suite 的 latency 测试；本轮未重新执行 docs/salsa.md 中提到的真实项目
-`cpp_inspect --cook diagnostics` 与 CodeLens probe 基准。
+- `ProjectIndex::ask_for_refinement` / `take_refinement_asks` / `refinement_asks` Mutex 已删除；
+- 新增纯结果方法 `ProjectIndex::refinement_misses(name, visible_from) -> Vec<PathBuf>`；
+- `Session::definition` 和 `Session::definitions` 在 `NotDeclaredHere` 后调用
+  `refinement_misses`，然后把结果交给现有 `Session::want_refinement`（Session 自己的 queue）；
+- pump 不再从 `ProjectIndex` drain refinement requests；
+- 注意：其他直接调用 `ProjectIndex::definition` / `kind_of` / `visible_declaration_files` 的旧路径不再自动
+  enqueue refinement；后续逐一切到显式结果或 Session facade。

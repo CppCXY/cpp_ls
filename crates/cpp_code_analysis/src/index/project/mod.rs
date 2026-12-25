@@ -523,14 +523,6 @@ pub struct ProjectIndex {
     /// while the four walks from the headers it includes survive. A file the index has **never** seen still clears
     /// the whole map, because a new file can change how an `#include "x.h"` resolves for a closure that does not
     /// contain it. See [`ProjectIndex::insert_at`] and [`ProjectIndex::forget`].
-    /// **Files a query found it could not answer from, and wants refined** — see
-    /// [`ProjectIndex::ask_for_refinement`].
-    ///
-    /// A query cannot refine: refining is a walk of the file's closure and belongs to the pump, which is the one
-    /// place that may spend it. What a query *can* say is which file would have answered — so it leaves the answer
-    /// here and the session drains it (see `Session::advance`), the same shape `refined_on_request` already has for
-    /// a file a request named.
-    refinement_asks: std::sync::Mutex<HashSet<PathBuf>>,
     /// **The walks being built right now**, by root — the single-flight that keeps one cold closure from being walked
     /// twice.
     ///

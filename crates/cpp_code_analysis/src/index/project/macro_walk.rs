@@ -3920,11 +3920,7 @@ impl ProjectIndex {
     /// leaving the order alone would make the list depend on hashing, and a client's peek list would reorder
     /// itself between two identical requests.
     pub fn definitions(&self, name: &str, visible_from: &Path) -> Known<ProjectDefinitions> {
-        let answer = self.definitions_inner(name, visible_from);
-        if matches!(&answer, Known::Unknown(UnknownReason::NotDeclaredHere(_))) {
-            self.note_refinement_miss(name, visible_from);
-        }
-        answer
+        self.definitions_inner(name, visible_from)
     }
 
     pub(crate) fn definitions_inner(
@@ -4117,12 +4113,7 @@ impl ProjectIndex {
     pub fn kind_of(&self, name: &str, visible_from: &Path) -> Known<IndexedKind> {
         let (certain, _) = match self.certain_declarations(name, visible_from) {
             Ok(candidates) => candidates,
-            Err(reason) => {
-                if matches!(&reason, UnknownReason::NotDeclaredHere(_)) {
-                    self.note_refinement_miss(name, visible_from);
-                }
-                return Known::Unknown(reason);
-            }
+            Err(reason) => return Known::Unknown(reason),
         };
 
         // **A member's declaration cannot be what a bare spelling means.** `class TextRange { TextRange(); … }` files
@@ -4223,44 +4214,22 @@ impl ProjectIndex {
             && left.file != right.file
     }
 
-    /// **Ask for a file's reading to be refined**, because a query could not answer from it.
-    ///
-    /// The trigger is the one shape this index can *see*: a **qualified** name that found nothing while its bare name
-    /// exists **with no scope**. That is what a header looks like before it has been read through its macros — MSVC's
-    /// `<xmemory>` declares `allocator_traits` inside `_STD_BEGIN`, so the bare fact is filed at file scope and
-    /// `std::allocator_traits` does not exist until the file is re-read with the body in force.
-    ///
-    /// Measured on `EmmyLuaCodeStyle` with `<vector>` refined and `<xmemory>` not: `auto pos = _events.size();`
-    /// answered `_Alty_traits::size_type`, because `allocator_traits` had no members to look `size_type` up in.
-    ///
-    /// Idempotent and cheap — a set insert. The session decides when to serve it; see [`ProjectIndex::take_refinement_asks`].
-    pub fn ask_for_refinement(&self, path: impl Into<PathBuf>) {
-        if let Ok(mut asked) = self.refinement_asks.lock() {
-            asked.insert(path.into());
-        }
-    }
-
-    /// Record the refinement requests a qualified-name miss implies. Kept outside the candidate lookup so
-    /// `certain_declarations` / `definitions_inner` have no side effects; public lookup facades call this after a
-    /// `NotDeclaredHere` result (the queue is still drained by the controller pump).
-    pub fn note_refinement_miss(&self, name: &str, visible_from: &Path) {
+    /// **The files whose refinement a qualified miss implies.** Pure result of the lookup; the caller decides
+    /// whether to enqueue them with its controller (see `Session::want_refinement`). Kept outside
+    /// `certain_declarations` so the candidate lookup itself has no side effects.
+    pub fn refinement_misses(&self, name: &str, visible_from: &Path) -> Vec<PathBuf> {
         let Some((_, bare)) = split_at_the_last_scope(name) else {
-            return;
+            return Vec::new();
         };
-        for found in self.files_declaring(&bare, visible_from) {
-            if found.fact.scope.is_none() {
-                self.ask_for_refinement(found.file);
-            }
-        }
-    }
-
-    /// **Take the files a query asked for**, emptying the set — the session's half of
-    /// [`ProjectIndex::ask_for_refinement`].
-    pub fn take_refinement_asks(&self) -> Vec<PathBuf> {
-        self.refinement_asks
-            .lock()
-            .map(|mut asked| asked.drain().collect())
-            .unwrap_or_default()
+        let mut files: Vec<PathBuf> = self
+            .files_declaring(&bare, visible_from)
+            .into_iter()
+            .filter(|found| found.fact.scope.is_none())
+            .map(|found| found.file)
+            .collect();
+        files.sort();
+        files.dedup();
+        files
     }
 
     /// **The files a name can be declared in, from this file's view** — the plural, path-only answer an include
@@ -4271,14 +4240,8 @@ impl ProjectIndex {
     /// One query per **distinct spelling**, not one per use, is what keeps the caller from paying the visibility walk
     /// for every identifier.
     pub fn visible_declaration_files(&self, name: &str, visible_from: &Path) -> Vec<PathBuf> {
-        let (declarations, _) = match self.certain_declarations(name, visible_from) {
-            Ok(candidates) => candidates,
-            Err(reason) => {
-                if matches!(&reason, UnknownReason::NotDeclaredHere(_)) {
-                    self.note_refinement_miss(name, visible_from);
-                }
-                return Vec::new();
-            }
+        let Ok((declarations, _)) = self.certain_declarations(name, visible_from) else {
+            return Vec::new();
         };
         let mut files: Vec<PathBuf> = declarations
             .into_iter()

@@ -142,8 +142,8 @@ In progress / do not mistake for finished:
 - cooked readings are shared `Arc<CookedFile>` values and `insert_a_reading` publishes one
   `CookedReadingInput` per `(path, program)` into the shared Salsa host; replacement updates the same input,
   budget eviction / forget removes all inputs for the path. `CppSnapshot::cooked_readings(path)` returns those
-  handles and `cooked_reading` is a tracked query. The old `ProjectIndex.cooked` map still owns the same Arcs
-  while cooked-related queries are migrated.
+  handles and `cooked_reading` is a tracked query. `CookedReadingsInput` carries per-path `Readings` metadata;
+  `ProjectIndex.cooked` map and its `cooked_bytes` field are deleted.
 - names now derive from Salsa: `macro_definition_names` per summary; `FileNamePostings` per summary/cooked
   reading (`summary_name_postings` / `cooked_name_postings`); interned `NameKey` with
   `summary_postings_named` / `cooked_postings_named`. `name_postings`, `scope_postings`, `every_fact_named`,
@@ -181,11 +181,12 @@ In progress / do not mistake for finished:
   / `Vec<DeclFact>`; `Readings` is an immutable Salsa value. The duplicate `cooked_bytes` field is also removed —
   memory accounting and budget eviction derive bytes from active cooked states. The remaining cooked budget order
   queue, `forgotten_readings` and eviction counter are controller scheduling state, not answer caches.
-- refinement request side effect narrowed: `certain_declarations` / `definitions_inner` no longer call
-  `ask_for_refinement`; `ProjectIndex::note_refinement_miss` records the bare-name candidates explicitly after a
-  `NotDeclaredHere` result from the public `definitions` / `kind_of` / `visible_declaration_files` facades. The
-  refinement queue is still drained by the controller pump; converting that queue into an explicit query result is
-  the remaining follow-up.
+- **refinement request is explicit result**: `ProjectIndex::refinement_misses(name, visible_from)` is a pure
+  result; `ask_for_refinement`, `take_refinement_asks` and the `ProjectIndex.refinement_asks` Mutex are deleted.
+  `Session::definition` / `Session::definitions` call `want_refinement` for those paths after a qualified
+  `NotDeclaredHere`. The pump no longer drains a ProjectIndex queue. Other direct `ProjectIndex::definition` /
+  `kind_of` / `visible_declaration_files` callers do not currently queue refinements unless they call
+  `refinement_misses` explicitly (follow-up when they are moved behind a Session facade).
 
 - **answered-guard bundle memo removed**: `AnsweredGuardsInput`/`Value`/`Entry`, host storage, install/read helpers
   and the session's pre-collection/install pass are deleted; guard checks call pure `visibility_at` → `macros_at`.
@@ -272,10 +273,9 @@ Known temporary compromises which must be removed, not extended:
   already exists) is the next architectural step.
 - `Session` still has the outer `RwLock<Option<Session>>`.
 - pending staging maps for renderings/macro environments exist until publication.
-- `ProjectIndex.cooked`, summary/cooked caches, and the host input tables coexist until the remaining per-key answer
-  inputs are replaced by true tracked computation and the old caches are deleted.
-- controller hand-off state remains in `ProjectIndex`: `cooked_order`, `forgotten_readings`, `refinement_asks`,
-  `walking`, `synthetic_facts`, `view_paths`; these are queues/scheduling/request arenas rather than query answers.
+- controller scheduling state remains in `ProjectIndex`: `cooked_budget`, `cooked_order`, `cooked_evictions`,
+  `forgotten_readings`, `walking`, `synthetic_facts`, `view_paths`; these are queues/scheduling/request arenas rather
+  than query answers. `refinement_asks` is deleted (Session now calls `want_refinement` from explicit results).
 
 ## Migration inventory
 

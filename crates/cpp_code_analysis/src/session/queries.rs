@@ -369,6 +369,11 @@ impl<F: FileProvider + Clone> Session<F> {
                 }
             }
         }
+        if let Known::Unknown(UnknownReason::NotDeclaredHere(name)) = &found {
+            for path in self.store.index().refinement_misses(name, &view.path) {
+                self.want_refinement(&path);
+            }
+        }
         found
     }
 
@@ -556,7 +561,7 @@ impl<F: FileProvider + Clone> Session<F> {
             view.file_offset_of(ReadingOffset::new(at))
                 .map(|in_the_file| in_the_file.get())
         };
-        definitions_across_files(
+        let found = definitions_across_files(
             self.store.index(),
             &mut |path| self.view(path),
             &view.scopes,
@@ -564,7 +569,13 @@ impl<F: FileProvider + Clone> Session<F> {
             &view.path,
             offset.get(),
             &to_file,
-        )
+        );
+        if let Known::Unknown(UnknownReason::NotDeclaredHere(name)) = &found {
+            for path in self.store.index().refinement_misses(name, &view.path) {
+                self.want_refinement(&path);
+            }
+        }
+        found
     }
 
     /// **Every place the symbol at `offset` is written** — what `textDocument/references` asks.
