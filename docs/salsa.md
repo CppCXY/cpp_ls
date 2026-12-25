@@ -333,8 +333,9 @@ Known temporary compromises which must be removed, not extended:
   `CppSnapshot::macro_references_at_written` answers macro references from the same snapshot provider, so the
   normal references request no longer needs the Session read on the snapshot path; cases with unread/unavailable
   files and unresolved/ambiguous `type_at` answers still fall back.
-- `textDocument/typeDefinition` uses snapshot `type_at` + `definitions_by_name` for non-member type/value queries;
-  member-access type lookup (which needs substituted member lists) still uses the Session path.
+- `textDocument/typeDefinition` uses snapshot `type_at` + `definitions_by_name` for type/value queries. Snapshot
+  `members_of` runs the pure member list + template substitution when Unreal generation is disabled; member-access
+  type lookup therefore takes the snapshot path too. Unreal-generated members still fall back to Session.
 - `textDocument/definition` has a guarded snapshot path for an unambiguous single declaration: includes, module
   imports, macro uses and documentation links still go to the Session path; ambiguous/narrowed/multi-candidate cases
   also fall back. `CppSnapshot::header_at` is the include check used by the guard.

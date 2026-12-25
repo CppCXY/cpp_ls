@@ -66,6 +66,7 @@ impl CppDb for RootDatabase {}
 pub struct WorkspaceStatus {
     root: PathBuf,
     pending: usize,
+    unreal: bool,
 }
 
 /// **A read-only database view plus the input handles current at that revision.** A caller takes this once for a
@@ -169,6 +170,35 @@ impl CppSnapshot {
 
     pub fn workspace_root(&self) -> &Path {
         &self.workspace_status.root
+    }
+
+    pub fn unreal_enabled(&self) -> bool {
+        self.workspace_status.unreal
+    }
+
+    pub fn members_of(
+        &self,
+        view: &FileView,
+        written_type: &str,
+    ) -> Option<crate::Known<crate::MemberList>> {
+        self.workspace_files_input()?;
+        if self.unreal_enabled() {
+            return None;
+        }
+        let index = crate::index::project::ProjectIndex::from_snapshot(self);
+        let listed = crate::index::project::members_of(
+            &index,
+            &view.scopes,
+            &view.root,
+            &view.path,
+            written_type,
+        );
+        Some(crate::index::project::substituted_members(
+            &index,
+            &view.path,
+            written_type,
+            listed,
+        ))
     }
 
     pub fn code_lens_config(&self) -> Option<Option<bool>> {
@@ -868,10 +898,11 @@ impl CppDatabaseHost {
         }
     }
 
-    pub fn publish_workspace_status(&mut self, root: &Path, pending: usize) {
+    pub fn publish_workspace_status(&mut self, root: &Path, pending: usize, unreal: bool) {
         self.workspace_status = WorkspaceStatus {
             root: root.to_path_buf(),
             pending,
+            unreal,
         };
     }
 

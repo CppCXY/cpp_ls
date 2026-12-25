@@ -234,3 +234,9 @@ rename 的宏编辑路径也迁到 snapshot：`macro_references_at_written` + sn
 
 新增 `CppSnapshot::macro_signature_at` 与 `signatures_at`（snapshot index + snapshot views + snapshot written file
 doc comments）。signatureHelp handler 先走 snapshot；pending>0 或空签名回退旧 Session 路径。
+
+## Step 4 扩展：members_of 与 typeDefinition member path
+
+`WorkspaceStatus` 增加 unreal-enabled 标记（publish 于 update boundary）。新增 `CppSnapshot::members_of`：非 unreal
+时用 transient snapshot index 跑 members_of + substituted_members。typeDefinition 的 member-access 路径也切到
+snapshot；unreal 或无法确定时回退 Session。

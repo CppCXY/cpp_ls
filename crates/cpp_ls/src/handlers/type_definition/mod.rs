@@ -107,8 +107,9 @@ fn type_definitions_in_snapshot(
     offset: usize,
 ) -> Option<Vec<Location>> {
     let (start, end) = the_name_around(&view.source, offset);
-    if sema::resolve::member_access_at(&view.root, offset).is_some() {
-        return None;
+    if let Some(access) = sema::resolve::member_access_at(&view.root, offset) {
+        return the_members_type_in_snapshot(snapshot, view, &access)
+            .and_then(|spelling| declarations_of_a_type_in_snapshot(snapshot, view, &spelling));
     }
     for at in [end, start] {
         let Some(answer) = snapshot.type_at(view, file::coordinates::ReadingOffset::new(at)) else {
@@ -194,6 +195,37 @@ fn location_of_in_snapshot(
         uri,
         range: lsp_types::Range::new(start, end),
     })
+}
+
+fn the_members_type_in_snapshot(
+    snapshot: &cpp_code_analysis::db::CppSnapshot,
+    view: &FileView,
+    access: &sema::resolve::MemberAccess,
+) -> Option<String> {
+    let object = snapshot.type_at(
+        view,
+        file::coordinates::ReadingOffset::new(usize::from(access.object.text_range().start())),
+    )?;
+    let Known::Yes(object) = object else {
+        return None;
+    };
+    let class = the_name_of_a_type(&object.type_of)?;
+    let listed = snapshot.members_of(view, &class)?;
+    let Known::Yes(listed) = listed else {
+        return None;
+    };
+    let member = snapshot.with_read_index(|index| {
+        listed
+            .members
+            .iter()
+            .position(|member| index.member_name(member) == access.member.as_str())
+    })??;
+    let member = &listed.members[member];
+    snapshot.with_read_index(|index| {
+        index
+            .member_returns_spelling(member)
+            .or_else(|| index.member_type_spelling(member))
+    })?
 }
 
 /// **The declarations of the type of whatever is at `offset`** — the decision the handler makes, split out so it can be
