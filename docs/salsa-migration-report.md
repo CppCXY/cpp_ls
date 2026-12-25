@@ -116,3 +116,9 @@ formatting/rangeFormatting 的文本与 formatter 读取优先从 snapshot 获�
 
 `CppSnapshot::inactive_regions` 从发布后的 rendering 读取 exact inactive spans；publisher 优先用同一 snapshot 取
 spans 与 text，缺失 rendering 时才回退到原 Session 路径（并保留按需 cook 的 ask 语义）。
+
+## Step 4 扩展：documentLink
+
+新增 `CppSnapshot::summary` / `module_interfaces` 与纯函数 `module_imports_from_snapshot`。documentLink 的
+include 与可解析的 module imports 先由 snapshot 回答；当某条 module import 需要 file-system module scanner
+才能解析时回退 Session scanner 路径。include 本身完全由 snapshot 的 written tokens + summary 回答。

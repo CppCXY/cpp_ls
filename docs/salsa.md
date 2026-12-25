@@ -302,6 +302,9 @@ Known temporary compromises which must be removed, not extended:
   snapshot first and fall back to the Session path when no snapshot input is published.
 - `CppSnapshot::inactive_regions` reads exact inactive spans from the published rendering; the inactive-regions
   publisher checks the snapshot first and only takes the Session read lock when it must ask for a missing rendering.
+- `CppSnapshot::summary` and `module_interfaces` expose published summary/include facts and the pure interface-unit
+  map. `module_imports_from_snapshot` maps module import names to file links purely; `textDocument/documentLink`
+  uses this snapshot path, falling back to Session only when a module import needs the file-system module scanner.
 
 ## Migration inventory
 

@@ -1866,6 +1866,7 @@ mod navigation;
 pub use navigation::selection_chain_of_view;
 mod pump;
 mod queries;
+pub use queries::module_imports_from_snapshot;
 /// **What each name in a file is** --- the classification the highlighter is drawn from.
 pub mod semantic;
 /// **Call signatures** --- which function is being called, and which of its parameters the cursor is in.

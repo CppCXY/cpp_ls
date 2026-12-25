@@ -40,9 +40,12 @@ use lsp_types::{
 use tokio_util::sync::CancellationToken;
 
 use cpp_code_analysis::sema::resolve::header_name_in;
+use cpp_code_analysis::session::module_imports_from_snapshot;
 
 use super::RegisterCapabilities;
-use crate::context::{RequestOutcome, ServerContextSnapshot, snapshot_query};
+use crate::context::{
+    RequestOutcome, ServerContextSnapshot, snapshot_database_query, snapshot_query,
+};
 use crate::util::{path_to_uri, position_in_file, uri_to_file_path};
 
 pub async fn on_document_link(
@@ -51,6 +54,52 @@ pub async fn on_document_link(
     cancel_token: CancellationToken,
 ) -> RequestOutcome<Vec<DocumentLink>> {
     let uri = params.text_document.uri;
+
+    let snapshot_uri = uri.clone();
+    let snapshot_answer =
+        snapshot_database_query(context.analysis(), cancel_token.clone(), move |snapshot| {
+            let path = uri_to_file_path(&snapshot_uri)?;
+            let id = snapshot.file_id_for_path(&path)?;
+            let written = snapshot.written_file(id)?;
+            let held = snapshot.file(id)?;
+            let summary = snapshot.summary(&path)?;
+            let headers: Vec<_> = summary
+                .includes
+                .iter()
+                .filter_map(|include| {
+                    document_link_of(
+                        &held,
+                        include,
+                        header_name_in(&written.tokens.source, include.range),
+                    )
+                })
+                .collect();
+            let modules = match snapshot.view(&path) {
+                Some(view) => {
+                    let interfaces = snapshot.module_interfaces();
+                    let (imports, unresolved) = module_imports_from_snapshot(
+                        &view,
+                        summary.modules.module.as_deref(),
+                        &interfaces,
+                    );
+                    if unresolved {
+                        return None;
+                    }
+                    imports
+                        .into_iter()
+                        .filter_map(|import| module_link_of(&held, &view, &import))
+                        .collect::<Vec<_>>()
+                }
+                None => Vec::new(),
+            };
+            Some(headers.into_iter().chain(modules).collect())
+        })
+        .await;
+    match snapshot_answer {
+        RequestOutcome::Ready(links) => return RequestOutcome::Ready(links),
+        RequestOutcome::Cancelled(source) => return RequestOutcome::Cancelled(source),
+        RequestOutcome::Missing | RequestOutcome::Failed { .. } => {}
+    }
 
     snapshot_query(context.analysis(), cancel_token, move |session| {
         let path = uri_to_file_path(&uri)?;

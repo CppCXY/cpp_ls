@@ -78,6 +78,7 @@ pub struct CppSnapshot {
     workspace_file_map: Option<WorkspaceFileMapInput>,
     workspace_identity: Option<WorkspaceIdentityInput>,
     formatter: Option<FormatterInput>,
+    module_interface_overrides: Option<ModuleInterfaceOverridesInput>,
     workspace_cooked_map: Option<WorkspaceCookedMapInput>,
     cooked_states: Arc<HashMap<String, CookedReadingsEntry>>,
     declaration_shapes: Arc<HashMap<String, DeclarationShapeInput>>,
@@ -157,6 +158,34 @@ impl CppSnapshot {
         let input = self.rendering(id)?;
         let rendered = &input.rendered(self.db()).0;
         Some((rendered.inactive_exact.clone(), rendered.assumed_undefined))
+    }
+
+    pub fn summary(&self, path: &Path) -> Option<Arc<FileSummary>> {
+        let input = self.file_summary_input(&crate::index::project::normalize(path))?;
+        Some(file_summary(self.db(), input))
+    }
+
+    pub fn module_interfaces(&self) -> Arc<HashMap<String, String>> {
+        let Some(workspace) = self.workspace_file_map_input() else {
+            return Arc::new(HashMap::new());
+        };
+        if let Some(overrides) = self.module_interface_overrides {
+            return workspace_module_interfaces(self.db(), workspace, overrides);
+        }
+        let mut interfaces = HashMap::new();
+        for (path, input) in workspace.files(self.db()).iter() {
+            let summary = file_summary(self.db(), *input);
+            if summary.modules.is_interface
+                && let Some(module) = &summary.modules.module
+            {
+                let full = match &summary.modules.partition {
+                    Some(partition) => format!("{module}:{partition}"),
+                    None => module.to_string(),
+                };
+                interfaces.insert(full, path.clone());
+            }
+        }
+        Arc::new(interfaces)
     }
 
     pub fn file_summary_input(&self, path: &str) -> Option<FileSummaryInput> {
@@ -328,6 +357,7 @@ impl CppDatabaseHost {
             workspace_file_map: self.workspace_file_map,
             workspace_identity: self.workspace_identity,
             formatter: self.formatter,
+            module_interface_overrides: self.module_interface_overrides,
             workspace_cooked_map: self.workspace_cooked_map,
             cooked_states: Arc::clone(&self.cooked_states),
             declaration_shapes: Arc::clone(&self.declaration_shapes),

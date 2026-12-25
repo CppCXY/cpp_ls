@@ -1689,3 +1689,49 @@ fn macro_name_at_a_file_offset(written: &str, offset: FileOffset) -> Option<(Str
     let name = &written[start..end];
     (!name.is_empty()).then(|| (name.to_string(), at))
 }
+
+/// Module imports as a pure function of a rendered view and the published interface map. `unresolved` is true when
+/// at least one import had no interface-map answer; the Session caller may still resolve it through the module
+/// scanner, so a snapshot handler falls back to Session in that case.
+pub fn module_imports_from_snapshot(
+    view: &FileView,
+    declared: Option<&str>,
+    interfaces: &HashMap<String, String>,
+) -> (Vec<ModuleImport>, bool) {
+    let mut imports = Vec::new();
+    let mut unresolved = false;
+    let written: &str = &view.source;
+    for node in view.root.descendants() {
+        if CppSyntaxKind::from(node.kind()) != CppSyntaxKind::ImportDecl {
+            continue;
+        }
+        let Some(name_node) = node
+            .descendants()
+            .find(|inner| CppSyntaxKind::from(inner.kind()) == CppSyntaxKind::ModuleName)
+        else {
+            continue;
+        };
+        let name = name_node.text().to_string().trim().to_string();
+        if name.is_empty() {
+            continue;
+        }
+        let range = source_range(name_node.text_range());
+        let name = match (
+            a_partition_is_written_before(written, range.start_offset),
+            declared,
+        ) {
+            (true, Some(module)) => format!("{module}:{name}"),
+            _ => name,
+        };
+        let resolved = interfaces.get(&name).cloned().map(PathBuf::from);
+        if resolved.is_none() {
+            unresolved = true;
+        }
+        imports.push(ModuleImport {
+            name,
+            range,
+            resolved,
+        });
+    }
+    (imports, unresolved)
+}
