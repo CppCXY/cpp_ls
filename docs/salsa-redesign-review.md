@@ -1,0 +1,96 @@
+# Salsa read-path design review and workaround ledger
+
+This review replaces the "transient `ProjectIndex` from a snapshot" design used by the snapshot-handler pass. That
+design is not an optimisation and must not be extended. The current tree is at commit `9a8256fe`; the experiments
+below were reverted, so no frozen-database or second-host code is left behind.
+
+## What Salsa actually provides
+
+Primary source: [Salsa 0.29, "Databases and runtime"](https://salsa-rs.github.io/salsa/plumbing/database_and_runtime.html)
+and `salsa-0.29.0/src/storage.rs`.
+
+- Cloning a Salsa database creates a **parallel handle**, not a copy of the analysis data. Clones share storage,
+  ingredients, runtime and memoized values; only the active-query stack is per handle.
+- A handle is meant to be moved to **one worker thread**. The book is explicit: "Each clone can be used by the
+  parallel threads"; it also says a single worker with two handles to the same database can deadlock.
+- Before an input write, Salsa's `zalsa_mut()` calls `cancel_others()`: it sets the cancellation flag and waits until
+  `clones == 1`. A request must therefore hold one request-scoped snapshot and drop it when the request ends; the
+  writer waits for outstanding snapshots (and Salsa cancels their queries).
+- Queries must take the snapshot/database by reference. There is no reason to put another `RootDatabase` handle or
+  another host around it to call a query.
+
+Consequences for cpp_ls:
+
+1. One `CppDatabaseHost`/`RootDatabase` per analysis workspace. It is the single input owner and single-writer
+   boundary.
+2. A request takes **one** `CppSnapshot` (one cloned handle plus cheap `Arc` input-handle tables). It passes
+   `&CppSnapshot` or `&RootDatabase` down the call stack.
+3. Read queries receive that reference. They do not lock the host, do not take another snapshot, and do not create a
+   short-lived `ProjectIndex`/`CppDatabaseHost` to own a second handle.
+4. The writer only serialises updates and publishes inputs. It waits at the Salsa boundary for request snapshots to
+   drain; it does not take a Session read lock from request code.
+5. After a request is on a snapshot, misses are answered from that snapshot (pending/unknown means a protocol
+   retry or an honest empty/partial answer), never by reacquiring the old Session read lock and starting a second
+   analysis path.
+
+## Why the snapshot-handler pass is not usable
+
+The pass added a facade called `ProjectIndex::from_snapshot` and `CppDatabaseHost::from_snapshot`. It:
+
+- clones `snapshot.db` again (`CppDatabaseHost::from_snapshot` did `db: snapshot.db.clone()`), making a second Salsa
+  handle on the same worker;
+- constructs a fresh `ProjectIndex::new()` and copies 19 snapshot map/handle fields into a fresh mutex-wrapped host,
+  while resetting 4 controller-state fields;
+- exposes the result through `CppSnapshot::with_read_index` and invokes it from 15 CppSnapshot methods plus 9 cpp_ls
+  handler call sites;
+- passes a `Mutex<CppSnapshot>` (built with `self.clone()`) as `FileProvider` for symbol/macro references, cloning
+  yet another database handle on the same worker.
+
+That is two database facades for one request, not Salsa parallel computation. The memo tables are shared by Salsa,
+but the transient host/facade and its copies are wasted memory and the second handle violates the single-handle-per-
+worker rule. The earlier server hangs after enabling the shared host were reproduced around these snapshot paths;
+the shared-host experiment was reverted rather than worked around.
+
+The same pass also left snapshot readers **dormant**: `AnalysisState.database` and the Session's own host were
+different Salsa hosts, and `Session::attach_database` only reattached the text/rendering host. Summary/identity
+inputs were published to the private Session host, so snapshot readers missed and fell back to the old Session path.
+The overlay probe (`snapshot_queries_see_the_indexed_overlay_workspace`) was the first check that exposed this.
+
+## Workaround ledger (must be deleted, not extended)
+
+Counts are `rg` counts at `9a8256fe`.
+
+| ID | Workaround | Count | Where | Why it exists | Required clean design / removal |
+| --- | --- | ---: | --- | --- | --- |
+| W1 | Two Salsa hosts for one workspace; attach only the text host | 1 mismatched boundary (`Session::attach_database`) + `AnalysisState.database` and the private host created in `Session::assemble` | `src/session/units.rs`, `src/session/lifecycle.rs`, `src/context/analysis_state.rs` | Historical Session-owned host, added state host later | Construct the Session with the AnalysisState host (one host from the start); delete host swapping and prove snapshot reads see summary/identity inputs. |
+| W2 | Transient `ProjectIndex::from_snapshot` + `CppDatabaseHost::from_snapshot` | 1 definition + **15** `ProjectIndex::from_snapshot(self)` call sites in `db/mod.rs`; copies 19 fields, resets 4 controller fields, clones `RootDatabase` | `src/index/project/macro_walk.rs`, `src/db/mod.rs` | The read code is still methods on a mutable controller/facade that needs a host behind a mutex | Make read queries take `&CppSnapshot`/`&RootDatabase` (or a borrow-only `IndexReader<'a> { snapshot: &'a CppSnapshot }`). Replace each of the 15 callers; then delete both `from_snapshot` functions together. |
+| W3 | `CppSnapshot::with_read_index` escape hatch | 1 definition + **9** handler uses in cpp_ls (`definition` 2, `type_definition` 2, `references` 3, `rename` 2) | `src/db/mod.rs`, `src/handlers/{definition,type_definition,references,rename}` | Same as W2 | Replace with explicit snapshot read-query functions; remove the API. No closure that receives a transient `ProjectIndex`. |
+| W4 | `SnapshotFiles { snapshot: Mutex<CppSnapshot> }` using `self.clone()` | **2** constructions + 1 struct | `src/db/mod.rs` (`symbol_references_of`, `macro_references_at_written`) | `FileProvider: Sync` forced a mutex/cloned database handle | Give reference search a borrowed read interface that executes on the request worker (e.g. source-read closure/snapshot-owned source lookup), without cloning `CppSnapshot` or wrapping it in a Mutex. |
+| W5 | `CppSnapshot` is `Clone` | **1** derive (plus the two W4 clones) | `src/db/mod.rs` | Convenience / W4 | Make the request snapshot move-only where possible; if a worker needs a handle for another thread it must be an intentional Salsa parallel handle, not an incidental facade clone. |
+| W6 | Read methods on `ProjectIndex` lock `Arc<Mutex<CppDatabaseHost>>` and take short-lived database snapshots | **40** `self.database.lock()` sites in `index/project/macro_walk.rs` (plus 2 in `session/views.rs`) | `src/index/project/*`, `src/session/views.rs` | `ProjectIndex` still mixes controller state with query facade | Split write/controller state from read queries. A read query takes the existing `&CppSnapshot`/`&RootDatabase`; it must not lock the host or create another snapshot. This is the root cause W2 was covering. |
+| W7 | Snapshot-first handlers fall back to Session read lock | **16** handler files use `snapshot_database_query`; **35** `snapshot_query(` calls across **26** handler files | `src/handlers/**` | Snapshot inputs were incomplete/dormant and the old path was kept as safety net | Once the snapshot read layer is real, each handler has one path only. Delete its `snapshot_query`/Session fallback in the same slice as its read query rewrite. Do not add more snapshot-first fallbacks. |
+| W8 | Outer `RwLock<Option<Session>>` | **1** `AnalysisState.inner` cell | `src/context/analysis_state.rs` | Legacy request read lock and controller access | Remove after W1–W7: updates use the single writer queue; requests receive `CppSnapshot` and never acquire this lock. |
+| W9 | `CppSnapshot` carries 19 copied input-handle table fields and host snapshots copy them into the transient facade | **19** fields in `CppSnapshot`; `CppDatabaseHost::from_snapshot` copies them | `src/db/mod.rs` | Input handles live in host-owned `Arc<HashMap<...>>` tables instead of Salsa-governed published state | Keep only cheap `Arc` handles on the real snapshot; keep one published-input owner in the controller/Salsa rather than recreating them in a second host. |
+
+W1 is the prerequisite: without one shared host the other snapshot readers never see published index data. W2–W5
+are the temporary facade that made the handler pass look complete and must be removed before any performance or
+lock-removal claim. W6 is the larger read-layer refactor that removes the need for W2/W3. W7 and W8 are last.
+
+## Clean implementation order
+
+1. **Single host first.** Pass the workspace's `CppDatabaseHost` into Session construction (or have Session adopt the
+   single host before any input is loaded); delete the host swap. Add a regression probe that a snapshot sees the
+   indexed overlay summaries/identity. No snapshot handler changes in this slice.
+2. **Read layer without host ownership.** Introduce borrow-only read functions over `&CppSnapshot` (or a thin
+   `IndexReader<'a>` borrowing it). Start with summary/identity/symbol lookup; convert all `ProjectIndex::from_snapshot`
+   callers. Delete `CppDatabaseHost::from_snapshot`, `ProjectIndex::from_snapshot`, `with_read_index`, and W4/W5
+   references only after their call sites are gone.
+3. **Move query methods off `ProjectIndex`'s host mutex (W6).** Query code takes the request snapshot/database by
+   reference. Keep only writer methods on the controller host. Do not add cached facade state to compensate.
+4. **Delete snapshot-first fallbacks (W7)** handler by handler, with the snapshot path as the only read path. Use
+   protocol `pending`/`ContentModified` where data genuinely is not published yet; never reacquire `Session`.
+5. **Delete the outer `RwLock` (W8)** and make updates the single writer over the shared host. Run the full
+   `cpp_code_analysis` + `cpp_ls` suites and the stable latency checks before claiming step 5 complete.
+
+Until step 5, the goal is not complete and claims that handler reads are snapshot-backed must be qualified: the code
+exists, but it depends on W1–W6 and is not an acceptable design.

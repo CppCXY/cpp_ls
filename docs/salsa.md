@@ -5,6 +5,12 @@ inventory changes; do not let old comments in the source describe a design that 
 
 ## Direction
 
+**Design correction (see [the redesign review](salsa-redesign-review.md)).** The `ProjectIndex::from_snapshot` /
+`with_read_index` path created during the snapshot-handler pass is a wrong workaround: it makes a second database
+handle and a transient host copy on the same worker. Salsa database clones are parallel handles sharing one storage,
+not permission to create another database facade for a query. Read queries must take one request-scoped
+`&CppSnapshot`/`&RootDatabase`; a workaround ledger and removal order live in the review.
+
 Salsa is the single store for analysis inputs and derived answers. There must not be a second state centre in a
 large `ProjectIndex`, a `Mutex<HashMap<...>>` cache, or a `Session` map that duplicates a Salsa input.
 
@@ -286,6 +292,10 @@ Known temporary compromises which must be removed, not extended:
 
 ## Step 4 started: database-snapshot request path
 
+**Status: the code below exists but is not an acceptable completed design.** It was written against a dormant Salsa
+host (the Session and ProjectIndex used different hosts), and the `from_snapshot` helpers it relies on are W1–W6 of
+[the workaround ledger](salsa-redesign-review.md). Do not extend these helpers; remove them in the redesign order.
+
 - `CppSnapshot::file_id_for_path` / `view_of` / `view` read the published identity and rendering inputs without a
   Session read lock; `parsed_rendering` supplies the `FileView`.
 - `outline_of_view(&FileView)` is the pure outline computation (the Session method delegates to it).
@@ -417,3 +427,8 @@ Session's private host. Reattaching the index and enabling snapshots made the cp
 cases (hangs/internal errors, e.g. code lens resolve, call/type hierarchy, definition and rename), so that activation
 was reverted for now. Do not remove the Session RwLock until the host-sharing probe passes AND the full cpp_ls suite
 stays green with snapshot fast paths actually active.
+
+The reason to redo rather than patch this state is recorded in [the redesign review](salsa-redesign-review.md):
+`CppDatabaseHost::from_snapshot` created another Salsa handle and a copied host facade on the request worker, and the
+read methods still lock the controller host. Start with one shared host and pass the request `&CppSnapshot` through
+the query layer; do not add another handle/copy to bridge the gap.
