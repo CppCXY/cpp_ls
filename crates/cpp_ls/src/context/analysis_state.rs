@@ -1783,6 +1783,13 @@ mod tests {
                 .any(|(visible_path, _)| visible_path.ends_with("main.cpp")),
             "the snapshot visibility walk starts from the file itself"
         );
+        let declarations = snapshot.visible_declarations_named(path, &["widget_value"], &|_| true);
+        assert!(
+            declarations
+                .iter()
+                .any(|declaration| declaration.fact.name == "widget_value"),
+            "the snapshot declaration query sees the indexed fact"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 

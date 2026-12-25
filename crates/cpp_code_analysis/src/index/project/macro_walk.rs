@@ -2753,225 +2753,16 @@ impl ProjectIndex {
         narrow: Narrow<'_>,
         reachable_imports: bool,
     ) -> Vec<VisibleDeclaration> {
-        // **Only the files the cursor's file can see are looked at**, and in insertion order. The walk answers with
-        // a handful of hundreds even when the project holds a hundred thousand files, so the cost of the question is
-        // the size of the closure and not the size of the project.
-        //
-        // …and **which of them are in view only through a module import**: those are the files
-        // where a declaration counts only if it is exported, and the distinction is per file rather
-        // than per fact because a file reached by `#include` has no such restriction at all. **The
-        // translation unit this question is asked from** — the reading every file's answer is
-        // chosen by.
-        let asking = self.the_program_that_read(visible_from);
-        let (walk, walk_files) = self.the_visible_walk(visible_from);
-        let files = walk_files.as_ref();
-        let through_an_import = &walk.through_an_import;
-        let identity = self.workspace_identity_arc();
-
-        // Everything below this line is reading facts out of files that are already known to be visible: the
-        // filtering, the `DeclFact` clones, and the cooked-vs-raw deduplication. Timed apart from the walk because
-        // the two have nothing in common — the walk is a question about the graph and this is a question about the
-        // declarations — and because a completion that is slow with a *fast* walk is a different defect.
-
-        let mut found = Vec::new();
-
-        // **A name or a scope narrows further**: the postings say which files hold a candidate at all, so a file
-        // that has none is never opened. Without a narrowing every visible file's declarations are the candidates.
-        let postings: Option<Vec<Posting>> = match narrow {
-            Narrow::Nothing => None,
-            Narrow::Scoped(scope) => Some(self.postings_for_scope(scope)),
-            Narrow::Named(names) => {
-                let mut keys: Vec<&str> = names.to_vec();
-                keys.dedup();
-                match keys.as_slice() {
-                    [one] => Some(self.postings_for_name(one)),
-                    _ => {
-                        let mut merged: Vec<Posting> = keys
-                            .iter()
-                            .flat_map(|key| self.postings_for_name(key))
-                            .collect();
-                        merged.sort_unstable();
-                        merged.dedup();
-                        Some(merged)
-                    }
-                }
-            }
-        };
-
-        // One `(file, its candidates)` group at a time, in file order. Without postings a file's candidates are all of
-        // its facts, which is what the empty group range stands for.
-        let mut next = 0;
-        let mut visible = files.iter();
-
-        loop {
-            // **The cap is checked before a file is read, not while it is.** A file is one declaration list, and
-            // the only thing worth stopping on is a whole one: taking half of a file's facts would leave the
-            // cooked-vs-raw deduplication below comparing against a `raw` list that is itself half a file, and
-            // `(name, kind)` identity is per file. So a query takes files until it has enough, and "enough" is a
-            // number no answer can reach past — see [`MAX_COLLECTED_NAMES`].
-            if found.len() >= limit {
-                break;
-            }
-
-            let (file, visibility, group): (u32, IncludeVisibility, Option<&[Posting]>) =
-                match &postings {
-                    None => {
-                        let Some(&(file, visibility)) = visible.next() else {
-                            break;
-                        };
-                        (file, visibility, None)
-                    }
-                    Some(postings) => {
-                        let Some(first) = postings.get(next) else {
-                            break;
-                        };
-                        let file = first.file;
-                        let end = next + postings[next..].partition_point(|held| held.file == file);
-                        let group = &postings[next..end];
-                        next = end;
-
-                        let Ok(at) = files.binary_search_by_key(&file, |visible| visible.0) else {
-                            continue;
-                        };
-                        (file, files[at].1, Some(group))
-                    }
-                };
-
-            let Some(key) = identity
-                .as_ref()
-                .and_then(|identity| identity.order.get(&file))
-            else {
-                continue;
-            };
-            let Some(summary) = self.summary_at_key(key) else {
-                continue;
-            };
-
-            // **A file in view only through an `import` contributes only what it exports.** The rule is per *file*
-            // rather than per fact because it is about how the file became visible: `import m;` brings what the
-            // module interface exported and nothing else, while an `#include` brings the whole file — and a file
-            // that is both is include-visible, so this is false for it (see `visible_files_with_modules`).
-            //
-            // The file can now be a header included by the module as well as its interface unit: the whole
-            // translation unit is reachable, but only exported facts become names. `reachable_imports` is the one
-            // exception for a **class scope** a caller has already resolved (`declarations_in_reachable`): those
-            // members are reachable for using the class even when the header that declares them did not export them
-            // as ambient names.
-            let only_what_is_exported = through_an_import.contains(key);
-            let contributes = |fact: &DeclFact| {
-                accepts(fact) && (!only_what_is_exported || reachable_imports || fact.exported)
-            };
-
-            // **One reading per file, and which one is the asking translation unit's answer.** The file read *on its
-            // own* and the file read **inside a program** are not two views of one thing: measured on a real project,
-            // **1 095 declarations over 177 files** are in one and not the other (`tests/unit_read_probe.rs`), because
-            // `_CRT_…` and `_GLIBCXX_…` decide differently in the two. Offering both at once answers for two
-            // translation units with one question, and offering the *wrong* one answers `b.cpp` with what `a.cpp`
-            // compiled.
-            //
-            // So the reading is chosen per file — [`ProjectIndex::the_reading_for`], which prefers the program that
-            // read **the file this question is about** (the reader's own translation unit) and falls back to the
-            // file's own reading. Its id is what a posting carries, so the narrowing below stays exact.
-            let reading = self.the_reading_for(file, asking);
-            let cooked_state = self.cooked_state_of(key);
-            let cooked = cooked_state
-                .as_ref()
-                .and_then(|readings| readings.reading(reading));
-
-            // **A reading that does not hold the name cannot answer for it, and the summary is the file's own text.**
-            // The choice above is the right default — it is the asking program's reading — but a program's reading is a
-            // rendering, and a name can be missing from it for a reason that is about *that cook* rather than about the
-            // file: `print`'s whole body sits under `#ifdef __cpp_lib_print`, and a module's cook that lost the
-            // feature-test macro contributed a reading of `print` with **no** `println` while the summary had all
-            // four — and that reading shadowed the summary for every query, which is what a hover on `std::println`
-            // answered `null` for. So the chosen reading is used when it has something to say about this question, and
-            // the summary when it does not.
-            // **A reading that does not hold the name cannot answer for it, and the summary is the file's own text.**
-            // The choice above is the right default — it is the asking program's reading — but a program's reading is a
-            // rendering, and a name can be missing from it for a reason that is about *that cook* rather than about the
-            // file: `print`'s whole body sits under `#ifdef __cpp_lib_print`, and a module's cook contributed a
-            // reading of `print` with **no** `println` while the summary had all four — that reading shadowed the
-            // summary for every query, which is what a hover on `std::println` answered `null` for. So the chosen
-            // reading is used when it has something to say about this question, and the summary when it does not.
-            // **The asking program's own reading answers alone.** A name it does not hold is a name that program did
-            // not compile — `#if 0 struct Dead` is in the file's environment-free summary and in no rendering — so the
-            // summary may not speak for it. The fallback below stays for the other case, which is a real one: a cook
-            // that went wrong (a module's cook losing a feature-test macro) must not shadow a declaration the file does
-            // hold unconditionally elsewhere.
-            let the_askers_own = asking.is_some_and(|program| {
-                identity
-                    .as_ref()
-                    .and_then(|identity| identity.order.get(&file))
-                    .and_then(|key| self.cooked_state_of(key))
-                    .and_then(|readings| readings.id_for(program))
-                    .is_some()
-            });
-            let (facts, reading): (&[DeclFact], u32) = match cooked {
-                Some(cooked) if cooked.declarations.iter().any(&accepts) => {
-                    (cooked.declarations.as_slice(), reading)
-                }
-                // **A reading with no declaration at all is a cook that produced nothing**, and the summary is the
-                // file's own text. The gate below ("the asking program's own reading answers alone") is about a
-                // reading that *has* declarations and lacks this name — `#if 0 struct Dead`, which that program did not
-                // compile. A reading that holds nothing compiled nothing, and its cause is a cook or a parse that went
-                // wrong, not the file. Measured on a MinGW project importing `std`: the program's parse nested
-                // `<print>` inside a `<mutex>` function body (a brace paired across two files), so the file's four
-                // `println` overloads were missing from its reading while its summary held all forty-one declarations;
-                // letting that reading speak deleted six of `std::println`'s six overloads from the hover.
-                Some(cooked)
-                    if cooked.declarations.is_empty()
-                        && summary.declarations.iter().any(&accepts) =>
-                {
-                    (summary.declarations.as_slice(), 0)
-                }
-                // **The summary's postings carry reading `0`** — measured, not guessed: `[names]` printed
-                // `file 172 id 0 index 2` for `iostream`'s `cout`, while `Readings::ON_ITS_OWN` is `1`, so a fallback
-                // that claimed `1` matched no posting and answered nothing. `0` is what `insert_at` files a summary's
-                // declarations under. The policy itself is unchanged: the asking program's own reading answers alone,
-                // because a name it does not hold is a name that program did not compile.
-                Some(_) if !the_askers_own && summary.declarations.iter().any(&accepts) => {
-                    (summary.declarations.as_slice(), 0)
-                }
-                Some(cooked) => (cooked.declarations.as_slice(), reading),
-                None => (summary.declarations.as_slice(), 0),
-            };
-
-            let candidates: Box<dyn Iterator<Item = (usize, &DeclFact)> + '_> = match group {
-                None => Box::new(facts.iter().enumerate()),
-                Some(group) => Box::new(
-                    group
-                        .iter()
-                        .filter(|posting| posting.reading == reading)
-                        .filter_map(|posting| {
-                            facts
-                                .get(posting.index())
-                                .map(|fact| (posting.index(), fact))
-                        }),
-                ),
-            };
-
-            // **The file's runtime id, from the one table that issues them** — the VFS id when the session has one,
-            // the fallback sequence encoding otherwise. Never the raw sequence number: a `FactRef` is resolved by
-            // [`ProjectIndex::path_of`], which expects the namespace this mints.
-            let Some(visible_file) = self.file_id_of(&summary.path) else {
-                continue;
-            };
-            for (at, fact) in candidates.filter(|(_, fact)| contributes(fact)) {
-                found.push(VisibleDeclaration {
-                    file: summary.path.clone(),
-                    fact: fact.clone(),
-                    reference: FactRef {
-                        file: visible_file,
-                        reading,
-                        fact: DeclFactId::from_index(at),
-                    },
-                    visibility,
-                });
-            }
-        }
-
-        found
+        visible_declarations_with(
+            self,
+            visible_from,
+            accepts,
+            limit,
+            narrow,
+            reachable_imports,
+        )
     }
+
     /// every declaration query reports in.
     ///
     /// [`ProjectIndex::visible_in_order_of`] is the same thing for a caller that has **already walked**: the
@@ -5783,4 +5574,275 @@ fn hits_in_with(
             fact,
         });
     }
+}
+
+/// The read-side inputs of [`visible_declarations_with`]. Implemented by the controller facade and by
+/// `CppSnapshot`, so the declaration-selection rules run once without creating another `ProjectIndex`.
+pub(crate) trait VisibilityReader {
+    fn asking_program(&self, path: &Path) -> Option<u64>;
+    fn visible_walk(&self, from: &Path) -> (Arc<Seen>, Arc<Vec<(u32, IncludeVisibility)>>);
+    fn identity(&self) -> Option<Arc<crate::db::WorkspaceIdentity>>;
+    fn postings_for_name(&self, name: &str) -> Vec<Posting>;
+    fn postings_for_scope(&self, scope: &str) -> Vec<Posting>;
+    fn summary_at_key(&self, key: &str) -> Option<Arc<FileSummary>>;
+    fn reading_for(&self, file: u32, asking: Option<u64>) -> u32;
+    fn cooked_state_of(&self, key: &str) -> Option<Arc<Readings>>;
+    fn file_id_of(&self, path: &Path) -> Option<FileId>;
+}
+
+impl VisibilityReader for ProjectIndex {
+    fn asking_program(&self, path: &Path) -> Option<u64> {
+        self.the_program_that_read(path)
+    }
+    fn visible_walk(&self, from: &Path) -> (Arc<Seen>, Arc<Vec<(u32, IncludeVisibility)>>) {
+        self.the_visible_walk(from)
+    }
+    fn identity(&self) -> Option<Arc<crate::db::WorkspaceIdentity>> {
+        self.workspace_identity_arc()
+    }
+    fn postings_for_name(&self, name: &str) -> Vec<Posting> {
+        self.postings_for_name(name)
+    }
+    fn postings_for_scope(&self, scope: &str) -> Vec<Posting> {
+        self.postings_for_scope(scope)
+    }
+    fn summary_at_key(&self, key: &str) -> Option<Arc<FileSummary>> {
+        self.summary_at_key(key)
+    }
+    fn reading_for(&self, file: u32, asking: Option<u64>) -> u32 {
+        self.the_reading_for(file, asking)
+    }
+    fn cooked_state_of(&self, key: &str) -> Option<Arc<Readings>> {
+        self.cooked_state_of(key)
+    }
+    fn file_id_of(&self, path: &Path) -> Option<FileId> {
+        self.file_id_of(path)
+    }
+}
+
+pub(crate) fn visible_declarations_with<V: VisibilityReader>(
+    view: &V,
+    visible_from: &Path,
+    accepts: &impl Fn(&DeclFact) -> bool,
+    limit: usize,
+    narrow: Narrow<'_>,
+    reachable_imports: bool,
+) -> Vec<VisibleDeclaration> {
+    // **Only the files the cursor's file can see are looked at**, and in insertion order. The walk answers with
+    // a handful of hundreds even when the project holds a hundred thousand files, so the cost of the question is
+    // the size of the closure and not the size of the project.
+    //
+    // …and **which of them are in view only through a module import**: those are the files
+    // where a declaration counts only if it is exported, and the distinction is per file rather
+    // than per fact because a file reached by `#include` has no such restriction at all. **The
+    // translation unit this question is asked from** — the reading every file's answer is
+    // chosen by.
+    let asking = view.asking_program(visible_from);
+    let (walk, walk_files) = view.visible_walk(visible_from);
+    let files = walk_files.as_ref();
+    let through_an_import = &walk.through_an_import;
+    let identity = view.identity();
+
+    // Everything below this line is reading facts out of files that are already known to be visible: the
+    // filtering, the `DeclFact` clones, and the cooked-vs-raw deduplication. Timed apart from the walk because
+    // the two have nothing in common — the walk is a question about the graph and this is a question about the
+    // declarations — and because a completion that is slow with a *fast* walk is a different defect.
+
+    let mut found = Vec::new();
+
+    // **A name or a scope narrows further**: the postings say which files hold a candidate at all, so a file
+    // that has none is never opened. Without a narrowing every visible file's declarations are the candidates.
+    let postings: Option<Vec<Posting>> = match narrow {
+        Narrow::Nothing => None,
+        Narrow::Scoped(scope) => Some(view.postings_for_scope(scope)),
+        Narrow::Named(names) => {
+            let mut keys: Vec<&str> = names.to_vec();
+            keys.dedup();
+            match keys.as_slice() {
+                [one] => Some(view.postings_for_name(one)),
+                _ => {
+                    let mut merged: Vec<Posting> = keys
+                        .iter()
+                        .flat_map(|key| view.postings_for_name(key))
+                        .collect();
+                    merged.sort_unstable();
+                    merged.dedup();
+                    Some(merged)
+                }
+            }
+        }
+    };
+
+    // One `(file, its candidates)` group at a time, in file order. Without postings a file's candidates are all of
+    // its facts, which is what the empty group range stands for.
+    let mut next = 0;
+    let mut visible = files.iter();
+
+    loop {
+        // **The cap is checked before a file is read, not while it is.** A file is one declaration list, and
+        // the only thing worth stopping on is a whole one: taking half of a file's facts would leave the
+        // cooked-vs-raw deduplication below comparing against a `raw` list that is itself half a file, and
+        // `(name, kind)` identity is per file. So a query takes files until it has enough, and "enough" is a
+        // number no answer can reach past — see [`MAX_COLLECTED_NAMES`].
+        if found.len() >= limit {
+            break;
+        }
+
+        let (file, visibility, group): (u32, IncludeVisibility, Option<&[Posting]>) =
+            match &postings {
+                None => {
+                    let Some(&(file, visibility)) = visible.next() else {
+                        break;
+                    };
+                    (file, visibility, None)
+                }
+                Some(postings) => {
+                    let Some(first) = postings.get(next) else {
+                        break;
+                    };
+                    let file = first.file;
+                    let end = next + postings[next..].partition_point(|held| held.file == file);
+                    let group = &postings[next..end];
+                    next = end;
+
+                    let Ok(at) = files.binary_search_by_key(&file, |visible| visible.0) else {
+                        continue;
+                    };
+                    (file, files[at].1, Some(group))
+                }
+            };
+
+        let Some(key) = identity
+            .as_ref()
+            .and_then(|identity| identity.order.get(&file))
+        else {
+            continue;
+        };
+        let Some(summary) = view.summary_at_key(key) else {
+            continue;
+        };
+
+        // **A file in view only through an `import` contributes only what it exports.** The rule is per *file*
+        // rather than per fact because it is about how the file became visible: `import m;` brings what the
+        // module interface exported and nothing else, while an `#include` brings the whole file — and a file
+        // that is both is include-visible, so this is false for it (see `visible_files_with_modules`).
+        //
+        // The file can now be a header included by the module as well as its interface unit: the whole
+        // translation unit is reachable, but only exported facts become names. `reachable_imports` is the one
+        // exception for a **class scope** a caller has already resolved (`declarations_in_reachable`): those
+        // members are reachable for using the class even when the header that declares them did not export them
+        // as ambient names.
+        let only_what_is_exported = through_an_import.contains(key);
+        let contributes = |fact: &DeclFact| {
+            accepts(fact) && (!only_what_is_exported || reachable_imports || fact.exported)
+        };
+
+        // **One reading per file, and which one is the asking translation unit's answer.** The file read *on its
+        // own* and the file read **inside a program** are not two views of one thing: measured on a real project,
+        // **1 095 declarations over 177 files** are in one and not the other (`tests/unit_read_probe.rs`), because
+        // `_CRT_…` and `_GLIBCXX_…` decide differently in the two. Offering both at once answers for two
+        // translation units with one question, and offering the *wrong* one answers `b.cpp` with what `a.cpp`
+        // compiled.
+        //
+        // So the reading is chosen per file — [`ProjectIndex::the_reading_for`], which prefers the program that
+        // read **the file this question is about** (the reader's own translation unit) and falls back to the
+        // file's own reading. Its id is what a posting carries, so the narrowing below stays exact.
+        let reading = view.reading_for(file, asking);
+        let cooked_state = view.cooked_state_of(key);
+        let cooked = cooked_state
+            .as_ref()
+            .and_then(|readings| readings.reading(reading));
+
+        // **A reading that does not hold the name cannot answer for it, and the summary is the file's own text.**
+        // The choice above is the right default — it is the asking program's reading — but a program's reading is a
+        // rendering, and a name can be missing from it for a reason that is about *that cook* rather than about the
+        // file: `print`'s whole body sits under `#ifdef __cpp_lib_print`, and a module's cook that lost the
+        // feature-test macro contributed a reading of `print` with **no** `println` while the summary had all
+        // four — and that reading shadowed the summary for every query, which is what a hover on `std::println`
+        // answered `null` for. So the chosen reading is used when it has something to say about this question, and
+        // the summary when it does not.
+        // **A reading that does not hold the name cannot answer for it, and the summary is the file's own text.**
+        // The choice above is the right default — it is the asking program's reading — but a program's reading is a
+        // rendering, and a name can be missing from it for a reason that is about *that cook* rather than about the
+        // file: `print`'s whole body sits under `#ifdef __cpp_lib_print`, and a module's cook contributed a
+        // reading of `print` with **no** `println` while the summary had all four — that reading shadowed the
+        // summary for every query, which is what a hover on `std::println` answered `null` for. So the chosen
+        // reading is used when it has something to say about this question, and the summary when it does not.
+        // **The asking program's own reading answers alone.** A name it does not hold is a name that program did
+        // not compile — `#if 0 struct Dead` is in the file's environment-free summary and in no rendering — so the
+        // summary may not speak for it. The fallback below stays for the other case, which is a real one: a cook
+        // that went wrong (a module's cook losing a feature-test macro) must not shadow a declaration the file does
+        // hold unconditionally elsewhere.
+        let the_askers_own = asking.is_some_and(|program| {
+            identity
+                .as_ref()
+                .and_then(|identity| identity.order.get(&file))
+                .and_then(|key| view.cooked_state_of(key))
+                .and_then(|readings| readings.id_for(program))
+                .is_some()
+        });
+        let (facts, reading): (&[DeclFact], u32) = match cooked {
+            Some(cooked) if cooked.declarations.iter().any(&accepts) => {
+                (cooked.declarations.as_slice(), reading)
+            }
+            // **A reading with no declaration at all is a cook that produced nothing**, and the summary is the
+            // file's own text. The gate below ("the asking program's own reading answers alone") is about a
+            // reading that *has* declarations and lacks this name — `#if 0 struct Dead`, which that program did not
+            // compile. A reading that holds nothing compiled nothing, and its cause is a cook or a parse that went
+            // wrong, not the file. Measured on a MinGW project importing `std`: the program's parse nested
+            // `<print>` inside a `<mutex>` function body (a brace paired across two files), so the file's four
+            // `println` overloads were missing from its reading while its summary held all forty-one declarations;
+            // letting that reading speak deleted six of `std::println`'s six overloads from the hover.
+            Some(cooked)
+                if cooked.declarations.is_empty() && summary.declarations.iter().any(&accepts) =>
+            {
+                (summary.declarations.as_slice(), 0)
+            }
+            // **The summary's postings carry reading `0`** — measured, not guessed: `[names]` printed
+            // `file 172 id 0 index 2` for `iostream`'s `cout`, while `Readings::ON_ITS_OWN` is `1`, so a fallback
+            // that claimed `1` matched no posting and answered nothing. `0` is what `insert_at` files a summary's
+            // declarations under. The policy itself is unchanged: the asking program's own reading answers alone,
+            // because a name it does not hold is a name that program did not compile.
+            Some(_) if !the_askers_own && summary.declarations.iter().any(&accepts) => {
+                (summary.declarations.as_slice(), 0)
+            }
+            Some(cooked) => (cooked.declarations.as_slice(), reading),
+            None => (summary.declarations.as_slice(), 0),
+        };
+
+        let candidates: Box<dyn Iterator<Item = (usize, &DeclFact)> + '_> = match group {
+            None => Box::new(facts.iter().enumerate()),
+            Some(group) => Box::new(
+                group
+                    .iter()
+                    .filter(|posting| posting.reading == reading)
+                    .filter_map(|posting| {
+                        facts
+                            .get(posting.index())
+                            .map(|fact| (posting.index(), fact))
+                    }),
+            ),
+        };
+
+        // **The file's runtime id, from the one table that issues them** — the VFS id when the session has one,
+        // the fallback sequence encoding otherwise. Never the raw sequence number: a `FactRef` is resolved by
+        // [`ProjectIndex::path_of`], which expects the namespace this mints.
+        let Some(visible_file) = view.file_id_of(&summary.path) else {
+            continue;
+        };
+        for (at, fact) in candidates.filter(|(_, fact)| contributes(fact)) {
+            found.push(VisibleDeclaration {
+                file: summary.path.clone(),
+                fact: fact.clone(),
+                reference: FactRef {
+                    file: visible_file,
+                    reading,
+                    fact: DeclFactId::from_index(at),
+                },
+                visibility,
+            });
+        }
+    }
+
+    found
 }

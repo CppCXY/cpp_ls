@@ -242,6 +242,22 @@ impl CppSnapshot {
         Some(order)
     }
 
+    pub fn visible_declarations_named(
+        &self,
+        visible_from: &Path,
+        names: &[&str],
+        accepts: &impl Fn(&DeclFact) -> bool,
+    ) -> Vec<index::project::VisibleDeclaration> {
+        index::project::visible_declarations_with(
+            self,
+            visible_from,
+            accepts,
+            usize::MAX,
+            index::project::Narrow::Named(names),
+            false,
+        )
+    }
+
     pub fn members_of(&self, view: &FileView, written_type: &str) -> Option<Known<MemberList>> {
         self.workspace_files_input()?;
         if self.unreal_enabled() {
@@ -844,6 +860,76 @@ impl CppSnapshot {
         self.cooked_shapes
             .get(&(path.to_string(), reading))
             .copied()
+    }
+}
+
+impl index::project::VisibilityReader for CppSnapshot {
+    fn asking_program(&self, path: &Path) -> Option<u64> {
+        self.program_that_read(path)
+    }
+
+    fn visible_walk(
+        &self,
+        from: &Path,
+    ) -> (
+        Arc<index::project::macro_walk::Seen>,
+        Arc<Vec<(u32, IncludeVisibility)>>,
+    ) {
+        match CppSnapshot::visible_walk(self, from) {
+            Some(walk) => (Arc::clone(&walk.seen), Arc::clone(&walk.files)),
+            None => (
+                Arc::new(index::project::macro_walk::Seen::default()),
+                Arc::new(Vec::new()),
+            ),
+        }
+    }
+
+    fn identity(&self) -> Option<Arc<WorkspaceIdentity>> {
+        self.workspace_identity_input()
+            .map(|input| workspace_identity(self.db(), input))
+    }
+
+    fn postings_for_name(&self, name: &str) -> Vec<index::names::Posting> {
+        let (Some(workspace), Some(cooked)) = (
+            self.workspace_files_input(),
+            self.workspace_cooked_map_input(),
+        ) else {
+            return Vec::new();
+        };
+        let wanted = NameKey::new(self.db(), name.to_string());
+        workspace_postings_for_name(self.db(), workspace, cooked, wanted)
+            .as_ref()
+            .clone()
+    }
+
+    fn postings_for_scope(&self, scope: &str) -> Vec<index::names::Posting> {
+        let (Some(workspace), Some(cooked)) = (
+            self.workspace_files_input(),
+            self.workspace_cooked_map_input(),
+        ) else {
+            return Vec::new();
+        };
+        let wanted = ScopeKey::new(self.db(), scope.to_string());
+        workspace_postings_for_scope(self.db(), workspace, cooked, wanted)
+            .as_ref()
+            .clone()
+    }
+
+    fn summary_at_key(&self, key: &str) -> Option<Arc<FileSummary>> {
+        self.file_summary_input(key)
+            .map(|input| file_summary(self.db(), input))
+    }
+
+    fn reading_for(&self, file: u32, asking: Option<u64>) -> u32 {
+        CppSnapshot::reading_for(self, file, asking)
+    }
+
+    fn cooked_state_of(&self, key: &str) -> Option<Arc<index::project::Readings>> {
+        self.cooked_state(key.to_string())
+    }
+
+    fn file_id_of(&self, path: &Path) -> Option<FileId> {
+        self.file_id_of_path(path)
     }
 }
 
