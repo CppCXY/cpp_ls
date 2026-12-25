@@ -5,6 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
+use cpp_code_analysis::db::CppSnapshot;
 use cpp_code_analysis::{FileProvider, Session, module_name_occurrences};
 use lsp_types::{
     CreateFile, CreateFileOptions, DocumentChangeOperation, Position, Range, TextEdit,
@@ -28,6 +29,7 @@ pub(crate) struct CreatedModuleFile {
 
 /// **Header → module interface wrapper**: `<module>.cppm` beside the header, with the header kept in the global
 /// module fragment. The wrapper exports nothing by itself; the generated comment says so.
+#[cfg(test)]
 pub(crate) fn create_module_interface<F: FileProvider + Clone>(
     session: &Session<F>,
     path: &Path,
@@ -76,6 +78,73 @@ pub(crate) fn create_module_interface<F: FileProvider + Clone>(
         title: format!("Create module interface `{module}` for `{header}`"),
         edit: create_file_edit(&new_path, content)?,
         path: new_path,
+    })
+}
+
+/// The snapshot-native form of [`create_module_interface`]: every file, summary and text comes from the
+/// request's `CppSnapshot`; no Session read lock is taken.
+pub(crate) fn create_module_interface_in_snapshot(
+    snapshot: &CppSnapshot,
+    path: &Path,
+) -> Option<CreatedModuleFile> {
+    if !util::is_inside(path, snapshot.workspace_root()) || !file_exists_in_snapshot(snapshot, path)
+    {
+        return None;
+    }
+    if !extension_of(path).is_some_and(|extension| HEADER_EXTENSIONS.contains(&extension.as_str()))
+    {
+        return None;
+    }
+    if snapshot
+        .summary(path)
+        .is_some_and(|summary| summary.modules.module.is_some())
+    {
+        return None;
+    }
+    let source = snapshot
+        .file_id_of_path(path)
+        .and_then(|id| snapshot.file(id))
+        .map(|file| file.text);
+    match source {
+        Some(source)
+            if module_name_occurrences(&source)
+                .iter()
+                .any(|occurrence| occurrence.is_declaration) =>
+        {
+            return None;
+        }
+        None if snapshot.summary(path).is_none() => return None,
+        _ => {}
+    }
+    let module = module_name_for_header(path)?;
+    if interface_file_exists_in_snapshot(snapshot, path, &module) {
+        return None;
+    }
+    let header = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let new_path = path.with_file_name(format!("{module}.cppm"));
+    let content = format!(
+        "module;\n#include \"{header}\"\nexport module {module};\n\n// Add export declarations or move declarations here to export them.\n"
+    );
+    Some(CreatedModuleFile {
+        title: format!("Create module interface `{module}` for `{header}`"),
+        edit: create_file_edit(&new_path, content)?,
+        path: new_path,
+    })
+}
+
+fn file_exists_in_snapshot(snapshot: &CppSnapshot, path: &Path) -> bool {
+    path.exists() || snapshot.summary(path).is_some() || snapshot.file_id_of_path(path).is_some()
+}
+
+fn interface_file_exists_in_snapshot(snapshot: &CppSnapshot, path: &Path, module: &str) -> bool {
+    let Some(directory) = path.parent() else {
+        return true;
+    };
+    MODULE_INTERFACE_EXTENSIONS.iter().any(|extension| {
+        file_exists_in_snapshot(snapshot, &directory.join(format!("{module}.{extension}")))
     })
 }
 
@@ -195,6 +264,7 @@ fn module_name_for_header(path: &Path) -> Option<String> {
     util::is_module_name(&name).then_some(name)
 }
 
+#[cfg(test)]
 fn interface_file_exists<F: FileProvider + Clone>(
     session: &Session<F>,
     path: &Path,

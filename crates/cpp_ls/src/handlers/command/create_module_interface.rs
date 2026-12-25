@@ -17,8 +17,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
-use super::scaffold::{CreatedModuleFile, create_module_interface};
-use crate::context::{RequestOutcome, ServerContextSnapshot, snapshot_query};
+use super::scaffold::{CreatedModuleFile, create_module_interface_in_snapshot};
+use crate::context::{RequestOutcome, ServerContextSnapshot, snapshot_database_query};
 use crate::handlers::DocumentOrUri;
 use crate::util::{path_to_uri, uri_to_file_path};
 
@@ -47,10 +47,11 @@ pub(super) async fn on_create_module_interface(
         return RequestOutcome::Ready(Some(json!({ "error": message })));
     };
 
-    let outcome = snapshot_query(context.analysis(), cancel_token.clone(), move |session| {
-        Some(create_module_interface(session, &path))
-    })
-    .await;
+    let outcome =
+        snapshot_database_query(context.analysis(), cancel_token.clone(), move |snapshot| {
+            Some(create_module_interface_in_snapshot(&snapshot, &path))
+        })
+        .await;
     let created = match outcome {
         RequestOutcome::Ready(Some(created)) => created,
         RequestOutcome::Cancelled(source) => return RequestOutcome::Cancelled(source),
