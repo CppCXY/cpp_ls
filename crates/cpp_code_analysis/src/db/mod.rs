@@ -62,6 +62,21 @@ use crate::preprocess::directive::SpannedDirective;
 use crate::preprocess::directive::scan_directives;
 use crate::summarize;
 
+/// Run a snapshot query body, translating Salsa's cancellation unwind into `Err(())` so a request can answer
+/// `ContentModified` instead of turning an ordinary concurrent write into an internal error.
+pub fn catch_snapshot_cancellation<R>(f: impl FnOnce() -> R) -> Result<R, ()> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(value) => Ok(value),
+        Err(payload) => {
+            if payload.is::<salsa::Cancelled>() {
+                Err(())
+            } else {
+                std::panic::resume_unwind(payload)
+            }
+        }
+    }
+}
+
 /// The query interface every consumer uses. It is a Salsa database so snapshots and revision tracking come with it;
 /// callers only ever receive `&dyn CppDb`, never `&mut Session`.
 #[salsa::db]
@@ -3241,5 +3256,13 @@ mod tests {
             host.known_rendering(id, 43).is_none(),
             "a changed written-text hash does not return the old rendering"
         );
+    }
+
+    #[test]
+    fn salsa_cancellation_is_mapped_to_a_cancelled_snapshot_query() {
+        let result: Result<(), ()> = catch_snapshot_cancellation(|| {
+            std::panic::resume_unwind(Box::new(salsa::Cancelled::Local))
+        });
+        assert!(result.is_err());
     }
 }

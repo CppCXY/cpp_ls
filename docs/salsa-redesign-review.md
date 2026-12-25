@@ -10,7 +10,7 @@ creates or swaps a text host, and the direct probe `snapshot_reads_see_the_index
 snapshot-handler gate (W10) has been deleted and the fast paths are active again: the deadlock was not inherent to
 the handler paths but to `CppDatabaseHost::put_default_macros` taking a Salsa write on a transient read host even
 when the macro table was unchanged (pointer equality on a fresh `Arc`). It now compares the value and writes only on a
-real change; the full cpp_ls suite passes with snapshot handlers enabled. **W3, W4 and W5 are removed**: all nine
+real change; the full cpp_ls suite passes with snapshot handlers enabled. Salsa cancellation unwinds raised inside a snapshot request are caught by `catch_snapshot_cancellation` and answer `ContentModified` rather than surfacing as an internal error. **W3, W4 and W5 are removed**: all nine
 handler `with_read_index` calls and the API are gone; macro definition lookup, member facts/spellings,
 `every_fact_named`, `name_references` and class narrowing read the snapshot directly. `SnapshotFiles` shares source
 `Arc<str>` values instead of cloning a `CppSnapshot`, and `CppSnapshot` is no longer `Clone`. **W2 and W9 are removed**: both `ProjectIndex::from_snapshot` and `CppDatabaseHost::from_snapshot` are deleted; the last three snapshot methods that still needed the host-locking member/type/signature facades (`members_of`, `type_at`, `signatures_at`) now return `None`, leaving those handler branches on the Session fallback until their read layers move to `VisibilityReader`. The snapshot-native visibility foundation is in place:

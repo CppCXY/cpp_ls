@@ -1298,7 +1298,7 @@ impl AnalysisState {
                 .snapshot();
             let waited = locked.elapsed().as_millis() as u64;
             let ran = Instant::now();
-            let answer = f(snapshot);
+            let answer = cpp_code_analysis::db::catch_snapshot_cancellation(|| f(snapshot));
             (waited, ran.elapsed().as_millis() as u64, answer)
         });
         let (waited, ran, answer) = job.await;
@@ -1309,8 +1309,9 @@ impl AnalysisState {
             );
         }
         match answer {
-            Some(value) => RequestOutcome::Ready(value),
-            None => RequestOutcome::Missing,
+            Ok(Some(value)) => RequestOutcome::Ready(value),
+            Ok(None) => RequestOutcome::Missing,
+            Err(()) => RequestOutcome::Cancelled(crate::context::CancelSource::ContentModified),
         }
     }
 
