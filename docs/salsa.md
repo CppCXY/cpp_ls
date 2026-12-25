@@ -297,6 +297,9 @@ Known temporary compromises which must be removed, not extended:
 - `CppSnapshot` now also exposes the VFS-shaped source (`file`), `written_file` and `folding_ranges`, plus
   `selection_chain_of_view` as a free function. `textDocument/foldingRange` and `textDocument/selectionRange` use
   the same snapshot-first/fallback pattern.
+- `FormatterInput` publishes the configured formatter program from the update boundary; `CppSnapshot` reads it
+  through `formatting_formatter`. `textDocument/formatting` and `rangeFormatting` read text + formatter from the
+  snapshot first and fall back to the Session path when no snapshot input is published.
 
 ## Migration inventory
 

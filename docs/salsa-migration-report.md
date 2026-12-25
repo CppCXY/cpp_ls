@@ -106,3 +106,8 @@ visible_declarations 文件查找全部通过 snapshot 查询读取。写入路�
 `CppSnapshot` 增加 `file` / `written_file` / `folding_ranges` 和纯函数 `selection_chain_of_view`。
 `textDocument/foldingRange` 与 `textDocument/selectionRange` 先走 database snapshot；缺少 published source/rendering
 时回退旧的 Session 查询。现有 Session 的 `folding_ranges` / `selection_chain` 保持兼容。
+
+## Step 4 扩展：formatting
+
+新增 `FormatterInput`（publish 于 Session::publish_database_sources）与 `CppSnapshot::formatting_formatter`。
+formatting/rangeFormatting 的文本与 formatter 读取优先从 snapshot 获取，缺少 published input 时回退 Session。

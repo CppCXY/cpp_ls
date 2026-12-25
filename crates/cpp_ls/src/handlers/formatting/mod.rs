@@ -45,7 +45,9 @@ use lsp_types::{
 use tokio_util::sync::CancellationToken;
 
 use super::RegisterCapabilities;
-use crate::context::{RequestOutcome, ServerContextSnapshot, snapshot_query};
+use crate::context::{
+    RequestOutcome, ServerContextSnapshot, snapshot_database_query, snapshot_query,
+};
 use crate::util::uri_to_file_path;
 
 pub mod formatter;
@@ -86,17 +88,33 @@ async fn format_request(
     // **The text and the choice, in one snapshot**: both are answers about a file's session, and the formatting itself
     // is not — it happens below, off the snapshot, because a whole-file format is 100 ms of work and a child process
     // is longer than any query thread should be held for.
-    let asked = cancel_token.clone();
-    let read = snapshot_query(context.analysis(), asked, move |session| {
-        let path = uri_to_file_path(&uri)?;
-        // **No `session.view` here**: formatting needs the text and the path, not the file's index entry — and a view
-        // is exactly what a file that was opened but never parsed does not have yet.
-        let id = session.file_id(&path)?;
-        let text = session.file(id)?.text.to_string();
-        let formatter = Formatter::of(session.project_config().config.format.formatter());
-        Some((path, text, formatter))
-    })
-    .await;
+    let snapshot_uri = uri.clone();
+    let snapshot_read =
+        snapshot_database_query(context.analysis(), cancel_token.clone(), move |snapshot| {
+            let path = uri_to_file_path(&snapshot_uri)?;
+            let id = snapshot.file_id_for_path(&path)?;
+            let text = snapshot.file(id)?.text.to_string();
+            let formatter = Formatter::of(&snapshot.formatting_formatter()?);
+            Some((path, text, formatter))
+        })
+        .await;
+    let read = match snapshot_read {
+        RequestOutcome::Ready(value) => RequestOutcome::Ready(value),
+        RequestOutcome::Cancelled(source) => RequestOutcome::Cancelled(source),
+        RequestOutcome::Missing | RequestOutcome::Failed { .. } => {
+            let asked = cancel_token.clone();
+            snapshot_query(context.analysis(), asked, move |session| {
+                let path = uri_to_file_path(&uri)?;
+                // **No `session.view` here**: formatting needs the text and the path, not the file's index entry — and a view
+                // is exactly what a file that was opened but never parsed does not have yet.
+                let id = session.file_id(&path)?;
+                let text = session.file(id)?.text.to_string();
+                let formatter = Formatter::of(session.project_config().config.format.formatter());
+                Some((path, text, formatter))
+            })
+            .await
+        }
+    };
     // `snapshot_query` has already turned the closure's `None` into a `Missing` answer — a file with no text has
     // nothing to format, which is not a formatted empty file.
     let (path, text, chosen) = match read {

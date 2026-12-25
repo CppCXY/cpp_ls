@@ -77,6 +77,7 @@ pub struct CppSnapshot {
     workspace_files: Option<WorkspaceFilesInput>,
     workspace_file_map: Option<WorkspaceFileMapInput>,
     workspace_identity: Option<WorkspaceIdentityInput>,
+    formatter: Option<FormatterInput>,
     workspace_cooked_map: Option<WorkspaceCookedMapInput>,
     cooked_states: Arc<HashMap<String, CookedReadingsEntry>>,
     declaration_shapes: Arc<HashMap<String, DeclarationShapeInput>>,
@@ -145,6 +146,10 @@ impl CppSnapshot {
             &written.tokens.tokens,
             &written.directives,
         ))
+    }
+
+    pub fn formatting_formatter(&self) -> Option<String> {
+        Some(self.formatter?.formatter(self.db()).clone())
     }
 
     pub fn file_summary_input(&self, path: &str) -> Option<FileSummaryInput> {
@@ -244,6 +249,7 @@ pub struct CppDatabaseHost {
     workspace_files: Option<WorkspaceFilesInput>,
     workspace_file_map: Option<WorkspaceFileMapInput>,
     workspace_identity: Option<WorkspaceIdentityInput>,
+    formatter: Option<FormatterInput>,
     workspace_cooked_map: Option<WorkspaceCookedMapInput>,
     cooked_states: Arc<HashMap<String, CookedReadingsEntry>>,
     declaration_shapes: Arc<HashMap<String, DeclarationShapeInput>>,
@@ -282,6 +288,7 @@ impl Default for CppDatabaseHost {
             workspace_files: None,
             workspace_file_map: None,
             workspace_identity: None,
+            formatter: None,
             workspace_cooked_map: None,
             cooked_states: Arc::new(HashMap::new()),
             declaration_shapes: Arc::new(HashMap::new()),
@@ -313,6 +320,7 @@ impl CppDatabaseHost {
             workspace_files: self.workspace_files,
             workspace_file_map: self.workspace_file_map,
             workspace_identity: self.workspace_identity,
+            formatter: self.formatter,
             workspace_cooked_map: self.workspace_cooked_map,
             cooked_states: Arc::clone(&self.cooked_states),
             declaration_shapes: Arc::clone(&self.declaration_shapes),
@@ -498,6 +506,18 @@ impl CppDatabaseHost {
             );
             self.workspace_identity = Some(input);
             input
+        }
+    }
+
+    pub fn publish_formatter(&mut self, formatter: &str) {
+        if let Some(input) = self.formatter {
+            if input.formatter(&self.db) == formatter {
+                return;
+            }
+            input.set_formatter(&mut self.db).to(formatter.to_string());
+        } else {
+            let input = FormatterInput::new(&self.db, formatter.to_string());
+            self.formatter = Some(input);
         }
     }
 
@@ -1207,6 +1227,12 @@ pub fn workspace_files_defining_any_macro(
 pub struct WorkspaceFileMapInput {
     #[returns(ref)]
     pub files: Arc<HashMap<String, FileSummaryInput>>,
+}
+
+#[salsa::input]
+pub struct FormatterInput {
+    #[returns(ref)]
+    pub formatter: String,
 }
 
 /// Stable workspace identity tables shared with snapshot readers: path ↔ insertion sequence and path ↔ VFS FileId.
