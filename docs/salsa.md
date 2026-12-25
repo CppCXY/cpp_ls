@@ -343,7 +343,8 @@ Known temporary compromises which must be removed, not extended:
   module/partition occurrence scan is a pure source helper and uses snapshot written tokens; symbol range preparation
   uses snapshot definitions/view. Macro rename preparation still falls back to Session. `textDocument/rename`
   now edits symbols (including locals) from the snapshot using snapshot status/root, definitions, and name-level
-  references; module and macro renames still fall back to the Session edit path.
+  references; macro renames now use snapshot macro references, snapshot status/root and snapshot sources too.
+  Module/partition renames still use the Session edit path.
 
 ## Migration inventory
 

@@ -224,3 +224,8 @@ range/placeholder 都由 snapshot 生成。宏仍回退 Session；真正的 rena
 
 rename 的 symbol（含 local）编辑路径迁到 snapshot：snapshot definitions、local references / name_level_offsets、
 WorkspaceStatus 的 root/pending 与 snapshot source 位置。module/macro rename 仍回退 Session。
+
+## Step 4 扩展：macro rename
+
+rename 的宏编辑路径也迁到 snapshot：`macro_references_at_written` + snapshot status/root + `MacroReferences::rename`
++ snapshot source positions。module/partition rename 仍保留旧 Session 路径。

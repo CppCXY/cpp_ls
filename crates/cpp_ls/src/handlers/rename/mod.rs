@@ -239,7 +239,12 @@ pub async fn on_rename(
                     .source
                     .get(token.range.start_offset..token.range.end_offset())?;
                 if snapshot.with_read_index(|index| !index.files_defining_macro(name).is_empty())? {
-                    return None;
+                    return workspace_edit_of_renaming_a_macro_in_snapshot(
+                        &snapshot,
+                        &written.tokens,
+                        in_the_file,
+                        &snapshot_new_name,
+                    );
                 }
             }
             let view = snapshot.view(&path)?;
@@ -568,6 +573,84 @@ fn workspace_edit_of_renaming_a_symbol_in_snapshot(
             path_to_uri(&file),
             position_in_file(&held, range.start_offset),
             position_in_file(&held, range.end_offset()),
+        ) else {
+            return None;
+        };
+        changes.entry(uri).or_default().push(TextEdit {
+            range: lsp_types::Range::new(start, end),
+            new_text: new_name.to_string(),
+        });
+    }
+    Some(WorkspaceEdit {
+        changes: Some(changes),
+        document_changes: None,
+        change_annotations: None,
+    })
+}
+
+fn workspace_edit_of_renaming_a_macro_in_snapshot(
+    snapshot: &cpp_code_analysis::db::CppSnapshot,
+    written: &TokensOf,
+    offset: file::coordinates::FileOffset,
+    new_name: &str,
+) -> Option<WorkspaceEdit> {
+    let Known::Yes(found) = snapshot.macro_references_at_written(written, offset)? else {
+        return None;
+    };
+    if !is_one_identifier(new_name) {
+        log::debug!("refusing a rename to {new_name:?}: not a single identifier");
+        return None;
+    }
+    if snapshot.pending() > 0 {
+        log::debug!(
+            "refusing to rename: {} file(s) are queued, so the search would be partial",
+            snapshot.pending()
+        );
+        return None;
+    }
+    if found.not_looked_at > 0 || !found.unreadable.is_empty() {
+        log::warn!(
+            "refusing to rename `{}`: {} candidate file(s) were not looked at and {} could not be read",
+            found.name,
+            found.not_looked_at,
+            found.unreadable.len()
+        );
+        return None;
+    }
+    let root = snapshot.workspace_root();
+    if root.as_os_str().is_empty() {
+        return None;
+    }
+    if let Some(outside) = found
+        .files
+        .iter()
+        .map(|file| &file.file)
+        .find(|file| !util::is_inside(file, root))
+    {
+        log::warn!(
+            "refusing to rename `{}`: {} is outside the project",
+            found.name,
+            outside.display()
+        );
+        return None;
+    }
+    let mut changes: HashMap<lsp_types::Uri, Vec<TextEdit>> = HashMap::new();
+    for edit in found.rename(new_name) {
+        let Some(held) = snapshot
+            .file_id_for_path(&edit.file)
+            .and_then(|id| snapshot.file(id))
+        else {
+            log::warn!(
+                "refusing to rename `{}`: {} is not held, so its edits cannot be placed",
+                found.name,
+                edit.file.display()
+            );
+            return None;
+        };
+        let (Some(uri), Some(start), Some(end)) = (
+            path_to_uri(&edit.file),
+            position_in_file(&held, edit.range.start_offset),
+            position_in_file(&held, edit.range.end_offset()),
         ) else {
             return None;
         };
