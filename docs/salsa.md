@@ -315,6 +315,8 @@ Known temporary compromises which must be removed, not extended:
   `all_summaries`; its response locations are positioned from snapshot sources, with the old Session path as fallback.
 - `textDocument/documentHighlight` answers local-variable highlights from the snapshot view; symbol highlights
   (which need the Session reference pipeline) still fall back to the Session path.
+- `CodeLensConfigInput` publishes the `codeLens.enable` setting from the update boundary; the code-lens anchor
+  list reads snapshot view/summary/source + that setting. Lens resolve still uses the Session reference pipeline.
 
 ## Migration inventory
 

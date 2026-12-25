@@ -79,6 +79,7 @@ pub struct CppSnapshot {
     workspace_file_map: Option<WorkspaceFileMapInput>,
     workspace_identity: Option<WorkspaceIdentityInput>,
     formatter: Option<FormatterInput>,
+    code_lens_config: Option<CodeLensConfigInput>,
     module_interface_overrides: Option<ModuleInterfaceOverridesInput>,
     workspace_cooked_map: Option<WorkspaceCookedMapInput>,
     cooked_states: Arc<HashMap<String, CookedReadingsEntry>>,
@@ -152,6 +153,10 @@ impl CppSnapshot {
 
     pub fn formatting_formatter(&self) -> Option<String> {
         Some(self.formatter?.formatter(self.db()).clone())
+    }
+
+    pub fn code_lens_config(&self) -> Option<Option<bool>> {
+        Some(self.code_lens_config?.enabled(self.db()))
     }
 
     /// Exact inactive spans and the assumed-undefined count from the published rendering.
@@ -341,6 +346,7 @@ pub struct CppDatabaseHost {
     workspace_file_map: Option<WorkspaceFileMapInput>,
     workspace_identity: Option<WorkspaceIdentityInput>,
     formatter: Option<FormatterInput>,
+    code_lens_config: Option<CodeLensConfigInput>,
     workspace_cooked_map: Option<WorkspaceCookedMapInput>,
     cooked_states: Arc<HashMap<String, CookedReadingsEntry>>,
     declaration_shapes: Arc<HashMap<String, DeclarationShapeInput>>,
@@ -380,6 +386,7 @@ impl Default for CppDatabaseHost {
             workspace_file_map: None,
             workspace_identity: None,
             formatter: None,
+            code_lens_config: None,
             workspace_cooked_map: None,
             cooked_states: Arc::new(HashMap::new()),
             declaration_shapes: Arc::new(HashMap::new()),
@@ -415,6 +422,7 @@ impl CppDatabaseHost {
             workspace_file_map: snapshot.workspace_file_map,
             workspace_identity: snapshot.workspace_identity,
             formatter: snapshot.formatter,
+            code_lens_config: snapshot.code_lens_config,
             workspace_cooked_map: snapshot.workspace_cooked_map,
             cooked_states: Arc::clone(&snapshot.cooked_states),
             declaration_shapes: Arc::clone(&snapshot.declaration_shapes),
@@ -441,6 +449,7 @@ impl CppDatabaseHost {
             workspace_file_map: self.workspace_file_map,
             workspace_identity: self.workspace_identity,
             formatter: self.formatter,
+            code_lens_config: self.code_lens_config,
             module_interface_overrides: self.module_interface_overrides,
             workspace_cooked_map: self.workspace_cooked_map,
             cooked_states: Arc::clone(&self.cooked_states),
@@ -639,6 +648,17 @@ impl CppDatabaseHost {
         } else {
             let input = FormatterInput::new(&self.db, formatter.to_string());
             self.formatter = Some(input);
+        }
+    }
+
+    pub fn publish_code_lens_config(&mut self, enabled: Option<bool>) {
+        if let Some(input) = self.code_lens_config {
+            if input.enabled(&self.db) == enabled {
+                return;
+            }
+            input.set_enabled(&mut self.db).to(enabled);
+        } else {
+            self.code_lens_config = Some(CodeLensConfigInput::new(&self.db, enabled));
         }
     }
 
@@ -1354,6 +1374,12 @@ pub struct WorkspaceFileMapInput {
 pub struct FormatterInput {
     #[returns(ref)]
     pub formatter: String,
+}
+
+#[salsa::input]
+pub struct CodeLensConfigInput {
+    #[returns(copy)]
+    pub enabled: Option<bool>,
 }
 
 /// Stable workspace identity tables shared with snapshot readers: path ↔ insertion sequence and path ↔ VFS FileId.

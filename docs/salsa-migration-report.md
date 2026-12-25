@@ -149,3 +149,8 @@ all_summaries 与 source 位置；snapshot 不能回答时回退原 Session 实�
 
 `textDocument/documentHighlight` 先由 snapshot view + local_references_of 回答局部变量高亮；只有需要 Session
 reference pipeline 的 symbol highlight 才回退原路径。
+
+## Step 4 扩展：code lens anchors
+
+新增 `CodeLensConfigInput` 与 snapshot accessor；`textDocument/codeLens` 的 anchor 列表先由 snapshot view、summary、
+source 和 config 回答；resolve（需要 references）仍回退 Session。

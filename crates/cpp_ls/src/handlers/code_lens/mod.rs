@@ -61,7 +61,9 @@ use lsp_types::{
 use tokio_util::sync::CancellationToken;
 
 use super::RegisterCapabilities;
-use crate::context::{ClientId, RequestOutcome, ServerContextSnapshot, snapshot_query};
+use crate::context::{
+    ClientId, RequestOutcome, ServerContextSnapshot, snapshot_database_query, snapshot_query,
+};
 use crate::util::{path_to_uri, position_in_file, uri_to_file_path};
 
 /// **What a lens needs in order to resolve its count later.** The first request returns anchors only; the client asks
@@ -79,6 +81,47 @@ pub async fn on_code_lens(
     cancel_token: CancellationToken,
 ) -> RequestOutcome<Vec<CodeLens>> {
     let uri = params.text_document.uri;
+
+    let snapshot_uri = uri.clone();
+    let snapshot_answer =
+        snapshot_database_query(context.analysis(), cancel_token.clone(), move |snapshot| {
+            let path = uri_to_file_path(&snapshot_uri)?;
+            let enabled = snapshot.code_lens_config()?;
+            if enabled == Some(false) {
+                return Some(Vec::new());
+            }
+            let id = snapshot.file_id_for_path(&path)?;
+            let view = snapshot.view(&path)?;
+            let held = snapshot.file(id)?;
+            let summary = snapshot.summary(&view.path)?;
+            let mut lenses = Vec::new();
+            for fact in eligible_functions(&summary.declarations) {
+                let (Some(start), Some(end)) = (
+                    position_in_file(&held, fact.name_range.start_offset),
+                    position_in_file(&held, fact.name_range.end_offset()),
+                ) else {
+                    continue;
+                };
+                let data = serde_json::to_value(CodeLensData {
+                    uri: snapshot_uri.to_string(),
+                    name_start: fact.name_range.start_offset,
+                    name_end: fact.name_range.end_offset(),
+                })
+                .ok();
+                lenses.push(CodeLens {
+                    range: Range::new(start, end),
+                    command: None,
+                    data,
+                });
+            }
+            Some(lenses)
+        })
+        .await;
+    match snapshot_answer {
+        RequestOutcome::Ready(lenses) => return RequestOutcome::Ready(lenses),
+        RequestOutcome::Cancelled(source) => return RequestOutcome::Cancelled(source),
+        RequestOutcome::Missing | RequestOutcome::Failed { .. } => {}
+    }
 
     // **The first answer is anchors, not counts.** Rust-analyzer's shape: `textDocument/codeLens` returns one lens per
     // function with a `data` payload and no command; the client resolves the lenses it actually draws. Nothing here
