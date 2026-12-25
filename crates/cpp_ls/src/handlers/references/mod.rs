@@ -83,7 +83,12 @@ pub async fn on_references(
                 let is_macro = snapshot
                     .with_read_index(|index| !index.files_defining_macro(name).is_empty())?;
                 if is_macro {
-                    return None;
+                    let Known::Yes(found) =
+                        snapshot.macro_references_at_written(&written.tokens, in_the_file)?
+                    else {
+                        return None;
+                    };
+                    return locations_of_macro_in_snapshot(&snapshot, &found, include_declaration);
                 }
             }
             let view = snapshot.view(&path)?;
@@ -234,6 +239,44 @@ pub fn locations<F: FileProvider + Clone>(
     };
 
     locations_of_macro(session, &found, include_declaration)
+}
+
+fn locations_of_macro_in_snapshot(
+    snapshot: &CppSnapshot,
+    found: &MacroReferences,
+    include_declaration: bool,
+) -> Option<Vec<Location>> {
+    if found.not_looked_at > 0 || !found.unreadable.is_empty() {
+        return None;
+    }
+    let mut locations = Vec::new();
+    for file in &found.files {
+        let Some(held) = snapshot
+            .file_id_for_path(&file.file)
+            .and_then(|id| snapshot.file(id))
+        else {
+            continue;
+        };
+        for reference in &file.references {
+            if !include_declaration && matches!(reference.kind, ReferenceKind::Definition) {
+                continue;
+            }
+            let Some(uri) = path_to_uri(&file.file) else {
+                continue;
+            };
+            let (Some(start), Some(end)) = (
+                position_in_file(&held, reference.range.start_offset),
+                position_in_file(&held, reference.range.end_offset()),
+            ) else {
+                continue;
+            };
+            locations.push(Location {
+                uri,
+                range: lsp_types::Range::new(start, end),
+            });
+        }
+    }
+    Some(locations)
 }
 
 fn locations_of_macro<F: FileProvider + Clone>(

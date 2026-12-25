@@ -328,6 +328,33 @@ impl CppSnapshot {
         ))
     }
 
+    pub fn macro_references_at_written(
+        &self,
+        written: &TokensOf,
+        offset: crate::file::coordinates::FileOffset,
+    ) -> Option<crate::Known<crate::MacroReferences>> {
+        self.workspace_files_input()?;
+        let at = offset.get();
+        let token = written.tokens.iter().find(|token| {
+            token.kind == cpp_parser::CppTokenKind::Identifier
+                && token.range.start_offset <= at
+                && at < token.range.end_offset()
+        })?;
+        let name = written
+            .source
+            .get(token.range.start_offset..token.range.end_offset())?;
+        let index = crate::index::project::ProjectIndex::from_snapshot(self);
+        let files = SnapshotFiles {
+            snapshot: std::sync::Mutex::new(self.clone()),
+        };
+        Some(crate::index::references::macro_references(
+            &index,
+            &files,
+            name,
+            crate::ReferenceBudget::default(),
+        ))
+    }
+
     pub fn file_summary_input(&self, path: &str) -> Option<FileSummaryInput> {
         self.summaries.get(path).copied()
     }

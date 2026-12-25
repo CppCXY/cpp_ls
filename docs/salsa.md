@@ -329,7 +329,9 @@ Known temporary compromises which must be removed, not extended:
 - `CppSnapshot::symbol_references_of` runs the index symbol-reference query with a snapshot-backed `FileProvider`
   (Mutex-wrapped snapshot because Salsa's database clone is not `Sync`). `textDocument/references` uses a snapshot
   fast path for non-macro symbols, including class-scoped ones where snapshot `type_at` resolves the receiver.
-  Macro references and unresolved/ambiguous `type_at` answers still use the Session pipeline.
+  `CppSnapshot::macro_references_at_written` answers macro references from the same snapshot provider, so the
+  normal references request no longer needs the Session read on the snapshot path; cases with unread/unavailable
+  files and unresolved/ambiguous `type_at` answers still fall back.
 - `textDocument/typeDefinition` uses snapshot `type_at` + `definitions_by_name` for non-member type/value queries;
   member-access type lookup (which needs substituted member lists) still uses the Session path.
 

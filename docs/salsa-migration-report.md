@@ -193,3 +193,8 @@ class-scoped 非宏符号。documentHighlight 与 incoming call hierarchy 因此
 
 新增 `CppSnapshot::definitions_by_name` 复数查询；`type_definition` 对非 member-access 情况先走 snapshot
 `type_at` + 类型名 definitions / locations。member-access（substituted member list）仍回退 Session。
+
+## Step 4 扩展：references 的宏路径
+
+新增 `CppSnapshot::macro_references_at_written`（用 snapshot provider 跑 macro_references）和 snapshot 位置转换。
+references handler 对宏也先走 snapshot；有未读/不可读候选文件时返回 None 回退旧 Session，保留原有日志与完整性。
