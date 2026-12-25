@@ -264,6 +264,43 @@ impl CppSnapshot {
             .map(|spelling| spelling.to_string())
     }
 
+    /// Snapshot equivalent of `Session::type_at` for the straightforward typed-expression path. `None` means the
+    /// answer is unknown or needs the Session rendering fallback, so the caller should fall back.
+    pub fn type_at(
+        &self,
+        view: &FileView,
+        offset: crate::file::coordinates::ReadingOffset,
+    ) -> Option<crate::Known<crate::ExpressionType>> {
+        self.workspace_files_input()?;
+        let index = crate::index::project::ProjectIndex::from_snapshot(self);
+        let memo = crate::index::project::TypeMemo::sharing(view.shapes());
+        let Some(expression) = crate::sema::resolve::expression_at(&view.root, offset.get()) else {
+            return Some(crate::Known::No);
+        };
+        let written = expression.text().to_string().trim().to_string();
+        let answer = match crate::index::project::type_of_expression_memoed(
+            &memo,
+            memo.shapes(),
+            &index,
+            &mut |path| self.view(path),
+            &view.scopes,
+            &view.root,
+            &view.path,
+            &expression,
+            0,
+        ) {
+            crate::Known::Yes((type_of, file)) => crate::Known::Yes(crate::ExpressionType {
+                expression: written,
+                type_of: type_of.to_string(),
+                type_value: Some(type_of),
+                file,
+            }),
+            crate::Known::Unknown(_) => return None,
+            crate::Known::No => crate::Known::No,
+        };
+        Some(answer)
+    }
+
     pub fn symbol_references_of(
         &self,
         fact: &DeclFact,

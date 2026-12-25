@@ -636,14 +636,13 @@ fn places_of_in_snapshot(
         (Some(scope), _) if scope != fact.name => Some(scope.to_string()),
         _ => None,
     };
-    if owner.is_some() {
-        return None;
-    }
     let Known::Yes(found) =
         snapshot.symbol_references_of(fact, file, ReferenceBudget::default())?
     else {
         return None;
     };
+    let mut parsed: std::collections::HashMap<std::path::PathBuf, Option<FileView>> =
+        std::collections::HashMap::new();
     let mut places = Vec::new();
     for reference_group in &found.files {
         for reference in &reference_group.references {
@@ -654,6 +653,24 @@ fn places_of_in_snapshot(
                 )
             {
                 continue;
+            }
+            if let Some(owner) = &owner {
+                let view = parsed
+                    .entry(reference_group.file.clone())
+                    .or_insert_with(|| snapshot.view(&reference_group.file));
+                if let Some(view) = view.as_ref()
+                    && let Some(reading) = view.reading_offset_of(
+                        file::coordinates::FileOffset::new(reference.range.start_offset),
+                    )
+                    && an_occurrence_of_another_class_in_snapshot(
+                        snapshot,
+                        view,
+                        reading.get(),
+                        owner,
+                    )?
+                {
+                    continue;
+                }
             }
             places.push((reference_group.file.clone(), reference.range));
         }
@@ -903,9 +920,7 @@ pub(crate) fn name_level_offsets_in_snapshot(
     };
     let first = defined.found.first()?;
     let name = snapshot.definition_parts(first)?.1.name.clone();
-    if the_class_the_cursor_is_in(&view.scopes, &view.root, offset.get()).is_some() {
-        return None;
-    }
+    let owner = the_class_the_cursor_is_in(&view.scopes, &view.root, offset.get());
 
     let mut locals_here = sema::declarations::local_references_of(&view.scopes, &view.root);
     locals_here.retain(|entry| {
@@ -987,8 +1002,15 @@ pub(crate) fn name_level_offsets_in_snapshot(
         };
         let reading =
             view.reading_offset_of(file::coordinates::FileOffset::new(range.start_offset));
-        if reading.is_some_and(|reading| resolves_to_a_function_local(view, reading.get())) {
-            continue;
+        if let Some(reading) = reading {
+            if let Some(owner) = &owner
+                && an_occurrence_of_another_class_in_snapshot(snapshot, view, reading.get(), owner)?
+            {
+                continue;
+            }
+            if resolves_to_a_function_local(view, reading.get()) {
+                continue;
+            }
         }
         kept.push((file, range));
     }
@@ -1136,6 +1158,38 @@ pub(crate) fn narrowed_to_the_cursors_class(
 ///
 /// A receiver whose type cannot be worked out keeps the occurrence: a list a reader cannot rename from is a
 /// smaller problem than a list that hides a use.
+fn an_occurrence_of_another_class_in_snapshot(
+    snapshot: &CppSnapshot,
+    view: &FileView,
+    offset: usize,
+    owner: &str,
+) -> Option<bool> {
+    if let Some(access) = sema::resolve::member_access_at(&view.root, offset)
+        && access.member_range.start_offset == offset
+    {
+        let at =
+            file::coordinates::ReadingOffset::new(usize::from(access.object.text_range().start()));
+        return match snapshot.type_at(view, at)? {
+            Known::Yes(found) => Some(
+                found
+                    .type_value
+                    .as_ref()
+                    .map_or_else(
+                        || sema::types::parse_type_spelling(&found.type_of),
+                        Clone::clone,
+                    )
+                    .class_name()
+                    .is_some_and(|class| !the_same_class(class, owner)),
+            ),
+            _ => Some(false),
+        };
+    }
+    Some(
+        the_class_the_cursor_is_in(&view.scopes, &view.root, offset)
+            .is_some_and(|class| !the_same_class(&class, owner)),
+    )
+}
+
 fn an_occurrence_of_another_class<F: FileProvider + Clone>(
     session: &Session<F>,
     view: &FileView,

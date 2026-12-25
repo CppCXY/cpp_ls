@@ -328,7 +328,8 @@ Known temporary compromises which must be removed, not extended:
   views. `documentHighlight` uses it when the cursor is not in a class; class-scoped symbol highlights still fall back.
 - `CppSnapshot::symbol_references_of` runs the index symbol-reference query with a snapshot-backed `FileProvider`
   (Mutex-wrapped snapshot because Salsa's database clone is not `Sync`). `textDocument/references` uses a snapshot
-  fast path for non-macro global/free symbols; macros and class-scoped names still use the Session pipeline.
+  fast path for non-macro symbols, including class-scoped ones where snapshot `type_at` resolves the receiver.
+  Macro references and unresolved/ambiguous `type_at` answers still use the Session pipeline.
 
 ## Migration inventory
 
