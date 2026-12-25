@@ -43,9 +43,7 @@ use cpp_code_analysis::sema::resolve::header_name_in;
 use cpp_code_analysis::session::module_imports_from_snapshot;
 
 use super::RegisterCapabilities;
-use crate::context::{
-    RequestOutcome, ServerContextSnapshot, snapshot_database_query, snapshot_query,
-};
+use crate::context::{RequestOutcome, ServerContextSnapshot, snapshot_database_query};
 use crate::util::{path_to_uri, position_in_file, uri_to_file_path};
 
 pub async fn on_document_link(
@@ -98,44 +96,11 @@ pub async fn on_document_link(
     match snapshot_answer {
         RequestOutcome::Ready(links) => return RequestOutcome::Ready(links),
         RequestOutcome::Cancelled(source) => return RequestOutcome::Cancelled(source),
-        RequestOutcome::Missing | RequestOutcome::Failed { .. } => {}
+        RequestOutcome::Missing => return RequestOutcome::Missing,
+        RequestOutcome::Failed { code, message } => {
+            return RequestOutcome::Failed { code, message };
+        }
     }
-
-    snapshot_query(context.analysis(), cancel_token, move |session| {
-        let path = uri_to_file_path(&uri)?;
-        // **The file's own text, not its rendering.** A rendering has the directives resolved, so the `#include`
-        // line is gone; links are about the written text and the index's include facts.
-        let id = session.file_id(&path)?;
-        let written = session.tokens_of(id)?;
-        let held = session.file(id)?;
-        let summary = session.index().summary(&written.path)?;
-
-        let headers = summary.includes.iter().filter_map(|include| {
-            document_link_of(
-                held,
-                include,
-                header_name_in(&written.source, include.range),
-            )
-        });
-
-        // **And the modules it imports.** `import math;` names a file exactly as `#include "math.cppm"` would, and
-        // the analysis already knows which one — through the index once the interface unit has been read, and
-        // through the naming convention before that. The link covers the **module name**, not the declaration.
-        let modules = session
-            .view_of(session.file_id(&path)?)
-            .map(|view| {
-                let imports = session.module_imports_of(&view);
-                imports
-                    .into_iter()
-                    .filter_map(|import| module_link_of(held, &view, &import))
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default()
-            .into_iter();
-
-        Some(headers.chain(modules).collect())
-    })
-    .await
 }
 
 /// One `#include`, as the protocol's link — or `None` when it leads nowhere.
