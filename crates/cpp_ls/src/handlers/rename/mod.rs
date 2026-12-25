@@ -96,10 +96,7 @@ pub async fn on_prepare_rename(
     // user's files — but the protocol's `null` is what an editor shows as "this cannot be renamed here", and during a
     // project's first minute that is the wrong sentence. The message is sent before the decision is taken, because the
     // decision cannot carry it: `RequestOutcome` has `Ready`, `Cancelled` and `Missing`, and no error.
-    let still_reading = context
-        .analysis()
-        .with_snapshot(|session| session.pending())
-        .unwrap_or(0);
+    let still_reading = context.analysis().database_snapshot().pending();
     if still_reading > 0 {
         context.client().show_message(lsp_types::ShowMessageParams {
             typ: lsp_types::MessageType::INFO,

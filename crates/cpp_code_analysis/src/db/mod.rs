@@ -62,6 +62,12 @@ impl salsa::Database for RootDatabase {}
 #[salsa::db]
 impl CppDb for RootDatabase {}
 
+#[derive(Clone, Default)]
+pub struct WorkspaceStatus {
+    root: PathBuf,
+    pending: usize,
+}
+
 /// **A read-only database view plus the input handles current at that revision.** A caller takes this once for a
 /// request and passes `snapshot.db()` to tracked functions; `source` maps the stable runtime `FileId` to its Salsa
 /// input without looking up a path.
@@ -82,6 +88,7 @@ pub struct CppSnapshot {
     formatter: Option<FormatterInput>,
     code_lens_config: Option<CodeLensConfigInput>,
     module_interface_overrides: Option<ModuleInterfaceOverridesInput>,
+    workspace_status: WorkspaceStatus,
     workspace_cooked_map: Option<WorkspaceCookedMapInput>,
     cooked_states: Arc<HashMap<String, CookedReadingsEntry>>,
     declaration_shapes: Arc<HashMap<String, DeclarationShapeInput>>,
@@ -154,6 +161,14 @@ impl CppSnapshot {
 
     pub fn formatting_formatter(&self) -> Option<String> {
         Some(self.formatter?.formatter(self.db()).clone())
+    }
+
+    pub fn pending(&self) -> usize {
+        self.workspace_status.pending
+    }
+
+    pub fn workspace_root(&self) -> &Path {
+        &self.workspace_status.root
     }
 
     pub fn code_lens_config(&self) -> Option<Option<bool>> {
@@ -500,6 +515,7 @@ pub struct CppDatabaseHost {
     declaration_shapes: Arc<HashMap<String, DeclarationShapeInput>>,
     cooked_shapes: Arc<HashMap<(String, u32), CookedShapeInput>>,
     module_interface_overrides: Option<ModuleInterfaceOverridesInput>,
+    workspace_status: WorkspaceStatus,
     /// **The live rendering inputs in use order.** A Salsa input cannot be dropped, so the value it carries has
     /// to be cleared when the view exceeds this small bound; otherwise every file ever viewed would keep its
     /// `RenderedCooked` alive for the life of the session. The Session's cook cache still owns the canonical
@@ -540,6 +556,7 @@ impl Default for CppDatabaseHost {
             declaration_shapes: Arc::new(HashMap::new()),
             cooked_shapes: Arc::new(HashMap::new()),
             module_interface_overrides: None,
+            workspace_status: WorkspaceStatus::default(),
             rendering_order: VecDeque::new(),
             texts: HashMap::new(),
         }
@@ -576,6 +593,7 @@ impl CppDatabaseHost {
             declaration_shapes: Arc::clone(&snapshot.declaration_shapes),
             cooked_shapes: Arc::clone(&snapshot.cooked_shapes),
             module_interface_overrides: snapshot.module_interface_overrides,
+            workspace_status: snapshot.workspace_status.clone(),
             rendering_order: VecDeque::new(),
             texts: HashMap::new(),
         }
@@ -600,6 +618,7 @@ impl CppDatabaseHost {
             formatter: self.formatter,
             code_lens_config: self.code_lens_config,
             module_interface_overrides: self.module_interface_overrides,
+            workspace_status: self.workspace_status.clone(),
             workspace_cooked_map: self.workspace_cooked_map,
             cooked_states: Arc::clone(&self.cooked_states),
             declaration_shapes: Arc::clone(&self.declaration_shapes),
@@ -798,6 +817,13 @@ impl CppDatabaseHost {
             let input = FormatterInput::new(&self.db, formatter.to_string());
             self.formatter = Some(input);
         }
+    }
+
+    pub fn publish_workspace_status(&mut self, root: &Path, pending: usize) {
+        self.workspace_status = WorkspaceStatus {
+            root: root.to_path_buf(),
+            pending,
+        };
     }
 
     pub fn publish_code_lens_config(&mut self, enabled: Option<bool>) {

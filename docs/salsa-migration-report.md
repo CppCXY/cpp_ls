@@ -209,3 +209,8 @@ snapshot source 转 Location；未知或 snapshot 无法回答时回退旧 Sessi
 新增 `CppSnapshot::header_at`。goto-definition 的 snapshot path 只在非 include、非 module import、非宏、非 doc link、
 definitions_at 恰有一个候选且 class narrowing 后仍唯一时返回 Scalar Location；其余回退旧 Session 处理。
 这样常见单声明跳转无需取 Session 读锁，复杂 include/宏/重载/header context 路径不变。
+
+## Snapshot workspace status（prepareRename gating）
+
+`WorkspaceStatus`（root + pending）在 update boundary 发布到 host snapshot。`prepareRename` 的 pending 提示改为从
+snapshot 读取，不再为了那条提示取 Session 读锁；rename edit 的 pending/root 安全门仍保留，后续迁移。

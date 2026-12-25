@@ -196,11 +196,14 @@ impl<F: FileProvider + Clone> Session<F> {
         let database = Arc::clone(&self.database);
         let formatter = self.project_config().config.format.formatter().to_string();
         let code_lens_enabled = self.project_config().config.code_lens.enable;
+        let workspace_root = self.root().to_path_buf();
+        let pending = self.pending();
         let mut host = database
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         host.publish_formatter(&formatter);
         host.publish_code_lens_config(code_lens_enabled);
+        host.publish_workspace_status(&workspace_root, pending);
         for id in dirty {
             if let Some(file) = self.vfs.get_ref(id) {
                 host.put_source(file.id, &file.path, Arc::clone(&file.text), file.open);

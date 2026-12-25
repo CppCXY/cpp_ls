@@ -338,6 +338,9 @@ Known temporary compromises which must be removed, not extended:
 - `textDocument/definition` has a guarded snapshot path for an unambiguous single declaration: includes, module
   imports, macro uses and documentation links still go to the Session path; ambiguous/narrowed/multi-candidate cases
   also fall back. `CppSnapshot::header_at` is the include check used by the guard.
+- `CppSnapshot` carries `WorkspaceStatus` (root + pending count), published at the update boundary. The
+  prepareRename pending notice now reads it from the snapshot without taking the Session lock; the rename edit
+  path still uses Session for module/macro checks and pending-gated safety.
 
 ## Migration inventory
 
