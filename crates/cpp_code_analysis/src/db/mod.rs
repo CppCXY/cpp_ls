@@ -841,6 +841,43 @@ impl CppSnapshot {
         ))
     }
 
+    /// **What an import names, if its module interface is in the snapshot.**
+    pub fn module_unit_at(
+        &self,
+        view: &FileView,
+        offset: file::coordinates::ReadingOffset,
+    ) -> Option<crate::ModuleUnitTarget> {
+        let summary = self.summary(&view.path)?;
+        let info = crate::ModuleInfo::from_tree(&view.root);
+        let (position, import) = info.imports.iter().enumerate().find(|(_, import)| {
+            let at = offset.get();
+            import.range.start_offset <= at && at < import.range.end_offset()
+        })?;
+        match &import.target {
+            crate::ImportTarget::Partition(name) => {
+                let nth = info.imports[..position]
+                    .iter()
+                    .filter(|earlier| earlier.target.partition_name().is_some())
+                    .count();
+                let file = summary.modules.partitions.get(nth)?.target.clone();
+                let owner = summary.modules.module.as_deref().unwrap_or_default();
+                Some(crate::ModuleUnitTarget {
+                    file,
+                    name: format!("{owner}:{name}"),
+                })
+            }
+            crate::ImportTarget::Module(name) => {
+                let interfaces = self.module_interfaces();
+                let file = interfaces.get(name.as_ref()).map(PathBuf::from)?;
+                Some(crate::ModuleUnitTarget {
+                    file,
+                    name: name.to_string(),
+                })
+            }
+            crate::ImportTarget::HeaderUnit { .. } => None,
+        }
+    }
+
     pub fn symbol_references_of(
         &self,
         fact: &DeclFact,

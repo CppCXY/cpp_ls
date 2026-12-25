@@ -121,6 +121,15 @@ pub async fn on_goto_definition_handler(
                     && offset.get() >= usize::from(range.start())
                     && offset.get() < usize::from(range.end())
             }) {
+                if let Some(module) = snapshot.module_unit_at(&view, offset) {
+                    return Some(GotoDefinitionResponse::Scalar(Location {
+                        uri: path_to_uri(&module.file)?,
+                        range: Range::new(
+                            lsp_types::Position::new(0, 0),
+                            lsp_types::Position::new(0, 0),
+                        ),
+                    }));
+                }
                 return None;
             }
             let source = view.written_text().unwrap_or(&view.source);
