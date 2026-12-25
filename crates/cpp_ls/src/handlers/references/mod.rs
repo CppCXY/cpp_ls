@@ -669,7 +669,7 @@ pub fn places_of<F: FileProvider + Clone>(
     Known::Yes(places)
 }
 
-fn places_of_in_snapshot(
+pub(crate) fn places_of_in_snapshot(
     snapshot: &CppSnapshot,
     fact: &DeclFact,
     file: std::path::PathBuf,

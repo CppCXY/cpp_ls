@@ -316,7 +316,8 @@ Known temporary compromises which must be removed, not extended:
 - `textDocument/documentHighlight` answers local-variable highlights from the snapshot view; symbol highlights
   (which need the Session reference pipeline) still fall back to the Session path.
 - `CodeLensConfigInput` publishes the `codeLens.enable` setting from the update boundary; the code-lens anchor
-  list reads snapshot view/summary/source + that setting. Lens resolve still uses the Session reference pipeline.
+  list reads snapshot view/summary/source + that setting. Lens resolve now runs `places_of_in_snapshot` over
+  snapshot summaries/references and converts locations from snapshot sources; missing/unknown cases fall back.
 - `callHierarchy/prepare` and `callHierarchy/outgoingCalls` use `CppSnapshot::definitions_at` plus snapshot
   `returns_spelling_of`/sources. `incomingCalls` now answers global/free functions from snapshot name-level
   references and snapshot views; class-scoped names still use the Session reference pipeline.

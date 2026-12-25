@@ -194,6 +194,34 @@ pub async fn on_code_lens_resolve(
     let client = context.lsp_features().client_id();
     let uri = data.uri.parse::<Uri>().ok();
 
+    let snapshot_uri = uri.clone();
+    let snapshot_lens = lens.clone();
+    let name_start = data.name_start;
+    let name_end = data.name_end;
+    let snapshot_resolved =
+        snapshot_database_query(context.analysis(), cancel_token.clone(), move |snapshot| {
+            let uri = snapshot_uri?;
+            let path = uri_to_file_path(&uri)?;
+            let summary = snapshot.summary(&path)?;
+            let fact = eligible_functions(&summary.declarations).find(|fact| {
+                fact.name_range.start_offset == name_start
+                    && fact.name_range.end_offset() == name_end
+            })?;
+            let places = references::places_of_in_snapshot(&snapshot, fact, path.clone(), false)?;
+            let places = locations_of_in_snapshot(&snapshot, &places);
+            let mut lens = snapshot_lens;
+            lens.command =
+                the_command(client, &uri, lens.range.start, places.clone(), places.len());
+            lens.data = None;
+            Some(lens)
+        })
+        .await;
+    match snapshot_resolved {
+        RequestOutcome::Ready(lens) => return RequestOutcome::Ready(lens),
+        RequestOutcome::Cancelled(source) => return RequestOutcome::Cancelled(source),
+        RequestOutcome::Missing | RequestOutcome::Failed { .. } => {}
+    }
+
     let resolved = snapshot_query(context.analysis(), cancel_token, move |session| {
         let uri = uri.clone()?;
         let path = uri_to_file_path(&uri)?;
@@ -327,6 +355,35 @@ fn complete_lenses_of<F: FileProvider + Clone>(
 ///
 /// A file the session cannot hold is skipped rather than guessed at: the count still says how many there are, and a
 /// missing entry in a list is better than a location nobody can show.
+fn locations_of_in_snapshot(
+    snapshot: &cpp_code_analysis::db::CppSnapshot,
+    places: &[(std::path::PathBuf, SourceRange)],
+) -> Vec<Location> {
+    let mut locations = Vec::new();
+    for (file, range) in places {
+        let Some(held) = snapshot
+            .file_id_for_path(file)
+            .and_then(|id| snapshot.file(id))
+        else {
+            continue;
+        };
+        let Some(uri) = path_to_uri(file) else {
+            continue;
+        };
+        let (Some(start), Some(end)) = (
+            position_in_file(&held, range.start_offset),
+            position_in_file(&held, range.end_offset()),
+        ) else {
+            continue;
+        };
+        locations.push(Location {
+            uri,
+            range: Range::new(start, end),
+        });
+    }
+    locations
+}
+
 fn locations_of<F: FileProvider + Clone>(
     session: &Session<F>,
     places: &[(std::path::PathBuf, SourceRange)],

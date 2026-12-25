@@ -198,3 +198,8 @@ class-scoped 非宏符号。documentHighlight 与 incoming call hierarchy 因此
 
 新增 `CppSnapshot::macro_references_at_written`（用 snapshot provider 跑 macro_references）和 snapshot 位置转换。
 references handler 对宏也先走 snapshot；有未读/不可读候选文件时返回 None 回退旧 Session，保留原有日志与完整性。
+
+## Step 4 扩展：code lens resolve
+
+`textDocument/codeLens/resolve` 使用 snapshot summary 找 fact，调用 `places_of_in_snapshot` 计算 references，再从
+snapshot source 转 Location；未知或 snapshot 无法回答时回退旧 Session pipeline。
