@@ -121,3 +121,6 @@ The remaining `definition` fallback is concentrated in two questions that need a
 
 
 Remaining `snapshot_query` ledger (round 47): `definition` (1 call; overload ordering under a call expression + header-unit context), `signature_help` (1 call; function signature inference), `code_action` (1), `completion` (2), `diagnostic/document_diagnostic` (2), `file_context` (1), `hover` (1), `inlay_hint` (1), `semantic_token` (1), and `switch_header_context` (2). All except `definition`/`signature_help` still have no snapshot-first read layer at all. W2 remains removed; W8 cannot be attempted until those request paths stop reading `Session`.
+
+
+Round 48 planning note: no handler was rewritten this round because the remaining read paths share one missing layer, a snapshot-native semantic/query model (and snapshot copies of per-file project configuration for file context, header-context selection, inlay switches and semantic-token family/format data). Adding more per-handler fallbacks or snapshot partial answers would not retire W7/W8. W2 is still zero; full suites were last green at `398b0519` and no source changed since.
