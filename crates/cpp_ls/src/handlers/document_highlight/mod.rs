@@ -34,7 +34,9 @@ use lsp_types::{
 use tokio_util::sync::CancellationToken;
 
 use super::RegisterCapabilities;
-use crate::context::{RequestOutcome, ServerContextSnapshot, snapshot_query};
+use crate::context::{
+    RequestOutcome, ServerContextSnapshot, snapshot_database_query, snapshot_query,
+};
 use crate::util::{file_offset_at_position_in_written, position_in_file, uri_to_file_path};
 
 pub async fn on_document_highlight(
@@ -44,6 +46,47 @@ pub async fn on_document_highlight(
 ) -> RequestOutcome<Vec<DocumentHighlight>> {
     let uri = params.text_document_position_params.text_document.uri;
     let position = params.text_document_position_params.position;
+
+    let snapshot_uri = uri.clone();
+    let snapshot_position = position.clone();
+    let snapshot_answer =
+        snapshot_database_query(context.analysis(), cancel_token.clone(), move |snapshot| {
+            let path = uri_to_file_path(&snapshot_uri)?;
+            let id = snapshot.file_id_for_path(&path)?;
+            let written = snapshot.written_file(id)?;
+            let held = snapshot.file(id)?;
+            let in_the_file =
+                file_offset_at_position_in_written(&written.tokens, snapshot_position)?;
+            let view = snapshot.view(&path)?;
+            let _offset = view.reading_offset_of(in_the_file)?;
+            let locals: Vec<LocalReferences> = local_references_of(&view.scopes, &view.root)
+                .into_iter()
+                .filter_map(|entry| {
+                    let declared_at = view
+                        .file_offset_of(file::coordinates::ReadingOffset::new(
+                            entry.declared_at as usize,
+                        ))?
+                        .get() as u32;
+                    let uses = entry
+                        .uses
+                        .iter()
+                        .filter_map(|at| {
+                            view.file_offset_of(file::coordinates::ReadingOffset::new(*at as usize))
+                                .map(|offset| offset.get() as u32)
+                        })
+                        .collect();
+                    Some(LocalReferences { declared_at, uses })
+                })
+                .collect();
+            let found = highlights_of(&held, &written.tokens.source, in_the_file.get(), &locals);
+            (!found.is_empty()).then_some(found)
+        })
+        .await;
+    match snapshot_answer {
+        RequestOutcome::Ready(found) => return RequestOutcome::Ready(found),
+        RequestOutcome::Cancelled(source) => return RequestOutcome::Cancelled(source),
+        RequestOutcome::Missing | RequestOutcome::Failed { .. } => {}
+    }
 
     snapshot_query(context.analysis(), cancel_token, move |session| {
         let path = uri_to_file_path(&uri)?;

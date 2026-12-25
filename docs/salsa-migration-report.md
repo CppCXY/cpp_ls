@@ -144,3 +144,8 @@ include 与可解析的 module imports 先由 snapshot 回答；当某条 module
 
 `textDocument/implementation` 新增 snapshot 版本 definitions_of / implementations_of：使用 snapshot definitions、
 all_summaries 与 source 位置；snapshot 不能回答时回退原 Session 实现。
+
+## Step 4 扩展：documentHighlight 局部高亮
+
+`textDocument/documentHighlight` 先由 snapshot view + local_references_of 回答局部变量高亮；只有需要 Session
+reference pipeline 的 symbol highlight 才回退原路径。

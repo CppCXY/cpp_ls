@@ -313,6 +313,8 @@ Known temporary compromises which must be removed, not extended:
   transient snapshot index and snapshot views, so `prepareTypeHierarchy` also takes the snapshot path first.
 - `textDocument/implementation` scans snapshot summaries/definitions through `CppSnapshot::definitions_at` and
   `all_summaries`; its response locations are positioned from snapshot sources, with the old Session path as fallback.
+- `textDocument/documentHighlight` answers local-variable highlights from the snapshot view; symbol highlights
+  (which need the Session reference pipeline) still fall back to the Session path.
 
 ## Migration inventory
 
