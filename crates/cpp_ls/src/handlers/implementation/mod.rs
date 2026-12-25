@@ -39,9 +39,7 @@ use lsp_types::{
 use tokio_util::sync::CancellationToken;
 
 use super::RegisterCapabilities;
-use crate::context::{
-    RequestOutcome, ServerContextSnapshot, snapshot_database_query, snapshot_query,
-};
+use crate::context::{RequestOutcome, ServerContextSnapshot, snapshot_database_query};
 use crate::util::{offset_at_position, path_to_uri, position_in_file, uri_to_file_path};
 
 pub async fn on_goto_implementation(
@@ -85,52 +83,11 @@ pub async fn on_goto_implementation(
     match snapshot_answer {
         RequestOutcome::Ready(found) => return RequestOutcome::Ready(found),
         RequestOutcome::Cancelled(source) => return RequestOutcome::Cancelled(source),
-        RequestOutcome::Missing | RequestOutcome::Failed { .. } => {}
-    }
-
-    snapshot_query(context.analysis(), cancel_token, move |session| {
-        let path = uri_to_file_path(&uri)?;
-        // **The cursor is read from the file's own text, not from the rendering**, for the reason Go to Definition
-        // states at the same line: a rendering has the directives resolved and their line breaks deleted, so a line and a
-        // column from a client name a *different* place in it. Measured on this handler over a real project: the
-        // position of `void UpdateCodeStyle(…)` in `codeformat.h` resolved one declaration away in the rendering,
-        // `definitions` answered the class rather than the function, and the feature answered `null` — while the same
-        // question asked of the written text answered `CodeFormat.cpp:18` first time
-        // (`tests/implementation_real.rs`).
-        let view = session.view_of(session.file_id(&path)?)?;
-        let offset = offset_at_position(&view, position)?;
-
-        // **The name comes from the declaration the cursor is on**, not from the text: the analysis already answered
-        // "what does this name declare", and reading the identifier would be a second answer free to disagree.
-        let Known::Yes(defined) = session.definitions(&view, offset) else {
-            return None;
-        };
-        let name = session
-            .definition_fact(defined.found.first()?)?
-            .name
-            .clone();
-
-        // **The body, then the overrides.** A cursor on a declaration is asking "where is the code"; a cursor on a
-        // base class or a virtual member is asking "what implements this". Both are answered, the definition first
-        // because it is the one a reader on a header declaration means.
-        let mut found = definitions_of(session, &view, offset.get());
-        found.extend(implementations_of(session, &name));
-        let mut seen: Vec<(String, String)> = Vec::new();
-        found.retain(|location| {
-            let key = (location.uri.to_string(), format!("{:?}", location.range));
-            if seen.contains(&key) {
-                false
-            } else {
-                seen.push(key);
-                true
-            }
-        });
-        if found.is_empty() {
-            return None;
+        RequestOutcome::Missing => return RequestOutcome::Missing,
+        RequestOutcome::Failed { code, message } => {
+            return RequestOutcome::Failed { code, message };
         }
-        Some(GotoImplementationResponse::Array(found))
-    })
-    .await
+    }
 }
 
 /// **The definitions of the declaration at the cursor** — `void Base::run() { … }` for `void run();` in a header.
