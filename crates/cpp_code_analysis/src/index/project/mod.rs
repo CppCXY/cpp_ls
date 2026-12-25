@@ -237,6 +237,17 @@ impl Readings {
         }
     }
 
+    /// The reading a caller without a translation unit gets: the file's own reading when it has one, else the
+    /// last program's.
+    pub(crate) fn default_reading(&self) -> u32 {
+        if self.on_its_own.is_some() {
+            return Self::ON_ITS_OWN;
+        }
+        self.last
+            .and_then(|program| self.id_for(program))
+            .unwrap_or(0)
+    }
+
     /// The id the file's **own** cooked reading has, if it was ever cooked that way.
     const ON_ITS_OWN: u32 = 1;
 

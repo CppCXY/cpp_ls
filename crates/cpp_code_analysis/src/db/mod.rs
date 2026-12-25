@@ -264,11 +264,24 @@ impl CppSnapshot {
         Arc::new(interfaces)
     }
 
-    /// Workspace symbol search over a transient read-only ProjectIndex facade sharing this snapshot.
+    /// Workspace symbol search over the snapshot's Salsa-published posting and spelling inputs.
     pub fn symbols_matching(&self, query: &str, limit: usize) -> Option<Vec<ProjectSymbol>> {
-        self.workspace_files_input()?;
-        let index = index::project::ProjectIndex::from_snapshot(self);
-        Some(index.symbols_matching(query, limit))
+        let workspace = self.workspace_files_input()?;
+        let cooked = self.workspace_cooked_map_input()?;
+        let names = workspace_symbol_spellings(self.db(), workspace, cooked);
+        Some(index::project::symbols_matching_with(
+            &names,
+            |spelling| {
+                let wanted = NameKey::new(self.db(), spelling.to_string());
+                workspace_postings_for_name(self.db(), workspace, cooked, wanted)
+                    .as_ref()
+                    .clone()
+            },
+            |posting| self.resolve_posting(posting),
+            |file| self.default_reading_for(file),
+            query,
+            limit,
+        ))
     }
 
     pub fn definition_by_name(&self, name: &str, from: &Path) -> Option<Known<ProjectDefinition>> {
@@ -382,6 +395,43 @@ impl CppSnapshot {
                 .map(|includers| includers.iter().map(PathBuf::from).collect())
                 .unwrap_or_default(),
         )
+    }
+
+    fn resolve_posting(
+        &self,
+        posting: index::names::Posting,
+    ) -> Option<(Arc<FileSummary>, DeclFact)> {
+        let identity = workspace_identity(self.db(), self.workspace_identity_input()?);
+        let key = identity.order.get(&posting.file)?;
+        let input = self.file_summary_input(key)?;
+        let summary = file_summary(self.db(), input);
+        let fact = if posting.reading == 0 {
+            summary.declarations.get(posting.index())?.clone()
+        } else {
+            let input = self.cooked_readings_state_input(key)?;
+            cooked_readings_state(self.db(), input)
+                .reading(posting.reading)?
+                .declarations
+                .get(posting.index())?
+                .clone()
+        };
+        Some((summary, fact))
+    }
+
+    fn default_reading_for(&self, sequence: u32) -> u32 {
+        let Some(identity) = self
+            .workspace_identity_input()
+            .map(|input| workspace_identity(self.db(), input))
+        else {
+            return 0;
+        };
+        let Some(key) = identity.order.get(&sequence) else {
+            return 0;
+        };
+        let Some(input) = self.cooked_readings_state_input(key) else {
+            return 0;
+        };
+        cooked_readings_state(self.db(), input).default_reading()
     }
 
     pub fn all_summaries(&self) -> Option<Vec<(PathBuf, Arc<FileSummary>)>> {

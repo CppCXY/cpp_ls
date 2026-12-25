@@ -2119,176 +2119,15 @@ impl ProjectIndex {
     /// the way a reference list is — the user narrows the query, and every editor's symbol search truncates. That is
     /// the opposite of the decision [`crate::macro_references`] makes, where a partial answer would be a false one.
     pub fn symbols_matching(&self, query: &str, limit: usize) -> Vec<ProjectSymbol> {
-        let wanted = query.trim().to_lowercase();
-        let bare = wanted.trim_start_matches("::");
-        if bare.is_empty() || limit == 0 {
-            return Vec::new();
-        }
-
-        let mut hits: Vec<Hit> = Vec::new();
         let names = self.symbol_spellings();
-
-        if !bare.contains("::") {
-            // **One word is about the name.** The names are kept sorted by their lowercase form, which is the order
-            // the answer is reported in, so the search opens them best rank first and *stops when it has enough*:
-            //
-            // ```text
-            // exact      the one key equal to the query
-            // prefix     the keys from the query on, while they begin with it        (a range, not a scan)
-            // substring  the remaining keys that contain it                          (a scan that stops early)
-            // ```
-            if let Some(spellings) = names.get(bare) {
-                self.open_group(spellings, Some(0), bare, limit, &mut hits);
-            }
-
-            if hits.len() < limit {
-                for (key, spellings) in names
-                    .range::<str, _>((std::ops::Bound::Included(bare), std::ops::Bound::Unbounded))
-                {
-                    if !key.starts_with(bare) {
-                        break;
-                    }
-                    if key.as_ref() == bare {
-                        continue;
-                    }
-                    self.open_group(spellings, Some(1), bare, limit, &mut hits);
-                    if hits.len() >= limit {
-                        break;
-                    }
-                }
-            }
-
-            if hits.len() < limit {
-                for (key, spellings) in &names {
-                    if key.starts_with(bare) || !key.contains(bare) {
-                        continue;
-                    }
-                    self.open_group(spellings, Some(2), bare, limit, &mut hits);
-                    if hits.len() >= limit {
-                        break;
-                    }
-                }
-            }
-        } else {
-            // **A qualified query is about the last segment's prefix**, so only the names that begin with it are
-            // opened — in name order, and the rank (exact last segment, or a prefix of it) is decided per fact by
-            // the tail of its qualified name.
-            let last_asked = bare.rsplit("::").next().unwrap_or_default();
-
-            for (key, spellings) in names.range::<str, _>((
-                std::ops::Bound::Included(last_asked),
-                std::ops::Bound::Unbounded,
-            )) {
-                if !key.starts_with(last_asked) {
-                    break;
-                }
-                self.open_group(spellings, None, bare, limit, &mut hits);
-                if hits.len() >= limit {
-                    break;
-                }
-            }
-
-            // A fact with no name has its scope's last segment for one, so it is not where the name order looks.
-            // There are few of them, and the rank decides; whatever the ordered walk left out is later than the
-            // `limit` it already has, so adding these to it cannot push out an answer that belongs.
-            if !last_asked.is_empty() {
-                self.open_group(&[Box::from("")], None, bare, limit, &mut hits);
-            }
-        }
-
-        sort_hits(&mut hits);
-        hits.into_iter()
-            .take(limit)
-            .map(|hit| ProjectSymbol {
-                file: hit.file,
-                fact: hit.fact,
-            })
-            .collect()
-    }
-
-    /// Open every spelling of one lowercase name: their hits, in the order [`sort_hits`] defines.
-    ///
-    /// **A name declared more than [`POPULAR_NAME`] times is cut at `limit` hits, in file order.** `size`, `begin` and
-    /// `run` are declared once per class that has one, and ordering *all* of them by qualified name to show the first
-    /// hundred would cost a project's worth of work for an answer no reader can tell from any other hundred. The cut
-    /// is deterministic (postings are in insertion order), and a name below the threshold is ordered exactly.
-    pub(crate) fn open_group(
-        &self,
-        spellings: &[Box<str>],
-        rank: Option<usize>,
-        wanted: &str,
-        limit: usize,
-        into: &mut Vec<Hit>,
-    ) {
-        let start = into.len();
-        for spelling in spellings {
-            let postings = self.postings_for_name(spelling);
-            let stop_at = match postings.len() > POPULAR_NAME {
-                true => start + limit,
-                false => usize::MAX,
-            };
-            self.hits_in(&postings, rank, wanted, stop_at, into);
-        }
-        into[start..].sort_by(hit_order);
-    }
-
-    /// The hits among one name's postings, **one reading per file** — see [`ProjectIndex::visible_declarations_upto`].
-    ///
-    /// A file can carry two declaration lists: its summary (the file read on its own) and its cooked reading (the file
-    /// read in a program). Only one of them is the file's reading, and which one is
-    /// [`ProjectIndex::the_reading_is_cooked`] — so a posting that belongs to the other list is not a candidate. The
-    /// deduplication this used to do (raw first, cooked shadowed by it) is gone with the union: two readings of one
-    /// file are not two halves of one answer, they are two answers about two translation units.
-    ///
-    /// `rank` is the rank the caller already knows (a whole bucket of names shares one), or `None` when the rank has
-    /// to be worked out from the declaration's qualified name.
-    pub(crate) fn hits_in(
-        &self,
-        postings: &[Posting],
-        rank: Option<usize>,
-        wanted: &str,
-        stop_at: usize,
-        into: &mut Vec<Hit>,
-    ) {
-        for posting in postings.iter() {
-            if into.len() >= stop_at {
-                break;
-            }
-            // **One reading per file**, and a posting from another of that file's readings is not a candidate — see
-            // [`ProjectIndex::the_reading_for`]. A symbol search has no translation unit to ask from, so every file
-            // answers with the reading it has by default.
-            if posting.reading != self.the_reading_for(posting.file, None) {
-                continue;
-            }
-            let Some((summary, fact)) = self.resolve(*posting) else {
-                continue;
-            };
-
-            let qualified = fact.qualified_name();
-            let Some(rank) = rank.or_else(|| rank_of(&qualified, &fact.name, wanted)) else {
-                continue;
-            };
-
-            let qualified = qualified.to_lowercase();
-            // What the fact is called for ordering: its name, or — with none — the last segment of its scope.
-            let name = match fact.name.is_empty() {
-                false => index::names::lowercase(&fact.name),
-                true => qualified
-                    .rsplit("::")
-                    .next()
-                    .unwrap_or_default()
-                    .to_string(),
-            };
-
-            into.push(Hit {
-                rank,
-                name,
-                qualified,
-                file: summary.path.clone(),
-                posting: *posting,
-                fact,
-            });
-        }
+        symbols_matching_with(
+            &names,
+            |spelling| self.postings_for_name(spelling),
+            |posting| self.resolve(posting),
+            |file| self.the_reading_for(file, None),
+            query,
+            limit,
+        )
     }
 
     /// The fact a posting points at, and the summary of the file it is in.
@@ -5749,4 +5588,199 @@ pub(crate) enum FactReach {
     Inactive,
     /// At least one enclosing condition cannot be decided here.
     Unknown,
+}
+
+/// The workspace-symbol algorithm over injected posting/resolution readers, so both the legacy controller facade and
+/// `CppSnapshot` run the same ranking/ordering without constructing a transient `ProjectIndex`.
+pub(crate) fn symbols_matching_with(
+    names: &BTreeMap<Box<str>, Vec<Box<str>>>,
+    mut postings_for_name: impl FnMut(&str) -> Vec<Posting>,
+    mut resolve: impl FnMut(Posting) -> Option<(Arc<FileSummary>, DeclFact)>,
+    reading_for: impl Fn(u32) -> u32,
+    query: &str,
+    limit: usize,
+) -> Vec<ProjectSymbol> {
+    let wanted = query.trim().to_lowercase();
+    let bare = wanted.trim_start_matches("::");
+    if bare.is_empty() || limit == 0 {
+        return Vec::new();
+    }
+
+    let mut hits: Vec<Hit> = Vec::new();
+
+    if !bare.contains("::") {
+        if let Some(spellings) = names.get(bare) {
+            open_group_with(
+                spellings,
+                Some(0),
+                bare,
+                limit,
+                &mut hits,
+                &mut postings_for_name,
+                &mut resolve,
+                &reading_for,
+            );
+        }
+
+        if hits.len() < limit {
+            for (key, spellings) in
+                names.range::<str, _>((std::ops::Bound::Included(bare), std::ops::Bound::Unbounded))
+            {
+                if !key.starts_with(bare) {
+                    break;
+                }
+                if key.as_ref() == bare {
+                    continue;
+                }
+                open_group_with(
+                    spellings,
+                    Some(1),
+                    bare,
+                    limit,
+                    &mut hits,
+                    &mut postings_for_name,
+                    &mut resolve,
+                    &reading_for,
+                );
+                if hits.len() >= limit {
+                    break;
+                }
+            }
+        }
+
+        if hits.len() < limit {
+            for (key, spellings) in names {
+                if key.starts_with(bare) || !key.contains(bare) {
+                    continue;
+                }
+                open_group_with(
+                    spellings,
+                    Some(2),
+                    bare,
+                    limit,
+                    &mut hits,
+                    &mut postings_for_name,
+                    &mut resolve,
+                    &reading_for,
+                );
+                if hits.len() >= limit {
+                    break;
+                }
+            }
+        }
+    } else {
+        let last_asked = bare.rsplit("::").next().unwrap_or_default();
+
+        for (key, spellings) in names.range::<str, _>((
+            std::ops::Bound::Included(last_asked),
+            std::ops::Bound::Unbounded,
+        )) {
+            if !key.starts_with(last_asked) {
+                break;
+            }
+            open_group_with(
+                spellings,
+                None,
+                bare,
+                limit,
+                &mut hits,
+                &mut postings_for_name,
+                &mut resolve,
+                &reading_for,
+            );
+            if hits.len() >= limit {
+                break;
+            }
+        }
+
+        if !last_asked.is_empty() {
+            open_group_with(
+                &[Box::from("")],
+                None,
+                bare,
+                limit,
+                &mut hits,
+                &mut postings_for_name,
+                &mut resolve,
+                &reading_for,
+            );
+        }
+    }
+
+    sort_hits(&mut hits);
+    hits.into_iter()
+        .take(limit)
+        .map(|hit| ProjectSymbol {
+            file: hit.file,
+            fact: hit.fact,
+        })
+        .collect()
+}
+
+fn open_group_with(
+    spellings: &[Box<str>],
+    rank: Option<usize>,
+    wanted: &str,
+    limit: usize,
+    into: &mut Vec<Hit>,
+    postings_for_name: &mut dyn FnMut(&str) -> Vec<Posting>,
+    resolve: &mut dyn FnMut(Posting) -> Option<(Arc<FileSummary>, DeclFact)>,
+    reading_for: &dyn Fn(u32) -> u32,
+) {
+    let start = into.len();
+    for spelling in spellings {
+        let postings = postings_for_name(spelling);
+        let stop_at = match postings.len() > POPULAR_NAME {
+            true => start + limit,
+            false => usize::MAX,
+        };
+        hits_in_with(&postings, rank, wanted, stop_at, into, resolve, reading_for);
+    }
+    into[start..].sort_by(hit_order);
+}
+
+fn hits_in_with(
+    postings: &[Posting],
+    rank: Option<usize>,
+    wanted: &str,
+    stop_at: usize,
+    into: &mut Vec<Hit>,
+    resolve: &mut dyn FnMut(Posting) -> Option<(Arc<FileSummary>, DeclFact)>,
+    reading_for: &dyn Fn(u32) -> u32,
+) {
+    for posting in postings.iter() {
+        if into.len() >= stop_at {
+            break;
+        }
+        if posting.reading != reading_for(posting.file) {
+            continue;
+        }
+        let Some((summary, fact)) = resolve(*posting) else {
+            continue;
+        };
+
+        let qualified = fact.qualified_name();
+        let Some(rank) = rank.or_else(|| rank_of(&qualified, &fact.name, wanted)) else {
+            continue;
+        };
+
+        let qualified = qualified.to_lowercase();
+        let name = match fact.name.is_empty() {
+            false => index::names::lowercase(&fact.name),
+            true => qualified
+                .rsplit("::")
+                .next()
+                .unwrap_or_default()
+                .to_string(),
+        };
+
+        into.push(Hit {
+            rank,
+            name,
+            qualified,
+            file: summary.path.clone(),
+            posting: *posting,
+            fact,
+        });
+    }
 }
