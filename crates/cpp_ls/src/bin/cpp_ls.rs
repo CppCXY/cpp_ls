@@ -1,16 +1,9 @@
 use clap::Parser;
 use cpp_ls::cmd_args::CmdArgs;
 use cpp_ls::run_ls;
-use mimalloc_safe::MiMalloc;
+use mimalloc::MiMalloc;
 use std::error::Error;
 
-/// **The allocator the server ships with, and nothing wrapped around it.**
-///
-/// It used to be a `Counting` wrapper that reported every allocation and free to a process-wide byte counter, so a
-/// trace (`CPPLS_TRACE_ALLOCS`) could print a stage's *held* bytes. The numbers it produced are in
-/// `docs/open-questions.md`, and the instrument is gone: an allocator whose hot path carries a counter for a switch
-/// that is off in every release is a cost paid by every user for a measurement nobody is taking. A profile now comes
-/// from a profiler, not from the binary.
 #[global_allocator]
 static GLOBAL: MiMalloc = MiMalloc;
 

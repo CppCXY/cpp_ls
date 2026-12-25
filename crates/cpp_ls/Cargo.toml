@@ -31,8 +31,7 @@ log.workspace = true
 fern.workspace = true
 chrono.workspace = true
 clap = { workspace = true, optional = true }
-mimalloc-safe = { workspace = true, optional = true }
-libmimalloc-sys2 = { version = "0.1", features = ["extended"], optional = true }
+mimalloc = { workspace = true, optional = true }
 
 [[bin]]
 name = "cpp_ls"
@@ -40,7 +39,7 @@ required-features = ["cli"]
 
 [features]
 default = ["cli"]
-cli = ["dep:clap", "dep:mimalloc-safe", "dep:libmimalloc-sys2"]
+cli = ["dep:clap", "dep:mimalloc"]
 
 [lints]
 workspace = true

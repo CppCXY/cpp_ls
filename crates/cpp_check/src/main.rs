@@ -48,7 +48,7 @@
 use cpp_code_analysis::DiskFiles;
 use cpp_code_analysis::project;
 use cpp_code_analysis::session;
-use mimalloc_safe::MiMalloc;
+use mimalloc::MiMalloc;
 mod cli;
 mod report;
 mod rules;

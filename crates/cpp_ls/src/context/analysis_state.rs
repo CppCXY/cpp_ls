@@ -313,8 +313,8 @@ impl AnalysisState {
         let pool = compute.clone();
         compute
             .run(Priority::Background, move || {
-                pool.for_each_worker(|| unsafe {
-                    libmimalloc_sys2::mi_collect(true);
+                pool.for_each_worker(|| {
+                    mimalloc::collect(true);
                 });
             })
             .await;
@@ -848,9 +848,7 @@ impl AnalysisState {
                         // the work is enough here and needs no barrier over the whole pool — unlike the first
                         // load's sweep, a program read can run while the reader is asking completion questions.
                         #[cfg(feature = "cli")]
-                        unsafe {
-                            libmimalloc_sys2::mi_collect(true);
-                        }
+                        mimalloc::collect(true);
                         prepared
                     })
                     .await
