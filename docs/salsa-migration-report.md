@@ -128,3 +128,9 @@ include 与可解析的 module imports 先由 snapshot 回答；当某条 module
 新增 `ProjectIndex::from_snapshot`（从 `CppSnapshot` 建一个私有 host snapshot 的 transient index）以及
 `CppSnapshot::symbols_matching`。`workspace/symbol` 先在 snapshot index 上搜索并只从 snapshot source 取文件位置；
 不能回答时再回退 Session。另修复了 hover 单元测试里长期存在的 owned summary 借用错误以便 `cargo test -p cpp_ls --lib` 能编译。
+
+## Step 4 扩展：type hierarchy
+
+新增 `CppSnapshot::definition_by_name` / `definition_parts` / `all_summaries`（都通过 transient snapshot index）。
+`typeHierarchy/supertypes` 和 `subtypes` 先在 snapshot 上完成基类/派生类解析与 item 构造；无结果时回退 Session。
+`prepareTypeHierarchy` 仍需 cursor-scoped Session definitions/view。

@@ -308,6 +308,8 @@ Known temporary compromises which must be removed, not extended:
 - A transient `ProjectIndex::from_snapshot` (backed by a private host snapshot copy) lets pure index queries run
   from a request snapshot; `CppSnapshot::symbols_matching` uses it for `workspace/symbol`, with placement from
   snapshot sources and fallback to Session when the read index cannot answer.
+- Snapshot definition helpers (`definition_by_name`, `definition_parts`, `all_summaries`) feed snapshot versions of
+  `typeHierarchy/supertypes` and `subtypes`; `prepareTypeHierarchy` still uses the cursor-scoped Session query.
 
 ## Migration inventory
 

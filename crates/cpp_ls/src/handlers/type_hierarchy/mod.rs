@@ -32,6 +32,7 @@
 
 use cpp_code_analysis::DeclFact;
 use cpp_code_analysis::FileView;
+use cpp_code_analysis::db::CppSnapshot;
 use cpp_code_analysis::file;
 use cpp_code_analysis::{DeclKind, FileProvider, Known, Session};
 use lsp_types::{
@@ -41,7 +42,9 @@ use lsp_types::{
 use tokio_util::sync::CancellationToken;
 
 use super::RegisterCapabilities;
-use crate::context::{RequestOutcome, ServerContextSnapshot, snapshot_query};
+use crate::context::{
+    RequestOutcome, ServerContextSnapshot, snapshot_database_query, snapshot_query,
+};
 use crate::util::{offset_at_position, path_to_uri, position_in_file, uri_to_file_path};
 
 /// **The class under the cursor**, or nothing when the position is not on one.
@@ -69,6 +72,20 @@ pub async fn on_supertypes(
     params: TypeHierarchySupertypesParams,
     cancel_token: CancellationToken,
 ) -> RequestOutcome<Vec<TypeHierarchyItem>> {
+    let Some((snapshot_file, snapshot_name)) = the_class_an_item_names(&params.item) else {
+        return RequestOutcome::Missing;
+    };
+    let snapshot_answer =
+        snapshot_database_query(context.analysis(), cancel_token.clone(), move |snapshot| {
+            let found = supertypes_from_snapshot(&snapshot, &snapshot_file, &snapshot_name);
+            (!found.is_empty()).then_some(found)
+        })
+        .await;
+    match snapshot_answer {
+        RequestOutcome::Ready(found) => return RequestOutcome::Ready(found),
+        RequestOutcome::Cancelled(source) => return RequestOutcome::Cancelled(source),
+        RequestOutcome::Missing | RequestOutcome::Failed { .. } => {}
+    }
     snapshot_query(context.analysis(), cancel_token, move |session| {
         let (file, name) = the_class_an_item_names(&params.item)?;
         let found = supertypes_of(session, &file, &name);
@@ -86,6 +103,20 @@ pub async fn on_subtypes(
     params: TypeHierarchySubtypesParams,
     cancel_token: CancellationToken,
 ) -> RequestOutcome<Vec<TypeHierarchyItem>> {
+    let Some((_snapshot_file, snapshot_name)) = the_class_an_item_names(&params.item) else {
+        return RequestOutcome::Missing;
+    };
+    let snapshot_answer =
+        snapshot_database_query(context.analysis(), cancel_token.clone(), move |snapshot| {
+            let found = subtypes_from_snapshot(&snapshot, &snapshot_name);
+            (!found.is_empty()).then_some(found)
+        })
+        .await;
+    match snapshot_answer {
+        RequestOutcome::Ready(found) => return RequestOutcome::Ready(found),
+        RequestOutcome::Cancelled(source) => return RequestOutcome::Cancelled(source),
+        RequestOutcome::Missing | RequestOutcome::Failed { .. } => {}
+    }
     snapshot_query(context.analysis(), cancel_token, move |session| {
         let (_file, name) = the_class_an_item_names(&params.item)?;
         let found = subtypes_of(session, &name);
@@ -169,6 +200,84 @@ pub fn subtypes_of<F: FileProvider + Clone>(
                 continue;
             }
             if let Some(item) = item_of_a_class(session, &path, fact) {
+                found.push(item);
+            }
+        }
+    }
+    found
+}
+
+fn definition_parts_in_snapshot(
+    snapshot: &CppSnapshot,
+    name: &str,
+    file: &std::path::Path,
+) -> Option<(std::path::PathBuf, DeclFact)> {
+    let Known::Yes(definition) = snapshot.definition_by_name(name, file)? else {
+        return None;
+    };
+    snapshot.definition_parts(&definition)
+}
+
+fn item_of_a_class_in_snapshot(
+    snapshot: &CppSnapshot,
+    file: &std::path::Path,
+    fact: &DeclFact,
+) -> Option<TypeHierarchyItem> {
+    let uri: Uri = path_to_uri(file)?;
+    let held = snapshot.file(snapshot.file_id_for_path(file)?)?;
+    let start = position_in_file(&held, fact.name_range.start_offset)?;
+    let end = position_in_file(&held, fact.name_range.end_offset())?;
+    let name_range = Range { start, end };
+    Some(TypeHierarchyItem {
+        name: fact.name.to_string(),
+        kind: SymbolKind::CLASS,
+        tags: None,
+        detail: fact.scope.clone().map(|scope| scope.to_string()),
+        uri,
+        range: name_range,
+        selection_range: name_range,
+        data: Some(serde_json::json!({
+            "file": file.to_string_lossy(),
+            "name": fact.name,
+        })),
+    })
+}
+
+fn supertypes_from_snapshot(
+    snapshot: &CppSnapshot,
+    file: &std::path::Path,
+    name: &str,
+) -> Vec<TypeHierarchyItem> {
+    let Some((class_file, class_fact)) = definition_parts_in_snapshot(snapshot, name, file) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for base in class_fact.bases() {
+        let resolved = definition_parts_in_snapshot(snapshot, base, &class_file)
+            .or_else(|| definition_parts_in_snapshot(snapshot, last_segment(base), &class_file));
+        if let Some((item_file, fact)) = resolved
+            && let Some(item) = item_of_a_class_in_snapshot(snapshot, &item_file, &fact)
+        {
+            found.push(item);
+        }
+    }
+    found
+}
+
+fn subtypes_from_snapshot(snapshot: &CppSnapshot, name: &str) -> Vec<TypeHierarchyItem> {
+    let Some(summaries) = snapshot.all_summaries() else {
+        return Vec::new();
+    };
+    let class = last_segment(name);
+    let mut found = Vec::new();
+    for (path, summary) in summaries {
+        for fact in &summary.declarations {
+            if fact.kind != DeclKind::Type
+                || !fact.bases().iter().any(|base| last_segment(base) == class)
+            {
+                continue;
+            }
+            if let Some(item) = item_of_a_class_in_snapshot(snapshot, &path, fact) {
                 found.push(item);
             }
         }

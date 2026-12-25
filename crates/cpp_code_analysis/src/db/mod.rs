@@ -28,6 +28,7 @@ use cpp_toolchain::FileId;
 use cpp_toolchain::include::config::CompilerConfig;
 use cpp_toolchain::preprocess::cooked::RenderedCooked;
 
+use crate::DeclFact;
 use crate::FileSummary;
 use crate::SummaryKey;
 use crate::file::view::FileView;
@@ -193,6 +194,30 @@ impl CppSnapshot {
         self.workspace_files_input()?;
         let index = crate::index::project::ProjectIndex::from_snapshot(self);
         Some(index.symbols_matching(query, limit))
+    }
+
+    pub fn definition_by_name(
+        &self,
+        name: &str,
+        from: &Path,
+    ) -> Option<crate::Known<crate::ProjectDefinition>> {
+        self.workspace_files_input()?;
+        let index = crate::index::project::ProjectIndex::from_snapshot(self);
+        Some(index.definition(name, from))
+    }
+
+    pub fn definition_parts(
+        &self,
+        definition: &crate::ProjectDefinition,
+    ) -> Option<(PathBuf, DeclFact)> {
+        let index = crate::index::project::ProjectIndex::from_snapshot(self);
+        let (fact, path) = index.definition_parts(definition)?;
+        Some((path, fact))
+    }
+
+    pub fn all_summaries(&self) -> Option<Vec<(PathBuf, Arc<FileSummary>)>> {
+        self.workspace_files_input()?;
+        Some(crate::index::project::ProjectIndex::from_snapshot(self).all_summaries())
     }
 
     pub fn file_summary_input(&self, path: &str) -> Option<FileSummaryInput> {
@@ -1077,7 +1102,7 @@ pub struct FileNamePostings {
     pub by_scope: HashMap<String, Vec<u32>>,
 }
 
-fn name_postings_of(facts: &[crate::summary::DeclFact]) -> Arc<FileNamePostings> {
+fn name_postings_of(facts: &[DeclFact]) -> Arc<FileNamePostings> {
     let mut postings = FileNamePostings::default();
     for (index, fact) in facts.iter().enumerate() {
         let index = index as u32;
@@ -1501,7 +1526,7 @@ pub fn workspace_every_fact_named(
     workspace: WorkspaceFilesInput,
     cooked: WorkspaceCookedMapInput,
     name: NameKey,
-) -> Arc<Vec<(PathBuf, crate::summary::DeclFact)>> {
+) -> Arc<Vec<(PathBuf, DeclFact)>> {
     let mut found = Vec::new();
     for (input, path) in workspace.files(db).iter().zip(workspace.paths(db).iter()) {
         let summary = file_summary(db, *input);
