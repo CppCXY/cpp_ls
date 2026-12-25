@@ -466,11 +466,9 @@ impl CppSnapshot {
         offset: file::coordinates::FileOffset,
     ) -> Option<Known<HeaderTarget>> {
         self.workspace_files_input()?;
-        let index = index::project::ProjectIndex::from_snapshot(self);
         let source = view.written_text().unwrap_or(view.source.as_ref());
-        Some(index::project::header_at(
-            &index,
-            &view.path,
+        Some(index::project::header_at_in_summary(
+            self.summary(&view.path),
             offset.get(),
             source,
         ))

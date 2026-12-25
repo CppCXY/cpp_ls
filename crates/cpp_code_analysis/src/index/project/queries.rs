@@ -61,7 +61,16 @@ pub fn header_at(
     offset: usize,
     source: &str,
 ) -> Known<HeaderTarget> {
-    let Some(summary) = index.summary(path) else {
+    header_at_in_summary(index.summary(path), offset, source)
+}
+
+/// [`header_at`] over a summary already obtained from the request snapshot, without a transient `ProjectIndex`.
+pub fn header_at_in_summary(
+    summary: Option<Arc<FileSummary>>,
+    offset: usize,
+    source: &str,
+) -> Known<HeaderTarget> {
+    let Some(summary) = summary else {
         // The file's own reading is not in the index, so nothing here knows where its includes resolved. The
         // cursor may be on a header name, but resolving it again here would be a second implementation of the
         // resolver. The directive has no summary to speak for it.
