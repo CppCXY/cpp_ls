@@ -99,6 +99,27 @@ impl CppSnapshot {
         self.renderings.get(&id).copied()
     }
 
+    /// The FileId registered for a client path, read from the snapshot's immutable identity table.
+    pub fn file_id_for_path(&self, path: &Path) -> Option<FileId> {
+        let input = self.workspace_identity_input()?;
+        let identity = workspace_identity(self.db(), input);
+        identity
+            .by_path
+            .get(&crate::index::project::normalize(path))
+            .copied()
+    }
+
+    /// The parsed FileView of a published rendering, without taking the Session read lock.
+    pub fn view_of(&self, id: FileId) -> Option<FileView> {
+        let input = self.rendering(id)?;
+        let parsed = parsed_rendering(self.db(), input);
+        Some(FileView::from_parsed(parsed.clone()))
+    }
+
+    pub fn view(&self, path: &Path) -> Option<FileView> {
+        self.view_of(self.file_id_for_path(path)?)
+    }
+
     pub fn file_summary_input(&self, path: &str) -> Option<FileSummaryInput> {
         self.summaries.get(path).copied()
     }

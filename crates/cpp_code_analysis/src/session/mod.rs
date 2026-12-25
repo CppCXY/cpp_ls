@@ -1836,6 +1836,7 @@ pub use cook::{AClaimedCook, AClaimedSlice};
 /// wants it.
 pub mod ascend;
 mod calls;
+pub use calls::outline_of_view;
 pub mod completion;
 mod constrained;
 mod cook;

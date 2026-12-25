@@ -93,3 +93,10 @@ member-list / completion 的 host answer memo。派生答案现在从显式 Sals
 visible_declarations 文件查找全部通过 snapshot 查询读取。写入路径通过 host 的
 `register_workspace_file_id` / `assign_workspace_sequence` 发布新值；step 4 的 CppSnapshot 只读请求现在
 不再需要 ProjectIndex 的身份 map。
+
+## Step 4 的第一条请求路径：documentSymbol
+
+新增 `CppSnapshot::{file_id_for_path,view_of,view}`（从 published identity + rendering 查询构造 `FileView`）与纯函数
+`outline_of_view`。`AnalysisState::query_snapshot` / `snapshot_database_query` 在 compute pool 上用
+`CppSnapshot` 执行闭包，不获取 Session 外层读锁。`textDocument/documentSymbol` 优先走 snapshot 路径；
+没有已发布 rendering 时回退旧 Session 路径，保证原有按需 cook 语义不变。

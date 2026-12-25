@@ -6,6 +6,7 @@
 //! - `$/cancelRequest` → `Cancelled(Client)`
 
 use super::AnalysisState;
+use cpp_code_analysis::db::CppSnapshot;
 use cpp_code_analysis::{DiskFiles, Session};
 use tokio_util::sync::CancellationToken;
 
@@ -79,6 +80,53 @@ where
     if took > 100 {
         log::debug!("a query waited {took} ms for the analysis");
     }
+    match outcome {
+        RequestOutcome::Ready(value) => RequestOutcome::Ready(value),
+        RequestOutcome::Missing => {
+            if cancel_token.is_cancelled() {
+                RequestOutcome::Cancelled(CancelSource::Client)
+            } else {
+                RequestOutcome::Missing
+            }
+        }
+        RequestOutcome::Cancelled(source) => RequestOutcome::Cancelled(source),
+        RequestOutcome::Failed { code, message } => RequestOutcome::Failed { code, message },
+    }
+}
+
+/// The database-snapshot counterpart of [`snapshot_query`]: the closure receives only published Salsa inputs, so
+/// the query never takes the outer Session lock. A missing snapshot input is reported as `Missing`; callers that
+/// still need a lazy cook fallback to [`snapshot_query`].
+pub async fn snapshot_database_query<T, F>(
+    analysis: &AnalysisState,
+    cancel_token: CancellationToken,
+    compute: F,
+) -> RequestOutcome<T>
+where
+    T: Send + Sync + 'static,
+    F: FnOnce(CppSnapshot) -> Option<T> + Send + 'static,
+{
+    if cancel_token.is_cancelled() {
+        return RequestOutcome::Cancelled(CancelSource::Client);
+    }
+    let worker_token = cancel_token.clone();
+    let outcome = tokio::select! {
+        biased;
+        _ = cancel_token.cancelled() => RequestOutcome::Cancelled(CancelSource::Client),
+        outcome = analysis.query_snapshot("a snapshot query", move |snapshot| {
+            if worker_token.is_cancelled() {
+                None
+            } else {
+                compute(snapshot)
+            }
+        }) => {
+            if cancel_token.is_cancelled() {
+                RequestOutcome::Cancelled(CancelSource::Client)
+            } else {
+                outcome
+            }
+        }
+    };
     match outcome {
         RequestOutcome::Ready(value) => RequestOutcome::Ready(value),
         RequestOutcome::Missing => {

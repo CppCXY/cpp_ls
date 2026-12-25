@@ -284,6 +284,17 @@ Known temporary compromises which must be removed, not extended:
   `forgotten_readings`, `walking`, `synthetic_facts`, `view_paths`; these are queues/scheduling/request arenas rather
   than query answers. `refinement_asks` is deleted (Session now calls `want_refinement` from explicit results).
 
+## Step 4 started: database-snapshot request path
+
+- `CppSnapshot::file_id_for_path` / `view_of` / `view` read the published identity and rendering inputs without a
+  Session read lock; `parsed_rendering` supplies the `FileView`.
+- `outline_of_view(&FileView)` is the pure outline computation (the Session method delegates to it).
+- `AnalysisState::query_snapshot` runs a request closure from a Salsa snapshot on the compute pool without acquiring
+  `AnalysisState.inner`; `snapshot_database_query` adds the same cancellation handling as `snapshot_query`.
+- `textDocument/documentSymbol` tries this snapshot path first. If no published rendering is available it falls back
+  to the existing Session query path, preserving the old cook-on-request contract while the warm path no longer
+  waits on the Session read lock.
+
 ## Migration inventory
 
 | Domain | Current state | Next |

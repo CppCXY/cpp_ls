@@ -19,7 +19,7 @@ pub(crate) use lsp_features::wants_inactive_regions;
 use lsp_server::{Connection, ErrorCode, RequestId, Response};
 use lsp_types::ClientCapabilities;
 pub use native_watcher::NativeFileWatcher;
-pub use query_runner::{CancelSource, RequestOutcome, snapshot_query};
+pub use query_runner::{CancelSource, RequestOutcome, snapshot_database_query, snapshot_query};
 pub use snapshot::ServerContextSnapshot;
 pub use status_bar::LoadIndicator;
 pub use status_bar::ProgressTask;

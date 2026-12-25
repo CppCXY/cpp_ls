@@ -1779,28 +1779,33 @@ impl<F: FileProvider + Clone> Session<F> {
     /// macro-expanded declarations, written views the file's own parse. When the view is rendered, every fact's
     /// ranges are mapped back into file offsets here, because the outline's contract is the file the client shows.
     pub fn outline(&self, view: &FileView) -> Vec<OutlineSymbol> {
-        let (tokens, _) = lex(&view.source, &LexerConfig::default());
-        let preprocessing = preprocess(&view.source, &tokens);
-        let errors: Vec<SourceRange> = view
-            .tree
-            .get_errors()
-            .iter()
-            .map(|error| source_range(error.range))
-            .collect();
-        let facts = facts_with_their_types(build_facts(
-            &view.scopes,
-            &preprocessing,
-            &view.root,
-            &errors,
-            true,
-        ));
-
-        let mut outline = outline_of(&facts);
-        if view.written_text().is_some() {
-            map_outline_into_the_file(view, &mut outline);
-        }
-        outline
+        outline_of_view(view)
     }
+}
+
+/// The pure outline computation — used by both [`Session::outline`] and snapshot-only readers.
+pub fn outline_of_view(view: &FileView) -> Vec<OutlineSymbol> {
+    let (tokens, _) = lex(&view.source, &LexerConfig::default());
+    let preprocessing = preprocess(&view.source, &tokens);
+    let errors: Vec<SourceRange> = view
+        .tree
+        .get_errors()
+        .iter()
+        .map(|error| source_range(error.range))
+        .collect();
+    let facts = facts_with_their_types(build_facts(
+        &view.scopes,
+        &preprocessing,
+        &view.root,
+        &errors,
+        true,
+    ));
+
+    let mut outline = outline_of(&facts);
+    if view.written_text().is_some() {
+        map_outline_into_the_file(view, &mut outline);
+    }
+    outline
 }
 
 /// **An outline built from a rendering, placed into the file's coordinates.**

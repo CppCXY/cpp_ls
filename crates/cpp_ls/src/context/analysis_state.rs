@@ -1277,6 +1277,39 @@ impl AnalysisState {
         }
     }
 
+    /// Run a read-only query from a Salsa database snapshot only — no outer Session read lock. Used by request
+    /// paths whose inputs were already published by the update boundary.
+    pub async fn query_snapshot<R, F>(&self, label: &'static str, f: F) -> RequestOutcome<R>
+    where
+        R: Send + 'static,
+        F: FnOnce(CppSnapshot) -> Option<R> + Send + 'static,
+    {
+        let started = Instant::now();
+        let database = Arc::clone(&self.database);
+        let job = self.compute.run(Priority::Interactive, move || {
+            let locked = Instant::now();
+            let snapshot = database
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .snapshot();
+            let waited = locked.elapsed().as_millis() as u64;
+            let ran = Instant::now();
+            let answer = f(snapshot);
+            (waited, ran.elapsed().as_millis() as u64, answer)
+        });
+        let (waited, ran, answer) = job.await;
+        let took = started.elapsed().as_millis() as u64;
+        if took > QUERY_BUDGET.as_millis() as u64 {
+            log::info!(
+                "`{label}` snapshot query took {took} ms — database {waited} ms, ran {ran} ms"
+            );
+        }
+        match answer {
+            Some(value) => RequestOutcome::Ready(value),
+            None => RequestOutcome::Missing,
+        }
+    }
+
     /// Prepare a current summary and cooked rendering before a diagnostic query.
     ///
     /// File reads and rendering run without the session lock; short commits validate their captured revision. The

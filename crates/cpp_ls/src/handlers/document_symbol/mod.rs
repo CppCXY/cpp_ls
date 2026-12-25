@@ -21,6 +21,7 @@
 use crate::util;
 use cpp_code_analysis::DeclFact;
 use cpp_code_analysis::file;
+use cpp_code_analysis::session::outline_of_view;
 use cpp_code_analysis::{FileView, OutlineSymbol};
 use cpp_parser::CppSyntaxKind;
 use cpp_parser::CppSyntaxNode;
@@ -34,7 +35,9 @@ use lsp_types::{
 use tokio_util::sync::CancellationToken;
 
 use super::RegisterCapabilities;
-use crate::context::{RequestOutcome, ServerContextSnapshot, snapshot_query};
+use crate::context::{
+    RequestOutcome, ServerContextSnapshot, snapshot_database_query, snapshot_query,
+};
 use crate::util::{symbol_kind, uri_to_file_path};
 
 pub async fn on_document_symbol(
@@ -46,6 +49,21 @@ pub async fn on_document_symbol(
 
     // Read in first, under the write lock: an outline of a file nobody has read would be an empty outline, which is
     // a wrong answer rather than a missing one.
+
+    let snapshot_uri = uri.clone();
+    let snapshot_answer =
+        snapshot_database_query(context.analysis(), cancel_token.clone(), move |snapshot| {
+            let path = uri_to_file_path(&snapshot_uri)?;
+            let view = snapshot.view(&path)?;
+            let outline = outline_of_view(&view);
+            Some(DocumentSymbolResponse::Nested(symbols(&view, &outline)))
+        })
+        .await;
+    match snapshot_answer {
+        RequestOutcome::Ready(symbols) => return RequestOutcome::Ready(symbols),
+        RequestOutcome::Cancelled(source) => return RequestOutcome::Cancelled(source),
+        RequestOutcome::Missing | RequestOutcome::Failed { .. } => {}
+    }
 
     snapshot_query(context.analysis(), cancel_token, move |session| {
         let path = uri_to_file_path(&uri)?;
