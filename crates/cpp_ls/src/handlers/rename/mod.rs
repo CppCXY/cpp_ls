@@ -64,7 +64,9 @@ use lsp_types::{
 use tokio_util::sync::CancellationToken;
 
 use super::RegisterCapabilities;
-use crate::context::{RequestOutcome, ServerContextSnapshot, snapshot_query};
+use crate::context::{
+    RequestOutcome, ServerContextSnapshot, snapshot_database_query, snapshot_query,
+};
 use crate::util::{path_to_uri, position_in_file, uri_to_file_path};
 
 mod modules;
@@ -105,6 +107,63 @@ pub async fn on_prepare_rename(
                  The editor offers it again when the index has caught up."
             ),
         });
+    }
+
+    let snapshot_uri = uri.clone();
+    let snapshot_position = position.clone();
+    let snapshot_answer =
+        snapshot_database_query(context.analysis(), cancel_token.clone(), move |snapshot| {
+            let path = uri_to_file_path(&snapshot_uri)?;
+            let id = snapshot.file_id_for_path(&path)?;
+            let written = snapshot.written_file(id)?;
+            let in_the_file =
+                util::file_offset_at_position_in_written(&written.tokens, snapshot_position)?;
+            if let Some(module) = modules::occurrence_at_source(&written.tokens.source, in_the_file)
+            {
+                let held = snapshot.file(id)?;
+                return Some(PrepareRenameResponse::RangeWithPlaceholder {
+                    range: lsp_types::Range::new(
+                        position_in_file(&held, module.range.start_offset)?,
+                        position_in_file(&held, module.range.end_offset())?,
+                    ),
+                    placeholder: module.name,
+                });
+            }
+            if let Some(token) = written.tokens.tokens.iter().find(|token| {
+                token.kind == CppTokenKind::Identifier
+                    && token.range.start_offset <= in_the_file.get()
+                    && in_the_file.get() < token.range.end_offset()
+            }) {
+                let name = written
+                    .tokens
+                    .source
+                    .get(token.range.start_offset..token.range.end_offset())?;
+                if snapshot.with_read_index(|index| !index.files_defining_macro(name).is_empty())? {
+                    return None;
+                }
+            }
+            let view = snapshot.view(&path)?;
+            let offset = view.reading_offset_of(in_the_file)?;
+            let Known::Yes(_) = snapshot.definitions_at(&view, offset)? else {
+                return None;
+            };
+            let (name, range) =
+                sema::resolve::name_at_including_directives(&view.root, offset.get())?;
+            let range = file_range_of(&view, range)?;
+            let held = snapshot.file(id)?;
+            Some(PrepareRenameResponse::RangeWithPlaceholder {
+                range: lsp_types::Range::new(
+                    position_in_file(&held, range.start_offset)?,
+                    position_in_file(&held, range.end_offset())?,
+                ),
+                placeholder: name,
+            })
+        })
+        .await;
+    match snapshot_answer {
+        RequestOutcome::Ready(answer) => return RequestOutcome::Ready(answer),
+        RequestOutcome::Cancelled(source) => return RequestOutcome::Cancelled(source),
+        RequestOutcome::Missing | RequestOutcome::Failed { .. } => {}
     }
 
     snapshot_query(context.analysis(), cancel_token, move |session| {

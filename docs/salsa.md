@@ -339,8 +339,10 @@ Known temporary compromises which must be removed, not extended:
   imports, macro uses and documentation links still go to the Session path; ambiguous/narrowed/multi-candidate cases
   also fall back. `CppSnapshot::header_at` is the include check used by the guard.
 - `CppSnapshot` carries `WorkspaceStatus` (root + pending count), published at the update boundary. The
-  prepareRename pending notice now reads it from the snapshot without taking the Session lock; the rename edit
-  path still uses Session for module/macro checks and pending-gated safety.
+  prepareRename pending notice now reads it from the snapshot without taking the Session lock. prepareRename's
+  module/partition occurrence scan is a pure source helper and uses snapshot written tokens; symbol range preparation
+  uses snapshot definitions/view. Macro rename preparation still falls back to Session; the rename edit path still
+  uses Session for module/macro checks and pending-gated safety.
 
 ## Migration inventory
 

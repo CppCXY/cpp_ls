@@ -43,8 +43,15 @@ pub(crate) fn occurrence_at<F: FileProvider + Clone>(
     offset: file::coordinates::FileOffset,
 ) -> Option<ModuleRenameAt> {
     let source = session.text(path)?;
+    occurrence_at_source(&source, offset)
+}
+
+pub(crate) fn occurrence_at_source(
+    source: &str,
+    offset: file::coordinates::FileOffset,
+) -> Option<ModuleRenameAt> {
     let at = offset.get();
-    for occurrence in module_name_occurrences(&source) {
+    for occurrence in module_name_occurrences(source) {
         if let Some(partition_range) = occurrence.partition_range
             && partition_range.start_offset <= at
             && at <= partition_range.end_offset()

@@ -214,3 +214,8 @@ definitions_at 恰有一个候选且 class narrowing 后仍唯一时返回 Scala
 
 `WorkspaceStatus`（root + pending）在 update boundary 发布到 host snapshot。`prepareRename` 的 pending 提示改为从
 snapshot 读取，不再为了那条提示取 Session 读锁；rename edit 的 pending/root 安全门仍保留，后续迁移。
+
+## Step 4 扩展：prepareRename
+
+新增 `occurrence_at_source`（纯 module/partition 扫描）；prepareRename 先走 snapshot：module 名称、非宏符号的
+range/placeholder 都由 snapshot 生成。宏仍回退 Session；真正的 rename edit 仍走旧路径。
