@@ -203,3 +203,9 @@ references handler 对宏也先走 snapshot；有未读/不可读候选文件时
 
 `textDocument/codeLens/resolve` 使用 snapshot summary 找 fact，调用 `places_of_in_snapshot` 计算 references，再从
 snapshot source 转 Location；未知或 snapshot 无法回答时回退旧 Session pipeline。
+
+## Step 4 扩展：definition（单候选快路径）
+
+新增 `CppSnapshot::header_at`。goto-definition 的 snapshot path 只在非 include、非 module import、非宏、非 doc link、
+definitions_at 恰有一个候选且 class narrowing 后仍唯一时返回 Scalar Location；其余回退旧 Session 处理。
+这样常见单声明跳转无需取 Session 读锁，复杂 include/宏/重载/header context 路径不变。

@@ -311,6 +311,22 @@ impl CppSnapshot {
         Some(answer)
     }
 
+    pub fn header_at(
+        &self,
+        view: &FileView,
+        offset: crate::file::coordinates::FileOffset,
+    ) -> Option<crate::Known<crate::HeaderTarget>> {
+        self.workspace_files_input()?;
+        let index = crate::index::project::ProjectIndex::from_snapshot(self);
+        let source = view.written_text().unwrap_or(view.source.as_ref());
+        Some(crate::index::project::header_at(
+            &index,
+            &view.path,
+            offset.get(),
+            source,
+        ))
+    }
+
     pub fn symbol_references_of(
         &self,
         fact: &DeclFact,

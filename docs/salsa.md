@@ -335,6 +335,9 @@ Known temporary compromises which must be removed, not extended:
   files and unresolved/ambiguous `type_at` answers still fall back.
 - `textDocument/typeDefinition` uses snapshot `type_at` + `definitions_by_name` for non-member type/value queries;
   member-access type lookup (which needs substituted member lists) still uses the Session path.
+- `textDocument/definition` has a guarded snapshot path for an unambiguous single declaration: includes, module
+  imports, macro uses and documentation links still go to the Session path; ambiguous/narrowed/multi-candidate cases
+  also fall back. `CppSnapshot::header_at` is the include check used by the guard.
 
 ## Migration inventory
 

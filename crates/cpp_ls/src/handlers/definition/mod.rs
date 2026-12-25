@@ -63,7 +63,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::RegisterCapabilities;
 use crate::context::{
-    ReadPurpose, Readiness, RequestOutcome, ServerContextSnapshot, snapshot_query,
+    ReadPurpose, Readiness, RequestOutcome, ServerContextSnapshot, snapshot_database_query,
+    snapshot_query,
 };
 use crate::util::{
     file_offset_at_position, offset_at_position, path_to_uri, position_in, position_in_file,
@@ -98,6 +99,80 @@ pub async fn on_goto_definition_handler(
                 path.display()
             );
         }
+    }
+
+    let snapshot_uri = uri.clone();
+    let snapshot_position = position.clone();
+    let snapshot_answer =
+        snapshot_database_query(context.analysis(), cancel_token.clone(), move |snapshot| {
+            let path = uri_to_file_path(&snapshot_uri)?;
+            let view = snapshot.view(&path)?;
+            let offset = offset_at_position(&view, snapshot_position)?;
+            let in_the_file = file_offset_at_position(&view, snapshot_position)?;
+            if matches!(snapshot.header_at(&view, in_the_file)?, Known::Yes(_)) {
+                return None;
+            }
+            if view.root.descendants().any(|node| {
+                let range = node.text_range();
+                cpp_parser::CppSyntaxKind::from(node.kind())
+                    == cpp_parser::CppSyntaxKind::ImportDecl
+                    && offset.get() >= usize::from(range.start())
+                    && offset.get() < usize::from(range.end())
+            }) {
+                return None;
+            }
+            let source = view.written_text().unwrap_or(&view.source);
+            if doc::target_at(source, in_the_file.get()).is_some() {
+                return None;
+            }
+            let id = snapshot.file_id_for_path(&path)?;
+            let written = snapshot.written_file(id)?;
+            if let Some(token) = written.tokens.tokens.iter().find(|token| {
+                token.kind == cpp_parser::CppTokenKind::Identifier
+                    && token.range.start_offset <= in_the_file.get()
+                    && in_the_file.get() < token.range.end_offset()
+            }) {
+                let name = written
+                    .tokens
+                    .source
+                    .get(token.range.start_offset..token.range.end_offset())?;
+                if snapshot.with_read_index(|index| !index.files_defining_macro(name).is_empty())? {
+                    return None;
+                }
+            }
+            let Known::Yes(found) = snapshot.definitions_at(&view, offset)? else {
+                return None;
+            };
+            if found.found.len() != 1 {
+                return None;
+            }
+            let found = snapshot.with_read_index(|index| {
+                handlers::references::narrowed_to_the_cursors_class(
+                    &view,
+                    offset.get(),
+                    found,
+                    index,
+                )
+            })?;
+            if found.found.len() != 1 {
+                return None;
+            }
+            let (file, fact) = snapshot.definition_parts(&found.found[0])?;
+            let held = snapshot.file(snapshot.file_id_for_path(&file)?)?;
+            let range = Range::new(
+                position_in_file(&held, fact.name_range.start_offset)?,
+                position_in_file(&held, fact.name_range.end_offset())?,
+            );
+            Some(GotoDefinitionResponse::Scalar(Location {
+                uri: path_to_uri(&file)?,
+                range,
+            }))
+        })
+        .await;
+    match snapshot_answer {
+        RequestOutcome::Ready(answer) => return RequestOutcome::Ready(answer),
+        RequestOutcome::Cancelled(source) => return RequestOutcome::Cancelled(source),
+        RequestOutcome::Missing | RequestOutcome::Failed { .. } => {}
     }
 
     // The file is read in first, under the write lock, so that the query below can be a read: a file the client has
