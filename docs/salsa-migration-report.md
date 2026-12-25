@@ -84,3 +84,12 @@ member-list / completion 的 host answer memo。派生答案现在从显式 Sals
 - cpp_ls handler 与 Session 内部可访问 Session 的 definition/kind_of 调用已切到
   `definition_by_name` / `definitions_by_name` / `kind_of_by_name`，继续把 miss 的 `refinement_misses` 显式交给
   `want_refinement`；纯 index/sema 内部调用保持无副作用，不自动 enqueue。
+
+## 补充：WorkspaceIdentityInput（步骤 3 的第一刀）
+
+`ProjectIndex` 的 `order` / `sequence` / `next_sequence` / `file_ids` 已删除；它们作为单一不可变
+`WorkspaceIdentity` 发布在 `WorkspaceIdentityInput` 中（`order`、`sequence`、`by_path`/`by_id` FileId 表）。
+`file_id_of` / `path_of` / `resolve` / `the_reading_for` / `summaries` 顺序 / memory accounting /
+visible_declarations 文件查找全部通过 snapshot 查询读取。写入路径通过 host 的
+`register_workspace_file_id` / `assign_workspace_sequence` 发布新值；step 4 的 CppSnapshot 只读请求现在
+不再需要 ProjectIndex 的身份 map。

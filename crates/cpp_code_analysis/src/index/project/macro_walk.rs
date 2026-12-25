@@ -538,7 +538,24 @@ impl ProjectIndex {
     /// answer name it, and silently re-pointing them would make a definition jump land in a file whose facts belong
     /// to another.
     pub fn register_file_id(&mut self, path: &Path, id: FileId) {
-        self.file_ids.register(path, id);
+        if let Ok(mut database) = self.database.lock() {
+            database.register_workspace_file_id(&normalize(path), id);
+        }
+    }
+
+    fn workspace_identity_arc(&self) -> Option<Arc<crate::db::WorkspaceIdentity>> {
+        let host = self.database.lock().ok()?;
+        let snapshot = host.snapshot();
+        let input = snapshot.workspace_identity_input()?;
+        Some(crate::db::workspace_identity(snapshot.db(), input))
+    }
+
+    fn assign_workspace_sequence(&self, path: &str) -> u32 {
+        self.database
+            .lock()
+            .ok()
+            .map(|mut host| host.assign_workspace_sequence(path))
+            .unwrap_or(0)
     }
 
     /// **The runtime file id a path is named by.** A registered VFS id wins; a path with none — a hand-built index,
@@ -554,10 +571,11 @@ impl ProjectIndex {
     /// id came from by looking at the number. The sequence is the same number the name index's postings carry, which
     /// is why the fallback keeps it rather than minting a second numbering.
     pub fn file_id_of(&self, path: &Path) -> Option<FileId> {
-        if let Some(id) = self.file_ids.id_of(path) {
-            return Some(id);
+        let identity = self.workspace_identity_arc()?;
+        if let Some(id) = identity.by_path.get(&normalize(path)) {
+            return Some(*id);
         }
-        let sequence = self.sequence.get(&normalize(path)).copied()?;
+        let sequence = identity.sequence.get(&normalize(path)).copied()?;
         fallback_file_id(sequence)
     }
 
@@ -580,7 +598,11 @@ impl ProjectIndex {
     pub fn path_of(&self, file: FileId) -> Option<PathBuf> {
         // **The VFS's own namespace.** Asked first, because a registered id is the truth even when the file was
         // loaded before it was indexed (or after it was forgotten).
-        if let Some(key) = self.file_ids.key_of(file) {
+        let identity = self.workspace_identity_arc();
+        if let Some(key) = identity
+            .as_ref()
+            .and_then(|identity| identity.by_id.get(&file))
+        {
             return Some(match self.summary_at_key(key) {
                 Some(summary) => summary.path.clone(),
                 None => PathBuf::from(key),
@@ -595,7 +617,7 @@ impl ProjectIndex {
             return Some(path.clone());
         }
         // **The index's own fallback numbering**, decoded through the high bit it was minted with.
-        let key = self.order.get(&fallback_sequence(file)?)?;
+        let key = identity.as_ref()?.order.get(&fallback_sequence(file)?)?;
         match self.summary_at_key(key) {
             Some(summary) => Some(summary.path.clone()),
             None => Some(PathBuf::from(key)),
@@ -1216,7 +1238,6 @@ impl ProjectIndex {
         // testing the summaries map made every keystroke look like a brand-new file and cleared the whole walk memo
         // (measured: one keystroke left two walks where the targeted rule should leave one, and the survival this
         // change is for never happened). `known_paths` outlives a forget for exactly this reason.
-        self.known_paths.insert(rewritten.clone());
         // **The walks are not dropped here, and no longer need to be**: each one validates the inputs it was made of
         // when it is asked (see [`ProjectIndex::the_walks_fingerprint`]), so an insert that changes nothing they read —
         // a body edit's summary — keeps them, and one that does change them makes the walks that read the file miss.
@@ -1232,7 +1253,10 @@ impl ProjectIndex {
         // making its target reachable. Without this, an edge would outlive the line that wrote it.
         let previous = self.summary_at_key(&path);
         let _sequence = if let Some(previous) = previous {
-            let sequence = self.sequence[&path];
+            let sequence = self
+                .workspace_identity_arc()
+                .and_then(|identity| identity.sequence.get(&path).copied())
+                .unwrap_or_else(|| self.assign_workspace_sequence(&path));
 
             // **The cooked reading describes the file *under the key it was built with***, so a summary filed under
             // a different key takes it with it. Both halves of the key are the reason: a different content hash means
@@ -1256,20 +1280,7 @@ impl ProjectIndex {
             // question (see `CachedWalk::files`): the cached list is a `(sequence, visibility)` pair per file, and a
             // renumbered file would either be dropped from it (its old number gone from `order`) or read out of the
             // wrong slot. Numbering a path once makes the answer stable for the whole session.
-            let sequence = match self.sequence.get(&path) {
-                Some(&known) => known,
-                None => {
-                    let sequence = self.next_sequence;
-                    self.next_sequence += 1;
-                    sequence
-                }
-            };
-            self.order.insert(sequence, path.clone());
-            // **The key is normalized when it is written**, not when it is asked for. `path` was normalized above,
-            // so one insert is the whole key: a second `normalize(path)` here produced the same String again.
-            self.sequence.insert(path.clone(), sequence);
-
-            sequence
+            self.assign_workspace_sequence(&path)
         };
 
         // **Which file an `import m;` reaches.** The visibility walk ([`ProjectIndex::visible_files`]) holds
@@ -1293,15 +1304,20 @@ impl ProjectIndex {
         }
 
         let shared = Arc::new(summary);
+        let ordered: Vec<(u32, String)> = self
+            .workspace_identity_arc()
+            .map(|identity| {
+                identity
+                    .order
+                    .iter()
+                    .map(|(sequence, path)| (*sequence, path.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
         if let Some(file) = self.file_id_of(Path::new(&path))
             && let Ok(mut database) = self.database.lock()
         {
             database.put_file_summary(path.clone(), file, Arc::clone(&shared));
-            let ordered: Vec<(u32, String)> = self
-                .order
-                .iter()
-                .map(|(sequence, path)| (*sequence, path.clone()))
-                .collect();
             database.publish_workspace_files(&ordered);
         }
     }
@@ -1322,13 +1338,18 @@ impl ProjectIndex {
         let Some(_summary) = self.summary_at_key(&path) else {
             return false;
         };
+        let ordered: Vec<(u32, String)> = self
+            .workspace_identity_arc()
+            .map(|identity| {
+                identity
+                    .order
+                    .iter()
+                    .map(|(sequence, path)| (*sequence, path.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
         if let Ok(mut database) = self.database.lock() {
             database.forget_file_summary(&path);
-            let ordered: Vec<(u32, String)> = self
-                .order
-                .iter()
-                .map(|(sequence, path)| (*sequence, path.clone()))
-                .collect();
             database.publish_workspace_files(&ordered);
         }
 
@@ -1361,11 +1382,12 @@ impl ProjectIndex {
     }
 
     pub fn len(&self) -> usize {
-        self.order.len()
+        self.workspace_identity_arc()
+            .map_or(0, |identity| identity.order.len())
     }
 
     pub fn is_empty(&self) -> bool {
-        self.order.is_empty()
+        self.len() == 0
     }
 
     /// The summary of the file at `path`, if it has been indexed.
@@ -1465,9 +1487,11 @@ impl ProjectIndex {
 
     /// Every summary, in insertion order.
     pub fn summaries(&self) -> impl Iterator<Item = Arc<FileSummary>> {
-        let summaries: Vec<_> = self
-            .order
-            .values()
+        let identity = self.workspace_identity_arc();
+        let summaries: Vec<_> = identity
+            .as_ref()
+            .into_iter()
+            .flat_map(|identity| identity.order.values())
             .filter_map(|path| self.summary_at_key(path))
             .collect();
         summaries.into_iter()
@@ -1820,7 +1844,10 @@ impl ProjectIndex {
             .flat_map(|readings| readings.every())
             .map(|(_, reading)| reading.heap_bytes())
             .sum();
-        (self.order.len(), summary_bytes, states.len(), cooked_bytes)
+        let files = self
+            .workspace_identity_arc()
+            .map_or(0, |identity| identity.order.len());
+        (files, summary_bytes, states.len(), cooked_bytes)
     }
 
     /// **How many declarations the summaries hold and how much of their storage is boxed detail** — the data a
@@ -1896,27 +1923,30 @@ impl ProjectIndex {
         // And the session's path↔id table, which holds one normalized key on each side of the pair — see
         // [`ProjectIndex::register_file_id`].
         let path_bytes: usize = self
-            .order
-            .values()
-            .map(|path| path.len() + size_of::<String>())
-            .sum::<usize>()
-            + self
-                .sequence
-                .keys()
-                .map(|path| path.len() + size_of::<String>())
-                .sum::<usize>()
-            + self
-                .file_ids
-                .by_path
-                .keys()
-                .map(|path| path.len() + size_of::<String>() + size_of::<FileId>())
-                .sum::<usize>()
-            + self
-                .file_ids
-                .by_id
-                .values()
-                .map(|path| path.len() + size_of::<String>() + size_of::<FileId>())
-                .sum::<usize>();
+            .workspace_identity_arc()
+            .map(|identity| {
+                identity
+                    .order
+                    .values()
+                    .map(|path| path.len() + size_of::<String>())
+                    .sum::<usize>()
+                    + identity
+                        .sequence
+                        .keys()
+                        .map(|path| path.len() + size_of::<String>())
+                        .sum::<usize>()
+                    + identity
+                        .by_path
+                        .keys()
+                        .map(|path| path.len() + size_of::<String>() + size_of::<FileId>())
+                        .sum::<usize>()
+                    + identity
+                        .by_id
+                        .values()
+                        .map(|path| path.len() + size_of::<String>() + size_of::<FileId>())
+                        .sum::<usize>()
+            })
+            .unwrap_or(0);
 
         TableCost {
             names,
@@ -1972,9 +2002,10 @@ impl ProjectIndex {
     ///
     /// Answers the reading's id, which is what a [`Posting`] carries, so the narrowing and the facts agree.
     pub(crate) fn the_reading_for(&self, file: u32, asking: Option<u64>) -> u32 {
-        let Some(readings) = self
-            .order
-            .get(&file)
+        let identity = self.workspace_identity_arc();
+        let Some(readings) = identity
+            .as_ref()
+            .and_then(|identity| identity.order.get(&file))
             .and_then(|key| self.cooked_state_of(key))
         else {
             return 0;
@@ -2253,7 +2284,8 @@ impl ProjectIndex {
 
     /// The fact a posting points at, and the summary of the file it is in.
     pub(crate) fn resolve(&self, posting: Posting) -> Option<(Arc<FileSummary>, DeclFact)> {
-        let key = self.order.get(&posting.file)?;
+        let identity = self.workspace_identity_arc()?;
+        let key = identity.order.get(&posting.file)?;
         let summary = self.summary_at_key(key)?;
         let cooked_state = self.cooked_state_of(key);
         let fact = match posting.reading {
@@ -2887,6 +2919,7 @@ impl ProjectIndex {
         let (walk, walk_files) = self.the_visible_walk(visible_from);
         let files = walk_files.as_ref();
         let through_an_import = &walk.through_an_import;
+        let identity = self.workspace_identity_arc();
 
         // Everything below this line is reading facts out of files that are already known to be visible: the
         // filtering, the `DeclFact` clones, and the cooked-vs-raw deduplication. Timed apart from the walk because
@@ -2957,7 +2990,10 @@ impl ProjectIndex {
                     }
                 };
 
-            let Some(key) = self.order.get(&file) else {
+            let Some(key) = identity
+                .as_ref()
+                .and_then(|identity| identity.order.get(&file))
+            else {
                 continue;
             };
             let Some(summary) = self.summary_at_key(key) else {
@@ -3016,8 +3052,9 @@ impl ProjectIndex {
             // that went wrong (a module's cook losing a feature-test macro) must not shadow a declaration the file does
             // hold unconditionally elsewhere.
             let the_askers_own = asking.is_some_and(|program| {
-                self.order
-                    .get(&file)
+                identity
+                    .as_ref()
+                    .and_then(|identity| identity.order.get(&file))
                     .and_then(|key| self.cooked_state_of(key))
                     .and_then(|readings| readings.id_for(program))
                     .is_some()

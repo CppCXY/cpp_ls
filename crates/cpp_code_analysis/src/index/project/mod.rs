@@ -323,7 +323,7 @@ fn fallback_file_id(sequence: u32) -> Option<FileId> {
 ///
 /// `None` for an id in the VFS or view half. The caller still asks those tables first — this only says whether the
 /// number *may* be a fallback id, not that it is one.
-fn fallback_sequence(file: FileId) -> Option<u32> {
+pub(crate) fn fallback_sequence(file: FileId) -> Option<u32> {
     let number = file.index() as u32;
     (number & FALLBACK_FILE_ID_BIT != 0).then_some(number & !FALLBACK_FILE_ID_BIT)
 }
@@ -339,52 +339,6 @@ fn fallback_sequence(file: FileId) -> Option<u32> {
 /// — which it does not — or hands one id to two paths would otherwise make `path_of` answer a file whose facts
 /// belong to another, and there is no repair for that after the fact; refusing the registration keeps every answer
 /// the table already gave true.
-#[derive(Debug, Default)]
-struct FileIdTable {
-    by_path: HashMap<String, FileId>,
-    by_id: HashMap<FileId, String>,
-}
-
-impl FileIdTable {
-    /// The VFS id of a path, if the session registered one.
-    fn id_of(&self, path: &Path) -> Option<FileId> {
-        self.by_path.get(&normalize(path)).copied()
-    }
-
-    /// The normalized key an id was registered under, if any.
-    fn key_of(&self, id: FileId) -> Option<&str> {
-        self.by_id.get(&id).map(String::as_str)
-    }
-
-    /// Record one `path → id` pair, answering whether the table now holds it.
-    ///
-    /// Refused, with both maps unchanged, when:
-    ///
-    /// * the id is in the index's own fallback half ([`FALLBACK_FILE_ID_BIT`]) — the two namespaces would stop being
-    ///   separable in [`ProjectIndex::path_of`];
-    /// * the path is already registered to a **different** id — the first registration is the answer a fact filed
-    ///   under that path already names;
-    /// * the id is already registered to a **different** path — the fact arena behind that id belongs to that path.
-    ///
-    /// Registering the same pair again is a no-op that answers `true`, so the session may register on every entry to
-    /// a file without checking first.
-    fn register(&mut self, path: &Path, id: FileId) -> bool {
-        if fallback_sequence(id).is_some() {
-            return false;
-        }
-        let key = normalize(path);
-        match (self.by_path.get(&key), self.by_id.get(&id)) {
-            (Some(&known), _) => known == id,
-            (None, Some(known)) => known == &key,
-            (None, None) => {
-                self.by_path.insert(key.clone(), id);
-                self.by_id.insert(id, key);
-                true
-            }
-        }
-    }
-}
-
 /// A project's summaries, and the queries that need more than one of them.
 ///
 /// Built incrementally: [`ProjectIndex::insert`] takes a summary that some other layer produced, which is what
@@ -407,7 +361,6 @@ pub struct ProjectIndex {
     /// VFS's own id, and this table is how a query that has only a path (or only an id) gets to the other side. A
     /// file with no registration — a hand-built index, a test, a caller with no VFS — still gets an id from the
     /// insertion sequence, in the high-bit namespace [`ProjectIndex::file_id_of`] documents.
-    file_ids: FileIdTable,
     /// The paths **by sequence number**, which is insertion order: a query over all of them is deterministic rather
     /// than `HashMap`-ordered. A definition jump that returned a different file on each run would be a bug that only
     /// shows up in a test that runs twice.
@@ -415,12 +368,9 @@ pub struct ProjectIndex {
     /// A map and not a `Vec` so that forgetting a file is a removal rather than a scan of every path — an edit
     /// forgets its file, and on a project of a hundred thousand files a `retain` per keystroke is a cost with
     /// nothing in it that answers anything.
-    order: BTreeMap<u32, String>,
     /// The sequence number each file was given the first time it appeared: the reverse of `order`, and the identity
     /// the name index's postings use. **Never reused** — a forgotten file's number stays retired, so a posting can
     /// never come to point at a different file than it was made for.
-    sequence: HashMap<String, u32>,
-    next_sequence: u32,
     /// **How many times the summaries have changed** — one bump per [`ProjectIndex::insert_at`] and
     /// [`ProjectIndex::forget`].
     ///
@@ -623,7 +573,6 @@ pub struct ProjectIndex {
     /// map made every keystroke look like a brand-new file, which cleared the whole walk memo that the contributor
     /// rule exists to keep. It is a set of `String` and not of ids because `sequence` goes with the summary (see
     /// `forget`), and because a path that was known once must stay known after it is forgotten.
-    known_paths: HashSet<String>,
     /// **What the visibility walks read from each file**, as one number — see
     /// [`ProjectIndex::the_walks_fingerprint`].
     ///

@@ -181,6 +181,11 @@ In progress / do not mistake for finished:
   / `Vec<DeclFact>`; `Readings` is an immutable Salsa value. The duplicate `cooked_bytes` field is also removed —
   memory accounting and budget eviction derive bytes from active cooked states. The remaining cooked budget order
   queue, `forgotten_readings` and eviction counter are controller scheduling state, not answer caches.
+- **workspace identity tables moved to Salsa**: `WorkspaceIdentityInput` publishes `order`, `sequence`,
+  `next_sequence`, `by_path`/`by_id` FileId tables as one immutable `WorkspaceIdentity` value (host updated on
+  `register_file_id` / `insert_at`); `file_id_of`, `path_of`, `resolve`, `the_reading_for`, summary order iteration,
+  memory accounting and `visible_declarations_upto` read it through the snapshot. The ProjectIndex fields
+  `order` / `sequence` / `next_sequence` / `file_ids` are deleted.
 - **refinement request is explicit result**: `ProjectIndex::refinement_misses(name, visible_from)` is a pure
   result; `ask_for_refinement`, `take_refinement_asks` and the `ProjectIndex.refinement_asks` Mutex are deleted.
   `Session::definition` / `Session::definitions` call `want_refinement` for those paths after a qualified

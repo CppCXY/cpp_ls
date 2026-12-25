@@ -76,6 +76,7 @@ pub struct CppSnapshot {
     root_macros: Option<RootMacrosInput>,
     workspace_files: Option<WorkspaceFilesInput>,
     workspace_file_map: Option<WorkspaceFileMapInput>,
+    workspace_identity: Option<WorkspaceIdentityInput>,
     workspace_cooked_map: Option<WorkspaceCookedMapInput>,
     cooked_states: Arc<HashMap<String, CookedReadingsEntry>>,
     declaration_shapes: Arc<HashMap<String, DeclarationShapeInput>>,
@@ -128,6 +129,10 @@ impl CppSnapshot {
 
     pub fn workspace_file_map_input(&self) -> Option<WorkspaceFileMapInput> {
         self.workspace_file_map
+    }
+
+    pub fn workspace_identity_input(&self) -> Option<WorkspaceIdentityInput> {
+        self.workspace_identity
     }
 
     pub fn workspace_cooked_map_input(&self) -> Option<WorkspaceCookedMapInput> {
@@ -190,6 +195,7 @@ pub struct CppDatabaseHost {
     default_macros: Option<DefaultMacrosInput>,
     workspace_files: Option<WorkspaceFilesInput>,
     workspace_file_map: Option<WorkspaceFileMapInput>,
+    workspace_identity: Option<WorkspaceIdentityInput>,
     workspace_cooked_map: Option<WorkspaceCookedMapInput>,
     cooked_states: Arc<HashMap<String, CookedReadingsEntry>>,
     declaration_shapes: Arc<HashMap<String, DeclarationShapeInput>>,
@@ -227,6 +233,7 @@ impl Default for CppDatabaseHost {
             default_macros: None,
             workspace_files: None,
             workspace_file_map: None,
+            workspace_identity: None,
             workspace_cooked_map: None,
             cooked_states: Arc::new(HashMap::new()),
             declaration_shapes: Arc::new(HashMap::new()),
@@ -257,6 +264,7 @@ impl CppDatabaseHost {
             root_macros: self.root_macros,
             workspace_files: self.workspace_files,
             workspace_file_map: self.workspace_file_map,
+            workspace_identity: self.workspace_identity,
             workspace_cooked_map: self.workspace_cooked_map,
             cooked_states: Arc::clone(&self.cooked_states),
             declaration_shapes: Arc::clone(&self.declaration_shapes),
@@ -430,6 +438,45 @@ impl CppDatabaseHost {
         if map.len() != before {
             input.set_overrides(&mut self.db).to(Arc::new(map));
         }
+    }
+
+    fn workspace_identity_input_mut(&mut self) -> WorkspaceIdentityInput {
+        if let Some(input) = self.workspace_identity {
+            input
+        } else {
+            let input = WorkspaceIdentityInput::new(
+                &self.db,
+                SharedWorkspaceIdentity(Arc::new(WorkspaceIdentity::default())),
+            );
+            self.workspace_identity = Some(input);
+            input
+        }
+    }
+
+    pub fn register_workspace_file_id(&mut self, path: &str, id: FileId) -> bool {
+        let input = self.workspace_identity_input_mut();
+        let current = Arc::clone(&input.identity(&self.db).0);
+        let mut next = (*current).clone();
+        let accepted = next.register_file_id(path, id);
+        if next != *current {
+            input
+                .set_identity(&mut self.db)
+                .to(SharedWorkspaceIdentity(Arc::new(next)));
+        }
+        accepted
+    }
+
+    pub fn assign_workspace_sequence(&mut self, path: &str) -> u32 {
+        let input = self.workspace_identity_input_mut();
+        let current = Arc::clone(&input.identity(&self.db).0);
+        let mut next = (*current).clone();
+        let sequence = next.assign_sequence(path);
+        if next != *current {
+            input
+                .set_identity(&mut self.db)
+                .to(SharedWorkspaceIdentity(Arc::new(next)));
+        }
+        sequence
     }
 
     pub fn put_cooked_reading(
@@ -1112,6 +1159,69 @@ pub fn workspace_files_defining_any_macro(
 pub struct WorkspaceFileMapInput {
     #[returns(ref)]
     pub files: Arc<HashMap<String, FileSummaryInput>>,
+}
+
+/// Stable workspace identity tables shared with snapshot readers: path ↔ insertion sequence and path ↔ VFS FileId.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct WorkspaceIdentity {
+    pub(crate) order: BTreeMap<u32, String>,
+    pub(crate) sequence: HashMap<String, u32>,
+    pub(crate) next_sequence: u32,
+    pub(crate) by_path: HashMap<String, FileId>,
+    pub(crate) by_id: HashMap<FileId, String>,
+}
+
+impl WorkspaceIdentity {
+    pub(crate) fn register_file_id(&mut self, path: &str, id: FileId) -> bool {
+        if crate::index::project::fallback_sequence(id).is_some() {
+            return false;
+        }
+        match (self.by_path.get(path), self.by_id.get(&id)) {
+            (Some(&known), _) => known == id,
+            (None, Some(known)) => known == path,
+            (None, None) => {
+                self.by_path.insert(path.to_string(), id);
+                self.by_id.insert(id, path.to_string());
+                true
+            }
+        }
+    }
+
+    pub(crate) fn assign_sequence(&mut self, path: &str) -> u32 {
+        let sequence = match self.sequence.get(path) {
+            Some(&known) => known,
+            None => {
+                let sequence = self.next_sequence;
+                self.next_sequence += 1;
+                self.sequence.insert(path.to_string(), sequence);
+                sequence
+            }
+        };
+        self.order.insert(sequence, path.to_string());
+        sequence
+    }
+}
+
+#[derive(Clone)]
+pub struct SharedWorkspaceIdentity(pub(crate) Arc<WorkspaceIdentity>);
+
+impl PartialEq for SharedWorkspaceIdentity {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for SharedWorkspaceIdentity {}
+
+#[salsa::input]
+pub struct WorkspaceIdentityInput {
+    #[returns(ref)]
+    pub identity: SharedWorkspaceIdentity,
+}
+
+#[salsa::tracked(returns(clone), no_eq)]
+pub fn workspace_identity(db: &dyn CppDb, input: WorkspaceIdentityInput) -> Arc<WorkspaceIdentity> {
+    Arc::clone(&input.identity(db).0)
 }
 
 /// Pure transitive include closure over the published workspace summary-input table. This is the condition-free
