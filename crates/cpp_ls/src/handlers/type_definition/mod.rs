@@ -223,7 +223,7 @@ fn declarations_of_a_type_name<F: FileProvider + Clone>(
     // **One query, the same one every other name lookup makes**: the index answers with the declarations visible from
     // this file, "own file wins" included.
     let mut found = Vec::new();
-    let Known::Yes(defined) = session.index().definitions(name, &view.path) else {
+    let Known::Yes(defined) = session.definitions_by_name(name, &view.path) else {
         return None;
     };
     for definition in &defined.found {

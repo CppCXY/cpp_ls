@@ -666,7 +666,7 @@ pub fn hover(
             if CppTokenKind::from(token.kind()) == CppTokenKind::OperatorKeyword
                 && let Some(name) = session.the_name_declared_at(view, in_the_file.get())
                 && name.starts_with("operator")
-                && let Known::Yes(found) = session.index().definitions(&name, &view.path)
+                && let Known::Yes(found) = session.definitions_by_name(&name, &view.path)
                 // **The declaration under the cursor**, not the first class that declares this operator:
                 // `operator()` written in two classes is one spelling with two facts, and the list is by name.
                 && let Some(one) = found
@@ -1264,7 +1264,7 @@ fn a_member_of_a_template_alias(
     // **The name before `::` is not a template just because it is qualified.** An ordinary namespace
     // (`ns::member`) reaches this function too, and appending `<>` to it invents a template that is not there.
     // The index is the evidence: only a type whose declaration has parameters is a template alias.
-    let Known::Yes(definitions) = session.index().definitions(alias, &view.path) else {
+    let Known::Yes(definitions) = session.definitions_by_name(alias, &view.path) else {
         return None;
     };
     let is_a_template = definitions.found.iter().any(|definition| {
@@ -1303,7 +1303,7 @@ fn dependent_alias_member_markdown(
     let before = before.strip_suffix("::")?.trim_end();
     let alias_name = the_template_name_before(before)?;
 
-    let Known::Yes(definitions) = session.index().definitions(alias_name, &view.path) else {
+    let Known::Yes(definitions) = session.definitions_by_name(alias_name, &view.path) else {
         return None;
     };
     let alias = definitions.found.iter().find(|definition| {
@@ -3998,7 +3998,7 @@ fn hover_of_the_headers_unit(
     let (name, _) = sema::resolve::qualified_name_at(&view.root, offset.get())?;
 
     // A type or value the unit's index declares. The menu is the unit's, not the header's.
-    if let Known::Yes(found) = session.index().definitions(&name, &unit)
+    if let Known::Yes(found) = session.definitions_by_name(&name, &unit)
         && let Some(first) = found
             .found
             .iter()
