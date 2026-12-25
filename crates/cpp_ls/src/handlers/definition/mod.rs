@@ -161,8 +161,9 @@ pub async fn on_goto_definition_handler(
                     .map(GotoDefinitionResponse::Scalar);
                 }
             }
-            let Known::Yes(found) = snapshot.definitions_at(&view, offset)? else {
-                return None;
+            let found = match snapshot.definitions_at(&view, offset)? {
+                Known::Yes(found) => found,
+                _ => return template_parameter_location(&view, offset),
             };
             if found.found.len() != 1 {
                 return None;
