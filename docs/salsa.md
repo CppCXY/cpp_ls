@@ -322,6 +322,9 @@ Known temporary compromises which must be removed, not extended:
 - The transient snapshot `ProjectIndex` now inherits the published default-macros table, and
   `CppSnapshot::with_read_index` exposes a scoped call for index-level query helpers without returning the transient
   facade.
+- Snapshot name-level reference search exists for global/free symbols (no enclosing-class filter): it resolves
+  declarations via `definitions_at`, searches through `with_read_index`, and filters function locals from snapshot
+  views. `documentHighlight` uses it when the cursor is not in a class; class-scoped symbol highlights still fall back.
 
 ## Migration inventory
 

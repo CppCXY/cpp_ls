@@ -165,3 +165,9 @@ source 和 config 回答；resolve（需要 references）仍回退 Session。
 `CppSnapshot` 现在携带 `default_macros` input；`ProjectIndex::from_snapshot` 用 published default macros 初始化
 transient read index 的 macro fallback。新增 `CppSnapshot::with_read_index`，为后续把 index-level helper
 （如引用查询、声明 narrowing）接到 snapshot 提供临时借用。
+
+## Step 4 扩展：snapshot 全局符号 references
+
+新增 `name_level_offsets_in_snapshot`：对不在 class 中的全局/自由函数符号，用 snapshot definitions + with_read_index
++ snapshot views 做 name-level reference 搜索；documentHighlight 的符号路径先走它；class-scoped 仍回退 Session
+（需要 type_at 类过滤）。

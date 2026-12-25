@@ -58,7 +58,7 @@ pub async fn on_document_highlight(
             let in_the_file =
                 file_offset_at_position_in_written(&written.tokens, snapshot_position)?;
             let view = snapshot.view(&path)?;
-            let _offset = view.reading_offset_of(in_the_file)?;
+            let offset = view.reading_offset_of(in_the_file)?;
             let locals: Vec<LocalReferences> = local_references_of(&view.scopes, &view.root)
                 .into_iter()
                 .filter_map(|entry| {
@@ -78,8 +78,12 @@ pub async fn on_document_highlight(
                     Some(LocalReferences { declared_at, uses })
                 })
                 .collect();
-            let found = highlights_of(&held, &written.tokens.source, in_the_file.get(), &locals);
-            (!found.is_empty()).then_some(found)
+            let mut found =
+                highlights_of(&held, &written.tokens.source, in_the_file.get(), &locals);
+            if found.is_empty() {
+                found = symbol_highlights_in_snapshot(&snapshot, &view, offset)?;
+            }
+            Some(found)
         })
         .await;
     match snapshot_answer {
@@ -173,6 +177,54 @@ fn symbol_highlights<F: FileProvider + Clone>(
         });
     }
     found
+}
+
+fn symbol_highlights_in_snapshot(
+    snapshot: &cpp_code_analysis::db::CppSnapshot,
+    view: &FileView,
+    offset: file::coordinates::ReadingOffset,
+) -> Option<Vec<DocumentHighlight>> {
+    let defined = snapshot.definitions_at(view, offset)?;
+    let Known::Yes(defined) = defined else {
+        return Some(Vec::new());
+    };
+    let here = file::paths::normalize_path(&view.path, cfg!(windows));
+    let mut found = Vec::new();
+    for (file, range) in
+        handlers::references::name_level_offsets_in_snapshot(snapshot, view, offset, true)?
+    {
+        if file::paths::normalize_path(&file, cfg!(windows)) != here {
+            continue;
+        }
+        let Some(held) = snapshot
+            .file_id_for_path(&file)
+            .and_then(|id| snapshot.file(id))
+        else {
+            continue;
+        };
+        let (Some(start), Some(end)) = (
+            position_in_file(&held, range.start_offset),
+            position_in_file(&held, range.end_offset()),
+        ) else {
+            continue;
+        };
+        let is_declaration = defined.found.iter().any(|definition| {
+            let Some((declared_in, fact)) = snapshot.definition_parts(definition) else {
+                return false;
+            };
+            file::paths::normalize_path(&declared_in, cfg!(windows)) == here
+                && fact.name_range == range
+        });
+        found.push(DocumentHighlight {
+            range: Range { start, end },
+            kind: Some(if is_declaration {
+                DocumentHighlightKind::WRITE
+            } else {
+                DocumentHighlightKind::READ
+            }),
+        });
+    }
+    Some(found)
 }
 
 /// Is `(file, range)` one of the declarations the cursor's name resolves to?

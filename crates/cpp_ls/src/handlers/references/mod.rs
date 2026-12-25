@@ -35,6 +35,7 @@ use cpp_code_analysis::ReferenceBudget;
 use cpp_code_analysis::ScopeKind;
 use cpp_code_analysis::ScopeTree;
 use cpp_code_analysis::UnknownReason;
+use cpp_code_analysis::db::CppSnapshot;
 use cpp_code_analysis::file;
 use cpp_code_analysis::index;
 use cpp_code_analysis::sema;
@@ -793,6 +794,125 @@ pub fn name_level_offsets<F: FileProvider + Clone>(
     }
 
     found
+}
+
+/// The snapshot-side equivalent for global/free-symbol names (no enclosing class filter, and therefore exact).
+/// Returns `None` for a class-scoped name because that filter still needs Session type-at.
+pub(crate) fn name_level_offsets_in_snapshot(
+    snapshot: &CppSnapshot,
+    view: &FileView,
+    offset: file::coordinates::ReadingOffset,
+    include_declaration: bool,
+) -> Option<Vec<(std::path::PathBuf, SourceRange)>> {
+    let Some(Known::Yes(defined)) = snapshot.definitions_at(view, offset) else {
+        return Some(Vec::new());
+    };
+    let first = defined.found.first()?;
+    let name = snapshot.definition_parts(first)?.1.name.clone();
+    if the_class_the_cursor_is_in(&view.scopes, &view.root, offset.get()).is_some() {
+        return None;
+    }
+
+    let mut locals_here = sema::declarations::local_references_of(&view.scopes, &view.root);
+    locals_here.retain(|entry| {
+        let Some(id) = view.scopes.scope_at(entry.declared_at as usize) else {
+            return false;
+        };
+        view.scopes.scope_chain(id).into_iter().any(|id| {
+            view.scopes.scope(id).is_some_and(|scope| {
+                matches!(
+                    scope.kind,
+                    ScopeKind::Function | ScopeKind::Block | ScopeKind::Lambda
+                )
+            })
+        })
+    });
+    if defined.found.iter().any(|definition| {
+        snapshot
+            .definition_parts(definition)
+            .is_some_and(|(file, fact)| {
+                file == view.path
+                    && locals_here
+                        .iter()
+                        .any(|entry| entry.declared_at as usize == fact.name_range.start_offset)
+            })
+    }) {
+        return None;
+    }
+
+    let mut declaring: Vec<std::path::PathBuf> = defined
+        .found
+        .iter()
+        .filter_map(|definition| snapshot.definition_parts(definition).map(|(file, _)| file))
+        .collect();
+    declaring.sort();
+    declaring.dedup();
+
+    let mut found: Vec<(std::path::PathBuf, SourceRange)> = Vec::new();
+    let push = |file: &std::path::Path,
+                range: SourceRange,
+                found: &mut Vec<(std::path::PathBuf, SourceRange)>| {
+        let key = (file.to_path_buf(), range);
+        if !found.contains(&key) {
+            found.push(key);
+        }
+    };
+    if include_declaration {
+        for definition in &defined.found {
+            if let Some((file, fact)) = snapshot.definition_parts(definition) {
+                push(&file, fact.name_range, &mut found);
+            }
+        }
+    }
+
+    let read = |path: &std::path::Path| {
+        snapshot
+            .file_id_for_path(path)
+            .and_then(|id| snapshot.file(id))
+            .map(|file| file.text.to_string())
+    };
+    let references = snapshot.with_read_index(|index| {
+        index::references::name_references(index, &read, &name, &declaring, NAME_REFERENCE_BUDGET)
+    })?;
+    for (file, ranges) in references.found {
+        for range in ranges {
+            push(&file, range, &mut found);
+        }
+    }
+
+    let mut parsed: std::collections::HashMap<std::path::PathBuf, Option<FileView>> =
+        std::collections::HashMap::new();
+    let mut kept = Vec::new();
+    for (file, range) in found {
+        let view = parsed
+            .entry(file.clone())
+            .or_insert_with(|| snapshot.view(&file));
+        let Some(view) = view else {
+            kept.push((file, range));
+            continue;
+        };
+        let reading =
+            view.reading_offset_of(file::coordinates::FileOffset::new(range.start_offset));
+        if reading.is_some_and(|reading| resolves_to_a_function_local(view, reading.get())) {
+            continue;
+        }
+        kept.push((file, range));
+    }
+    let mut found = kept;
+
+    if !include_declaration {
+        fn key(file: &std::path::Path) -> String {
+            file.to_string_lossy().to_lowercase().replace('\\', "/")
+        }
+        let declared: std::collections::HashSet<(String, usize)> = snapshot
+            .with_read_index(|index| index.every_fact_named(&name))?
+            .into_iter()
+            .filter(|(_, fact)| fact.name == name)
+            .map(|(file, fact)| (key(&file), fact.name_range.start_offset))
+            .collect();
+        found.retain(|(file, range)| !declared.contains(&(key(file), range.start_offset)));
+    }
+    Some(found)
 }
 
 /// [`name_level_offsets`], as protocol positions.
