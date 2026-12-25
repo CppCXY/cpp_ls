@@ -1790,6 +1790,13 @@ mod tests {
                 .any(|declaration| declaration.fact.name == "widget_value"),
             "the snapshot declaration query sees the indexed fact"
         );
+        let declaring = snapshot.files_declaring("widget_value", path);
+        assert!(
+            declaring
+                .iter()
+                .any(|declaration| declaration.fact.name == "widget_value"),
+            "the snapshot files_declaring query sees the indexed fact"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 

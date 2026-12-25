@@ -2359,94 +2359,13 @@ impl ProjectIndex {
     /// appear in some scope. A caller that gets one answer from the qualified match should prefer it to any
     /// number from the bare one.
     pub fn files_declaring(&self, name: &str, visible_from: &Path) -> Vec<VisibleDeclaration> {
-        // The name is looked up under the two spellings a fact can answer to: the whole thing (a bare name) and its
-        // last segment (`ns::Widget` is `Widget` declared in `ns`). `matches` then decides between them.
-        let bare = name.strip_prefix("::").unwrap_or(name);
-        let last = bare.rsplit("::").next().unwrap_or(bare);
-        let direct = self.visible_declarations(
-            visible_from,
-            |fact| matches(fact, name),
-            Narrow::Named(&[bare, last]),
-        );
-        if !direct.is_empty() {
-            return direct;
-        }
-
-        // **A member of an inline namespace is visible in the namespace that encloses it.** libstdc++ writes
-        // `inline namespace __cxx11 { }` once in `c++config.h`, then reopens `namespace __cxx11 { … }` in
-        // `basic_string.h`; the cooked reading qualifies the reopened declarations as `std::__cxx11::to_string`.
-        // The requested spelling is `std::to_string`, and the namespace declaration carries the `inline` bit.
-        // Only after an exact lookup misses, so a declaration written where the spelling says is never displaced.
-        if !bare.contains("::") {
-            return Vec::new();
-        }
-        let Some((requested_scope, _)) = bare.rsplit_once("::") else {
-            return Vec::new();
-        };
-        let mut inline_names: HashMap<String, bool> = HashMap::new();
-        self.visible_declarations(
-            visible_from,
-            |fact| !fact.local && fact.name == last,
-            Narrow::Named(&[last]),
-        )
-        .into_iter()
-        .filter(|found| {
-            found.fact.scope.as_deref().is_some_and(|scope| {
-                self.scope_reaches_through_inline_namespaces(
-                    scope,
-                    requested_scope,
-                    visible_from,
-                    &mut inline_names,
-                )
-            })
-        })
-        .collect()
+        files_declaring_with(self, name, visible_from)
     }
 
     /// **Can `candidate_scope` be read as `requested_scope` with inline namespace segments left out?**
     ///
     /// `std::__cxx11` reaches `std` when `__cxx11` was declared inline in `std`; `std::__cxx11::to_string` therefore
     /// answers the spelling `std::to_string`. A non-inline extra segment keeps the two apart.
-    fn scope_reaches_through_inline_namespaces(
-        &self,
-        candidate_scope: &str,
-        requested_scope: &str,
-        visible_from: &Path,
-        known: &mut HashMap<String, bool>,
-    ) -> bool {
-        let candidate: Vec<&str> = candidate_scope.split("::").collect();
-        let requested: Vec<&str> = requested_scope.split("::").collect();
-        let mut at = 0;
-        let mut in_requested = 0;
-        while at < candidate.len() {
-            if in_requested < requested.len() && candidate[at] == requested[in_requested] {
-                at += 1;
-                in_requested += 1;
-                continue;
-            }
-            let qualified = candidate[..=at].join("::");
-            let is_inline = *known.entry(qualified.clone()).or_insert_with(|| {
-                let last = candidate[at];
-                self.visible_declarations(
-                    visible_from,
-                    |fact| {
-                        fact.kind == DeclKind::Namespace
-                            && fact.modifiers.contains(DeclModifiers::INLINE)
-                            && fact.qualified_name() == qualified
-                    },
-                    Narrow::Named(&[qualified.as_str(), last]),
-                )
-                .iter()
-                .any(|found| found.fact.name == last)
-            });
-            if !is_inline {
-                return false;
-            }
-            at += 1;
-        }
-        in_requested == requested.len()
-    }
-
     /// Every declaration written **directly in** the scope `scope`, visible from `visible_from`.
     ///
     /// The whole-scope counterpart of [`ProjectIndex::definition`]: that asks about one name, this asks about
@@ -5845,4 +5764,95 @@ pub(crate) fn visible_declarations_with<V: VisibilityReader>(
     }
 
     found
+}
+
+pub(crate) fn files_declaring_with<V: VisibilityReader>(
+    view: &V,
+    name: &str,
+    visible_from: &Path,
+) -> Vec<VisibleDeclaration> {
+    let bare = name.strip_prefix("::").unwrap_or(name);
+    let last = bare.rsplit("::").next().unwrap_or(bare);
+    let direct = visible_declarations_with(
+        view,
+        visible_from,
+        &|fact| matches(fact, name),
+        usize::MAX,
+        Narrow::Named(&[bare, last]),
+        false,
+    );
+    if !direct.is_empty() {
+        return direct;
+    }
+    if !bare.contains("::") {
+        return Vec::new();
+    }
+    let Some((requested_scope, _)) = bare.rsplit_once("::") else {
+        return Vec::new();
+    };
+    let mut inline_names: HashMap<String, bool> = HashMap::new();
+    visible_declarations_with(
+        view,
+        visible_from,
+        &|fact| !fact.local && fact.name == last,
+        usize::MAX,
+        Narrow::Named(&[last]),
+        false,
+    )
+    .into_iter()
+    .filter(|found| {
+        found.fact.scope.as_deref().is_some_and(|scope| {
+            scope_reaches_through_inline_namespaces_with(
+                view,
+                scope,
+                requested_scope,
+                visible_from,
+                &mut inline_names,
+            )
+        })
+    })
+    .collect()
+}
+
+fn scope_reaches_through_inline_namespaces_with<V: VisibilityReader>(
+    view: &V,
+    candidate_scope: &str,
+    requested_scope: &str,
+    visible_from: &Path,
+    known: &mut HashMap<String, bool>,
+) -> bool {
+    let candidate: Vec<&str> = candidate_scope.split("::").collect();
+    let requested: Vec<&str> = requested_scope.split("::").collect();
+    let mut at = 0;
+    let mut in_requested = 0;
+    while at < candidate.len() {
+        if in_requested < requested.len() && candidate[at] == requested[in_requested] {
+            at += 1;
+            in_requested += 1;
+            continue;
+        }
+        let qualified = candidate[..=at].join("::");
+        let is_inline = *known.entry(qualified.clone()).or_insert_with(|| {
+            let last = candidate[at];
+            visible_declarations_with(
+                view,
+                visible_from,
+                &|fact| {
+                    fact.kind == DeclKind::Namespace
+                        && fact.modifiers.contains(DeclModifiers::INLINE)
+                        && fact.qualified_name() == qualified
+                },
+                usize::MAX,
+                Narrow::Named(&[qualified.as_str(), last]),
+                false,
+            )
+            .iter()
+            .any(|found| found.fact.name == last)
+        });
+        if !is_inline {
+            return false;
+        }
+        at += 1;
+    }
+    in_requested == requested.len()
 }

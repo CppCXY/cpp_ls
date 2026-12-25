@@ -625,7 +625,7 @@ impl CppSnapshot {
         Some(index::references::symbol_references_with(
             &files,
             |name| self.every_fact_named(name).unwrap_or_default(),
-            |name, _| self.files_declaring_paths(name).unwrap_or_default(),
+            |name, from| self.files_declaring_paths(name, from),
             |path| self.importers_of_the_module_of(path).unwrap_or_default(),
             |path| self.includers_of(path).unwrap_or_default(),
             &symbol,
@@ -633,18 +633,23 @@ impl CppSnapshot {
         ))
     }
 
-    fn files_declaring_paths(&self, name: &str) -> Option<Vec<PathBuf>> {
-        let bare = name.strip_prefix("::").unwrap_or(name);
-        let last = bare.rsplit("::").next().unwrap_or(bare);
-        let facts = self.every_fact_named(last)?;
-        let mut paths: Vec<PathBuf> = facts
+    fn files_declaring_paths(&self, name: &str, visible_from: &Path) -> Vec<PathBuf> {
+        let mut paths: Vec<PathBuf> = self
+            .files_declaring(name, visible_from)
             .into_iter()
-            .filter(|(_, fact)| index::project::matches(fact, name))
-            .map(|(path, _)| path)
+            .map(|declaration| declaration.file)
             .collect();
         paths.sort();
         paths.dedup();
-        Some(paths)
+        paths
+    }
+
+    pub fn files_declaring(
+        &self,
+        name: &str,
+        visible_from: &Path,
+    ) -> Vec<index::project::VisibleDeclaration> {
+        index::project::files_declaring_with(self, name, visible_from)
     }
 
     pub fn importers_of_the_module_of(&self, path: &Path) -> Option<Vec<PathBuf>> {
