@@ -133,6 +133,8 @@ pub struct CppSnapshot {
     cooked_shapes: Arc<HashMap<(String, u32), CookedShapeInput>>,
     /// Original project spellings for normalized path keys, mirrored from Session's `project_paths`.
     project_paths: Arc<HashMap<String, PathBuf>>,
+    /// The project configuration report the session was built with.
+    project_config: Arc<crate::ConfigReport>,
 }
 
 impl CppSnapshot {
@@ -212,6 +214,11 @@ impl CppSnapshot {
 
     pub fn formatting_formatter(&self) -> Option<String> {
         Some(self.formatter?.formatter(self.db()).clone())
+    }
+
+    /// The project configuration report this snapshot was built from.
+    pub fn project_config(&self) -> Arc<crate::ConfigReport> {
+        Arc::clone(&self.project_config)
     }
 
     pub fn pending(&self) -> usize {
@@ -1284,6 +1291,8 @@ pub struct CppDatabaseHost {
     texts: HashMap<FileId, Arc<str>>,
     /// Original project spellings for normalized path keys (Session::project_path_spellings).
     project_paths: Arc<HashMap<String, PathBuf>>,
+    /// The project configuration report the live session was built with.
+    project_config: Arc<crate::ConfigReport>,
 }
 
 impl std::fmt::Debug for CppDatabaseHost {
@@ -1331,6 +1340,7 @@ impl Default for CppDatabaseHost {
             rendering_order: VecDeque::new(),
             texts: HashMap::new(),
             project_paths: Arc::new(HashMap::new()),
+            project_config: Arc::new(crate::ConfigReport::none()),
         }
     }
 }
@@ -1365,6 +1375,7 @@ impl CppDatabaseHost {
             declaration_shapes: Arc::clone(&self.declaration_shapes),
             cooked_shapes: Arc::clone(&self.cooked_shapes),
             project_paths: Arc::clone(&self.project_paths),
+            project_config: Arc::clone(&self.project_config),
         }
     }
 
@@ -1596,6 +1607,11 @@ impl CppDatabaseHost {
     /// Mirror the Session's original project path spellings into snapshot readers.
     pub fn publish_project_paths(&mut self, paths: Arc<HashMap<String, PathBuf>>) {
         self.project_paths = paths;
+    }
+
+    /// Mirror the Session's project configuration report into snapshot readers.
+    pub fn publish_project_config(&mut self, config: Arc<crate::ConfigReport>) {
+        self.project_config = config;
     }
 
     /// **Forget the VFS ids of the workspace being replaced, keeping its path order.** A reload builds a fresh
