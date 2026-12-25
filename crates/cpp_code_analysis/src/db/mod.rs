@@ -94,7 +94,6 @@ pub struct WorkspaceStatus {
 /// **A read-only database view plus the input handles current at that revision.** A caller takes this once for a
 /// request and passes `snapshot.db()` to tracked functions; `source` maps the stable runtime `FileId` to its Salsa
 /// input without looking up a path.
-#[derive(Clone)]
 pub struct CppSnapshot {
     db: RootDatabase,
     sources: Arc<HashMap<FileId, SourceFileInput>>,
@@ -121,6 +120,17 @@ pub struct CppSnapshot {
 impl CppSnapshot {
     pub fn db(&self) -> &RootDatabase {
         &self.db
+    }
+
+    fn snapshot_files(&self) -> SnapshotFiles {
+        let mut texts = HashMap::new();
+        for input in self.sources.values() {
+            texts.insert(
+                index::project::normalize(input.path(self.db())),
+                Arc::clone(input.text(self.db())),
+            );
+        }
+        SnapshotFiles { texts }
     }
 
     pub fn source(&self, id: FileId) -> Option<SourceFileInput> {
@@ -391,9 +401,7 @@ impl CppSnapshot {
     ) -> Option<Known<SymbolReferences>> {
         self.workspace_files_input()?;
         let index = index::project::ProjectIndex::from_snapshot(self);
-        let files = SnapshotFiles {
-            snapshot: std::sync::Mutex::new(self.clone()),
-        };
+        let files = self.snapshot_files();
         let symbol = SymbolToFind::of(fact, file);
         Some(index::references::symbol_references(
             &index, &files, &symbol, budget,
@@ -416,9 +424,7 @@ impl CppSnapshot {
             .source
             .get(token.range.start_offset..token.range.end_offset())?;
         let index = index::project::ProjectIndex::from_snapshot(self);
-        let files = SnapshotFiles {
-            snapshot: std::sync::Mutex::new(self.clone()),
-        };
+        let files = self.snapshot_files();
         Some(index::references::macro_references(
             &index,
             &files,
@@ -548,22 +554,18 @@ impl CppSnapshot {
 }
 
 struct SnapshotFiles {
-    snapshot: std::sync::Mutex<CppSnapshot>,
+    texts: HashMap<String, Arc<str>>,
 }
 
 impl FileProvider for SnapshotFiles {
     fn read(&self, path: &Path) -> Option<String> {
-        let snapshot = self.snapshot.lock().ok()?;
-        let id = snapshot.file_id_for_path(path)?;
-        Some(snapshot.source(id)?.text(snapshot.db()).to_string())
+        self.texts
+            .get(&index::project::normalize(path))
+            .map(|text| text.to_string())
     }
 
     fn exists(&self, path: &Path) -> bool {
-        self.snapshot
-            .lock()
-            .ok()
-            .and_then(|snapshot| snapshot.file_id_for_path(path))
-            .is_some()
+        self.texts.contains_key(&index::project::normalize(path))
     }
 }
 
