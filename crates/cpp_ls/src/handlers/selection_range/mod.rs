@@ -28,9 +28,7 @@ use lsp_types::{
 use tokio_util::sync::CancellationToken;
 
 use super::RegisterCapabilities;
-use crate::context::{
-    RequestOutcome, ServerContextSnapshot, snapshot_database_query, snapshot_query,
-};
+use crate::context::{RequestOutcome, ServerContextSnapshot, snapshot_database_query};
 use crate::util::{file_offset_at_position_in_written, position_in_file, uri_to_file_path};
 
 pub async fn on_selection_range(
@@ -38,16 +36,10 @@ pub async fn on_selection_range(
     params: SelectionRangeParams,
     cancel_token: CancellationToken,
 ) -> RequestOutcome<Vec<SelectionRange>> {
-    let uri = params.text_document.uri;
-    let positions = params.positions;
-
-    // Read in first, under the write lock: the chain is read from the file's own tree, and a file nobody has read
-    // has none.
-
-    let snapshot_uri = uri.clone();
-    let snapshot_positions = positions.clone();
+    let snapshot_uri = params.text_document.uri;
+    let snapshot_positions = params.positions;
     let snapshot_answer =
-        snapshot_database_query(context.analysis(), cancel_token.clone(), move |snapshot| {
+        snapshot_database_query(context.analysis(), cancel_token, move |snapshot| {
             let path = uri_to_file_path(&snapshot_uri)?;
             let id = snapshot.file_id_for_path(&path)?;
             let written = snapshot.written_file(id)?;
@@ -65,36 +57,11 @@ pub async fn on_selection_range(
     match snapshot_answer {
         RequestOutcome::Ready(ranges) => return RequestOutcome::Ready(ranges),
         RequestOutcome::Cancelled(source) => return RequestOutcome::Cancelled(source),
-        RequestOutcome::Missing | RequestOutcome::Failed { .. } => {}
-    }
-
-    snapshot_query(context.analysis(), cancel_token, move |session| {
-        let path = uri_to_file_path(&uri)?;
-        // **The file's own text, for the cursor and for the walk.**
-        let written = session.written_file(&path)?;
-        let held = session
-            .file_id(&written.tokens.path)
-            .and_then(|id| session.file(id))?;
-        let view = session.view_of(session.file_id(&path)?)?;
-
-        let mut answered = Vec::with_capacity(positions.len());
-        for position in positions {
-            // **The file's offset, and then the query that lives in the file's coordinates.** A selection is what the
-            // reader is about to see highlighted, so it is asked of the text they are looking at — `Session::
-            // selection_chain` parses the written text and walks that — and no translation is needed on either side of
-            // it. This handler used to map the cursor *into* the rendering and every rung *out* of it, and the two
-            // mappings are what produced the defects this module's notes describe: a chain one line too high, and a
-            // rung that did not contain the cursor it was built for (a cursor in whitespace maps forward to the next
-            // token, so a walk of the rendering starts after the cursor).
-            let offset = file_offset_at_position_in_written(&written.tokens, position)?;
-            let chain = session.selection_chain(&view, offset);
-
-            answered.push(chain_of(held, &chain)?);
+        RequestOutcome::Missing => return RequestOutcome::Missing,
+        RequestOutcome::Failed { code, message } => {
+            return RequestOutcome::Failed { code, message };
         }
-
-        Some(answered)
-    })
-    .await
+    }
 }
 
 /// One chain, as the protocol's nested ranges — the innermost first, each pointing at the one that contains it.
