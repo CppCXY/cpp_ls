@@ -1203,12 +1203,14 @@ impl AnalysisState {
         let database = Arc::clone(&self.database);
         let project_paths = Arc::new(session.project_path_spellings().clone());
         let project_config = Arc::new(session.project_config().clone());
+        let header_context_overrides = Arc::new(session.header_context_overrides_snapshot());
         self.update("install the session", move |slot| {
             let mut host = database
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             host.publish_project_paths(project_paths);
             host.publish_project_config(project_config);
+            host.publish_header_context_overrides(header_context_overrides);
             host.reset_workspace_file_ids();
             *slot = Some(session);
         })

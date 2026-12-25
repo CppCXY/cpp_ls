@@ -36,15 +36,18 @@
 
 use std::path::Path;
 
+#[cfg(test)]
 use cpp_code_analysis::FileProvider;
+#[cfg(test)]
 use cpp_code_analysis::Session;
+use cpp_code_analysis::db::CppSnapshot;
 use lsp_types::{ClientCapabilities, Location, Position, Range, ServerCapabilities};
 use tokio_util::sync::CancellationToken;
 
 use super::DocumentOrUri;
 use super::RegisterCapabilities;
 use super::inactive_regions;
-use crate::context::{RequestOutcome, ServerContextSnapshot, snapshot_query};
+use crate::context::{RequestOutcome, ServerContextSnapshot, snapshot_database_query};
 use crate::util::{path_to_uri, position_in_file, uri_to_file_path};
 
 /// **The read half**: `textDocument/headerContext`.
@@ -95,13 +98,10 @@ pub async fn on_header_context(
     let Some(uri) = params.the_uri().cloned() else {
         return RequestOutcome::Ready(HeaderContextAnswer::default());
     };
-    snapshot_query(context.analysis(), cancel_token, move |session| {
-        Some(match uri_to_file_path(&uri) {
-            Some(path) => answer_of(session, &path),
-            None => HeaderContextAnswer::default(),
-        })
-    })
-    .await
+    let Some(path) = uri_to_file_path(&uri) else {
+        return RequestOutcome::Ready(HeaderContextAnswer::default());
+    };
+    snapshot_answer(&context, path, cancel_token).await
 }
 
 pub async fn on_switch_header_context(
@@ -150,10 +150,77 @@ pub async fn on_switch_header_context(
         context.analysis().wake();
     }
 
-    snapshot_query(context.analysis(), cancel_token, move |session| {
-        Some(answer_of(session, &path))
-    })
-    .await
+    snapshot_answer(&context, path, cancel_token).await
+}
+
+/// Answer a header-context question from one snapshot, retrying a content-modification cancellation:
+/// switching a context changes the published override input, so a concurrent revision can legitimately cancel
+/// the first read.
+async fn snapshot_answer(
+    context: &ServerContextSnapshot,
+    path: std::path::PathBuf,
+    cancel_token: CancellationToken,
+) -> RequestOutcome<HeaderContextAnswer> {
+    for attempt in 0..4 {
+        let snapshot_path = path.clone();
+        let answer =
+            snapshot_database_query(context.analysis(), cancel_token.clone(), move |snapshot| {
+                Some(answer_of_in_snapshot(&snapshot, &snapshot_path))
+            })
+            .await;
+        match answer {
+            RequestOutcome::Cancelled(crate::context::CancelSource::ContentModified)
+                if attempt < 3 =>
+            {
+                tokio::task::yield_now().await;
+            }
+            other => return other,
+        }
+    }
+    RequestOutcome::Cancelled(crate::context::CancelSource::ContentModified)
+}
+
+/// The snapshot-native form of [`answer_of`]: chosen context and sites come from the request snapshot,
+/// including the session's published header-context overrides.
+fn answer_of_in_snapshot(snapshot: &CppSnapshot, path: &Path) -> HeaderContextAnswer {
+    let chosen = snapshot.header_context_of(path);
+    let mut candidates: Vec<Location> = Vec::new();
+    for site in snapshot.header_context_sites(path) {
+        let includer = snapshot.project_path(&site.includer);
+        let Some(uri) = path_to_uri(&includer) else {
+            continue;
+        };
+        let range = match site.at {
+            Some(at) => {
+                let Some(held) = snapshot
+                    .file_id_of_path(&includer)
+                    .and_then(|id| snapshot.file(id))
+                else {
+                    continue;
+                };
+                let Some(start) = position_in_file(&held, at.start_offset) else {
+                    continue;
+                };
+                let Some(end) = position_in_file(&held, at.end_offset()) else {
+                    continue;
+                };
+                Range::new(start, end)
+            }
+            None => Range::new(Position::new(0, 0), Position::new(0, 0)),
+        };
+        candidates.push(Location { uri, range });
+    }
+    let chosen = chosen
+        .as_ref()
+        .and_then(|chosen| {
+            let chosen = path_to_uri(&snapshot.project_path(chosen))?;
+            candidates
+                .iter()
+                .find(|candidate| candidate.uri == chosen)
+                .cloned()
+        })
+        .or_else(|| candidates.first().cloned());
+    HeaderContextAnswer { chosen, candidates }
 }
 
 /// **The analysis's sites, as the protocol's locations.**
@@ -161,6 +228,7 @@ pub async fn on_switch_header_context(
 /// A site's range is the `#include` line in the unit; a context that does not include the file opens at `(0, 0)`,
 /// which is a real position in the unit and the one a reader starts at. A site whose text cannot be read contributes
 /// no location — the server cannot name a position in a file it cannot open.
+#[cfg(test)]
 fn answer_of<F>(session: &Session<F>, path: &Path) -> HeaderContextAnswer
 where
     F: FileProvider + Clone,

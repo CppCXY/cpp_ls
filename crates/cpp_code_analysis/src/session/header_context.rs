@@ -116,6 +116,7 @@ impl<F: FileProvider + Clone> Session<F> {
             if removed {
                 self.forget_the_reading(file);
                 self.persist_header_context_overrides();
+                self.publish_header_context_overrides();
             }
             return removed;
         };
@@ -139,7 +140,23 @@ impl<F: FileProvider + Clone> Session<F> {
         if changed {
             self.persist_header_context_overrides();
         }
+        self.publish_header_context_overrides();
         true
+    }
+
+    /// A clone of the chosen header contexts for snapshot publication.
+    pub fn header_context_overrides_snapshot(&self) -> HashMap<String, PathBuf> {
+        self.header_context_overrides
+            .lock()
+            .map(|known| known.clone())
+            .unwrap_or_default()
+    }
+
+    fn publish_header_context_overrides(&self) {
+        let overrides = self.header_context_overrides_snapshot();
+        if let Ok(mut host) = self.database.lock() {
+            host.publish_header_context_overrides(Arc::new(overrides));
+        }
     }
 
     /// **The JSON file a reader's context choices live in** — `.cppls/header_context.json`.

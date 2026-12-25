@@ -135,6 +135,8 @@ pub struct CppSnapshot {
     project_paths: Arc<HashMap<String, PathBuf>>,
     /// The project configuration report the session was built with.
     project_config: Arc<crate::ConfigReport>,
+    /// Per-header context choices, keyed by normalized header path.
+    header_context_overrides: Arc<HashMap<String, PathBuf>>,
 }
 
 impl CppSnapshot {
@@ -853,6 +855,156 @@ impl CppSnapshot {
         ))
     }
 
+    fn project_file_exists(&self, path: &Path) -> bool {
+        path.exists() || self.summary(path).is_some() || self.file_id_of_path(path).is_some()
+    }
+
+    /// The Session's original spelling of a project path when it is known.
+    pub fn project_path(&self, path: &Path) -> PathBuf {
+        self.project_paths
+            .get(&index::project::normalize(path))
+            .cloned()
+            .unwrap_or_else(|| path.to_path_buf())
+    }
+
+    fn configured_header_context(&self, path: &Path) -> Option<PathBuf> {
+        let config = self.project_config();
+        let root = self.workspace_root();
+        let relative = path
+            .strip_prefix(root)
+            .ok()
+            .map(|inside| inside.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|| path.to_string_lossy().replace('\\', "/"));
+        let written = config
+            .config
+            .header_context
+            .iter()
+            .find(|(header, _)| {
+                let header = header.replace('\\', "/");
+                header == relative
+                    || path == Path::new(header.as_str())
+                    || header == path.to_string_lossy().replace('\\', "/")
+            })
+            .map(|(_, source)| source.clone())?;
+        let chosen = PathBuf::from(written.replace('\\', "/"));
+        let chosen = if chosen.is_absolute() {
+            chosen
+        } else {
+            root.join(chosen)
+        };
+        self.project_file_exists(&chosen).then_some(chosen)
+    }
+
+    fn source_beside_a_header(&self, path: &Path) -> Option<PathBuf> {
+        if !matches!(
+            path.extension().and_then(|extension| extension.to_str()),
+            Some("h" | "hh" | "hpp" | "hxx" | "h++")
+        ) {
+            return None;
+        }
+        let stem = path.file_stem()?;
+        for extension in ["cpp", "cc", "cxx", "c++", "c"] {
+            let candidate =
+                path.with_file_name(format!("{}.{}", stem.to_string_lossy(), extension));
+            if self.project_file_exists(&candidate) {
+                return Some(candidate);
+            }
+        }
+        None
+    }
+
+    /// The chosen translation unit for a header, using published overrides, project config,
+    /// sibling source and the snapshot include graph.
+    pub fn header_context_of(&self, path: &Path) -> Option<PathBuf> {
+        let key = index::project::normalize(path);
+        if let Some(chosen) = self.header_context_overrides.get(&key) {
+            if self.project_file_exists(chosen) {
+                return Some(chosen.clone());
+            }
+        }
+        if let Some(chosen) = self.configured_header_context(path) {
+            return Some(chosen);
+        }
+        if let Some(sibling) = self.source_beside_a_header(path) {
+            return Some(sibling);
+        }
+        let project: HashSet<String> = self
+            .all_summaries()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(path, _)| index::project::normalize(&path))
+            .collect();
+        let mut seen: HashSet<PathBuf> = HashSet::from([path.to_path_buf()]);
+        let mut level = self.includers_of(path).unwrap_or_default();
+        while !level.is_empty() {
+            level.sort();
+            level.dedup();
+            if let Some(root) = level.iter().find(|candidate| {
+                project.contains(&index::project::normalize(candidate))
+                    && self.includers_of(candidate).unwrap_or_default().is_empty()
+            }) {
+                return Some(root.clone());
+            }
+            let mut next: Vec<PathBuf> = Vec::new();
+            for includer in &level {
+                if !seen.insert(includer.clone()) {
+                    continue;
+                }
+                next.extend(self.includers_of(includer).unwrap_or_default());
+            }
+            level = next;
+        }
+        None
+    }
+
+    /// The units that can read a header, in the Session's chosen-first order, with include ranges.
+    pub fn header_context_sites(&self, file: &Path) -> Vec<crate::HeaderContextSite> {
+        if CompilerConfig::states_its_own_family(file) {
+            return Vec::new();
+        }
+        let mut units: Vec<PathBuf> = Vec::new();
+        if let Some(chosen) = self.configured_header_context(file) {
+            units.push(chosen);
+        }
+        if let Some(sibling) = self.source_beside_a_header(file) {
+            units.push(sibling);
+        }
+        let mut includers = self.includers_of(file).unwrap_or_default();
+        includers.sort();
+        units.extend(includers);
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut sites: Vec<crate::HeaderContextSite> = Vec::new();
+        for includer in units {
+            let key = index::project::normalize(&includer);
+            if key == index::project::normalize(file) || !seen.insert(key) {
+                continue;
+            }
+            let at = self.summary(&includer).and_then(|summary| {
+                let wanted = index::project::normalize(file);
+                summary
+                    .includes
+                    .iter()
+                    .find(|include| {
+                        include
+                            .resolved
+                            .as_deref()
+                            .is_some_and(|resolved| index::project::normalize(resolved) == wanted)
+                    })
+                    .map(|include| include.range)
+            });
+            sites.push(crate::HeaderContextSite { includer, at });
+        }
+        if let Some(chosen) = self.header_context_of(file)
+            && let Some(at) = sites.iter().position(|site| {
+                index::project::normalize(&site.includer) == index::project::normalize(&chosen)
+            })
+        {
+            let chosen = sites.remove(at);
+            sites.insert(0, chosen);
+        }
+        sites
+    }
+
     /// **What an import names, if its module interface is in the snapshot.**
     pub fn module_unit_at(
         &self,
@@ -1293,6 +1445,8 @@ pub struct CppDatabaseHost {
     project_paths: Arc<HashMap<String, PathBuf>>,
     /// The project configuration report the live session was built with.
     project_config: Arc<crate::ConfigReport>,
+    /// Per-header context choices, keyed by normalized header path.
+    header_context_overrides: Arc<HashMap<String, PathBuf>>,
 }
 
 impl std::fmt::Debug for CppDatabaseHost {
@@ -1341,6 +1495,7 @@ impl Default for CppDatabaseHost {
             texts: HashMap::new(),
             project_paths: Arc::new(HashMap::new()),
             project_config: Arc::new(crate::ConfigReport::none()),
+            header_context_overrides: Arc::new(HashMap::new()),
         }
     }
 }
@@ -1376,6 +1531,7 @@ impl CppDatabaseHost {
             cooked_shapes: Arc::clone(&self.cooked_shapes),
             project_paths: Arc::clone(&self.project_paths),
             project_config: Arc::clone(&self.project_config),
+            header_context_overrides: Arc::clone(&self.header_context_overrides),
         }
     }
 
@@ -1612,6 +1768,11 @@ impl CppDatabaseHost {
     /// Mirror the Session's project configuration report into snapshot readers.
     pub fn publish_project_config(&mut self, config: Arc<crate::ConfigReport>) {
         self.project_config = config;
+    }
+
+    /// Mirror the Session's chosen header contexts into snapshot readers.
+    pub fn publish_header_context_overrides(&mut self, overrides: Arc<HashMap<String, PathBuf>>) {
+        self.header_context_overrides = overrides;
     }
 
     /// **Forget the VFS ids of the workspace being replaced, keeping its path order.** A reload builds a fresh
