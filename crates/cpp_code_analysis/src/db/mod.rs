@@ -1547,6 +1547,23 @@ impl CppDatabaseHost {
         accepted
     }
 
+    /// **Forget the VFS ids of the workspace being replaced, keeping its path order.** A reload builds a fresh
+    /// session whose VFS starts its ids again from zero; the host's previous id -> path pairs would otherwise
+    /// reject every new registration as a conflict, leaving snapshot readers with fallback ids that name no
+    /// published source. Sequences and order survive because they identify paths, not a particular VFS generation.
+    pub fn reset_workspace_file_ids(&mut self) {
+        let input = self.workspace_identity_input_mut();
+        let current = Arc::clone(&input.identity(&self.db).0);
+        let mut next = (*current).clone();
+        next.by_path = Arc::new(HashMap::new());
+        next.by_id = Arc::new(HashMap::new());
+        if next != *current {
+            input
+                .set_identity(&mut self.db)
+                .to(SharedWorkspaceIdentity(Arc::new(next)));
+        }
+    }
+
     pub fn assign_workspace_sequence(&mut self, path: &str) -> u32 {
         let input = self.workspace_identity_input_mut();
         let current = Arc::clone(&input.identity(&self.db).0);

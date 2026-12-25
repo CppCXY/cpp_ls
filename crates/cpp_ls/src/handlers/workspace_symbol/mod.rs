@@ -25,7 +25,9 @@
 //! name" is a statement about the project, "here are 500 matches" is an answer to a query — and this module is
 //! where the difference is decided.
 
+#[cfg(test)]
 use cpp_code_analysis::FileProvider;
+#[cfg(test)]
 use cpp_code_analysis::Session;
 use lsp_types::{
     ClientCapabilities, Location, OneOf, ServerCapabilities, WorkspaceSymbol,
@@ -34,9 +36,7 @@ use lsp_types::{
 use tokio_util::sync::CancellationToken;
 
 use super::RegisterCapabilities;
-use crate::context::{
-    RequestOutcome, ServerContextSnapshot, snapshot_database_query, snapshot_query,
-};
+use crate::context::{RequestOutcome, ServerContextSnapshot, snapshot_database_query};
 use crate::util::{path_to_uri, position_in_file, symbol_kind};
 
 /// How many symbols one search answers with.
@@ -66,7 +66,8 @@ pub async fn on_workspace_symbol(
             }
             let mut symbols = Vec::new();
             for symbol in found {
-                let held = snapshot.file(snapshot.file_id_for_path(&symbol.file)?)?;
+                let held = snapshot
+                    .file(snapshot.file_id_of_path(&symbol.file)?)?;
                 let (Some(uri), Some(start), Some(end)) = (
                     path_to_uri(&symbol.file),
                     position_in_file(&held, symbol.fact.name_range.start_offset),
@@ -93,21 +94,18 @@ pub async fn on_workspace_symbol(
     match snapshot_answer {
         RequestOutcome::Ready(answer) => return RequestOutcome::Ready(answer),
         RequestOutcome::Cancelled(source) => return RequestOutcome::Cancelled(source),
-        RequestOutcome::Missing | RequestOutcome::Failed { .. } => {}
+        RequestOutcome::Missing => return RequestOutcome::Missing,
+        RequestOutcome::Failed { code, message } => {
+            return RequestOutcome::Failed { code, message };
+        }
     }
-
-    // No `prepare`: the session index is what the search reads, and a file nobody has read is not in it — reading
-    // one file into the VFS would not change the answer.
-    snapshot_query(context.analysis(), cancel_token, move |session| {
-        symbols(session, &query).map(WorkspaceSymbolResponse::Nested)
-    })
-    .await
 }
 
 /// The symbols matching `query`, or `None` when the index is not in a state to answer at all.
 ///
 /// A plain function, so that a test can search without a client and a `params` value — and so that the *guard* is
 /// testable where it is decided rather than through a timeout.
+#[cfg(test)]
 pub fn symbols<F: FileProvider + Clone>(
     session: &Session<F>,
     query: &str,

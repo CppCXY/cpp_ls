@@ -1200,8 +1200,15 @@ impl AnalysisState {
     }
 
     pub async fn install_session(&self, session: Session<DiskFiles>) {
-        self.update("install the session", move |slot| *slot = Some(session))
-            .await;
+        let database = Arc::clone(&self.database);
+        self.update("install the session", move |slot| {
+            database
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .reset_workspace_file_ids();
+            *slot = Some(session);
+        })
+        .await;
     }
 
     /// **Run a read-only query, and report where a slow one spent its time.**
