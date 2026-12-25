@@ -1223,10 +1223,7 @@ impl CppSnapshot {
         view: &FileView,
         offset: file::coordinates::ReadingOffset,
     ) -> Option<Vec<signature::CallSignature>> {
-        let _ = (view, offset);
-        // Function signatures still depend on the host-locking call/member inference. Keep this path
-        // on the Session fallback until that inference layer is snapshot-based.
-        None
+        signature::signatures_at_in_snapshot(self, view, offset.get())
     }
 
     pub fn file_summary_input(&self, path: &str) -> Option<FileSummaryInput> {

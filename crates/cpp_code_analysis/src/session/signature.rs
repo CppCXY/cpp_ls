@@ -43,6 +43,7 @@ use cpp_parser::{
     CppAstNode, CppDocComment, CppSyntaxElement, CppSyntaxKind, CppSyntaxNode, CppTokenKind,
 };
 
+use crate::db::CppSnapshot;
 use crate::index::project::{Callee, callees_of_a_call};
 use crate::sema::call_syntax::{arguments_of, parameter_list_of};
 use crate::sema::scopes::parameters_of;
@@ -782,6 +783,71 @@ fn element_contains(element: &CppSyntaxElement, offset: usize) -> bool {
 fn within(start: usize, end: usize, offset: usize) -> bool {
     offset >= start && offset <= end
 }
+/// Snapshot-native signatures for a direct, non-member call with one resolvable declaration.
+/// Returns `None` for shapes that still need the Session overload/member inference so the handler can
+/// keep its fallback without guessing.
+pub fn signatures_at_in_snapshot(
+    snapshot: &CppSnapshot,
+    view: &FileView,
+    offset: usize,
+) -> Option<Vec<CallSignature>> {
+    let call = call_around(&view.root, offset)?;
+    let callee = call.children().next()?;
+    let callee_text = callee.text().to_string();
+    let callee_text = callee_text.trim();
+    let member = callee_text
+        .rfind("->")
+        .map(|at| at + "->".len())
+        .into_iter()
+        .chain(callee_text.rfind('.').map(|at| at + 1))
+        .max();
+    if member.is_some() || sema::resolve::member_access_of(&callee).is_some() {
+        return None;
+    }
+    let spelling = callee_text;
+    let Known::Yes(found) = snapshot.definitions_by_name(spelling, &view.path)? else {
+        return None;
+    };
+    let active = active_parameter(&call, offset);
+    let mut signatures = Vec::new();
+    for declaration in &found.found {
+        let (file, fact) = snapshot.definition_parts(declaration)?;
+        if fact.kind != DeclKind::Function {
+            return None;
+        }
+        let declared = snapshot.view(&file)?;
+        let list = parameter_list_of(&declared, fact.name_range.start_offset)?;
+        let (label, parameters, _plain, _variadic) = label_and_parameters(spelling, &list);
+        let written = snapshot.written_file(snapshot.file_id_of_path(&file)?)?;
+        let documentation = declared
+            .file_offset_of(crate::file::coordinates::ReadingOffset::new(
+                fact.name_range.start_offset,
+            ))
+            .and_then(|at| {
+                let at = at.get();
+                if !crate::file::view::might_be_documented(&written.tokens.source, at) {
+                    return None;
+                }
+                crate::file::view::documentation_in_written(&written, at)
+            });
+        signatures.push(CallSignature {
+            label,
+            parameters,
+            active_parameter: active,
+            declared_in: file,
+            declared_at: fact.name_range.start_offset,
+            documentation,
+        });
+    }
+    let mut seen = std::collections::HashSet::new();
+    signatures.retain(|signature| seen.insert(signature.label.clone()));
+    if signatures.len() == 1 {
+        Some(signatures)
+    } else {
+        None
+    }
+}
+
 /// **The constructors of a class, from the index**, for a call whose class's own file this session has not read.
 ///
 /// A constructor's name is its class's, so the facts are the ones the class is filed under: `name == class` and
