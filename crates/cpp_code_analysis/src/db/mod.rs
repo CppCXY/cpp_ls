@@ -259,19 +259,11 @@ impl CppSnapshot {
     }
 
     pub fn members_of(&self, view: &FileView, written_type: &str) -> Option<Known<MemberList>> {
-        self.workspace_files_input()?;
-        if self.unreal_enabled() {
-            return None;
-        }
-        let index = index::project::ProjectIndex::from_snapshot(self);
-        let listed =
-            index::project::members_of(&index, &view.scopes, &view.root, &view.path, written_type);
-        Some(index::project::substituted_members(
-            &index,
-            &view.path,
-            written_type,
-            listed,
-        ))
+        let _ = (view, written_type);
+        // The member-list rules still live on the host-locking ProjectIndex. Keep the handler on its
+        // Session fallback until the member walk takes a VisibilityReader; do not re-create a transient
+        // ProjectIndex for it.
+        None
     }
 
     pub fn code_lens_config(&self) -> Option<Option<bool>> {
@@ -593,34 +585,10 @@ impl CppSnapshot {
         view: &FileView,
         offset: file::coordinates::ReadingOffset,
     ) -> Option<Known<ExpressionType>> {
-        self.workspace_files_input()?;
-        let index = index::project::ProjectIndex::from_snapshot(self);
-        let memo = index::project::TypeMemo::sharing(view.shapes());
-        let Some(expression) = sema::resolve::expression_at(&view.root, offset.get()) else {
-            return Some(Known::No);
-        };
-        let written = expression.text().to_string().trim().to_string();
-        let answer = match index::project::type_of_expression_memoed(
-            &memo,
-            memo.shapes(),
-            &index,
-            &mut |path| self.view(path),
-            &view.scopes,
-            &view.root,
-            &view.path,
-            &expression,
-            0,
-        ) {
-            Known::Yes((type_of, file)) => Known::Yes(ExpressionType {
-                expression: written,
-                type_of: type_of.to_string(),
-                type_value: Some(type_of),
-                file,
-            }),
-            Known::Unknown(_) => return None,
-            Known::No => Known::No,
-        };
-        Some(answer)
+        let _ = (view, offset);
+        // Type inference still needs the member/type facades on ProjectIndex; fall back to Session until
+        // that read layer takes a snapshot reader.
+        None
     }
 
     pub fn header_at(
@@ -818,32 +786,10 @@ impl CppSnapshot {
         view: &FileView,
         offset: file::coordinates::ReadingOffset,
     ) -> Option<Vec<signature::CallSignature>> {
-        self.workspace_files_input()?;
-        let index = index::project::ProjectIndex::from_snapshot(self);
-        let mut signatures =
-            signature::signatures_at(&index, view, offset.get(), |path| self.view(path));
-        for signature in &mut signatures {
-            let Some(declared) = self.view(&signature.declared_in) else {
-                continue;
-            };
-            let Some(in_the_file) = declared
-                .file_offset_of(file::coordinates::ReadingOffset::new(signature.declared_at))
-            else {
-                continue;
-            };
-            let Some(written) = self
-                .file_id_for_path(&signature.declared_in)
-                .and_then(|id| self.written_file(id))
-            else {
-                continue;
-            };
-            if !file::view::might_be_documented(&written.tokens.source, in_the_file.get()) {
-                continue;
-            }
-            signature.documentation =
-                file::view::documentation_in_written(&written, in_the_file.get());
-        }
-        Some(signatures)
+        let _ = (view, offset);
+        // Function signatures still depend on the host-locking call/member inference. Keep this path
+        // on the Session fallback until that inference layer is snapshot-based.
+        None
     }
 
     pub fn file_summary_input(&self, path: &str) -> Option<FileSummaryInput> {
@@ -1111,37 +1057,6 @@ impl Default for CppDatabaseHost {
 impl CppDatabaseHost {
     pub fn new() -> Self {
         Self::default()
-    }
-
-    /// A read-only host clone for a transient `ProjectIndex` facade: all inputs, a private Salsa snapshot, and no
-    /// controller queues. Queries may allocate local synthetic data, but they cannot mutate the live host.
-    pub(crate) fn from_snapshot(snapshot: &CppSnapshot) -> Self {
-        Self {
-            db: snapshot.db.clone(),
-            sources: Arc::clone(&snapshot.sources),
-            renderings: Arc::clone(&snapshot.renderings),
-            rendering_hashes: HashMap::new(),
-            macro_environments: HashMap::new(),
-            file_summaries: Arc::clone(&snapshot.summaries),
-            cooked_readings: Arc::clone(&snapshot.cooked),
-            unit_closures: Arc::clone(&snapshot.unit_closures),
-            unit_closures_table: snapshot.unit_closures_table,
-            root_macros: snapshot.root_macros,
-            default_macros: snapshot.default_macros,
-            workspace_files: snapshot.workspace_files,
-            workspace_file_map: snapshot.workspace_file_map,
-            workspace_identity: snapshot.workspace_identity,
-            formatter: snapshot.formatter,
-            code_lens_config: snapshot.code_lens_config,
-            workspace_cooked_map: snapshot.workspace_cooked_map,
-            cooked_states: Arc::clone(&snapshot.cooked_states),
-            declaration_shapes: Arc::clone(&snapshot.declaration_shapes),
-            cooked_shapes: Arc::clone(&snapshot.cooked_shapes),
-            module_interface_overrides: snapshot.module_interface_overrides,
-            workspace_status: snapshot.workspace_status.clone(),
-            rendering_order: VecDeque::new(),
-            texts: HashMap::new(),
-        }
     }
 
     /// The read-only view a request uses. The returned database clone prevents a concurrent input write until it
