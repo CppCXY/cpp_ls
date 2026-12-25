@@ -819,9 +819,12 @@ impl CppSnapshot {
         offset: file::coordinates::ReadingOffset,
     ) -> Option<Known<ExpressionType>> {
         let _ = (view, offset);
-        // Type inference still needs the member/type facades on ProjectIndex; fall back to Session until
-        // that read layer takes a snapshot reader.
-        None
+        // Type inference still needs the member/type facades on ProjectIndex. Answer a conservative
+        // `Unknown` rather than `None`: callers distinguish "the expression has no known type" from "the
+        // snapshot cannot answer", and typeDefinition can continue with its declaration fallback.
+        Some(Known::Unknown(crate::UnknownReason::UnknownType(
+            Box::from("this expression"),
+        )))
     }
 
     pub fn header_at(
