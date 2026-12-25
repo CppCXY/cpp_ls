@@ -212,18 +212,14 @@ fn the_members_type_in_snapshot(
     let Known::Yes(listed) = listed else {
         return None;
     };
-    let member = snapshot.with_read_index(|index| {
-        listed
-            .members
-            .iter()
-            .position(|member| index.member_name(member) == access.member.as_str())
-    })??;
+    let member = listed
+        .members
+        .iter()
+        .position(|member| snapshot.member_name(member) == access.member.as_str())?;
     let member = &listed.members[member];
-    snapshot.with_read_index(|index| {
-        index
-            .member_returns_spelling(member)
-            .or_else(|| index.member_type_spelling(member))
-    })?
+    snapshot
+        .member_returns_spelling(member)
+        .or_else(|| snapshot.member_type_spelling(member))
 }
 
 /// **The declarations of the type of whatever is at `offset`** — the decision the handler makes, split out so it can be

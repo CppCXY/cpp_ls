@@ -80,8 +80,7 @@ pub async fn on_references(
                     .tokens
                     .source
                     .get(token.range.start_offset..token.range.end_offset())?;
-                let is_macro = snapshot
-                    .with_read_index(|index| !index.files_defining_macro(name).is_empty())?;
+                let is_macro = !snapshot.files_defining_macro(name)?.is_empty();
                 if is_macro {
                     let Known::Yes(found) =
                         snapshot.macro_references_at_written(&written.tokens, in_the_file)?
@@ -866,7 +865,7 @@ pub fn name_level_offsets<F: FileProvider + Clone>(
     let read =
         |path: &std::path::Path| session.files().held(path).map(|file| file.text.to_string());
     let references = index::references::name_references(
-        session.index(),
+        &|path| session.index().includers_of(path),
         &read,
         &name,
         &declaring,
@@ -1023,9 +1022,13 @@ pub(crate) fn name_level_offsets_in_snapshot(
             .and_then(|id| snapshot.file(id))
             .map(|file| file.text.to_string())
     };
-    let references = snapshot.with_read_index(|index| {
-        index::references::name_references(index, &read, &name, &declaring, NAME_REFERENCE_BUDGET)
-    })?;
+    let references = index::references::name_references(
+        &|path| snapshot.includers_of(path).unwrap_or_default(),
+        &read,
+        &name,
+        &declaring,
+        NAME_REFERENCE_BUDGET,
+    );
     for (file, ranges) in references.found {
         for range in ranges {
             push(&file, range, &mut found);
@@ -1064,7 +1067,7 @@ pub(crate) fn name_level_offsets_in_snapshot(
             file.to_string_lossy().to_lowercase().replace('\\', "/")
         }
         let declared: std::collections::HashSet<(String, usize)> = snapshot
-            .with_read_index(|index| index.every_fact_named(&name))?
+            .every_fact_named(&name)?
             .into_iter()
             .filter(|(_, fact)| fact.name == name)
             .map(|(file, fact)| (key(&file), fact.name_range.start_offset))
@@ -1177,6 +1180,33 @@ pub(crate) fn narrowed_to_the_cursors_class(
         .filter(|definition| {
             index
                 .definition_fact(definition)
+                .is_some_and(|fact| fact.scope.as_deref() == Some(class.as_str()))
+        })
+        .cloned()
+        .collect();
+    if inside.is_empty() {
+        return found;
+    }
+    let mut narrowed = found;
+    narrowed.found = inside;
+    narrowed
+}
+
+pub(crate) fn narrowed_to_the_cursors_class_in_snapshot(
+    snapshot: &CppSnapshot,
+    view: &FileView,
+    offset: usize,
+    found: ProjectDefinitions,
+) -> ProjectDefinitions {
+    let Some(class) = the_class_the_cursor_is_in(&view.scopes, &view.root, offset) else {
+        return found;
+    };
+    let inside: Vec<ProjectDefinition> = found
+        .found
+        .iter()
+        .filter(|definition| {
+            snapshot
+                .fact_of_ref(definition.fact)
                 .is_some_and(|fact| fact.scope.as_deref() == Some(class.as_str()))
         })
         .cloned()

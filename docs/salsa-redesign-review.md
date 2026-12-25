@@ -8,9 +8,11 @@ Current progress: **W1 is implemented.** The controller passes its `CppDatabaseH
 (`Session::open_with_config_file_and_database` / `Session::with_config_and_database`), the Session never creates or
 swaps a text host, and the direct probe `snapshot_reads_see_the_indexed_overlay_workspace` passes. Because the old
 snapshot-handler fast paths depend on W2–W6, `snapshot_database_query` is temporarily gated off (W10); all handlers
-therefore use the old Session path until the snapshot-native read layer replaces them. **W4/W5 are also removed**:
-`SnapshotFiles` shares source `Arc<str>` values instead of cloning a `CppSnapshot`, and `CppSnapshot` is no longer
-`Clone`. W2/W3/W6–W9 remain to be removed.
+therefore use the old Session path until the snapshot-native read layer replaces them. **W3, W4 and W5 are removed**:
+all nine handler `with_read_index` calls and the API are gone; macro definition lookup, member facts/spellings,
+`every_fact_named`, `name_references` and class narrowing read the snapshot directly. `SnapshotFiles` shares source
+`Arc<str>` values instead of cloning a `CppSnapshot`, and `CppSnapshot` is no longer `Clone`. **W2 has 11 remaining
+`ProjectIndex::from_snapshot(self)` call sites.** W2/W6–W9 remain to be removed.
 
 ## What Salsa actually provides
 
@@ -49,7 +51,7 @@ The pass added a facade called `ProjectIndex::from_snapshot` and `CppDatabaseHos
   handle on the same worker;
 - constructs a fresh `ProjectIndex::new()` and copies 19 snapshot map/handle fields into a fresh mutex-wrapped host,
   while resetting 4 controller-state fields;
-- exposes the result through `CppSnapshot::with_read_index` and invokes it from 13 CppSnapshot methods plus 9 cpp_ls
+- exposed the result through `CppSnapshot::with_read_index` (since deleted) and invoked it from CppSnapshot methods plus 9 cpp_ls
   handler call sites;
 - passes a `Mutex<CppSnapshot>` (built with `self.clone()`) as `FileProvider` for symbol/macro references, cloning
   yet another database handle on the same worker.
@@ -71,8 +73,8 @@ Counts are `rg` counts at `9a8256fe`.
 | ID | Workaround | Count | Where | Why it exists | Required clean design / removal |
 | --- | --- | ---: | --- | --- | --- |
 | W1 | Two Salsa hosts for one workspace; attach only the text host | 1 mismatched boundary (`Session::attach_database`) + `AnalysisState.database` and the private host created in `Session::assemble` | `src/session/units.rs`, `src/session/lifecycle.rs`, `src/context/analysis_state.rs` | Historical Session-owned host, added state host later | Construct the Session with the AnalysisState host (one host from the start); delete host swapping and prove snapshot reads see summary/identity inputs. |
-| W2 | Transient `ProjectIndex::from_snapshot` + `CppDatabaseHost::from_snapshot` | 1 definition + **13** `ProjectIndex::from_snapshot(self)` call sites in `db/mod.rs` (two were converted to direct snapshot reads); copies 19 fields, resets 4 controller fields, clones `RootDatabase` | `src/index/project/macro_walk.rs`, `src/db/mod.rs` | The read code is still methods on a mutable controller/facade that needs a host behind a mutex | Make read queries take `&CppSnapshot`/`&RootDatabase` (or a borrow-only `IndexReader<'a> { snapshot: &'a CppSnapshot }`). Replace each remaining caller (13 at this commit); then delete both `from_snapshot` functions together. |
-| W3 | `CppSnapshot::with_read_index` escape hatch | 1 definition + **9** handler uses in cpp_ls (`definition` 2, `type_definition` 2, `references` 3, `rename` 2) | `src/db/mod.rs`, `src/handlers/{definition,type_definition,references,rename}` | Same as W2 | Replace with explicit snapshot read-query functions; remove the API. No closure that receives a transient `ProjectIndex`. |
+| W2 | Transient `ProjectIndex::from_snapshot` + `CppDatabaseHost::from_snapshot` | 1 definition + **11** `ProjectIndex::from_snapshot(self)` call sites in `db/mod.rs` (four were converted to direct snapshot reads); copies 19 fields, resets 4 controller fields, clones `RootDatabase` | `src/index/project/macro_walk.rs`, `src/db/mod.rs` | The read code is still methods on a mutable controller/facade that needs a host behind a mutex | Make read queries take `&CppSnapshot`/`&RootDatabase` (or a borrow-only `IndexReader<'a> { snapshot: &'a CppSnapshot }`). Replace each remaining caller (11 at this commit); then delete both `from_snapshot` functions together. |
+| W3 | `CppSnapshot::with_read_index` escape hatch | **done** — 0 handler uses and definition deleted | `src/db/mod.rs`, `src/handlers/{definition,type_definition,references,rename}` | Same as W2 | Removed: macro/member/fact/name-reference/narrowing reads now use snapshot-native helpers. |
 | W4 | `SnapshotFiles { snapshot: Mutex<CppSnapshot> }` using `self.clone()` | **done** — replaced by an `Arc<str>` source lookup on the request worker | `src/db/mod.rs` (`symbol_references_of`, `macro_references_at_written`) | `FileProvider: Sync` forced a mutex/cloned database handle | Removed: no cloned snapshot handle and no Mutex around a database handle. |
 | W5 | `CppSnapshot` is `Clone` | **done** — derive removed | `src/db/mod.rs` | Convenience / W4 | Removed: a request snapshot is move-only; a worker that needs another Salsa handle must take one intentionally. |
 | W6 | Read methods on `ProjectIndex` lock `Arc<Mutex<CppDatabaseHost>>` and take short-lived database snapshots | **40** `self.database.lock()` sites in `index/project/macro_walk.rs` (plus 2 in `session/views.rs`) | `src/index/project/*`, `src/session/views.rs` | `ProjectIndex` still mixes controller state with query facade | Split write/controller state from read queries. A read query takes the existing `&CppSnapshot`/`&RootDatabase`; it must not lock the host or create another snapshot. This is the root cause W2 was covering. |

@@ -20,6 +20,7 @@ use crate::MacroReferences;
 use crate::MemberList;
 use crate::ProjectDefinition;
 use crate::ProjectDefinitions;
+use crate::ProjectMember;
 use crate::ProjectSymbol;
 use crate::ReferenceBudget;
 use crate::SymbolReferences;
@@ -270,15 +271,6 @@ impl CppSnapshot {
         Some(index.symbols_matching(query, limit))
     }
 
-    /// Run an index-level query against a temporary read-only `ProjectIndex` facade backed by this snapshot.
-    pub fn with_read_index<R>(
-        &self,
-        f: impl FnOnce(&index::project::ProjectIndex) -> R,
-    ) -> Option<R> {
-        self.workspace_files_input()?;
-        Some(f(&index::project::ProjectIndex::from_snapshot(self)))
-    }
-
     pub fn definition_by_name(&self, name: &str, from: &Path) -> Option<Known<ProjectDefinition>> {
         self.workspace_files_input()?;
         let index = index::project::ProjectIndex::from_snapshot(self);
@@ -296,9 +288,100 @@ impl CppSnapshot {
     }
 
     pub fn definition_parts(&self, definition: &ProjectDefinition) -> Option<(PathBuf, DeclFact)> {
-        let index = index::project::ProjectIndex::from_snapshot(self);
-        let (fact, path) = index.definition_parts(definition)?;
-        Some((path, fact))
+        Some((
+            self.path_of_file_id(definition.file)?,
+            self.fact_of_ref(definition.fact)?,
+        ))
+    }
+
+    fn path_of_file_id(&self, file: FileId) -> Option<PathBuf> {
+        let identity = workspace_identity(self.db(), self.workspace_identity_input()?);
+        let key = identity.by_id.get(&file).cloned().or_else(|| {
+            index::project::fallback_sequence(file)
+                .and_then(|sequence| identity.order.get(&sequence).cloned())
+        })?;
+        Some(match self.file_summary_input(&key) {
+            Some(input) => file_summary(self.db(), input).path.clone(),
+            None => PathBuf::from(key),
+        })
+    }
+
+    /// Resolve one index fact directly from the snapshot's published summary/cooked inputs. Synthetic and view-only
+    /// facts do not live in those inputs; callers that need them still use the Session path.
+    pub fn fact_of_ref(&self, reference: index::project::FactRef) -> Option<DeclFact> {
+        if reference.reading == index::project::FactRef::SYNTHETIC_READING {
+            return None;
+        }
+        let path = self.path_of_file_id(reference.file)?;
+        let key = index::project::normalize(&path);
+        if reference.reading == 0 {
+            let input = self.file_summary_input(&key)?;
+            return file_summary(self.db(), input)
+                .declarations
+                .get(reference.fact.index())
+                .cloned();
+        }
+        let input = self.cooked_readings_state_input(&key)?;
+        cooked_readings_state(self.db(), input)
+            .reading(reference.reading)?
+            .declarations
+            .get(reference.fact.index())
+            .cloned()
+    }
+
+    pub fn member_name(&self, member: &ProjectMember) -> String {
+        self.fact_of_ref(member.fact)
+            .map_or_else(String::new, |fact| fact.name.to_string())
+    }
+
+    pub fn member_type_spelling(&self, member: &ProjectMember) -> Option<String> {
+        let fact = self.fact_of_ref(member.fact)?;
+        let written = fact.type_of.computed()?.to_string();
+        Some(match &member.substitution {
+            Some(substitution) => substitution.applied_to_spelling(&written, &fact),
+            None => written,
+        })
+    }
+
+    pub fn member_returns_spelling(&self, member: &ProjectMember) -> Option<String> {
+        let fact = self.fact_of_ref(member.fact)?;
+        let written = fact.returns.computed()?.to_string();
+        Some(match &member.substitution {
+            Some(substitution) => substitution.applied_to_spelling(&written, &fact),
+            None => written,
+        })
+    }
+
+    pub fn files_defining_macro(&self, name: &str) -> Option<Vec<PathBuf>> {
+        let workspace = self.workspace_files_input()?;
+        let wanted = NameKey::new(self.db(), name.to_string());
+        Some(
+            workspace_files_defining_macro(self.db(), workspace, wanted)
+                .as_ref()
+                .clone(),
+        )
+    }
+
+    pub fn every_fact_named(&self, name: &str) -> Option<Vec<(PathBuf, DeclFact)>> {
+        let workspace = self.workspace_files_input()?;
+        let cooked = self.workspace_cooked_map_input()?;
+        let wanted = NameKey::new(self.db(), name.to_string());
+        Some(
+            workspace_every_fact_named(self.db(), workspace, cooked, wanted)
+                .as_ref()
+                .clone(),
+        )
+    }
+
+    pub fn includers_of(&self, path: &Path) -> Option<Vec<PathBuf>> {
+        let workspace = self.workspace_file_map_input()?;
+        let included_by = workspace_included_by(self.db(), workspace);
+        Some(
+            included_by
+                .get(&index::project::normalize(path))
+                .map(|includers| includers.iter().map(PathBuf::from).collect())
+                .unwrap_or_default(),
+        )
     }
 
     pub fn all_summaries(&self) -> Option<Vec<(PathBuf, Arc<FileSummary>)>> {

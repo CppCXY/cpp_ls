@@ -226,7 +226,7 @@ impl Readings {
 
     /// The reading filed under `id`: `1` is the file's own, `2..` are the programs'. `0` — the file's summary — is
     /// not a cooked reading and answers `None`.
-    fn reading(&self, id: u32) -> Option<&CookedFile> {
+    pub(crate) fn reading(&self, id: u32) -> Option<&CookedFile> {
         match id {
             0 => None,
             1 => self.on_its_own.as_deref(),

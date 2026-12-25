@@ -1546,7 +1546,7 @@ mod tests {
 /// One `read` and one lex per candidate, bounded by `budget` files. A candidate whose text does not contain the name is
 /// one read and no lex, which is the cheap filter that makes a large closure affordable.
 pub fn name_references(
-    index: &ProjectIndex,
+    includers: &dyn Fn(&std::path::Path) -> Vec<PathBuf>,
     read: &dyn Fn(&std::path::Path) -> Option<String>,
     name: &str,
     declaring: &[PathBuf],
@@ -1561,7 +1561,7 @@ pub fn name_references(
         if !seen.insert(path.clone()) {
             continue;
         }
-        for includer in index.includers_of(&path) {
+        for includer in includers(&path) {
             if !seen.contains(&includer) {
                 queue.push_back(includer);
             }

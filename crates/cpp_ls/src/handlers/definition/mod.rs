@@ -136,7 +136,7 @@ pub async fn on_goto_definition_handler(
                     .tokens
                     .source
                     .get(token.range.start_offset..token.range.end_offset())?;
-                if snapshot.with_read_index(|index| !index.files_defining_macro(name).is_empty())? {
+                if !snapshot.files_defining_macro(name)?.is_empty() {
                     return None;
                 }
             }
@@ -146,14 +146,12 @@ pub async fn on_goto_definition_handler(
             if found.found.len() != 1 {
                 return None;
             }
-            let found = snapshot.with_read_index(|index| {
-                handlers::references::narrowed_to_the_cursors_class(
-                    &view,
-                    offset.get(),
-                    found,
-                    index,
-                )
-            })?;
+            let found = handlers::references::narrowed_to_the_cursors_class_in_snapshot(
+                &snapshot,
+                &view,
+                offset.get(),
+                found,
+            );
             if found.found.len() != 1 {
                 return None;
             }

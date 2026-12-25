@@ -138,7 +138,7 @@ pub async fn on_prepare_rename(
                     .tokens
                     .source
                     .get(token.range.start_offset..token.range.end_offset())?;
-                if snapshot.with_read_index(|index| !index.files_defining_macro(name).is_empty())? {
+                if !snapshot.files_defining_macro(name)?.is_empty() {
                     return None;
                 }
             }
@@ -238,7 +238,7 @@ pub async fn on_rename(
                     .tokens
                     .source
                     .get(token.range.start_offset..token.range.end_offset())?;
-                if snapshot.with_read_index(|index| !index.files_defining_macro(name).is_empty())? {
+                if !snapshot.files_defining_macro(name)?.is_empty() {
                     return workspace_edit_of_renaming_a_macro_in_snapshot(
                         &snapshot,
                         &written.tokens,
