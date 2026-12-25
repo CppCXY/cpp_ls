@@ -110,7 +110,7 @@ pub async fn on_prepare_rename(
     }
 
     let snapshot_uri = uri.clone();
-    let snapshot_position = position.clone();
+    let snapshot_position = position;
     let snapshot_answer =
         snapshot_database_query(context.analysis(), cancel_token.clone(), move |snapshot| {
             let path = uri_to_file_path(&snapshot_uri)?;
@@ -217,7 +217,7 @@ pub async fn on_rename(
     let new_name = params.new_name;
 
     let snapshot_uri = uri.clone();
-    let snapshot_position = position.clone();
+    let snapshot_position = position;
     let snapshot_new_name = new_name.clone();
     let snapshot_answer =
         snapshot_database_query(context.analysis(), cancel_token.clone(), move |snapshot| {

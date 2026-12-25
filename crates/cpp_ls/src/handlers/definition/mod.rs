@@ -102,7 +102,7 @@ pub async fn on_goto_definition_handler(
     }
 
     let snapshot_uri = uri.clone();
-    let snapshot_position = position.clone();
+    let snapshot_position = position;
     let snapshot_answer =
         snapshot_database_query(context.analysis(), cancel_token.clone(), move |snapshot| {
             let path = uri_to_file_path(&snapshot_uri)?;

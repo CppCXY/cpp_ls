@@ -35,6 +35,7 @@
 use crate::CookedDiagnostic;
 use crate::FileId;
 use crate::IndexedRendering;
+use crate::db;
 use crate::index;
 use cpp_parser::SourceRange;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
@@ -354,7 +355,7 @@ pub struct ProjectIndex {
     /// **The Salsa host this index publishes to.** A facade-level handle, not query state: the temporary summary
     /// map below mirrors into `FileSummaryInput`s here on every insert/forget, and future summary readers go through
     /// the same host.
-    database: Arc<std::sync::Mutex<crate::db::CppDatabaseHost>>,
+    database: Arc<std::sync::Mutex<db::CppDatabaseHost>>,
     /// **The session VFS's path↔id table** — registered by whoever holds the VFS, never minted here.
     ///
     /// This is the only path→[`crate::FileId`] map outside the VFS itself: a runtime reference to a file names the
@@ -665,27 +666,6 @@ pub struct OwnedVisibleDeclaration {
     pub visibility: IncludeVisibility,
 }
 
-/// How many macro walks each memo may hold before it is emptied.
-///
-/// An environment is one name's candidates (a handful of facts) and a name set is tens of thousands of short strings,
-/// so a few hundred entries is tens of megabytes at worst. Cleared whole when full, like the other memos: the sets
-/// that matter are "the names this file asks about", which are asked together.
-
-/// How many per-offset macro states [`ProjectIndex::macros_at`] may hold before the map is emptied.
-///
-/// One per `#if` condition the guard filter asked about. A colouring pass asks about the conditions of the regions
-/// its declarations are in, which is tens of files — so this bound is generous for one file and still bounds a
-/// session that walks a whole project; the state itself is a macro table, so the map is kept small on purpose.
-
-/// How many declaration answers [`ProjectIndex::definition_answers`] may hold before it is emptied.
-///
-/// A pull asks for a few dozen spellings and the whole point of the memo is that the repeats hit; the bound is
-/// there so that a long-running session cannot grow it without limit, and emptying it costs one pull's lookups.
-
-/// How many guard verdicts [`ProjectIndex::a_guard_is_taken`] may hold before it is emptied.
-///
-/// One per guarded declaration any lookup has asked about — a few thousand on a standard-library closure, each a
-/// `(path, offset, region)` and an enum.
 mod members;
 
 pub use members::*;

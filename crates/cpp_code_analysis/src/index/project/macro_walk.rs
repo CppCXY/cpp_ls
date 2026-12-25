@@ -13,6 +13,7 @@ use crate::ModuleDependency;
 use crate::ProjectMember;
 use crate::Visibility;
 use crate::cache;
+use crate::db;
 use crate::index;
 use crate::index::params::{ParameterFact, ParamsStore};
 use crate::index::types::ComputedType;
@@ -176,10 +177,7 @@ fn cooked_declaration_shape(declarations: &[DeclFact]) -> u64 {
 
 impl ProjectIndex {
     /// Use the Session's shared Salsa host for summary publication (and, after the map removal, summary reads).
-    pub(crate) fn attach_database(
-        &mut self,
-        database: Arc<std::sync::Mutex<crate::db::CppDatabaseHost>>,
-    ) {
+    pub(crate) fn attach_database(&mut self, database: Arc<std::sync::Mutex<db::CppDatabaseHost>>) {
         self.database = database;
     }
 
@@ -241,14 +239,14 @@ impl ProjectIndex {
 
     /// A transient read-only facade for one `CppSnapshot`: shares the snapshot inputs and has private controller
     /// queues, so pure index queries can run without the Session lock.
-    pub(crate) fn from_snapshot(snapshot: &crate::db::CppSnapshot) -> Self {
+    pub(crate) fn from_snapshot(snapshot: &db::CppSnapshot) -> Self {
         let mut index = Self::new();
         if let Some(macros) = snapshot.default_macros_value() {
             index.macros = (*macros).clone();
         }
-        index.database = Arc::new(std::sync::Mutex::new(
-            crate::db::CppDatabaseHost::from_snapshot(snapshot),
-        ));
+        index.database = Arc::new(std::sync::Mutex::new(db::CppDatabaseHost::from_snapshot(
+            snapshot,
+        )));
         index
     }
 
@@ -403,10 +401,10 @@ impl ProjectIndex {
         let host = self.database.lock().ok()?;
         let snapshot = host.snapshot();
         let input = snapshot.root_macros_input()?;
-        Some(crate::db::root_macros(snapshot.db(), input))
+        Some(db::root_macros(snapshot.db(), input))
     }
 
-    fn pure_visibility_walk(&self, root: &str) -> Option<Arc<crate::db::VisibilityWalkResult>> {
+    fn pure_visibility_walk(&self, root: &str) -> Option<Arc<db::VisibilityWalkResult>> {
         let mut host = self.database.lock().ok()?;
         host.put_default_macros(&self.macros);
         let root_macros = host.root_macros_input_or_empty();
@@ -416,8 +414,8 @@ impl ProjectIndex {
         let snapshot = host.snapshot();
         let workspace_files = snapshot.workspace_files_input()?;
         let workspace = snapshot.workspace_file_map_input()?;
-        let root = crate::db::PathKey::new(snapshot.db(), root.to_string());
-        Some(crate::db::workspace_visibility_walk(
+        let root = db::PathKey::new(snapshot.db(), root.to_string());
+        Some(db::workspace_visibility_walk(
             snapshot.db(),
             workspace_files,
             workspace,
@@ -556,11 +554,11 @@ impl ProjectIndex {
         }
     }
 
-    fn workspace_identity_arc(&self) -> Option<Arc<crate::db::WorkspaceIdentity>> {
+    fn workspace_identity_arc(&self) -> Option<Arc<db::WorkspaceIdentity>> {
         let host = self.database.lock().ok()?;
         let snapshot = host.snapshot();
         let input = snapshot.workspace_identity_input()?;
-        Some(crate::db::workspace_identity(snapshot.db(), input))
+        Some(db::workspace_identity(snapshot.db(), input))
     }
 
     fn assign_workspace_sequence(&self, path: &str) -> u32 {
@@ -1231,7 +1229,7 @@ impl ProjectIndex {
             let snapshot = host.snapshot();
             snapshot
                 .declaration_shape_input(&rewritten)
-                .map(|input| crate::db::declaration_shape_of(snapshot.db(), input))
+                .map(|input| db::declaration_shape_of(snapshot.db(), input))
         });
         let declarations_changed = previous_shape != Some(shape);
         if let Ok(mut database) = self.database.lock() {
@@ -1239,7 +1237,6 @@ impl ProjectIndex {
         }
         if declarations_changed {
             self.declaration_revision = self.declaration_revision.wrapping_add(1);
-        } else {
         }
         // **The walk memo is dropped per contributor rather than whole** — see [`ProjectIndex::visibility`]. A
         // re-read of a file the index already knew can only change the walks that read it; a file it has never seen
@@ -1418,8 +1415,8 @@ impl ProjectIndex {
     fn summary_at_key(&self, key: &str) -> Option<Arc<FileSummary>> {
         let host = self.database.lock().ok()?;
         let snapshot = host.snapshot();
-        let input = snapshot.file_summary_input(&key)?;
-        Some(crate::db::file_summary(snapshot.db(), input))
+        let input = snapshot.file_summary_input(key)?;
+        Some(db::file_summary(snapshot.db(), input))
     }
 
     /// **The file that declares module `name` to its importers**, if the project took one in.
@@ -1441,7 +1438,7 @@ impl ProjectIndex {
         let Some(workspace) = snapshot.workspace_file_map_input() else {
             return Arc::new(HashMap::new());
         };
-        crate::db::workspace_module_interfaces(snapshot.db(), workspace, input)
+        db::workspace_module_interfaces(snapshot.db(), workspace, input)
     }
 
     /// **Pair a module name with the interface file the session just read, when the summary did not.**
@@ -1481,7 +1478,7 @@ impl ProjectIndex {
         let host = self.database.lock().ok()?;
         let snapshot = host.snapshot();
         let input = snapshot.unit_closure_input(module)?;
-        Some(crate::db::unit_closure(snapshot.db(), input))
+        Some(db::unit_closure(snapshot.db(), input))
     }
 
     /// **Every module the index can point at a file for** — `(name, interface unit)`, in name order.
@@ -1519,7 +1516,7 @@ impl ProjectIndex {
         let Some(workspace) = snapshot.workspace_file_map_input() else {
             return Vec::new();
         };
-        let included_by = crate::db::workspace_included_by(snapshot.db(), workspace);
+        let included_by = db::workspace_included_by(snapshot.db(), workspace);
         included_by
             .get(&normalize(path))
             .map(|includers| includers.iter().map(PathBuf::from).collect())
@@ -1584,7 +1581,7 @@ impl ProjectIndex {
         let host = self.database.lock().ok()?;
         let snapshot = host.snapshot();
         let input = snapshot.cooked_readings_state_input(key)?;
-        Some(crate::db::cooked_readings_state(snapshot.db(), input))
+        Some(db::cooked_readings_state(snapshot.db(), input))
     }
 
     fn cooked_state_or_default(&self, key: &str) -> Readings {
@@ -1690,7 +1687,7 @@ impl ProjectIndex {
                 let snapshot = host.snapshot();
                 snapshot
                     .cooked_shape_input(&key.0, key.1)
-                    .map(|input| crate::db::cooked_shape_of(snapshot.db(), input))
+                    .map(|input| db::cooked_shape_of(snapshot.db(), input))
             });
             let declarations_changed = previous_shape != Some(shape);
             if let Ok(mut database) = self.database.lock() {
@@ -1698,7 +1695,6 @@ impl ProjectIndex {
             }
             if declarations_changed {
                 self.declaration_revision = self.declaration_revision.wrapping_add(1);
-            } else {
             }
         }
         // The name index holds this file's *other* reading of the same id, if any, and then this one.
@@ -1903,7 +1899,7 @@ impl ProjectIndex {
             let host = self.database.lock().ok()?;
             let snapshot = host.snapshot();
             let workspace = snapshot.workspace_file_map_input()?;
-            let included_by = crate::db::workspace_included_by(snapshot.db(), workspace);
+            let included_by = db::workspace_included_by(snapshot.db(), workspace);
             let mut edges = 0usize;
             let mut edge_bytes = 0usize;
             for (included, includers) in included_by.iter() {
@@ -2323,8 +2319,8 @@ impl ProjectIndex {
         let Some(workspace) = snapshot.workspace_files_input() else {
             return Vec::new();
         };
-        let wanted = crate::db::NameKey::new(snapshot.db(), name.to_string());
-        crate::db::workspace_files_defining_macro(snapshot.db(), workspace, wanted)
+        let wanted = db::NameKey::new(snapshot.db(), name.to_string());
+        db::workspace_files_defining_macro(snapshot.db(), workspace, wanted)
             .as_ref()
             .clone()
     }
@@ -2345,12 +2341,11 @@ impl ProjectIndex {
             return Vec::new();
         };
         let names = Arc::new(names.into_iter().map(str::to_string).collect());
-        let wanted = crate::db::NameSetKey::new(snapshot.db(), names);
-        let inputs =
-            crate::db::workspace_files_defining_any_macro(snapshot.db(), workspace, wanted);
+        let wanted = db::NameSetKey::new(snapshot.db(), names);
+        let inputs = db::workspace_files_defining_any_macro(snapshot.db(), workspace, wanted);
         inputs
             .iter()
-            .map(|input| crate::db::file_summary(snapshot.db(), *input))
+            .map(|input| db::file_summary(snapshot.db(), *input))
             .collect()
     }
 
@@ -2367,7 +2362,7 @@ impl ProjectIndex {
         ) else {
             return 0;
         };
-        crate::db::workspace_distinct_names(db, workspace, cooked)
+        db::workspace_distinct_names(db, workspace, cooked)
     }
 
     /// **The parameters of a class template**, in declaration order, as the names its members' types are written
@@ -2721,8 +2716,8 @@ impl ProjectIndex {
         let Some(workspace) = snapshot.workspace_file_map_input() else {
             return HashSet::new();
         };
-        let root = crate::db::PathKey::new(snapshot.db(), normalize(from));
-        crate::db::include_closure(snapshot.db(), workspace, root)
+        let root = db::PathKey::new(snapshot.db(), normalize(from));
+        db::include_closure(snapshot.db(), workspace, root)
             .as_ref()
             .clone()
     }
@@ -2756,8 +2751,8 @@ impl ProjectIndex {
         ) else {
             return 0;
         };
-        let name_key = crate::db::NameKey::new(db, name.to_string());
-        crate::db::workspace_name_postings(db, workspace, cooked, name_key)
+        let name_key = db::NameKey::new(db, name.to_string());
+        db::workspace_name_postings(db, workspace, cooked, name_key)
     }
 
     /// See [`ProjectIndex::name_postings`].
@@ -2773,8 +2768,8 @@ impl ProjectIndex {
         ) else {
             return 0;
         };
-        let scope_key = crate::db::ScopeKey::new(db, scope.to_string());
-        crate::db::workspace_scope_postings(db, workspace, cooked, scope_key)
+        let scope_key = db::ScopeKey::new(db, scope.to_string());
+        db::workspace_scope_postings(db, workspace, cooked, scope_key)
     }
 
     fn postings_for_name(&self, name: &str) -> Vec<Posting> {
@@ -2783,14 +2778,14 @@ impl ProjectIndex {
         };
         let snapshot = host.snapshot();
         let db = snapshot.db();
-        let wanted = crate::db::NameKey::new(db, name.to_string());
+        let wanted = db::NameKey::new(db, name.to_string());
         let (Some(workspace), Some(cooked)) = (
             snapshot.workspace_files_input(),
             snapshot.workspace_cooked_map_input(),
         ) else {
             return Vec::new();
         };
-        crate::db::workspace_postings_for_name(db, workspace, cooked, wanted)
+        db::workspace_postings_for_name(db, workspace, cooked, wanted)
             .as_ref()
             .clone()
     }
@@ -2807,8 +2802,8 @@ impl ProjectIndex {
         ) else {
             return Vec::new();
         };
-        let wanted = crate::db::ScopeKey::new(db, scope.to_string());
-        crate::db::workspace_postings_for_scope(db, workspace, cooked, wanted)
+        let wanted = db::ScopeKey::new(db, scope.to_string());
+        db::workspace_postings_for_scope(db, workspace, cooked, wanted)
             .as_ref()
             .clone()
     }
@@ -2825,7 +2820,7 @@ impl ProjectIndex {
         ) else {
             return BTreeMap::new();
         };
-        crate::db::workspace_symbol_spellings(db, workspace, cooked)
+        db::workspace_symbol_spellings(db, workspace, cooked)
             .as_ref()
             .clone()
     }
@@ -2856,14 +2851,14 @@ impl ProjectIndex {
         };
         let snapshot = host.snapshot();
         let db = snapshot.db();
-        let wanted = crate::db::NameKey::new(db, name.to_string());
+        let wanted = db::NameKey::new(db, name.to_string());
         let Some(workspace) = snapshot.workspace_files_input() else {
             return Vec::new();
         };
         let Some(cooked) = snapshot.workspace_cooked_map_input() else {
             return Vec::new();
         };
-        crate::db::workspace_every_fact_named(db, workspace, cooked, wanted)
+        db::workspace_every_fact_named(db, workspace, cooked, wanted)
             .as_ref()
             .clone()
     }
@@ -2892,8 +2887,8 @@ impl ProjectIndex {
     /// breadth-first searches to answer one question. Measured, on a closure of 308 files: **573 ms** for a
     /// completion at `std::`, which is a query a client asks on every keystroke. One walk and a map lookup is the
     /// same answer in under a millisecond.
-    pub(crate) fn visible_declarations<'a>(
-        &'a self,
+    pub(crate) fn visible_declarations(
+        &self,
         visible_from: &Path,
         accepts: impl Fn(&DeclFact) -> bool,
         narrow: Narrow<'_>,
@@ -2911,8 +2906,8 @@ impl ProjectIndex {
     /// `usize::MAX` is the honest spelling of "no cap" rather than an `Option`, because the two callers that pass
     /// it are asking a question about a *name* rather than a list — a jump, a rename — and their answers are
     /// allowed to be as many as there are.
-    pub(crate) fn visible_declarations_upto<'a>(
-        &'a self,
+    pub(crate) fn visible_declarations_upto(
+        &self,
         visible_from: &Path,
         accepts: &impl Fn(&DeclFact) -> bool,
         limit: usize,
@@ -3181,7 +3176,7 @@ impl ProjectIndex {
                 .and_then(|snapshot| {
                     snapshot
                         .file_summary_input(path)
-                        .map(|input| crate::db::summary_walk_inputs(snapshot.db(), input))
+                        .map(|input| db::summary_walk_inputs(snapshot.db(), input))
                 })
                 .unwrap_or(NOT_IN_THE_INDEX);
             eat(digest);
@@ -3217,8 +3212,8 @@ impl ProjectIndex {
         let Some(workspace) = snapshot.workspace_file_map_input() else {
             return Vec::new();
         };
-        let root = crate::db::PathKey::new(snapshot.db(), normalize(path));
-        crate::db::workspace_dependents_of(snapshot.db(), workspace, root)
+        let root = db::PathKey::new(snapshot.db(), normalize(path));
+        db::workspace_dependents_of(snapshot.db(), workspace, root)
             .as_ref()
             .clone()
     }
@@ -4647,9 +4642,9 @@ impl ProjectIndex {
                 candidates: Vec::new(),
             };
         };
-        let root = crate::db::PathKey::new(snapshot.db(), root);
-        let name_key = crate::db::NameKey::new(snapshot.db(), name.to_string());
-        crate::db::workspace_macro_environment(
+        let root = db::PathKey::new(snapshot.db(), root);
+        let name_key = db::NameKey::new(snapshot.db(), name.to_string());
+        db::workspace_macro_environment(
             snapshot.db(),
             workspace_files,
             workspace,
@@ -4690,8 +4685,8 @@ impl ProjectIndex {
         let Some(workspace) = snapshot.workspace_file_map_input() else {
             return HashSet::new();
         };
-        let root = crate::db::PathKey::new(snapshot.db(), root);
-        crate::db::workspace_macro_names_in_force(
+        let root = db::PathKey::new(snapshot.db(), root);
+        db::workspace_macro_names_in_force(
             snapshot.db(),
             workspace,
             root_macros,
@@ -4730,8 +4725,8 @@ impl ProjectIndex {
         let Some(workspace) = snapshot.workspace_file_map_input() else {
             return Marked::default();
         };
-        let root = crate::db::PathKey::new(snapshot.db(), root);
-        crate::db::workspace_macro_state_at(
+        let root = db::PathKey::new(snapshot.db(), root);
+        db::workspace_macro_state_at(
             snapshot.db(),
             workspace,
             root_macros,

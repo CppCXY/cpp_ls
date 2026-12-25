@@ -6,6 +6,7 @@
 
 use super::*;
 use crate::cache;
+use crate::db;
 use crate::file::vfs::VfsFile;
 use crate::preprocess;
 use crate::summary;
@@ -80,7 +81,7 @@ impl<F: FileProvider + Clone> Session<F> {
             host.snapshot()
         };
         let input = snapshot.source(id)?;
-        Some(crate::db::tokens_of(snapshot.db(), input).clone())
+        Some(db::tokens_of(snapshot.db(), input).clone())
     }
 
     /// **The visible file with the preprocessor directives read from its tokens.**
@@ -100,7 +101,7 @@ impl<F: FileProvider + Clone> Session<F> {
             host.snapshot()
         };
         let input = snapshot.source(file.id)?;
-        Some(crate::db::written_file(snapshot.db(), input).clone())
+        Some(db::written_file(snapshot.db(), input).clone())
     }
 
     /// Check whether the current text has a rendering without parsing a view or scheduling work.
@@ -189,7 +190,7 @@ impl<F: FileProvider + Clone> Session<F> {
             }
         };
         if let Some((input, snapshot)) = published {
-            let parsed = crate::db::parsed_rendering(snapshot.db(), input);
+            let parsed = db::parsed_rendering(snapshot.db(), input);
             return Some(FileView::from_parsed(parsed.clone()));
         }
         // The rendering was built inside this read query; no update has published it yet.
@@ -616,7 +617,7 @@ impl<F: FileProvider + Clone> Session<F> {
                 .map(|input| (input, host.snapshot()))
         };
         if let Some((input, snapshot)) = published {
-            return Some(crate::db::macro_environment(snapshot.db(), input));
+            return Some(db::macro_environment(snapshot.db(), input));
         }
         let key = (path.to_path_buf(), hash);
         if self.database_controller_owned

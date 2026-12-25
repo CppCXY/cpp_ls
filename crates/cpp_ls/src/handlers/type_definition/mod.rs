@@ -69,7 +69,7 @@ pub async fn on_goto_type_definition(
     let position = params.text_document_position_params.position;
 
     let snapshot_uri = uri.clone();
-    let snapshot_position = position.clone();
+    let snapshot_position = position;
     let snapshot_answer =
         snapshot_database_query(context.analysis(), cancel_token.clone(), move |snapshot| {
             let path = uri_to_file_path(&snapshot_uri)?;
@@ -112,9 +112,7 @@ fn type_definitions_in_snapshot(
             .and_then(|spelling| declarations_of_a_type_in_snapshot(snapshot, view, &spelling));
     }
     for at in [end, start] {
-        let Some(answer) = snapshot.type_at(view, file::coordinates::ReadingOffset::new(at)) else {
-            return None;
-        };
+        let answer = snapshot.type_at(view, file::coordinates::ReadingOffset::new(at))?;
         let Known::Yes(found) = answer else {
             continue;
         };

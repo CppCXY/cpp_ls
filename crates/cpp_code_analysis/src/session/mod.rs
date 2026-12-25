@@ -81,6 +81,7 @@ use crate::ScopeKind;
 use crate::SharedHeaders;
 use crate::TranslationUnit;
 use crate::compute::Compute;
+use crate::db;
 use crate::effect;
 use crate::file;
 use crate::include;
@@ -620,7 +621,7 @@ pub struct Session<F: FileProvider = DiskFiles> {
     /// with the Session. The session remains the owner of the VFS; the host mirrors its texts into inputs and the
     /// written/view accessors use the database's memoized queries. Standalone sessions/tools sync their inputs on
     /// the read path when they have no server update loop.
-    database: Arc<std::sync::Mutex<crate::db::CppDatabaseHost>>,
+    database: Arc<std::sync::Mutex<db::CppDatabaseHost>>,
     /// Whether the database host is owned by the server's single writer (so source inputs are published at the
     /// update boundary rather than lazily by a read request).
     database_controller_owned: bool,

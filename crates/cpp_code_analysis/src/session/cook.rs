@@ -8,9 +8,11 @@ use crate::FileSummary;
 use crate::MapReport;
 use crate::SummaryKey;
 use crate::cache;
+use crate::db;
 use crate::expansion_bindings;
 use crate::index;
 use crate::preprocess;
+use crate::summarize;
 use cpp_parser::LexerConfig;
 use cpp_parser::features;
 use cpp_parser::lex;
@@ -965,7 +967,7 @@ impl<F: FileProvider + Clone> Session<F> {
             }
         };
         if let Some((input, snapshot)) = published {
-            let summary = crate::db::rendering_summary(snapshot.db(), input);
+            let summary = db::rendering_summary(snapshot.db(), input);
             return summary
                 .declarations
                 .iter()
@@ -976,7 +978,7 @@ impl<F: FileProvider + Clone> Session<F> {
                 })
                 .cloned();
         }
-        let summary = crate::summarize(&path, &rendered.text, SummaryKey::new(0, 0));
+        let summary = summarize(&path, &rendered.text, SummaryKey::new(0, 0));
         summary
             .declarations
             .iter()

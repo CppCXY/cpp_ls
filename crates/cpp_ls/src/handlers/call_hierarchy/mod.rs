@@ -75,7 +75,7 @@ pub async fn on_prepare_call_hierarchy(
     log::debug!("call hierarchy: prepare returned, asking the session");
 
     let snapshot_uri = uri.clone();
-    let snapshot_position = position.clone();
+    let snapshot_position = position;
     let snapshot_answer =
         snapshot_database_query(context.analysis(), cancel_token.clone(), move |snapshot| {
             let path = uri_to_file_path(&snapshot_uri)?;
@@ -125,12 +125,7 @@ pub async fn on_incoming_calls(
                 .1
                 .name
                 .to_string();
-            Some(incoming_calls_in_snapshot(
-                &snapshot,
-                &view,
-                offset.get(),
-                &target,
-            )?)
+            incoming_calls_in_snapshot(&snapshot, &view, offset.get(), &target)
         })
         .await;
     match snapshot_answer {

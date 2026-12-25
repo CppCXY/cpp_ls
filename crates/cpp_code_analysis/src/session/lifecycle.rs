@@ -8,6 +8,7 @@ use crate::MacroDefinitions;
 use crate::ParsedDefinitions;
 use crate::completion;
 use crate::compute::Compute;
+use crate::db;
 use crate::effect;
 use crate::index;
 use crate::project;
@@ -187,7 +188,7 @@ impl<F: FileProvider + Clone> Session<F> {
         let headers = completion::header_index(&config, &root, project.clone());
         // **One Salsa host for the whole Session.** ProjectIndex publishes its summaries to it and Session publishes
         // text/rendering/macro-environment inputs to the same database.
-        let database = Arc::new(std::sync::Mutex::new(crate::db::CppDatabaseHost::new()));
+        let database = Arc::new(std::sync::Mutex::new(db::CppDatabaseHost::new()));
         store.index_mut().attach_database(Arc::clone(&database));
 
         let mut session = Session {

@@ -9,6 +9,28 @@
 //! order-dependent inputs; those are constructed by the driver and posted as inputs, not expressed as recursive
 //! Salsa queries. Only pure derivations belong here.
 
+use crate::CookedFile;
+use crate::ExpressionType;
+use crate::FactGuard;
+use crate::FileProvider;
+use crate::HeaderTarget;
+use crate::IncludeVisibility;
+use crate::Known;
+use crate::MacroReferences;
+use crate::MemberList;
+use crate::ProjectDefinition;
+use crate::ProjectDefinitions;
+use crate::ProjectSymbol;
+use crate::ReferenceBudget;
+use crate::SymbolReferences;
+use crate::SymbolToFind;
+use crate::VfsFile;
+use crate::file;
+use crate::folding;
+use crate::include;
+use crate::index;
+use crate::sema;
+use crate::signature;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
@@ -118,7 +140,7 @@ impl CppSnapshot {
         let identity = workspace_identity(self.db(), input);
         identity
             .by_path
-            .get(&crate::index::project::normalize(path))
+            .get(&index::project::normalize(path))
             .copied()
     }
 
@@ -134,10 +156,10 @@ impl CppSnapshot {
     }
 
     /// The VFS-shaped snapshot of one published source: id, path, text and its line index.
-    pub fn file(&self, id: FileId) -> Option<crate::VfsFile> {
+    pub fn file(&self, id: FileId) -> Option<VfsFile> {
         let input = self.source(id)?;
         let text = Arc::clone(input.text(self.db()));
-        Some(crate::VfsFile {
+        Some(VfsFile {
             id: input.id(self.db()),
             path: input.path(self.db()).clone(),
             line_index: Arc::new(LineIndex::parse(&text)),
@@ -151,9 +173,9 @@ impl CppSnapshot {
         Some(written_file(self.db(), input).clone())
     }
 
-    pub fn folding_ranges(&self, id: FileId) -> Option<Vec<crate::folding::Fold>> {
+    pub fn folding_ranges(&self, id: FileId) -> Option<Vec<folding::Fold>> {
         let written = self.written_file(id)?;
-        Some(crate::folding::folding_ranges_with_directives(
+        Some(folding::folding_ranges_with_directives(
             &written.tokens.source,
             &written.tokens.tokens,
             &written.directives,
@@ -176,24 +198,15 @@ impl CppSnapshot {
         self.workspace_status.unreal
     }
 
-    pub fn members_of(
-        &self,
-        view: &FileView,
-        written_type: &str,
-    ) -> Option<crate::Known<crate::MemberList>> {
+    pub fn members_of(&self, view: &FileView, written_type: &str) -> Option<Known<MemberList>> {
         self.workspace_files_input()?;
         if self.unreal_enabled() {
             return None;
         }
-        let index = crate::index::project::ProjectIndex::from_snapshot(self);
-        let listed = crate::index::project::members_of(
-            &index,
-            &view.scopes,
-            &view.root,
-            &view.path,
-            written_type,
-        );
-        Some(crate::index::project::substituted_members(
+        let index = index::project::ProjectIndex::from_snapshot(self);
+        let listed =
+            index::project::members_of(&index, &view.scopes, &view.root, &view.path, written_type);
+        Some(index::project::substituted_members(
             &index,
             &view.path,
             written_type,
@@ -213,7 +226,7 @@ impl CppSnapshot {
     }
 
     pub fn summary(&self, path: &Path) -> Option<Arc<FileSummary>> {
-        let input = self.file_summary_input(&crate::index::project::normalize(path))?;
+        let input = self.file_summary_input(&index::project::normalize(path))?;
         Some(file_summary(self.db(), input))
     }
 
@@ -241,28 +254,24 @@ impl CppSnapshot {
     }
 
     /// Workspace symbol search over a transient read-only ProjectIndex facade sharing this snapshot.
-    pub fn symbols_matching(&self, query: &str, limit: usize) -> Option<Vec<crate::ProjectSymbol>> {
+    pub fn symbols_matching(&self, query: &str, limit: usize) -> Option<Vec<ProjectSymbol>> {
         self.workspace_files_input()?;
-        let index = crate::index::project::ProjectIndex::from_snapshot(self);
+        let index = index::project::ProjectIndex::from_snapshot(self);
         Some(index.symbols_matching(query, limit))
     }
 
     /// Run an index-level query against a temporary read-only `ProjectIndex` facade backed by this snapshot.
     pub fn with_read_index<R>(
         &self,
-        f: impl FnOnce(&crate::index::project::ProjectIndex) -> R,
+        f: impl FnOnce(&index::project::ProjectIndex) -> R,
     ) -> Option<R> {
         self.workspace_files_input()?;
-        Some(f(&crate::index::project::ProjectIndex::from_snapshot(self)))
+        Some(f(&index::project::ProjectIndex::from_snapshot(self)))
     }
 
-    pub fn definition_by_name(
-        &self,
-        name: &str,
-        from: &Path,
-    ) -> Option<crate::Known<crate::ProjectDefinition>> {
+    pub fn definition_by_name(&self, name: &str, from: &Path) -> Option<Known<ProjectDefinition>> {
         self.workspace_files_input()?;
-        let index = crate::index::project::ProjectIndex::from_snapshot(self);
+        let index = index::project::ProjectIndex::from_snapshot(self);
         Some(index.definition(name, from))
     }
 
@@ -270,38 +279,35 @@ impl CppSnapshot {
         &self,
         name: &str,
         from: &Path,
-    ) -> Option<crate::Known<crate::ProjectDefinitions>> {
+    ) -> Option<Known<ProjectDefinitions>> {
         self.workspace_files_input()?;
-        let index = crate::index::project::ProjectIndex::from_snapshot(self);
+        let index = index::project::ProjectIndex::from_snapshot(self);
         Some(index.definitions(name, from))
     }
 
-    pub fn definition_parts(
-        &self,
-        definition: &crate::ProjectDefinition,
-    ) -> Option<(PathBuf, DeclFact)> {
-        let index = crate::index::project::ProjectIndex::from_snapshot(self);
+    pub fn definition_parts(&self, definition: &ProjectDefinition) -> Option<(PathBuf, DeclFact)> {
+        let index = index::project::ProjectIndex::from_snapshot(self);
         let (fact, path) = index.definition_parts(definition)?;
         Some((path, fact))
     }
 
     pub fn all_summaries(&self) -> Option<Vec<(PathBuf, Arc<FileSummary>)>> {
         self.workspace_files_input()?;
-        Some(crate::index::project::ProjectIndex::from_snapshot(self).all_summaries())
+        Some(index::project::ProjectIndex::from_snapshot(self).all_summaries())
     }
 
     pub fn definitions_at(
         &self,
         view: &FileView,
-        offset: crate::file::coordinates::ReadingOffset,
-    ) -> Option<crate::Known<crate::ProjectDefinitions>> {
+        offset: file::coordinates::ReadingOffset,
+    ) -> Option<Known<ProjectDefinitions>> {
         self.workspace_files_input()?;
-        let index = crate::index::project::ProjectIndex::from_snapshot(self);
+        let index = index::project::ProjectIndex::from_snapshot(self);
         let to_file = |at: usize| {
-            view.file_offset_of(crate::file::coordinates::ReadingOffset::new(at))
+            view.file_offset_of(file::coordinates::ReadingOffset::new(at))
                 .map(|in_the_file| in_the_file.get())
         };
-        let found = crate::index::project::definitions_across_files(
+        let found = index::project::definitions_across_files(
             &index,
             &mut |path| self.view(path),
             &view.scopes,
@@ -314,7 +320,7 @@ impl CppSnapshot {
     }
 
     pub fn returns_spelling_of(&self, fact: &DeclFact) -> Option<String> {
-        crate::index::project::ProjectIndex::from_snapshot(self)
+        index::project::ProjectIndex::from_snapshot(self)
             .returns_spelling_of(fact)
             .map(|spelling| spelling.to_string())
     }
@@ -324,16 +330,16 @@ impl CppSnapshot {
     pub fn type_at(
         &self,
         view: &FileView,
-        offset: crate::file::coordinates::ReadingOffset,
-    ) -> Option<crate::Known<crate::ExpressionType>> {
+        offset: file::coordinates::ReadingOffset,
+    ) -> Option<Known<ExpressionType>> {
         self.workspace_files_input()?;
-        let index = crate::index::project::ProjectIndex::from_snapshot(self);
-        let memo = crate::index::project::TypeMemo::sharing(view.shapes());
-        let Some(expression) = crate::sema::resolve::expression_at(&view.root, offset.get()) else {
-            return Some(crate::Known::No);
+        let index = index::project::ProjectIndex::from_snapshot(self);
+        let memo = index::project::TypeMemo::sharing(view.shapes());
+        let Some(expression) = sema::resolve::expression_at(&view.root, offset.get()) else {
+            return Some(Known::No);
         };
         let written = expression.text().to_string().trim().to_string();
-        let answer = match crate::index::project::type_of_expression_memoed(
+        let answer = match index::project::type_of_expression_memoed(
             &memo,
             memo.shapes(),
             &index,
@@ -344,14 +350,14 @@ impl CppSnapshot {
             &expression,
             0,
         ) {
-            crate::Known::Yes((type_of, file)) => crate::Known::Yes(crate::ExpressionType {
+            Known::Yes((type_of, file)) => Known::Yes(ExpressionType {
                 expression: written,
                 type_of: type_of.to_string(),
                 type_value: Some(type_of),
                 file,
             }),
-            crate::Known::Unknown(_) => return None,
-            crate::Known::No => crate::Known::No,
+            Known::Unknown(_) => return None,
+            Known::No => Known::No,
         };
         Some(answer)
     }
@@ -359,12 +365,12 @@ impl CppSnapshot {
     pub fn header_at(
         &self,
         view: &FileView,
-        offset: crate::file::coordinates::FileOffset,
-    ) -> Option<crate::Known<crate::HeaderTarget>> {
+        offset: file::coordinates::FileOffset,
+    ) -> Option<Known<HeaderTarget>> {
         self.workspace_files_input()?;
-        let index = crate::index::project::ProjectIndex::from_snapshot(self);
+        let index = index::project::ProjectIndex::from_snapshot(self);
         let source = view.written_text().unwrap_or(view.source.as_ref());
-        Some(crate::index::project::header_at(
+        Some(index::project::header_at(
             &index,
             &view.path,
             offset.get(),
@@ -376,15 +382,15 @@ impl CppSnapshot {
         &self,
         fact: &DeclFact,
         file: PathBuf,
-        budget: crate::ReferenceBudget,
-    ) -> Option<crate::Known<crate::SymbolReferences>> {
+        budget: ReferenceBudget,
+    ) -> Option<Known<SymbolReferences>> {
         self.workspace_files_input()?;
-        let index = crate::index::project::ProjectIndex::from_snapshot(self);
+        let index = index::project::ProjectIndex::from_snapshot(self);
         let files = SnapshotFiles {
             snapshot: std::sync::Mutex::new(self.clone()),
         };
-        let symbol = crate::SymbolToFind::of(fact, file);
-        Some(crate::index::references::symbol_references(
+        let symbol = SymbolToFind::of(fact, file);
+        Some(index::references::symbol_references(
             &index, &files, &symbol, budget,
         ))
     }
@@ -392,8 +398,8 @@ impl CppSnapshot {
     pub fn macro_references_at_written(
         &self,
         written: &TokensOf,
-        offset: crate::file::coordinates::FileOffset,
-    ) -> Option<crate::Known<crate::MacroReferences>> {
+        offset: file::coordinates::FileOffset,
+    ) -> Option<Known<MacroReferences>> {
         self.workspace_files_input()?;
         let at = offset.get();
         let token = written.tokens.iter().find(|token| {
@@ -404,26 +410,26 @@ impl CppSnapshot {
         let name = written
             .source
             .get(token.range.start_offset..token.range.end_offset())?;
-        let index = crate::index::project::ProjectIndex::from_snapshot(self);
+        let index = index::project::ProjectIndex::from_snapshot(self);
         let files = SnapshotFiles {
             snapshot: std::sync::Mutex::new(self.clone()),
         };
-        Some(crate::index::references::macro_references(
+        Some(index::references::macro_references(
             &index,
             &files,
             name,
-            crate::ReferenceBudget::default(),
+            ReferenceBudget::default(),
         ))
     }
 
     pub fn macro_signature_at(
         &self,
         written: &TokensOf,
-        offset: crate::file::coordinates::FileOffset,
-    ) -> Option<crate::signature::CallSignature> {
+        offset: file::coordinates::FileOffset,
+    ) -> Option<signature::CallSignature> {
         self.workspace_files_input()?;
-        let index = crate::index::project::ProjectIndex::from_snapshot(self);
-        crate::signature::a_macro_signature(
+        let index = index::project::ProjectIndex::from_snapshot(self);
+        signature::a_macro_signature(
             &index,
             &written.source,
             &written.path,
@@ -435,19 +441,19 @@ impl CppSnapshot {
     pub fn signatures_at(
         &self,
         view: &FileView,
-        offset: crate::file::coordinates::ReadingOffset,
-    ) -> Option<Vec<crate::signature::CallSignature>> {
+        offset: file::coordinates::ReadingOffset,
+    ) -> Option<Vec<signature::CallSignature>> {
         self.workspace_files_input()?;
-        let index = crate::index::project::ProjectIndex::from_snapshot(self);
+        let index = index::project::ProjectIndex::from_snapshot(self);
         let mut signatures =
-            crate::signature::signatures_at(&index, view, offset.get(), |path| self.view(path));
+            signature::signatures_at(&index, view, offset.get(), |path| self.view(path));
         for signature in &mut signatures {
             let Some(declared) = self.view(&signature.declared_in) else {
                 continue;
             };
-            let Some(in_the_file) = declared.file_offset_of(
-                crate::file::coordinates::ReadingOffset::new(signature.declared_at),
-            ) else {
+            let Some(in_the_file) = declared
+                .file_offset_of(file::coordinates::ReadingOffset::new(signature.declared_at))
+            else {
                 continue;
             };
             let Some(written) = self
@@ -456,11 +462,11 @@ impl CppSnapshot {
             else {
                 continue;
             };
-            if !crate::file::view::might_be_documented(&written.tokens.source, in_the_file.get()) {
+            if !file::view::might_be_documented(&written.tokens.source, in_the_file.get()) {
                 continue;
             }
             signature.documentation =
-                crate::file::view::documentation_in_written(&written, in_the_file.get());
+                file::view::documentation_in_written(&written, in_the_file.get());
         }
         Some(signatures)
     }
@@ -489,7 +495,7 @@ impl CppSnapshot {
         self.root_macros
     }
 
-    pub fn default_macros_value(&self) -> Option<Arc<crate::include::graph::Marked>> {
+    pub fn default_macros_value(&self) -> Option<Arc<include::graph::Marked>> {
         let input = self.default_macros?;
         Some(default_macros(self.db(), input))
     }
@@ -517,7 +523,7 @@ impl CppSnapshot {
             .map(|entry| entry.input)
     }
 
-    pub fn cooked_readings_states(&self) -> Vec<Arc<crate::index::project::Readings>> {
+    pub fn cooked_readings_states(&self) -> Vec<Arc<index::project::Readings>> {
         self.cooked_states
             .values()
             .filter(|entry| entry.active)
@@ -540,7 +546,7 @@ struct SnapshotFiles {
     snapshot: std::sync::Mutex<CppSnapshot>,
 }
 
-impl crate::FileProvider for SnapshotFiles {
+impl FileProvider for SnapshotFiles {
     fn read(&self, path: &Path) -> Option<String> {
         let snapshot = self.snapshot.lock().ok()?;
         let id = snapshot.file_id_for_path(path)?;
@@ -794,13 +800,13 @@ impl CppDatabaseHost {
         let paths: Arc<Vec<String>> =
             Arc::new(entries.into_iter().map(|(_, path, _)| path).collect());
         if let Some(input) = self.workspace_files {
-            if !Arc::ptr_eq(&input.files(&self.db), &files) {
+            if !Arc::ptr_eq(input.files(&self.db), &files) {
                 input.set_files(&mut self.db).to(files);
             }
-            if !Arc::ptr_eq(&input.sequences(&self.db), &sequences) {
+            if !Arc::ptr_eq(input.sequences(&self.db), &sequences) {
                 input.set_sequences(&mut self.db).to(sequences);
             }
-            if !Arc::ptr_eq(&input.paths(&self.db), &paths) {
+            if !Arc::ptr_eq(input.paths(&self.db), &paths) {
                 input.set_paths(&mut self.db).to(paths);
             }
         } else {
@@ -809,7 +815,7 @@ impl CppDatabaseHost {
         }
         let map = Arc::clone(&self.file_summaries);
         if let Some(input) = self.workspace_file_map {
-            if !Arc::ptr_eq(&input.files(&self.db), &map) {
+            if !Arc::ptr_eq(input.files(&self.db), &map) {
                 input.set_files(&mut self.db).to(map);
             }
         } else {
@@ -856,7 +862,7 @@ impl CppDatabaseHost {
         let mut map = input.overrides(&self.db).as_ref().clone();
         map.insert(name, path);
         let map = Arc::new(map);
-        if !Arc::ptr_eq(&input.overrides(&self.db), &map) {
+        if !Arc::ptr_eq(input.overrides(&self.db), &map) {
             input.set_overrides(&mut self.db).to(map);
         }
     }
@@ -949,7 +955,7 @@ impl CppDatabaseHost {
         file: FileId,
         program: Option<u64>,
         reading: u32,
-        cooked: Arc<crate::CookedFile>,
+        cooked: Arc<CookedFile>,
     ) -> CookedReadingInput {
         let key = (path, program);
         let input = if let Some(input) = self.cooked_readings.get(&key).copied() {
@@ -984,7 +990,7 @@ impl CppDatabaseHost {
     pub fn put_cooked_readings_state(
         &mut self,
         path: String,
-        state: Arc<crate::index::project::Readings>,
+        state: Arc<index::project::Readings>,
     ) -> CookedReadingsInput {
         let map = Arc::make_mut(&mut self.cooked_states);
         if let Some(entry) = map.get_mut(&path) {
@@ -1018,7 +1024,7 @@ impl CppDatabaseHost {
         }
         let map = Arc::new(by_path);
         if let Some(input) = self.workspace_cooked_map {
-            if !Arc::ptr_eq(&input.by_path(&self.db), &map) {
+            if !Arc::ptr_eq(input.by_path(&self.db), &map) {
                 input.set_by_path(&mut self.db).to(map);
             }
         } else {
@@ -1032,7 +1038,7 @@ impl CppDatabaseHost {
         files: Arc<Vec<String>>,
     ) -> UnitClosureInput {
         let input = if let Some(input) = self.unit_closures.get(&module).copied() {
-            if !Arc::ptr_eq(&input.files(&self.db), &files) {
+            if !Arc::ptr_eq(input.files(&self.db), &files) {
                 input.set_files(&mut self.db).to(files);
             }
             input
@@ -1043,7 +1049,7 @@ impl CppDatabaseHost {
         };
         let closures = Arc::clone(&self.unit_closures);
         if let Some(table) = self.unit_closures_table {
-            if !Arc::ptr_eq(&table.closures(&self.db), &closures) {
+            if !Arc::ptr_eq(table.closures(&self.db), &closures) {
                 table.set_closures(&mut self.db).to(closures);
             }
         } else {
@@ -1064,10 +1070,10 @@ impl CppDatabaseHost {
 
     pub fn put_root_macros(
         &mut self,
-        macros: Arc<HashMap<String, crate::include::graph::Marked>>,
+        macros: Arc<HashMap<String, include::graph::Marked>>,
     ) -> RootMacrosInput {
         if let Some(input) = self.root_macros {
-            if !Arc::ptr_eq(&input.macros(&self.db), &macros) {
+            if !Arc::ptr_eq(input.macros(&self.db), &macros) {
                 input.set_macros(&mut self.db).to(macros);
             }
             input
@@ -1088,10 +1094,10 @@ impl CppDatabaseHost {
         }
     }
 
-    pub fn put_default_macros(&mut self, macros: &crate::include::graph::Marked) {
+    pub fn put_default_macros(&mut self, macros: &include::graph::Marked) {
         let macros = Arc::new(macros.clone());
         if let Some(input) = self.default_macros {
-            if !Arc::ptr_eq(&input.macros(&self.db), &macros) {
+            if !Arc::ptr_eq(input.macros(&self.db), &macros) {
                 input.set_macros(&mut self.db).to(macros);
             }
         } else {
@@ -1103,10 +1109,8 @@ impl CppDatabaseHost {
         if let Some(input) = self.default_macros {
             input
         } else {
-            let input = DefaultMacrosInput::new(
-                &self.db,
-                Arc::new(crate::include::graph::Marked::default()),
-            );
+            let input =
+                DefaultMacrosInput::new(&self.db, Arc::new(include::graph::Marked::default()));
             self.default_macros = Some(input);
             input
         }
@@ -1488,7 +1492,7 @@ pub fn cooked_postings_named(
 }
 
 #[derive(Clone)]
-pub struct SharedCookedFile(pub Arc<crate::CookedFile>);
+pub struct SharedCookedFile(pub Arc<CookedFile>);
 
 impl PartialEq for SharedCookedFile {
     fn eq(&self, other: &Self) -> bool {
@@ -1499,7 +1503,7 @@ impl PartialEq for SharedCookedFile {
 impl Eq for SharedCookedFile {}
 
 impl std::ops::Deref for SharedCookedFile {
-    type Target = crate::CookedFile;
+    type Target = CookedFile;
 
     fn deref(&self) -> &Self::Target {
         &self.0
@@ -1521,7 +1525,7 @@ pub struct CookedReadingInput {
 }
 
 #[salsa::tracked(returns(clone), no_eq)]
-pub fn cooked_reading(db: &dyn CppDb, input: CookedReadingInput) -> Arc<crate::CookedFile> {
+pub fn cooked_reading(db: &dyn CppDb, input: CookedReadingInput) -> Arc<CookedFile> {
     Arc::clone(&input.cooked(db).0)
 }
 
@@ -1533,7 +1537,7 @@ pub struct UnitClosureInput {
 
 #[salsa::tracked(returns(clone), no_eq)]
 pub fn unit_closure(db: &dyn CppDb, input: UnitClosureInput) -> Arc<Vec<String>> {
-    Arc::clone(&input.files(db))
+    Arc::clone(input.files(db))
 }
 
 #[salsa::input]
@@ -1545,28 +1549,25 @@ pub struct UnitClosuresInput {
 #[salsa::input]
 pub struct RootMacrosInput {
     #[returns(ref)]
-    pub macros: Arc<HashMap<String, crate::include::graph::Marked>>,
+    pub macros: Arc<HashMap<String, include::graph::Marked>>,
 }
 
 #[salsa::tracked(returns(clone), no_eq)]
 pub fn root_macros(
     db: &dyn CppDb,
     input: RootMacrosInput,
-) -> Arc<HashMap<String, crate::include::graph::Marked>> {
+) -> Arc<HashMap<String, include::graph::Marked>> {
     Arc::clone(input.macros(db))
 }
 
 #[salsa::input]
 pub struct DefaultMacrosInput {
     #[returns(ref)]
-    pub macros: Arc<crate::include::graph::Marked>,
+    pub macros: Arc<include::graph::Marked>,
 }
 
 #[salsa::tracked(returns(clone), no_eq)]
-pub fn default_macros(
-    db: &dyn CppDb,
-    input: DefaultMacrosInput,
-) -> Arc<crate::include::graph::Marked> {
+pub fn default_macros(db: &dyn CppDb, input: DefaultMacrosInput) -> Arc<include::graph::Marked> {
     Arc::clone(input.macros(db))
 }
 
@@ -1649,7 +1650,7 @@ pub struct WorkspaceIdentity {
 
 impl WorkspaceIdentity {
     pub(crate) fn register_file_id(&mut self, path: &str, id: FileId) -> bool {
-        if crate::index::project::fallback_sequence(id).is_some() {
+        if index::project::fallback_sequence(id).is_some() {
             return false;
         }
         if let Some(&known) = self.by_path.get(path) {
@@ -1721,7 +1722,7 @@ pub fn include_closure(
         let summary = file_summary(db, input);
         for include in &summary.includes {
             if let Some(target) = &include.resolved {
-                let next = crate::file::paths::normalize_path(target, cfg!(windows));
+                let next = file::paths::normalize_path(target, cfg!(windows));
                 if !seen.contains(&next) {
                     pending.push(next);
                 }
@@ -1741,7 +1742,7 @@ pub fn workspace_included_by(
     for (includer, input) in workspace.files(db).iter() {
         for include in &file_summary(db, *input).includes {
             if let Some(target) = &include.resolved {
-                let target = crate::file::paths::normalize_path(target, cfg!(windows));
+                let target = file::paths::normalize_path(target, cfg!(windows));
                 included_by
                     .entry(target)
                     .or_default()
@@ -1792,7 +1793,7 @@ pub struct WorkspaceCookedMapInput {
 }
 
 #[derive(Clone)]
-pub struct SharedCookedReadings(pub(crate) Arc<crate::index::project::Readings>);
+pub struct SharedCookedReadings(pub(crate) Arc<index::project::Readings>);
 
 impl PartialEq for SharedCookedReadings {
     fn eq(&self, other: &Self) -> bool {
@@ -1812,7 +1813,7 @@ pub struct CookedReadingsInput {
 pub fn cooked_readings_state(
     db: &dyn CppDb,
     input: CookedReadingsInput,
-) -> Arc<crate::index::project::Readings> {
+) -> Arc<index::project::Readings> {
     Arc::clone(&input.state(db).0)
 }
 
@@ -1922,7 +1923,7 @@ pub fn workspace_postings_for_name(
     workspace: WorkspaceFilesInput,
     cooked: WorkspaceCookedMapInput,
     name: NameKey,
-) -> Arc<Vec<crate::index::names::Posting>> {
+) -> Arc<Vec<index::names::Posting>> {
     let mut postings = Vec::new();
     for ((sequence, input), path) in workspace
         .sequences(db)
@@ -1931,15 +1932,13 @@ pub fn workspace_postings_for_name(
         .zip(workspace.paths(db).iter())
     {
         for index in summary_postings_named(db, *input, name).iter() {
-            postings.push(crate::index::names::Posting::from_parts(
-                *sequence, 0, *index,
-            ));
+            postings.push(index::names::Posting::from_parts(*sequence, 0, *index));
         }
         if let Some(readings) = cooked.by_path(db).get(path.as_str()) {
             for reading_input in readings {
                 let reading = reading_input.reading(db);
                 for index in cooked_postings_named(db, *reading_input, name).iter() {
-                    postings.push(crate::index::names::Posting::from_parts(
+                    postings.push(index::names::Posting::from_parts(
                         *sequence, reading, *index,
                     ));
                 }
@@ -1957,7 +1956,7 @@ pub fn workspace_postings_for_scope(
     workspace: WorkspaceFilesInput,
     cooked: WorkspaceCookedMapInput,
     scope: ScopeKey,
-) -> Arc<Vec<crate::index::names::Posting>> {
+) -> Arc<Vec<index::names::Posting>> {
     let wanted = scope.text(db);
     let mut postings = Vec::new();
     for ((sequence, input), path) in workspace
@@ -1971,9 +1970,7 @@ pub fn workspace_postings_for_scope(
             .get(wanted.as_str())
         {
             for index in indices {
-                postings.push(crate::index::names::Posting::from_parts(
-                    *sequence, 0, *index,
-                ));
+                postings.push(index::names::Posting::from_parts(*sequence, 0, *index));
             }
         }
         if let Some(readings) = cooked.by_path(db).get(path.as_str()) {
@@ -1984,7 +1981,7 @@ pub fn workspace_postings_for_scope(
                     .get(wanted.as_str())
                 {
                     for index in indices {
-                        postings.push(crate::index::names::Posting::from_parts(
+                        postings.push(index::names::Posting::from_parts(
                             *sequence, reading, *index,
                         ));
                     }
@@ -2006,7 +2003,7 @@ pub fn workspace_symbol_spellings(
 ) -> Arc<BTreeMap<Box<str>, Vec<Box<str>>>> {
     let mut spellings: BTreeMap<Box<str>, Vec<Box<str>>> = BTreeMap::new();
     let mut add = |name: &str| {
-        let key = crate::index::names::lowercase(name).into_boxed_str();
+        let key = index::names::lowercase(name).into_boxed_str();
         let spelling: Box<str> = name.into();
         let bucket = spellings.entry(key).or_default();
         if !bucket.contains(&spelling) {
@@ -2035,7 +2032,7 @@ pub fn workspace_symbol_spellings(
 /// guards, conditional branches, macro facts, module metadata). Replaces the mutable `ProjectIndex.walk_inputs` map.
 #[salsa::tracked(returns(copy), no_eq)]
 pub fn summary_walk_inputs(db: &dyn CppDb, input: FileSummaryInput) -> u64 {
-    crate::index::project::macro_walk::the_walk_inputs_of(&file_summary(db, input))
+    index::project::macro_walk::the_walk_inputs_of(&file_summary(db, input))
 }
 
 #[salsa::input]
@@ -2118,7 +2115,7 @@ pub fn workspace_private_fragment_only_files(
     let closure_from = |roots: &[PathBuf]| -> HashSet<String> {
         let mut seen = HashSet::new();
         for root in roots {
-            let key = PathKey::new(db, crate::file::paths::normalize_path(root, cfg!(windows)));
+            let key = PathKey::new(db, file::paths::normalize_path(root, cfg!(windows)));
             seen.extend(include_closure(db, workspace, key).iter().cloned());
         }
         seen
@@ -2150,13 +2147,13 @@ pub fn workspace_certain_in_translation_unit(
             continue;
         };
         for include in &file_summary(db, input).includes {
-            if include.guard != crate::FactGuard::Unconditional {
+            if include.guard != FactGuard::Unconditional {
                 continue;
             }
             let Some(resolved) = &include.resolved else {
                 continue;
             };
-            let next = crate::file::paths::normalize_path(resolved, cfg!(windows));
+            let next = file::paths::normalize_path(resolved, cfg!(windows));
             if certain.insert(next.clone()) {
                 pending.push(next);
             }
@@ -2187,7 +2184,7 @@ pub fn workspace_macro_names_in_force(
             .copied()
             .map(|input| file_summary(db, input))
     };
-    let sources = crate::index::project::macro_walk::MacroWalkSources {
+    let sources = index::project::macro_walk::MacroWalkSources {
         summary: &lookup,
         module_interfaces: interfaces.as_ref(),
     };
@@ -2198,14 +2195,14 @@ pub fn workspace_macro_names_in_force(
         .unwrap_or_else(|| default_macros.macros(db).as_ref().clone());
     let mut names = HashSet::new();
     let mut visited = HashSet::new();
-    crate::index::project::ProjectIndex::macro_candidates_with(
+    index::project::ProjectIndex::macro_candidates_with(
         &sources,
         Path::new(&text),
         &mut Vec::new(),
         false,
         &mut visited,
         &certain,
-        &mut crate::index::project::macro_walk::Collecting::Names(&mut names),
+        &mut index::project::macro_walk::Collecting::Names(&mut names),
         &mut state,
         None,
     );
@@ -2223,7 +2220,7 @@ pub fn workspace_macro_state_at(
     overrides: ModuleInterfaceOverridesInput,
     root: PathKey,
     offset: usize,
-) -> Arc<crate::include::graph::Marked> {
+) -> Arc<include::graph::Marked> {
     let text = root.text(db).clone();
     let certain = workspace_certain_in_translation_unit(db, workspace, root);
     let interfaces = workspace_module_interfaces(db, workspace, overrides);
@@ -2234,7 +2231,7 @@ pub fn workspace_macro_state_at(
             .copied()
             .map(|input| file_summary(db, input))
     };
-    let sources = crate::index::project::macro_walk::MacroWalkSources {
+    let sources = index::project::macro_walk::MacroWalkSources {
         summary: &lookup,
         module_interfaces: interfaces.as_ref(),
     };
@@ -2244,14 +2241,14 @@ pub fn workspace_macro_state_at(
         .cloned()
         .unwrap_or_else(|| default_macros.macros(db).as_ref().clone());
     let mut visited = HashSet::new();
-    crate::index::project::ProjectIndex::macro_candidates_with(
+    index::project::ProjectIndex::macro_candidates_with(
         &sources,
         Path::new(&text),
         &mut Vec::new(),
         false,
         &mut visited,
         &certain,
-        &mut crate::index::project::macro_walk::Collecting::Nothing,
+        &mut index::project::macro_walk::Collecting::Nothing,
         &mut state,
         Some(offset),
     );
@@ -2270,7 +2267,7 @@ pub fn workspace_macro_environment(
     overrides: ModuleInterfaceOverridesInput,
     root: PathKey,
     name: NameKey,
-) -> Arc<crate::index::project::MacroEnvironment> {
+) -> Arc<index::project::MacroEnvironment> {
     let text = root.text(db).clone();
     let wanted = name.name(db);
     let root_table = root_macros.macros(db).get(&text);
@@ -2279,7 +2276,7 @@ pub fn workspace_macro_environment(
         && !default_table.names_the_compilation(wanted)
         && !root_table.is_some_and(|macros| macros.names_the_compilation(wanted))
     {
-        return Arc::new(crate::index::project::MacroEnvironment {
+        return Arc::new(index::project::MacroEnvironment {
             name: wanted.clone(),
             candidates: Vec::new(),
         });
@@ -2293,7 +2290,7 @@ pub fn workspace_macro_environment(
             .copied()
             .map(|input| file_summary(db, input))
     };
-    let sources = crate::index::project::macro_walk::MacroWalkSources {
+    let sources = index::project::macro_walk::MacroWalkSources {
         summary: &lookup,
         module_interfaces: interfaces.as_ref(),
     };
@@ -2302,18 +2299,18 @@ pub fn workspace_macro_environment(
         .unwrap_or_else(|| default_table.as_ref().clone());
     let mut candidates = Vec::new();
     let mut visited = HashSet::new();
-    crate::index::project::ProjectIndex::macro_candidates_with(
+    index::project::ProjectIndex::macro_candidates_with(
         &sources,
         Path::new(&text),
         &mut Vec::new(),
         false,
         &mut visited,
         &certain,
-        &mut crate::index::project::macro_walk::Collecting::Name(wanted, &mut candidates),
+        &mut index::project::macro_walk::Collecting::Name(wanted, &mut candidates),
         &mut state,
         None,
     );
-    Arc::new(crate::index::project::MacroEnvironment {
+    Arc::new(index::project::MacroEnvironment {
         name: wanted.clone(),
         candidates,
     })
@@ -2321,8 +2318,8 @@ pub fn workspace_macro_environment(
 
 #[derive(Debug, Clone)]
 pub struct VisibilityWalkResult {
-    pub(crate) seen: Arc<crate::index::project::macro_walk::Seen>,
-    pub(crate) files: Arc<Vec<(u32, crate::IncludeVisibility)>>,
+    pub(crate) seen: Arc<index::project::macro_walk::Seen>,
+    pub(crate) files: Arc<Vec<(u32, IncludeVisibility)>>,
 }
 
 /// Pure visibility walk: runs the same `macro_candidates_with` evaluator with `Collecting::Visibility`, then the
@@ -2350,7 +2347,7 @@ pub fn workspace_visibility_walk(
             .copied()
             .map(|input| file_summary(db, input))
     };
-    let macro_sources = crate::index::project::macro_walk::MacroWalkSources {
+    let macro_sources = index::project::macro_walk::MacroWalkSources {
         summary: &lookup,
         module_interfaces: interfaces.as_ref(),
     };
@@ -2366,7 +2363,7 @@ pub fn workspace_visibility_walk(
         workspace_private_fragment_only_files(db, workspace, overrides, key)
             .map(|files| files.as_ref().clone())
     };
-    let visibility_sources = crate::index::project::macro_walk::VisibilitySources {
+    let visibility_sources = index::project::macro_walk::VisibilitySources {
         macro_sources: &macro_sources,
         unit_closure: &unit_closure,
         private_fragment_only: &private_fragment,
@@ -2376,20 +2373,20 @@ pub fn workspace_visibility_walk(
     let mut state = root_table
         .cloned()
         .unwrap_or_else(|| default_table.as_ref().clone());
-    let mut seen = crate::index::project::macro_walk::Seen::new(&text);
-    crate::index::project::ProjectIndex::macro_candidates_with(
+    let mut seen = index::project::macro_walk::Seen::new(&text);
+    index::project::ProjectIndex::macro_candidates_with(
         &macro_sources,
         Path::new(&text),
         &mut Vec::new(),
         false,
         &mut HashSet::new(),
         &certain,
-        &mut crate::index::project::macro_walk::Collecting::Visibility(&mut seen),
+        &mut index::project::macro_walk::Collecting::Visibility(&mut seen),
         &mut state,
         None,
     );
     let mut module_seen = HashSet::new();
-    crate::index::project::ProjectIndex::add_the_closures_behind_the_imports_with(
+    index::project::ProjectIndex::add_the_closures_behind_the_imports_with(
         &visibility_sources,
         Path::new(&text),
         &mut seen,
@@ -2399,7 +2396,7 @@ pub fn workspace_visibility_walk(
         if !module_seen.insert(reached.clone()) {
             continue;
         }
-        crate::index::project::ProjectIndex::add_the_closures_behind_the_imports_with(
+        index::project::ProjectIndex::add_the_closures_behind_the_imports_with(
             &visibility_sources,
             Path::new(&reached),
             &mut seen,
@@ -2410,7 +2407,7 @@ pub fn workspace_visibility_walk(
             .get(&reached)
             .cloned()
             .unwrap_or_else(|| default_table.as_ref().clone());
-        crate::index::project::ProjectIndex::walk_the_module_edges_with(
+        index::project::ProjectIndex::walk_the_module_edges_with(
             &macro_sources,
             Path::new(&reached),
             &mut seen,
@@ -2424,7 +2421,7 @@ pub fn workspace_visibility_walk(
         .map(String::as_str)
         .zip(workspace_files.sequences(db).iter().copied())
         .collect();
-    let mut files_out: Vec<(u32, crate::IncludeVisibility)> = seen
+    let mut files_out: Vec<(u32, IncludeVisibility)> = seen
         .visibility
         .iter()
         .filter_map(|(path, visibility)| Some((*sequences.get(path.as_str())?, *visibility)))
@@ -2515,7 +2512,7 @@ pub fn written_file(db: &dyn CppDb, file: SourceFileInput) -> WrittenFile {
 #[salsa::tracked(returns(ref), no_eq)]
 pub fn parsed_rendering(db: &dyn CppDb, input: RenderingInput) -> ParsedView {
     let source = input.file(db);
-    let pieces = crate::file::view::RenderingFile {
+    let pieces = file::view::RenderingFile {
         id: source.id(db),
         path: source.path(db).as_path(),
         text: source.text(db),

@@ -56,7 +56,7 @@ pub async fn on_prepare_type_hierarchy(
     let uri = params.text_document_position_params.text_document.uri;
     let position = params.text_document_position_params.position;
     let snapshot_uri = uri.clone();
-    let snapshot_position = position.clone();
+    let snapshot_position = position;
     let snapshot_answer =
         snapshot_database_query(context.analysis(), cancel_token.clone(), move |snapshot| {
             let path = uri_to_file_path(&snapshot_uri)?;
