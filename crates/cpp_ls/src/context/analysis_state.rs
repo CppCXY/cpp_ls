@@ -1797,6 +1797,24 @@ mod tests {
                 .any(|declaration| declaration.fact.name == "widget_value"),
             "the snapshot files_declaring query sees the indexed fact"
         );
+        assert!(
+            matches!(
+                snapshot
+                    .definition_by_name("widget_value", path)
+                    .expect("the snapshot definition query has workspace inputs"),
+                cpp_code_analysis::Known::Yes(_)
+            ),
+            "the snapshot definition query resolves the indexed declaration"
+        );
+        assert!(
+            matches!(
+                snapshot
+                    .definitions_by_name("widget_value", path)
+                    .expect("the snapshot definitions query has workspace inputs"),
+                cpp_code_analysis::Known::Yes(found) if found.found.len() == 1
+            ),
+            "the snapshot definitions query returns the indexed declaration"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 

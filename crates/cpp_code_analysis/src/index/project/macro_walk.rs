@@ -3340,73 +3340,7 @@ impl ProjectIndex {
     /// answered `Ambiguous`, and every one of them had a perfectly good list behind it (an overload set, a
     /// redeclaration, a namespace).
     pub fn definition(&self, name: &str, visible_from: &Path) -> Known<ProjectDefinition> {
-        match self.definitions(name, visible_from) {
-            Known::Yes(mut found) if found.found.len() == 1 => Known::Yes(found.found.remove(0)),
-            // **A `using`-declaration is a synonym, not a second entity.** C++ says so in as many words: a
-            // using-declaration "does not introduce a new declaration; it introduces a synonym". The index stores a
-            // fact for it anyway (kind `Other`, the coarsest thing this vocabulary has), so a name that one file
-            // *declares* and another *uses* arrives here as two declarations and this query refused with
-            // `Ambiguous` — measured on `using std::IsTriviallyCopyConstructible;` over an `enum class` in a header:
-            // every hover on the enumerator's qualifier answered `Ambiguous`, and the enumerator itself could then
-            // not be looked up at all.
-            //
-            // Dropping the synonyms is not a guess about which declaration is meant: after the drop either exactly
-            // one entity remains (the answer) or the name really does have several, and `Ambiguous` stays honest.
-            Known::Yes(mut found) => {
-                found.found.retain(|declaration| {
-                    !self
-                        .definition_fact(declaration)
-                        .is_some_and(|fact| fact.kind == DeclKind::Other)
-                });
-                // **Which *entity* the spelling names.** A class template asked without arguments is the fact with no
-                // pattern; `vector<bool>` is a partial specialization with one. Mixing the two is what made a hover on
-                // `std::vector` answer `Ambiguous` with four candidates listed: two forward declarations, the primary
-                // definition, and `vector<bool, _Alloc>`.
-                let group: Vec<usize> = if !name.contains('<') {
-                    let plain: Vec<usize> = found
-                        .found
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, declaration)| {
-                            self.definition_fact(declaration)
-                                .is_some_and(|fact| fact.pattern().is_none())
-                        })
-                        .map(|(at, _)| at)
-                        .collect();
-                    if plain.is_empty() {
-                        (0..found.found.len()).collect()
-                    } else {
-                        plain
-                    }
-                } else {
-                    (0..found.found.len()).collect()
-                };
-
-                // **And a definition beats a forward declaration inside that group** — `struct _Ty;` beside
-                // `struct _Ty { … };` are two facts of one entity, and a reader sent to the first sees an empty class
-                // where the index holds the whole one. Only one definition in the group chooses; two are two entities.
-                let definitions: Vec<usize> = group
-                    .iter()
-                    .copied()
-                    .filter(|at| {
-                        self.definition_fact(&found.found[*at])
-                            .is_some_and(|fact| fact.definition)
-                    })
-                    .collect();
-                if definitions.len() == 1 {
-                    return Known::Yes(found.found.remove(definitions[0]));
-                }
-                if group.len() == 1 {
-                    return Known::Yes(found.found.remove(group[0]));
-                }
-                match found.found.len() {
-                    1 => Known::Yes(found.found.remove(0)),
-                    _ => Known::Unknown(UnknownReason::Ambiguous(Box::from(name))),
-                }
-            }
-            Known::Unknown(reason) => Known::Unknown(reason),
-            Known::No => Known::No,
-        }
+        definition_with(self, name, visible_from)
     }
 
     /// **A type name resolved where it was written** — the lookup C++ does and a plain name lookup does not.
@@ -3522,72 +3456,7 @@ impl ProjectIndex {
         name: &str,
         visible_from: &Path,
     ) -> Known<ProjectDefinitions> {
-        let (mut certain, conditional) = match self.certain_declarations(name, visible_from) {
-            Ok(candidates) => candidates,
-            Err(reason) => return Known::Unknown(reason),
-        };
-
-        // **A namespace is asked about more than any other name, and it is the cheapest question in the index.**
-        // `std` is written in the spelling of every qualified name in a file: measured on `LuaSource.cpp`, **95 of
-        // the 99 slow declaration lookups in one diagnostics pull were `std`**, at 1.3 ms each — because the
-        // deduplication below is quadratic in the candidates, and MSVC declares `namespace std` in a hundred
-        // headers. The namespace rule collapses all of them to one answer *whatever* their identity, so apply it
-        // first and skip the quadratic pass: same answer, 1.3 ms → 0.03 ms.
-        let all_namespaces = certain
-            .iter()
-            .all(|found| found.fact.kind == DeclKind::Namespace);
-        if all_namespaces {
-            certain.truncate(1);
-        }
-
-        // **One entity, or two answers?** The measurement this rests on — 19 ambiguous identifiers in one real
-        // file, their candidates paired up — produced **97 pairs that stand in the same file and agree on every
-        // field a consumer can read**, against **0 across files**: the duplicates are *inside* one header (MSVC's
-        // `<iostream>` writes `cin` plain and again behind `_EXPORT_STD`), while two files declaring one name are
-        // two places a reader may want to go. See [`the_same_declaration_in_one_file`] for the conditions.
-        let mut distinct: Vec<ProjectDeclaration> = Vec::new();
-        for found in certain {
-            if let Some(at) = distinct
-                .iter()
-                .position(|kept| the_same_declaration_in_one_file(kept, &found))
-            {
-                // **A definition beats a forward declaration written earlier in the same file** — the shape MSVC's
-                // standard library uses: `struct _Ty;` near the top of a header and `struct _Ty { … };` further down.
-                // Keeping the first sent a reader, and every query built on `definition`, to the empty one.
-                if found.fact.definition && !distinct[at].fact.definition {
-                    distinct[at] = found;
-                }
-                continue;
-            }
-            distinct.push(found);
-        }
-        let mut certain = distinct;
-
-        // **A `using`-declaration is a synonym, not a second entity.** C++ says so in as many words: it "does not
-        // introduce a new declaration". The index stores a fact for it anyway (kind `Other`, the coarsest thing this
-        // vocabulary has), so a name that one file declares and another uses arrives as two declarations — measured
-        // on `using std::IsTriviallyCopyConstructible;` over an `enum class` in a header, where every hover on the
-        // enum's name answered `Ambiguous` and the enumerator's qualified lookup died behind it.
-        //
-        // The synonyms go **only when a real declaration remains**: a name that is nothing but a using-declaration
-        // still points a reader at that line, which is better than "not declared".
-        if certain
-            .iter()
-            .any(|found| found.fact.kind != DeclKind::Other)
-        {
-            certain.retain(|found| found.fact.kind != DeclKind::Other);
-        }
-
-        Known::Yes(ProjectDefinitions {
-            found: certain
-                .into_iter()
-                .map(|found| ProjectDefinition {
-                    file: found.reference.file,
-                    fact: found.reference,
-                })
-                .collect(),
-            conditional,
-        })
+        definitions_with(self, name, visible_from)
     }
 
     /// **Every declaration a spelling can denote where it is written** — [`ProjectIndex::definitions`] narrowed by
@@ -3851,229 +3720,7 @@ impl ProjectIndex {
         name: &str,
         visible_from: &Path,
     ) -> Result<(Vec<ProjectDeclaration>, usize), UnknownReason> {
-        let mut candidates = self.files_declaring(name, visible_from);
-
-        // **A member spelled through an alias.** `std::string::size_type` is not the qualified name of anything
-        // the index holds — `size_type` is a member of `basic_string`, and `std::string` is a `using`
-        // declaration for it — so the literal lookup finds nothing while the declaration is right there.
-        // Measured as a pair, which is what says this is the missing half rather than member resolution being
-        // absent altogether:
-        //
-        // ```text
-        // std::basic_string::size_type   -> Yes            member resolution works
-        // std::string::size_type         -> NotDeclaredHere   the alias is what does not
-        // ```
-        //
-        // Tried **only after the literal name found nothing**, so a name that resolves today cannot change its
-        // answer — the whole change is additive, which matters for a query this many callers share.
-        if candidates.is_empty()
-            && let Some(rewritten) = self.through_an_alias(name, visible_from)
-        {
-            candidates = self.files_declaring(&rewritten, visible_from);
-        }
-
-        if candidates.is_empty() {
-            return Err(UnknownReason::NotDeclaredHere(Box::from(name)));
-        }
-
-        // A declaration the file itself writes wins over one it includes, and is the one a reader means: a
-        // header's `Widget` and this file's `Widget` are different entities, and C++ resolves to the local one.
-        // Overloads of one name written *here* are still several declarations, and they are all answers.
-        let own = normalize(visible_from);
-        if candidates.iter().any(|found| normalize(&found.file) == own) {
-            // **Except one function the header declares and this file defines.** Those are one *entity*, and the
-            // header's declaration is the one that makes a use **above** the definition legal — the shape a C file has
-            // when its declarations live in a header: `corpus.h` declares `functions_selector` at the top, the call is
-            // at line 61, the definition at line 182. Dropping the header's fact left the call with no declaration
-            // before it, and `unresolved-call-or-receiver` reported it. Measured on a nine-file C corpus: two findings, and
-            // reproduced in `tests/checks.rs` with the declaration in a header.
-            //
-            // The rule above still holds for everything else: a header's `Widget` and this file's `Widget` are two
-            // entities, and only a *function* whose parameter list agrees is the same one written twice.
-            let local: Vec<VisibleDeclaration> = candidates
-                .iter()
-                .filter(|found| normalize(&found.file) == own)
-                .cloned()
-                .collect();
-            candidates.retain(|found| {
-                normalize(&found.file) == own
-                    || local
-                        .iter()
-                        .any(|kept| Self::one_entity_declared_twice(kept, found))
-                    // **A name in another scope is another entity.** The rule above is about one name written in one
-                    // scope in two files; applied to every scope at once, a *member* declared here hid the *class* of
-                    // the same name declared in the header. Measured on `LSPHandle.cpp`: `definition("LSPHandle")`
-                    // answered `Ambiguous` between two constructors — the header's and this file's own
-                    // `LSPHandle::LSPHandle(LanguageServer *)` — while the class's `Type` fact, which the index holds
-                    // (`every_fact_named` finds it at `LSPHandle.h:300`), was dropped as "not local". A reader's
-                    // `LSPHandle::RefreshDiagnostic` then resolved its qualifier to a constructor, which is the
-                    // report "`LSPHandle` was read as the constructor itself rather than the class".
-                    //
-                    // The class is at file scope (`scope: None`) and the local constructor is at `LSPHandle`'s, so
-                    // the two are not competing declarations of one entity; keeping the out-of-scope candidate is the
-                    // paragraph above's argument, one level in.
-                    || !local
-                        .iter()
-                        .any(|kept| kept.fact.scope == found.fact.scope)
-            });
-        }
-
-        // **A declaration in a branch this compilation does not take is not an answer.** libstdc++ declares
-        // `_M_data_ptr` twice — `value_type*` under `#else` and `pointer_traits<_Ptr>::element_type*` under
-        // `#if __cplusplus >= 201103L` — and `insert` the same way, so both branches arrived as answers and a hover could
-        // name the one a compiler never reads (measured: `facts_vs_rendering` counted five such duplicates over
-        // `stl_vector.h` and `stl_bvector.h`).
-        //
-        // The question is not the file's own `#if` but the macros **at that offset**: `visibility_at` walks them, and
-        // `Unknown` keeps the declaration — a guard this layer cannot decide must not become a lookup that says the name
-        // is not declared.
-        //
-        // **Skippable by a probe switch, and that is how its remaining work is measured.** `CPPLS_NO_GUARD_FILTER`
-        // answers without this step, so the two answers can be compared over the same questions: with a rendering for
-        // most files (⑱ makes the rendering the reading) this filter should have almost nothing left to remove, and
-        // "almost nothing" is a number this crate's style asks for rather than a claim. See `tests/patch_probe.rs`.
-        candidates.retain(|found| {
-            self.a_guard_is_taken(&found.file, found.fact.guard, found.fact.range.start_offset)
-                || self.a_guard_is_taken_in_the_includer(
-                    &found.file,
-                    found.fact.guard,
-                    found.fact.range.start_offset,
-                    visible_from,
-                )
-        });
-        // scope depends on macros this layer does not have, and a jump to a declaration that may not be there is a
-        // wrong answer rather than a missing one. The count is what keeps the answer from claiming there is
-        // nothing else — "one declaration, and two that might be" is not "one declaration".
-        let conditional = candidates
-            .iter()
-            .filter(|found| found.visibility == IncludeVisibility::Conditional)
-            .count();
-
-        let mut certain: Vec<ProjectDeclaration> = candidates
-            .into_iter()
-            .filter(|found| found.visibility == IncludeVisibility::Unconditional)
-            .map(|found| ProjectDeclaration::of(&found))
-            .collect();
-
-        if certain.is_empty() {
-            return Err(UnknownReason::ConditionalCompilation);
-        }
-
-        certain.sort_by(|one, other| {
-            one.file
-                .cmp(&other.file)
-                .then_with(|| one.start_offset.cmp(&other.start_offset))
-        });
-
-        Ok((certain, conditional))
-    }
-
-    /// **The qualified name a member has when it was spelled through an alias** — see
-    /// [`ProjectIndex::certain_declarations`], which asks this only when the literal name found nothing.
-    ///
-    /// `std::string::size_type` becomes `std::basic_string::size_type`, and the lookup is tried again. The walk
-    /// is over the name's **prefixes, longest first**: the alias may be at any position (`a::b::c::d` where `b`
-    /// is the alias), the last segment is the name being looked for and replacing *it* is what the caller has
-    /// already tried, and an inner alias is the one that decides what the outer name means.
-    ///
-    /// The target is spelled **relative to the scope the alias was written in**, which is where C++ looks for
-    /// it: `using string = basic_string<char, …>` inside `namespace std` names `std::basic_string`. A target the
-    /// alias spelled with a qualification of its own (`::other::Thing`) is already absolute and is used as it
-    /// stands.
-    ///
-    /// `None` when no prefix is an alias, or when the chain does not settle — an alias that leads back to
-    /// itself is not legal C++, but a bound is cheaper than proving there is none, and a query that loops is an
-    /// editor that stops answering.
-    pub(crate) fn through_an_alias(&self, name: &str, visible_from: &Path) -> Option<String> {
-        /// How many substitutions one name may go through before the answer is "not this way".
-        const ALIAS_DEPTH: usize = 4;
-
-        let mut rewritten = name.to_string();
-        for _ in 0..ALIAS_DEPTH {
-            let segments: Vec<&str> = rewritten.split("::").collect();
-
-            // The last segment is excluded: it is the name being looked for, and substituting it would be
-            // answering a different question from the one the caller asked.
-            let substituted = (1..segments.len()).rev().find_map(|take| {
-                let prefix = segments[..take].join("::");
-                // **The entity the prefix names**, preferring a declaration over a synonym: a file that writes both
-                // `using std::E;` and (through the header) the `enum class E` has two facts for `E`, and the
-                // synonym is the one that says nothing about where `E` really lives.
-                let mut candidates = self.files_declaring(&prefix, visible_from);
-                candidates.sort_by_key(|found| found.fact.kind == DeclKind::Other);
-
-                let alias = candidates.into_iter().next()?;
-
-                // A prefix that names the entity **itself** — an `enum class` reached through a `using`, a class
-                // reached through a typedef from a namespace — is rewritten to the entity's own qualified name, so
-                // the member is looked for in the scope that actually declares it. This is the half that was
-                // missing: only *aliases* were followed (`type_of` is an alias's target), while a `using`-declared
-                // enum has no target at all and its `qualified_name` is the only spelling its members are stored
-                // under.
-                if let Some(qualified) = self.qualified_name_of_the_entity(&alias.fact, &prefix)
-                    // **A rewrite that changes nothing is not a rewrite.** The entity's own qualified name *is*
-                    // the prefix for an ordinary **type alias** — `using json = basic_json<>;` in `namespace
-                    // nlohmann` gives `nlohmann::json` back unchanged — and returning it here skipped the alias arm
-                    // below, so `nlohmann::json::object` was retried as `nlohmann::json::object` and answered
-                    // `NotDeclaredHere` while `members_of(nlohmann::json)` listed the member. Measured on
-                    // `EmmyLuaCodeStyle`'s `LSP.cpp:12`, `auto object = nlohmann::json::object();`: the call's type
-                    // was `UnknownType`, and both the hover and go-to-definition stopped at the alias.
-                    && qualified != prefix
-                {
-                    return Some(format!("{qualified}::{}", segments[take..].join("::")));
-                }
-
-                // **A namespace alias** — `namespace views = ranges::views;`, which is how libstdc++ spells
-                // `std::views`. Its fact is a `Namespace` whose `type_of` is the target, so it is neither a type alias
-                // (the case below) nor an entity with a qualified name of its own (the case above): the target is the
-                // rewrite. Measured: `std::views::filter` answered `NotDeclaredHere` while `std::ranges::views::filter`
-                // was declared in `<ranges>` all along.
-                if alias.fact.kind == DeclKind::Namespace
-                    && let Some(written_target) = self.type_spelling_of(&alias.fact)
-                {
-                    let qualified = if written_target.contains("::") {
-                        written_target.to_string()
-                    } else {
-                        match &alias.fact.scope {
-                            Some(scope) => format!("{scope}::{written_target}"),
-                            None => written_target.to_string(),
-                        }
-                    };
-                    if qualified != prefix {
-                        return Some(format!("{qualified}::{}", segments[take..].join("::")));
-                    }
-                }
-
-                if alias.fact.kind != DeclKind::Type {
-                    return None;
-                }
-                let target = self.computed_type_of(&alias.fact)?;
-                let class = target.class_name()?;
-
-                let qualified = if class.contains("::") {
-                    class.to_string()
-                } else {
-                    match &alias.fact.scope {
-                        Some(scope) => format!("{scope}::{class}"),
-                        None => class.to_string(),
-                    }
-                };
-
-                Some(format!("{qualified}::{}", segments[take..].join("::")))
-            });
-
-            let next = substituted?;
-            if next == rewritten {
-                return None;
-            }
-            rewritten = next;
-
-            if !self.files_declaring(&rewritten, visible_from).is_empty() {
-                return Some(rewritten);
-            }
-        }
-
-        None
+        certain_declarations_with(self, name, visible_from)
     }
 
     /// **The qualified name of the entity a spelling names**, when that is not the spelling itself.
@@ -4085,11 +3732,7 @@ impl ProjectIndex {
     ///
     /// Only a declaration that can **own** members is rewritten: a type or a namespace. A variable or a function
     /// reached through a `using` names no scope, and a rewrite built from it would be a spelling nothing declares.
-    pub(crate) fn qualified_name_of_the_entity(
-        &self,
-        fact: &DeclFact,
-        prefix: &str,
-    ) -> Option<String> {
+    pub(crate) fn qualified_name_of_the_entity(fact: &DeclFact, prefix: &str) -> Option<String> {
         if !matches!(fact.kind, DeclKind::Type | DeclKind::Namespace) {
             return None;
         }
@@ -5507,6 +5150,8 @@ pub(crate) trait VisibilityReader {
     fn reading_for(&self, file: u32, asking: Option<u64>) -> u32;
     fn cooked_state_of(&self, key: &str) -> Option<Arc<Readings>>;
     fn file_id_of(&self, path: &Path) -> Option<FileId>;
+    fn macros_at(&self, path: &Path, offset: usize) -> Marked;
+    fn fact(&self, reference: FactRef) -> Option<DeclFact>;
 }
 
 impl VisibilityReader for ProjectIndex {
@@ -5536,6 +5181,12 @@ impl VisibilityReader for ProjectIndex {
     }
     fn file_id_of(&self, path: &Path) -> Option<FileId> {
         self.file_id_of(path)
+    }
+    fn macros_at(&self, path: &Path, offset: usize) -> Marked {
+        self.macros_at(path, offset)
+    }
+    fn fact(&self, reference: FactRef) -> Option<DeclFact> {
+        self.fact(reference)
     }
 }
 
@@ -5855,4 +5506,428 @@ fn scope_reaches_through_inline_namespaces_with<V: VisibilityReader>(
         at += 1;
     }
     in_requested == requested.len()
+}
+
+pub(crate) fn through_an_alias_with<V: VisibilityReader>(
+    view: &V,
+    name: &str,
+    visible_from: &Path,
+) -> Option<String> {
+    /// How many substitutions one name may go through before the answer is "not this way".
+    const ALIAS_DEPTH: usize = 4;
+
+    let mut rewritten = name.to_string();
+    for _ in 0..ALIAS_DEPTH {
+        let segments: Vec<&str> = rewritten.split("::").collect();
+
+        // The last segment is excluded: it is the name being looked for, and substituting it would be
+        // answering a different question from the one the caller asked.
+        let substituted = (1..segments.len()).rev().find_map(|take| {
+                let prefix = segments[..take].join("::");
+                // **The entity the prefix names**, preferring a declaration over a synonym: a file that writes both
+                // `using std::E;` and (through the header) the `enum class E` has two facts for `E`, and the
+                // synonym is the one that says nothing about where `E` really lives.
+                let mut candidates = files_declaring_with(view, &prefix, visible_from);
+                candidates.sort_by_key(|found| found.fact.kind == DeclKind::Other);
+
+                let alias = candidates.into_iter().next()?;
+
+                // A prefix that names the entity **itself** — an `enum class` reached through a `using`, a class
+                // reached through a typedef from a namespace — is rewritten to the entity's own qualified name, so
+                // the member is looked for in the scope that actually declares it. This is the half that was
+                // missing: only *aliases* were followed (`type_of` is an alias's target), while a `using`-declared
+                // enum has no target at all and its `qualified_name` is the only spelling its members are stored
+                // under.
+                if let Some(qualified) = ProjectIndex::qualified_name_of_the_entity(&alias.fact, &prefix)
+                    // **A rewrite that changes nothing is not a rewrite.** The entity's own qualified name *is*
+                    // the prefix for an ordinary **type alias** — `using json = basic_json<>;` in `namespace
+                    // nlohmann` gives `nlohmann::json` back unchanged — and returning it here skipped the alias arm
+                    // below, so `nlohmann::json::object` was retried as `nlohmann::json::object` and answered
+                    // `NotDeclaredHere` while `members_of(nlohmann::json)` listed the member. Measured on
+                    // `EmmyLuaCodeStyle`'s `LSP.cpp:12`, `auto object = nlohmann::json::object();`: the call's type
+                    // was `UnknownType`, and both the hover and go-to-definition stopped at the alias.
+                    && qualified != prefix
+                {
+                    return Some(format!("{qualified}::{}", segments[take..].join("::")));
+                }
+
+                // **A namespace alias** — `namespace views = ranges::views;`, which is how libstdc++ spells
+                // `std::views`. Its fact is a `Namespace` whose `type_of` is the target, so it is neither a type alias
+                // (the case below) nor an entity with a qualified name of its own (the case above): the target is the
+                // rewrite. Measured: `std::views::filter` answered `NotDeclaredHere` while `std::ranges::views::filter`
+                // was declared in `<ranges>` all along.
+                if alias.fact.kind == DeclKind::Namespace
+                    && let Some(written_target) = alias.fact.type_of.computed().map(|t| t.to_string())
+                {
+                    let qualified = if written_target.contains("::") {
+                        written_target.to_string()
+                    } else {
+                        match &alias.fact.scope {
+                            Some(scope) => format!("{scope}::{written_target}"),
+                            None => written_target.to_string(),
+                        }
+                    };
+                    if qualified != prefix {
+                        return Some(format!("{qualified}::{}", segments[take..].join("::")));
+                    }
+                }
+
+                if alias.fact.kind != DeclKind::Type {
+                    return None;
+                }
+                let target = alias.fact.type_of.as_computed()?;
+                let class = target.class_name()?;
+
+                let qualified = if class.contains("::") {
+                    class.to_string()
+                } else {
+                    match &alias.fact.scope {
+                        Some(scope) => format!("{scope}::{class}"),
+                        None => class.to_string(),
+                    }
+                };
+
+                Some(format!("{qualified}::{}", segments[take..].join("::")))
+            });
+
+        let next = substituted?;
+        if next == rewritten {
+            return None;
+        }
+        rewritten = next;
+
+        if !files_declaring_with(view, &rewritten, visible_from).is_empty() {
+            return Some(rewritten);
+        }
+    }
+
+    None
+}
+
+pub(crate) fn a_guard_is_taken_with<V: VisibilityReader>(
+    view: &V,
+    file: &Path,
+    guard: FactGuard,
+    offset: usize,
+) -> bool {
+    if guard == FactGuard::Unconditional {
+        return true;
+    }
+    let Some(summary) = view.summary_at_key(&normalize(file)) else {
+        return true;
+    };
+    let visibility = summary.guards.visibility_of(guard, offset, |condition_at| {
+        index::environment::MacrosHere::from_summary(
+            view.macros_at(file, condition_at),
+            summary.as_ref(),
+            condition_at,
+        )
+    });
+    visibility != Visibility::Inactive
+}
+
+pub(crate) fn a_guard_is_taken_in_the_includer_with<V: VisibilityReader>(
+    view: &V,
+    file: &Path,
+    guard: FactGuard,
+    offset: usize,
+    visible_from: &Path,
+) -> bool {
+    let FactGuard::Region(_) = guard else {
+        return true;
+    };
+    let Some(header) = view.summary_at_key(&normalize(file)) else {
+        return false;
+    };
+    let Some(includer) = view.summary_at_key(&normalize(visible_from)) else {
+        return false;
+    };
+    let wanted = normalize(file);
+    let Some(include) = includer.includes.iter().find(|include| {
+        include
+            .resolved
+            .as_deref()
+            .is_some_and(|resolved| normalize(resolved) == wanted)
+    }) else {
+        return false;
+    };
+    let seed = view.macros_at(visible_from, include.range.start_offset);
+    let visibility = header.guards.visibility_of(guard, offset, |condition_at| {
+        index::environment::MacrosHere::from_summary(seed.clone(), header.as_ref(), condition_at)
+    });
+    visibility != Visibility::Inactive
+}
+
+pub(crate) fn certain_declarations_with<V: VisibilityReader>(
+    view: &V,
+    name: &str,
+    visible_from: &Path,
+) -> Result<(Vec<ProjectDeclaration>, usize), UnknownReason> {
+    let mut candidates = files_declaring_with(view, name, visible_from);
+
+    // **A member spelled through an alias.** `std::string::size_type` is not the qualified name of anything
+    // the index holds — `size_type` is a member of `basic_string`, and `std::string` is a `using`
+    // declaration for it — so the literal lookup finds nothing while the declaration is right there.
+    // Measured as a pair, which is what says this is the missing half rather than member resolution being
+    // absent altogether:
+    //
+    // ```text
+    // std::basic_string::size_type   -> Yes            member resolution works
+    // std::string::size_type         -> NotDeclaredHere   the alias is what does not
+    // ```
+    //
+    // Tried **only after the literal name found nothing**, so a name that resolves today cannot change its
+    // answer — the whole change is additive, which matters for a query this many callers share.
+    if candidates.is_empty()
+        && let Some(rewritten) = through_an_alias_with(view, name, visible_from)
+    {
+        candidates = files_declaring_with(view, &rewritten, visible_from);
+    }
+
+    if candidates.is_empty() {
+        return Err(UnknownReason::NotDeclaredHere(Box::from(name)));
+    }
+
+    // A declaration the file itself writes wins over one it includes, and is the one a reader means: a
+    // header's `Widget` and this file's `Widget` are different entities, and C++ resolves to the local one.
+    // Overloads of one name written *here* are still several declarations, and they are all answers.
+    let own = normalize(visible_from);
+    if candidates.iter().any(|found| normalize(&found.file) == own) {
+        // **Except one function the header declares and this file defines.** Those are one *entity*, and the
+        // header's declaration is the one that makes a use **above** the definition legal — the shape a C file has
+        // when its declarations live in a header: `corpus.h` declares `functions_selector` at the top, the call is
+        // at line 61, the definition at line 182. Dropping the header's fact left the call with no declaration
+        // before it, and `unresolved-call-or-receiver` reported it. Measured on a nine-file C corpus: two findings, and
+        // reproduced in `tests/checks.rs` with the declaration in a header.
+        //
+        // The rule above still holds for everything else: a header's `Widget` and this file's `Widget` are two
+        // entities, and only a *function* whose parameter list agrees is the same one written twice.
+        let local: Vec<VisibleDeclaration> = candidates
+            .iter()
+            .filter(|found| normalize(&found.file) == own)
+            .cloned()
+            .collect();
+        candidates.retain(|found| {
+            normalize(&found.file) == own
+                    || local
+                        .iter()
+                        .any(|kept| ProjectIndex::one_entity_declared_twice(kept, found))
+                    // **A name in another scope is another entity.** The rule above is about one name written in one
+                    // scope in two files; applied to every scope at once, a *member* declared here hid the *class* of
+                    // the same name declared in the header. Measured on `LSPHandle.cpp`: `definition("LSPHandle")`
+                    // answered `Ambiguous` between two constructors — the header's and this file's own
+                    // `LSPHandle::LSPHandle(LanguageServer *)` — while the class's `Type` fact, which the index holds
+                    // (`every_fact_named` finds it at `LSPHandle.h:300`), was dropped as "not local". A reader's
+                    // `LSPHandle::RefreshDiagnostic` then resolved its qualifier to a constructor, which is the
+                    // report "`LSPHandle` was read as the constructor itself rather than the class".
+                    //
+                    // The class is at file scope (`scope: None`) and the local constructor is at `LSPHandle`'s, so
+                    // the two are not competing declarations of one entity; keeping the out-of-scope candidate is the
+                    // paragraph above's argument, one level in.
+                    || !local
+                        .iter()
+                        .any(|kept| kept.fact.scope == found.fact.scope)
+        });
+    }
+
+    // **A declaration in a branch this compilation does not take is not an answer.** libstdc++ declares
+    // `_M_data_ptr` twice — `value_type*` under `#else` and `pointer_traits<_Ptr>::element_type*` under
+    // `#if __cplusplus >= 201103L` — and `insert` the same way, so both branches arrived as answers and a hover could
+    // name the one a compiler never reads (measured: `facts_vs_rendering` counted five such duplicates over
+    // `stl_vector.h` and `stl_bvector.h`).
+    //
+    // The question is not the file's own `#if` but the macros **at that offset**: `visibility_at` walks them, and
+    // `Unknown` keeps the declaration — a guard this layer cannot decide must not become a lookup that says the name
+    // is not declared.
+    //
+    // **Skippable by a probe switch, and that is how its remaining work is measured.** `CPPLS_NO_GUARD_FILTER`
+    // answers without this step, so the two answers can be compared over the same questions: with a rendering for
+    // most files (⑱ makes the rendering the reading) this filter should have almost nothing left to remove, and
+    // "almost nothing" is a number this crate's style asks for rather than a claim. See `tests/patch_probe.rs`.
+    candidates.retain(|found| {
+        a_guard_is_taken_with(
+            view,
+            &found.file,
+            found.fact.guard,
+            found.fact.range.start_offset,
+        ) || a_guard_is_taken_in_the_includer_with(
+            view,
+            &found.file,
+            found.fact.guard,
+            found.fact.range.start_offset,
+            visible_from,
+        )
+    });
+    // scope depends on macros this layer does not have, and a jump to a declaration that may not be there is a
+    // wrong answer rather than a missing one. The count is what keeps the answer from claiming there is
+    // nothing else — "one declaration, and two that might be" is not "one declaration".
+    let conditional = candidates
+        .iter()
+        .filter(|found| found.visibility == IncludeVisibility::Conditional)
+        .count();
+
+    let mut certain: Vec<ProjectDeclaration> = candidates
+        .into_iter()
+        .filter(|found| found.visibility == IncludeVisibility::Unconditional)
+        .map(|found| ProjectDeclaration::of(&found))
+        .collect();
+
+    if certain.is_empty() {
+        return Err(UnknownReason::ConditionalCompilation);
+    }
+
+    certain.sort_by(|one, other| {
+        one.file
+            .cmp(&other.file)
+            .then_with(|| one.start_offset.cmp(&other.start_offset))
+    });
+
+    Ok((certain, conditional))
+}
+
+pub(crate) fn definitions_with<V: VisibilityReader>(
+    view: &V,
+    name: &str,
+    visible_from: &Path,
+) -> Known<ProjectDefinitions> {
+    let (mut certain, conditional) = match certain_declarations_with(view, name, visible_from) {
+        Ok(candidates) => candidates,
+        Err(reason) => return Known::Unknown(reason),
+    };
+
+    // **A namespace is asked about more than any other name, and it is the cheapest question in the index.**
+    // `std` is written in the spelling of every qualified name in a file: measured on `LuaSource.cpp`, **95 of
+    // the 99 slow declaration lookups in one diagnostics pull were `std`**, at 1.3 ms each — because the
+    // deduplication below is quadratic in the candidates, and MSVC declares `namespace std` in a hundred
+    // headers. The namespace rule collapses all of them to one answer *whatever* their identity, so apply it
+    // first and skip the quadratic pass: same answer, 1.3 ms → 0.03 ms.
+    let all_namespaces = certain
+        .iter()
+        .all(|found| found.fact.kind == DeclKind::Namespace);
+    if all_namespaces {
+        certain.truncate(1);
+    }
+
+    // **One entity, or two answers?** The measurement this rests on — 19 ambiguous identifiers in one real
+    // file, their candidates paired up — produced **97 pairs that stand in the same file and agree on every
+    // field a consumer can read**, against **0 across files**: the duplicates are *inside* one header (MSVC's
+    // `<iostream>` writes `cin` plain and again behind `_EXPORT_STD`), while two files declaring one name are
+    // two places a reader may want to go. See [`the_same_declaration_in_one_file`] for the conditions.
+    let mut distinct: Vec<ProjectDeclaration> = Vec::new();
+    for found in certain {
+        if let Some(at) = distinct
+            .iter()
+            .position(|kept| the_same_declaration_in_one_file(kept, &found))
+        {
+            // **A definition beats a forward declaration written earlier in the same file** — the shape MSVC's
+            // standard library uses: `struct _Ty;` near the top of a header and `struct _Ty { … };` further down.
+            // Keeping the first sent a reader, and every query built on `definition`, to the empty one.
+            if found.fact.definition && !distinct[at].fact.definition {
+                distinct[at] = found;
+            }
+            continue;
+        }
+        distinct.push(found);
+    }
+    let mut certain = distinct;
+
+    // **A `using`-declaration is a synonym, not a second entity.** C++ says so in as many words: it "does not
+    // introduce a new declaration". The index stores a fact for it anyway (kind `Other`, the coarsest thing this
+    // vocabulary has), so a name that one file declares and another uses arrives as two declarations — measured
+    // on `using std::IsTriviallyCopyConstructible;` over an `enum class` in a header, where every hover on the
+    // enum's name answered `Ambiguous` and the enumerator's qualified lookup died behind it.
+    //
+    // The synonyms go **only when a real declaration remains**: a name that is nothing but a using-declaration
+    // still points a reader at that line, which is better than "not declared".
+    if certain
+        .iter()
+        .any(|found| found.fact.kind != DeclKind::Other)
+    {
+        certain.retain(|found| found.fact.kind != DeclKind::Other);
+    }
+
+    Known::Yes(ProjectDefinitions {
+        found: certain
+            .into_iter()
+            .map(|found| ProjectDefinition {
+                file: found.reference.file,
+                fact: found.reference,
+            })
+            .collect(),
+        conditional,
+    })
+}
+
+pub(crate) fn definition_with<V: VisibilityReader>(
+    view: &V,
+    name: &str,
+    visible_from: &Path,
+) -> Known<ProjectDefinition> {
+    match definitions_with(view, name, visible_from) {
+        Known::Yes(mut found) if found.found.len() == 1 => Known::Yes(found.found.remove(0)),
+        // **A `using`-declaration is a synonym, not a second entity.** C++ says so in as many words: a
+        // using-declaration "does not introduce a new declaration; it introduces a synonym". The index stores a
+        // fact for it anyway (kind `Other`, the coarsest thing this vocabulary has), so a name that one file
+        // *declares* and another *uses* arrives here as two declarations and this query refused with
+        // `Ambiguous` — measured on `using std::IsTriviallyCopyConstructible;` over an `enum class` in a header:
+        // every hover on the enumerator's qualifier answered `Ambiguous`, and the enumerator itself could then
+        // not be looked up at all.
+        //
+        // Dropping the synonyms is not a guess about which declaration is meant: after the drop either exactly
+        // one entity remains (the answer) or the name really does have several, and `Ambiguous` stays honest.
+        Known::Yes(mut found) => {
+            found.found.retain(|declaration| {
+                !view
+                    .fact(declaration.fact)
+                    .is_some_and(|fact| fact.kind == DeclKind::Other)
+            });
+            // **Which *entity* the spelling names.** A class template asked without arguments is the fact with no
+            // pattern; `vector<bool>` is a partial specialization with one. Mixing the two is what made a hover on
+            // `std::vector` answer `Ambiguous` with four candidates listed: two forward declarations, the primary
+            // definition, and `vector<bool, _Alloc>`.
+            let group: Vec<usize> = if !name.contains('<') {
+                let plain: Vec<usize> = found
+                    .found
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, declaration)| {
+                        view.fact(declaration.fact)
+                            .is_some_and(|fact| fact.pattern().is_none())
+                    })
+                    .map(|(at, _)| at)
+                    .collect();
+                if plain.is_empty() {
+                    (0..found.found.len()).collect()
+                } else {
+                    plain
+                }
+            } else {
+                (0..found.found.len()).collect()
+            };
+
+            // **And a definition beats a forward declaration inside that group** — `struct _Ty;` beside
+            // `struct _Ty { … };` are two facts of one entity, and a reader sent to the first sees an empty class
+            // where the index holds the whole one. Only one definition in the group chooses; two are two entities.
+            let definitions: Vec<usize> = group
+                .iter()
+                .copied()
+                .filter(|at| {
+                    view.fact(found.found[*at].fact)
+                        .is_some_and(|fact| fact.definition)
+                })
+                .collect();
+            if definitions.len() == 1 {
+                return Known::Yes(found.found.remove(definitions[0]));
+            }
+            if group.len() == 1 {
+                return Known::Yes(found.found.remove(group[0]));
+            }
+            match found.found.len() {
+                1 => Known::Yes(found.found.remove(0)),
+                _ => Known::Unknown(UnknownReason::Ambiguous(Box::from(name))),
+            }
+        }
+        Known::Unknown(reason) => Known::Unknown(reason),
+        Known::No => Known::No,
+    }
 }

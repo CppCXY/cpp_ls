@@ -1009,42 +1009,6 @@ impl ProjectIndex {
         let visibility = index::environment::visibility_at(self, file, guard, offset);
         visibility != Visibility::Inactive
     }
-
-    pub(crate) fn a_guard_is_taken_in_the_includer(
-        &self,
-        file: &Path,
-        guard: FactGuard,
-        offset: usize,
-        visible_from: &Path,
-    ) -> bool {
-        let FactGuard::Region(_) = guard else {
-            return true;
-        };
-        let Some(header) = self.summary(file) else {
-            return false;
-        };
-        let Some(includer) = self.summary(visible_from) else {
-            return false;
-        };
-        let wanted = normalize(file);
-        let Some(include) = includer.includes.iter().find(|include| {
-            include
-                .resolved
-                .as_deref()
-                .is_some_and(|resolved| normalize(resolved) == wanted)
-        }) else {
-            return false;
-        };
-        let seed = self.macros_at(visible_from, include.range.start_offset);
-        let visibility = header.guards.visibility_of(guard, offset, |condition_at| {
-            index::environment::MacrosHere::from_summary(
-                seed.clone(),
-                header.as_ref(),
-                condition_at,
-            )
-        });
-        visibility != Visibility::Inactive
-    }
 }
 
 /// **`std::pair`'s two members as a member list** — the one standard shape whose members are fixed by its arguments

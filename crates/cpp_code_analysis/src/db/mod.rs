@@ -335,8 +335,7 @@ impl CppSnapshot {
 
     pub fn definition_by_name(&self, name: &str, from: &Path) -> Option<Known<ProjectDefinition>> {
         self.workspace_files_input()?;
-        let index = index::project::ProjectIndex::from_snapshot(self);
-        Some(index.definition(name, from))
+        Some(index::project::definition_with(self, name, from))
     }
 
     pub fn definitions_by_name(
@@ -345,8 +344,7 @@ impl CppSnapshot {
         from: &Path,
     ) -> Option<Known<ProjectDefinitions>> {
         self.workspace_files_input()?;
-        let index = index::project::ProjectIndex::from_snapshot(self);
-        Some(index.definitions(name, from))
+        Some(index::project::definitions_with(self, name, from))
     }
 
     pub fn definition_parts(&self, definition: &ProjectDefinition) -> Option<(PathBuf, DeclFact)> {
@@ -747,6 +745,31 @@ impl CppSnapshot {
         )
     }
 
+    pub fn macros_at(&self, path: &Path, offset: usize) -> include::graph::Marked {
+        let Some(workspace) = self.workspace_file_map_input() else {
+            return include::graph::Marked::default();
+        };
+        let (Some(root_macros), Some(default_macros), Some(overrides)) = (
+            self.root_macros,
+            self.default_macros,
+            self.module_interface_overrides,
+        ) else {
+            return include::graph::Marked::default();
+        };
+        let root = PathKey::new(self.db(), index::project::normalize(path));
+        workspace_macro_state_at(
+            self.db(),
+            workspace,
+            root_macros,
+            default_macros,
+            overrides,
+            root,
+            offset,
+        )
+        .as_ref()
+        .clone()
+    }
+
     pub fn macro_definition(
         &self,
         name: &str,
@@ -935,6 +958,14 @@ impl index::project::VisibilityReader for CppSnapshot {
 
     fn file_id_of(&self, path: &Path) -> Option<FileId> {
         self.file_id_of_path(path)
+    }
+
+    fn macros_at(&self, path: &Path, offset: usize) -> include::graph::Marked {
+        self.macros_at(path, offset)
+    }
+
+    fn fact(&self, reference: index::project::FactRef) -> Option<DeclFact> {
+        self.fact_of_ref(reference)
     }
 }
 
