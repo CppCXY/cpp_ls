@@ -165,28 +165,42 @@ pub async fn on_goto_definition_handler(
                 Known::Yes(found) => found,
                 _ => return template_parameter_location(&view, offset),
             };
-            if found.found.len() != 1 {
-                return None;
-            }
             let found = handlers::references::narrowed_to_the_cursors_class_in_snapshot(
                 &snapshot,
                 &view,
                 offset.get(),
                 found,
             );
-            if found.found.len() != 1 {
+            if found.found.len() > 1
+                && found.found.iter().any(|declaration| {
+                    snapshot
+                        .definition_parts(declaration)
+                        .is_some_and(|(_, fact)| fact.kind == cpp_code_analysis::DeclKind::Function)
+                })
+            {
+                // Function overloads need the Session's argument-driven ordering to choose the first
+                // location; leave that set to the fallback instead of returning an ambiguous order.
                 return None;
             }
-            let (file, fact) = snapshot.definition_parts(&found.found[0])?;
-            let held = snapshot.file(snapshot.file_id_for_path(&file)?)?;
-            let range = Range::new(
-                position_in_file(&held, fact.name_range.start_offset)?,
-                position_in_file(&held, fact.name_range.end_offset())?,
-            );
-            Some(GotoDefinitionResponse::Scalar(Location {
-                uri: path_to_uri(&file)?,
-                range,
-            }))
+            let found = definitions_where_there_are_bodies_in_snapshot(&snapshot, found);
+            let mut locations = Vec::new();
+            for declaration in &found.found {
+                let (file, fact) = snapshot.definition_parts(declaration)?;
+                let held = snapshot.file(snapshot.file_id_for_path(&file)?)?;
+                let range = Range::new(
+                    position_in_file(&held, fact.name_range.start_offset)?,
+                    position_in_file(&held, fact.name_range.end_offset())?,
+                );
+                locations.push(Location {
+                    uri: path_to_uri(&file)?,
+                    range,
+                });
+            }
+            match locations.len() {
+                0 => None,
+                1 => Some(GotoDefinitionResponse::Scalar(locations.remove(0))),
+                _ => Some(GotoDefinitionResponse::Array(locations)),
+            }
         })
         .await;
     match snapshot_answer {
@@ -721,6 +735,96 @@ impl RegisterCapabilities for DefinitionCapabilities {
     fn register_capabilities(server_capabilities: &mut ServerCapabilities, _: &ClientCapabilities) {
         server_capabilities.definition_provider = Some(OneOf::Left(true));
     }
+}
+
+fn definitions_where_there_are_bodies_in_snapshot(
+    snapshot: &cpp_code_analysis::db::CppSnapshot,
+    found: ProjectDefinitions,
+) -> ProjectDefinitions {
+    if found.found.len() < 2 {
+        return found;
+    }
+    let written_as_a_definition: Vec<bool> = found
+        .found
+        .iter()
+        .map(|declaration| {
+            snapshot
+                .definition_parts(declaration)
+                .is_some_and(|(file, fact)| {
+                    is_written_as_a_definition_in_snapshot(snapshot, &file, &fact)
+                })
+        })
+        .collect();
+    let describe =
+        |declaration: &ProjectDefinition| -> Option<(std::path::PathBuf, Option<String>, String)> {
+            let (file, fact) = snapshot.definition_parts(declaration)?;
+            Some((
+                file,
+                fact.scope.clone().map(|scope| scope.to_string()),
+                fact.name.to_string(),
+            ))
+        };
+    let groups_with_a_body: std::collections::HashSet<(
+        std::path::PathBuf,
+        Option<String>,
+        String,
+    )> = found
+        .found
+        .iter()
+        .zip(&written_as_a_definition)
+        .filter(|(_, definition)| **definition)
+        .filter_map(|(declaration, _)| describe(declaration))
+        .collect();
+    if groups_with_a_body.is_empty() {
+        return found;
+    }
+    let kept: Vec<ProjectDefinition> = found
+        .found
+        .into_iter()
+        .zip(written_as_a_definition)
+        .filter(|(declaration, definition)| {
+            describe(declaration)
+                .is_none_or(|group| !groups_with_a_body.contains(&group) || *definition)
+        })
+        .map(|(declaration, _)| declaration)
+        .collect();
+    ProjectDefinitions {
+        found: kept,
+        ..found
+    }
+}
+
+fn is_written_as_a_definition_in_snapshot(
+    snapshot: &cpp_code_analysis::db::CppSnapshot,
+    file: &std::path::Path,
+    fact: &DeclFact,
+) -> bool {
+    let Some(text) = snapshot
+        .file_id_of_path(file)
+        .and_then(|id| snapshot.file(id))
+        .map(|file| file.text)
+    else {
+        return false;
+    };
+    let start = fact.range.start_offset.min(text.len());
+    let end = fact.range.end_offset().min(text.len());
+    let Some(written) = text.get(start..end) else {
+        return false;
+    };
+    if written.trim_end().ends_with(';') {
+        return false;
+    }
+    if written.contains('{') {
+        return true;
+    }
+    for character in text.get(end..).unwrap_or_default().chars() {
+        match character {
+            '{' | ':' => return true,
+            ';' => return false,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// **Which declaration a call at this offset means**, as an index into `found.found`.
