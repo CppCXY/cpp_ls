@@ -325,6 +325,9 @@ Known temporary compromises which must be removed, not extended:
 - Snapshot name-level reference search exists for global/free symbols (no enclosing-class filter): it resolves
   declarations via `definitions_at`, searches through `with_read_index`, and filters function locals from snapshot
   views. `documentHighlight` uses it when the cursor is not in a class; class-scoped symbol highlights still fall back.
+- `CppSnapshot::symbol_references_of` runs the index symbol-reference query with a snapshot-backed `FileProvider`
+  (Mutex-wrapped snapshot because Salsa's database clone is not `Sync`). `textDocument/references` uses a snapshot
+  fast path for non-macro global/free symbols; macros and class-scoped names still use the Session pipeline.
 
 ## Migration inventory
 

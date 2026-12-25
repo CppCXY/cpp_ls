@@ -171,3 +171,9 @@ transient read index 的 macro fallback。新增 `CppSnapshot::with_read_index`�
 新增 `name_level_offsets_in_snapshot`：对不在 class 中的全局/自由函数符号，用 snapshot definitions + with_read_index
 + snapshot views 做 name-level reference 搜索；documentHighlight 的符号路径先走它；class-scoped 仍回退 Session
 （需要 type_at 类过滤）。
+
+## Step 4 扩展：references 的全局非宏符号
+
+新增 `CppSnapshot::symbol_references_of`，用 Mutex 包裹 snapshot 的 `SnapshotFiles` 实现 `FileProvider`。
+references handler 先用 snapshot 的 written token + `files_defining_macro` 排除宏，再对 global/free/非 class
+符号用 `definitions_at` + `symbol_references_of` 完整回答；宏与 class-scoped 名称回退 Session。

@@ -264,6 +264,23 @@ impl CppSnapshot {
             .map(|spelling| spelling.to_string())
     }
 
+    pub fn symbol_references_of(
+        &self,
+        fact: &DeclFact,
+        file: PathBuf,
+        budget: crate::ReferenceBudget,
+    ) -> Option<crate::Known<crate::SymbolReferences>> {
+        self.workspace_files_input()?;
+        let index = crate::index::project::ProjectIndex::from_snapshot(self);
+        let files = SnapshotFiles {
+            snapshot: std::sync::Mutex::new(self.clone()),
+        };
+        let symbol = crate::SymbolToFind::of(fact, file);
+        Some(crate::index::references::symbol_references(
+            &index, &files, &symbol, budget,
+        ))
+    }
+
     pub fn file_summary_input(&self, path: &str) -> Option<FileSummaryInput> {
         self.summaries.get(path).copied()
     }
@@ -332,6 +349,26 @@ impl CppSnapshot {
         self.cooked_shapes
             .get(&(path.to_string(), reading))
             .copied()
+    }
+}
+
+struct SnapshotFiles {
+    snapshot: std::sync::Mutex<CppSnapshot>,
+}
+
+impl crate::FileProvider for SnapshotFiles {
+    fn read(&self, path: &Path) -> Option<String> {
+        let snapshot = self.snapshot.lock().ok()?;
+        let id = snapshot.file_id_for_path(path)?;
+        Some(snapshot.source(id)?.text(snapshot.db()).to_string())
+    }
+
+    fn exists(&self, path: &Path) -> bool {
+        self.snapshot
+            .lock()
+            .ok()
+            .and_then(|snapshot| snapshot.file_id_for_path(path))
+            .is_some()
     }
 }
 

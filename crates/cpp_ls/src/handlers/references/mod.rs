@@ -48,7 +48,9 @@ use lsp_types::{ClientCapabilities, Location, ReferenceParams, ServerCapabilitie
 use tokio_util::sync::CancellationToken;
 
 use super::RegisterCapabilities;
-use crate::context::{RequestOutcome, ServerContextSnapshot, snapshot_query};
+use crate::context::{
+    RequestOutcome, ServerContextSnapshot, snapshot_database_query, snapshot_query,
+};
 use crate::util::{path_to_uri, position_in_file, uri_to_file_path};
 
 pub async fn on_references(
@@ -59,6 +61,63 @@ pub async fn on_references(
     let uri = params.text_document_position.text_document.uri;
     let position = params.text_document_position.position;
     let include_declaration = params.context.include_declaration;
+
+    let snapshot_uri = uri.clone();
+    let snapshot_position = position.clone();
+    let snapshot_answer =
+        snapshot_database_query(context.analysis(), cancel_token.clone(), move |snapshot| {
+            let path = uri_to_file_path(&snapshot_uri)?;
+            let id = snapshot.file_id_for_path(&path)?;
+            let written = snapshot.written_file(id)?;
+            let in_the_file =
+                util::file_offset_at_position_in_written(&written.tokens, snapshot_position)?;
+            if let Some(token) = written.tokens.tokens.iter().find(|token| {
+                token.kind == cpp_parser::CppTokenKind::Identifier
+                    && token.range.start_offset <= in_the_file.get()
+                    && in_the_file.get() < token.range.end_offset()
+            }) {
+                let name = written
+                    .tokens
+                    .source
+                    .get(token.range.start_offset..token.range.end_offset())?;
+                let is_macro = snapshot
+                    .with_read_index(|index| !index.files_defining_macro(name).is_empty())?;
+                if is_macro {
+                    return None;
+                }
+            }
+            let view = snapshot.view(&path)?;
+            let offset = view.reading_offset_of(in_the_file)?;
+            let Known::Yes(defined) = snapshot.definitions_at(&view, offset)? else {
+                return None;
+            };
+            let first = defined.found.first()?;
+            let (first_file, first_fact) = snapshot.definition_parts(first)?;
+            let places =
+                places_of_in_snapshot(&snapshot, &first_fact, first_file, include_declaration)?;
+            Some(
+                places
+                    .into_iter()
+                    .filter_map(|(file, range)| {
+                        let held = snapshot
+                            .file_id_for_path(&file)
+                            .and_then(|id| snapshot.file(id))?;
+                        let start = position_in_file(&held, range.start_offset)?;
+                        let end = position_in_file(&held, range.end_offset())?;
+                        Some(Location {
+                            uri: path_to_uri(&file)?,
+                            range: lsp_types::Range::new(start, end),
+                        })
+                    })
+                    .collect(),
+            )
+        })
+        .await;
+    match snapshot_answer {
+        RequestOutcome::Ready(locations) => return RequestOutcome::Ready(locations),
+        RequestOutcome::Cancelled(source) => return RequestOutcome::Cancelled(source),
+        RequestOutcome::Missing | RequestOutcome::Failed { .. } => {}
+    }
 
     snapshot_query(context.analysis(), cancel_token, move |session| {
         let path = uri_to_file_path(&uri)?;
@@ -565,6 +624,41 @@ pub fn places_of<F: FileProvider + Clone>(
     }
 
     Known::Yes(places)
+}
+
+fn places_of_in_snapshot(
+    snapshot: &CppSnapshot,
+    fact: &DeclFact,
+    file: std::path::PathBuf,
+    include_declaration: bool,
+) -> Option<Vec<(std::path::PathBuf, SourceRange)>> {
+    let owner = match (fact.scope.as_deref(), fact.kind) {
+        (Some(scope), _) if scope != fact.name => Some(scope.to_string()),
+        _ => None,
+    };
+    if owner.is_some() {
+        return None;
+    }
+    let Known::Yes(found) =
+        snapshot.symbol_references_of(fact, file, ReferenceBudget::default())?
+    else {
+        return None;
+    };
+    let mut places = Vec::new();
+    for reference_group in &found.files {
+        for reference in &reference_group.references {
+            if !include_declaration
+                && matches!(
+                    reference.kind,
+                    ReferenceKind::Declaration | ReferenceKind::Definition
+                )
+            {
+                continue;
+            }
+            places.push((reference_group.file.clone(), reference.range));
+        }
+    }
+    Some(places)
 }
 
 /// The locations of a **name** — a function, a class, a variable — as opposed to a macro's.
