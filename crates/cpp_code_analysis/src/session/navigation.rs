@@ -210,9 +210,7 @@ impl<F: FileProvider + Clone> Session<F> {
                 }
                 let spelling = target.spelled_for_a_lookup();
                 let kind = self
-                    .store
-                    .index()
-                    .definition(spelling, &view.path)
+                    .definition_by_name(spelling, &view.path)
                     .value()
                     .and_then(|found| {
                         self.store.index().definition_fact(&found).and_then(|fact| {
@@ -266,9 +264,7 @@ impl<F: FileProvider + Clone> Session<F> {
                     let kind = if is_a_keyword {
                         Some(semantic::NameKind::Keyword)
                     } else {
-                        self.store
-                            .index()
-                            .definition(spelling, &view.path)
+                        self.definition_by_name(spelling, &view.path)
                             .value()
                             .and_then(|found| {
                                 self.store.index().definition_fact(&found).and_then(|fact| {

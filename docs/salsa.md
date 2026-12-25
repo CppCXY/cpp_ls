@@ -184,9 +184,10 @@ In progress / do not mistake for finished:
 - **refinement request is explicit result**: `ProjectIndex::refinement_misses(name, visible_from)` is a pure
   result; `ask_for_refinement`, `take_refinement_asks` and the `ProjectIndex.refinement_asks` Mutex are deleted.
   `Session::definition` / `Session::definitions` call `want_refinement` for those paths after a qualified
-  `NotDeclaredHere`. The pump no longer drains a ProjectIndex queue. Other direct `ProjectIndex::definition` /
-  `kind_of` / `visible_declaration_files` callers do not currently queue refinements unless they call
-  `refinement_misses` explicitly (follow-up when they are moved behind a Session facade).
+  `NotDeclaredHere`. The pump no longer drains a ProjectIndex queue. Session-facing callers use the public
+  `Session::definition_by_name` / `definitions_by_name` / `kind_of_by_name` facade, which collects
+  `refinement_misses` into `want_refinement`; direct `ProjectIndex` lookups remain pure/no-queue (internal
+  sema/index helpers use the pure path).
 
 - **answered-guard bundle memo removed**: `AnsweredGuardsInput`/`Value`/`Entry`, host storage, install/read helpers
   and the session's pre-collection/install pass are deleted; guard checks call pure `visibility_at` → `macros_at`.

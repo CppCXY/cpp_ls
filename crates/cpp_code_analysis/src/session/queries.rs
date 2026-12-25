@@ -256,7 +256,7 @@ impl<F: FileProvider + Clone> Session<F> {
             .trim_end();
         let alias_name = the_template_name_before(before)?;
 
-        let Known::Yes(definitions) = self.store.index().definitions(alias_name, &view.path) else {
+        let Known::Yes(definitions) = self.definitions_by_name(alias_name, &view.path) else {
             return None;
         };
         let index = self.store.index();
@@ -292,11 +292,7 @@ impl<F: FileProvider + Clone> Session<F> {
         };
         let parsed = sema::types::parse_type_spelling(&resolved);
         let class = parsed.class_name()?;
-        match self
-            .store
-            .index()
-            .definition(&format!("{class}::{member}"), &view.path)
-        {
+        match self.definition_by_name(&format!("{class}::{member}"), &view.path) {
             Known::Yes(found) => Some(found),
             _ => None,
         }
@@ -386,7 +382,7 @@ impl<F: FileProvider + Clone> Session<F> {
     /// target is followed — from the fact the index recorded, not from a spelling rule.
     fn files_a_qualified_name_needs(&self, qualifier: &str, from: &Path) -> Vec<PathBuf> {
         let index = self.store.index();
-        let Known::Yes(found) = index.definition(qualifier, from) else {
+        let Known::Yes(found) = self.definition_by_name(qualifier, from) else {
             return Vec::new();
         };
         let Some((found_fact, found_path)) = index.definition_parts(&found) else {
@@ -404,7 +400,7 @@ impl<F: FileProvider + Clone> Session<F> {
                 } else {
                     format!("{scope}::{base}")
                 };
-                if let Known::Yes(class) = index.definition(&qualified, from)
+                if let Known::Yes(class) = self.definition_by_name(&qualified, from)
                     && let Some(path) = index.definition_path(&class)
                 {
                     files.push(path.to_path_buf());
@@ -574,6 +570,46 @@ impl<F: FileProvider + Clone> Session<F> {
             for path in self.store.index().refinement_misses(name, &view.path) {
                 self.want_refinement(&path);
             }
+        }
+        found
+    }
+
+    fn note_refinement_miss(&self, name: &str, visible_from: &Path) {
+        for path in self.store.index().refinement_misses(name, visible_from) {
+            self.want_refinement(&path);
+        }
+    }
+
+    /// Refinement-aware Session facade for a qualified-name definition lookup by spelling. Pure callers keep using
+    /// `ProjectIndex::definition`; a client-facing request routes a miss's files into `want_refinement`.
+    pub fn definition_by_name(&self, name: &str, visible_from: &Path) -> Known<ProjectDefinition> {
+        let found = self.store.index().definition(name, visible_from);
+        if matches!(&found, Known::Unknown(UnknownReason::NotDeclaredHere(_))) {
+            self.note_refinement_miss(name, visible_from);
+        }
+        found
+    }
+
+    pub fn definitions_by_name(
+        &self,
+        name: &str,
+        visible_from: &Path,
+    ) -> Known<ProjectDefinitions> {
+        let found = self.store.index().definitions(name, visible_from);
+        if matches!(&found, Known::Unknown(UnknownReason::NotDeclaredHere(_))) {
+            self.note_refinement_miss(name, visible_from);
+        }
+        found
+    }
+
+    pub fn kind_of_by_name(
+        &self,
+        name: &str,
+        visible_from: &Path,
+    ) -> Known<crate::index::project::IndexedKind> {
+        let found = self.store.index().kind_of(name, visible_from);
+        if matches!(&found, Known::Unknown(UnknownReason::NotDeclaredHere(_))) {
+            self.note_refinement_miss(name, visible_from);
         }
         found
     }

@@ -81,5 +81,6 @@ member-list / completion 的 host answer memo。派生答案现在从显式 Sals
 - `Session::definition` 和 `Session::definitions` 在 `NotDeclaredHere` 后调用
   `refinement_misses`，然后把结果交给现有 `Session::want_refinement`（Session 自己的 queue）；
 - pump 不再从 `ProjectIndex` drain refinement requests；
-- 注意：其他直接调用 `ProjectIndex::definition` / `kind_of` / `visible_declaration_files` 的旧路径不再自动
-  enqueue refinement；后续逐一切到显式结果或 Session facade。
+- cpp_ls handler 与 Session 内部可访问 Session 的 definition/kind_of 调用已切到
+  `definition_by_name` / `definitions_by_name` / `kind_of_by_name`，继续把 miss 的 `refinement_misses` 显式交给
+  `want_refinement`；纯 index/sema 内部调用保持无副作用，不自动 enqueue。

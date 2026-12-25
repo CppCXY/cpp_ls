@@ -1037,7 +1037,7 @@ impl<F: FileProvider + Clone> Session<F> {
         {
             return Some(value);
         }
-        if let Known::Yes(found) = self.store.index().definition(dimension, &view.path) {
+        if let Known::Yes(found) = self.definition_by_name(dimension, &view.path) {
             if let Some(value) = self.the_constant_a_declaration_writes(&found) {
                 return Some(value);
             }
@@ -1099,7 +1099,7 @@ impl<F: FileProvider + Clone> Session<F> {
     /// `type_of` is then its own name, which says nothing about a target and must fall through to the class's
     /// member list. Only a target that is a different spelling is followed.
     fn the_size_of_an_alias(&self, view: &FileView, head: &str) -> Option<Option<(usize, usize)>> {
-        let Known::Yes(alias) = self.store.index().definition(head, &view.path) else {
+        let Known::Yes(alias) = self.definition_by_name(head, &view.path) else {
             return None;
         };
         let alias_fact = self.store.index().definition_fact(&alias)?;
@@ -1148,11 +1148,7 @@ impl<F: FileProvider + Clone> Session<F> {
         written_type: &str,
         asked_from: &Path,
     ) -> Option<TheClassAsWritten> {
-        let found = self
-            .store
-            .index()
-            .definition(written_type, asked_from)
-            .value()?;
+        let found = self.definition_by_name(written_type, asked_from).value()?;
         let path = self.definition_path(&found)?;
         let text = self.text(&path)?;
         let summary = self.store.index().summary(&path)?;
@@ -1439,7 +1435,7 @@ impl<F: FileProvider + Clone> Session<F> {
         // **A typedef is the type it names.** Real C decides its members through one — neovim's `file_buffer` has
         // `pos_T b_op_start`, `handle_T handle`, `memline_T b_ml` — so without this the layout of most real structs
         // is "not computed". The alias's own fact holds the spelling it expands to.
-        if let Known::Yes(aliased) = self.store.index().definition(spelled, &view.path)
+        if let Known::Yes(aliased) = self.definition_by_name(spelled, &view.path)
             && let Some(aliased_fact) = self.store.index().definition_fact(&aliased)
             && let Some(target) = self.store.index().type_spelling_of(&aliased_fact)
             && target.as_str() != spelled
@@ -1559,7 +1555,7 @@ impl<F: FileProvider + Clone> Session<F> {
         arguments: &[String],
         path: &Path,
     ) -> Option<String> {
-        let known = self.store.index().definition(head, path).value()?;
+        let known = self.definition_by_name(head, path).value()?;
         let known = self.store.index().definition_fact(&known)?;
         let written = self.store.index().type_spelling_of(&known)?;
         if known.parameters().is_empty() {
@@ -1615,7 +1611,7 @@ impl<F: FileProvider + Clone> Session<F> {
         if !declares_static_class || already_generated {
             return Known::Yes(list);
         }
-        let Known::Yes(declared) = index.definition(written_type, path) else {
+        let Known::Yes(declared) = self.definition_by_name(written_type, path) else {
             return Known::Yes(list);
         };
         let Some((_declared_in, declared_fact)) = self.definition_parts(&declared) else {

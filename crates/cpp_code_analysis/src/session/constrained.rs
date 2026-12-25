@@ -136,7 +136,7 @@ impl<F: FileProvider + Clone> Session<F> {
     /// the call names — the concept's parameter is its own (`{ t.foo() }`), so the expression's text cannot be
     /// compared with the reader's.
     fn the_result_concepts_of(&self, concept: &str, path: &Path, member: &str) -> Vec<String> {
-        let Some(found) = self.store.index().definition(concept, path).value() else {
+        let Some(found) = self.definition_by_name(concept, path).value() else {
             return Vec::new();
         };
         let Some((file, fact)) = self.definition_parts(&found) else {
@@ -225,7 +225,7 @@ impl<F: FileProvider + Clone> Session<F> {
             return;
         }
         visited.push(concept.to_string());
-        let Some(found) = self.store.index().definition(concept, path).value() else {
+        let Some(found) = self.definition_by_name(concept, path).value() else {
             return;
         };
         let Some((file, fact)) = self.definition_parts(&found) else {

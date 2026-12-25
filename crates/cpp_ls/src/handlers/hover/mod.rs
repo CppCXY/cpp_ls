@@ -731,7 +731,7 @@ pub fn hover(
         // **The punctuation a reference may add.** ``[`f()`]`` and ``[`MAX!`]`` say what a reader means — that it is a
         // call, that it is a macro — and neither is part of the name.
         let spelling = target.spelled_for_a_lookup();
-        if let Known::Yes(found) = session.index().definition(spelling, &view.path) {
+        if let Known::Yes(found) = session.definition_by_name(spelling, &view.path) {
             return Some(markdown(declaration_markdown(session, view, &found, None)));
         }
         // **A macro has no declaration to name**, so it is the second question rather than a spelling of the first —
@@ -3905,7 +3905,7 @@ fn a_using_declarations_type(
     if target.is_empty() || target.contains('(') {
         return None;
     }
-    let Known::Yes(found) = session.index().definition(target, &view.path) else {
+    let Known::Yes(found) = session.definition_by_name(target, &view.path) else {
         return None;
     };
     session

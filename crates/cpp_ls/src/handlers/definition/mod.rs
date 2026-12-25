@@ -376,7 +376,7 @@ fn definition_of_a_documentation_link<F: FileProvider + Clone>(
     // **The punctuation a reference may add**: ``[`f()`]`` and ``[`MAX!`]`` say what a reader means, and neither the
     // parentheses nor the bang is part of the name.
     let spelling = target.spelled_for_a_lookup();
-    if let Known::Yes(found) = session.index().definition(spelling, &view.path) {
+    if let Known::Yes(found) = session.definition_by_name(spelling, &view.path) {
         let (file, fact) = session.definition_parts(&found)?;
         let uri = path_to_uri(&file)?;
         let declaring = session.file_id(&file).and_then(|id| session.file(id))?;

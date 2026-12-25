@@ -122,7 +122,7 @@ pub fn supertypes_of<F: FileProvider + Clone>(
     file: &std::path::Path,
     name: &str,
 ) -> Vec<TypeHierarchyItem> {
-    let Known::Yes(class) = session.index().definition(name, file) else {
+    let Known::Yes(class) = session.definition_by_name(name, file) else {
         return Vec::new();
     };
     let Some((class_file, class_fact)) = session.definition_parts(&class) else {
@@ -132,9 +132,9 @@ pub fn supertypes_of<F: FileProvider + Clone>(
     // **The bases as the class wrote them**, then each resolved from the class's own file — where the names are
     // visible. A base that does not resolve whole is tried as its last segment: see the module documentation.
     for base in class_fact.bases() {
-        let resolved = match session.index().definition(base, &class_file) {
+        let resolved = match session.definition_by_name(base, &class_file) {
             Known::Yes(found) => Some(found),
-            _ => match session.index().definition(last_segment(base), &class_file) {
+            _ => match session.definition_by_name(last_segment(base), &class_file) {
                 Known::Yes(found) => Some(found),
                 _ => None,
             },

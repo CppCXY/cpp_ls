@@ -1027,7 +1027,7 @@ fn include_fix<F: FileProvider + Clone>(
     for name in wanted {
         if !names.contains(name)
             && !matches!(
-                context.session.index().definition(name, &context.view.path),
+                context.session.definition_by_name(name, &context.view.path),
                 Known::Yes(_)
             )
         {
