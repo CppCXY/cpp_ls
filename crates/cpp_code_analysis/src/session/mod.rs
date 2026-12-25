@@ -1863,6 +1863,7 @@ mod lifecycle;
 mod memory;
 mod module_graph;
 mod navigation;
+pub use navigation::selection_chain_of_view;
 mod pump;
 mod queries;
 /// **What each name in a file is** --- the classification the highlighter is drawn from.

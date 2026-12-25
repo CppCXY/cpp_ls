@@ -294,6 +294,9 @@ Known temporary compromises which must be removed, not extended:
 - `textDocument/documentSymbol` tries this snapshot path first. If no published rendering is available it falls back
   to the existing Session query path, preserving the old cook-on-request contract while the warm path no longer
   waits on the Session read lock.
+- `CppSnapshot` now also exposes the VFS-shaped source (`file`), `written_file` and `folding_ranges`, plus
+  `selection_chain_of_view` as a free function. `textDocument/foldingRange` and `textDocument/selectionRange` use
+  the same snapshot-first/fallback pattern.
 
 ## Migration inventory
 

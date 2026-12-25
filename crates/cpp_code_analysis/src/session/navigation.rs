@@ -379,40 +379,7 @@ impl<F: FileProvider + Clone> Session<F> {
     /// **Three facts, one rule**: a selection, a fold and a doc comment are things the reader sees in their buffer,
     /// so they are asked of the buffer.
     pub fn selection_chain(&self, view: &FileView, offset: FileOffset) -> Vec<SourceRange> {
-        let rendered = view.written_text().is_some();
-        let reading = if rendered {
-            let Some(reading) = view.reading_offset_of(offset) else {
-                return Vec::new();
-            };
-            reading
-        } else {
-            ReadingOffset::new(offset.get())
-        };
-        let mut chain: Vec<SourceRange> = file::view::selection_chain_of(&view.root, reading.get())
-            .into_iter()
-            .filter_map(|range| {
-                if !rendered {
-                    return Some(range);
-                }
-                let start = view.file_offset_of(ReadingOffset::new(range.start_offset))?;
-                let end = view.file_offset_of_end(ReadingOffset::new(range.end_offset()))?;
-                let length = end.get().saturating_sub(start.get());
-                let contains = start.get() <= offset.get() && offset.get() < end.get();
-                contains.then_some(SourceRange::new(start.get(), length))
-            })
-            .collect();
-        if rendered
-            && let Some(written) = view.written_text()
-            && offset.get() < written.len()
-        {
-            let whole = SourceRange::new(0, written.len());
-            if chain.last().is_none_or(|last| {
-                last.start_offset != 0 || last.end_offset() != whole.end_offset()
-            }) {
-                chain.push(whole);
-            }
-        }
-        chain
+        selection_chain_of_view(view, offset)
     }
 
     /// **The file's foldable regions** — see [`crate::folding`].
@@ -508,4 +475,43 @@ impl<F: FileProvider + Clone> Session<F> {
 
         signatures
     }
+}
+
+/// The pure selection-chain computation, usable from a `CppSnapshot` view without a Session.
+pub fn selection_chain_of_view(view: &FileView, offset: FileOffset) -> Vec<SourceRange> {
+    let rendered = view.written_text().is_some();
+    let reading = if rendered {
+        let Some(reading) = view.reading_offset_of(offset) else {
+            return Vec::new();
+        };
+        reading
+    } else {
+        ReadingOffset::new(offset.get())
+    };
+    let mut chain: Vec<SourceRange> = file::view::selection_chain_of(&view.root, reading.get())
+        .into_iter()
+        .filter_map(|range| {
+            if !rendered {
+                return Some(range);
+            }
+            let start = view.file_offset_of(ReadingOffset::new(range.start_offset))?;
+            let end = view.file_offset_of_end(ReadingOffset::new(range.end_offset()))?;
+            let length = end.get().saturating_sub(start.get());
+            let contains = start.get() <= offset.get() && offset.get() < end.get();
+            contains.then_some(SourceRange::new(start.get(), length))
+        })
+        .collect();
+    if rendered
+        && let Some(written) = view.written_text()
+        && offset.get() < written.len()
+    {
+        let whole = SourceRange::new(0, written.len());
+        if chain
+            .last()
+            .is_none_or(|last| last.start_offset != 0 || last.end_offset() != whole.end_offset())
+        {
+            chain.push(whole);
+        }
+    }
+    chain
 }

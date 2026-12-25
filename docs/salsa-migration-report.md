@@ -100,3 +100,9 @@ visible_declarations 文件查找全部通过 snapshot 查询读取。写入路�
 `outline_of_view`。`AnalysisState::query_snapshot` / `snapshot_database_query` 在 compute pool 上用
 `CppSnapshot` 执行闭包，不获取 Session 外层读锁。`textDocument/documentSymbol` 优先走 snapshot 路径；
 没有已发布 rendering 时回退旧 Session 路径，保证原有按需 cook 语义不变。
+
+## Step 4 扩展：文本类请求
+
+`CppSnapshot` 增加 `file` / `written_file` / `folding_ranges` 和纯函数 `selection_chain_of_view`。
+`textDocument/foldingRange` 与 `textDocument/selectionRange` 先走 database snapshot；缺少 published source/rendering
+时回退旧的 Session 查询。现有 Session 的 `folding_ranges` / `selection_chain` 保持兼容。

@@ -120,6 +120,33 @@ impl CppSnapshot {
         self.view_of(self.file_id_for_path(path)?)
     }
 
+    /// The VFS-shaped snapshot of one published source: id, path, text and its line index.
+    pub fn file(&self, id: FileId) -> Option<crate::VfsFile> {
+        let input = self.source(id)?;
+        let text = Arc::clone(input.text(self.db()));
+        Some(crate::VfsFile {
+            id: input.id(self.db()),
+            path: input.path(self.db()).clone(),
+            line_index: Arc::new(LineIndex::parse(&text)),
+            text,
+            open: input.open(self.db()),
+        })
+    }
+
+    pub fn written_file(&self, id: FileId) -> Option<WrittenFile> {
+        let input = self.source(id)?;
+        Some(written_file(self.db(), input).clone())
+    }
+
+    pub fn folding_ranges(&self, id: FileId) -> Option<Vec<crate::folding::Fold>> {
+        let written = self.written_file(id)?;
+        Some(crate::folding::folding_ranges_with_directives(
+            &written.tokens.source,
+            &written.tokens.tokens,
+            &written.directives,
+        ))
+    }
+
     pub fn file_summary_input(&self, path: &str) -> Option<FileSummaryInput> {
         self.summaries.get(path).copied()
     }

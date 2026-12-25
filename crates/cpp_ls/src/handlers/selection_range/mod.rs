@@ -19,6 +19,7 @@
 //! asking about a file that is not the one it thinks it is.
 
 use cpp_code_analysis::VfsFile;
+use cpp_code_analysis::session::selection_chain_of_view;
 use cpp_parser::SourceRange;
 use lsp_types::{
     ClientCapabilities, SelectionRange, SelectionRangeParams, SelectionRangeProviderCapability,
@@ -27,7 +28,9 @@ use lsp_types::{
 use tokio_util::sync::CancellationToken;
 
 use super::RegisterCapabilities;
-use crate::context::{RequestOutcome, ServerContextSnapshot, snapshot_query};
+use crate::context::{
+    RequestOutcome, ServerContextSnapshot, snapshot_database_query, snapshot_query,
+};
 use crate::util::{file_offset_at_position_in_written, position_in_file, uri_to_file_path};
 
 pub async fn on_selection_range(
@@ -40,6 +43,30 @@ pub async fn on_selection_range(
 
     // Read in first, under the write lock: the chain is read from the file's own tree, and a file nobody has read
     // has none.
+
+    let snapshot_uri = uri.clone();
+    let snapshot_positions = positions.clone();
+    let snapshot_answer =
+        snapshot_database_query(context.analysis(), cancel_token.clone(), move |snapshot| {
+            let path = uri_to_file_path(&snapshot_uri)?;
+            let id = snapshot.file_id_for_path(&path)?;
+            let written = snapshot.written_file(id)?;
+            let held = snapshot.file(id)?;
+            let view = snapshot.view(&path)?;
+            let mut answered = Vec::with_capacity(snapshot_positions.len());
+            for position in snapshot_positions {
+                let offset = file_offset_at_position_in_written(&written.tokens, position)?;
+                let chain = selection_chain_of_view(&view, offset);
+                answered.push(chain_of(&held, &chain)?);
+            }
+            Some(answered)
+        })
+        .await;
+    match snapshot_answer {
+        RequestOutcome::Ready(ranges) => return RequestOutcome::Ready(ranges),
+        RequestOutcome::Cancelled(source) => return RequestOutcome::Cancelled(source),
+        RequestOutcome::Missing | RequestOutcome::Failed { .. } => {}
+    }
 
     snapshot_query(context.analysis(), cancel_token, move |session| {
         let path = uri_to_file_path(&uri)?;

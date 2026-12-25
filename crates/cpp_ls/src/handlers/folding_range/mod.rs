@@ -30,7 +30,9 @@ use lsp_types::{
 use tokio_util::sync::CancellationToken;
 
 use super::RegisterCapabilities;
-use crate::context::{RequestOutcome, ServerContextSnapshot, snapshot_query};
+use crate::context::{
+    RequestOutcome, ServerContextSnapshot, snapshot_database_query, snapshot_query,
+};
 use crate::util::{position_in_file, uri_to_file_path};
 
 pub async fn on_folding_range(
@@ -41,6 +43,27 @@ pub async fn on_folding_range(
     let uri = params.text_document.uri;
 
     // Read in first, under the write lock: folding needs the file's text, and a file nobody has read has none.
+
+    let snapshot_uri = uri.clone();
+    let snapshot_answer =
+        snapshot_database_query(context.analysis(), cancel_token.clone(), move |snapshot| {
+            let path = uri_to_file_path(&snapshot_uri)?;
+            let id = snapshot.file_id_for_path(&path)?;
+            let held = snapshot.file(id)?;
+            Some(
+                snapshot
+                    .folding_ranges(id)?
+                    .into_iter()
+                    .filter_map(|fold| folding_range_of(&held, fold))
+                    .collect(),
+            )
+        })
+        .await;
+    match snapshot_answer {
+        RequestOutcome::Ready(ranges) => return RequestOutcome::Ready(ranges),
+        RequestOutcome::Cancelled(source) => return RequestOutcome::Cancelled(source),
+        RequestOutcome::Missing | RequestOutcome::Failed { .. } => {}
+    }
 
     snapshot_query(context.analysis(), cancel_token, move |session| {
         let path = uri_to_file_path(&uri)?;
