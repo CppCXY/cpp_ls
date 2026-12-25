@@ -111,6 +111,34 @@ pub async fn on_incoming_calls(
         return RequestOutcome::Missing;
     };
 
+    let snapshot_path = path.clone();
+    let snapshot_item = item.clone();
+    let snapshot_answer =
+        snapshot_database_query(context.analysis(), cancel_token.clone(), move |snapshot| {
+            let view = snapshot.view(&snapshot_path)?;
+            let offset = offset_at_position(&view, snapshot_item.selection_range.start)?;
+            let Known::Yes(defined) = snapshot.definitions_at(&view, offset)? else {
+                return None;
+            };
+            let target = snapshot
+                .definition_parts(defined.found.first()?)?
+                .1
+                .name
+                .to_string();
+            Some(incoming_calls_in_snapshot(
+                &snapshot,
+                &view,
+                offset.get(),
+                &target,
+            )?)
+        })
+        .await;
+    match snapshot_answer {
+        RequestOutcome::Ready(calls) => return RequestOutcome::Ready(calls),
+        RequestOutcome::Cancelled(source) => return RequestOutcome::Cancelled(source),
+        RequestOutcome::Missing | RequestOutcome::Failed { .. } => {}
+    }
+
     snapshot_query(context.analysis(), cancel_token, move |session| {
         let view = session.view_of_the_rendering_now(&path)?;
         // The name the item points at: its `selection_range`'s start is the declaration's own name.
@@ -643,6 +671,179 @@ fn outgoing_calls_in_snapshot(
         .into_iter()
         .map(|(to, from_ranges)| CallHierarchyOutgoingCall { to, from_ranges })
         .collect()
+}
+
+fn incoming_calls_in_snapshot(
+    snapshot: &CppSnapshot,
+    view: &FileView,
+    offset: usize,
+    _name: &str,
+) -> Option<Vec<CallHierarchyIncomingCall>> {
+    let references = handlers::references::name_level_offsets_in_snapshot(
+        snapshot,
+        view,
+        file::coordinates::ReadingOffset::new(offset),
+        false,
+    )?;
+    let mut parsed: HashMap<PathBuf, Option<FileView>> = HashMap::new();
+    let mut callers: Vec<(CallHierarchyItem, Vec<Range>)> = Vec::new();
+    for (file, range) in references {
+        let Some(held) = snapshot
+            .file_id_for_path(&file)
+            .and_then(|id| snapshot.file(id))
+        else {
+            continue;
+        };
+        let parsed_view = parsed
+            .entry(file.clone())
+            .or_insert_with(|| snapshot.view(&file))
+            .as_ref();
+        let Some(parsed_view) = parsed_view else {
+            continue;
+        };
+        let Some(start) =
+            parsed_view.reading_offset_of(file::coordinates::FileOffset::new(range.start_offset))
+        else {
+            continue;
+        };
+        let Some(end) =
+            parsed_view.reading_offset_of(file::coordinates::FileOffset::new(range.end_offset()))
+        else {
+            continue;
+        };
+        let reading = SourceRange::new(start.get(), end.get().saturating_sub(start.get()));
+        if is_a_declaration(parsed_view, reading) {
+            continue;
+        }
+        if !is_a_call(&held.text, range) {
+            continue;
+        }
+        let Some(caller) =
+            the_caller_of_in_snapshot(snapshot, parsed_view, &file, reading.start_offset)
+        else {
+            continue;
+        };
+        let (Some(start), Some(end)) = (
+            position_in_file(&held, range.start_offset),
+            position_in_file(&held, range.end_offset()),
+        ) else {
+            continue;
+        };
+        let call = Range::new(start, end);
+        match callers.iter_mut().find(|(item, _)| {
+            item.uri == caller.uri && item.selection_range == caller.selection_range
+        }) {
+            Some((_, ranges)) => {
+                if !ranges.contains(&call) {
+                    ranges.push(call);
+                }
+            }
+            None => callers.push((caller, vec![call])),
+        }
+    }
+    Some(
+        callers
+            .into_iter()
+            .map(|(from, from_ranges)| CallHierarchyIncomingCall { from, from_ranges })
+            .collect(),
+    )
+}
+
+fn the_caller_of_in_snapshot(
+    snapshot: &CppSnapshot,
+    view: &FileView,
+    file: &std::path::Path,
+    offset: usize,
+) -> Option<CallHierarchyItem> {
+    let held = snapshot.file(snapshot.file_id_for_path(file)?)?;
+    let into_the_file = |start: usize, end: usize| -> Option<(usize, usize)> {
+        if view.written_text().is_none() {
+            return Some((start, end));
+        }
+        let start = view.file_offset_of(file::coordinates::ReadingOffset::new(start))?;
+        let end = view.file_offset_of_end(file::coordinates::ReadingOffset::new(end))?;
+        Some((start.get(), end.get()))
+    };
+    let mut node = view.root.clone();
+    loop {
+        let mut child = None;
+        for candidate in node.children() {
+            let range = candidate.text_range();
+            let start = usize::from(range.start());
+            let end = usize::from(range.end());
+            if offset >= start && offset < end {
+                child = Some(candidate);
+                break;
+            }
+        }
+        match child {
+            Some(child) => node = child,
+            None => break,
+        }
+    }
+    let mut current = Some(node);
+    while let Some(node) = current {
+        let body = node.children().find(|child| {
+            matches!(
+                CppSyntaxKind::from(child.kind()),
+                CppSyntaxKind::CompoundStat
+            )
+        });
+        let body = body.filter(|body| {
+            let range = body.text_range();
+            offset >= usize::from(range.start()) && offset < usize::from(range.end())
+        });
+        if body.is_some() {
+            let declarator = node.children().find(|child| {
+                matches!(
+                    CppSyntaxKind::from(child.kind()),
+                    CppSyntaxKind::InitDeclarator
+                )
+            });
+            let name_node = declarator.as_ref().and_then(|declarator| {
+                let outer = declarator
+                    .children()
+                    .find(|child| {
+                        matches!(CppSyntaxKind::from(child.kind()), CppSyntaxKind::Declarator)
+                    })
+                    .unwrap_or_else(|| declarator.clone());
+                outer.children().find(|child| {
+                    matches!(CppSyntaxKind::from(child.kind()), CppSyntaxKind::NameExpr)
+                })
+            })?;
+            let name = name_node.text().to_string().trim().to_string();
+            if name.is_empty() {
+                return None;
+            }
+            let uri = path_to_uri(file)?;
+            let (range_start, range_end) = into_the_file(
+                usize::from(node.text_range().start()),
+                usize::from(node.text_range().end()),
+            )?;
+            let range = span(&held, range_start, range_end)?;
+            let (name_start, name_end) = into_the_file(
+                usize::from(name_node.text_range().start()),
+                usize::from(name_node.text_range().end()),
+            )?;
+            let selection_range = span(&held, name_start, name_end)?;
+            return Some(CallHierarchyItem {
+                name: name.clone(),
+                kind: if name.contains("::") {
+                    SymbolKind::METHOD
+                } else {
+                    SymbolKind::FUNCTION
+                },
+                tags: None,
+                detail: None,
+                uri,
+                range,
+                selection_range,
+                data: None,
+            });
+        }
+        current = node.parent();
+    }
+    None
 }
 
 /// The body of the function the declaration at `offset` names, when this file holds it.

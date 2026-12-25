@@ -318,7 +318,8 @@ Known temporary compromises which must be removed, not extended:
 - `CodeLensConfigInput` publishes the `codeLens.enable` setting from the update boundary; the code-lens anchor
   list reads snapshot view/summary/source + that setting. Lens resolve still uses the Session reference pipeline.
 - `callHierarchy/prepare` and `callHierarchy/outgoingCalls` use `CppSnapshot::definitions_at` plus snapshot
-  `returns_spelling_of`/sources; `incomingCalls` still needs the Session reference pipeline and remains on fallback.
+  `returns_spelling_of`/sources. `incomingCalls` now answers global/free functions from snapshot name-level
+  references and snapshot views; class-scoped names still use the Session reference pipeline.
 - The transient snapshot `ProjectIndex` now inherits the published default-macros table, and
   `CppSnapshot::with_read_index` exposes a scoped call for index-level query helpers without returning the transient
   facade.
