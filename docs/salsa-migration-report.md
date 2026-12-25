@@ -159,3 +159,9 @@ source 和 config 回答；resolve（需要 references）仍回退 Session。
 
 新增 `CppSnapshot::returns_spelling_of` 与 call hierarchy snapshot item/outgoing helpers。prepare 和 outgoingCalls
 先走 snapshot；incomingCalls 仍依赖 Session references pipeline，保留旧路径。
+
+## Snapshot read-index 保真度
+
+`CppSnapshot` 现在携带 `default_macros` input；`ProjectIndex::from_snapshot` 用 published default macros 初始化
+transient read index 的 macro fallback。新增 `CppSnapshot::with_read_index`，为后续把 index-level helper
+（如引用查询、声明 narrowing）接到 snapshot 提供临时借用。

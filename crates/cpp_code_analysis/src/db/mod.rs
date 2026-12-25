@@ -75,6 +75,7 @@ pub struct CppSnapshot {
     unit_closures: Arc<HashMap<String, UnitClosureInput>>,
     unit_closures_table: Option<UnitClosuresInput>,
     root_macros: Option<RootMacrosInput>,
+    default_macros: Option<DefaultMacrosInput>,
     workspace_files: Option<WorkspaceFilesInput>,
     workspace_file_map: Option<WorkspaceFileMapInput>,
     workspace_identity: Option<WorkspaceIdentityInput>,
@@ -201,6 +202,15 @@ impl CppSnapshot {
         Some(index.symbols_matching(query, limit))
     }
 
+    /// Run an index-level query against a temporary read-only `ProjectIndex` facade backed by this snapshot.
+    pub fn with_read_index<R>(
+        &self,
+        f: impl FnOnce(&crate::index::project::ProjectIndex) -> R,
+    ) -> Option<R> {
+        self.workspace_files_input()?;
+        Some(f(&crate::index::project::ProjectIndex::from_snapshot(self)))
+    }
+
     pub fn definition_by_name(
         &self,
         name: &str,
@@ -276,6 +286,11 @@ impl CppSnapshot {
 
     pub fn root_macros_input(&self) -> Option<RootMacrosInput> {
         self.root_macros
+    }
+
+    pub fn default_macros_value(&self) -> Option<Arc<crate::include::graph::Marked>> {
+        let input = self.default_macros?;
+        Some(default_macros(self.db(), input))
     }
 
     pub fn workspace_files_input(&self) -> Option<WorkspaceFilesInput> {
@@ -423,7 +438,7 @@ impl CppDatabaseHost {
             unit_closures: Arc::clone(&snapshot.unit_closures),
             unit_closures_table: snapshot.unit_closures_table,
             root_macros: snapshot.root_macros,
-            default_macros: None,
+            default_macros: snapshot.default_macros,
             workspace_files: snapshot.workspace_files,
             workspace_file_map: snapshot.workspace_file_map,
             workspace_identity: snapshot.workspace_identity,
@@ -451,6 +466,7 @@ impl CppDatabaseHost {
             unit_closures: Arc::clone(&self.unit_closures),
             unit_closures_table: self.unit_closures_table,
             root_macros: self.root_macros,
+            default_macros: self.default_macros,
             workspace_files: self.workspace_files,
             workspace_file_map: self.workspace_file_map,
             workspace_identity: self.workspace_identity,

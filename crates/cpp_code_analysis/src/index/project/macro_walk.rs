@@ -243,6 +243,9 @@ impl ProjectIndex {
     /// queues, so pure index queries can run without the Session lock.
     pub(crate) fn from_snapshot(snapshot: &crate::db::CppSnapshot) -> Self {
         let mut index = Self::new();
+        if let Some(macros) = snapshot.default_macros_value() {
+            index.macros = (*macros).clone();
+        }
         index.database = Arc::new(std::sync::Mutex::new(
             crate::db::CppDatabaseHost::from_snapshot(snapshot),
         ));

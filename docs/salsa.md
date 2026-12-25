@@ -319,6 +319,9 @@ Known temporary compromises which must be removed, not extended:
   list reads snapshot view/summary/source + that setting. Lens resolve still uses the Session reference pipeline.
 - `callHierarchy/prepare` and `callHierarchy/outgoingCalls` use `CppSnapshot::definitions_at` plus snapshot
   `returns_spelling_of`/sources; `incomingCalls` still needs the Session reference pipeline and remains on fallback.
+- The transient snapshot `ProjectIndex` now inherits the published default-macros table, and
+  `CppSnapshot::with_read_index` exposes a scoped call for index-level query helpers without returning the transient
+  facade.
 
 ## Migration inventory
 
