@@ -548,21 +548,38 @@ impl CppSnapshot {
         offset: file::coordinates::ReadingOffset,
     ) -> Option<Known<ProjectDefinitions>> {
         self.workspace_files_input()?;
-        let index = index::project::ProjectIndex::from_snapshot(self);
-        let to_file = |at: usize| {
-            view.file_offset_of(file::coordinates::ReadingOffset::new(at))
-                .map(|in_the_file| in_the_file.get())
+        let offset = offset.get();
+        if sema::resolve::member_access_at(&view.root, offset).is_some() {
+            return None;
+        }
+        let Known::Unknown(crate::UnknownReason::NotDeclaredHere(name)) =
+            sema::resolve::definitions_at(&view.scopes, &view.root, offset)
+        else {
+            return None;
         };
-        let found = index::project::definitions_across_files(
-            &index,
-            &mut |path| self.view(path),
-            &view.scopes,
-            &view.root,
-            &view.path,
-            offset.get(),
-            &to_file,
-        );
-        Some(found)
+        let qualified_definition =
+            index::project::inside_a_definition_written_with_a_qualifier(&view.root, offset);
+        let answer = if qualified_definition {
+            index::project::definitions_with(self, &name, &view.path)
+        } else {
+            index::project::definitions_in_scope_with(self, &name, &view.path)
+        };
+        let Known::Yes(mut definitions) = answer else {
+            return None;
+        };
+        definitions.found.retain(|definition| {
+            let Some(declared_in) = self.path_of_file_id(definition.file) else {
+                return false;
+            };
+            let Some(fact) = self.fact_of_ref(definition.fact) else {
+                return false;
+            };
+            declared_in != view.path || fact.name_range.start_offset <= offset
+        });
+        if definitions.found.is_empty() {
+            return Some(Known::No);
+        }
+        Some(Known::Yes(definitions))
     }
 
     pub fn returns_spelling_of(&self, fact: &DeclFact) -> Option<String> {

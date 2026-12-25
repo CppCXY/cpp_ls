@@ -1749,17 +1749,16 @@ mod tests {
             .files()
             .overlay
             .open("/p/main.cpp", "int widget_value;\n");
+        let path = std::path::Path::new("/p/main.cpp");
         state
             .update_session("a test's index", |session| {
                 session.add_project_files([PathBuf::from("/p/main.cpp")]);
                 session.index_everything();
             })
             .await;
-
         let snapshot = state.database_snapshot();
         assert!(!snapshot.workspace_root().as_os_str().is_empty());
         assert_eq!(snapshot.pending(), 0);
-        let path = std::path::Path::new("/p/main.cpp");
         assert!(
             snapshot.file_id_for_path(path).is_some(),
             "the snapshot identity table sees the VFS file"
