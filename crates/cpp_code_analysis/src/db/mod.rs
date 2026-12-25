@@ -131,6 +131,8 @@ pub struct CppSnapshot {
     cooked_states: Arc<HashMap<String, CookedReadingsEntry>>,
     declaration_shapes: Arc<HashMap<String, DeclarationShapeInput>>,
     cooked_shapes: Arc<HashMap<(String, u32), CookedShapeInput>>,
+    /// Original project spellings for normalized path keys, mirrored from Session's `project_paths`.
+    project_paths: Arc<HashMap<String, PathBuf>>,
 }
 
 impl CppSnapshot {
@@ -568,6 +570,9 @@ impl CppSnapshot {
             index::project::fallback_sequence(file)
                 .and_then(|sequence| identity.order.get(&sequence).cloned())
         })?;
+        if let Some(spelled) = self.project_paths.get(&key) {
+            return Some(spelled.clone());
+        }
         Some(match self.file_summary_input(&key) {
             Some(input) => file_summary(self.db(), input).path.clone(),
             None => PathBuf::from(key),
@@ -1277,6 +1282,8 @@ pub struct CppDatabaseHost {
     /// Last text Arc handed to each input, for O(1) no-change detection. The VFS also stores the same `Arc<str>`,
     /// so an unchanged file is recognized by pointer equality without rescanning its bytes.
     texts: HashMap<FileId, Arc<str>>,
+    /// Original project spellings for normalized path keys (Session::project_path_spellings).
+    project_paths: Arc<HashMap<String, PathBuf>>,
 }
 
 impl std::fmt::Debug for CppDatabaseHost {
@@ -1323,6 +1330,7 @@ impl Default for CppDatabaseHost {
             workspace_status: WorkspaceStatus::default(),
             rendering_order: VecDeque::new(),
             texts: HashMap::new(),
+            project_paths: Arc::new(HashMap::new()),
         }
     }
 }
@@ -1356,6 +1364,7 @@ impl CppDatabaseHost {
             cooked_states: Arc::clone(&self.cooked_states),
             declaration_shapes: Arc::clone(&self.declaration_shapes),
             cooked_shapes: Arc::clone(&self.cooked_shapes),
+            project_paths: Arc::clone(&self.project_paths),
         }
     }
 
@@ -1582,6 +1591,11 @@ impl CppDatabaseHost {
                 .to(SharedWorkspaceIdentity(Arc::new(next)));
         }
         accepted
+    }
+
+    /// Mirror the Session's original project path spellings into snapshot readers.
+    pub fn publish_project_paths(&mut self, paths: Arc<HashMap<String, PathBuf>>) {
+        self.project_paths = paths;
     }
 
     /// **Forget the VFS ids of the workspace being replaced, keeping its path order.** A reload builds a fresh

@@ -114,6 +114,11 @@ impl<F: FileProvider + Clone> Session<F> {
         &self.project
     }
 
+    /// Original project spellings keyed by normalized path — the source for snapshot path answers.
+    pub fn project_path_spellings(&self) -> &HashMap<String, PathBuf> {
+        &self.project_paths
+    }
+
     pub fn contains_project_file(&self, path: &Path) -> bool {
         self.project_paths.contains_key(&queue_key(path))
     }
