@@ -42,13 +42,14 @@
 
 use cpp_code_analysis::FileProvider;
 use cpp_code_analysis::Session;
+use cpp_code_analysis::db::CppSnapshot;
 use cpp_parser::features;
 use lsp_types::{ClientCapabilities, ServerCapabilities, Uri};
 use tokio_util::sync::CancellationToken;
 
 use super::DocumentOrUri;
 use super::RegisterCapabilities;
-use crate::context::{RequestOutcome, ServerContextSnapshot, snapshot_query};
+use crate::context::{RequestOutcome, ServerContextSnapshot, snapshot_database_query};
 use crate::util::{path_to_uri, uri_to_file_path};
 
 /// **The extension method itself** — clangd's `textDocument/switchSourceHeader`, with clangd's params and result.
@@ -74,11 +75,11 @@ pub async fn on_switch_source_header(
         return RequestOutcome::Ready(None);
     };
 
-    snapshot_query(context.analysis(), cancel_token, move |session| {
+    snapshot_database_query(context.analysis(), cancel_token, move |snapshot| {
         // **`Some(None)` is the answer "no counterpart"**, which is `Ready(None)` on the wire — a file with no pair
         // is a real answer, not a missing one.
         let path = uri_to_file_path(&uri)?;
-        Some(match the_counterpart_of(session, &path) {
+        Some(match the_counterpart_of_in_snapshot(&snapshot, &path) {
             Some(counterpart) => path_to_uri(&counterpart),
             None => None,
         })
@@ -239,6 +240,86 @@ where
     // **4. The file this one's counterpart would have**, when nothing exists yet.
     let expected = kind.expected_counterpart(family)?;
     Some(directory.join(format!("{stem}.{expected}")))
+}
+
+/// The snapshot-native counterpart of [`the_counterpart_of`]. Project files and resolved includes come from
+/// the request's `CppSnapshot`; no Session read lock is taken.
+pub(crate) fn the_counterpart_of_in_snapshot(
+    snapshot: &CppSnapshot,
+    path: &std::path::Path,
+) -> Option<std::path::PathBuf> {
+    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    let kind = Kind::of(&extension)?;
+    let counterparts = kind.counterpart_extensions(None);
+    let directory = path.parent()?;
+    let stem = path.file_stem()?.to_str()?;
+    let summaries = snapshot.all_summaries()?;
+    let exists = |candidate: &std::path::Path| {
+        candidate.exists()
+            || summaries
+                .iter()
+                .any(|(listed, _)| normalized(listed) == normalized(candidate))
+    };
+    for extension in &counterparts {
+        let candidate = directory.join(format!("{stem}.{extension}"));
+        if exists(&candidate) {
+            return Some(candidate);
+        }
+    }
+    for candidate in summaries.iter().map(|(listed, _)| listed) {
+        let Some(candidate_extension) = candidate
+            .extension()
+            .and_then(|extension| extension.to_str())
+        else {
+            continue;
+        };
+        let candidate_extension = candidate_extension.to_ascii_lowercase();
+        if !counterparts.contains(&candidate_extension.as_str()) {
+            continue;
+        }
+        if includes_in_snapshot(snapshot, candidate, path)
+            || includes_in_snapshot(snapshot, path, candidate)
+        {
+            return Some(candidate.clone());
+        }
+    }
+    for candidate in summaries.iter().map(|(listed, _)| listed) {
+        let Some(candidate_stem) = candidate.file_stem().and_then(|stem| stem.to_str()) else {
+            continue;
+        };
+        if candidate_stem != stem {
+            continue;
+        }
+        let Some(candidate_extension) = candidate
+            .extension()
+            .and_then(|extension| extension.to_str())
+        else {
+            continue;
+        };
+        let candidate_extension = candidate_extension.to_ascii_lowercase();
+        if counterparts.contains(&candidate_extension.as_str()) {
+            return Some(candidate.clone());
+        }
+    }
+    let expected = kind.expected_counterpart(None)?;
+    Some(directory.join(format!("{stem}.{expected}")))
+}
+
+fn includes_in_snapshot(
+    snapshot: &CppSnapshot,
+    file: &std::path::Path,
+    target: &std::path::Path,
+) -> bool {
+    let Some(summary) = snapshot.summary(file) else {
+        return false;
+    };
+    let target = normalized(target);
+    summary.includes.iter().any(|include| {
+        include
+            .resolved
+            .as_deref()
+            .is_some_and(|resolved| normalized(resolved) == target)
+    })
 }
 
 /// **Does this path exist** — on disk, or among the files the session lists?
