@@ -12,8 +12,11 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use cpp_code_analysis::db::CppSnapshot;
 use cpp_code_analysis::file;
-use cpp_code_analysis::{FileProvider, Session, module_name_occurrences};
+use cpp_code_analysis::module_name_occurrences;
+#[cfg(test)]
+use cpp_code_analysis::{FileProvider, Session};
 use cpp_parser::SourceRange;
 use lsp_types::{TextEdit, WorkspaceEdit};
 
@@ -37,6 +40,7 @@ pub(crate) struct ModuleRenameAt {
 }
 
 /// The module/partition name at `offset`, if the cursor is on one.
+#[cfg(test)]
 pub(crate) fn occurrence_at<F: FileProvider + Clone>(
     session: &Session<F>,
     path: &Path,
@@ -87,6 +91,7 @@ pub(crate) fn occurrence_at_source(
 /// Refused — `None`, as the rename protocol's no-answer — when the new name is not a module name, when the index
 /// still has work, when a file to edit is outside the project or unreadable, or when the new name is already used.
 /// A partial rename is a broken build, so every refusal is all-or-nothing, exactly like renaming a macro.
+#[cfg(test)]
 pub(crate) fn workspace_edit_of_renaming_a_module<F: FileProvider + Clone>(
     session: &Session<F>,
     current: &Path,
@@ -226,6 +231,121 @@ pub(crate) fn workspace_edit_of_renaming_a_module<F: FileProvider + Clone>(
         edits.sort_by_key(|edit| (edit.range.start.line, edit.range.start.character));
     }
 
+    Some(WorkspaceEdit {
+        changes: Some(changes),
+        document_changes: None,
+        change_annotations: None,
+    })
+}
+
+/// The snapshot-native counterpart of [`workspace_edit_of_renaming_a_module`]. Every candidate source,
+/// summary and line position comes from the request's `CppSnapshot`; no Session read lock is taken.
+pub(crate) fn workspace_edit_of_renaming_a_module_in_snapshot(
+    snapshot: &CppSnapshot,
+    current: &Path,
+    target: ModuleRenameTarget,
+    new_name: &str,
+) -> Option<WorkspaceEdit> {
+    if !is_module_name(new_name) || snapshot.pending() > 0 {
+        return None;
+    }
+    let module = match &target {
+        ModuleRenameTarget::Module { module } => module.as_str(),
+        ModuleRenameTarget::Partition { module, .. } => module.as_str(),
+    };
+    let old_partition = match &target {
+        ModuleRenameTarget::Module { .. } => None,
+        ModuleRenameTarget::Partition { partition, .. } => Some(partition.as_str()),
+    };
+    let current = snapshot
+        .summary(current)
+        .map(|summary| summary.path.clone())
+        .unwrap_or_else(|| current.to_path_buf());
+    let summaries = snapshot.all_summaries()?;
+    if old_partition.is_none()
+        && new_name != module
+        && summaries.iter().any(|(_, summary)| {
+            summary.modules.module.as_deref() == Some(new_name)
+                || summary
+                    .modules
+                    .imports
+                    .iter()
+                    .any(|imported| imported.target.as_ref() == new_name)
+        })
+    {
+        return None;
+    }
+    let mut candidates: Vec<PathBuf> = summaries
+        .iter()
+        .filter(|(_, summary)| {
+            summary.modules.module.as_deref() == Some(module)
+                || summary
+                    .modules
+                    .imports
+                    .iter()
+                    .any(|imported| imported.target.as_ref() == module)
+        })
+        .map(|(path, _)| path.clone())
+        .collect();
+    if !candidates.iter().any(|path| path == &current) {
+        candidates.push(current);
+    }
+    candidates.sort();
+    candidates.dedup();
+    let mut edits: Vec<(PathBuf, SourceRange)> = Vec::new();
+    for file in &candidates {
+        if !util::is_inside(file, snapshot.workspace_root()) {
+            return None;
+        }
+        let source = snapshot
+            .file_id_of_path(file)
+            .and_then(|id| snapshot.file(id))?;
+        for occurrence in module_name_occurrences(&source.text) {
+            let is_target = match old_partition {
+                None => occurrence.module.as_ref() == module,
+                Some(partition) => {
+                    occurrence.module.as_ref() == module
+                        && occurrence.partition.as_deref() == Some(partition)
+                }
+            };
+            if old_partition.is_some()
+                && new_name != old_partition.unwrap_or_default()
+                && occurrence.module.as_ref() == module
+                && occurrence.partition.as_deref() == Some(new_name)
+            {
+                return None;
+            }
+            if !is_target {
+                continue;
+            }
+            let range = match old_partition {
+                None => occurrence.module_range,
+                Some(_) => occurrence.partition_range,
+            };
+            if let Some(range) = range {
+                edits.push((file.clone(), range));
+            }
+        }
+    }
+    if edits.is_empty() {
+        return None;
+    }
+    let mut changes: HashMap<lsp_types::Uri, Vec<TextEdit>> = HashMap::new();
+    for (file, range) in edits {
+        let held = snapshot
+            .file_id_of_path(&file)
+            .and_then(|id| snapshot.file(id))?;
+        let uri = util::path_to_uri(&file)?;
+        let start = util::position_in_file(&held, range.start_offset)?;
+        let end = util::position_in_file(&held, range.end_offset())?;
+        changes.entry(uri).or_default().push(TextEdit {
+            range: lsp_types::Range::new(start, end),
+            new_text: new_name.to_string(),
+        });
+    }
+    for edits in changes.values_mut() {
+        edits.sort_by_key(|edit| (edit.range.start.line, edit.range.start.character));
+    }
     Some(WorkspaceEdit {
         changes: Some(changes),
         document_changes: None,

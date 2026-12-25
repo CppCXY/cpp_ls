@@ -44,6 +44,7 @@
 
 use crate::handlers;
 use crate::util;
+#[cfg(test)]
 use cpp_code_analysis::FileProvider;
 use cpp_code_analysis::FileView;
 use cpp_code_analysis::file;
@@ -56,7 +57,9 @@ use cpp_parser::is_trivia;
 use cpp_parser::lex;
 use std::collections::HashMap;
 
-use cpp_code_analysis::{Known, Session};
+use cpp_code_analysis::Known;
+#[cfg(test)]
+use cpp_code_analysis::Session;
 use lsp_types::{
     ClientCapabilities, OneOf, PrepareRenameResponse, RenameOptions, RenameParams,
     ServerCapabilities, TextDocumentPositionParams, TextEdit, WorkspaceEdit,
@@ -64,9 +67,7 @@ use lsp_types::{
 use tokio_util::sync::CancellationToken;
 
 use super::RegisterCapabilities;
-use crate::context::{
-    RequestOutcome, ServerContextSnapshot, snapshot_database_query, snapshot_query,
-};
+use crate::context::{RequestOutcome, ServerContextSnapshot, snapshot_database_query};
 use crate::util::{path_to_uri, position_in_file, uri_to_file_path};
 
 mod modules;
@@ -109,6 +110,9 @@ pub async fn on_prepare_rename(
         });
     }
 
+    if let Some(path) = uri_to_file_path(&uri) {
+        let _ = context.analysis().prepare_for_a_diagnostic(&path).await;
+    }
     let snapshot_uri = uri.clone();
     let snapshot_position = position;
     let snapshot_answer =
@@ -138,8 +142,18 @@ pub async fn on_prepare_rename(
                     .tokens
                     .source
                     .get(token.range.start_offset..token.range.end_offset())?;
-                if !snapshot.files_defining_macro(name)?.is_empty() {
-                    return None;
+                if snapshot
+                    .macro_definition(name, &written.tokens.path, in_the_file.get())
+                    .is_some_and(|known| known.value().is_some())
+                {
+                    let held = snapshot.file(id)?;
+                    return Some(PrepareRenameResponse::RangeWithPlaceholder {
+                        range: lsp_types::Range::new(
+                            position_in_file(&held, token.range.start_offset)?,
+                            position_in_file(&held, token.range.end_offset())?,
+                        ),
+                        placeholder: name.to_string(),
+                    });
                 }
             }
             let view = snapshot.view(&path)?;
@@ -163,48 +177,11 @@ pub async fn on_prepare_rename(
     match snapshot_answer {
         RequestOutcome::Ready(answer) => return RequestOutcome::Ready(answer),
         RequestOutcome::Cancelled(source) => return RequestOutcome::Cancelled(source),
-        RequestOutcome::Missing | RequestOutcome::Failed { .. } => {}
-    }
-
-    snapshot_query(context.analysis(), cancel_token, move |session| {
-        let path = uri_to_file_path(&uri)?;
-        let written = session.written_file(&path)?;
-        let in_the_file = util::file_offset_at_position_in_written(&written.tokens, position)?;
-        // **A module or partition name first.** `module` and `import` are contextual, so their names are not C++
-        // declarations a symbol search can see; the module scan is the only layer that knows what they name.
-        if let Some(module) = modules::occurrence_at(session, &path, in_the_file) {
-            let held = session.file_id(&path).and_then(|id| session.file(id))?;
-            return Some(PrepareRenameResponse::RangeWithPlaceholder {
-                range: lsp_types::Range::new(
-                    position_in_file(held, module.range.start_offset)?,
-                    position_in_file(held, module.range.end_offset())?,
-                ),
-                placeholder: module.name,
-            });
+        RequestOutcome::Missing => return RequestOutcome::Missing,
+        RequestOutcome::Failed { code, message } => {
+            return RequestOutcome::Failed { code, message };
         }
-        // **A macro first, then a symbol.** The two paths ask the same question of different layers: a macro lives in
-        // the preprocessor's table, a symbol in the index. A cursor is on one or the other, never both, so the order
-        // does not change an answer; it only decides which layer is asked first.
-        let (name, range) = match session.macro_at_written(&written.tokens, in_the_file) {
-            Some(found) => found,
-            None => {
-                let view = session.view_of_the_rendering_now(&path)?;
-                let offset = view.reading_offset_of(in_the_file)?;
-                let (name, range) = symbol_at(session, &view, offset)?;
-                (name, file_range_of(&view, range)?)
-            }
-        };
-        let held = session.file_id(&path).and_then(|id| session.file(id))?;
-
-        Some(PrepareRenameResponse::RangeWithPlaceholder {
-            range: lsp_types::Range::new(
-                position_in_file(held, range.start_offset)?,
-                position_in_file(held, range.end_offset())?,
-            ),
-            placeholder: name,
-        })
-    })
-    .await
+    }
 }
 
 pub async fn on_rename(
@@ -216,6 +193,9 @@ pub async fn on_rename(
     let position = params.text_document_position.position;
     let new_name = params.new_name;
 
+    if let Some(path) = uri_to_file_path(&uri) {
+        let _ = context.analysis().prepare_for_a_diagnostic(&path).await;
+    }
     let snapshot_uri = uri.clone();
     let snapshot_position = position;
     let snapshot_new_name = new_name.clone();
@@ -226,8 +206,14 @@ pub async fn on_rename(
             let written = snapshot.written_file(id)?;
             let in_the_file =
                 util::file_offset_at_position_in_written(&written.tokens, snapshot_position)?;
-            if modules::occurrence_at_source(&written.tokens.source, in_the_file).is_some() {
-                return None;
+            if let Some(module) = modules::occurrence_at_source(&written.tokens.source, in_the_file)
+            {
+                return modules::workspace_edit_of_renaming_a_module_in_snapshot(
+                    &snapshot,
+                    &path,
+                    module.target,
+                    &snapshot_new_name,
+                );
             }
             if let Some(token) = written.tokens.tokens.iter().find(|token| {
                 token.kind == CppTokenKind::Identifier
@@ -260,31 +246,11 @@ pub async fn on_rename(
     match snapshot_answer {
         RequestOutcome::Ready(edit) => return RequestOutcome::Ready(edit),
         RequestOutcome::Cancelled(source) => return RequestOutcome::Cancelled(source),
-        RequestOutcome::Missing | RequestOutcome::Failed { .. } => {}
+        RequestOutcome::Missing => return RequestOutcome::Missing,
+        RequestOutcome::Failed { code, message } => {
+            return RequestOutcome::Failed { code, message };
+        }
     }
-
-    snapshot_query(context.analysis(), cancel_token, move |session| {
-        let path = uri_to_file_path(&uri)?;
-        let written = session.written_file(&path)?;
-        let in_the_file = util::file_offset_at_position_in_written(&written.tokens, position)?;
-        if let Some(module) = modules::occurrence_at(session, &path, in_the_file) {
-            return modules::workspace_edit_of_renaming_a_module(
-                session,
-                &path,
-                module.target,
-                &new_name,
-            );
-        }
-        if let Some(edit) =
-            workspace_edit_of_renaming_a_macro(session, &written.tokens, in_the_file, &new_name)
-        {
-            return Some(edit);
-        }
-        let view = session.view_of(session.file_id(&path)?)?;
-        let offset = view.reading_offset_of(in_the_file)?;
-        workspace_edit_of_renaming_a_symbol(session, &view, offset, &new_name)
-    })
-    .await
 }
 
 /// **The symbol at the cursor** — its spelling and the range it occupies in *this* file, or `None` for a cursor that
@@ -293,6 +259,7 @@ pub async fn on_rename(
 /// The range comes from the file's own text (`name_at_including_directives`), because that is the text the client's
 /// box is drawn over; `definitions` is asked only *whether* the name is a symbol, and its answer may well be a
 /// declaration in a header — which is not where the cursor is.
+#[cfg(test)]
 pub fn symbol_at<F: FileProvider + Clone>(
     session: &Session<F>,
     view: &FileView,
@@ -319,6 +286,7 @@ pub fn symbol_at<F: FileProvider + Clone>(
 /// index has work         the search would be partial, and half a rename is a broken build
 /// outside the project    a header the toolchain owns is not the user's to edit
 /// ```
+#[cfg(test)]
 pub fn workspace_edit_of_renaming_a_symbol<F: FileProvider + Clone>(
     session: &Session<F>,
     view: &FileView,
@@ -670,6 +638,7 @@ fn workspace_edit_of_renaming_a_macro_in_snapshot(
 ///
 /// Generic over the file provider for the same reason [`crate::handlers::references::locations`] is: a test can
 /// build the refused state exactly — a session with work queued — rather than hoping to catch one.
+#[cfg(test)]
 pub fn workspace_edit_of_renaming_a_macro<F: FileProvider + Clone>(
     session: &Session<F>,
     written: &TokensOf,
