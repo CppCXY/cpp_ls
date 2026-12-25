@@ -570,14 +570,55 @@ impl CppSnapshot {
         offset: file::coordinates::FileOffset,
     ) -> Option<signature::CallSignature> {
         self.workspace_files_input()?;
-        let index = index::project::ProjectIndex::from_snapshot(self);
-        signature::a_macro_signature(
-            &index,
+        signature::a_macro_signature_with(
+            &|name, path, at| self.macro_definition(name, path, at).unwrap_or(Known::No),
             &written.source,
             &written.path,
             offset.get(),
             &mut |path| self.view(path),
         )
+    }
+
+    pub fn macro_environment(
+        &self,
+        name: &str,
+        visible_from: &Path,
+    ) -> Option<index::project::MacroEnvironment> {
+        let workspace_files = self.workspace_files_input()?;
+        let workspace = self.workspace_file_map_input()?;
+        let root = PathKey::new(self.db(), index::project::normalize(visible_from));
+        let wanted = NameKey::new(self.db(), name.to_string());
+        Some(
+            workspace_macro_environment(
+                self.db(),
+                workspace_files,
+                workspace,
+                self.root_macros?,
+                self.default_macros?,
+                self.module_interface_overrides?,
+                root,
+                wanted,
+            )
+            .as_ref()
+            .clone(),
+        )
+    }
+
+    pub fn macro_definition(
+        &self,
+        name: &str,
+        visible_from: &Path,
+        offset: usize,
+    ) -> Option<Known<crate::ProjectMacro>> {
+        let environment = self.macro_environment(name, visible_from)?;
+        Some(match environment.at(offset) {
+            Known::Yes(found) => Known::Yes(crate::ProjectMacro {
+                file: found.file.clone(),
+                fact: found.fact.clone(),
+            }),
+            Known::Unknown(reason) => Known::Unknown(reason),
+            Known::No => Known::No,
+        })
     }
 
     pub fn signatures_at(
@@ -757,8 +798,18 @@ impl std::fmt::Debug for CppDatabaseHost {
 
 impl Default for CppDatabaseHost {
     fn default() -> Self {
+        let db = RootDatabase::default();
+        let root_macros = Some(RootMacrosInput::new(&db, Arc::new(HashMap::new())));
+        let default_macros = Some(DefaultMacrosInput::new(
+            &db,
+            Arc::new(include::graph::Marked::default()),
+        ));
+        let module_interface_overrides = Some(ModuleInterfaceOverridesInput::new(
+            &db,
+            Arc::new(HashMap::new()),
+        ));
         Self {
-            db: RootDatabase::default(),
+            db,
             sources: Arc::new(HashMap::new()),
             renderings: Arc::new(HashMap::new()),
             rendering_hashes: HashMap::new(),
@@ -767,8 +818,8 @@ impl Default for CppDatabaseHost {
             cooked_readings: Arc::new(HashMap::new()),
             unit_closures: Arc::new(HashMap::new()),
             unit_closures_table: None,
-            root_macros: None,
-            default_macros: None,
+            root_macros,
+            default_macros,
             workspace_files: None,
             workspace_file_map: None,
             workspace_identity: None,
@@ -778,7 +829,7 @@ impl Default for CppDatabaseHost {
             cooked_states: Arc::new(HashMap::new()),
             declaration_shapes: Arc::new(HashMap::new()),
             cooked_shapes: Arc::new(HashMap::new()),
-            module_interface_overrides: None,
+            module_interface_overrides,
             workspace_status: WorkspaceStatus::default(),
             rendering_order: VecDeque::new(),
             texts: HashMap::new(),

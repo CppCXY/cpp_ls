@@ -500,6 +500,26 @@ pub(crate) fn a_macro_signature<F>(
 where
     F: FnMut(&Path) -> Option<FileView>,
 {
+    a_macro_signature_with(
+        &|name, visible_from, at| index.macro_definition(name, visible_from, at),
+        text,
+        path,
+        in_the_file,
+        view_of,
+    )
+}
+
+pub(crate) fn a_macro_signature_with<F, G>(
+    macro_definition: &G,
+    text: &str,
+    path: &Path,
+    in_the_file: usize,
+    view_of: &mut F,
+) -> Option<CallSignature>
+where
+    F: FnMut(&Path) -> Option<FileView>,
+    G: Fn(&str, &Path, usize) -> Known<crate::ProjectMacro>,
+{
     let before = text.get(..in_the_file)?;
 
     // **The innermost unclosed `(` before the cursor** — the call being typed, in the reader's own text.
@@ -538,7 +558,7 @@ where
         return None;
     }
 
-    let Known::Yes(found) = index.macro_definition(name, path, in_the_file) else {
+    let Known::Yes(found) = macro_definition(name, path, in_the_file) else {
         return None;
     };
     if !found.fact.function_like {
