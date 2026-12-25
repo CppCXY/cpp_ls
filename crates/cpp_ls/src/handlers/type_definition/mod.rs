@@ -55,7 +55,9 @@ use lsp_types::{
 use tokio_util::sync::CancellationToken;
 
 use super::RegisterCapabilities;
-use crate::context::{RequestOutcome, ServerContextSnapshot, snapshot_query};
+use crate::context::{
+    RequestOutcome, ServerContextSnapshot, snapshot_database_query, snapshot_query,
+};
 use crate::util::{offset_at_position, path_to_uri, position_in_file, uri_to_file_path};
 
 pub async fn on_goto_type_definition(
@@ -65,6 +67,23 @@ pub async fn on_goto_type_definition(
 ) -> RequestOutcome<GotoTypeDefinitionResponse> {
     let uri = params.text_document_position_params.text_document.uri;
     let position = params.text_document_position_params.position;
+
+    let snapshot_uri = uri.clone();
+    let snapshot_position = position.clone();
+    let snapshot_answer =
+        snapshot_database_query(context.analysis(), cancel_token.clone(), move |snapshot| {
+            let path = uri_to_file_path(&snapshot_uri)?;
+            let view = snapshot.view(&path)?;
+            let offset = offset_at_position(&view, snapshot_position)?;
+            let found = type_definitions_in_snapshot(&snapshot, &view, offset.get())?;
+            (!found.is_empty()).then_some(GotoTypeDefinitionResponse::Array(found))
+        })
+        .await;
+    match snapshot_answer {
+        RequestOutcome::Ready(found) => return RequestOutcome::Ready(found),
+        RequestOutcome::Cancelled(source) => return RequestOutcome::Cancelled(source),
+        RequestOutcome::Missing | RequestOutcome::Failed { .. } => {}
+    }
 
     snapshot_query(context.analysis(), cancel_token, move |session| {
         let path = uri_to_file_path(&uri)?;
@@ -80,6 +99,101 @@ pub async fn on_goto_type_definition(
         Some(GotoTypeDefinitionResponse::Array(found))
     })
     .await
+}
+
+fn type_definitions_in_snapshot(
+    snapshot: &cpp_code_analysis::db::CppSnapshot,
+    view: &FileView,
+    offset: usize,
+) -> Option<Vec<Location>> {
+    let (start, end) = the_name_around(&view.source, offset);
+    if sema::resolve::member_access_at(&view.root, offset).is_some() {
+        return None;
+    }
+    for at in [end, start] {
+        let Some(answer) = snapshot.type_at(view, file::coordinates::ReadingOffset::new(at)) else {
+            return None;
+        };
+        let Known::Yes(found) = answer else {
+            continue;
+        };
+        if let Some(locations) = found
+            .type_value
+            .as_ref()
+            .and_then(|type_of| declarations_of_a_type_value_in_snapshot(snapshot, view, type_of))
+            .or_else(|| declarations_of_a_type_in_snapshot(snapshot, view, &found.type_of))
+        {
+            return Some(locations);
+        }
+    }
+    let at = file::coordinates::ReadingOffset::new(end);
+    let Some(Known::Yes(defined)) = snapshot.definitions_at(view, at) else {
+        return None;
+    };
+    let mut found = Vec::new();
+    for definition in &defined.found {
+        let (file, fact) = snapshot.definition_parts(definition)?;
+        if !matches!(fact.kind, DeclKind::Type) {
+            continue;
+        }
+        if let Some(location) = location_of_in_snapshot(snapshot, &file, fact.name_range) {
+            found.push(location);
+        }
+    }
+    Some(found)
+}
+
+fn declarations_of_a_type_value_in_snapshot(
+    snapshot: &cpp_code_analysis::db::CppSnapshot,
+    view: &FileView,
+    type_of: &ComputedType,
+) -> Option<Vec<Location>> {
+    declarations_of_a_type_name_in_snapshot(snapshot, view, type_of.class_name()?)
+}
+
+fn declarations_of_a_type_in_snapshot(
+    snapshot: &cpp_code_analysis::db::CppSnapshot,
+    view: &FileView,
+    spelling: &str,
+) -> Option<Vec<Location>> {
+    let name = the_name_of_a_type(spelling)?;
+    declarations_of_a_type_name_in_snapshot(snapshot, view, &name)
+}
+
+fn declarations_of_a_type_name_in_snapshot(
+    snapshot: &cpp_code_analysis::db::CppSnapshot,
+    view: &FileView,
+    name: &str,
+) -> Option<Vec<Location>> {
+    let mut found = Vec::new();
+    let Known::Yes(defined) = snapshot.definitions_by_name(name, &view.path)? else {
+        return None;
+    };
+    for definition in &defined.found {
+        let (file, fact) = snapshot.definition_parts(definition)?;
+        if !matches!(fact.kind, DeclKind::Type) {
+            continue;
+        }
+        if let Some(location) = location_of_in_snapshot(snapshot, &file, fact.name_range) {
+            found.push(location);
+        }
+    }
+    (!found.is_empty()).then_some(found)
+}
+
+fn location_of_in_snapshot(
+    snapshot: &cpp_code_analysis::db::CppSnapshot,
+    file: &std::path::Path,
+    range: SourceRange,
+) -> Option<Location> {
+    let held = snapshot.file(snapshot.file_id_for_path(file)?)?;
+    let uri = path_to_uri(file)?;
+    let start = position_in_file(&held, range.start_offset)?;
+    let end = position_in_file(&held, range.end_offset())?;
+    Some(Location {
+        uri,
+        range: lsp_types::Range::new(start, end),
+    })
 }
 
 /// **The declarations of the type of whatever is at `offset`** — the decision the handler makes, split out so it can be

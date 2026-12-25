@@ -221,6 +221,16 @@ impl CppSnapshot {
         Some(index.definition(name, from))
     }
 
+    pub fn definitions_by_name(
+        &self,
+        name: &str,
+        from: &Path,
+    ) -> Option<crate::Known<crate::ProjectDefinitions>> {
+        self.workspace_files_input()?;
+        let index = crate::index::project::ProjectIndex::from_snapshot(self);
+        Some(index.definitions(name, from))
+    }
+
     pub fn definition_parts(
         &self,
         definition: &crate::ProjectDefinition,

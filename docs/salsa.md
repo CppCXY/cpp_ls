@@ -330,6 +330,8 @@ Known temporary compromises which must be removed, not extended:
   (Mutex-wrapped snapshot because Salsa's database clone is not `Sync`). `textDocument/references` uses a snapshot
   fast path for non-macro symbols, including class-scoped ones where snapshot `type_at` resolves the receiver.
   Macro references and unresolved/ambiguous `type_at` answers still use the Session pipeline.
+- `textDocument/typeDefinition` uses snapshot `type_at` + `definitions_by_name` for non-member type/value queries;
+  member-access type lookup (which needs substituted member lists) still uses the Session path.
 
 ## Migration inventory
 

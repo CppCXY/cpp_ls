@@ -188,3 +188,8 @@ references handler 先用 snapshot 的 written token + `files_defining_macro` �
 新增 `CppSnapshot::type_at`（typed-expression 基础路径，Unknown 或需要 rendering fallback 返回 None）。references
 的 class filter 改用 snapshot `type_at`；`name_level_offsets_in_snapshot` / `places_of_in_snapshot` 现在也支持
 class-scoped 非宏符号。documentHighlight 与 incoming call hierarchy 因此也覆盖 class 成员（无法确定 type_at 时回退）。
+
+## Step 4 扩展：typeDefinition
+
+新增 `CppSnapshot::definitions_by_name` 复数查询；`type_definition` 对非 member-access 情况先走 snapshot
+`type_at` + 类型名 definitions / locations。member-access（substituted member list）仍回退 Session。
