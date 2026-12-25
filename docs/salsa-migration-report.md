@@ -229,3 +229,8 @@ WorkspaceStatus 的 root/pending 与 snapshot source 位置。module/macro renam
 
 rename 的宏编辑路径也迁到 snapshot：`macro_references_at_written` + snapshot status/root + `MacroReferences::rename`
 + snapshot source positions。module/partition rename 仍保留旧 Session 路径。
+
+## Step 4 扩展：signatureHelp
+
+新增 `CppSnapshot::macro_signature_at` 与 `signatures_at`（snapshot index + snapshot views + snapshot written file
+doc comments）。signatureHelp handler 先走 snapshot；pending>0 或空签名回退旧 Session 路径。

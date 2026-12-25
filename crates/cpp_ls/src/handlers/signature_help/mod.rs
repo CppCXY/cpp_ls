@@ -40,7 +40,9 @@ use lsp_types::{
 use tokio_util::sync::CancellationToken;
 
 use super::RegisterCapabilities;
-use crate::context::{RequestOutcome, ServerContextSnapshot, snapshot_query};
+use crate::context::{
+    RequestOutcome, ServerContextSnapshot, snapshot_database_query, snapshot_query,
+};
 use crate::util::uri_to_file_path;
 use cpp_parser::CppDocComment;
 
@@ -51,6 +53,36 @@ pub async fn on_signature_help(
 ) -> RequestOutcome<SignatureHelp> {
     let uri = params.text_document_position_params.text_document.uri;
     let position = params.text_document_position_params.position;
+
+    let snapshot_uri = uri.clone();
+    let snapshot_position = position.clone();
+    let snapshot_answer =
+        snapshot_database_query(context.analysis(), cancel_token.clone(), move |snapshot| {
+            let path = uri_to_file_path(&snapshot_uri)?;
+            let id = snapshot.file_id_for_path(&path)?;
+            let written = snapshot.written_file(id)?;
+            let in_the_file =
+                util::file_offset_at_position_in_written(&written.tokens, snapshot_position)?;
+            if let Some(signature) = snapshot.macro_signature_at(&written.tokens, in_the_file) {
+                return Some(signature_help_of(&[signature]));
+            }
+            let view = snapshot.view(&path)?;
+            let offset = view.reading_offset_of(in_the_file)?;
+            if snapshot.pending() > 0 {
+                return None;
+            }
+            let signatures = snapshot.signatures_at(&view, offset)?;
+            if signatures.is_empty() {
+                return None;
+            }
+            Some(signature_help_of(&signatures))
+        })
+        .await;
+    match snapshot_answer {
+        RequestOutcome::Ready(answer) => return RequestOutcome::Ready(answer),
+        RequestOutcome::Cancelled(source) => return RequestOutcome::Cancelled(source),
+        RequestOutcome::Missing | RequestOutcome::Failed { .. } => {}
+    }
 
     snapshot_query(context.analysis(), cancel_token, move |session| {
         let path = uri_to_file_path(&uri)?;

@@ -386,6 +386,55 @@ impl CppSnapshot {
         ))
     }
 
+    pub fn macro_signature_at(
+        &self,
+        written: &TokensOf,
+        offset: crate::file::coordinates::FileOffset,
+    ) -> Option<crate::signature::CallSignature> {
+        self.workspace_files_input()?;
+        let index = crate::index::project::ProjectIndex::from_snapshot(self);
+        crate::signature::a_macro_signature(
+            &index,
+            &written.source,
+            &written.path,
+            offset.get(),
+            &mut |path| self.view(path),
+        )
+    }
+
+    pub fn signatures_at(
+        &self,
+        view: &FileView,
+        offset: crate::file::coordinates::ReadingOffset,
+    ) -> Option<Vec<crate::signature::CallSignature>> {
+        self.workspace_files_input()?;
+        let index = crate::index::project::ProjectIndex::from_snapshot(self);
+        let mut signatures =
+            crate::signature::signatures_at(&index, view, offset.get(), |path| self.view(path));
+        for signature in &mut signatures {
+            let Some(declared) = self.view(&signature.declared_in) else {
+                continue;
+            };
+            let Some(in_the_file) = declared.file_offset_of(
+                crate::file::coordinates::ReadingOffset::new(signature.declared_at),
+            ) else {
+                continue;
+            };
+            let Some(written) = self
+                .file_id_for_path(&signature.declared_in)
+                .and_then(|id| self.written_file(id))
+            else {
+                continue;
+            };
+            if !crate::file::view::might_be_documented(&written.tokens.source, in_the_file.get()) {
+                continue;
+            }
+            signature.documentation =
+                crate::file::view::documentation_in_written(&written, in_the_file.get());
+        }
+        Some(signatures)
+    }
+
     pub fn file_summary_input(&self, path: &str) -> Option<FileSummaryInput> {
         self.summaries.get(path).copied()
     }

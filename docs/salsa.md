@@ -345,6 +345,9 @@ Known temporary compromises which must be removed, not extended:
   now edits symbols (including locals) from the snapshot using snapshot status/root, definitions, and name-level
   references; macro renames now use snapshot macro references, snapshot status/root and snapshot sources too.
   Module/partition renames still use the Session edit path.
+- `CppSnapshot::macro_signature_at` / `signatures_at` answer signature help (including documentation from
+  snapshot written files) with the transient snapshot index. `textDocument/signatureHelp` now takes this path
+  first; pending work or an unresolved signature falls back to Session.
 
 ## Migration inventory
 
