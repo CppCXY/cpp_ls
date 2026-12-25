@@ -42,9 +42,7 @@ use lsp_types::{
 use tokio_util::sync::CancellationToken;
 
 use super::RegisterCapabilities;
-use crate::context::{
-    RequestOutcome, ServerContextSnapshot, snapshot_database_query, snapshot_query,
-};
+use crate::context::{RequestOutcome, ServerContextSnapshot, snapshot_database_query};
 use crate::util::{offset_at_position, path_to_uri, position_in_file, uri_to_file_path};
 
 /// **The class under the cursor**, or nothing when the position is not on one.
@@ -53,12 +51,10 @@ pub async fn on_prepare_type_hierarchy(
     params: TypeHierarchyPrepareParams,
     cancel_token: CancellationToken,
 ) -> RequestOutcome<Vec<TypeHierarchyItem>> {
-    let uri = params.text_document_position_params.text_document.uri;
-    let position = params.text_document_position_params.position;
-    let snapshot_uri = uri.clone();
-    let snapshot_position = position;
+    let snapshot_uri = params.text_document_position_params.text_document.uri;
+    let snapshot_position = params.text_document_position_params.position;
     let snapshot_answer =
-        snapshot_database_query(context.analysis(), cancel_token.clone(), move |snapshot| {
+        snapshot_database_query(context.analysis(), cancel_token, move |snapshot| {
             let path = uri_to_file_path(&snapshot_uri)?;
             let view = snapshot.view(&path)?;
             let offset = offset_at_position(&view, snapshot_position)?;
@@ -68,17 +64,11 @@ pub async fn on_prepare_type_hierarchy(
     match snapshot_answer {
         RequestOutcome::Ready(items) => return RequestOutcome::Ready(items),
         RequestOutcome::Cancelled(source) => return RequestOutcome::Cancelled(source),
-        RequestOutcome::Missing | RequestOutcome::Failed { .. } => {}
+        RequestOutcome::Missing => return RequestOutcome::Missing,
+        RequestOutcome::Failed { code, message } => {
+            return RequestOutcome::Failed { code, message };
+        }
     }
-
-    snapshot_query(context.analysis(), cancel_token, move |session| {
-        let path = uri_to_file_path(&uri)?;
-        let view = session.view_of(session.file_id(&path)?)?;
-        let offset = offset_at_position(&view, position)?;
-        let item = item_at(session, &view, offset)?;
-        Some(vec![item])
-    })
-    .await
 }
 
 /// **The bases of the class an item names.**
@@ -91,7 +81,7 @@ pub async fn on_supertypes(
         return RequestOutcome::Missing;
     };
     let snapshot_answer =
-        snapshot_database_query(context.analysis(), cancel_token.clone(), move |snapshot| {
+        snapshot_database_query(context.analysis(), cancel_token, move |snapshot| {
             let found = supertypes_from_snapshot(&snapshot, &snapshot_file, &snapshot_name);
             (!found.is_empty()).then_some(found)
         })
@@ -99,17 +89,11 @@ pub async fn on_supertypes(
     match snapshot_answer {
         RequestOutcome::Ready(found) => return RequestOutcome::Ready(found),
         RequestOutcome::Cancelled(source) => return RequestOutcome::Cancelled(source),
-        RequestOutcome::Missing | RequestOutcome::Failed { .. } => {}
-    }
-    snapshot_query(context.analysis(), cancel_token, move |session| {
-        let (file, name) = the_class_an_item_names(&params.item)?;
-        let found = supertypes_of(session, &file, &name);
-        if found.is_empty() {
-            return None;
+        RequestOutcome::Missing => return RequestOutcome::Missing,
+        RequestOutcome::Failed { code, message } => {
+            return RequestOutcome::Failed { code, message };
         }
-        Some(found)
-    })
-    .await
+    }
 }
 
 /// **The classes whose `bases` name the class an item names.**
@@ -122,7 +106,7 @@ pub async fn on_subtypes(
         return RequestOutcome::Missing;
     };
     let snapshot_answer =
-        snapshot_database_query(context.analysis(), cancel_token.clone(), move |snapshot| {
+        snapshot_database_query(context.analysis(), cancel_token, move |snapshot| {
             let found = subtypes_from_snapshot(&snapshot, &snapshot_name);
             (!found.is_empty()).then_some(found)
         })
@@ -130,17 +114,11 @@ pub async fn on_subtypes(
     match snapshot_answer {
         RequestOutcome::Ready(found) => return RequestOutcome::Ready(found),
         RequestOutcome::Cancelled(source) => return RequestOutcome::Cancelled(source),
-        RequestOutcome::Missing | RequestOutcome::Failed { .. } => {}
-    }
-    snapshot_query(context.analysis(), cancel_token, move |session| {
-        let (_file, name) = the_class_an_item_names(&params.item)?;
-        let found = subtypes_of(session, &name);
-        if found.is_empty() {
-            return None;
+        RequestOutcome::Missing => return RequestOutcome::Missing,
+        RequestOutcome::Failed { code, message } => {
+            return RequestOutcome::Failed { code, message };
         }
-        Some(found)
-    })
-    .await
+    }
 }
 
 /// **The class under the cursor**, asked of the analysis rather than read off the text: `definitions` already answers
