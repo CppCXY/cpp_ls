@@ -3372,42 +3372,7 @@ impl ProjectIndex {
         in_scope: Option<&str>,
         visible_from: &Path,
     ) -> Known<ProjectDefinition> {
-        // The name as written, first. A qualified name, and a name declared at file scope, both answer here —
-        // and a name that answers must not be re-asked under a different spelling, because the two answers are
-        // different declarations whenever a class has a member of the same name.
-        let direct = self.definition(written, visible_from);
-        if !matches!(direct, Known::Unknown(UnknownReason::NotDeclaredHere(_))) {
-            return direct;
-        }
-
-        // `::name` is absolute and takes no scope — that is what the leading `::` is for.
-        let Some(scope) = in_scope.filter(|_| !written.starts_with("::")) else {
-            return direct;
-        };
-
-        // **Outward, one segment at a time.** `std::a::b::name`, then `std::a::name`, then `std::name`, and the
-        // bare name has already been tried — which is the order C++ looks in, and the reason a name declared in
-        // an enclosing namespace is found from a class nested two deep inside it.
-        let segments: Vec<&str> = scope.split("::").collect();
-        for take in (1..=segments.len()).rev() {
-            let enclosing = segments[..take].join("::");
-            if enclosing.is_empty() {
-                continue;
-            }
-
-            let through_the_scope =
-                self.definition(&format!("{enclosing}::{written}"), visible_from);
-            if !matches!(
-                through_the_scope,
-                Known::Unknown(UnknownReason::NotDeclaredHere(_))
-            ) {
-                return through_the_scope;
-            }
-        }
-
-        // **The original reason, not the last attempt's.** Returning `NotDeclaredHere` for a spelling the caller
-        // never wrote would have a consumer explaining a name the user cannot find in their file.
-        direct
+        definition_where_written_with(self, written, in_scope, visible_from)
     }
 
     /// **Every declaration a name refers to** — the plural answer, for a consumer that can show a list.
@@ -3502,76 +3467,7 @@ impl ProjectIndex {
     /// fields a highlighter needs instead of cloned whole into an answer a jump would use. See
     /// [`crate::semantic::classified_names`], which is its only caller.
     pub fn kind_of(&self, name: &str, visible_from: &Path) -> Known<IndexedKind> {
-        let (certain, _) = match self.certain_declarations(name, visible_from) {
-            Ok(candidates) => candidates,
-            Err(reason) => return Known::Unknown(reason),
-        };
-
-        // **A member's declaration cannot be what a bare spelling means.** `class TextRange { TextRange(); … }` files
-        // three facts whose bare name is `TextRange` — the class, and its two constructors — so this question came
-        // back `Ambiguous`, and the *token* `TextRange` then got no colour at all.
-        //
-        // Measured on EmmyLuaCodeStyle's `LuaParser/include/LuaParser/Ast/LuaSyntaxNode.h`: `LuaSyntaxTree` was
-        // classified `Type` and `TextRange` was not, and the difference was exactly this — `LuaSyntaxTree` is only
-        // forward-declared in that header, while `TextRange`'s class declares constructors. `files_declaring` takes
-        // the **bare** name, so the constructors — whose qualified name is `TextRange::TextRange` — were counted as
-        // other meanings of it.
-        //
-        // A fact whose own qualified name is longer than the one asked about is a member, and a qualified request
-        // (`TextRange::StartOffset`) still matches: its qualified name is the name asked for.
-        // **An enumerator is not a member for this question.** An unscoped enumeration's enumerators are visible in
-        // the enclosing scope — `TK_ELSEIF` is written bare in `case TK_ELSEIF:` — and a scoped one's are what
-        // `Color::Red` names with the qualifier dropped by the token being coloured. Their facts have a scope (the
-        // enumeration's) and are not members of a class, so the rule below must not drop them: measured on
-        // `EmmyLuaCodeStyle`, `TK_ELSEIF` declared in `LuaTokenTypeDetail.h` was filtered out here and the use in
-        // `SpaceAnalyzer.cpp` got **no token at all** (`0 classification(s)`, and the editor drew it as
-        // `variable.other.unknown`).
-        // A **deduction guide** is filed as a function whose name is the class's (`set(…) -> set<…>;`), and it is not
-        // another meaning of the class's name: `std::set` had a `Type` and several `Function` facts and `kind_of`
-        // answered `Ambiguous`, so the type got no colour. With the class's own `Type` present, the guide is the
-        // declaration shape to drop here.
-        let has_a_type = certain
-            .iter()
-            .any(|found| found.fact.kind == DeclKind::Type);
-        let certain: Vec<_> = certain
-            .into_iter()
-            .filter(|found| {
-                !(has_a_type && is_a_deduction_guide(&found.fact))
-                    && (name.contains("::")
-                        || found.fact.scope.is_none()
-                        || found.fact.qualified_name() == name
-                        // An **unscoped** enumerator is also visible one scope out; a scoped one is not, and
-                        // including it here is what made `nlohmann::detail::input_format_t::json` answer a bare
-                        // `json` in a file that only imported the type alias.
-                        || (found.fact.enumerator
-                            && !found
-                                .fact
-                                .modifiers
-                                .contains(DeclModifiers::SCOPED_ENUM_MEMBER)))
-            })
-            .collect();
-
-        // **A `using std::cout;` is a synonym, not a second meaning of the name.** Module interfaces re-export
-        // their contents with such declarations; `std::cout` then had the real `Variable` from `<iostream>` and an
-        // `Other` fact from the interface, and `std::endl` had `Other` plus `Function`. `kind_of` called each
-        // `Ambiguous`, so the semantic token was omitted while the hover resolved. Prefer the real declarations when
-        // any exist, exactly as the definition query does.
-        let has_a_real_declaration = certain
-            .iter()
-            .any(|found| found.fact.kind != DeclKind::Other);
-        let mut kinds: Vec<IndexedKind> = certain
-            .into_iter()
-            .filter(|found| !has_a_real_declaration || found.fact.kind != DeclKind::Other)
-            .map(|found| IndexedKind::of(&found.fact))
-            .collect();
-        kinds.sort_unstable();
-        kinds.dedup();
-
-        match kinds.as_slice() {
-            [only] => Known::Yes(only.clone()),
-            [] => Known::Unknown(UnknownReason::ConditionalCompilation),
-            _ => Known::Unknown(UnknownReason::Ambiguous(Box::from(name))),
-        }
+        kind_of_with(self, name, visible_from)
     }
 
     /// The declarations the index holds for `name` and `visible_from` can see: the ones that are certainly in scope,
@@ -5932,4 +5828,125 @@ pub(crate) fn definitions_in_scope_with<V: VisibilityReader>(
 
     found.found = kept;
     Known::Yes(found)
+}
+
+pub(crate) fn definition_where_written_with<V: VisibilityReader>(
+    view: &V,
+    written: &str,
+    in_scope: Option<&str>,
+    visible_from: &Path,
+) -> Known<ProjectDefinition> {
+    // The name as written, first. A qualified name, and a name declared at file scope, both answer here —
+    // and a name that answers must not be re-asked under a different spelling, because the two answers are
+    // different declarations whenever a class has a member of the same name.
+    let direct = definition_with(view, written, visible_from);
+    if !matches!(direct, Known::Unknown(UnknownReason::NotDeclaredHere(_))) {
+        return direct;
+    }
+
+    // `::name` is absolute and takes no scope — that is what the leading `::` is for.
+    let Some(scope) = in_scope.filter(|_| !written.starts_with("::")) else {
+        return direct;
+    };
+
+    // **Outward, one segment at a time.** `std::a::b::name`, then `std::a::name`, then `std::name`, and the
+    // bare name has already been tried — which is the order C++ looks in, and the reason a name declared in
+    // an enclosing namespace is found from a class nested two deep inside it.
+    let segments: Vec<&str> = scope.split("::").collect();
+    for take in (1..=segments.len()).rev() {
+        let enclosing = segments[..take].join("::");
+        if enclosing.is_empty() {
+            continue;
+        }
+
+        let through_the_scope =
+            definition_with(view, &format!("{enclosing}::{written}"), visible_from);
+        if !matches!(
+            through_the_scope,
+            Known::Unknown(UnknownReason::NotDeclaredHere(_))
+        ) {
+            return through_the_scope;
+        }
+    }
+
+    // **The original reason, not the last attempt's.** Returning `NotDeclaredHere` for a spelling the caller
+    // never wrote would have a consumer explaining a name the user cannot find in their file.
+    direct
+}
+
+pub(crate) fn kind_of_with<V: VisibilityReader>(
+    view: &V,
+    name: &str,
+    visible_from: &Path,
+) -> Known<IndexedKind> {
+    let (certain, _) = match certain_declarations_with(view, name, visible_from) {
+        Ok(candidates) => candidates,
+        Err(reason) => return Known::Unknown(reason),
+    };
+
+    // **A member's declaration cannot be what a bare spelling means.** `class TextRange { TextRange(); … }` files
+    // three facts whose bare name is `TextRange` — the class, and its two constructors — so this question came
+    // back `Ambiguous`, and the *token* `TextRange` then got no colour at all.
+    //
+    // Measured on EmmyLuaCodeStyle's `LuaParser/include/LuaParser/Ast/LuaSyntaxNode.h`: `LuaSyntaxTree` was
+    // classified `Type` and `TextRange` was not, and the difference was exactly this — `LuaSyntaxTree` is only
+    // forward-declared in that header, while `TextRange`'s class declares constructors. `files_declaring` takes
+    // the **bare** name, so the constructors — whose qualified name is `TextRange::TextRange` — were counted as
+    // other meanings of it.
+    //
+    // A fact whose own qualified name is longer than the one asked about is a member, and a qualified request
+    // (`TextRange::StartOffset`) still matches: its qualified name is the name asked for.
+    // **An enumerator is not a member for this question.** An unscoped enumeration's enumerators are visible in
+    // the enclosing scope — `TK_ELSEIF` is written bare in `case TK_ELSEIF:` — and a scoped one's are what
+    // `Color::Red` names with the qualifier dropped by the token being coloured. Their facts have a scope (the
+    // enumeration's) and are not members of a class, so the rule below must not drop them: measured on
+    // `EmmyLuaCodeStyle`, `TK_ELSEIF` declared in `LuaTokenTypeDetail.h` was filtered out here and the use in
+    // `SpaceAnalyzer.cpp` got **no token at all** (`0 classification(s)`, and the editor drew it as
+    // `variable.other.unknown`).
+    // A **deduction guide** is filed as a function whose name is the class's (`set(…) -> set<…>;`), and it is not
+    // another meaning of the class's name: `std::set` had a `Type` and several `Function` facts and `kind_of`
+    // answered `Ambiguous`, so the type got no colour. With the class's own `Type` present, the guide is the
+    // declaration shape to drop here.
+    let has_a_type = certain
+        .iter()
+        .any(|found| found.fact.kind == DeclKind::Type);
+    let certain: Vec<_> = certain
+        .into_iter()
+        .filter(|found| {
+            !(has_a_type && is_a_deduction_guide(&found.fact))
+                && (name.contains("::")
+                        || found.fact.scope.is_none()
+                        || found.fact.qualified_name() == name
+                        // An **unscoped** enumerator is also visible one scope out; a scoped one is not, and
+                        // including it here is what made `nlohmann::detail::input_format_t::json` answer a bare
+                        // `json` in a file that only imported the type alias.
+                        || (found.fact.enumerator
+                            && !found
+                                .fact
+                                .modifiers
+                                .contains(DeclModifiers::SCOPED_ENUM_MEMBER)))
+        })
+        .collect();
+
+    // **A `using std::cout;` is a synonym, not a second meaning of the name.** Module interfaces re-export
+    // their contents with such declarations; `std::cout` then had the real `Variable` from `<iostream>` and an
+    // `Other` fact from the interface, and `std::endl` had `Other` plus `Function`. `kind_of` called each
+    // `Ambiguous`, so the semantic token was omitted while the hover resolved. Prefer the real declarations when
+    // any exist, exactly as the definition query does.
+    let has_a_real_declaration = certain
+        .iter()
+        .any(|found| found.fact.kind != DeclKind::Other);
+    let mut kinds: Vec<IndexedKind> = certain
+        .into_iter()
+        .filter(|found| !has_a_real_declaration || found.fact.kind != DeclKind::Other)
+        .map(|found| IndexedKind::of(&found.fact))
+        .collect();
+    kinds.sort_unstable();
+    kinds.dedup();
+
+    match kinds.as_slice() {
+        [only] => Known::Yes(only.clone()),
+        [] => Known::Unknown(UnknownReason::ConditionalCompilation),
+        _ => Known::Unknown(UnknownReason::Ambiguous(Box::from(name))),
+    }
 }

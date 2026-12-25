@@ -348,6 +348,30 @@ impl CppSnapshot {
         Some(index::project::definitions_in_scope_with(self, name, from))
     }
 
+    pub fn definition_where_written(
+        &self,
+        written: &str,
+        in_scope: Option<&str>,
+        visible_from: &Path,
+    ) -> Option<Known<ProjectDefinition>> {
+        self.workspace_files_input()?;
+        Some(index::project::definition_where_written_with(
+            self,
+            written,
+            in_scope,
+            visible_from,
+        ))
+    }
+
+    pub fn kind_of(
+        &self,
+        name: &str,
+        visible_from: &Path,
+    ) -> Option<Known<index::project::IndexedKind>> {
+        self.workspace_files_input()?;
+        Some(index::project::kind_of_with(self, name, visible_from))
+    }
+
     pub fn definition_parts(&self, definition: &ProjectDefinition) -> Option<(PathBuf, DeclFact)> {
         Some((
             self.path_of_file_id(definition.file)?,
