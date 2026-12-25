@@ -171,7 +171,13 @@ pub async fn on_goto_definition_handler(
                 offset.get(),
                 found,
             );
-            if found.found.len() > 1
+            let in_a_call = view.root.descendants().any(|node| {
+                cpp_parser::CppSyntaxKind::from(node.kind()) == cpp_parser::CppSyntaxKind::CallExpr
+                    && usize::from(node.text_range().start()) <= offset.get()
+                    && offset.get() < usize::from(node.text_range().end())
+            });
+            if in_a_call
+                && found.found.len() > 1
                 && found.found.iter().any(|declaration| {
                     snapshot
                         .definition_parts(declaration)
